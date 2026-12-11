@@ -317,14 +317,16 @@ fn expiry_ids(ids: &[&str]) -> Vec<ExpiryId> {
 }
 
 #[test]
-fn an_ack_is_sent_as_its_kind_and_the_ids_it_removes() {
+fn an_ack_is_sent_as_its_kind_its_claim_and_the_ids_it_removes() {
     let ids = expiry_ids(&[CALL, "c_other"]);
+    let claim = ClaimId::try_from("reaper-1").unwrap();
 
     assert_eq!(
-        ExpiryAck::new(ExpiryKind::CallDeadline, &ids).map(|ack| ack.args()),
+        ExpiryAck::new(ExpiryKind::CallDeadline, &claim, &ids).map(|ack| ack.args()),
         Some(
             ScriptArgs::new()
                 .text("CallDeadline")
+                .text("reaper-1")
                 .text(2)
                 .text(CALL)
                 .text("c_other")
@@ -334,7 +336,8 @@ fn an_ack_is_sent_as_its_kind_and_the_ids_it_removes() {
 
 #[test]
 fn an_ack_of_no_ids_has_nothing_to_send() {
-    assert_eq!(ExpiryAck::new(ExpiryKind::Queue, &[]), None);
+    let claim = ClaimId::try_from("reaper-1").unwrap();
+    assert_eq!(ExpiryAck::new(ExpiryKind::Queue, &claim, &[]), None);
 }
 
 #[test]

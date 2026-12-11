@@ -7,16 +7,6 @@ if not call or now >= call.deadline then
   return {'stale'}
 end
 
--- Whether the branch backs off for a retry that is not due yet. The entry's own time is not the retry's once a
--- reaper has claimed it, so the retry's time is kept on the call.
-local function retry_pending(view)
-  if view.state ~= 'BACKOFF' then
-    return false
-  end
-  local due = tonumber(redis.call('HGET', view.key, branch_field(view.branch, 'retry_due')))
-  return due ~= nil and due > now
-end
-
 if mode == 'one' then
   if call.broadcast then
     return {'invalid', 'call ' .. call_id .. ' is a Broadcast: it takes a Broadcast target or one of its branches'}
@@ -25,7 +15,7 @@ if mode == 'one' then
   if left ~= 'ADMITTED' and left ~= 'WAITING' and not (left == 'BACKOFF' and call.current_attempt == attempt) then
     return {'stale'}
   end
-  if retry_pending(call) then
+  if retry_pending(call, now) then
     return {'stale'}
   end
   redis.call('ZREM', keys.expiry('Dispatch'), call_id)
@@ -44,7 +34,7 @@ if mode == 'broadcast' then
   if call.dispatched or (left ~= 'ADMITTED' and left ~= 'WAITING' and not (left == 'BACKOFF' and call.current_attempt == attempt)) then
     return {'stale'}
   end
-  if retry_pending(call) then
+  if retry_pending(call, now) then
     return {'stale'}
   end
   redis.call('ZREM', keys.expiry('Dispatch'), call_id)
@@ -82,7 +72,7 @@ if call.decided then
   return {'stale'}
 end
 local view = load_call(call_id, now, branch)
-if view.state ~= 'BACKOFF' or view.current_attempt ~= attempt or retry_pending(view) then
+if view.state ~= 'BACKOFF' or view.current_attempt ~= attempt or retry_pending(view, now) then
   return {'stale'}
 end
 cancel_retry(view)

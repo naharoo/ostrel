@@ -15,6 +15,7 @@ mod cancel_by_key;
 mod cancellation;
 mod claim;
 mod claim_bound;
+mod claim_passed_over;
 mod completion;
 mod continuations;
 mod contracts;
@@ -46,6 +47,7 @@ mod progress_time;
 mod quotas;
 #[cfg(test)]
 mod recording_backend;
+mod reselection;
 mod resolution;
 mod results;
 mod retrying;
@@ -136,6 +138,12 @@ pub use claim::{
     f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocations,
     f117_claim_takes_only_for_the_claimers_live_registration_and_rejects_bad_requests,
     f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_running,
+};
+pub use claim_passed_over::{
+    f327_a_claim_over_an_invocation_that_avoids_its_session_takes_nothing_and_says_it_passed_over,
+    f328_a_claim_that_finds_nothing_for_anyone_says_it_passed_over_nothing,
+    f329_a_claim_that_took_one_invocation_and_passed_over_another_says_both,
+    f330_a_claim_sent_again_answers_what_the_first_answered_it_passed_over,
 };
 pub use completion::{
     f34_the_first_result_of_an_attempt_wins, f36_a_result_after_the_final_one_is_already_completed,
@@ -293,6 +301,17 @@ pub use quotas::{
     f149_sweep_deletes_the_rate_state_that_cannot_throttle_any_more,
     f199_a_keyed_call_refused_by_a_full_concurrency_key_writes_no_call_no_record_and_no_answer,
 };
+pub use reselection::{
+    f319_a_reselected_invocation_leaves_the_queue_of_its_group_for_the_queue_of_another_whole,
+    f320_a_reselection_is_stale_before_the_queue_expiry_at_the_deadline_after_a_claim_for_another_attempt_and_when_sent_again,
+    f321_an_invocation_claimed_before_its_queue_expiry_is_not_reselected_and_one_reselected_before_it_cannot_be_claimed_from_its_old_group,
+    f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a_continuation_or_a_time_out_of_range_is_invalid_and_writes_nothing,
+    f323_every_group_an_invocation_left_is_kept_in_order_and_a_new_attempt_starts_with_none,
+    f324_a_reselection_moves_the_queue_entry_to_the_new_expiry_and_an_acknowledgement_of_the_old_one_leaves_it,
+    f325_a_reselection_announces_the_invocation_to_the_group_it_entered,
+    f326_twenty_reselections_of_one_invocation_apply_once,
+    f332_an_acknowledgement_or_a_release_acts_on_an_entry_only_while_its_claim_is_the_holder_and_a_reselection_ends_that_hold,
+};
 pub use resolution::{
     f40_a_resolution_whose_target_has_moved_on_is_stale,
     f78_a_stopping_attempt_ends_by_its_result_a_cancel_ack_its_lease_or_its_stop_grace,
@@ -379,6 +398,7 @@ pub use expiry_claims::{
     f305_a_claim_whose_hold_lapsed_neither_releases_nor_repeats_the_entries_of_the_repeatable_claim_that_took_them,
     f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat_nor_made_due_by_a_release,
     f307_a_claim_repeated_one_microsecond_before_its_hold_ends_leaves_the_entries_due_for_another_claim_at_that_instant,
+    f333_an_acknowledgement_by_a_claim_whose_hold_lapsed_leaves_the_entry_another_claim_took,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -432,6 +452,7 @@ pub use unclaimed_failures::{
     f214_a_failure_of_a_branch_with_a_queued_or_claimed_attempt_is_stale,
     f215_a_failure_of_a_branch_at_or_after_the_deadline_is_stale,
     f216_a_branch_names_the_group_whose_queue_holds_its_invocation_until_it_is_claimed_or_expires,
+    f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due,
 };
 
 use crate::{BackendError, BoxError, ManualClockError};
@@ -768,6 +789,21 @@ macro_rules! run_conformance {
             f279_a_report_id_of_one_attempt_is_a_new_report_on_the_next_attempt_of_the_branch,
             f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
             f281_a_retry_dispatched_while_the_attempt_it_stopped_still_stops_has_an_id_of_its_own,
+            f319_a_reselected_invocation_leaves_the_queue_of_its_group_for_the_queue_of_another_whole,
+            f320_a_reselection_is_stale_before_the_queue_expiry_at_the_deadline_after_a_claim_for_another_attempt_and_when_sent_again,
+            f321_an_invocation_claimed_before_its_queue_expiry_is_not_reselected_and_one_reselected_before_it_cannot_be_claimed_from_its_old_group,
+            f322_a_reselection_that_names_a_branch_the_same_or_no_group_queue_a_continuation_or_a_time_out_of_range_is_invalid_and_writes_nothing,
+            f323_every_group_an_invocation_left_is_kept_in_order_and_a_new_attempt_starts_with_none,
+            f324_a_reselection_moves_the_queue_entry_to_the_new_expiry_and_an_acknowledgement_of_the_old_one_leaves_it,
+            f325_a_reselection_announces_the_invocation_to_the_group_it_entered,
+            f326_twenty_reselections_of_one_invocation_apply_once,
+            f327_a_claim_over_an_invocation_that_avoids_its_session_takes_nothing_and_says_it_passed_over,
+            f328_a_claim_that_finds_nothing_for_anyone_says_it_passed_over_nothing,
+            f329_a_claim_that_took_one_invocation_and_passed_over_another_says_both,
+            f330_a_claim_sent_again_answers_what_the_first_answered_it_passed_over,
+            f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due,
+            f332_an_acknowledgement_or_a_release_acts_on_an_entry_only_while_its_claim_is_the_holder_and_a_reselection_ends_that_hold,
+            f333_an_acknowledgement_by_a_claim_whose_hold_lapsed_leaves_the_entry_another_claim_took,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

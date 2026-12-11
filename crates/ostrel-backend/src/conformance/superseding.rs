@@ -89,7 +89,7 @@ async fn f97_entries<F: BackendFactory>(factory: &F) -> Result<(), ConformanceEr
         applied(
             leading_to(
                 call_moved(CallState::Running, CallState::Backoff, None),
-                retrying_after(OutcomeCode::DeadlineExceeded)
+                retrying_after(OutcomeCode::DeadlineExceeded, 2, stopped.retry_at)
             ),
             vec![attempt_moved(
                 &stopped.first(),
@@ -1110,7 +1110,7 @@ async fn f162_with_the_stopping_attempt_untouched<F: BackendFactory>(
         applied(
             leading_to(
                 call_moved(CallState::Backoff, CallState::Backoff, None),
-                retrying_after(OutcomeCode::NoResponders)
+                retrying_after(OutcomeCode::NoResponders, 3, again)
             ),
             Vec::new()
         ),

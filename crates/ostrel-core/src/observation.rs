@@ -119,7 +119,7 @@ pub fn measure_moved(moved: &Moved, finished_at: Result<Ts, BackendTimeOutOfRang
     }
     match &moved.call.led_to {
         LedTo::Nothing => {}
-        LedTo::Retry { outcome } => match retried_outcome(outcome.code) {
+        LedTo::Retry { outcome, .. } => match retried_outcome(outcome.code) {
             Ok(code) => {
                 measured.retried = Some(Retried {
                     op: moved.call.op.clone(),

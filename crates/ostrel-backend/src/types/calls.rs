@@ -233,14 +233,19 @@ pub struct Claimed {
     /// Present exactly when the claim stopped at the bound: the next claim of the registration that carries it
     /// goes on from there.
     pub continuation: Option<ClaimContinuation>,
+    /// Whether the claim passed over a queued invocation that its registration may not take but another
+    /// registration of its group may: one that avoids its Session. An empty queue, an entry whose queue expiry
+    /// has come and an entry only another group may claim are not passed over in this sense.
+    pub passed_over: bool,
 }
 
 impl Claimed {
-    /// A claim that read every queue it needed to.
+    /// A claim that read every queue it needed to and passed over nothing.
     pub fn complete(invocations: Vec<Invocation>) -> Self {
         Self {
             invocations,
             continuation: None,
+            passed_over: false,
         }
     }
 
@@ -460,6 +465,15 @@ pub enum ResolveReason {
     QueueExpired {
         outcome: Outcome,
     },
+    /// An invocation of a unicast call that no registration of the group whose queue held it claimed before its
+    /// queue expiry, moved to the queue of another group of the same op. No attempt ends: the invocation keeps
+    /// its attempt, its span and the call's deadline, the group it leaves is added to the branch's
+    /// `passed_over`, and `queue_expires_at` is the new queue expiry. It carries `Next::Final`, since nothing
+    /// follows an attempt that has not ended.
+    QueueReselected {
+        group: GroupName,
+        queue_expires_at: Ts,
+    },
     WaitExpired,
     Deadline,
     StopGraceExpired,
@@ -628,6 +642,10 @@ pub struct BranchRecord {
     /// The group whose queue holds the branch's invocation while it waits to be claimed. `None` once it is
     /// claimed or its queue expiry has ended it, and for an invocation in the op's unassigned queue.
     pub queued_group: Option<GroupName>,
+    /// The groups whose queues held the branch's current invocation until their queue expiry came, and which
+    /// moved it to another group, in the order it left them. Empty for an invocation that was never moved, and
+    /// for each new attempt.
+    pub passed_over: Vec<GroupName>,
     /// The id of the span of every attempt a dispatch or a redelivery created for the branch, claimed or not, in
     /// the order of the attempts.
     pub dispatched: Vec<DispatchedAttempt>,

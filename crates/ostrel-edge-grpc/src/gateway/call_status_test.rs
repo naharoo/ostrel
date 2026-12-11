@@ -29,6 +29,7 @@ fn in_progress() -> InProgress {
         progress: None,
         pending_outcome: None,
         pending_branches: Vec::new(),
+        attempts: 0,
     }
 }
 
@@ -300,6 +301,7 @@ fn a_broadcast_decided_while_its_branches_stop_reports_its_outcome_and_branches_
                 state: CallState::Completed,
                 pending_outcome: Some(completed()),
                 pending_branches: vec![east_branch()],
+                attempts: 0,
                 ..in_progress()
             },
         }),
@@ -328,6 +330,7 @@ fn a_broadcast_decided_while_its_branches_stop_reports_no_branches_when_the_resu
                 state: CallState::Completed,
                 pending_outcome: Some(completed()),
                 pending_branches: vec![east_branch()],
+                attempts: 0,
                 ..in_progress()
             },
         }),

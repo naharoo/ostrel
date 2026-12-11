@@ -454,6 +454,8 @@ fn a_retry_a_move_names_is_measured_with_the_op_and_the_outcome_of_the_attempt_r
     let moved = leading_to(
         LedTo::Retry {
             outcome: outcome(OutcomeCode::ResponderLost),
+            attempt: AttemptNumber::FIRST,
+            at: ts(ADMITTED_MICROS),
         },
         Made::New,
     );
@@ -508,6 +510,8 @@ fn a_replay_that_names_a_retry_or_a_redelivery_measures_neither() {
     for led_to in [
         LedTo::Retry {
             outcome: outcome(OutcomeCode::ResponderLost),
+            attempt: AttemptNumber::FIRST,
+            at: ts(ADMITTED_MICROS),
         },
         LedTo::Redelivery {
             group: group("payments"),
@@ -527,6 +531,8 @@ fn a_retry_whose_outcome_no_code_names_is_refused_without_losing_the_attempt_tha
                 code: 999,
                 ..Outcome::default()
             },
+            attempt: AttemptNumber::FIRST,
+            at: ts(ADMITTED_MICROS),
         },
         Made::New,
     );

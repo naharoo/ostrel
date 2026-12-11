@@ -1,3 +1,4 @@
+use crate::dispatch::retry_timers::RetryTimers;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -461,7 +462,11 @@ async fn the_watchdog_leaves_a_call_at_or_past_its_deadline_to_the_deadline_hand
             .expect("the test clock stays in range");
 
         let dispatched = dispatcher(&fixture, first())
-            .dispatch_due(&entry, fixture.admitted.call_id)
+            .dispatch_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.admitted.call_id,
+            )
             .await
             .expect("the deadline decides");
 
@@ -1085,7 +1090,11 @@ async fn the_watchdog_dispatches_a_call_whose_node_never_did() {
     let entry = expired(&fixture);
 
     let dispatched = dispatcher(&fixture, first())
-        .dispatch_due(&entry, fixture.admitted.call_id)
+        .dispatch_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the watchdog dispatches the call");
 
@@ -1114,7 +1123,11 @@ async fn the_watchdog_ends_the_attempt_of_a_call_without_responders() {
     let entry = expired(&fixture);
 
     let dispatched = dispatcher(&fixture, first())
-        .dispatch_due(&entry, fixture.admitted.call_id)
+        .dispatch_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the watchdog ends the attempt");
 
@@ -1142,7 +1155,11 @@ async fn a_call_never_stays_admitted_once_the_watchdog_has_run() {
         let entry = expired(&fixture);
 
         dispatcher(&fixture, first())
-            .dispatch_due(&entry, fixture.admitted.call_id)
+            .dispatch_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.admitted.call_id,
+            )
             .await
             .expect("the watchdog runs the dispatch algorithm");
 
@@ -1168,7 +1185,11 @@ async fn the_watchdog_acknowledges_the_entry_of_a_call_that_is_no_longer_admitte
     fixture.backend.take_calls();
 
     let dispatched = dispatcher(&fixture, first())
-        .dispatch_due(&entry, fixture.admitted.call_id)
+        .dispatch_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the watchdog has nothing to do");
 
@@ -1194,7 +1215,7 @@ async fn the_watchdog_acknowledges_the_entry_of_a_call_that_no_longer_exists() {
     let gone = CallId::generate();
 
     let dispatched = dispatcher(&fixture, first())
-        .dispatch_due(&entry, gone)
+        .dispatch_due(&entry, &crate::test_backend::unclaimed(), gone)
         .await
         .expect("the watchdog has nothing to do");
 
@@ -1221,7 +1242,11 @@ async fn the_watchdog_dispatches_a_targeted_call_to_the_group_it_is_pinned_to() 
     let entry = expired(&fixture);
 
     let dispatched = dispatcher(&fixture, first())
-        .dispatch_due(&entry, fixture.admitted.call_id)
+        .dispatch_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the watchdog dispatches the pinned call");
 
@@ -1256,7 +1281,11 @@ async fn the_watchdog_refuses_a_targeted_record_that_names_no_pinned_group() {
     fixture.backend.take_calls();
 
     let refused = dispatcher(&fixture, first())
-        .dispatch_due(&entry, fixture.admitted.call_id)
+        .dispatch_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await;
 
     assert!(
@@ -1299,7 +1328,11 @@ async fn the_watchdog_refuses_a_record_whose_op_is_not_an_op_id() {
     fixture.backend.take_calls();
 
     let refused = dispatcher(&fixture, first())
-        .dispatch_due(&entry, fixture.admitted.call_id)
+        .dispatch_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await;
 
     assert!(
@@ -1501,7 +1534,7 @@ mod retries {
         let dispatched = node
             .dispatcher()
             .backing_off_by(A_QUARTER_SECOND)
-            .wait_due(&entry, fixture.call_id)
+            .wait_due(&entry, &crate::test_backend::unclaimed(), fixture.call_id)
             .await
             .expect("the wait ends");
 
@@ -1562,7 +1595,12 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the retry is left for its time");
 
@@ -1593,7 +1631,12 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the retry is dispatched");
 
@@ -1617,7 +1660,12 @@ mod retries {
         assert_eq!(node.retry_entry(), None);
         assert_eq!(
             node.dispatcher()
-                .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+                .retry_due(
+                    &entry,
+                    &crate::test_backend::unclaimed(),
+                    fixture.call_id,
+                    &Branch::Unicast
+                )
                 .await
                 .expect("a second reaper finds the call moved on"),
             Dispatched::Stale
@@ -1647,7 +1695,12 @@ mod retries {
         fixture.backend.take_calls();
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the retry is dispatched");
         (fixture, dispatched)
@@ -1782,9 +1835,17 @@ mod retries {
             .clock
             .advance(Duration::from_secs(5))
             .expect("the test clock stays in range");
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &attempt, &BackoffDraw::UNIFORM)
-            .await
-            .expect("the expiry is handled");
+        let expiry = expire_unclaimed(
+            &fixture.backend,
+            &queued,
+            &crate::test_backend::unclaimed(),
+            &attempt,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &RetryTimers::disconnected(),
+        )
+        .await
+        .expect("the expiry is handled");
         fixture
             .clock
             .advance(Duration::from_secs(1))
@@ -1793,7 +1854,12 @@ mod retries {
 
         let retry = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the retry is dispatched");
 
@@ -1827,7 +1893,12 @@ mod retries {
 
         let retry = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the retry is dispatched");
 
@@ -1891,7 +1962,7 @@ mod retries {
     }
 
     #[tokio::test]
-    async fn a_call_queued_in_a_group_that_lost_its_responders_is_retried_after_no_responders_and_succeeds_in_the_other_group()
+    async fn a_call_queued_in_a_group_that_lost_its_responders_goes_to_the_other_group_at_its_queue_expiry_without_a_retry()
      {
         let fixture = CallFixture::admitted_with(LONG, retrying(2, &[RetryOn::NoResponders])).await;
         fixture
@@ -1922,35 +1993,36 @@ mod retries {
             ))
             .expect("the test clock stays in range");
 
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &attempt, &BackoffDraw::UNIFORM)
-            .await
-            .expect("the expiry is handled");
+        let expiry = expire_unclaimed(
+            &fixture.backend,
+            &queued,
+            &crate::test_backend::unclaimed(),
+            &attempt,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &RetryTimers::disconnected(),
+        )
+        .await
+        .expect("the expiry is handled");
         assert_eq!(
             expiry,
-            QueueExpiry::Retried(PreClaimOutcome::NoResponders),
-            "eu lost its responders, whatever us has"
+            QueueExpiry::Reselected {
+                group: "us".parse().expect("the group name is valid")
+            },
+            "eu lost its responders and us has some"
         );
-        fixture
-            .clock
-            .advance(Duration::from_secs(1))
-            .expect("the test clock stays in range");
-        let (entry, _) = node.retry_entry().expect("a retry waits");
-        let retry = node
-            .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
-            .await
-            .expect("the retry is dispatched");
-
         assert!(
             matches!(&first, Dispatched::Queued { group, .. } if group.as_str() == "eu"),
             "{first:?}"
         );
         assert_eq!(
-            retry,
-            Dispatched::Queued {
-                group: "us".parse().expect("the group name is valid"),
-                queue_expires_at: expiry_after(fixture.clock.now(), CLAIM_GRACE),
-            }
+            node.retry_entry(),
+            None,
+            "the call waits in the queue of us as its first attempt: no retry was made"
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Queued)
         );
     }
 
@@ -1994,7 +2066,12 @@ mod retries {
             .expect("the test clock stays in range");
         let (entry, _) = node.retry_entry().expect("a retry waits");
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the retry is dispatched");
         fixture
@@ -2013,9 +2090,17 @@ mod retries {
             .expiry_entry(ExpiryKind::Queue, &ExpirySubject::Attempt(retry.clone()))
             .expect("the dispatched retry has a Queue entry");
 
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &retry, &BackoffDraw::UNIFORM)
-            .await
-            .expect("the expiry is handled");
+        let expiry = expire_unclaimed(
+            &fixture.backend,
+            &queued,
+            &crate::test_backend::unclaimed(),
+            &retry,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &RetryTimers::disconnected(),
+        )
+        .await
+        .expect("the expiry is handled");
 
         assert_eq!(expiry, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
         assert_eq!(
@@ -2044,7 +2129,12 @@ mod retries {
             .expect("the test clock stays in range");
         let (entry, _) = node.retry_entry().expect("a retry waits");
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the retry is dispatched");
         fixture
@@ -2064,9 +2154,17 @@ mod retries {
             .expect("the dispatched retry has a Queue entry");
         fixture.backend.take_calls();
 
-        let expiry = expire_unclaimed(&fixture.backend, &queued, &retry, &BackoffDraw::UNIFORM)
-            .await
-            .expect("the expiry is handled");
+        let expiry = expire_unclaimed(
+            &fixture.backend,
+            &queued,
+            &crate::test_backend::unclaimed(),
+            &retry,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &RetryTimers::disconnected(),
+        )
+        .await
+        .expect("the expiry is handled");
 
         assert_eq!(expiry, QueueExpiry::Ended(PreClaimOutcome::Overloaded));
         assert!(
@@ -2114,14 +2212,24 @@ mod retries {
         fixture.backend.set_members(&create(), eu(4));
         let node = node(&fixture).await;
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the first reaper dispatches the retry");
         fixture.backend.take_calls();
 
         let second = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the second reaper finds the call moved on");
 
@@ -2157,7 +2265,12 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the entry is acknowledged");
 
@@ -2186,7 +2299,12 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the entry is acknowledged");
 
@@ -2223,7 +2341,12 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the retry is decided again");
 
@@ -2255,7 +2378,12 @@ mod retries {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the call ends");
 
@@ -2298,9 +2426,11 @@ mod retries {
         crate::attempt_lease::lease_lost(
             &fixture.backend,
             &lease,
+            &crate::test_backend::unclaimed(),
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
             &SpanIdDraw { below: &|_bound| 0 },
+            &RetryTimers::disconnected(),
         )
         .await
         .expect("the lost lease ends the attempt");
@@ -2313,7 +2443,12 @@ mod retries {
         fixture.backend.take_calls();
 
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the retry is dispatched");
 
@@ -2344,9 +2479,11 @@ mod retries {
         crate::attempt_lease::lease_lost(
             &fixture.backend,
             &lease,
+            &crate::test_backend::unclaimed(),
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
             &SpanIdDraw { below: &|_bound| 0 },
+            &RetryTimers::disconnected(),
         )
         .await
         .expect("the lost lease ends the attempt");
@@ -2359,7 +2496,12 @@ mod retries {
         fixture.backend.take_calls();
 
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the retry is dispatched");
 
@@ -2465,7 +2607,12 @@ mod retries {
         let (entry, _) = node.retry_entry().expect("a retry waits");
         let read_before = node.call().await;
         node.dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("the first reaper retries again");
 
@@ -2504,7 +2651,12 @@ mod retries {
 
         let refused = node
             .dispatcher()
-            .retry_due(&entry, fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.call_id,
+                &Branch::Unicast,
+            )
             .await;
 
         assert!(

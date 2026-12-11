@@ -1,13 +1,16 @@
+use crate::dispatch::retry_timers::RetryTimers;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallState, ExpirySubject, GroupInfo, Next, Resolve, ResolveReason, ResolveTarget,
+    CallRecord, CallState, ExpiryKind, ExpirySubject, GroupInfo, Next, Resolve, ResolveReason,
+    ResolveTarget,
 };
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_proto::identifiers::{
-    AttemptNumber, AttemptRef, Branch, CallId, GroupNameError, NodeId, OpId, OpIdError, Ts,
+    AttemptNumber, AttemptRef, Branch, CallId, GroupName, GroupNameError, NodeId, OpId, OpIdError,
+    Ts,
 };
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
 
@@ -144,6 +147,488 @@ fn expiry(call_id: CallId, code: OutcomeCode) -> Resolve {
     }
 }
 
+fn due_of(fixture: &Fixture) -> Ts {
+    fixture
+        .backend
+        .expiry_entry(
+            ExpiryKind::Queue,
+            &ExpirySubject::Attempt(fixture.attempt.clone()),
+        )
+        .expect("a queued invocation has a Queue entry")
+        .1
+}
+
+fn micros_after(at: Ts, micros: i64) -> Ts {
+    Ts::try_from(at.unix_micros() + micros).expect("the test instant is valid")
+}
+
+fn reselection(call_id: CallId, group_name: &str, queue_expires_at: Ts) -> Resolve {
+    Resolve {
+        reason: ResolveReason::QueueReselected {
+            group: group_name.parse().expect("the test group name is valid"),
+            queue_expires_at,
+        },
+        target: ResolveTarget::Attempt(AttemptRef {
+            call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        }),
+        next: Next::Final,
+    }
+}
+
+/// Handles the expiry at the instant the Backend's queue expiry of the invocation comes, on `members`.
+async fn expired_when_due(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueExpiry {
+    fixture.backend.set_members(&fixture.op, members);
+    fixture
+        .clock
+        .set(due_of(fixture))
+        .expect("Backend time moves forward to the queue expiry");
+    fixture.backend.take_calls();
+    expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &crate::test_backend::unclaimed(),
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
+    )
+    .await
+    .expect("the queue expiry is handled")
+}
+
+fn queued_group_and_passed_over(record: &CallRecord) -> (Option<GroupName>, Vec<GroupName>) {
+    let branch = &record.branches[0];
+    (branch.queued_group.clone(), branch.passed_over.clone())
+}
+
+#[tokio::test]
+async fn an_invocation_no_registration_of_its_group_claimed_is_selected_a_group_again_where_the_op_has_another_live_one()
+ {
+    let fixture = queued().await;
+    let before = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the call has a record");
+
+    let expired = expired_when_due(&fixture, vec![group("eu", 2, 4), group("us", 3, 9)]).await;
+
+    let new_expiry = micros_after(fixture.clock.now(), 5_000_000);
+    assert_eq!(
+        expired,
+        QueueExpiry::Reselected {
+            group: "us".parse().expect("the test group name is valid")
+        }
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            FakeCall::Members {
+                op: fixture.op.clone()
+            },
+            FakeCall::Now,
+            FakeCall::Resolve(reselection(fixture.call_id, "us", new_expiry)),
+        ],
+        "one read of the call and of the membership, then one atomic step"
+    );
+    let after = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the call has a record");
+    assert_eq!(
+        queued_group_and_passed_over(&after),
+        (
+            Some("us".parse().expect("the test group name is valid")),
+            vec!["eu".parse().expect("the test group name is valid")]
+        )
+    );
+    assert_eq!(
+        (
+            after.state,
+            after.deadline,
+            after.branches[0].current_attempt,
+            after.branches[0].retries,
+            after.branches[0].redeliveries,
+            &after.branches[0].dispatched
+        ),
+        (
+            CallState::Queued,
+            before.deadline,
+            before.branches[0].current_attempt,
+            before.branches[0].retries,
+            before.branches[0].redeliveries,
+            &before.branches[0].dispatched
+        ),
+        "the attempt, its retries, the span and the deadline are the ones it had"
+    );
+}
+
+#[tokio::test]
+async fn an_invocation_of_a_group_that_lost_its_registrations_or_its_credit_goes_to_another_group_that_has_both()
+ {
+    for (members, why) in [
+        (
+            vec![group("eu", 0, 0), group("us", 3, 9)],
+            "eu lost its registrations while us has some",
+        ),
+        (
+            vec![group("eu", 2, 0), group("us", 3, 9)],
+            "eu has registrations that did not take it and no credit, and us has both",
+        ),
+    ] {
+        let fixture = queued().await;
+
+        let expired = expired_when_due(&fixture, members).await;
+
+        assert_eq!(
+            expired,
+            QueueExpiry::Reselected {
+                group: "us".parse().expect("the test group name is valid")
+            },
+            "{why}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_invocation_is_not_selected_a_group_again_where_no_other_group_is_live_or_advertises_credit()
+ {
+    for (members, why) in [
+        (
+            vec![group("eu", 2, 4), group("us", 0, 0)],
+            "the other group has no live registration",
+        ),
+        (
+            vec![group("eu", 2, 4), group("us", 3, 0)],
+            "the other group advertises no credit, so waiting behind it is no better",
+        ),
+        (vec![group("eu", 2, 4)], "the op has no other group"),
+    ] {
+        let fixture = queued().await;
+
+        let expired = expired_when_due(&fixture, members).await;
+
+        assert_eq!(
+            expired,
+            QueueExpiry::Ended(PreClaimOutcome::Overloaded),
+            "{why}"
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Completed),
+            "{why}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_group_that_already_did_not_claim_the_invocation_is_not_selected_again_while_another_is_live()
+ {
+    let fixture = queued().await;
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the call has a record");
+    record.branches[0].passed_over = vec!["us".parse().expect("the test group name is valid")];
+    fixture.backend.set_record(fixture.call_id, record);
+
+    let expired = expired_when_due(
+        &fixture,
+        vec![group("eu", 2, 4), group("us", 3, 9), group("ap", 1, 2)],
+    )
+    .await;
+
+    assert_eq!(
+        expired,
+        QueueExpiry::Reselected {
+            group: "ap".parse().expect("the test group name is valid")
+        },
+        "us did not claim it before, so ap is the only group left"
+    );
+}
+
+#[tokio::test]
+async fn an_invocation_every_live_group_already_passed_over_ends_as_an_unclaimed_invocation_does() {
+    let fixture = queued().await;
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the call has a record");
+    record.branches[0].passed_over = vec!["us".parse().expect("the test group name is valid")];
+    fixture.backend.set_record(fixture.call_id, record);
+
+    let expired = expired_when_due(&fixture, vec![group("eu", 2, 4), group("us", 3, 9)]).await;
+
+    assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::Overloaded));
+}
+
+#[tokio::test]
+async fn a_call_pinned_to_its_group_is_never_selected_a_group_again() {
+    let fixture = queued_in(PINNED, "tenant-acme").await;
+
+    let expired = expired_when_due(
+        &fixture,
+        vec![group("eu", 3, 9), group("tenant-acme", 2, 4)],
+    )
+    .await;
+
+    assert_eq!(expired, QueueExpiry::Ended(PreClaimOutcome::Overloaded));
+}
+
+#[tokio::test]
+async fn a_call_that_prefers_groups_is_selected_again_among_the_groups_it_prefers_only() {
+    let fixture = queued_in(ORDERED, "eu").await;
+
+    let expired = expired_when_due(
+        &fixture,
+        vec![group("eu", 1, 4), group("ap", 3, 9), group("us", 2, 5)],
+    )
+    .await;
+
+    assert_eq!(
+        expired,
+        QueueExpiry::Reselected {
+            group: "us".parse().expect("the test group name is valid")
+        },
+        "ap is not preferred, whatever it advertises"
+    );
+}
+
+/// Handles the expiry at the instant the queue expiry comes, selecting again with `reselection`.
+async fn expired_selecting_with(
+    fixture: &Fixture,
+    members: Vec<GroupInfo>,
+    reselection: &Reselection<'_>,
+) -> QueueExpiry {
+    fixture.backend.set_members(&fixture.op, members);
+    fixture
+        .clock
+        .set(due_of(fixture))
+        .expect("Backend time moves forward to the queue expiry");
+    fixture.backend.take_calls();
+    expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &crate::test_backend::unclaimed(),
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+        reselection,
+        &RetryTimers::disconnected(),
+    )
+    .await
+    .expect("the queue expiry is handled")
+}
+
+fn reselected(group_name: &str) -> QueueExpiry {
+    QueueExpiry::Reselected {
+        group: group_name.parse().expect("the test group name is valid"),
+    }
+}
+
+fn running(info: GroupInfo, attempts: u64) -> GroupInfo {
+    GroupInfo {
+        running_attempts: attempts,
+        ..info
+    }
+}
+
+/// Gives the call of the fixture a limit of `limit` running attempts for the group `limited`.
+async fn limiting(fixture: &Fixture, limited: &str, limit: u32) {
+    let mut record = fixture
+        .backend
+        .call(&fixture.call_id)
+        .await
+        .expect("the fake answers the record")
+        .expect("the call has a record");
+    let policy = record
+        .init
+        .policy
+        .as_mut()
+        .expect("the call has a policy snapshot");
+    policy.group_max_in_flight = Some(
+        ostrel_proto::ostrel::internal::v1::policy_snapshot::GroupLimits {
+            default_limit: None,
+            per_group: std::collections::HashMap::from([(limited.to_owned(), limit)]),
+        },
+    );
+    fixture.backend.set_record(fixture.call_id, record);
+}
+
+#[tokio::test]
+async fn an_invocation_is_selected_into_a_group_with_room_under_the_limits_of_the_call_before_one_that_is_full()
+ {
+    let fixture = queued().await;
+    limiting(&fixture, "us", 1).await;
+
+    let expired = expired_when_due(
+        &fixture,
+        vec![
+            group("eu", 2, 4),
+            running(group("us", 3, 9), 1),
+            group("ap", 1, 2),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        expired,
+        reselected("ap"),
+        "us is listed first and advertises more, but its one running attempt fills its limit"
+    );
+}
+
+#[tokio::test]
+async fn an_invocation_is_selected_into_a_full_group_that_advertises_credit_when_no_other_has_room()
+{
+    let fixture = queued().await;
+    limiting(&fixture, "us", 1).await;
+
+    let expired = expired_when_due(
+        &fixture,
+        vec![group("eu", 2, 4), running(group("us", 3, 9), 1)],
+    )
+    .await;
+
+    assert_eq!(
+        expired,
+        reselected("us"),
+        "it waits in the queue of us until a slot frees, which is no worse than ending the attempt"
+    );
+}
+
+#[tokio::test]
+async fn an_invocation_is_not_held_back_from_a_group_below_its_limit() {
+    let fixture = queued().await;
+    limiting(&fixture, "us", 2).await;
+
+    let expired = expired_when_due(
+        &fixture,
+        vec![
+            group("eu", 2, 4),
+            running(group("us", 3, 9), 1),
+            group("ap", 1, 2),
+        ],
+    )
+    .await;
+
+    assert_eq!(expired, reselected("us"), "one running of two leaves room");
+}
+
+#[tokio::test]
+async fn the_draw_of_a_call_that_may_go_to_any_group_names_which_of_the_candidates_it_is_selected_into()
+ {
+    let second = GroupDraw { below: &|_bound| 1 };
+    let fixture = queued().await;
+
+    let expired = expired_selecting_with(
+        &fixture,
+        vec![group("eu", 2, 4), group("us", 3, 9), group("ap", 1, 2)],
+        &Reselection::new(&second, Duration::from_secs(5)),
+    )
+    .await;
+
+    assert_eq!(
+        expired,
+        reselected("ap"),
+        "the group the queue was left is not a candidate, so the candidates are us and ap and the draw gave the second"
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_may_go_to_any_group_whose_queued_group_is_dead_and_whose_other_group_has_no_credit_ends_no_responders()
+ {
+    let fixture = queued().await;
+
+    let expired = expired_when_due(&fixture, vec![group("eu", 0, 0), group("us", 3, 0)]).await;
+
+    assert_eq!(
+        expired,
+        QueueExpiry::Ended(PreClaimOutcome::NoResponders),
+        "us is live but advertises no credit, so it is not selected, and the group the invocation waits in has no registration"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_that_won_the_race_leaves_nothing_to_select_again_and_the_entry_is_acknowledged() {
+    let fixture = queued().await;
+    fixture.backend.script_resolves([TransitionReply::Stale]);
+
+    let expired = expired_when_due(&fixture, vec![group("eu", 2, 4), group("us", 3, 9)]).await;
+
+    assert_eq!(expired, QueueExpiry::Stale);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![
+            FakeCall::Call {
+                call_id: fixture.call_id
+            },
+            FakeCall::Members {
+                op: fixture.op.clone()
+            },
+            FakeCall::Now,
+            FakeCall::Resolve(reselection(
+                fixture.call_id,
+                "us",
+                micros_after(fixture.clock.now(), 5_000_000)
+            )),
+            FakeCall::AckExpired {
+                kind: ExpiryKind::Queue,
+                ids: vec![fixture.entry.clone()]
+            },
+        ]
+    );
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Queued),
+        "a stale reselection ends nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_reselection_the_backend_failed_leaves_the_entry_due_and_ends_nothing() {
+    let fixture = queued().await;
+    fixture
+        .backend
+        .set_members(&fixture.op, vec![group("eu", 2, 4), group("us", 3, 9)]);
+    fixture
+        .clock
+        .set(due_of(&fixture))
+        .expect("Backend time moves forward to the queue expiry");
+    fixture
+        .backend
+        .script_resolves([TransitionReply::NotExecuted]);
+
+    let error = expire_unclaimed(
+        &fixture.backend,
+        &fixture.entry,
+        &crate::test_backend::unclaimed(),
+        &fixture.attempt,
+        &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
+    )
+    .await
+    .expect_err("the Backend failed the reselection");
+
+    assert!(matches!(error, QueueExpiryError::Backend(_)), "{error:?}");
+    assert_eq!(
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Queued)
+    );
+}
+
 #[tokio::test]
 async fn an_unclaimed_invocation_ends_its_attempt_overloaded_while_its_op_has_a_live_registration()
 {
@@ -152,8 +637,11 @@ async fn an_unclaimed_invocation_ends_its_attempt_overloaded_while_its_op_has_a_
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry ends the attempt");
@@ -196,8 +684,11 @@ async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry ends the attempt");
@@ -226,8 +717,11 @@ async fn expired_with(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueExpiry
     expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry ends the attempt")
@@ -238,19 +732,9 @@ async fn an_unclaimed_invocation_is_classified_against_the_group_it_waits_in_for
  {
     for (members, outcome, why) in [
         (
-            vec![group("eu", 0, 0), group("us", 3, 9)],
-            PreClaimOutcome::NoResponders,
-            "eu lost its registrations while us, which can never take the invocation, has some",
-        ),
-        (
             vec![group("eu", 2, 4), group("us", 0, 0)],
             PreClaimOutcome::Overloaded,
             "eu has registrations that did not take it, whatever the others have",
-        ),
-        (
-            vec![group("eu", 2, 0), group("us", 3, 9)],
-            PreClaimOutcome::Overloaded,
-            "eu has registrations that did not take it, and so do the others",
         ),
         (
             vec![group("eu", 0, 0), group("us", 0, 0)],
@@ -357,8 +841,11 @@ async fn an_unclaimed_invocation_ends_its_attempt_no_responders_without_a_live_r
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry ends the attempt");
@@ -389,8 +876,11 @@ async fn an_unclaimed_invocation_past_the_deadline_leaves_the_outcome_to_the_dea
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry leaves the call alone");
@@ -432,8 +922,11 @@ async fn the_queue_expiry_of_a_call_that_no_longer_exists_acknowledges_its_entry
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &gone,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry has nothing to do");
@@ -461,8 +954,11 @@ async fn a_queue_expiry_whose_invocation_moved_on_acknowledges_its_entry() {
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the queue expiry has nothing to do");
@@ -484,8 +980,11 @@ async fn a_membership_the_node_cannot_read_leaves_the_entry_to_the_next_reaper()
     let failed = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -524,8 +1023,11 @@ async fn a_queue_expiry_of_a_record_whose_pinned_group_is_not_a_group_name_is_re
     let refused = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -561,8 +1063,11 @@ async fn a_queue_expiry_of_a_record_whose_op_is_not_an_op_id_is_refused() {
     let refused = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -602,8 +1107,11 @@ async fn an_unclaimed_invocation_the_policy_retries_sends_its_call_to_backoff() 
     let expired = expire_unclaimed(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the expiry is handled");
@@ -652,8 +1160,11 @@ async fn an_unclaimed_invocation_is_retried_at_the_time_the_injected_draw_gives(
     let expired = expire_unclaimed(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &A_QUARTER_SECOND,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the expiry is handled");
@@ -689,8 +1200,11 @@ async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
     let expired = expire_unclaimed(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
+        &crate::test_support::RESELECTING_THE_FIRST,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect("the expiry is handled");
@@ -700,4 +1214,106 @@ async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
         fixture.backend.state_of(&fixture.call_id),
         Some(CallState::Completed)
     );
+}
+
+mod arming {
+    use super::*;
+    use crate::dispatch::retry_timers::{ArmedRetry, retry_timers};
+    use crate::test_support::{CallFixture, retrying};
+    use ostrel_proto::ostrel::RetryOn;
+
+    async fn overloaded_and_retrying() -> (CallFixture, ExpiryId) {
+        let fixture =
+            CallFixture::queued_with(long_call(), retrying(2, &[RetryOn::Overloaded])).await;
+        fixture
+            .backend
+            .set_members(&crate::test_support::op(CREATE), vec![group("eu", 2, 4)]);
+        let (entry, _) = fixture
+            .attempt_entry(ExpiryKind::Queue)
+            .expect("a queued invocation has a Queue entry");
+        (fixture, entry)
+    }
+
+    #[tokio::test]
+    async fn an_unclaimed_invocation_the_policy_retries_arms_the_timer_of_its_retry() {
+        let (fixture, entry) = overloaded_and_retrying().await;
+        let retry_at = Ts::try_from(fixture.clock.now().unix_micros() + 1_000_000)
+            .expect("the test instant is valid");
+        let (retries, mut queue) = retry_timers();
+
+        let expired = expire_unclaimed(
+            &fixture.backend,
+            &entry,
+            &crate::test_backend::unclaimed(),
+            &fixture.attempt,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &retries,
+        )
+        .await
+        .expect("the expiry is handled");
+
+        assert_eq!(expired, QueueExpiry::Retried(PreClaimOutcome::Overloaded));
+        assert_eq!(
+            queue.armed_so_far(),
+            vec![ArmedRetry {
+                call_id: fixture.call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::try_from(2)
+                    .expect("the retry of the first attempt is the second"),
+                at: retry_at,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_expiry_the_backend_found_stale_arms_nothing() {
+        let (fixture, entry) = overloaded_and_retrying().await;
+        fixture.backend.script_resolves([TransitionReply::Stale]);
+        let (retries, mut queue) = retry_timers();
+
+        let expired = expire_unclaimed(
+            &fixture.backend,
+            &entry,
+            &crate::test_backend::unclaimed(),
+            &fixture.attempt,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &retries,
+        )
+        .await
+        .expect("the expiry is handled");
+
+        assert_eq!(expired, QueueExpiry::Stale);
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn an_expiry_that_never_executed_arms_nothing() {
+        let (fixture, entry) = overloaded_and_retrying().await;
+        fixture
+            .backend
+            .script_resolves([TransitionReply::NotExecuted]);
+        let (retries, mut queue) = retry_timers();
+
+        let failed = expire_unclaimed(
+            &fixture.backend,
+            &entry,
+            &crate::test_backend::unclaimed(),
+            &fixture.attempt,
+            &BackoffDraw::UNIFORM,
+            &crate::test_support::RESELECTING_THE_FIRST,
+            &retries,
+        )
+        .await;
+
+        assert!(
+            matches!(
+                failed,
+                Err(QueueExpiryError::Backend(BackendError::NotExecuted { .. }))
+            ),
+            "{failed:?}"
+        );
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
 }

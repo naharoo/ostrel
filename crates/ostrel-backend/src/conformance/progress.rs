@@ -805,9 +805,10 @@ pub async fn f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_a
     let attempt = running.attempt();
 
     fixture.clock().set(later(conformance_start(), interval))?;
+    let claim = ClaimId::generate();
     let claimed = backend
         .claim_expired(
-            ClaimId::generate(),
+            claim.clone(),
             ExpiryKind::Progress,
             10,
             super::scenarios::CLAIM_TTL,
@@ -822,6 +823,7 @@ pub async fn f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_a
     backend
         .ack_expired(
             ExpiryKind::Progress,
+            &claim,
             &claimed
                 .iter()
                 .map(|entry| entry.id().clone())

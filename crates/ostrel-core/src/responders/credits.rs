@@ -10,6 +10,7 @@ use ostrel_proto::identifiers::{AttemptRef, RegId};
 use tokio::time::Instant;
 
 use super::heartbeat::{AttemptHeartbeat, ProgressReport};
+use super::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket};
 use super::queue_watch::{QueueWatch, Reopened};
 use super::settings::Capacity;
 
@@ -138,18 +139,49 @@ impl SessionRegistrations {
     pub fn watch_queues(&mut self, reg_id: &RegId, queues: QueueWatch) {
         if let Some(held) = self.held.get_mut(reg_id) {
             held.queues = Some(queues);
+            held.publish_credit();
         }
+    }
+
+    /// The registration is about to claim, which is the claim the wake it holds is for.
+    pub fn claim_began(&self, reg_id: &RegId) {
+        let repeating = self
+            .held
+            .get(reg_id)
+            .is_some_and(|held| held.unanswered.is_some());
+        if let Some(enrollment) = self.enrollment_of(reg_id) {
+            if repeating {
+                enrollment.claim_repeated();
+            } else {
+                enrollment.claim_began();
+            }
+        }
+    }
+
+    /// The registration's claim ended with `outcome`, which says whom it wakes next.
+    pub fn claim_ended(&self, reg_id: &RegId, outcome: ClaimOutcome) {
+        if let Some(enrollment) = self.enrollment_of(reg_id) {
+            enrollment.claim_ended(outcome);
+        }
+    }
+
+    fn enrollment_of(&self, reg_id: &RegId) -> Option<&Enrollment> {
+        self.held.get(reg_id)?.queues.as_ref()?.enrollment()
     }
 
     /// The subscriptions to ask the Backend for: the channels of each registration whose queue watch is closed
     /// and has none being asked for. Each is asked for once until its answer comes back through
     /// [`Self::watch_reopened`].
-    pub fn reopen_requests(&mut self) -> Vec<(RegId, Vec<Channel>)> {
+    pub fn reopen_requests(&mut self) -> Vec<(FeedTicket, Vec<Channel>)> {
         self.held
             .iter_mut()
             .filter_map(|(reg_id, held)| {
-                let channels = held.queues.as_mut()?.reopen_request()?;
-                Some((*reg_id, channels))
+                let queues = held.queues.as_mut()?;
+                let channels = queues.reopen_request()?;
+                let ticket = queues
+                    .enrollment()
+                    .map_or_else(|| FeedTicket::unowned(*reg_id), Enrollment::feed_ticket);
+                Some((ticket, channels))
             })
             .collect()
     }
@@ -222,6 +254,7 @@ impl SessionRegistrations {
         let free = held.free();
         let wanted = held.credits.saturating_add(credits);
         held.credits = wanted.min(free);
+        held.publish_credit();
         Ok(Granted {
             credits: held.credits,
             refused: wanted - held.credits,
@@ -235,6 +268,7 @@ impl SessionRegistrations {
         self.credits_stopped = true;
         for held in self.held.values_mut() {
             held.credits = 0;
+            held.publish_credit();
         }
     }
 
@@ -419,6 +453,7 @@ impl SessionRegistrations {
             held.credits = held.credits.saturating_sub(1);
             held.in_flight.push(attempt);
         }
+        held.publish_credit();
         Ok(())
     }
 
@@ -562,6 +597,13 @@ fn claim_id_of(session_id: &SessionId, reg_id: &RegId, claims: u32) -> ClaimId {
 }
 
 impl HeldRegistration {
+    /// Tells the node's wake whether the registration has a credit to claim with.
+    fn publish_credit(&self) {
+        if let Some(enrollment) = self.queues.as_ref().and_then(QueueWatch::enrollment) {
+            enrollment.credited(self.credits > 0 && !self.released);
+        }
+    }
+
     /// The capacity the attempts in flight leave free, which bounds the registration's credits.
     fn free(&self) -> u32 {
         let in_flight = u32::try_from(self.in_flight.len()).unwrap_or(u32::MAX);

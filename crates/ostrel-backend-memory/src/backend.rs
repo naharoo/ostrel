@@ -311,8 +311,13 @@ impl Backend for MemoryBackend {
         Ok(())
     }
 
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
-        self.lock()?.expiry.ack(kind, ids);
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()> {
+        self.lock()?.expiry.ack(kind, claim_id, ids);
         Ok(())
     }
 

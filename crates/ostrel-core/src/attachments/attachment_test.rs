@@ -167,7 +167,7 @@ fn an_attachment_deadline_beyond_the_backend_time_range_is_refused() {
 fn an_attachment_that_ran_out_of_its_own_time_reports_an_execution_it_cannot_know() {
     let call_id = CallId::generate();
 
-    let outcome = gave_up(call_id);
+    let outcome = gave_up(call_id, 2);
 
     assert_eq!(
         outcome,
@@ -175,9 +175,10 @@ fn an_attachment_that_ran_out_of_its_own_time_reports_an_execution_it_cannot_kno
             code: OutcomeCode::DeadlineExceeded.into(),
             executed: Executed::Unknown.into(),
             call_id: call_id.to_string(),
+            attempts: 2,
             ..Outcome::default()
         },
-        "the call runs on after the attachment left, so whether its handler ran stays unknown"
+        "the call runs on after the attachment left, so whether its handler ran stays unknown, and the attempts it made are the call's"
     );
 }
 

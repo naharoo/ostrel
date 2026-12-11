@@ -761,3 +761,23 @@ pub(crate) fn not_ready(status: Result<Option<u16>, ostrel_e2e::wait::Stalled>) 
         .filter(|status| *status != Some(200))
         .map(|_not_200| ())
 }
+
+/// Waits until the node `node` has logged `message` with `field` set to `value`.
+pub(crate) async fn until_logged(
+    cluster: &Cluster,
+    node: usize,
+    what: &'static str,
+    message: &str,
+    field: &str,
+    value: &str,
+) -> Result<(), Box<dyn Error>> {
+    ostrel_e2e::wait::until(what, GRACE, || async {
+        cluster
+            .node(node)
+            .logs
+            .says(message, field, value)
+            .then_some(())
+    })
+    .await?;
+    Ok(())
+}

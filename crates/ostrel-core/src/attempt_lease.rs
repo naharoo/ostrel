@@ -1,7 +1,7 @@
 //! The end of an attempt whose responder stopped renewing its lease.
 
 use ostrel_backend::types::{
-    ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::AttemptRef;
@@ -9,6 +9,7 @@ use ostrel_proto::ostrel::Delivery;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use crate::attempt_end::{allows_retries, next_after};
+use crate::dispatch::retry_timers::RetryTimers;
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
 
@@ -49,9 +50,11 @@ pub enum AttemptLeaseEnded {
 pub async fn lease_lost(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
     span_ids: &SpanIdDraw<'_>,
+    retries: &RetryTimers,
 ) -> Result<AttemptLeaseEnded, BackendError> {
     let next = continuation(backend, attempt, draw, span_ids).await?;
     let ended = match next {
@@ -64,14 +67,20 @@ pub async fn lease_lost(
         target: ResolveTarget::Attempt(attempt.clone()),
         next,
     };
-    if matches!(backend.resolve(lost).await?, Transition::Applied(_)) {
+    let transition = backend.resolve(lost.clone()).await?;
+    retries.after_resolve(&lost, &transition);
+    if matches!(transition, Transition::Applied(_)) {
         return Ok(ended);
     }
     if live(backend, attempt).await? {
         return Ok(AttemptLeaseEnded::Renewed);
     }
     backend
-        .ack_expired(ExpiryKind::AttemptLease, std::slice::from_ref(entry))
+        .ack_expired(
+            ExpiryKind::AttemptLease,
+            claim_id,
+            std::slice::from_ref(entry),
+        )
         .await?;
     Ok(AttemptLeaseEnded::Gone)
 }

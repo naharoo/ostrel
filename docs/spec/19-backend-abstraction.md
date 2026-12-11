@@ -104,7 +104,7 @@ pub trait Backend: Send + Sync + 'static {
         // Transition::Applied(Moved) | Stale — a dispatch sent again finds the call queued already: Stale
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed>;
         // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl, continuation: Option<ClaimContinuation>}; the attempts the claim
-        // starts take the span ids their invocations were dispatched with. Claimed{invocations, continuation}: a claim passes over
+        // starts take the span ids their invocations were dispatched with. Claimed{invocations, continuation, passed_over}: a claim passes over
         // (skips, or deletes as stale) at most CLAIM_PASS_BOUND = 256 [SD] entries of each queue it reads, an entry it takes is
         // never counted, and it says when it stopped at the bound, with a continuation, so that more may be claimable [SD]. One
         // script is bounded by the queues of the registration times 256 entries passed over [SD]. The Backend keeps no position
@@ -116,7 +116,7 @@ pub trait Backend: Send + Sync + 'static {
         // claim answers no continuation or fills the credits; a claim that fails drops the continuation, and a claim whose answer is
         // unknown is repeated with its own continuation and goes on from the one it then answers; a turn makes at most
         // `CLAIM_CHAIN_BOUND` claims [SD]. Within one chain no entry is read twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
-        // the same claim_id with another continuation, or none, is a conflict of the claim id; a continuation that is garbled, was
+        // the same claim_id with another continuation, or none, is a conflict of the claim id; `passed_over` says whether the claim passed over a queued invocation, not yet past its queue expiry, that only the claim's Session is kept from (`avoid_session`, for a second), which another registration of the group may take, and is false for an empty queue, an expired entry, an entry only another group may claim and an entry a group limit holds back; a replay answers it as the first send did [SD]; a continuation that is garbled, was
         // handed out for another registration, or names a queue the registration does not serve (an op it does not serve, or
         // the queue of another group), is Invalid and nothing is written [SD].
         // pops eligible queued invocations of the registration's (op, group) queues and the ops' unassigned
@@ -140,7 +140,7 @@ pub trait Backend: Send + Sync + 'static {
         // Every attempt-ending effect removes the attempt from the group in-flight set and its expiry entries.
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
         // node/reaper-produced outcomes, each with core-computed Next:
-        // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, WaitExpired, Deadline,
+        // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, QueueReselected{group, queue_expires_at}, WaitExpired, Deadline,
         //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, Fail{outcome}}
         //   Fail of an attempt no responder has claimed targets the call and the attempt number the failing party read
         //   (ResolveTarget::Unclaimed): applied only to the current attempt of an ADMITTED, WAITING or BACKOFF call while
@@ -151,11 +151,15 @@ pub trait Backend: Send + Sync + 'static {
         //   WaitExpired targets a call and takes Next::Final: once Backend time has reached its `wait_until` and is
         //   before its deadline, a WAITING call completes NO_RESPONDERS, executed NO; otherwise Stale
         //   QueueExpired carries the core's OVERLOADED or NO_RESPONDERS (§11.5 step 4), so `next` can depend on it
+        //   QueueReselected [SD] targets the attempt of a unicast call whose invocation waits in a group queue and takes Next::Final: once
+        //   Backend time has reached its queue expiry and is before the deadline it moves the invocation to the queue of `group`, as one step,
+        //   adds the group it leaves to the branch's `passed_over`, keeps the attempt, its span, its retries and the deadline, and sets its
+        //   `Queue` entry to `queue_expires_at`; otherwise Stale. A Broadcast branch, the unassigned queue and the group it already waits in are Invalid (ADR 0219)
         //   + target (attempt ref or call/branch)
         //   + Next::{Final, RetryAt, Redeliver{queue_expires_at}, Stop{pending_outcome}, StopAndRetryAt}; which a reason
         //   takes is ADR 0104's table (AttemptLost/Fail of an attempt: Final, RetryAt, Redeliver; QueueExpired,
         //   WaitExpired, Fail of a call: Final, RetryAt for a call that has claimed no attempt; AttemptTimedOut,
-        //   ProgressMissed: Stop, StopAndRetryAt; StopGraceExpired, Deadline: Final); any other pair is Invalid
+        //   ProgressMissed: Stop, StopAndRetryAt; QueueReselected: Final; StopGraceExpired, Deadline: Final); any other pair is Invalid
         // Next::Stop / StopAndRetryAt put a running attempt into stopping (§11.10); a StopGrace entry is added
         // if the call's stored stop_grace is set. Ends of non-current attempts never trigger a retry decision or
         // redelivery; after ANY attempt end, if the branch has a pending outcome and no live attempt remains,
@@ -205,7 +209,7 @@ pub trait Backend: Send + Sync + 'static {
         // returns entries with expires_at ≤ now, hiding them for claim_ttl (visibility timeout); idempotent by claim_id within kind, so a reaper can repeat it after a lost answer
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()>;
         // gives up a live claim: the entries it still holds are due at once
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()>;   // remove without action
+    async fn ack_expired(&self, kind: ExpiryKind, claim_id: &ClaimId, ids: &[ExpiryId]) -> Result<()>;   // remove without action, for the claim that holds the entries
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
 
     // ── notifications (§22.4) ─────────────────────────────────────────────
@@ -312,7 +316,7 @@ Transitions that change call state, a transition that ends a branch of a Broadca
 
 - `claim_expired(claim_id, kind, batch, claim_ttl)` atomically selects up to `batch` entries with `expires_at ≤ now` and re-schedules each to `now + claim_ttl` (hidden while being processed). It returns `Expired{id, kind, subject}`. The kind fixes what the subject is: a node (`NodeLease`), a call (`Dispatch`, `Wait`, `CallDeadline`, `StreamIdle`), a call/branch (`RetryDue`) or an attempt (`AttemptLease`, `AttemptTimeout`, `Progress`, `StopGrace`, and `Queue`, whose invocation is identified by its attempt).
 - `claim_expired(claim_id, kind, batch, claim_ttl)` is the one claim of due entries, and a reaper may repeat and give it up. It is idempotent by `claim_id` within `kind`: while the claim's hold lasts a replay returns the entries the claim still holds (not those acknowledged, removed by their transition, moved, or claimed by another claim since) and changes nothing, so the hold stays where the first claim put it; a claim whose hold has lapsed is no claim and the id claims afresh; a replay with another `batch` or `claim_ttl` is `Invalid` and writes nothing. `release_expired(kind, claim_id)` makes the entries the live claim still holds due at once and forgets the claim; an unknown, lapsed or released claim changes nothing (ADR 0197) [SD].
-- The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on). `ack_expired` removes an entry only while the claim that hid it still holds it: an entry a transition moved or created again since the claim (a progress report, the next backoff) is left where that put it, because its subject still needs it (ADR 0123) [SD].
+- The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on). `ack_expired(kind, claim_id, ids)` removes an entry only while that claim is the entry's holder, the claim that hid it: an entry a transition moved or created again since the claim (a progress report, the next backoff, a reselection) has no holder and is left where that put it, because its subject still needs it, and so is an entry another claim took after the hold lapsed; an acknowledgement by a claim that is not the holder is `Ok` and changes nothing, as does that of an unknown id or of an entry nobody claimed (ADR 0123, ADR 0197) [SD].
 - A reaper pass starts handling an entry only within half of `claim_ttl` after the claim was first sent, by the node's monotonic clock (a repeat counts from the first send); the entries it has no time left for come due again after the hold, for any node's next pass, neither acknowledged nor lost (ADR 0123) [SD].
 - If a node dies mid-processing, the entry reappears after `claim_ttl` [SD: 30 s] and another node handles it. Transitions are idempotent/stale-checked, so double handling is harmless.
 

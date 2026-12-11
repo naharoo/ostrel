@@ -168,22 +168,33 @@ pub(crate) fn released(reply: Value) -> Result<()> {
     reply.finish()
 }
 
-/// Removing entries of one kind by their ids, whether claimed or not. Ids of no entry of the kind change nothing.
+/// Removing entries of one kind by their ids, on behalf of the claim that holds them. Ids of no entry of the kind,
+/// and entries another claim holds or nobody claimed, change nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ExpiryAck<'a> {
     kind: ExpiryKind,
+    claim_id: &'a ClaimId,
     ids: &'a [ExpiryId],
 }
 
 impl<'a> ExpiryAck<'a> {
     /// None for no ids, which has nothing to remove.
-    pub(crate) fn new(kind: ExpiryKind, ids: &'a [ExpiryId]) -> Option<Self> {
-        (!ids.is_empty()).then_some(Self { kind, ids })
+    pub(crate) fn new(
+        kind: ExpiryKind,
+        claim_id: &'a ClaimId,
+        ids: &'a [ExpiryId],
+    ) -> Option<Self> {
+        (!ids.is_empty()).then_some(Self {
+            kind,
+            claim_id,
+            ids,
+        })
     }
 
     pub(crate) fn args(&self) -> ScriptArgs {
         ScriptArgs::new()
             .text(self.kind.name())
+            .text(self.claim_id.as_str())
             .list(self.ids.iter())
     }
 }

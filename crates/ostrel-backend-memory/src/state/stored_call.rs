@@ -81,6 +81,15 @@ pub(crate) enum Waited {
     Replayed,
 }
 
+/// Why an invocation cannot be reselected whatever Backend time it is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ReselectRefusal {
+    #[error("the invocation waits in the unassigned queue, which belongs to no group")]
+    Unassigned,
+    #[error("the invocation already waits in the queue of group {group}")]
+    SameGroup { group: GroupName },
+}
+
 /// The queue of the group a queued invocation waits in, and when its queue expiry comes.
 #[derive(Debug, Clone)]
 struct QueuePlace {
@@ -290,6 +299,7 @@ impl StoredCall {
             outcome: None,
             attempts: Vec::new(),
             queued_group: None,
+            passed_over: Vec::new(),
         };
         Self {
             admitted,
@@ -577,6 +587,7 @@ impl StoredCall {
         self.waiting = None;
         self.retry_due = None;
         self.branch.current_attempt = attempt;
+        self.branch.passed_over.clear();
         self.begun = attempt.get();
         self.branch.state = CallState::Queued;
         self.queued_in = Some(QueuePlace {
@@ -718,11 +729,13 @@ impl StoredCall {
     /// Sends the call to `BACKOFF` with its next attempt due at `at`: the attempt that ended, or never started,
     /// is followed by the next number.
     fn back_off(&mut self, at: Ts, retried_after: Outcome, effects: &mut CallEffects) {
-        self.latest_led_to = LedTo::Retry {
-            outcome: retried_after,
-        };
         self.waiting = None;
         self.branch.current_attempt = following(self.branch.current_attempt);
+        self.latest_led_to = LedTo::Retry {
+            outcome: retried_after,
+            attempt: self.branch.current_attempt,
+            at,
+        };
         self.branch.retries += 1;
         self.branch.state = CallState::Backoff;
         self.retry_due = Some(at);
@@ -778,6 +791,58 @@ impl StoredCall {
             .filter(|_| *attempt_ref == self.current_attempt())?;
         (place.expires_at <= now && now < self.admitted.deadline).then_some(())?;
         Some(self.end_unclaimed(source, next, now))
+    }
+
+    /// Moves the invocation of the call's current attempt from the queue of its group to the queue of `group`,
+    /// once its queue expiry has come and the deadline has not. One that has moved on, or whose expiry has not come
+    /// (a reselection sent again finds the new expiry not come), is stale; one waiting in the unassigned queue, or
+    /// still in `group` at its expiry, refuses.
+    pub(crate) fn reselect(
+        &mut self,
+        attempt_ref: &AttemptRef,
+        group: &GroupName,
+        queue_expires_at: Ts,
+        now: Ts,
+    ) -> Result<Option<CallEffects>, ReselectRefusal> {
+        let Some(place) = self
+            .queued_in
+            .as_ref()
+            .filter(|_| self.branch.state == CallState::Queued)
+            .filter(|_| *attempt_ref == self.current_attempt())
+        else {
+            return Ok(None);
+        };
+        if !(place.expires_at <= now && now < self.admitted.deadline) {
+            return Ok(None);
+        }
+        let QueueGroup::Group(left) = &place.group else {
+            return Err(ReselectRefusal::Unassigned);
+        };
+        if left == group {
+            return Err(ReselectRefusal::SameGroup {
+                group: group.clone(),
+            });
+        }
+        let left = left.clone();
+        let dequeued = self.take_queued();
+        self.branch.passed_over.push(left);
+        self.queued_in = Some(QueuePlace {
+            group: QueueGroup::Group(group.clone()),
+            expires_at: queue_expires_at,
+        });
+        Ok(Some(CallEffects {
+            dequeued,
+            enqueue: Some(Enqueue {
+                invocation: QueuedInvocation {
+                    op: self.admitted.op.clone(),
+                    group: QueueGroup::Group(group.clone()),
+                    attempt_ref: self.current_attempt(),
+                },
+                expires_at: queue_expires_at,
+                enqueued_at: now,
+            }),
+            ..CallEffects::default()
+        }))
     }
 
     fn complete(
@@ -1107,7 +1172,7 @@ impl StoredCall {
 
     /// Fails the call's unclaimed `attempt`, which the failing party read as the current one. It applies once: to
     /// the current attempt of a call with nothing running or queued, whose wait if it waits has ended unless the
-    /// failure is `INCOMPLETE`, before the deadline, whose own handling decides from then on.
+    /// failure is `INCOMPLETE`, whose retry if it backs off is due, before the deadline, whose own handling decides from then on.
     pub(crate) fn fail_unclaimed(
         &mut self,
         attempt: AttemptNumber,
@@ -1125,6 +1190,7 @@ impl StoredCall {
         let applies = unclaimed
             && !waiting_still
             && self.branch.current_attempt == attempt
+            && !self.retry_is_pending(now)
             && now < self.admitted.deadline;
         applies.then_some(())?;
         self.fail(source, next, now)

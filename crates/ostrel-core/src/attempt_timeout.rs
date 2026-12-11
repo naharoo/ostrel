@@ -1,7 +1,7 @@
 //! The end of the time an attempt may run.
 
 use ostrel_backend::types::{
-    ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::AttemptRef;
@@ -33,11 +33,12 @@ pub enum TimedOutAttempt {
 pub async fn stop_timed_out_attempt(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
 ) -> Result<TimedOutAttempt, BackendError> {
     let Some(record) = backend.call(&attempt.call_id).await? else {
-        return acknowledge(backend, entry).await;
+        return acknowledge(backend, entry, claim_id).await;
     };
     let timed_out = Outcome {
         code: OutcomeCode::DeadlineExceeded.into(),
@@ -65,15 +66,20 @@ pub async fn stop_timed_out_attempt(
             TimedOutAttempt::Stopped
         });
     }
-    acknowledge(backend, entry).await
+    acknowledge(backend, entry, claim_id).await
 }
 
 async fn acknowledge(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
 ) -> Result<TimedOutAttempt, BackendError> {
     backend
-        .ack_expired(ExpiryKind::AttemptTimeout, std::slice::from_ref(entry))
+        .ack_expired(
+            ExpiryKind::AttemptTimeout,
+            claim_id,
+            std::slice::from_ref(entry),
+        )
         .await?;
     Ok(TimedOutAttempt::Stale)
 }

@@ -744,6 +744,7 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         outcome: None,
         attempts: Vec::new(),
         queued_group: Some(group(name)),
+        passed_over: Vec::new(),
     };
     let record = fleet.record(backend).await?;
     assert_eq!(record.state, CallState::Queued);

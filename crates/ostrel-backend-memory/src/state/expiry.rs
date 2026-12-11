@@ -35,10 +35,8 @@ struct ExpiryIndex {
 struct Scheduled {
     due_at: Ts,
     entry: Expired,
-    /// Whether a claim hides the entry and nothing has moved it since: only then does an acknowledgement
-    /// remove it.
-    claimed: bool,
-    /// The repeatable claim that hides the entry, if one does: only that claim may return or release it.
+    /// The claim that hides the entry and that nothing has moved the entry since: only that claim may return,
+    /// release or acknowledge it. Scheduling the entry again leaves it without one.
     holder: Option<ClaimId>,
 }
 
@@ -53,17 +51,15 @@ impl ExpiryIndex {
         self.insert(Scheduled {
             due_at,
             entry,
-            claimed: false,
             holder: None,
         });
     }
 
-    fn hide_until(&mut self, entry: Expired, hidden_until: Ts, holder: Option<ClaimId>) {
+    fn hide_until(&mut self, entry: Expired, hidden_until: Ts, holder: ClaimId) {
         self.insert(Scheduled {
             due_at: hidden_until,
             entry,
-            claimed: true,
-            holder,
+            holder: Some(holder),
         });
     }
 
@@ -71,7 +67,7 @@ impl ExpiryIndex {
         self.by_due
             .iter()
             .filter_map(|(_, id)| self.entries.get(id))
-            .filter(|scheduled| scheduled.claimed && scheduled.holder.as_ref() == Some(holder))
+            .filter(|scheduled| scheduled.holder.as_ref() == Some(holder))
             .map(|scheduled| scheduled.entry.clone())
             .collect()
     }
@@ -112,15 +108,16 @@ impl ExpiryState {
         }
     }
 
-    /// Removes the claimed entries of `kind` with these ids whose subjects need no action. An entry that was
-    /// moved or created again since its claim is left where that put it, and so is an unknown id.
-    pub(crate) fn ack(&mut self, kind: ExpiryKind, ids: &[ExpiryId]) {
+    /// Removes the entries of `kind` with these ids that the claim `claim_id` holds and whose subjects need no
+    /// action. An entry that was moved or created again since the claim, or that another claim holds, is left
+    /// where it is, and so is an unknown id.
+    pub(crate) fn ack(&mut self, kind: ExpiryKind, claim_id: &ClaimId, ids: &[ExpiryId]) {
         if let Some(index) = self.indexes.get_mut(&kind) {
             for id in ids {
                 if index
                     .entries
                     .get(id)
-                    .is_some_and(|scheduled| scheduled.claimed)
+                    .is_some_and(|scheduled| scheduled.holder.as_ref() == Some(claim_id))
                 {
                     index.remove(id);
                 }
@@ -170,7 +167,7 @@ impl ExpiryState {
             Some(index) => {
                 let entries = index.due_at_most(now, batch);
                 for entry in &entries {
-                    index.hide_until(entry.clone(), hidden_until, Some(key.1.clone()));
+                    index.hide_until(entry.clone(), hidden_until, key.1.clone());
                 }
                 entries
             }

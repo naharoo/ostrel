@@ -68,6 +68,11 @@ impl Queued {
             .is_none_or(|allowed| allowed.contains(group))
     }
 
+    /// Whether the invocation is kept from `session` alone: another registration of `group` may take it now.
+    fn is_kept_from(&self, session: &SessionId, group: &GroupName, now: Ts) -> bool {
+        self.expires_at > now && self.allows(group) && self.is_avoided_by(session, now)
+    }
+
     fn is_avoided_by(&self, session: &SessionId, now: Ts) -> bool {
         self.avoid.as_ref() == Some(session)
             && due_after(self.enqueued_at, AVOIDING).is_some_and(|until| now < until)
@@ -197,6 +202,9 @@ impl QueuesState {
                 scan.head = Some(head.clone());
                 return Some(head);
             }
+            if queued.is_kept_from(taker.session, taker.group, taker.now) {
+                scan.kept_from_the_session = true;
+            }
             scan.pass(queued.order)?;
         }
     }
@@ -274,6 +282,8 @@ struct QueueScan {
     passed: u32,
     head: Option<Head>,
     reading: Reading,
+    /// Whether the scan met an invocation that only the claimer's Session is kept from.
+    kept_from_the_session: bool,
 }
 
 impl QueueScan {
@@ -289,6 +299,7 @@ impl QueueScan {
             passed: 0,
             head: None,
             reading,
+            kept_from_the_session: false,
         }
     }
 
@@ -328,6 +339,11 @@ impl Sweep {
         self.scans
             .entry(key.clone())
             .or_insert_with(|| QueueScan::begin(position))
+    }
+
+    /// Whether some queue the claim read held an invocation that only the claimer's Session is kept from.
+    pub(crate) fn met_an_invocation_kept_from_the_session(&self) -> bool {
+        self.scans.values().any(|scan| scan.kept_from_the_session)
     }
 
     fn consumed(&mut self, key: &QueueKey, order: u64) {

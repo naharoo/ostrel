@@ -11,11 +11,14 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
-use ostrel_e2e::cluster::Cluster;
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::RetrySpec;
+use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::Jitter;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, CallState as WireState, Executed as WireExecuted, InvokeClientFrame,
     InvokeServerFrame, OutcomeCode as WireCode, invoke_client_frame,
@@ -27,6 +30,7 @@ use prost::Message as _;
 use crate::support::{
     FIRST_BACKOFF, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with, create_call,
     final_of, outcome_of, past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, triple,
+    until_logged,
 };
 
 /// How far the first advance goes: half a minute under the least the first retry waits (half of the backoff,
@@ -135,7 +139,7 @@ async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcom
 -> Test {
     let cluster = cluster_with(retrying(
         1,
-        ostrel_e2e::config_options::RetrySpec {
+        RetrySpec {
             prefer_different_responder: Some(false),
             ..retry_policy()
         },
@@ -305,5 +309,116 @@ async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_
     assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
     assert_eq!(ended.attempts, 2);
     responder.exactly(&started, 2).await?;
+    Ok(())
+}
+
+/// A reaper interval no scenario's real time reaches, so that only a timer of the node can dispatch a retry.
+const A_REAPER_INTERVAL_OUT_OF_REACH: Duration = Duration::from_hours(1);
+
+/// The grace a retry timer waits after its retry's instant.
+const RETRY_TIMER_GRACE: Duration = Duration::from_millis(100);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_is_dispatched_at_its_instant_plus_the_grace_though_the_reaper_would_come_an_hour_later()
+-> Test {
+    let cluster = cluster_with(ClusterOptions {
+        timing: Timing {
+            reaper_interval: A_REAPER_INTERVAL_OUT_OF_REACH,
+            ..Timing::default()
+        },
+        ..retrying(
+            1,
+            RetrySpec {
+                jitter: Jitter::None,
+                ..retry_policy()
+            },
+        )
+    })
+    .await?;
+    let caller = cluster.client(0).await?;
+    let order = Behaviour::Answer.order_id("at-its-instant");
+    let started = format!("started {order}");
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    until_in(&cluster, call_id, WireState::Backoff).await?;
+    let responder = cluster.responder(0, "warehouse", 1)?;
+    cluster.until_serving(&caller).await?;
+    cluster.until_credits_advertised(Orders::CREATE, 1).await?;
+
+    cluster
+        .advance_clock(FIRST_BACKOFF + RETRY_TIMER_GRACE)
+        .await?;
+    let completion = bounded(
+        "the call ending at the retry's instant plus the grace",
+        GRACE,
+        handle.result(),
+    )
+    .await?;
+
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
+    );
+    let status = recorded(&cluster, 0, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 2);
+    responder.exactly(&started, 1).await?;
+    Ok(())
+}
+
+/// Far beyond what any scenario waits, so that only a notification can bring a registration to a queued call.
+const POLL_FAR_AWAY: Duration = Duration::from_mins(10);
+
+/// Both responders are idle with credits when the retry is queued, the Backend keeps it from the Session that
+/// failed it, and the node's wake lands on that Session's registration first: it takes nothing and must pass the
+/// wake on, because neither the poll nor a reaper comes within the scenario.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_that_avoids_the_session_the_wake_reached_is_taken_by_the_idle_responder_of_another()
+-> Test {
+    let mut options = retrying(1, retry_policy());
+    options.timing.poll_interval = POLL_FAR_AWAY;
+    options.timing.reaper_interval = A_REAPER_INTERVAL_OUT_OF_REACH;
+    options.extra = Extra {
+        log_level: Some("debug".to_owned()),
+        ..options.extra
+    };
+    let cluster = cluster_with(options).await?;
+    let first = cluster.responder(0, "warehouse", 1)?;
+    let second = cluster.responder(0, "warehouse", 1)?;
+    let caller = cluster.client(0).await?;
+    cluster.until_credits_advertised(Orders::CREATE, 2).await?;
+    let registered = cluster.redis.registered_ids(Orders::CREATE).await?;
+    for reg_id in &registered {
+        until_logged(
+            &cluster,
+            0,
+            "the queue watch of a registration being open on its node (else it polls, ten minutes away)",
+            "a registration's queue watch is open",
+            "reg_id",
+            reg_id,
+        )
+        .await?;
+    }
+    let order = Behaviour::PanicOnFirstAttempt("first".to_owned()).order_id("wake-passed-on");
+    let started = format!("started {order}");
+
+    let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
+    let call_id = handle.call_id();
+    until_in(&cluster, call_id, WireState::Backoff).await?;
+    cluster.until_credits_advertised(Orders::CREATE, 2).await?;
+    cluster.advance_clock(FIRST_BACKOFF).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+
+    assert!(
+        matches!(completion, Completion::Response(_)),
+        "{completion:?}"
+    );
+    let status = recorded(&cluster, 0, call_id).await?;
+    let ended = outcome_of(&status)?;
+    assert_eq!(triple(ended), (WireCode::Ok, WireExecuted::Yes, ""));
+    assert_eq!(ended.attempts, 2);
+    first.exactly(&started, 1).await?;
+    second.exactly(&started, 1).await?;
     Ok(())
 }

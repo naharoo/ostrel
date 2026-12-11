@@ -253,9 +253,14 @@ async fn the_deadline_of_an_unknown_call_acknowledges_its_entry() {
         .expect("an admitted call has a deadline entry");
     let gone = CallId::generate();
 
-    let reached = deadline_due(&fixture.backend, &entry, gone)
-        .await
-        .expect("the deadline has nothing to do");
+    let reached = deadline_due(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        gone,
+    )
+    .await
+    .expect("the deadline has nothing to do");
 
     assert_eq!(reached, DeadlineReached::Stale);
     assert_eq!(
@@ -281,9 +286,14 @@ async fn the_deadline_entry_of_a_call_that_took_the_transition_is_left_to_it() {
         .advance(PAST_THE_DEADLINE)
         .expect("the test clock stays in range");
 
-    let reached = deadline_due(&fixture.backend, &entry, fixture.call_id)
-        .await
-        .expect("the deadline ends the call");
+    let reached = deadline_due(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        fixture.call_id,
+    )
+    .await
+    .expect("the deadline ends the call");
 
     assert_eq!(reached, DeadlineReached::Applied);
     assert_eq!(

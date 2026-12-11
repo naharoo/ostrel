@@ -1,7 +1,7 @@
 //! The end of the time an attempt may go without reporting progress.
 
 use ostrel_backend::types::{
-    ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::AttemptRef;
@@ -32,11 +32,12 @@ pub enum SilentAttempt {
 pub async fn stop_silent_attempt(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
 ) -> Result<SilentAttempt, BackendError> {
     let Some(record) = backend.call(&attempt.call_id).await? else {
-        return acknowledge(backend, entry).await;
+        return acknowledge(backend, entry, claim_id).await;
     };
     let silent = Outcome {
         code: OutcomeCode::ResponderFailed.into(),
@@ -64,15 +65,16 @@ pub async fn stop_silent_attempt(
             SilentAttempt::Stopped
         });
     }
-    acknowledge(backend, entry).await
+    acknowledge(backend, entry, claim_id).await
 }
 
 async fn acknowledge(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
 ) -> Result<SilentAttempt, BackendError> {
     backend
-        .ack_expired(ExpiryKind::Progress, std::slice::from_ref(entry))
+        .ack_expired(ExpiryKind::Progress, claim_id, std::slice::from_ref(entry))
         .await?;
     Ok(SilentAttempt::Stale)
 }

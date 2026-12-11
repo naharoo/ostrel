@@ -58,6 +58,8 @@ fn led_to(mut row: Fields) -> Result<LedTo> {
                 outcome: outcome.ok_or_else(|| {
                     row.unexpected("the outcome of the attempt retried", &Value::Nil)
                 })?,
+                attempt: row.attempt_number()?,
+                at: row.ts()?,
             }
         }
         "redelivery" => LedTo::Redelivery {

@@ -8,7 +8,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::retrying::{
     SHORT_LEASE, accepted, attempt_moved, branch_of, claim_one, claimed_of, dispatch_attempt, fail,
-    led_to_by, lost, made_again, of_attempt, of_call, plain_call, queue_expired,
+    led_to_by, lost, made_again, number, of_attempt, of_call, plain_call, queue_expired,
     register_responder, retry_due_of, run_leased, standing, timed_out, wait_expired,
 };
 use super::samples::{
@@ -77,7 +77,9 @@ async fn a_retry_sent_again<F: BackendFactory>(factory: &F) -> Result<(), Confor
                     )]
                 ),
                 LedTo::Retry {
-                    outcome: retryable_error_ended()
+                    outcome: retryable_error_ended(),
+                    attempt: number(2),
+                    at: retry_at()
                 }
             )
         ),

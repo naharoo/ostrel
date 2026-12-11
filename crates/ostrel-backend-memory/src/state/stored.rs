@@ -4,7 +4,7 @@ use ostrel_backend::types::{
     AttemptRecord, CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, Moved,
     NewCall, Next, StoredResult,
 };
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Outcome};
 
 use super::call_effects::CallEffects;
@@ -12,7 +12,9 @@ use super::call_snapshot::CallSnapshot;
 use super::dedup::Settlement;
 use super::outcomes::ReportedResult;
 use super::stored_broadcast::StoredBroadcast;
-use super::stored_call::{AttemptEnd, AttemptStop, Observed, Renewal, Renewed, StoredCall, Waited};
+use super::stored_call::{
+    AttemptEnd, AttemptStop, Observed, Renewal, Renewed, ReselectRefusal, StoredCall, Waited,
+};
 
 /// A call as stored: a unicast call, which is its one branch, or a Broadcast, which has one branch per group.
 #[derive(Debug)]
@@ -214,6 +216,19 @@ impl Stored {
         match self {
             Self::Unicast(stored) => stored.expire_queued(attempt_ref, source, next, now),
             Self::Broadcast(stored) => stored.expire_queued(attempt_ref, source, next, now),
+        }
+    }
+
+    pub(crate) fn reselect(
+        &mut self,
+        attempt_ref: &AttemptRef,
+        group: &GroupName,
+        queue_expires_at: Ts,
+        now: Ts,
+    ) -> Result<Option<CallEffects>, ReselectRefusal> {
+        match self {
+            Self::Unicast(stored) => stored.reselect(attempt_ref, group, queue_expires_at, now),
+            Self::Broadcast(_) => Ok(None),
         }
     }
 

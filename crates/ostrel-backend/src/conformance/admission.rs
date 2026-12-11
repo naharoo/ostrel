@@ -19,6 +19,23 @@ use crate::{Backend, BackendError};
 const CLAIM_TTL: Duration = Duration::from_secs(30);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
+/// The one unicast branch of a call as `admit` stores it, not dispatched yet.
+fn admitted_branch() -> BranchRecord {
+    BranchRecord {
+        dispatched: Vec::new(),
+        branch: Branch::Unicast,
+        state: CallState::Admitted,
+        current_attempt: AttemptNumber::FIRST,
+        retries: 0,
+        redeliveries: 0,
+        pending_outcome: None,
+        outcome: None,
+        attempts: Vec::new(),
+        queued_group: None,
+        passed_over: Vec::new(),
+    }
+}
+
 /// A call as `admit` stores it: `ADMITTED`, with its one unicast branch not dispatched yet.
 fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
     CallRecord {
@@ -30,18 +47,7 @@ fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
         state: CallState::Admitted,
         cancel: None,
         collect: None,
-        branches: vec![BranchRecord {
-            dispatched: Vec::new(),
-            branch: Branch::Unicast,
-            state: CallState::Admitted,
-            current_attempt: AttemptNumber::FIRST,
-            retries: 0,
-            redeliveries: 0,
-            pending_outcome: None,
-            outcome: None,
-            attempts: Vec::new(),
-            queued_group: None,
-        }],
+        branches: vec![admitted_branch()],
         decided_outcome: None,
         progress: None,
         outcome: None,
@@ -262,16 +268,9 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
             state: CallState::Completed,
             outcome: Some(deadline_exceeded.clone()),
             branches: vec![BranchRecord {
-                dispatched: Vec::new(),
-                branch: Branch::Unicast,
                 state: CallState::Completed,
-                current_attempt: AttemptNumber::FIRST,
-                retries: 0,
-                redeliveries: 0,
-                pending_outcome: None,
                 outcome: Some(deadline_exceeded),
-                attempts: Vec::new(),
-                queued_group: None,
+                ..admitted_branch()
             }],
             expires_at: Some(later(call.deadline, RESULT_RETENTION)),
             ..admitted_record(&call, conformance_start())
