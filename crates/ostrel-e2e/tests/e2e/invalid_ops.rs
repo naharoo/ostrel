@@ -38,12 +38,9 @@ fn cancel_of(selector: cancel_request::Selector) -> CancelRequest {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_call_running_when_its_op_became_invalid_is_cancelled_read_and_attached_to_and_a_new_call_is_rejected()
--> Test {
-    let mut cluster = cluster_with(options(2)).await?;
-    let mut responder = cluster.responder(1, "warehouse", 3)?;
-    responder.until_ready(GRACE).await?;
+/// Pushes, as the admin who may force it, the revision that gives `Orders/Create` a timeout above the cap the
+/// last node of the scenario is started with, and waits until every node has read it.
+async fn push_the_longer_timeout(cluster: &ostrel_e2e::cluster::Cluster) -> Test {
     let revised = Contract::of(example_contract::DESCRIPTOR_SET)?.with_op_options(
         "Orders",
         "Create",
@@ -66,6 +63,29 @@ async fn a_call_running_when_its_op_became_invalid_is_cancelled_read_and_attache
             .await?;
         assert_eq!(read.status, 200, "node {node}: {:?}", read.body);
     }
+    Ok(())
+}
+
+/// Waits until `node` has marked exactly one op invalid.
+async fn until_one_op_is_invalid(cluster: &ostrel_e2e::cluster::Cluster, node: usize) -> Test {
+    until("the node marking the op invalid", GRACE, || async {
+        let text = cluster.node(node).metrics().await.ok()?;
+        metrics::sum(&metrics::parse(&text), "ostrel_registry_invalid_ops", &[])
+            .total_cmp(&1.0)
+            .is_eq()
+            .then_some(())
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_running_when_its_op_became_invalid_is_cancelled_read_and_attached_to_and_a_new_call_is_rejected()
+-> Test {
+    let mut cluster = cluster_with(options(2)).await?;
+    let mut responder = cluster.responder(1, "warehouse", 3)?;
+    responder.until_ready(GRACE).await?;
+    push_the_longer_timeout(&cluster).await?;
     let raw = cluster.raw_client(0).await?;
     let by_key = Behaviour::AfterCancelled("never".to_owned()).order_id("by-key");
     let by_id = Behaviour::AfterCancelled("never".to_owned()).order_id("by-id");
@@ -94,12 +114,7 @@ async fn a_call_running_when_its_op_became_invalid_is_cancelled_read_and_attache
             ..ConfigOptions::default()
         })
         .await?;
-    until("the node marking the op invalid", GRACE, || async {
-        let text = cluster.node(invalid).metrics().await.ok()?;
-        (metrics::sum(&metrics::parse(&text), "ostrel_registry_invalid_ops", &[]) == 1.0)
-            .then_some(())
-    })
-    .await?;
+    until_one_op_is_invalid(&cluster, invalid).await?;
     let hosting = cluster.raw_client(invalid).await?;
 
     let mut rejected = hosting.invoke();
