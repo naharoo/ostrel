@@ -120,6 +120,26 @@ async fn a_stop_notice_published_while_the_node_is_resubscribing_is_lost_and_the
     Ok(())
 }
 
+/// Publishes a change of the contracts after everything else and waits for the node to report it: the hub reads
+/// its pub/sub connection in order, so what was published before it is in the subscriptions' inboxes by then.
+async fn until_the_hub_has_read_all_that_was_published(
+    cluster: &Cluster,
+    interventions: &Interventions,
+    launch: &str,
+) -> Test {
+    let [contracts] =
+        <[String; 1]>::try_from(cluster.redis.subscribed_channels(CONTRACTS_CHANNEL).await?)
+            .map_err(|listed| format!("one channel of the contracts was expected: {listed:?}"))?;
+    cluster
+        .redis
+        .publish_repeatedly(&contracts, &stop_notice::contracts_changed(SENTINEL_SEQ), 1)
+        .await?;
+    interventions
+        .until_acknowledged(launch, &format!("reached ContractsChanged {SENTINEL_SEQ}"))
+        .await?;
+    Ok(())
+}
+
 /// The node's inbox for its own channel is held while the call is cancelled and then more stop notices than the
 /// inbox holds are published for calls no node runs: the notice of the cancel, the oldest, is dropped by the
 /// inbox. The subscription reports each notice it then delivers, so the scenario reads that the newest notice
@@ -185,16 +205,7 @@ async fn a_stop_notice_the_inbox_dropped_when_it_overflowed_is_lost_and_the_next
             .publish_repeatedly(channel, &stop_notice::payload(&newest, "the newest"), 1)
             .await?;
     }
-    let [contracts] =
-        <[String; 1]>::try_from(cluster.redis.subscribed_channels(CONTRACTS_CHANNEL).await?)
-            .map_err(|listed| format!("one channel of the contracts was expected: {listed:?}"))?;
-    cluster
-        .redis
-        .publish_repeatedly(&contracts, &stop_notice::contracts_changed(SENTINEL_SEQ), 1)
-        .await?;
-    interventions
-        .until_acknowledged(&launch, &format!("reached ContractsChanged {SENTINEL_SEQ}"))
-        .await?;
+    until_the_hub_has_read_all_that_was_published(&cluster, &interventions, &launch).await?;
     interventions.release_delivery(&launch)?;
     interventions
         .until_acknowledged(&launch, &format!("reached CancelAttempt {newest}"))
