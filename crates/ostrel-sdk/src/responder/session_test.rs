@@ -3498,3 +3498,301 @@ async fn a_registrations_own_value_of_a_label_wins_over_the_one_of_the_whole_res
         )
     );
 }
+
+mod on_a_time_source {
+    use super::*;
+    use crate::manual_time::ManualTime;
+    use crate::responder::test_support::serving_on;
+    use crate::time::{Moment, waits};
+
+    fn secs(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    /// A `Welcome` whose lease is `lease`, with the heartbeat the other tests have.
+    fn welcome_with_lease(lease: Duration) -> wire::Welcome {
+        wire::Welcome {
+            lease_ttl: Some(lease.try_into().expect("a duration")),
+            ..welcome()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_heartbeat_is_written_when_the_source_reaches_the_interval_the_node_named_and_the_next_one_interval_later()
+     {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let _running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut session = node.session().await;
+        session.established().await;
+        within_real_time(
+            "the heartbeat asleep",
+            manual.until_asleep(waits::SESSION_HEARTBEAT, 1),
+        )
+        .await;
+        assert_eq!(
+            manual.due(waits::SESSION_HEARTBEAT),
+            vec![Moment::START + HEARTBEAT_INTERVAL]
+        );
+
+        manual.advance(HEARTBEAT_INTERVAL - Duration::from_nanos(1));
+        settled().await;
+        assert_eq!(session.written(), Vec::new(), "not before the interval");
+        manual.advance(Duration::from_nanos(1));
+        let heartbeat = within_real_time("the heartbeat", session.heartbeat()).await;
+
+        assert_eq!(heartbeat, wire::Heartbeat::default());
+        within_real_time(
+            "the next heartbeat asleep",
+            manual.until_asleep(waits::SESSION_HEARTBEAT, 1),
+        )
+        .await;
+        assert_eq!(
+            manual.due(waits::SESSION_HEARTBEAT),
+            vec![Moment::START + HEARTBEAT_INTERVAL * 2]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_silent_for_the_whole_lease_ends_the_session_at_the_heartbeat_that_reads_it_and_the_responder_reconnects()
+     {
+        let (logs, _logging) = captured();
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let _running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut first = node.session().await;
+        first
+            .established_with(welcome_with_lease(HEARTBEAT_INTERVAL))
+            .await;
+        within_real_time(
+            "the heartbeat asleep",
+            manual.until_asleep(waits::SESSION_HEARTBEAT, 1),
+        )
+        .await;
+
+        manual.advance(HEARTBEAT_INTERVAL);
+        within_real_time(
+            "the reconnect wait asleep",
+            manual.until_asleep(waits::RECONNECT_BACKOFF, 1),
+        )
+        .await;
+
+        assert!(logs.text().contains("the node sent no frame for 10s, so it is gone"));
+        assert!(first.closed_by_the_sdk().await);
+        manual.advance(Duration::from_millis(100));
+        let mut second = within_real_time("a new session", node.session()).await;
+        assert_eq!(second.hello().await.protocol, "ostrel.gateway.v1");
+    }
+
+    #[tokio::test]
+    async fn a_node_silent_for_a_nanosecond_less_than_the_lease_keeps_its_session() {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut session = node.session().await;
+        session
+            .established_with(welcome_with_lease(
+                HEARTBEAT_INTERVAL + Duration::from_nanos(1),
+            ))
+            .await;
+        within_real_time(
+            "the heartbeat asleep",
+            manual.until_asleep(waits::SESSION_HEARTBEAT, 1),
+        )
+        .await;
+
+        manual.advance(HEARTBEAT_INTERVAL);
+        let heartbeat = within_real_time("the heartbeat", session.heartbeat()).await;
+
+        assert_eq!(heartbeat, wire::Heartbeat::default());
+        assert!(running.is_serving());
+        assert_eq!(manual.asleep(waits::RECONNECT_BACKOFF), 0);
+    }
+
+    #[tokio::test]
+    async fn a_session_the_node_refuses_to_open_is_tried_again_when_the_source_reaches_the_backoff() {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        node.refuses(Status::unavailable("restarting"));
+        let _running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        within_real_time(
+            "the reconnect wait asleep",
+            manual.until_asleep(waits::RECONNECT_BACKOFF, 1),
+        )
+        .await;
+        assert_eq!(
+            manual.due(waits::RECONNECT_BACKOFF),
+            vec![Moment::START + Duration::from_millis(100)]
+        );
+
+        manual.advance(Duration::from_millis(100));
+        let mut session = within_real_time("a session", node.session()).await;
+
+        assert_eq!(session.hello().await.protocol, "ostrel.gateway.v1");
+    }
+
+    #[tokio::test]
+    async fn the_deadline_reaches_the_handler_when_the_source_reaches_the_time_the_attempt_had_left() {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let _running = running(serving_on(
+            &node,
+            handlers(vec![answering_why_it_was_stopped()]),
+            manual.time(),
+        ));
+        let mut session = node.session().await;
+        session.established_with(welcome_with_lease(secs(3_600))).await;
+        session.send(invocation(CALL, 1, CREATE, b"")).await;
+        within_real_time(
+            "the deadline of the handler asleep",
+            manual.until_asleep(waits::HANDLER_DEADLINE, 1),
+        )
+        .await;
+        assert_eq!(
+            manual.due(waits::HANDLER_DEADLINE),
+            vec![Moment::START + secs(30)]
+        );
+
+        manual.advance(secs(30) - Duration::from_nanos(1));
+        settled().await;
+        assert!(
+            session
+                .written()
+                .iter()
+                .all(|frame| !matches!(frame, client::Frame::Result(_))),
+            "no result before the deadline"
+        );
+        manual.advance(Duration::from_nanos(1));
+        let result =
+            within_real_time("the result", session.result_acking_heartbeats()).await;
+
+        assert_eq!(payload_of(&result), b"the attempt's deadline passed");
+    }
+
+    #[tokio::test]
+    async fn a_second_progress_report_is_sent_when_the_source_reaches_the_gap_after_the_first() {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let progressing = handler(CREATE, |ctx, _payload| async move {
+            ctx.progress(Some(10), "one");
+            tokio::task::yield_now().await;
+            ctx.progress(Some(20), "two");
+            std::future::pending().await
+        });
+        let _running = running(serving_on(&node, handlers(vec![progressing]), manual.time()));
+        let mut session = node.session().await;
+        session.established_with(welcome_with_lease(secs(3_600))).await;
+
+        session.send(invocation(CALL, 1, CREATE, b"")).await;
+        let first = within_real_time("the first progress", session.heartbeat()).await;
+        assert_eq!(
+            first.in_flight[0].progress.as_ref().map(|progress| progress.message.as_str()),
+            Some("one")
+        );
+        within_real_time(
+            "the progress gap asleep",
+            manual.until_asleep(waits::SESSION_PROGRESS, 1),
+        )
+        .await;
+        assert_eq!(
+            manual.due(waits::SESSION_PROGRESS),
+            vec![Moment::START + secs(1)]
+        );
+
+        manual.advance(secs(1) - Duration::from_nanos(1));
+        settled().await;
+        assert_eq!(session.written(), Vec::new(), "not before the gap");
+        manual.advance(Duration::from_nanos(1));
+        let second = within_real_time("the second progress", session.heartbeat()).await;
+
+        assert_eq!(
+            second.in_flight[0].progress.as_ref().map(|progress| progress.message.as_str()),
+            Some("two")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_handlers_still_running_are_reported_failed_when_the_source_reaches_the_drain_timeout() {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let gate = Arc::new(Semaphore::new(0));
+        let running = running(
+            serving_on(&node, handlers(vec![gated(&gate)]), manual.time())
+                .drain_timeout(secs(60)),
+        );
+        let mut session = node.session().await;
+        session.established_with(welcome_with_lease(secs(3_600))).await;
+        session.send(invocation(CALL, 1, CREATE, b"one")).await;
+        settled().await;
+
+        running.shut_down();
+        session.drain().await;
+        within_real_time(
+            "the drain timeout asleep",
+            manual.until_asleep(waits::SESSION_DRAIN, 1),
+        )
+        .await;
+        assert_eq!(manual.due(waits::SESSION_DRAIN), vec![Moment::START + secs(60)]);
+        manual.advance(secs(60) - Duration::from_nanos(1));
+        settled().await;
+        assert!(
+            session
+                .written()
+                .iter()
+                .all(|frame| !matches!(frame, client::Frame::Result(_))),
+            "no result before the drain timeout"
+        );
+        manual.advance(Duration::from_nanos(1));
+        let result =
+            within_real_time("the result", session.result_acking_heartbeats()).await;
+
+        assert_eq!(failure_of(&result).detail_code, "DRAIN_TIMEOUT");
+        drop(running);
+    }
+
+    #[tokio::test]
+    async fn a_drained_responder_returns_when_the_source_reaches_the_settle_grace_after_its_last_frames() {
+        let manual = ManualTime::new();
+        let node = FakeNode::new();
+        let running = running(serving_on(
+            &node,
+            handlers(vec![echoing(CREATE)]),
+            manual.time(),
+        ));
+        let mut session = node.session().await;
+        session.established_with(welcome_with_lease(secs(3_600))).await;
+        running.shut_down();
+        session.drain().await;
+        session.deregister().await;
+        within_real_time(
+            "the settle grace asleep",
+            manual.until_asleep(waits::SESSION_SETTLE, 1),
+        )
+        .await;
+        assert_eq!(manual.due(waits::SESSION_SETTLE), vec![Moment::START + secs(2)]);
+
+        manual.advance(secs(2) - Duration::from_nanos(1));
+        settled().await;
+        assert!(running.is_serving());
+        manual.advance(Duration::from_nanos(1));
+
+        assert_eq!(within_real_time("the responder ended", running.ended()).await, Ok(()));
+        drop(session);
+    }
+}

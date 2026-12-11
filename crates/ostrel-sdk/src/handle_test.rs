@@ -1515,3 +1515,78 @@ fn a_progress_observer_nobody_gave_a_function_drops_every_report() {
     let mut observe = observer.observer();
     observe(report(10, "reading"));
 }
+
+mod on_a_time_source {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::manual_time::{ManualTime, poll_now};
+    use crate::time::{Moment, Time, waits};
+
+    fn gateway_on(fake: &Arc<FakeGateway>, backoff: ReconnectBackoff, time: Time) -> Arc<Gateway> {
+        Arc::new(
+            Gateway::new(fake.rpcs(), tokens(), backoff, Arc::new(|| at(NOW))).with_time(time),
+        )
+    }
+
+    fn after(wait: Duration) -> ReconnectBackoff {
+        ReconnectBackoff::drawn_by(Arc::new(move |_window| wait))
+    }
+
+    #[tokio::test]
+    async fn a_re_attach_waits_its_backoff_on_the_source_and_attaches_when_the_source_reaches_it() {
+        let manual = ManualTime::new();
+        let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"the response"),
+        ])]);
+        let gateway = gateway_on(&fake, after(Duration::from_secs(4)), manual.time());
+        let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+        let mut result = pin!(handle.result());
+        manual
+            .driven_until_asleep(&mut result, waits::REATTACH_BACKOFF, 1)
+            .await;
+        assert_eq!(
+            manual.due(waits::REATTACH_BACKOFF),
+            vec![Moment::START + Duration::from_secs(4)]
+        );
+        assert_eq!(fake.attachments().len(), 0);
+
+        manual.advance(Duration::from_secs(4) - Duration::from_nanos(1));
+        assert!(poll_now(&mut result).is_pending());
+        assert_eq!(fake.attachments().len(), 0, "not attached before the backoff ended");
+        manual.advance(Duration::from_nanos(1));
+
+        assert_eq!(
+            poll_now(&mut result),
+            Poll::Ready(Completion::Response(b"the response".to_vec()))
+        );
+        assert_eq!(fake.attachments().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_re_attach_nobody_answers_ends_when_the_source_reaches_the_deadline_of_the_call() {
+        let manual = ManualTime::new();
+        let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::NeverAnswers]);
+        let gateway = gateway_on(&fake, no_wait(), manual.time());
+        let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+        let mut result = pin!(handle.result());
+        manual
+            .driven_until_asleep(&mut result, waits::REATTACH_DEADLINE, 1)
+            .await;
+        assert_eq!(
+            manual.due(waits::REATTACH_DEADLINE),
+            vec![Moment::START + Duration::from_secs(30)]
+        );
+
+        manual.advance(Duration::from_secs(30) - Duration::from_nanos(1));
+        assert!(poll_now(&mut result).is_pending());
+        manual.advance(Duration::from_nanos(1));
+
+        let Poll::Ready(Completion::Failed(failure)) = poll_now(&mut result) else {
+            panic!("the deadline passed on a re-attach nobody answered");
+        };
+        assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
+    }
+}

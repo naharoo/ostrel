@@ -32,6 +32,7 @@ use crate::responder::frames::Invoked;
 use crate::responder::handlers::{Handled, Handler, Handlers};
 use crate::responder::serve::{Serve, ServeError};
 use crate::test_support::{NOW, at, no_assertion};
+use crate::time::Time;
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
 
 pub(crate) const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f";
@@ -527,6 +528,31 @@ pub(crate) fn client_of(node: &Arc<FakeNode>, tokens: TokenSource) -> Client {
         ReconnectBackoff::drawn_by(Arc::new(|window| window)),
         Arc::new(|| at(NOW)),
     )))
+}
+
+/// [`client_of`] whose timers read `time`, the renewal of its tokens among them.
+pub(crate) fn client_on(node: &Arc<FakeNode>, tokens: TokenSource, time: Time) -> Client {
+    let credentials = Credentials::ClientSecret {
+        client_id: "billing-worker".parse::<ClientId>().expect("a client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+    };
+    Client::over(Arc::new(
+        Gateway::new(
+            node.rpcs(),
+            ClientTokens::new(credentials, tokens).with_time(&time),
+            ReconnectBackoff::drawn_by(Arc::new(|window| window)),
+            Arc::new(|| at(NOW)),
+        )
+        .with_time(time),
+    ))
+}
+
+/// [`serving`] on a client whose timers read `time`.
+pub(crate) fn serving_on(node: &Arc<FakeNode>, handlers: Handlers, time: Time) -> Serve {
+    client_on(node, issuing_tokens(), time)
+        .serve(handlers)
+        .group("billing")
+        .capacity(2)
 }
 
 /// A responder of `node` that serves `handlers` in the group `billing` with a capacity of two.

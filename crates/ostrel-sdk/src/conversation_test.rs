@@ -494,3 +494,88 @@ async fn a_final_frame_that_lists_branches_is_read_with_them_in_its_order() {
         ))
     );
 }
+
+mod on_a_time_source {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::manual_time::{ManualTime, poll_now};
+    use crate::time::{Moment, waits};
+
+    #[tokio::test]
+    async fn a_stream_that_carries_no_frame_is_broken_exactly_when_the_source_reaches_three_default_keepalive_intervals()
+     {
+        let manual = ManualTime::new();
+        let mut conversation = reading(then_silent(Vec::new())).timed(manual.time());
+        let mut read = pin!(conversation.read());
+        manual
+            .driven_until_asleep(&mut read, waits::KEEPALIVE_SILENCE, 1)
+            .await;
+        let silence = KEEPALIVE_INTERVAL * MISSED_KEEPALIVES;
+        assert_eq!(
+            manual.due(waits::KEEPALIVE_SILENCE),
+            vec![Moment::START + silence]
+        );
+
+        manual.advance(silence - Duration::from_nanos(1));
+        assert_eq!(poll_now(&mut read), Poll::Pending);
+        manual.advance(Duration::from_nanos(1));
+
+        assert_eq!(
+            poll_now(&mut read),
+            Poll::Ready(Err(Ended::Broken(StreamBroken::Silent {
+                without_a_frame: silence
+            })))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_frame_restarts_the_silence_from_the_moment_it_was_read() {
+        let manual = ManualTime::new();
+        let one_second = prost_types::Duration {
+            seconds: 1,
+            nanos: 0,
+        };
+        let mut conversation = reading(then_silent(vec![
+            accepted_every(call_id(), at(1_800_000_030), one_second),
+            keepalive(),
+        ]))
+        .timed(manual.time());
+        assert!(matches!(conversation.read().await, Ok(Read::Accepted(_))));
+        manual.advance(Duration::from_millis(2_500));
+        let mut read = pin!(conversation.read());
+        manual
+            .driven_until_asleep(&mut read, waits::KEEPALIVE_SILENCE, 1)
+            .await;
+
+        assert_eq!(
+            manual.due(waits::KEEPALIVE_SILENCE),
+            vec![Moment::START + Duration::from_millis(2_500) + Duration::from_secs(3)],
+            "the keepalive that was read at 2.5 s starts a silence of the three intervals Accepted named"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_detach_waits_for_the_gateway_to_close_the_stream_for_exactly_the_grace_and_then_returns() {
+        let manual = ManualTime::new();
+        let (detach, mut signals) = channel(1);
+        let conversation =
+            Conversation::new(then_silent(Vec::new()), detach).timed(manual.time());
+        let mut detaching = pin!(conversation.detach());
+        manual
+            .driven_until_asleep(&mut detaching, waits::DETACH_GRACE, 1)
+            .await;
+        assert_eq!(signals.try_recv(), Ok(()), "the gateway was told first");
+        assert_eq!(
+            manual.due(waits::DETACH_GRACE),
+            vec![Moment::START + DETACH_GRACE]
+        );
+
+        manual.advance(DETACH_GRACE - Duration::from_nanos(1));
+        assert_eq!(poll_now(&mut detaching), Poll::Pending);
+        manual.advance(Duration::from_nanos(1));
+
+        assert_eq!(poll_now(&mut detaching), Poll::Ready(()));
+    }
+}

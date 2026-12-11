@@ -118,6 +118,36 @@ impl ManualTime {
     }
 }
 
+/// Polls `work` once, with a waker that wakes nothing: a test that moves the clock polls again itself.
+pub(crate) fn poll_now<F: Future>(work: &mut Pin<&mut F>) -> Poll<F::Output> {
+    work.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+}
+
+impl ManualTime {
+    /// Drives `work` until exactly `count` timers named `wait` are asleep, and fails the test, saying what it
+    /// waited for, if `work` ends first or the wait takes longer than the failure bound of real time.
+    pub(crate) async fn driven_until_asleep<F: Future>(
+        &self,
+        work: &mut Pin<&mut F>,
+        wait: &str,
+        count: usize,
+    ) {
+        crate::test_support::within_real_time(
+            "the timer the test orders its move on to be asleep",
+            async {
+                tokio::select! {
+                    biased;
+                    _ended = work.as_mut() => {
+                        panic!("the work ended before {count} timers named {wait} were asleep")
+                    }
+                    () = self.until_asleep(wait, count) => {}
+                }
+            },
+        )
+        .await;
+    }
+}
+
 impl TimeSource for ManualTime {
     fn now(&self) -> Moment {
         self.moment()
