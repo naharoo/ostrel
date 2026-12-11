@@ -312,11 +312,7 @@ impl Node {
                 }),
             },
             responders: responder_use_cases()?,
-            authentication: CallerAuthentication::new(
-                listener(),
-                caller_auth()?,
-                Arc::new(|| at(NOW)),
-            ),
+            authentication: fixture_authentication()?,
             drain: drain_signal(),
             sdks: SupportWindow::new(RELEASE.parse()?, &SdkConfig::default()),
             node_id: NODE.parse()?,
@@ -326,6 +322,14 @@ impl Node {
             waits: ostrel_edge_grpc::gateway::waits::Waits::on_runtime(),
         })
     }
+}
+
+fn fixture_authentication() -> Result<CallerAuthentication, Box<dyn std::error::Error>> {
+    Ok(CallerAuthentication::new(
+        listener(),
+        caller_auth()?,
+        Arc::new(|| at(NOW)),
+    ))
 }
 
 /// The drain switch of the fixture node, held for as long as the tests run: a node whose switch is gone
