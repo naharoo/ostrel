@@ -74,7 +74,6 @@ Each is behaviour that works today, in a crate that should not own it. Moving on
 
 | Rule | Where it is | Where it belongs |
 |---|---|---|
-| Turning an access token into a session token | Re-sequenced in `ostrel`, beside the same two mappings that identify a caller | `ostrel-core`, in the responders |
 | The `payload` key document of `keygen`: its shape, key length, encoding and naming | `ostrel` | `ostrel-crypto`, which is empty until M7, which moves it |
 
 ## Gaps in the spec, the config or the SDK
