@@ -166,7 +166,9 @@ async fn call_expiry_and_notification_methods(
         ),
         outcome(
             "ack_expired",
-            backend.ack_expired(ExpiryKind::CallDeadline, ids).await,
+            backend
+                .ack_expired(ExpiryKind::CallDeadline, &parse::<ClaimId>("claim-1"), ids)
+                .await,
         ),
         outcome("sweep", backend.sweep(SweepKind::Calls, 1).await),
         outcome("subscribe", backend.subscribe(&[Channel::Contracts]).await),

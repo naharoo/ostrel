@@ -4,8 +4,8 @@
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
-    CallFilter, CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Page,
-    Resolve, ResolveReason, ResolveTarget, StateFilter, Target, Transition,
+    CallFilter, CallRecord, CallState, ClaimId, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo,
+    Next, Page, Resolve, ResolveReason, ResolveTarget, StateFilter, Target, Transition,
 };
 use ostrel_proto::identifiers::{Branch, CallId, OpId, Ts};
 use ostrel_proto::ostrel::Delivery;
@@ -130,15 +130,16 @@ impl Dispatcher<'_> {
     pub async fn wait_due(
         &self,
         entry: &ExpiryId,
+        claim_id: &ClaimId,
         call_id: CallId,
     ) -> Result<Dispatched, DispatchError> {
         let record = self.backend.call(&call_id).await?;
         let Some(record) = record.filter(|record| record.state == CallState::Waiting) else {
-            return self.acknowledge_wait(entry).await;
+            return self.acknowledge_wait(entry, claim_id).await;
         };
         let now = self.backend.now().await?;
         if now >= record.deadline {
-            return self.acknowledge_wait(entry).await;
+            return self.acknowledge_wait(entry, claim_id).await;
         }
         let call = DispatchableCall::of_record(call_id, &record)?;
         let members = self.backend.members(call.op()).await?;
@@ -147,7 +148,7 @@ impl Dispatcher<'_> {
             let dispatched = self.dispatch_on(&call, &members).await?;
             if dispatched == Dispatched::Stale {
                 return self
-                    .keep_waiting_or_acknowledge(entry, call_id, until, now)
+                    .keep_waiting_or_acknowledge(entry, claim_id, call_id, until, now)
                     .await;
             }
             return Ok(dispatched);
@@ -175,13 +176,14 @@ impl Dispatcher<'_> {
     async fn keep_waiting_or_acknowledge(
         &self,
         entry: &ExpiryId,
+        claim_id: &ClaimId,
         call_id: CallId,
         until: Ts,
         now: Ts,
     ) -> Result<Dispatched, DispatchError> {
         let rescheduled = self.wait_again(call_id, until, now).await?;
         if rescheduled == Dispatched::Stale {
-            return self.acknowledge_wait(entry).await;
+            return self.acknowledge_wait(entry, claim_id).await;
         }
         Ok(rescheduled)
     }
@@ -298,9 +300,13 @@ impl Dispatcher<'_> {
         self.dispatch(&call).await.map(Some)
     }
 
-    async fn acknowledge_wait(&self, entry: &ExpiryId) -> Result<Dispatched, DispatchError> {
+    async fn acknowledge_wait(
+        &self,
+        entry: &ExpiryId,
+        claim_id: &ClaimId,
+    ) -> Result<Dispatched, DispatchError> {
         self.backend
-            .ack_expired(ExpiryKind::Wait, std::slice::from_ref(entry))
+            .ack_expired(ExpiryKind::Wait, claim_id, std::slice::from_ref(entry))
             .await?;
         Ok(Dispatched::Stale)
     }

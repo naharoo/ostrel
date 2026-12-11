@@ -188,6 +188,7 @@ async fn expired_when_due(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueEx
     expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -458,6 +459,7 @@ async fn a_reselection_the_backend_failed_leaves_the_entry_due_and_ends_nothing(
     let error = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -481,6 +483,7 @@ async fn an_unclaimed_invocation_ends_its_attempt_overloaded_while_its_op_has_a_
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -527,6 +530,7 @@ async fn an_unclaimed_invocation_of_a_pinned_call_reports_its_own_group() {
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -559,6 +563,7 @@ async fn expired_with(fixture: &Fixture, members: Vec<GroupInfo>) -> QueueExpiry
     expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -682,6 +687,7 @@ async fn an_unclaimed_invocation_ends_its_attempt_no_responders_without_a_live_r
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -716,6 +722,7 @@ async fn an_unclaimed_invocation_past_the_deadline_leaves_the_outcome_to_the_dea
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -761,6 +768,7 @@ async fn the_queue_expiry_of_a_call_that_no_longer_exists_acknowledges_its_entry
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &gone,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -792,6 +800,7 @@ async fn a_queue_expiry_whose_invocation_moved_on_acknowledges_its_entry() {
     let expired = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -817,6 +826,7 @@ async fn a_membership_the_node_cannot_read_leaves_the_entry_to_the_next_reaper()
     let failed = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -859,6 +869,7 @@ async fn a_queue_expiry_of_a_record_whose_pinned_group_is_not_a_group_name_is_re
     let refused = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -898,6 +909,7 @@ async fn a_queue_expiry_of_a_record_whose_op_is_not_an_op_id_is_refused() {
     let refused = expire_unclaimed(
         &fixture.backend,
         &fixture.entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -941,6 +953,7 @@ async fn an_unclaimed_invocation_the_policy_retries_sends_its_call_to_backoff() 
     let expired = expire_unclaimed(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -993,6 +1006,7 @@ async fn an_unclaimed_invocation_is_retried_at_the_time_the_injected_draw_gives(
     let expired = expire_unclaimed(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &A_QUARTER_SECOND,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -1032,6 +1046,7 @@ async fn an_unclaimed_invocation_the_policy_does_not_retry_ends_its_call() {
     let expired = expire_unclaimed(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -1075,6 +1090,7 @@ mod arming {
         let expired = expire_unclaimed(
             &fixture.backend,
             &entry,
+            &crate::test_backend::unclaimed(),
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
             &crate::test_support::RESELECTING_THE_FIRST,
@@ -1105,6 +1121,7 @@ mod arming {
         let expired = expire_unclaimed(
             &fixture.backend,
             &entry,
+            &crate::test_backend::unclaimed(),
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
             &crate::test_support::RESELECTING_THE_FIRST,
@@ -1128,6 +1145,7 @@ mod arming {
         let failed = expire_unclaimed(
             &fixture.backend,
             &entry,
+            &crate::test_backend::unclaimed(),
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
             &crate::test_support::RESELECTING_THE_FIRST,

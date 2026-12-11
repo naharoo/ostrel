@@ -310,6 +310,7 @@ pub use reselection::{
     f324_a_reselection_moves_the_queue_entry_to_the_new_expiry_and_an_acknowledgement_of_the_old_one_leaves_it,
     f325_a_reselection_announces_the_invocation_to_the_group_it_entered,
     f326_twenty_reselections_of_one_invocation_apply_once,
+    f332_an_acknowledgement_or_a_release_acts_on_an_entry_only_while_its_claim_is_the_holder_and_a_reselection_ends_that_hold,
 };
 pub use resolution::{
     f40_a_resolution_whose_target_has_moved_on_is_stale,
@@ -397,6 +398,7 @@ pub use expiry_claims::{
     f305_a_claim_whose_hold_lapsed_neither_releases_nor_repeats_the_entries_of_the_repeatable_claim_that_took_them,
     f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat_nor_made_due_by_a_release,
     f307_a_claim_repeated_one_microsecond_before_its_hold_ends_leaves_the_entries_due_for_another_claim_at_that_instant,
+    f333_an_acknowledgement_by_a_claim_whose_hold_lapsed_leaves_the_entry_another_claim_took,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -800,6 +802,8 @@ macro_rules! run_conformance {
             f329_a_claim_that_took_one_invocation_and_passed_over_another_says_both,
             f330_a_claim_sent_again_answers_what_the_first_answered_it_passed_over,
             f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due,
+            f332_an_acknowledgement_or_a_release_acts_on_an_entry_only_while_its_claim_is_the_holder_and_a_reselection_ends_that_hold,
+            f333_an_acknowledgement_by_a_claim_whose_hold_lapsed_leaves_the_entry_another_claim_took,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

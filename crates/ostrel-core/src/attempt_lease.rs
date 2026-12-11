@@ -1,7 +1,7 @@
 //! The end of an attempt whose responder stopped renewing its lease.
 
 use ostrel_backend::types::{
-    ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::AttemptRef;
@@ -50,6 +50,7 @@ pub enum AttemptLeaseEnded {
 pub async fn lease_lost(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
     span_ids: &SpanIdDraw<'_>,
@@ -75,7 +76,11 @@ pub async fn lease_lost(
         return Ok(AttemptLeaseEnded::Renewed);
     }
     backend
-        .ack_expired(ExpiryKind::AttemptLease, std::slice::from_ref(entry))
+        .ack_expired(
+            ExpiryKind::AttemptLease,
+            claim_id,
+            std::slice::from_ref(entry),
+        )
         .await?;
     Ok(AttemptLeaseEnded::Gone)
 }

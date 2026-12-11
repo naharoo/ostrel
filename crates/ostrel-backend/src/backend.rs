@@ -149,8 +149,17 @@ pub trait Backend: Send + Sync + 'static {
     /// Gives up the live claim `claim_id` of `kind`: the entries it still holds are due for any reaper at once.
     /// A claim that is unknown, lapsed or already released changes nothing.
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()>;
-    /// Removes entries whose subject needs no action any more.
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()>;
+    /// Removes the entries of `kind` whose subject needs no action any more, for the claim `claim_id`: an entry
+    /// is removed only while that claim is its holder. A claim that is not the holder (another claim took the
+    /// entry after this one's hold lapsed, or a transition moved or created the entry since the claim hid it)
+    /// removes nothing, and neither does an unknown id or an entry nobody claimed: all answer as `Ok`, so an
+    /// acknowledgement repeated after a lost answer is harmless.
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()>;
     /// Deletes up to `batch` expired records of `kind`; returns how many.
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
 

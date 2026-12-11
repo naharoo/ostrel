@@ -86,9 +86,14 @@ async fn an_ignored_cancel_holds_the_call_until_the_handler_ends() {
         .advance(Duration::from_secs(600))
         .expect("the test clock stays in range");
 
-    let ended = give_up_stopping(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("there is no grace to give up on");
+    let ended = give_up_stopping(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        &fixture.attempt,
+    )
+    .await
+    .expect("there is no grace to give up on");
 
     assert_eq!(ended, StopGraceEnded::Stale);
     assert_eq!(
@@ -169,9 +174,14 @@ async fn a_stopping_attempt_before_its_stop_grace_keeps_running() {
         .advance(Duration::from_secs(4))
         .expect("the test clock stays in range");
 
-    let ended = give_up_stopping(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the grace has not run out");
+    let ended = give_up_stopping(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        &fixture.attempt,
+    )
+    .await
+    .expect("the grace has not run out");
 
     assert_eq!(ended, StopGraceEnded::Stale);
     assert_eq!(
@@ -205,9 +215,14 @@ async fn a_stopping_attempt_past_its_stop_grace_is_given_up_and_its_call_complet
         .advance(STOP_GRACE)
         .expect("the test clock stays in range");
 
-    let ended = give_up_stopping(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("the grace ran out");
+    let ended = give_up_stopping(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        &fixture.attempt,
+    )
+    .await
+    .expect("the grace ran out");
 
     assert_eq!(ended, StopGraceEnded::GaveUp);
     assert_eq!(
@@ -254,9 +269,14 @@ async fn the_stop_grace_of_an_attempt_that_already_ended_acknowledges_its_entry(
     let completed = fixture.backend.outcome_of(&fixture.call_id);
     fixture.backend.take_calls();
 
-    let ended = give_up_stopping(&fixture.backend, &entry, &fixture.attempt)
-        .await
-        .expect("there is no attempt left to give up on");
+    let ended = give_up_stopping(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        &fixture.attempt,
+    )
+    .await
+    .expect("there is no attempt left to give up on");
 
     assert_eq!(ended, StopGraceEnded::Stale);
     assert_eq!(fixture.backend.outcome_of(&fixture.call_id), completed);
@@ -272,7 +292,13 @@ async fn a_stop_grace_the_backend_did_not_take_is_reported() {
         .backend
         .script_resolves([TransitionReply::NotExecuted]);
 
-    let failed = give_up_stopping(&fixture.backend, &entry, &fixture.attempt).await;
+    let failed = give_up_stopping(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        &fixture.attempt,
+    )
+    .await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),

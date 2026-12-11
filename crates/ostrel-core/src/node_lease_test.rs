@@ -251,9 +251,14 @@ async fn the_lease_of_a_node_that_stopped_heartbeating_is_acknowledged() {
     let (entry, _) = fixture.entry().expect("the lease is claimable");
     fixture.backend.take_calls();
 
-    node_lost(&fixture.backend, &entry, fixture.node_id())
-        .await
-        .expect("the lease of a lost node is handled");
+    node_lost(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        fixture.node_id(),
+    )
+    .await
+    .expect("the lease of a lost node is handled");
 
     assert_eq!(
         fixture.backend.take_calls(),
@@ -279,9 +284,14 @@ async fn the_registrations_of_a_lost_node_are_left_to_their_own_leases() {
     fixture.advance(LEASE_TTL);
     let (entry, _) = fixture.entry().expect("the lease is claimable");
 
-    node_lost(&fixture.backend, &entry, fixture.node_id())
-        .await
-        .expect("the lease of a lost node is handled");
+    node_lost(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        fixture.node_id(),
+    )
+    .await
+    .expect("the lease of a lost node is handled");
 
     assert!(
         fixture.backend.registration(&reg_id).is_some(),
@@ -313,7 +323,13 @@ async fn a_lease_the_backend_would_not_acknowledge_is_reported() {
     let entry = ExpiryId::try_from("n_gone").expect("the test entry id is not empty");
     fixture.backend.fail(FailingMethod::AckExpired, 1);
 
-    let failed = node_lost(&fixture.backend, &entry, fixture.node_id()).await;
+    let failed = node_lost(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        fixture.node_id(),
+    )
+    .await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),

@@ -382,7 +382,9 @@ pub async fn f295_a_claim_partly_acknowledged_returns_and_releases_only_what_is_
         "the claim takes all"
     );
     let handled: Vec<Expired> = claimed.iter().take(1).cloned().collect();
-    backend.ack_expired(KIND, &ids(&handled)).await?;
+    backend
+        .ack_expired(KIND, &claim_id("reaper-a"), &ids(&handled))
+        .await?;
     let left: Vec<NewCall> = calls
         .iter()
         .filter(|call| {
@@ -666,6 +668,58 @@ pub async fn f306_an_entry_moved_after_the_claim_is_neither_returned_by_a_repeat
         ),
         subject,
         "the lease is due where the heartbeat put it"
+    );
+    Ok(())
+}
+
+pub async fn f333_an_acknowledgement_by_a_claim_whose_hold_lapsed_leaves_the_entry_another_claim_took<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let calls = admit_calls(backend, 1).await?;
+    fixture.clock().set(claim_time())?;
+    let lapsed = repeatable(backend, "reaper-lapsed", KIND).await?;
+    assert_eq!(
+        claimed_calls(&lapsed),
+        named(&calls),
+        "the first claim holds the entry"
+    );
+
+    fixture.clock().set(later(claim_time(), CLAIM_TTL))?;
+    let taken = repeatable(backend, "reaper-taker", KIND).await?;
+    assert_eq!(
+        claimed_calls(&taken),
+        named(&calls),
+        "the second claim takes the entry once the first claim's hold lapsed"
+    );
+
+    backend
+        .ack_expired(KIND, &claim_id("reaper-lapsed"), &ids(&lapsed))
+        .await?;
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-taker", KIND).await?),
+        named(&calls),
+        "the acknowledgement of the claim whose hold lapsed leaves the entry the second claim holds"
+    );
+
+    backend
+        .ack_expired(KIND, &claim_id("reaper-taker"), &ids(&taken))
+        .await?;
+    assert_eq!(
+        claimed_calls(&repeatable(backend, "reaper-taker", KIND).await?),
+        Vec::<String>::new(),
+        "the acknowledgement of the claim that holds the entry removes it"
+    );
+    fixture
+        .clock()
+        .set(later(later(claim_time(), CLAIM_TTL), CLAIM_TTL))?;
+    assert_eq!(
+        unrepeated_claim(backend, KIND).await?,
+        Vec::<String>::new(),
+        "the removed entry does not come due again"
     );
     Ok(())
 }

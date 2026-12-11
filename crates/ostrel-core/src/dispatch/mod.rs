@@ -13,7 +13,7 @@ mod waiting;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    CallRecord, CallState, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Resolve,
+    CallRecord, CallState, ClaimId, DispatchSpec, ExpiryId, ExpiryKind, GroupInfo, Next, Resolve,
     ResolveReason, ResolveTarget, Target, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
@@ -202,13 +202,14 @@ impl<'a> Dispatcher<'a> {
     pub async fn dispatch_due(
         &self,
         entry: &ExpiryId,
+        claim_id: &ClaimId,
         call_id: CallId,
     ) -> Result<Dispatched, DispatchError> {
         let Some(record) = self.backend.call(&call_id).await? else {
-            return self.acknowledge(entry).await;
+            return self.acknowledge(entry, claim_id).await;
         };
         if record.state != CallState::Admitted {
-            return self.acknowledge(entry).await;
+            return self.acknowledge(entry, claim_id).await;
         }
         let call = DispatchableCall::of_record(call_id, &record)?;
         self.dispatch(&call).await
@@ -218,12 +219,13 @@ impl<'a> Dispatcher<'a> {
     pub async fn retry_due(
         &self,
         entry: &ExpiryId,
+        claim_id: &ClaimId,
         call_id: CallId,
         branch: &Branch,
     ) -> Result<Dispatched, DispatchError> {
         match self.backing_off_call(call_id, branch).await? {
             Some(call) => self.dispatch(&call).await,
-            None => self.acknowledge_retry(entry).await,
+            None => self.acknowledge_retry(entry, claim_id).await,
         }
     }
 
@@ -303,16 +305,24 @@ impl<'a> Dispatcher<'a> {
         }
     }
 
-    async fn acknowledge_retry(&self, entry: &ExpiryId) -> Result<Dispatched, DispatchError> {
+    async fn acknowledge_retry(
+        &self,
+        entry: &ExpiryId,
+        claim_id: &ClaimId,
+    ) -> Result<Dispatched, DispatchError> {
         self.backend
-            .ack_expired(ExpiryKind::RetryDue, std::slice::from_ref(entry))
+            .ack_expired(ExpiryKind::RetryDue, claim_id, std::slice::from_ref(entry))
             .await?;
         Ok(Dispatched::Stale)
     }
 
-    async fn acknowledge(&self, entry: &ExpiryId) -> Result<Dispatched, DispatchError> {
+    async fn acknowledge(
+        &self,
+        entry: &ExpiryId,
+        claim_id: &ClaimId,
+    ) -> Result<Dispatched, DispatchError> {
         self.backend
-            .ack_expired(ExpiryKind::Dispatch, std::slice::from_ref(entry))
+            .ack_expired(ExpiryKind::Dispatch, claim_id, std::slice::from_ref(entry))
             .await?;
         Ok(Dispatched::Stale)
     }

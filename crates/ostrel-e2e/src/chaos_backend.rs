@@ -274,8 +274,13 @@ impl Backend for ChaosBackend {
         self.inner.release_expired(kind, claim_id).await
     }
 
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
-        self.inner.ack_expired(kind, ids).await
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()> {
+        self.inner.ack_expired(kind, claim_id, ids).await
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {

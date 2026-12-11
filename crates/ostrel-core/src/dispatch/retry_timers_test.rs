@@ -631,7 +631,12 @@ mod the_timer {
 
         let dispatched = node
             .dispatcher()
-            .retry_due(&entry, node.fixture.call_id, &Branch::Unicast)
+            .retry_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                node.fixture.call_id,
+                &Branch::Unicast,
+            )
             .await
             .expect("another node's reaper dispatches it");
 
@@ -822,7 +827,12 @@ mod racing_the_reaper {
         let reaper = async {
             bounded_entry(&gate).await;
             let outcome = this_node
-                .retry_due(&entry, node.fixture.call_id, &Branch::Unicast)
+                .retry_due(
+                    &entry,
+                    &crate::test_backend::unclaimed(),
+                    node.fixture.call_id,
+                    &Branch::Unicast,
+                )
                 .await
                 .expect("the reaper dispatches");
             gate.release();
@@ -844,7 +854,8 @@ mod racing_the_reaper {
         let (entry, _) = node.retry_entry().expect("a retry waits");
         let gate = node.fixture.backend.hold_next_call_read();
         let this_node = node.dispatcher();
-        let reaper = this_node.retry_due(&entry, node.fixture.call_id, &Branch::Unicast);
+        let claim = crate::test_backend::unclaimed();
+        let reaper = this_node.retry_due(&entry, &claim, node.fixture.call_id, &Branch::Unicast);
         let timer = async {
             bounded_entry(&gate).await;
             let outcome = this_node

@@ -668,7 +668,12 @@ impl Backend for FakeBackend {
         refused("release_expired")
     }
 
-    async fn ack_expired(&self, _kind: ExpiryKind, _ids: &[ExpiryId]) -> Result<()> {
+    async fn ack_expired(
+        &self,
+        _kind: ExpiryKind,
+        _claim_id: &ClaimId,
+        _ids: &[ExpiryId],
+    ) -> Result<()> {
         refused("ack_expired")
     }
 

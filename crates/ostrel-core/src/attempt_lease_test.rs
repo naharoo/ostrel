@@ -76,6 +76,7 @@ async fn a_lost_lease_ends_the_attempt_and_its_call_responder_lost() {
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -124,6 +125,7 @@ async fn a_lost_lease_completes_a_stopping_attempt_with_the_outcome_its_call_had
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -150,6 +152,7 @@ async fn a_lease_renewed_since_it_was_claimed_is_left_for_the_next_reaper() {
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -202,6 +205,7 @@ async fn the_lease_of_an_attempt_that_already_ended_is_acknowledged() {
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -249,6 +253,7 @@ async fn the_lease_of_an_attempt_of_a_call_nothing_holds_is_acknowledged() {
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &gone,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -278,6 +283,7 @@ async fn a_lost_lease_the_backend_did_not_take_is_reported() {
     let failed = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -306,6 +312,7 @@ async fn a_lease_whose_call_cannot_be_read_is_reported() {
     let failed = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -335,6 +342,7 @@ async fn a_lease_the_backend_would_not_acknowledge_is_reported() {
     let failed = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &gone,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -398,6 +406,7 @@ async fn an_at_least_once_attempt_whose_lease_ends_is_redelivered_at_once_to_its
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -445,6 +454,7 @@ async fn a_redelivery_carries_the_id_the_draw_answers_and_an_end_without_one_dra
     lease_lost(
         &redelivered.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &redelivered.attempt,
         &BackoffDraw::UNIFORM,
         &draw,
@@ -479,6 +489,7 @@ async fn a_redelivery_carries_the_id_the_draw_answers_and_an_end_without_one_dra
     lease_lost(
         &at_most_once.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &at_most_once.attempt,
         &BackoffDraw::UNIFORM,
         &draw,
@@ -507,6 +518,7 @@ async fn an_attempt_is_redelivered_until_max_redeliveries_and_then_ends_responde
             lease_lost(
                 &fixture.backend,
                 &entry,
+                &crate::test_backend::unclaimed(),
                 &fixture.attempt_number(number),
                 &BackoffDraw::UNIFORM,
                 &SpanIdDraw { below: &|_bound| 0 },
@@ -559,6 +571,7 @@ async fn an_attempt_of_a_policy_that_allows_no_redelivery_ends_responder_lost() 
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -586,6 +599,7 @@ async fn an_at_most_once_attempt_is_never_redelivered() {
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -614,6 +628,7 @@ async fn an_attempt_that_was_stopping_is_not_redelivered() {
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -642,6 +657,7 @@ async fn an_attempt_is_not_redelivered_once_the_deadline_is_reached() {
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -684,6 +700,7 @@ async fn a_lost_lease_with_no_redelivery_left_is_retried_by_the_rule_of_the_poli
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -733,6 +750,7 @@ async fn a_lost_lease_is_retried_at_the_time_the_injected_draw_gives() {
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &A_QUARTER_SECOND,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -769,6 +787,7 @@ async fn an_at_most_once_attempt_lost_is_never_retried_even_when_the_policy_list
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -801,6 +820,7 @@ async fn the_lost_lease_of_an_attempt_a_redelivery_replaced_ends_nothing_and_ask
     let first = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -814,6 +834,7 @@ async fn the_lost_lease_of_an_attempt_a_redelivery_replaced_ends_nothing_and_ask
     let again = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -861,6 +882,7 @@ async fn stopped_for_retry_with_its_lease_lost(
     let stopped = stop_timed_out_attempt(
         &fixture.backend,
         &timeout,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -883,6 +905,7 @@ async fn assert_ended_alone_with_its_retry_kept(fixture: &CallFixture, entry: &E
     let ended = lease_lost(
         &fixture.backend,
         entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -944,6 +967,7 @@ async fn an_attempt_is_redelivered_until_the_instant_before_the_deadline_and_not
     let early = lease_lost(
         &before.backend,
         &lease_of(&before, 1),
+        &crate::test_backend::unclaimed(),
         &before.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -954,6 +978,7 @@ async fn an_attempt_is_redelivered_until_the_instant_before_the_deadline_and_not
     let on_time = lease_lost(
         &at.backend,
         &lease_of(&at, 1),
+        &crate::test_backend::unclaimed(),
         &at.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -989,6 +1014,7 @@ async fn assert_stopping_attempt_whose_lease_is_lost_ends_with_the_pending_outco
     let ended = lease_lost(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -1051,6 +1077,7 @@ async fn the_lost_lease_of_an_attempt_stopping_for_its_timeout_is_not_redelivere
     let stopped = stop_timed_out_attempt(
         &fixture.backend,
         &timeout,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -1100,6 +1127,7 @@ async fn a_lost_lease_of_one_branch_redelivers_that_branch_and_touches_no_other(
     let ended = lease_lost(
         &fleet.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -1152,6 +1180,7 @@ async fn a_lost_lease_of_one_branch_with_no_redelivery_left_retries_that_branch_
     let ended = lease_lost(
         &fleet.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -1196,6 +1225,7 @@ async fn a_lost_lease_of_one_branch_that_nothing_retries_ends_that_branch_alone(
     let ended = lease_lost(
         &fleet.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &attempt,
         &BackoffDraw::UNIFORM,
         &SpanIdDraw { below: &|_bound| 0 },
@@ -1264,6 +1294,7 @@ mod arming {
         let ended = lease_lost(
             &fixture.backend,
             &entry,
+            &crate::test_backend::unclaimed(),
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
             &SpanIdDraw { below: &|_bound| 0 },
@@ -1294,6 +1325,7 @@ mod arming {
         lease_lost(
             &fixture.backend,
             &entry,
+            &crate::test_backend::unclaimed(),
             &fixture.attempt,
             &BackoffDraw::UNIFORM,
             &SpanIdDraw { below: &|_bound| 0 },

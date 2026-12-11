@@ -305,7 +305,12 @@ impl Backend for RecordingBackend {
         Ok(())
     }
 
-    async fn ack_expired(&self, _kind: ExpiryKind, _ids: &[ExpiryId]) -> Result<()> {
+    async fn ack_expired(
+        &self,
+        _kind: ExpiryKind,
+        _claim_id: &ClaimId,
+        _ids: &[ExpiryId],
+    ) -> Result<()> {
         self.refuse("ack_expired")
     }
 

@@ -1,7 +1,7 @@
 //! The optional bound on an attempt that keeps running after Ostrel asked it to stop.
 
 use ostrel_backend::types::{
-    ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::AttemptRef;
@@ -26,6 +26,7 @@ pub enum StopGraceEnded {
 pub async fn give_up_stopping(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
     attempt: &AttemptRef,
 ) -> Result<StopGraceEnded, BackendError> {
     let ran_out = Resolve {
@@ -37,7 +38,7 @@ pub async fn give_up_stopping(
         return Ok(StopGraceEnded::GaveUp);
     }
     backend
-        .ack_expired(ExpiryKind::StopGrace, std::slice::from_ref(entry))
+        .ack_expired(ExpiryKind::StopGrace, claim_id, std::slice::from_ref(entry))
         .await?;
     Ok(StopGraceEnded::Stale)
 }

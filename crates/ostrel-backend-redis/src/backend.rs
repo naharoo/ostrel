@@ -409,7 +409,12 @@ impl Backend for RedisBackend {
         )
     }
 
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        _claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()> {
         let Some(ack) = ExpiryAck::new(kind, ids) else {
             return Ok(());
         };

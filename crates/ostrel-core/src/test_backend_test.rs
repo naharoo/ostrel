@@ -28,7 +28,7 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 
 use super::{
     AdmitGate, AdmitReply, CompleteReply, FailingMethod, FakeBackend, FakeCall, TransitionReply,
-    continuation_after,
+    continuation_after, unclaimed,
 };
 use crate::test_support::reported;
 use crate::test_support::{
@@ -231,7 +231,9 @@ async fn the_fake_fails_the_heartbeats_and_the_acknowledgements_a_test_makes_fai
     let heartbeat = backend
         .node_heartbeat(&node_info(), Duration::from_secs(15))
         .await;
-    let acknowledgement = backend.ack_expired(ExpiryKind::NodeLease, &[]).await;
+    let acknowledgement = backend
+        .ack_expired(ExpiryKind::NodeLease, &unclaimed(), &[])
+        .await;
 
     assert!(
         matches!(heartbeat, Err(BackendError::NotExecuted { .. })),
@@ -1682,12 +1684,16 @@ async fn the_fake_acknowledges_the_entries_a_reaper_names() {
         .unwrap();
 
     backend
-        .ack_expired(ExpiryKind::CallDeadline, std::slice::from_ref(&watchdog))
+        .ack_expired(
+            ExpiryKind::CallDeadline,
+            &unclaimed(),
+            std::slice::from_ref(&watchdog),
+        )
         .await
         .unwrap();
     let kept = backend.expiry_entry(ExpiryKind::Dispatch, &ExpirySubject::Call(call.call_id));
     backend
-        .ack_expired(ExpiryKind::Dispatch, &[watchdog])
+        .ack_expired(ExpiryKind::Dispatch, &unclaimed(), &[watchdog])
         .await
         .unwrap();
 
@@ -5528,7 +5534,11 @@ async fn the_fake_leaves_an_entry_moved_after_its_claim_when_it_is_acknowledged(
     );
 
     backend
-        .ack_expired(ExpiryKind::Dispatch, std::slice::from_ref(&id))
+        .ack_expired(
+            ExpiryKind::Dispatch,
+            &unclaimed(),
+            std::slice::from_ref(&id),
+        )
         .await
         .unwrap();
 

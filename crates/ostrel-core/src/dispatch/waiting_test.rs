@@ -209,7 +209,11 @@ async fn a_wait_that_a_group_ends_dispatches_the_call_and_removes_the_wait() {
         .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the waiting call is dispatched");
 
@@ -232,7 +236,11 @@ async fn a_wait_whose_group_leaves_between_the_reapers_two_reads_is_dispatched_o
         .script_members([vec![group("eu", 1, 4)], Vec::new()]);
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the waiting call is dispatched");
 
@@ -254,7 +262,11 @@ async fn a_wait_that_is_not_over_and_finds_no_group_is_rescheduled() {
     fixture.backend.take_calls();
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the wait is rescheduled");
 
@@ -279,7 +291,11 @@ async fn a_wait_that_is_over_ends_the_call_no_responders_and_not_before() {
         .advance(WAIT.saturating_sub(Duration::from_micros(1)))
         .unwrap();
     let before = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the wait is rescheduled");
     assert_eq!(before, Dispatched::Waiting { until });
@@ -287,7 +303,11 @@ async fn a_wait_that_is_over_ends_the_call_no_responders_and_not_before() {
     fixture.backend.take_calls();
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the wait ends");
 
@@ -322,13 +342,21 @@ async fn a_wait_entry_of_a_call_that_moved_on_is_acknowledged_and_changes_nothin
         .set_members(&fixture.admitted.op, vec![group("eu", 1, 4)]);
     let racer = dispatcher(&fixture, first());
     racer
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the first racer dispatches");
     fixture.backend.take_calls();
 
     let second = racer
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the second racer finds the call moved on");
 
@@ -361,7 +389,11 @@ async fn a_wait_entry_that_comes_due_at_the_deadline_is_left_to_the_deadline() {
     fixture.backend.take_calls();
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the deadline decides");
 
@@ -391,7 +423,11 @@ async fn a_wait_entry_that_comes_due_at_the_deadline_is_left_to_the_deadline_whe
     fixture.backend.take_calls();
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the deadline decides");
 
@@ -670,13 +706,25 @@ async fn a_registration_and_the_wait_reaper_dispatch_a_waiting_call_once_whichev
 
         let (woken, reaped) = if the_wake_first {
             let woken = dispatcher.dispatch_waiting(&fixture.admitted.op).await;
-            let reaped = dispatcher.wait_due(&entry, fixture.admitted.call_id).await;
+            let reaped = dispatcher
+                .wait_due(
+                    &entry,
+                    &crate::test_backend::unclaimed(),
+                    fixture.admitted.call_id,
+                )
+                .await;
             (
                 woken.expect("the wake runs").len(),
                 reaped.expect("the reaper runs"),
             )
         } else {
-            let reaped = dispatcher.wait_due(&entry, fixture.admitted.call_id).await;
+            let reaped = dispatcher
+                .wait_due(
+                    &entry,
+                    &crate::test_backend::unclaimed(),
+                    fixture.admitted.call_id,
+                )
+                .await;
             let woken = dispatcher.dispatch_waiting(&fixture.admitted.op).await;
             (
                 woken.expect("the wake runs").len(),
@@ -766,7 +814,11 @@ async fn a_waiting_call_whose_group_appears_without_credits_is_queued_by_the_wai
         .set_members(&fixture.admitted.op, vec![group("eu", 1, 0)]);
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the wait ends");
 
@@ -793,7 +845,11 @@ async fn a_waiting_call_whose_wait_is_over_and_whose_group_has_no_credit_is_queu
     let now = fixture.clock.backend_now().expect("the clock is in range");
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the wait ends");
 
@@ -835,7 +891,11 @@ async fn an_at_most_once_wait_that_ends_ends_a_call_that_was_never_dispatched() 
     fixture.backend.take_calls();
 
     dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the wait ends");
 
@@ -869,6 +929,7 @@ async fn an_at_least_once_wait_that_ends_ends_the_first_attempt_queued_for_any_g
     expire_unclaimed(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &attempt,
         &BackoffDraw::UNIFORM,
         &crate::test_support::RESELECTING_THE_FIRST,
@@ -962,7 +1023,11 @@ async fn a_wait_that_ends_under_a_policy_that_retries_no_responders_backs_off_fo
     fixture.backend.take_calls();
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the wait ends");
 
@@ -994,7 +1059,11 @@ async fn a_wait_that_ends_under_a_policy_with_one_attempt_ends_the_call_no_respo
     fixture.backend.take_calls();
 
     let dispatched = dispatcher(&fixture, first())
-        .wait_due(&entry, fixture.admitted.call_id)
+        .wait_due(
+            &entry,
+            &crate::test_backend::unclaimed(),
+            fixture.admitted.call_id,
+        )
         .await
         .expect("the wait ends");
 
@@ -1098,7 +1167,11 @@ mod arming {
 
         let dispatched = dispatcher(&fixture, first())
             .arming_retries_on(retries)
-            .wait_due(&entry, fixture.admitted.call_id)
+            .wait_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.admitted.call_id,
+            )
             .await
             .expect("the wait ends");
 
@@ -1128,7 +1201,11 @@ mod arming {
 
         dispatcher(&fixture, first())
             .arming_retries_on(retries)
-            .wait_due(&entry, fixture.admitted.call_id)
+            .wait_due(
+                &entry,
+                &crate::test_backend::unclaimed(),
+                fixture.admitted.call_id,
+            )
             .await
             .expect("the wait ends");
 

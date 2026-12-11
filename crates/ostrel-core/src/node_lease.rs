@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use ostrel_backend::types::{ExpiryId, ExpiryKind, NodeInfo};
+use ostrel_backend::types::{ClaimId, ExpiryId, ExpiryKind, NodeInfo};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::NodeId;
 
@@ -67,11 +67,12 @@ impl<'a> NodeLease<'a> {
 pub async fn node_lost(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
     node_id: NodeId,
 ) -> Result<(), BackendError> {
     tracing::info!(lost_node_id = %node_id, "a node stopped heartbeating; the cluster gives up its lease");
     backend
-        .ack_expired(ExpiryKind::NodeLease, std::slice::from_ref(entry))
+        .ack_expired(ExpiryKind::NodeLease, claim_id, std::slice::from_ref(entry))
         .await
 }
 

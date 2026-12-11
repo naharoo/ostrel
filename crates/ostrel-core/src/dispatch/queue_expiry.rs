@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ostrel_backend::types::{CallRecord, GroupInfo, GroupLimits, pinned_group};
+use ostrel_backend::types::{CallRecord, ClaimId, GroupInfo, GroupLimits, pinned_group};
 use ostrel_backend::types::{
     ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
@@ -83,6 +83,7 @@ pub enum QueueExpiryError {
 pub async fn expire_unclaimed(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
     reselection: &Reselection<'_>,
@@ -90,7 +91,7 @@ pub async fn expire_unclaimed(
 ) -> Result<QueueExpiry, QueueExpiryError> {
     let call_id = attempt.call_id;
     let Some(record) = backend.call(&call_id).await? else {
-        return acknowledge(backend, entry).await;
+        return acknowledge(backend, entry, claim_id).await;
     };
     let op = op_of(&record).map_err(|error| QueueExpiryError::OpNotAnOpId {
         call_id,
@@ -116,8 +117,15 @@ pub async fn expire_unclaimed(
         attempt,
         queued_in.as_ref(),
         reselection,
-    ) && let Some(reselected) =
-        reselect(backend, entry, attempt, group, reselection.claim_grace).await?
+    ) && let Some(reselected) = reselect(
+        backend,
+        entry,
+        claim_id,
+        attempt,
+        group,
+        reselection.claim_grace,
+    )
+    .await?
     {
         return Ok(reselected);
     }
@@ -154,7 +162,7 @@ pub async fn expire_unclaimed(
     match transition {
         Transition::Applied(_) if retried => Ok(QueueExpiry::Retried(outcome)),
         Transition::Applied(_) => Ok(QueueExpiry::Ended(outcome)),
-        Transition::Stale => acknowledge(backend, entry).await,
+        Transition::Stale => acknowledge(backend, entry, claim_id).await,
     }
 }
 
@@ -199,6 +207,7 @@ fn reselected_group(
 async fn reselect(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
     attempt: &AttemptRef,
     group: GroupName,
     claim_grace: Duration,
@@ -216,7 +225,7 @@ async fn reselect(
     };
     match backend.resolve(moved).await? {
         Transition::Applied(_) => Ok(Some(QueueExpiry::Reselected { group })),
-        Transition::Stale => acknowledge(backend, entry).await.map(Some),
+        Transition::Stale => acknowledge(backend, entry, claim_id).await.map(Some),
     }
 }
 
@@ -236,9 +245,10 @@ fn unicast_selection(
 async fn acknowledge(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
 ) -> Result<QueueExpiry, QueueExpiryError> {
     backend
-        .ack_expired(ExpiryKind::Queue, std::slice::from_ref(entry))
+        .ack_expired(ExpiryKind::Queue, claim_id, std::slice::from_ref(entry))
         .await?;
     Ok(QueueExpiry::Stale)
 }

@@ -377,8 +377,9 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
     let responder = responder_in(&call, "responder-session", GROUP);
     backend.register(responder.clone()).await?;
     fixture.clock().set(second_lease)?;
+    let claim = ClaimId::generate();
     let second_reaper = backend
-        .claim_expired(ClaimId::generate(), ExpiryKind::Wait, 10, CLAIM_TTL)
+        .claim_expired(claim.clone(), ExpiryKind::Wait, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&second_reaper),
@@ -406,6 +407,7 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
     backend
         .ack_expired(
             ExpiryKind::Wait,
+            &claim,
             &second_reaper
                 .iter()
                 .map(|expired| expired.id().clone())

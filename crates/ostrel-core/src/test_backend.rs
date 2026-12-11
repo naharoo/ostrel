@@ -3396,6 +3396,11 @@ struct QueueScan {
 }
 
 /// The continuation of a claim of `reg_id` that stopped after the call `last`.
+/// The id of a claim no test made, for a handler called on an entry nobody claimed.
+pub(crate) fn unclaimed() -> ClaimId {
+    ClaimId::try_from("claimed-by-no-reaper").expect("a claim id is not empty")
+}
+
 pub(crate) fn continuation_after(reg_id: &RegId, last: CallId) -> ClaimContinuation {
     ClaimContinuation::try_from(format!("{reg_id};{last}"))
         .expect("a continuation starts with a registration id")
@@ -4473,7 +4478,12 @@ impl Backend for FakeBackend {
         Ok(())
     }
 
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        _claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()> {
         self.record(FakeCall::AckExpired {
             kind,
             ids: ids.to_vec(),

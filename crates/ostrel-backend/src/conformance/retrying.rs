@@ -1286,8 +1286,9 @@ pub async fn f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_create
         )
         .await?;
     fixture.clock().set(first_retry)?;
+    let claim = ClaimId::generate();
     let claimed = backend
-        .claim_expired(ClaimId::generate(), ExpiryKind::RetryDue, 10, CLAIM_TTL)
+        .claim_expired(claim.clone(), ExpiryKind::RetryDue, 10, CLAIM_TTL)
         .await?;
     assert_eq!(claimed.len(), 1, "the first retry is due and claimed");
 
@@ -1321,6 +1322,7 @@ pub async fn f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_create
     backend
         .ack_expired(
             ExpiryKind::RetryDue,
+            &claim,
             &claimed
                 .iter()
                 .map(|entry| entry.id().clone())

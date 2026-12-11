@@ -507,8 +507,9 @@ pub async fn f324_a_reselection_moves_the_queue_entry_to_the_new_expiry_and_an_a
     let new_expiry = later(first_expiry(), ANOTHER_GRACE);
     fixture.clock().set(first_expiry())?;
 
+    let reaper = ClaimId::generate();
     let held = backend
-        .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
+        .claim_expired(reaper.clone(), ExpiryKind::Queue, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         held.iter()
@@ -524,7 +525,9 @@ pub async fn f324_a_reselection_moves_the_queue_entry_to_the_new_expiry_and_an_a
         Transition::Applied(_)
     ));
     let ids: Vec<_> = held.iter().map(|entry| entry.id().clone()).collect();
-    backend.ack_expired(ExpiryKind::Queue, &ids).await?;
+    backend
+        .ack_expired(ExpiryKind::Queue, &reaper, &ids)
+        .await?;
 
     fixture.clock().set(earlier(new_expiry, ONE_MICROSECOND))?;
     assert!(
@@ -610,4 +613,103 @@ pub async fn f326_twenty_reselections_of_one_invocation_apply_once<F: BackendFac
         (Some(group("beta")), vec![group("alpha")])
     );
     Ok(())
+}
+
+pub async fn f332_an_acknowledgement_or_a_release_acts_on_an_entry_only_while_its_claim_is_the_holder_and_a_reselection_ends_that_hold<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let (call, _) = queued_for(backend, "alpha", &["alpha", "beta"]).await?;
+    let attempt = first_attempt(call.call_id);
+    let held_until = later(first_expiry(), CLAIM_TTL);
+    let first_claim = ClaimId::generate();
+    let second_claim = ClaimId::generate();
+    let due_entries = |claimed: &[crate::types::Expired]| {
+        claimed
+            .iter()
+            .map(|entry| entry.subject().clone())
+            .collect::<Vec<_>>()
+    };
+    fixture.clock().set(first_expiry())?;
+
+    let first = backend
+        .claim_expired(first_claim.clone(), ExpiryKind::Queue, 10, CLAIM_TTL)
+        .await?;
+    assert_eq!(
+        due_entries(&first),
+        vec![ExpirySubject::Attempt(attempt.clone())],
+        "the first claim holds the entry of the invocation nobody claimed"
+    );
+    assert!(
+        matches!(
+            backend
+                .resolve(reselect(attempt.clone(), "beta", held_until))
+                .await?,
+            Transition::Applied(_)
+        ),
+        "the reselection moves the entry to the instant the first claim holds it until"
+    );
+
+    backend
+        .ack_expired(ExpiryKind::Queue, &first_claim, &ids_of(&first))
+        .await?;
+    backend
+        .release_expired(ExpiryKind::Queue, &first_claim)
+        .await?;
+    assert!(
+        backend
+            .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
+            .await?
+            .is_empty(),
+        "the release of the first claim did not make the moved entry due"
+    );
+
+    fixture.clock().set(held_until)?;
+    let second = backend
+        .claim_expired(second_claim.clone(), ExpiryKind::Queue, 10, CLAIM_TTL)
+        .await?;
+    assert_eq!(
+        due_entries(&second),
+        vec![ExpirySubject::Attempt(attempt.clone())],
+        "the acknowledgement of the first claim did not remove the moved entry, and the second claim takes it at its new expiry"
+    );
+
+    backend
+        .ack_expired(ExpiryKind::Queue, &first_claim, &ids_of(&first))
+        .await?;
+    let still_held = backend
+        .claim_expired(second_claim.clone(), ExpiryKind::Queue, 10, CLAIM_TTL)
+        .await?;
+    assert_eq!(
+        due_entries(&still_held),
+        vec![ExpirySubject::Attempt(attempt)],
+        "a second acknowledgement of the first claim leaves the entry the second claim holds"
+    );
+
+    backend
+        .ack_expired(ExpiryKind::Queue, &second_claim, &ids_of(&second))
+        .await?;
+    assert!(
+        backend
+            .claim_expired(second_claim, ExpiryKind::Queue, 10, CLAIM_TTL)
+            .await?
+            .is_empty(),
+        "the acknowledgement of the claim that holds the entry removes it"
+    );
+    fixture.clock().set(later(held_until, CLAIM_TTL))?;
+    assert!(
+        backend
+            .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
+            .await?
+            .is_empty(),
+        "the removed entry does not come due again"
+    );
+    Ok(())
+}
+
+fn ids_of(claimed: &[crate::types::Expired]) -> Vec<crate::types::ExpiryId> {
+    claimed.iter().map(|entry| entry.id().clone()).collect()
 }

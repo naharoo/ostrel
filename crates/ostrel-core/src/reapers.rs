@@ -220,7 +220,7 @@ impl<'a> Reapers<'a> {
                 continue;
             }
             let not_handled = async {
-                if let Err(error) = self.handle(entry).await {
+                if let Err(error) = self.handle(&claim_id, entry).await {
                     tracing::warn!(%error, ?entry, "a due entry was not handled; it comes due again");
                     return true;
                 }
@@ -310,29 +310,38 @@ impl<'a> Reapers<'a> {
     /// Makes the transition the due entry calls for. The handler of each kind owns that kind's rule; what is
     /// shared is that every transition is stale-checked by the Backend, and that an entry whose subject needs
     /// no transition any more is acknowledged rather than left to come due again.
-    pub async fn handle(&self, entry: &Expired) -> Result<Handled, ReaperError> {
+    pub async fn handle(
+        &self,
+        claim_id: &ClaimId,
+        entry: &Expired,
+    ) -> Result<Handled, ReaperError> {
         let id = entry.id();
         Ok(match (entry.kind(), entry.subject()) {
             (ExpiryKind::NodeLease, ExpirySubject::Node(node_id)) => {
-                node_lost(self.backend, id, *node_id).await?;
+                node_lost(self.backend, id, claim_id, *node_id).await?;
                 Handled::NodeLost
             }
             (ExpiryKind::Dispatch, ExpirySubject::Call(call_id)) => {
-                Handled::Dispatched(self.dispatcher.dispatch_due(id, *call_id).await?)
+                Handled::Dispatched(self.dispatcher.dispatch_due(id, claim_id, *call_id).await?)
             }
             (ExpiryKind::Wait, ExpirySubject::Call(call_id)) => {
-                Handled::Dispatched(self.dispatcher.wait_due(id, *call_id).await?)
+                Handled::Dispatched(self.dispatcher.wait_due(id, claim_id, *call_id).await?)
             }
             (ExpiryKind::RetryDue, ExpirySubject::Branch { call_id, branch }) => {
-                Handled::Dispatched(self.dispatcher.retry_due(id, *call_id, branch).await?)
+                Handled::Dispatched(
+                    self.dispatcher
+                        .retry_due(id, claim_id, *call_id, branch)
+                        .await?,
+                )
             }
             (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)) => {
-                Handled::DeadlineReached(deadline_due(self.backend, id, *call_id).await?)
+                Handled::DeadlineReached(deadline_due(self.backend, id, claim_id, *call_id).await?)
             }
             (ExpiryKind::Queue, ExpirySubject::Attempt(attempt)) => Handled::QueueExpired(
                 expire_unclaimed(
                     self.backend,
                     id,
+                    claim_id,
                     attempt,
                     &self.dispatcher.backoff(),
                     &self.dispatcher.reselection(),
@@ -345,6 +354,7 @@ impl<'a> Reapers<'a> {
                     lease_lost(
                         self.backend,
                         id,
+                        claim_id,
                         attempt,
                         &self.dispatcher.backoff(),
                         &self.dispatcher.span_ids(),
@@ -355,19 +365,31 @@ impl<'a> Reapers<'a> {
             }
             (ExpiryKind::AttemptTimeout, ExpirySubject::Attempt(attempt)) => {
                 Handled::AttemptTimedOut(
-                    stop_timed_out_attempt(self.backend, id, attempt, &self.dispatcher.backoff())
-                        .await?,
+                    stop_timed_out_attempt(
+                        self.backend,
+                        id,
+                        claim_id,
+                        attempt,
+                        &self.dispatcher.backoff(),
+                    )
+                    .await?,
                 )
             }
             (ExpiryKind::Progress, ExpirySubject::Attempt(attempt)) => {
                 Handled::SilentAttemptStopped(
-                    stop_silent_attempt(self.backend, id, attempt, &self.dispatcher.backoff())
-                        .await?,
+                    stop_silent_attempt(
+                        self.backend,
+                        id,
+                        claim_id,
+                        attempt,
+                        &self.dispatcher.backoff(),
+                    )
+                    .await?,
                 )
             }
-            (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)) => {
-                Handled::StopGraceEnded(give_up_stopping(self.backend, id, attempt).await?)
-            }
+            (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)) => Handled::StopGraceEnded(
+                give_up_stopping(self.backend, id, claim_id, attempt).await?,
+            ),
             (kind, _) => return Err(ReaperError::OutsideTheCoreLoop { kind }),
         })
     }

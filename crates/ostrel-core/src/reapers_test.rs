@@ -20,7 +20,7 @@ use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
 use crate::node_lease::{LEASE_TTL, NodeLease};
 use crate::subscriptions::Subscriptions;
-use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
+use crate::test_backend::{FailingMethod, FakeCall, TransitionReply, unclaimed};
 use crate::test_support::{
     A_QUARTER_SECOND, CallFixture, CallSettings, a_quarter_second_after, at_least_once,
     authz_defaults, cel_compiler, config, jittered_fully, local_clock, logging, new_call, retrying,
@@ -325,6 +325,46 @@ async fn a_pass_leaves_the_entries_it_has_no_time_left_to_handle_to_be_claimed_a
     assert_ne!(
         node.fixture.backend.state_of(&left),
         Some(CallState::Admitted)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_whose_claim_lapsed_acknowledges_under_its_own_claim_and_leaves_the_entry_another_claim_took()
+ {
+    let node = Node::queued().await;
+    node.advance(CLAIM_GRACE);
+    let gate = node.fixture.backend.hold_next_call_read();
+    let reapers = node.reapers();
+
+    let (pass, taken) = tokio::join!(
+        async {
+            reapers
+                .pass(ExpiryKind::Queue)
+                .await
+                .expect("the reaper claims the due queue expiry")
+        },
+        async {
+            gate.entered().await;
+            node.advance(CLAIM_TTL);
+            let taken = node.claim(ExpiryKind::Queue).await;
+            gate.release();
+            taken
+        }
+    );
+
+    assert_eq!(
+        taken.len(),
+        1,
+        "another claim takes the entry once the pass's hold lapsed"
+    );
+    assert_eq!(
+        (pass.claimed, pass.failed),
+        (1, 0),
+        "the pass handled its entry; the deadline had decided, so the Backend answered it stale"
+    );
+    assert!(
+        node.fixture.attempt_entry(ExpiryKind::Queue).is_some(),
+        "the stale pass acknowledged under its own claim, which does not hold the entry the other claim took"
     );
 }
 
@@ -913,7 +953,7 @@ fn two_reapers_racing_over_one_entry_make_one_transition() {
                             shortest(),
                         );
                         start.wait();
-                        reapers.handle(&claimed[0]).await
+                        reapers.handle(&unclaimed(), &claimed[0]).await
                     })
                 })
             })
@@ -971,7 +1011,7 @@ async fn every_expiry_kind_outside_the_core_loop_is_refused() {
     for (kind, subject) in [(ExpiryKind::StreamIdle, call)] {
         let entry = Expired::new(id.clone(), kind, subject).expect("the subject matches the kind");
 
-        let refused = node.reapers().handle(&entry).await;
+        let refused = node.reapers().handle(&unclaimed(), &entry).await;
 
         assert!(
             matches!(refused, Err(ReaperError::OutsideTheCoreLoop { kind: refused }) if refused == kind),

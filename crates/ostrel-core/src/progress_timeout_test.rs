@@ -105,6 +105,7 @@ async fn an_attempt_that_reported_no_progress_the_policy_retries_stops_and_its_c
     let ended = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -160,6 +161,7 @@ async fn a_silent_attempt_is_retried_at_the_time_the_injected_draw_gives() {
     let ended = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &A_QUARTER_SECOND,
     )
@@ -190,6 +192,7 @@ async fn an_attempt_that_reported_no_progress_the_policy_does_not_retry_stops_wi
     let ended = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -234,6 +237,7 @@ async fn an_attempt_of_an_at_most_once_call_that_reported_no_progress_is_never_r
     let ended = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -262,6 +266,7 @@ async fn the_last_attempt_the_policy_allows_that_reported_no_progress_is_not_ret
     let ended = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -293,6 +298,7 @@ async fn a_heartbeat_is_not_progress_and_the_attempt_that_only_heartbeats_is_sto
     let ended = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -324,6 +330,7 @@ async fn an_attempt_that_reported_progress_since_its_entry_was_claimed_is_not_st
     let ended = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -373,6 +380,7 @@ async fn a_report_that_re_armed_the_entry_after_its_claim_leaves_the_entry_to_co
     let ended = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -404,6 +412,7 @@ async fn an_attempt_one_microsecond_before_its_progress_is_due_is_not_stopped_an
     let early = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -416,6 +425,7 @@ async fn an_attempt_one_microsecond_before_its_progress_is_due_is_not_stopped_an
     let on_time = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -448,6 +458,7 @@ async fn the_silence_of_an_attempt_that_already_ended_acknowledges_its_entry() {
     let ended = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -478,6 +489,7 @@ async fn the_silence_of_an_attempt_whose_call_is_gone_acknowledges_its_entry_and
     let ended = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -509,6 +521,7 @@ async fn a_silence_whose_call_cannot_be_read_is_reported_and_keeps_its_entry() {
     let failed = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -538,6 +551,7 @@ async fn a_progress_entry_the_backend_would_not_acknowledge_is_reported() {
     let failed = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -562,6 +576,7 @@ async fn a_stop_the_backend_did_not_take_is_reported_and_keeps_its_entry() {
     let failed = stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -586,6 +601,7 @@ async fn a_stopping_attempt_that_answers_ok_after_its_silence_wins_the_call() {
     stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -628,6 +644,7 @@ async fn a_stopping_attempt_that_answers_ok_before_its_retry_is_dispatched_wins_
     stop_silent_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -668,9 +685,15 @@ async fn the_silence_of_one_branch_attempt_stops_it_and_backs_that_branch_off_al
         .entry_of(ExpiryKind::Progress, &attempt)
         .expect("a claimed attempt of a call that asks for progress has an entry");
 
-    let stopped = stop_silent_attempt(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
-        .await
-        .expect("the silence stops the attempt");
+    let stopped = stop_silent_attempt(
+        &fleet.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        &attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the silence stops the attempt");
 
     assert_eq!(stopped, SilentAttempt::StoppedForRetry);
     assert!(
@@ -714,9 +737,15 @@ async fn the_silence_of_one_branch_attempt_that_nothing_retries_leaves_it_pendin
         .entry_of(ExpiryKind::Progress, &attempt)
         .expect("a claimed attempt of a call that asks for progress has an entry");
 
-    let stopped = stop_silent_attempt(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
-        .await
-        .expect("the silence stops the attempt");
+    let stopped = stop_silent_attempt(
+        &fleet.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        &attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the silence stops the attempt");
 
     assert_eq!(stopped, SilentAttempt::Stopped);
     assert!(
