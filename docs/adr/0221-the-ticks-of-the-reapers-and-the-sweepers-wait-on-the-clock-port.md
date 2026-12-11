@@ -64,12 +64,40 @@ tokio's paused clock are unchanged, and bind a held wait where a test orders a w
 No other timer of `ostrel-edge-grpc`'s production code is on the runtime: the token and expiry checks read the
 injected wall clock, and a per-rpc I/O bound guarding a peer does not exist in the crate.
 
-Still on the runtime's timer after this decision, each with the reason or the stage that takes it: the responder
-credit timings and the claim hold; the claim replay window of the responders and the handling window of a reaper
-pass (`HANDLING_WINDOW`, measured on the monotonic clock), which a branch rewriting the claim loop owns; the node
-clock's refresh cadence and its failed-read delay, which bound the real-time drift between the node's clock and the
-Backend's, so a cadence counted on the clock being corrected never fires while that clock stands still, which is when
-the drift cannot be seen. The timers ADR 0176 leaves on the runtime for good are unchanged.
+The last stage moved the timings that were counted on the runtime's monotonic timer. The claim replay window of a
+responder's registration (`CLAIM_REPLAY_WINDOW`) and the handling window of a reaper pass (`HANDLING_WINDOW`) are spans
+between two readings, so they are counted on `Clock::monotonic_now` of the node's local clock, which no step of the wall
+clock moves, and not on `Clock::now`. A clock that only moves when it is moved reads its own time there, so a scenario
+that moves the node's clock moves both windows. The credits of a registration are counts and the hold of a wake
+(`QueueWakes::WAKE_HOLD`) was already on the clock: the responders hold no other timer. The two loops that
+[ADR 0220](0220-a-notification-wakes-one-registration-per-op-and-group-and-a-claim-that-took-something-wakes-the-next.md) and
+[ADR 0222](0222-the-node-that-ends-an-attempt-with-a-retry-times-it-on-the-clock-port-and-the-reaper-stays-what-guarantees-it.md) put on the clock are announced as the others are:
+the hub's wait for a held wake under `queue-wake-hold` (`QUEUE_WAKE_HOLD_LABEL`), and each retry timer as an instance
+`retry-timer:<call id>/<branch>#<n>` (`RETRY_TIMER_KIND`), `n` the number of the arming, registered while the timer
+lives and removed when it fires, is replaced by a later arming or stops with the node. The number is in the label so that
+a replaced timer, which is dropped after its replacement began to wait, cannot remove its replacement's entry. A
+scenario that moves the clock to fire a retry timer orders the move on the timers of the node being asleep
+(`Cluster::until_every_instance_asleep(node, RETRY_TIMER_KIND)`).
+
+Still on the runtime's timer after this decision, each with its reason, none of them a duration a scenario ends by
+moving the clock:
+
+- the bound on a Backend subscription of a call watch (`attachments/call_watch.rs`) and of a queue watch
+  (`responders/queue_wakes.rs`, `QueueWatch::OPEN_BOUND`), after which a party or a registration polls instead: it
+  bounds a call to the Backend that a clock which stands still would never end;
+- the drain bounds (`node/drain.rs`, `ends_by` in `node/mod.rs`): they bound a shutdown in the real time the process
+  has;
+- the metric timing of the metered Backend (`node/metered_backend.rs`): it measures how long a call took;
+- the evaluation budget of CEL (`ostrel-auth` `cel/budget.rs`): a bound on the work of an evaluation;
+- the reconnect delay of the Redis notifications (`ostrel-backend-redis` `notifications.rs`) and the event wait of the
+  conformance suite (`ostrel-backend` `conformance/events.rs`): a real connection and real events;
+- the refresh cadence of the node clock and its failed-read delay (`node_clock.rs`), which bound the real-time drift
+  between the node's clock and the Backend's, so a cadence counted on the clock being corrected never fires while that
+  clock stands still, which is when the drift cannot be seen;
+- the system clock's own timer (`ostrel-backend` `clock.rs`), which a node on the system clock sleeps on, and
+  `Waits::on_runtime` of `ostrel-edge-grpc`, which only the edge's own tests bind the gateway's waits with.
+
+Every other timer of a node's production code waits on the `Clock` port.
 
 ## Consequences
 
