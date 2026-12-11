@@ -8,7 +8,7 @@ use tokio::process::{Child, Command};
 
 use crate::node::Logs;
 use crate::ports::Ports;
-use crate::wait::{GRACE, POLL_INTERVAL, Stalled};
+use crate::wait::{GRACE, POLL_INTERVAL, Stalled, bounded};
 
 /// Why a dev node did not start.
 #[derive(Debug, thiserror::Error)]
@@ -74,21 +74,33 @@ impl DevNode {
         binary: &Path,
         op_timeout: Option<Duration>,
     ) -> Result<Self, DevNodeError> {
+        Self::start_profiled(binary, op_timeout, None).await
+    }
+
+    /// As [`DevNode::start_with`], for a node built to profile that writes its profile to `profile` when it ends.
+    pub async fn start_profiled(
+        binary: &Path,
+        op_timeout: Option<Duration>,
+        profile: Option<&Path>,
+    ) -> Result<Self, DevNodeError> {
         let directory =
             std::env::temp_dir().join(format!("ostrel-e2e-dev-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&directory).map_err(DevNodeError::Config)?;
         let path = directory.join("dev.yaml");
         std::fs::write(&path, config(Ports::ANY, op_timeout)).map_err(DevNodeError::Config)?;
-        let mut child = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .arg("--config")
             .arg(&path)
             .arg("dev")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(DevNodeError::Spawn)?;
+            .kill_on_drop(true);
+        if let Some(profile) = profile {
+            command.env(ostrel::profiling::OUTPUT_VAR, profile);
+        }
+        let mut child = command.spawn().map_err(DevNodeError::Spawn)?;
         let errors = Logs::default();
         if let Some(stderr) = child.stderr.take() {
             errors.collect_from(stderr);
@@ -156,6 +168,32 @@ impl DevNode {
             .collect::<Vec<_>>()
             .join("\n");
         DevNodeError::Exited { status, output }
+    }
+
+    /// Asks the node to drain, as an orchestrator does: `SIGTERM`.
+    pub fn terminate(&self) -> std::io::Result<()> {
+        let pid = self
+            .pid()
+            .ok_or_else(|| std::io::Error::other("the dev node has already exited"))?;
+        let sent = std::process::Command::new("kill")
+            .arg("-TERM")
+            .arg(pid.to_string())
+            .status()?;
+        sent.success()
+            .then_some(())
+            .ok_or_else(|| std::io::Error::other(format!("kill -TERM {pid} failed")))
+    }
+
+    /// The exit of a node that was asked to drain, within `within`.
+    pub async fn exited_within(
+        &mut self,
+        within: Duration,
+    ) -> Result<std::process::ExitStatus, Stalled> {
+        let ended = bounded("the dev node exiting", within, self.child.wait()).await?;
+        ended.map_err(|_unwaitable| Stalled {
+            what: "the dev node exiting",
+            within,
+        })
     }
 
     /// The process id of the node, until it has exited.

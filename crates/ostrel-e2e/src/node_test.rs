@@ -480,3 +480,16 @@ fn a_node_honours_the_arm_files_of_its_cluster_only_where_the_scenario_asks() {
 fn a_node_of_a_scenario_that_arms_nothing_is_told_of_no_directory() {
     assert_eq!(chaos_dir_of(&launch_with(false)), None);
 }
+
+#[test]
+fn a_node_is_told_the_file_of_its_profile_only_where_the_launch_names_one() {
+    let mut launch = launch_with(false);
+    assert_eq!(profile_output_of(&launch), None);
+
+    launch.extra.profile_output = Some(PathBuf::from("/profiles/node.folded"));
+
+    assert_eq!(
+        profile_output_of(&launch),
+        Some(Path::new("/profiles/node.folded"))
+    );
+}

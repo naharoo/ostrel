@@ -65,3 +65,52 @@ fn the_config_of_a_dev_node_with_an_op_timeout_loads_as_a_config() {
 
     assert!(loaded.is_ok(), "{loaded:?}");
 }
+
+#[tokio::test]
+async fn a_dev_node_asked_to_end_exits_by_the_signal_that_asked() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let child = Command::new("sleep")
+        .arg("30")
+        .kill_on_drop(true)
+        .spawn()
+        .expect("sleep starts");
+    let mut node = DevNode {
+        child,
+        ports: ports(),
+        errors: Logs::default(),
+        logs: Logs::default(),
+        directory: PathBuf::new(),
+    };
+
+    node.terminate().expect("the signal is sent");
+    let exited = node.exited_within(GRACE).await;
+
+    assert_eq!(exited.map(|status| status.signal()), Ok(Some(15)));
+}
+
+#[tokio::test]
+async fn a_dev_node_that_does_not_end_in_time_is_a_stall_naming_the_wait_and_the_bound() {
+    let child = Command::new("sleep")
+        .arg("30")
+        .kill_on_drop(true)
+        .spawn()
+        .expect("sleep starts");
+    let mut node = DevNode {
+        child,
+        ports: ports(),
+        errors: Logs::default(),
+        logs: Logs::default(),
+        directory: PathBuf::new(),
+    };
+
+    let exited = node.exited_within(Duration::from_millis(50)).await;
+
+    assert_eq!(
+        exited,
+        Err(Stalled {
+            what: "the dev node exiting",
+            within: Duration::from_millis(50)
+        })
+    );
+}

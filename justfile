@@ -24,6 +24,7 @@ arch:
 # Unit, integration and doc tests, without the end-to-end suite
 test:
     cargo nextest run --workspace --all-features --locked --exclude ostrel-e2e --no-tests=warn
+    cargo nextest run --package ostrel --locked --no-tests=warn
     cargo test --doc --workspace --all-features --locked
 
 # Tests of one crate, for example: just test-crate ostrel-core
@@ -59,9 +60,10 @@ coverage:
     cargo llvm-cov report --lcov --output-path lcov.info
     cargo llvm-cov report --summary-only
 
-# Benchmarks: real nodes limited to 2 CPUs by affinity over the SDK, on a Redis limited to 2 vCPU and 3 GiB and on the memory Backend (needs Docker), each benchmark --runs times (default 5) with median and spread, and --connections; asserts no number
+# Benchmarks of the ostrel binary (built with its profiling feature, in a build of its own so that no test-only feature of another crate is switched on in it): real nodes limited to 2 CPUs by affinity over the SDK, on a Redis limited to 2 vCPU and 3 GiB and on the memory Backend (needs Docker), each benchmark --runs times (default 5) with median and spread, and --connections; asserts no number
 bench *args:
-    cargo build --release --locked --package ostrel-e2e --bins
+    cargo build --release --locked --package ostrel --features profiling
+    cargo build --release --locked --package ostrel-e2e --bin ostrel-e2e-responder
     cargo run --release --locked --package ostrel-bench -- {{args}}
 
 # The done-gate: everything a change must pass
