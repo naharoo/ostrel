@@ -2,9 +2,10 @@
 //!
 //! A scenario moves the clock of a node to make a loop pass, and must move it while that loop sleeps on its
 //! wait: a loop that reads the clock after the move sets its next wait beyond it, and nothing moves the clock
-//! again. The node publishes, per loop, how often it went to sleep (its generation) and whether it sleeps now;
-//! the file is written after each move is adopted and before it is acknowledged, so a scenario that has seen a
-//! move acknowledged reads every loop the move woke as awake, whether or not the loop has run again.
+//! again. The node answers an ask with, per loop, how often it went to sleep (its generation) and whether it
+//! sleeps now, and with the tallies of the steps it counted; the answer is taken after the ask, and a move is
+//! acknowledged after the clock noted the wake of the loops it reached, so a scenario that has seen a move
+//! acknowledged reads every loop the move woke as awake, whether or not the loop has run again.
 
 use std::collections::BTreeMap;
 
