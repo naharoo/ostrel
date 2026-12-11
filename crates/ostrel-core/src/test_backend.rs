@@ -1601,12 +1601,7 @@ impl FakeBackend {
         if let (Next::RetryAt(retry_at), false, true) =
             (next, reported.wins, stored.pending_outcome.is_none())
         {
-            let moved = back_off(
-                &mut state,
-                attempt_ref.call_id,
-                *retry_at,
-                reported.outcome.clone(),
-            );
+            let moved = back_off(&mut state, attempt_ref.call_id, *retry_at, reported.outcome);
             let completion = Completion::Accepted {
                 is_final: false,
                 moved,

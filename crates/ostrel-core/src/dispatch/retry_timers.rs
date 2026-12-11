@@ -56,7 +56,7 @@ fn armed_by_move(call_id: CallId, branch: Branch, moved: &Moved) -> Option<Armed
     let LedTo::Retry { attempt, at, .. } = &moved.call.led_to else {
         return None;
     };
-    (moved.made == Made::New).then(|| ArmedRetry {
+    (moved.made == Made::New).then_some(ArmedRetry {
         call_id,
         branch,
         attempt: *attempt,
