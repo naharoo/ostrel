@@ -5990,3 +5990,113 @@ async fn a_replayed_claim_of_a_released_registration_that_stopped_at_the_bound_s
     assert_eq!(calls, vec![taken]);
     assert!(held.holds_attempt(&delivered[0].attempt_ref));
 }
+
+#[tokio::test]
+async fn credits_granted_while_a_claim_is_in_flight_stay_when_the_claim_is_booked() {
+    let (fixture, mut held, reg_id) = registered_behind(0, 2).await;
+
+    let (begun, answered) = with_sessions!(&fixture, |sessions| {
+        let begun = sessions
+            .begin_claim(&fixture.instance, &mut held, &reg_id)
+            .expect("the Session holds the registration")
+            .expect("the registration has credits to claim with");
+        assert_eq!(
+            held.grant_more(&reg_id, 1),
+            Ok(Granted {
+                credits: 3,
+                refused: 0
+            })
+        );
+        let answered = sessions.ask_claim(&begun).await;
+        (begun, answered)
+    });
+    let invocations = ResponderSessions::finish_claim(&mut held, &begun, answered)
+        .expect("the registration is still held");
+
+    assert_eq!(
+        (begun.pending.max.get(), invocations.len()),
+        (2, 1),
+        "the claim asked for the credits it had when it began and took the one call queued"
+    );
+    assert_eq!(
+        held.grant_more(&reg_id, 0),
+        Ok(Granted {
+            credits: 2,
+            refused: 0
+        }),
+        "the three credits less the one the claim took"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_booked_for_a_registration_given_up_meanwhile_is_refused_as_unknown() {
+    let (fixture, mut held, reg_id) = registered_behind(0, 2).await;
+    let begun = with_sessions!(&fixture, |sessions| {
+        sessions
+            .begin_claim(&fixture.instance, &mut held, &reg_id)
+            .expect("the Session holds the registration")
+            .expect("the registration has credits to claim with")
+    });
+    held.release(&reg_id).expect("the Session holds it");
+    let answered = with_sessions!(&fixture, |sessions| { sessions.ask_claim(&begun).await });
+
+    let booked = ResponderSessions::finish_claim(&mut held, &begun, answered);
+
+    assert!(
+        matches!(
+            booked,
+            Err(RegistrationError::UnknownRegistration(UnknownRegistration { reg_id: unknown }))
+                if unknown == reg_id
+        ),
+        "the registration is gone, so what the claim took is left to its leases: {booked:?}"
+    );
+    assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_claim_with_no_credit_to_make_ends_where_it_began() {
+    let (fixture, mut held, reg_id) = registered_behind(0, 0).await;
+
+    let begun = with_sessions!(&fixture, |sessions| {
+        sessions.begin_claim(&fixture.instance, &mut held, &reg_id)
+    });
+
+    assert!(
+        matches!(begun, Ok(None)),
+        "no credit and no claim to repeat is nothing to ask: {begun:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_for_a_registration_the_session_does_not_hold_is_refused_as_unknown() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let unknown = RegId::generate();
+
+    let begun = with_sessions!(&fixture, |sessions| {
+        sessions.begin_claim(&fixture.instance, &mut held, &unknown)
+    });
+
+    assert!(
+        matches!(
+            begun,
+            Err(RegistrationError::UnknownRegistration(UnknownRegistration { reg_id })) if reg_id == unknown
+        ),
+        "{begun:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_result_the_backend_could_not_record_leaves_its_attempt_running_in_the_session() {
+    let mut running = running().await;
+    let recorded = Err(ResultRefused::Backend(BackendError::Ambiguous {
+        source: "the connection broke".into(),
+    }));
+
+    ResponderSessions::book_result(&mut running.held, &running.attempt, &recorded);
+
+    assert!(
+        running.held.holds_attempt(&running.attempt),
+        "a result to be sent again is still the Session's attempt"
+    );
+}
