@@ -1206,7 +1206,7 @@ impl FakeNode {
             Box::pin(async move {
                 let given_up = session.registrations.give_up_stale_claims(
                     &session.instance.session_id,
-                    tokio::time::Instant::now(),
+                    runtime_reading(),
                 );
                 node.asked().given_up.extend(given_up);
                 let claim = session
@@ -1236,7 +1236,7 @@ impl FakeNode {
                     reg_id,
                     answer,
                     stopped_at,
-                    tokio::time::Instant::now(),
+                    runtime_reading(),
                 )
             })
         })
@@ -1490,7 +1490,7 @@ fn claimed(
     reg_id: RegId,
     answer: Result<Vec<Invocation>, RegistrationError>,
     stopped_at: Option<ClaimContinuation>,
-    now: tokio::time::Instant,
+    now: Duration,
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
         .registrations
@@ -1921,6 +1921,15 @@ impl QueuedCalls {
     pub(crate) fn queue(&self) {
         self.wakes.enqueue(&self.op, &self.group);
     }
+}
+
+/// The reading the fake node's claims are timed by: the runtime's time since the first reading, which a test
+/// on the paused runtime moves.
+fn runtime_reading() -> Duration {
+    static ORIGIN: std::sync::OnceLock<tokio::time::Instant> = std::sync::OnceLock::new();
+    ORIGIN
+        .get_or_init(tokio::time::Instant::now)
+        .elapsed()
 }
 
 /// A subscription that is open and never has a notification.
