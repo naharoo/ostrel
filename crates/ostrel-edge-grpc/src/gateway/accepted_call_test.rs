@@ -186,6 +186,53 @@ async fn the_keepalive_of_an_open_call_stream_is_the_wait_it_was_handed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_wait_between_two_reads_of_a_call_is_the_wait_the_stream_was_handed() {
+    let call_id = CallId::generate();
+    let reads = HandedWait::new();
+    let keepalives = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        attachment_poll: reads.wait(),
+        keepalive: keepalives.wait(),
+        ..Waits::on_runtime()
+    });
+    node.will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(5),
+    }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(9),
+    }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+        branches: Vec::new(),
+    })));
+
+    let mut call = serve_call(&node, call_id);
+
+    assert_eq!(
+        reads.asked_at_least(1).await,
+        vec![Duration::from_secs(5)],
+        "the call said to look again in five seconds, on the wait the stream was handed"
+    );
+    reads.end(0);
+    assert_eq!(
+        reads.asked_at_least(2).await,
+        vec![Duration::from_secs(5), Duration::from_secs(9)],
+        "the second read is waited for as the call said"
+    );
+    reads.end(1);
+    assert_eq!(
+        call.next_frame().await,
+        final_outcome(ok_outcome(), b"the response")
+    );
+    assert_eq!(
+        node.asked().polled.len(),
+        3,
+        "the call was read once at the start and once after each wait"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_draining_node_moves_an_open_call_stream_and_closes_it() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
