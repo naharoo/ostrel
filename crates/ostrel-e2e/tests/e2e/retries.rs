@@ -110,6 +110,8 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     let responder = cluster.responder(1, "warehouse", 1)?;
     responder.until_ready(GRACE).await?;
     until_the_responder_served(
+        &cluster,
+        1,
         &caller,
         create_call(&Behaviour::Answer.order_id("served-first"), LONGEST_CALL)?,
     )

@@ -169,6 +169,8 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     let mut third = cluster.responder(2, "warehouse", 1)?;
     third.until_ready(GRACE).await?;
     until_the_responder_served(
+        &cluster,
+        2,
         &caller,
         create_call(&Behaviour::Answer.order_id("served-first"), LONGEST_CALL)?,
     )

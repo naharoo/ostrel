@@ -8,13 +8,12 @@
 //! interval is `RECHECK`, which the waiter's pass reads on real time and so is out of reach of every wait of
 //! these scenarios; the `Wait` entry of the call is due only at the lease its waiter keeps.
 
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
-use ostrel_core::armed_waits::{KEEPALIVE_LABEL, instance_label};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
+use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::reaper_passes::{longest_reaper_wait, passes_over};
@@ -228,128 +227,54 @@ async fn the_call_of_an_admitting_node_that_drained_is_not_handed_over_and_a_sur
     a_survivor_serves_the_call_of_an_admitting_node_that_is_gone(Gone::Drained).await
 }
 
-/// The commands a relay saw clients send, each of the commands a read returned on its own.
-#[derive(Clone, Default)]
-struct Seen(Arc<Mutex<Vec<Vec<u8>>>>);
-
-impl Seen {
-    fn through(relay: &Proxy) -> Self {
-        let seen = Self::default();
-        let recording = seen.clone();
-        relay.observe(move |chunk| {
-            recording.commands().extend(
-                ostrel_e2e::resp::commands(chunk)
-                    .into_iter()
-                    .map(<[u8]>::to_vec),
-            );
-        });
-        seen
-    }
-
-    fn commands(&self) -> std::sync::MutexGuard<'_, Vec<Vec<u8>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn naming(&self, call_id: &str) -> usize {
-        self.commands()
-            .iter()
-            .filter(|command| contains(command, call_id.as_bytes()))
-            .count()
-    }
-
-    /// The start of the command that makes a call wait, up to and including the script it runs, as the first
-    /// command naming `call_id` that makes a call wait shows it: seven words, the script by its hash first.
-    fn wait_command_of(&self, call_id: &str) -> Option<Vec<u8>> {
-        const START: &[u8] = b"*7\r\n$7\r\nEVALSHA\r\n$40\r\n";
-        self.commands()
-            .iter()
-            .find(|command| command.starts_with(START) && contains(command, call_id.as_bytes()))
-            .and_then(|command| command.get(..START.len() + 40))
-            .map(<[u8]>::to_vec)
-    }
-}
-
 /// A call starts waiting after the registration that makes a group usable was written and announced, so that the
 /// membership notification of the registration reaches the admitting node while its call has no waiter, and the
-/// wake of the registering node, held at its listing, never lists the call. The order is forced by two holds:
-/// the relay of the admitting node holds its commands from the `Wait` of the call (found by the script of the
-/// `Wait` of an earlier call, which is the first of its kind the relay saw), after the call has read the
-/// membership and found none; and the relay of the registering node holds from the wake's listing. A second
-/// call that waits for the same op from before holds the admitting node's waiter loop to account: the node
-/// handled the notification once the relay sees a command naming the earlier call that it did not see before:
-/// the wake reads the call after the loop listed the waiters of the op, and the call of this scenario has none
-/// then. The stream of the party that waits on the earlier call reads it again at its keepalive, which the
-/// scenario moves the clock to once the wake is held. The poll of that party and the pass of the waiters are
-/// `RECHECK` away, and its `Wait` entry is not due on the manual clock. What dispatches the later call is the
-/// recheck of the node after it started waiting.
-///
-/// The gate is the keepalive re-read of the earlier call's stream, which the notification is not needed for: the
-/// relay of the admitting node holds every connection of that node from the `Wait`, so the node's own handling of
-/// the notification can be neither seen nor finished while the call is held, and nothing orders it before the late
-/// call begins to wait. If the handling follows, the handler lists the late call itself, so this scenario shows
-/// that the late call is dispatched and not that the recheck dispatches it.
+/// wake of the registering node, held at its listing, never lists the call. The order is a fact: the `wait` of the
+/// late call is paused at the Backend decorator of its node, after the call has read the membership and found none
+/// (the node says so); the responder then registers, and the late call is released once the waiters of the
+/// admitting node finished handling the notification of that registration, which found no call of the op to
+/// dispatch. The poll of the waiters and their pass are `RECHECK` away, and the `Wait` entry of the call is not due
+/// on the manual clock. What dispatches the late call is the recheck of the node after it started waiting.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_dispatched_by_the_recheck_of_its_node()
 -> Test {
-    let cluster = cluster_serving_shipping_with(three_relayed_nodes()).await?;
-    let admitting = relay(&cluster, 0)?;
+    let mut options = three_relayed_nodes();
+    options.extra.interference = true;
+    let cluster = cluster_serving_shipping_with(options).await?;
+    let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+    let admitting = cluster.node(0).launch_token().to_owned();
     let registering = relay(&cluster, 1)?;
     registering.hold_from_redis_command(is_the_wake_listing);
-    let seen = Seen::through(admitting);
     let caller = cluster.client(0).await?;
-    let earlier = accepted(
-        &caller,
-        move_call(&Behaviour::Answer, "earlier", LONGEST_CALL)?,
-    )
-    .await?;
-    let earlier_id = earlier.call_id().to_string();
-    until_in(&cluster, 2, earlier.call_id(), WireState::Waiting).await?;
-    let wait_command = seen
-        .wait_command_of(&earlier_id)
-        .ok_or("the relay saw no command that made the first call wait")?;
-    admitting.hold_redis_commands_from(move |command| command.starts_with(&wait_command));
-
-    let admission = async {
-        accepted(
-            &caller,
-            move_call(&Behaviour::Answer, "late", LONGEST_CALL)?,
-        )
-        .await
+    let handled_before = cluster.membership_handled(0, Orders::MOVE).await?;
+    assert_eq!(
+        handled_before, 0,
+        "no responder of the op registered before the scenario"
+    );
+    let paused_wait = interventions.pause_next(&admitting, "wait")?;
+    let late_call = move_call(&Behaviour::Answer, "late", LONGEST_CALL)?;
+    let admission = {
+        let caller = caller.clone();
+        tokio::spawn(async move { accepted(&caller, late_call).await.map_err(|e| e.to_string()) })
     };
-    let driving = async {
-        bounded(
-            "the admission held at its wait",
-            GRACE,
-            admitting.until_holding(),
-        )
+    interventions
+        .until_acknowledged(&admitting, &paused_wait)
         .await?;
-        let before = seen.naming(&earlier_id);
-        let responder = cluster.responder(1, "warehouse", 1)?;
 
-        bounded("the wake held", GRACE, registering.until_holding()).await?;
-        cluster
-            .until_asleep(0, &instance_label(KEEPALIVE_LABEL, &earlier.call_id()))
-            .await?;
-        cluster.move_clock(cluster.keepalive_interval())?;
-        until("the node handling the notification", GRACE, || async {
-            (seen.naming(&earlier_id) > before).then_some(())
-        })
+    let responder = cluster.responder(1, "warehouse", 1)?;
+    bounded("the wake held", GRACE, registering.until_holding()).await?;
+    cluster
+        .until_membership_handled(0, Orders::MOVE, handled_before + 1)
         .await?;
-        admitting.release();
-        Ok::<_, Box<dyn std::error::Error>>(responder)
-    };
-    let (late, responder) = tokio::try_join!(admission, driving)?;
+    interventions.release_pauses(&admitting)?;
+    let late = admission.await??;
     until_in(&cluster, 2, late.call_id(), WireState::Queued).await?;
     registering.release();
     let late_completion = bounded("the call ending", GRACE, late.result()).await?;
-    let earlier_completion = bounded("the earlier call ending", GRACE, earlier.result()).await?;
 
     assert!(answered(&late_completion), "{late_completion:?}");
-    assert!(answered(&earlier_completion), "{earlier_completion:?}");
-    for tag in ["late", "earlier"] {
-        responder
-            .exactly(&format!("started {}", Behaviour::Answer.order_id(tag)), 1)
-            .await?;
-    }
+    responder
+        .exactly(&format!("started {}", Behaviour::Answer.order_id("late")), 1)
+        .await?;
     Ok(())
 }

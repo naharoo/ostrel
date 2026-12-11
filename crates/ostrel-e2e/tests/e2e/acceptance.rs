@@ -144,6 +144,8 @@ async fn a_killed_responder_process_ends_its_call_responder_lost_within_a_lease_
     let replacement = cluster.responder(2, "warehouse", 4)?;
     replacement.until_ready(GRACE).await?;
     until_the_responder_served(
+        &cluster,
+        2,
         &caller,
         issue_call(&Behaviour::Answer.order_id("after-the-loss"), LONGEST_CALL)?,
     )

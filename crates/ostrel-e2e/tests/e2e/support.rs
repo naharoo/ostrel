@@ -243,24 +243,45 @@ pub(crate) async fn accepted(client: &Client, call: Call) -> Result<CallHandle, 
     }
 }
 
-/// That the responder `call` can only reach has claimed, executed and answered it, ending it `OK`: its
-/// registration has made its first claim and its credit came back. It does not say that the node's wake of
-/// waiting calls, which the registration asks for and a separate task serves, has run: a scenario that reads an
-/// absence behind it proves what the Backend refuses (a retry dispatched before it is due is answered stale),
-/// not that the wake left a backing-off call alone. `call` must be one no other live responder serves, and its
-/// order must not be one the scenario counts.
+/// That the wake of the calls waiting for the ops of a responder registered on `node` was served, and that the
+/// responder `call` can only reach has then claimed, executed and answered it, ending it `OK`: the registration
+/// queued its wake request before it was answered, so the wake of `node` is waited for first (a request still in
+/// flight cannot satisfy that wait) and a scenario that reads an absence behind this reads what the wake left
+/// alone, not only what the Backend refuses (a retry dispatched before it is due is answered stale). `call` must be
+/// one no other live responder serves, and its order must not be one the scenario counts. A wake that listed a
+/// call that does not wait would ask the Backend to dispatch it, which the Backend refuses as stale: the dispatches
+/// `node` asked of its Backend are read to be none, which is what a correct wake leaves.
 pub(crate) async fn until_the_responder_served(
+    cluster: &Cluster,
+    node: usize,
     client: &Client,
     call: Call,
 ) -> Result<(), Box<dyn Error>> {
+    cluster.until_wakes_served(node).await?;
     let handle = accepted(client, call).await?;
     let completion = bounded("the serving call ending", GRACE, handle.result()).await?;
     match completion {
-        Completion::Response(_) => Ok(()),
+        Completion::Response(_) => {}
         other @ (Completion::Declared(_) | Completion::Failed(_)) => {
-            Err(format!("the serving call was expected to answer, and ended {other:?}").into())
+            return Err(
+                format!("the serving call was expected to answer, and ended {other:?}").into(),
+            );
         }
     }
+    let dispatches = per_node(
+        cluster,
+        "ostrel_backend_requests_seconds_count",
+        &[("method", "dispatch")],
+    )
+    .await?;
+    let on_node = dispatches.get(node).copied();
+    if on_node != Some(0.0) {
+        return Err(format!(
+            "the wake of node {node} dispatched calls although none waited for a responder: its Backend dispatches were {on_node:?}"
+        )
+        .into());
+    }
+    Ok(())
 }
 
 /// The number of the invoice a call ended with, or the error saying how it ended instead.
