@@ -199,7 +199,9 @@ fn an_ask_that_names_another_launch_is_refused_with_the_line() {
 }
 
 /// A listener that accepts nothing and whose queue is full, so a connect to it cannot complete. The listener
-/// and the connections that fill it are kept for the whole test.
+/// and the connections that fill it are kept for the whole test. Each filling connect is given the failure
+/// bound of the harness: one into a queue with room completes, and only the one that finds it full fails, by
+/// timing out; any other failure is a host this test cannot be run on, and says so.
 fn full_listener() -> (tokio::net::TcpListener, u16, Vec<TcpStream>) {
     let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
     socket
@@ -209,10 +211,12 @@ fn full_listener() -> (tokio::net::TcpListener, u16, Vec<TcpStream>) {
     let listener = socket.listen(1).expect("a listener");
     let mut queued = Vec::new();
     for _ in 0..64 {
-        match TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(200))
-        {
+        match TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), crate::wait::GRACE) {
             Ok(connection) => queued.push(connection),
-            Err(_full) => return (listener, port, queued),
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
+                return (listener, port, queued);
+            }
+            Err(error) => panic!("a connect to a listener of a queue of one failed: {error}"),
         }
     }
     panic!("a listener with a queue of one took 64 connections without filling");
@@ -230,5 +234,11 @@ async fn a_nudge_of_a_probe_that_takes_no_more_connections_fails_instead_of_wait
         .recv_timeout(Duration::from_secs(20))
         .expect("the nudge ended: it gave up on the connection");
 
-    assert!(matches!(nudged, Err(ProbeError::Io(_))), "{nudged:?}");
+    let Err(ProbeError::Io(reason)) = nudged else {
+        panic!("the nudge did not fail on I/O: {nudged:?}");
+    };
+    assert!(
+        reason.contains("timed out"),
+        "the nudge failed, but not by timing out: {reason}"
+    );
 }

@@ -30,7 +30,7 @@ A test over the real transport drives `told_by_the_node` against a node that hol
 
 So the decision is to keep the rule unchanged: the SDK submits again a request it can prove unwritten (a connection that could not be made, a stream the node reset `REFUSED_STREAM`) and none other. The row of `docs/DEFERRED.md` is rewritten to say exactly what the sources show and what taking the signal would need.
 
-**3. Three harness facts.** `settled()` of the SDK's responder tests and `ManualTime` follow the rules of the skill on determinism:
+**3. Three harness facts.** `settled()` of the SDK's responder tests, `ManualTime` and the end-to-end `Cluster::move_clock` follow the rules of the skill on determinism:
 
 - `settled()` fails, naming what it waited for, after a bound of real time (the failure bound of the other waits of a paused-time test), because a paused sleep never ends while a task spins.
 - A `ManualTime` sleep whose moment is reached takes part in the task's cooperative budget (`tokio::task::coop::consume_budget`) as a real timer does, so a loop that re-arms a timer that is already reached leaves the runtime a turn, and the bound of real time can fire; otherwise such a loop never leaves its poll.
