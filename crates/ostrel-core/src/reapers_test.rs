@@ -30,6 +30,8 @@ use crate::test_support::{
 const DISPATCH_GRACE: Duration = Duration::from_secs(5);
 /// The claim grace a dispatch gives a queued invocation, after which its queue expiry is due.
 const CLAIM_GRACE: Duration = Duration::from_secs(5);
+/// The timeout of the calls the fixtures admit by default.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Past the 30 s deadline of the fixture's call.
 const PAST_THE_DEADLINE: Duration = Duration::from_secs(31);
 /// Past the 30 s lease the fixture's responder claimed its attempt with.
@@ -325,6 +327,35 @@ async fn a_pass_leaves_the_entries_it_has_no_time_left_to_handle_to_be_claimed_a
     assert_ne!(
         node.fixture.backend.state_of(&left),
         Some(CallState::Admitted)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_whose_claim_still_holds_its_entry_acknowledges_it_under_its_own_claim() {
+    let node = Node::queued().await;
+    node.advance(CLAIM_GRACE);
+    let gate = node.fixture.backend.hold_next_call_read();
+    let reapers = node.reapers();
+
+    let (pass, ()) = tokio::join!(
+        async {
+            reapers
+                .pass(ExpiryKind::Queue)
+                .await
+                .expect("the reaper claims the due queue expiry")
+        },
+        async {
+            gate.entered().await;
+            node.advance(CALL_TIMEOUT - CLAIM_GRACE);
+            gate.release();
+        }
+    );
+
+    assert_eq!((pass.claimed, pass.failed), (1, 0));
+    assert_eq!(
+        node.fixture.attempt_entry(ExpiryKind::Queue),
+        None,
+        "the deadline had decided, so the Backend answered stale and the pass removed the entry it holds"
     );
 }
 
