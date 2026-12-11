@@ -159,7 +159,7 @@ pub trait Backend: Send + Sync + 'static {
         //   + Next::{Final, RetryAt, Redeliver{queue_expires_at}, Stop{pending_outcome}, StopAndRetryAt}; which a reason
         //   takes is ADR 0104's table (AttemptLost/Fail of an attempt: Final, RetryAt, Redeliver; QueueExpired,
         //   WaitExpired, Fail of a call: Final, RetryAt for a call that has claimed no attempt; AttemptTimedOut,
-        //   ProgressMissed: Stop, StopAndRetryAt; StopGraceExpired, Deadline: Final); any other pair is Invalid
+        //   ProgressMissed: Stop, StopAndRetryAt; QueueReselected: Final; StopGraceExpired, Deadline: Final); any other pair is Invalid
         // Next::Stop / StopAndRetryAt put a running attempt into stopping (§11.10); a StopGrace entry is added
         // if the call's stored stop_grace is set. Ends of non-current attempts never trigger a retry decision or
         // redelivery; after ANY attempt end, if the branch has a pending outcome and no live attempt remains,
