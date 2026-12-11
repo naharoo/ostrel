@@ -205,6 +205,7 @@ mod sampling {
     }
 
     const COPYING: &str = "ostrel::profiling::profiling_test::sampling::copy_for_samples";
+    const COPYING_FIXED: &str = "ostrel::profiling::profiling_test::sampling::copy_a_fixed_amount";
 
     /// Copies a megabyte over and over until the profiler holds `wanted` samples of this function itself (not of
     /// reading the profile), and returns the folded profile.
@@ -241,7 +242,9 @@ mod sampling {
             .filter_map(|line| {
                 let (stack, count) = line.rsplit_once(' ')?;
                 let frames: Vec<&str> = stack.split(';').collect();
-                let at = frames.iter().position(|frame| *frame == COPYING)?;
+                let at = frames
+                    .iter()
+                    .position(|frame| *frame == COPYING || *frame == COPYING_FIXED)?;
                 (frames.get(at + 1) == Some(&"<[u8]>::copy_from_slice")
                     && frames
                         .get(at + 2)
