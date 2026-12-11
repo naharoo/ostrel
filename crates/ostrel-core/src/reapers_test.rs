@@ -346,7 +346,7 @@ async fn a_pass_whose_claim_still_holds_its_entry_acknowledges_it_under_its_own_
         },
         async {
             gate.entered().await;
-            node.advance(CALL_TIMEOUT - CLAIM_GRACE);
+            node.advance(CALL_TIMEOUT.saturating_sub(CLAIM_GRACE));
             gate.release();
         }
     );
