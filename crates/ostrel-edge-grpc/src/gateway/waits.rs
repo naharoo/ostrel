@@ -67,6 +67,9 @@ pub struct Waits {
     pub claim: Wait,
     /// Between the reads of a call a stream waits on, when the call said when to look again.
     pub attachment_poll: Wait,
+    /// Held, as an instance named by the call, by every call stream for as long as its watch of the call is
+    /// open: no sleep is asked of it, and a node on a test clock reads its instances as the marks of open watches.
+    pub call_watch: Wait,
 }
 
 impl Waits {
@@ -75,6 +78,7 @@ impl Waits {
             keepalive: Wait::on_runtime(),
             claim: Wait::on_runtime(),
             attachment_poll: Wait::on_runtime(),
+            call_watch: Wait::on_runtime(),
         }
     }
 }

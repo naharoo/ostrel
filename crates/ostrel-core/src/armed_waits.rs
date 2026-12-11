@@ -86,6 +86,9 @@ pub const SESSION_CLAIM_LABEL: &str = "session-claim";
 /// The label of the loops that read again a call a stream waits on.
 pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";
 
+/// The label of the marks that a call stream's watch of its call is open: an instance is `call-watch:<call id>`.
+pub const CALL_WATCH_LABEL: &str = "call-watch";
+
 /// Awaits `wait`, announced as the one loop `label` in the set of the process. Without the `test-clock` feature it
 /// only awaits `wait`. A loop that has instances announces through its [`Instance`].
 pub async fn announced<F: Future>(label: &(dyn Display + Sync), wait: F) -> F::Output {
