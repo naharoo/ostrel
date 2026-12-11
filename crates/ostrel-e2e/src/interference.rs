@@ -217,7 +217,9 @@ impl FileInterference {
 
     /// Writes the line `what subject` to `ack`, which is the ack file opened for appending.
     fn say(&self, ack: &mut impl Write, what: &str, subject: &str) -> std::io::Result<()> {
-        writeln!(ack, "{what} {subject}")
+        let line = format!("{what} {subject}\n");
+        let _turn = self.saying.lock().unwrap_or_else(PoisonError::into_inner);
+        ack.write_all(line.as_bytes())
     }
 }
 
@@ -403,7 +405,11 @@ impl Interventions {
     }
 
     /// Waits until the node of the launch `launch` has said `line` (`dropped CallChanged`, `held dispatch`).
-    pub async fn until_acknowledged(&self, launch: &str, line: &str) -> Result<(), Stalled> {
+    pub async fn until_acknowledged(
+        &self,
+        launch: &str,
+        line: &str,
+    ) -> Result<(), NotAcknowledged> {
         until("the node saying what it interfered with", GRACE, || async {
             self.acknowledged(launch)
                 .ok()
@@ -411,8 +417,50 @@ impl Interventions {
                 .map(|_said| ())
         })
         .await
+        .map_err(|stalled| NotAcknowledged {
+            stalled,
+            said: self.acknowledged(launch).unwrap_or_default(),
+        })
     }
 }
+
+/// How many of the latest lines of the ack file a stall shows.
+const SHOWN_ACKNOWLEDGEMENTS: usize = 20;
+
+/// The node did not say the line a scenario waited for within the bound; the stall shows what it did say.
+pub struct NotAcknowledged {
+    stalled: Stalled,
+    said: Vec<String>,
+}
+
+impl NotAcknowledged {
+    fn report(&self) -> String {
+        let left_out = self.said.len().saturating_sub(SHOWN_ACKNOWLEDGEMENTS);
+        let mut shown = Vec::new();
+        if left_out > 0 {
+            shown.push(format!("({left_out} earlier lines left out)"));
+        }
+        shown.extend(self.said.iter().skip(left_out).cloned());
+        if shown.is_empty() {
+            return "; the ack file of the node held no line".to_owned();
+        }
+        format!("; the ack file of the node held:\n  {}", shown.join("\n  "))
+    }
+}
+
+impl std::fmt::Display for NotAcknowledged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}{}", self.stalled, self.report())
+    }
+}
+
+impl std::fmt::Debug for NotAcknowledged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:?}{}", self.stalled, self.report())
+    }
+}
+
+impl std::error::Error for NotAcknowledged {}
 
 #[cfg(test)]
 #[path = "interference_test.rs"]
