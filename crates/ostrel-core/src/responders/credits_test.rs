@@ -15,14 +15,12 @@ impl SessionRegistrations {
         continuation: Option<ClaimContinuation>,
     ) -> Result<bool, UnknownRegistration> {
         let credits = self.claim_entry(reg_id)?.credits;
-        match NonZeroU32::new(credits) {
-            Some(max) => self.claim_failed_asking_for(reg_id, error, now, continuation, max),
-            None => {
-                let was_unanswered = self.claim_entry(reg_id)?.unanswered.is_some();
-                self.claim_entry_mut(reg_id)?.carried = None;
-                Ok(was_unanswered)
-            }
+        if let Some(max) = NonZeroU32::new(credits) {
+            return self.claim_failed_asking_for(reg_id, error, now, continuation, max);
         }
+        let was_unanswered = self.claim_entry(reg_id)?.unanswered.is_some();
+        self.claim_entry_mut(reg_id)?.carried = None;
+        Ok(was_unanswered)
     }
 }
 

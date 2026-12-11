@@ -91,6 +91,13 @@ impl Flight {
         self.wanted.insert(reg_id);
     }
 
+    /// Like [`want`](Self::want), when `wanted`.
+    pub(crate) fn want_if(&mut self, wanted: bool, reg_id: RegId) {
+        if wanted {
+            self.want(reg_id);
+        }
+    }
+
     pub(crate) fn want_all(&mut self, reg_ids: impl IntoIterator<Item = RegId>) {
         self.wanted.extend(reg_ids);
     }

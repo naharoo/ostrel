@@ -6199,8 +6199,7 @@ async fn a_second_claim_of_a_registration_whose_claim_is_in_flight_is_refused_un
     })
     .expect("the registration is held");
     assert!(
-        third.is_none()
-            || third.is_some_and(|next| next.pending.claim_id != first.pending.claim_id),
+        third.is_none_or(|next| next.pending.claim_id != first.pending.claim_id),
         "a claim begun after the first was booked is a new claim"
     );
 }

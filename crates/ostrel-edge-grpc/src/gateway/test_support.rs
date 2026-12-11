@@ -1850,8 +1850,11 @@ where
     match reached.recv_timeout(REAL_TIME_FAILURE_BOUND) {
         Ok(Ok(())) => {}
         Ok(Err(panicked)) => std::panic::resume_unwind(panicked),
-        Err(_unfinished) => {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             panic!("{what} did not end within {REAL_TIME_FAILURE_BOUND:?} of real time")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("the thread of {what} ended without a result")
         }
     }
 }

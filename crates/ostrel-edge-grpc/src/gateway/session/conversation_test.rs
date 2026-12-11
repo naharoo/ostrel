@@ -3053,10 +3053,10 @@ fn reauth_to_a_spent_token() -> wire::SessionClientFrame {
     }))
 }
 
-fn reauth_ok_of_the_spent_token() -> Option<Server> {
-    Some(Server::ReauthOk(ReAuthOk {
+fn reauth_ok_of_the_spent_token() -> Server {
+    Server::ReauthOk(ReAuthOk {
         expires_at: Some(Timestamp::from(spent_token().expires_at())),
-    }))
+    })
 }
 
 const UNAUTHENTICATED_STATUS: (Code, &str) = (
@@ -3121,7 +3121,7 @@ async fn a_claim_held_open_when_the_token_runs_out_is_written_before_the_session
     session.send(reauth_to_a_spent_token()).await;
     assert_eq!(
         session.next_frame().await.frame,
-        reauth_ok_of_the_spent_token()
+        Some(reauth_ok_of_the_spent_token())
     );
     until_the_session_waits().await;
     claims.open_one();
@@ -3149,7 +3149,7 @@ async fn a_result_held_open_when_the_token_runs_out_is_acknowledged_before_the_s
     session.send(reauth_to_a_spent_token()).await;
     assert_eq!(
         session.next_frame().await.frame,
-        reauth_ok_of_the_spent_token()
+        Some(reauth_ok_of_the_spent_token())
     );
     until_the_session_waits().await;
     completions.open_one();

@@ -155,19 +155,10 @@ async fn exchange(
     let mut stops = service.stops.listen();
     let mut reopens: JoinSet<(RegId, Reopened)> = JoinSet::new();
     let mut reopening: HashMap<TaskId, RegId> = HashMap::new();
-    let mut stance = Stance {
-        draining: false,
-        drained_owed: false,
-        registered_meanwhile: true,
-        ending: None,
-    };
+    let mut stance = Stance::new();
     let mut flight = Flight::default();
     loop {
-        if stance.ending.is_none()
-            && let Err(unauthenticated) = session.instance.token.check(service.authentication.now())
-        {
-            stance.ending = Some(Ending::Unauthenticated(unauthenticated));
-        }
+        stance.note_expiry(service, &session);
         if std::mem::take(&mut stance.registered_meanwhile)
             && !stance.draining
             && stance.ending.is_none()
@@ -175,17 +166,14 @@ async fn exchange(
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
         flight.start_due(service, &mut session, stance.claims());
-        if stance.drained_owed && is_settled(&session, &flight) {
-            stance.drained_owed = false;
-            if sink.send(drained()).await.is_err() {
-                return;
-            }
+        if stance.drained_owed
+            && is_settled(&session, &flight)
+            && !tell_drained(&mut stance, sink).await
+        {
+            return;
         }
         if stance.ending.is_some() && flight.is_idle() {
-            if let Some(ending) = stance.ending.take() {
-                ending.conclude(sink).await;
-            }
-            return;
+            return stance.conclude(sink).await;
         }
         let continuing = continuing_of(&session, &flight, stance.claims() == Claims::Any);
         let woke = tokio::select! {
@@ -210,27 +198,24 @@ async fn exchange(
             Woke::Ended(ended) => book(service, session, &mut flight, ended, sink).await,
             Woke::Stopped(attempt) => stopped(service, session, attempt, &mut flight, sink).await,
             Woke::ClaimDue => {
-                if !stance.draining {
-                    ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
-                }
-                flight.want_all(if stance.draining {
-                    session.registrations.unanswered_claims()
-                } else {
-                    session.registrations.claim_targets()
-                });
+                due(
+                    service,
+                    &mut session,
+                    &mut flight,
+                    &stance,
+                    &mut reopens,
+                    &mut reopening,
+                );
                 Step::Go(session)
             }
             Woke::Reopened(None) => Step::Go(session),
             Woke::Reopened(Some((reg_id, outcome))) => {
-                if session.registrations.watch_reopened(&reg_id, outcome) && !stance.draining {
-                    flight.want(reg_id);
-                }
+                let open = session.registrations.watch_reopened(&reg_id, outcome);
+                flight.want_if(open && !stance.draining, reg_id);
                 Step::Go(session)
             }
             Woke::Queued(reg_id) | Woke::Continuing(reg_id) => {
-                if !stance.draining {
-                    flight.want(reg_id);
-                }
+                flight.want_if(!stance.draining, reg_id);
                 Step::Go(session)
             }
             Woke::Asked(None) => {
@@ -280,6 +265,32 @@ fn is_settled(session: &Session, flight: &Flight) -> bool {
     flight.is_idle() && session.registrations.unanswered_claims().is_empty()
 }
 
+/// What a claim tick asks: to ask for the subscriptions that are closed, and to claim for every registration, or
+/// only to repeat the claims whose answer is unknown once the responder drains.
+fn due(
+    service: &GatewayService,
+    session: &mut Session,
+    flight: &mut Flight,
+    stance: &Stance,
+    reopens: &mut JoinSet<(RegId, Reopened)>,
+    reopening: &mut HashMap<TaskId, RegId>,
+) {
+    if !stance.draining {
+        ask_for_reopens(service, session, reopens, reopening);
+    }
+    flight.want_all(if stance.draining {
+        session.registrations.unanswered_claims()
+    } else {
+        session.registrations.claim_targets()
+    });
+}
+
+/// Sends the `Drained` the responder is owed. Whether the responder still reads.
+async fn tell_drained(stance: &mut Stance, sink: &FrameSink<wire::SessionServerFrame>) -> bool {
+    stance.drained_owed = false;
+    sink.send(drained()).await.is_ok()
+}
+
 /// What the conversation knows of the responder's own words, which the frames it sends change.
 struct Stance {
     draining: bool,
@@ -291,6 +302,31 @@ struct Stance {
 }
 
 impl Stance {
+    fn new() -> Self {
+        Self {
+            draining: false,
+            drained_owed: false,
+            registered_meanwhile: true,
+            ending: None,
+        }
+    }
+
+    /// Ends the Session the way it is to end.
+    async fn conclude(&mut self, sink: &FrameSink<wire::SessionServerFrame>) {
+        if let Some(ending) = self.ending.take() {
+            ending.conclude(sink).await;
+        }
+    }
+
+    /// A token that ran out ends the Session once what is in flight is written.
+    fn note_expiry(&mut self, service: &GatewayService, session: &Session) {
+        if self.ending.is_none()
+            && let Err(unauthenticated) = session.instance.token.check(service.authentication.now())
+        {
+            self.ending = Some(Ending::Unauthenticated(unauthenticated));
+        }
+    }
+
     fn claims(&self) -> Claims {
         if self.ending.is_some() {
             Claims::None
