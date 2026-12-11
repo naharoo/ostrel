@@ -74,18 +74,60 @@ pub struct Answer {
 
 /// The text a node answers with: the lines of [`encode`], a line `# <count> <name>` for each tally and a last line
 /// `end`, which tells a whole answer from one the connection cut short.
-pub fn encode_answer(_answer: &Answer) -> String {
-    String::new()
+pub fn encode_answer(answer: &Answer) -> String {
+    let tallies: String = answer
+        .tallies
+        .iter()
+        .map(|(name, count)| format!("# {count} {name}\n"))
+        .collect();
+    format!("{}{tallies}{END}\n", encode(&answer.loops))
 }
 
-/// The answer a text holds.
-pub fn decode_answer(_text: &str) -> Result<Answer, Unreadable> {
-    Ok(Answer::default())
+/// The line that ends an answer.
+const END: &str = "end";
+
+/// The answer a text holds. A text that does not end with the last line is unreadable with no line.
+pub fn decode_answer(text: &str) -> Result<Answer, Unreadable> {
+    let mut answer = Answer::default();
+    let mut lines = text.lines();
+    loop {
+        let Some(line) = lines.next() else {
+            return Err(Unreadable {
+                line: String::new(),
+            });
+        };
+        if line == END {
+            return match lines.next() {
+                None => Ok(answer),
+                Some(after) => Err(Unreadable {
+                    line: after.to_owned(),
+                }),
+            };
+        }
+        if line.starts_with('#') {
+            let (name, count) = tallied(line).ok_or_else(|| Unreadable {
+                line: line.to_owned(),
+            })?;
+            answer.tallies.insert(name, count);
+        } else {
+            let (slot, armed) = decoded(line).ok_or_else(|| Unreadable {
+                line: line.to_owned(),
+            })?;
+            answer.loops.insert(slot, armed);
+        }
+    }
+}
+
+fn tallied(line: &str) -> Option<(String, u64)> {
+    let rest = line.strip_prefix("# ")?;
+    let (count, name) = rest.split_once(' ')?;
+    let name = Some(name).filter(|name| !name.is_empty())?;
+    Some((name.to_owned(), count.parse().ok()?))
 }
 
 /// Whether the tally `name` of `answer` reached `count`; a tally nothing counted is zero.
-pub fn tally_at_least(_answer: &Answer, _name: &str, _count: u64) -> bool {
-    false
+pub fn tally_at_least(answer: &Answer, name: &str, count: u64) -> bool {
+    answer.tallies.get(name).copied().unwrap_or(0) >= count
 }
 
 /// The generation the loop `label` sleeps at, if it sleeps: when it has several live instances, if every one

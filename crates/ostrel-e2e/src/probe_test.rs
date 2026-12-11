@@ -132,7 +132,9 @@ fn an_ask_whose_connection_is_closed_without_an_answer_is_unreadable() {
     let listener = bound();
     let port = listener.local_addr().expect("the listener has an address").port();
     let closing = std::thread::spawn(move || {
-        let (stream, _peer) = listener.accept().expect("the ask connects");
+        let (mut stream, _peer) = listener.accept().expect("the ask connects");
+        let mut line = [0_u8; 6];
+        stream.read_exact(&mut line).expect("the ask is read");
         drop(stream);
     });
 

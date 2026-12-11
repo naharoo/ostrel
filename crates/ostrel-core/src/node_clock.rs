@@ -205,7 +205,7 @@ async fn next_refresh(ticks: &mut tokio::time::Interval, follower: &Follower) ->
 #[cfg(feature = "test-clock")]
 pub mod forced_refresh {
     use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-    use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+    use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 
     use std::time::Duration;
 
@@ -223,6 +223,8 @@ pub mod forced_refresh {
         requested: AtomicU64,
         wake: Notify,
         followers: Mutex<Vec<Arc<AtomicU64>>>,
+        gate: Mutex<()>,
+        covered: Condvar,
         offset_floor: AtomicI64,
         local_clock: Mutex<Option<Arc<dyn Clock>>>,
     }
@@ -235,6 +237,8 @@ pub mod forced_refresh {
                 requested: AtomicU64::new(0),
                 wake: Notify::const_new(),
                 followers: Mutex::new(Vec::new()),
+                gate: Mutex::new(()),
+                covered: Condvar::new(),
                 offset_floor: AtomicI64::new(i64::MIN),
                 local_clock: Mutex::new(None),
             }
@@ -293,8 +297,24 @@ pub mod forced_refresh {
                 .unwrap_or(0)
         }
 
-        /// Blocks the calling thread until [`refreshed`](Self::refreshed) reaches `request`.
-        pub fn wait_refreshed(&self, _request: u64) {}
+        /// Blocks the calling thread until [`refreshed`](Self::refreshed) reaches `request`; a clock that covers
+        /// a request says so, and the wait ends then.
+        pub fn wait_refreshed(&self, request: u64) {
+            let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+            while self.refreshed() < request {
+                gate = self
+                    .covered
+                    .wait(gate)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+
+        /// Tells the threads that wait for a refresh that what is covered changed. The gate is taken first, so
+        /// that a thread between its look at what is covered and its wait cannot miss it.
+        fn covered_changed(&self) {
+            drop(self.gate.lock().unwrap_or_else(PoisonError::into_inner));
+            self.covered.notify_all();
+        }
 
         pub(super) fn requested_so_far(&self) -> Requested {
             self.requested.load(Ordering::SeqCst)
@@ -377,6 +397,7 @@ pub mod forced_refresh {
 
         pub(super) fn acknowledge(&self, asked_for: Requested) {
             self.covered.fetch_max(asked_for, Ordering::SeqCst);
+            self.refreshes.covered_changed();
         }
 
         pub(super) async fn pause_after_failure(&self) {
@@ -391,6 +412,7 @@ pub mod forced_refresh {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .retain(|other| !Arc::ptr_eq(other, &self.covered));
+            self.refreshes.covered_changed();
         }
     }
 }

@@ -1,9 +1,12 @@
 //! The probe of a node of a manual-clock cluster: what a scenario asks it, and how it answers.
 
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use crate::armed_loops::{Answer, Unreadable};
+use crate::armed_loops::{Answer, Unreadable, decode_answer, encode_answer};
 
 /// Why an ask or a nudge failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -16,10 +19,18 @@ pub enum ProbeError {
     Unreadable(#[from] Unreadable),
 }
 
+/// How long an ask waits for the answer of a node: the failure bound of a wait on a node that does not answer.
+const ANSWER_BOUND: Duration = Duration::from_secs(30);
+
+const LOOPS: &str = "loops";
+const ADVANCE: &str = "advance";
+const REFUSED: &str = "refused ";
+
 /// A probe that serves until it is dropped.
 #[derive(Debug)]
 pub struct Served {
     port: u16,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Served {
@@ -28,26 +39,91 @@ impl Served {
     }
 }
 
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        drop(TcpStream::connect(("127.0.0.1", self.port)));
+    }
+}
+
 /// Serves `listener`: the line `loops` is answered by what `source` returns when it is called after the line was
-/// read, the line `advance` runs `advance` and is answered `done`, any other line is refused.
+/// read, the line `advance` runs `advance` and is answered `done`, any other line is refused. One thread blocks in
+/// `accept` and one thread serves each connection, so that an `advance` that waits holds no ask back.
 pub fn serve(
     listener: &TcpListener,
-    _source: Arc<dyn Fn() -> Answer + Send + Sync>,
-    _advance: Arc<dyn Fn() + Send + Sync>,
+    source: Arc<dyn Fn() -> Answer + Send + Sync>,
+    advance: Arc<dyn Fn() + Send + Sync>,
 ) -> std::io::Result<Served> {
-    Ok(Served {
-        port: listener.local_addr()?.port(),
-    })
+    let listener = listener.try_clone()?;
+    let port = listener.local_addr()?.port();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::clone(&stopped);
+    std::thread::Builder::new()
+        .name("probe-accept".to_owned())
+        .spawn(move || {
+            for stream in listener.incoming() {
+                if stopping.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(stream) = stream else {
+                    continue;
+                };
+                let (source, advance) = (Arc::clone(&source), Arc::clone(&advance));
+                std::thread::spawn(move || serve_connection(stream, &*source, &*advance));
+            }
+        })?;
+    Ok(Served { port, stopped })
+}
+
+fn serve_connection(
+    mut stream: TcpStream,
+    source: &(dyn Fn() -> Answer + Send + Sync),
+    advance: &(dyn Fn() + Send + Sync),
+) {
+    let mut line = String::new();
+    if BufReader::new(&stream).read_line(&mut line).is_err() {
+        return;
+    }
+    let line = line.trim_end();
+    let reply = match line {
+        LOOPS => encode_answer(&source()),
+        ADVANCE => {
+            advance();
+            "done\n".to_owned()
+        }
+        other => format!("{REFUSED}{other}\n"),
+    };
+    drop(stream.write_all(reply.as_bytes()));
 }
 
 /// Asks the probe at `port` for the loops and the tallies of its node.
-pub fn ask(_port: u16) -> Result<Answer, ProbeError> {
-    Err(ProbeError::Io("not implemented".to_owned()))
+pub fn ask(port: u16) -> Result<Answer, ProbeError> {
+    let mut stream = connect(port)?;
+    stream
+        .set_read_timeout(Some(ANSWER_BOUND))
+        .and_then(|()| stream.write_all(format!("{LOOPS}\n").as_bytes()))
+        .map_err(io_error)?;
+    let mut text = String::new();
+    stream.read_to_string(&mut text).map_err(io_error)?;
+    if let Some(line) = text.strip_prefix(REFUSED) {
+        return Err(ProbeError::Refused(line.trim_end().to_owned()));
+    }
+    Ok(decode_answer(&text)?)
 }
 
 /// Tells the probe at `port` that the offset file changed, without waiting for it to have followed.
-pub fn nudge(_port: u16) -> Result<(), ProbeError> {
-    Err(ProbeError::Io("not implemented".to_owned()))
+pub fn nudge(port: u16) -> Result<(), ProbeError> {
+    connect(port)?
+        .write_all(format!("{ADVANCE}\n").as_bytes())
+        .map_err(io_error)
+}
+
+fn connect(port: u16) -> Result<TcpStream, ProbeError> {
+    TcpStream::connect(("127.0.0.1", port)).map_err(io_error)
+}
+
+fn io_error(error: std::io::Error) -> ProbeError {
+    ProbeError::Io(error.to_string())
 }
 
 #[cfg(test)]

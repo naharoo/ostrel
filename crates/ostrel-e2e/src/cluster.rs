@@ -243,6 +243,9 @@ impl Cluster {
     pub fn move_clock(&self, by: Duration) -> Result<Duration, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         clock.advance(by)?;
+        for node in self.nodes.iter().filter(|node| node.pid().is_some()) {
+            clock.nudge(node.launch_token())?;
+        }
         Ok(clock.offset()?)
     }
 
@@ -514,7 +517,7 @@ impl Cluster {
         let token = self.node(node).launch_token();
         Ok(
             until("a node's loop asleep on its wait", GRACE, || async move {
-                asleep_after(&clock.loops(token).ok()?, label, after)
+                asleep_after(&clock.answer(token).ok()?.loops, label, after)
             })
             .await?,
         )
@@ -536,7 +539,7 @@ impl Cluster {
         Ok(until(
             "every instance of a node's loop asleep on its wait",
             GRACE,
-            || async move { every_instance_asleep_after(&clock.loops(token).ok()?, kind, after) },
+            || async move { every_instance_asleep_after(&clock.answer(token).ok()?.loops, kind, after) },
         )
         .await?)
     }
@@ -555,7 +558,7 @@ impl Cluster {
         Ok(until(
             "an instance of a node's loop that was not there before, asleep on its wait",
             GRACE,
-            || async move { fresh_instances_asleep(&clock.loops(token).ok()?, kind, known) },
+            || async move { fresh_instances_asleep(&clock.answer(token).ok()?.loops, kind, known) },
         )
         .await?)
     }
@@ -576,7 +579,7 @@ impl Cluster {
         Ok(until(
             "the wanted number of instances of a node's loop asleep on its wait",
             GRACE,
-            || async move { exactly_asleep_after(&clock.loops(token).ok()?, label, count, after) },
+            || async move { exactly_asleep_after(&clock.answer(token).ok()?.loops, label, count, after) },
         )
         .await?)
     }
@@ -606,7 +609,7 @@ impl Cluster {
             "the wanted number of instances live on a node",
             GRACE,
             || async move {
-                exactly_present(&clock.loops(token).ok()?, label, count).then_some(())
+                exactly_present(&clock.answer(token).ok()?.loops, label, count).then_some(())
             },
         )
         .await?)
@@ -630,7 +633,7 @@ impl Cluster {
                     if node.pid().is_none() {
                         continue;
                     }
-                    let loops = clock.loops(node.launch_token()).ok()?;
+                    let loops = clock.answer(node.launch_token()).ok()?.loops;
                     live += instances_all_asleep(&loops, kind)?;
                 }
                 (live > 0).then_some(())
@@ -705,7 +708,7 @@ impl Cluster {
                     if node.pid().is_none() {
                         return Some(None);
                     }
-                    asleep_after(&clock.loops(token).ok()?, label, *after).map(Some)
+                    asleep_after(&clock.answer(token).ok()?.loops, label, *after).map(Some)
                 })
                 .await?,
             );

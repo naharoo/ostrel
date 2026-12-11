@@ -14,7 +14,7 @@ use std::sync::Arc;
 use ostrel_backend::Clock;
 
 use ostrel_e2e::interference::decorator_from_environment;
-use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, FileClock, follow_advances};
+use ostrel_e2e::shared_clock::{CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, FileClock, serve_probe};
 
 fn main() -> std::process::ExitCode {
     if let Some(path) = std::env::var_os(CLOCK_FILE_VAR) {
@@ -33,7 +33,10 @@ fn main() -> std::process::ExitCode {
         ostrel_core::node_clock::forced_refresh::install_local_clock(
             Arc::clone(&clock) as Arc<dyn Clock>
         );
-        follow_advances(path, token, clock);
+        match serve_probe(path, token, clock) {
+            Ok(probe) => std::mem::forget(probe),
+            Err(error) => return failed(&error),
+        }
     }
     match decorator_from_environment() {
         Ok(decorator) => ostrel::entry::start_decorated(decorator),
