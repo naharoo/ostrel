@@ -79,3 +79,30 @@ fn the_lease_ends_of_one_call_are_picked_out_of_a_scored_listing() {
     );
     assert_eq!(lease_ends_of("c_3", &listing), Vec::<u64>::new());
 }
+
+#[test]
+fn an_attempt_lease_ending_at_the_floor_or_later_is_rebound() {
+    assert!(rebound(&[1_000], 1_000, 1));
+    assert!(rebound(&[1_001], 1_000, 1));
+}
+
+#[test]
+fn an_attempt_lease_ending_before_the_floor_is_not_rebound() {
+    assert!(!rebound(&[999], 1_000, 1));
+}
+
+#[test]
+fn no_lease_listed_is_not_rebound() {
+    assert!(!rebound(&[], 1_000, 1));
+}
+
+#[test]
+fn every_wanted_attempt_must_have_a_rebound_lease() {
+    assert!(!rebound(&[1_000, 999], 1_000, 2));
+    assert!(rebound(&[1_000, 1_200, 999], 1_000, 2));
+}
+
+#[test]
+fn the_lease_of_a_dead_attempt_of_the_same_call_does_not_stand_for_a_survivors() {
+    assert!(!rebound(&[999, 500], 1_000, 1));
+}
