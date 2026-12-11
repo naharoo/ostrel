@@ -144,6 +144,17 @@ impl ClockFile {
         }
     }
 
+    /// Stub.
+    pub async fn nudge_a_node_that_may_be_ending(
+        &self,
+        token: &str,
+        has_exited: impl Fn() -> bool,
+        within: Duration,
+    ) -> Result<(), ClockFileError> {
+        let _ = (has_exited, within);
+        self.nudge(token)
+    }
+
     fn probe_path(&self, token: &str) -> PathBuf {
         self.path.with_file_name(format!("{PROBE_PREFIX}{token}"))
     }

@@ -608,4 +608,38 @@ mod probe_of_a_launch {
             "{running:?}"
         );
     }
+
+    #[tokio::test]
+    async fn a_refused_nudge_of_a_node_that_exits_after_the_refusal_is_nothing_to_do() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        file.write_probe_port("launch-a", refusing_port())
+            .expect("the port is recorded");
+        let checks = std::sync::atomic::AtomicU32::new(0);
+        let exits_at_the_third_look = || checks.fetch_add(1, Ordering::SeqCst) >= 2;
+
+        let nudged = file
+            .nudge_a_node_that_may_be_ending("launch-a", exits_at_the_third_look, Duration::from_secs(30))
+            .await;
+
+        assert_eq!(nudged, Ok(()));
+        assert_eq!(checks.load(Ordering::SeqCst), 3, "the node was looked at until it was gone");
+    }
+
+    #[tokio::test]
+    async fn a_refused_nudge_of_a_node_that_stays_up_fails_with_the_refusal_once_the_bound_passed() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        file.write_probe_port("launch-a", refusing_port())
+            .expect("the port is recorded");
+
+        let nudged = file
+            .nudge_a_node_that_may_be_ending("launch-a", || false, Duration::from_millis(100))
+            .await;
+
+        assert!(
+            matches!(nudged, Err(ClockFileError::Probe(ProbeError::Io(_)))),
+            "{nudged:?}"
+        );
+    }
 }

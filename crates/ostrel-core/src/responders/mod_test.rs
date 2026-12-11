@@ -3205,6 +3205,42 @@ mod wake_observed {
     }
 
     #[tokio::test]
+    async fn a_request_is_already_counted_when_it_reaches_the_queue() {
+        let (requests, _queue) = wake_channel();
+        let before = tally(WAKES_REQUESTED);
+        let mut counted_at_the_queue = None;
+
+        requests.ask_with(vec![op(CREATE)], |_ops| {
+            counted_at_the_queue = Some(tally(WAKES_REQUESTED) - before);
+            Ok::<(), String>(())
+        });
+
+        assert_eq!(counted_at_the_queue, Some(1));
+        assert_eq!(tally(WAKES_REQUESTED) - before, 1, "counted once");
+    }
+
+    #[tokio::test]
+    async fn a_request_the_queue_refuses_is_already_counted_at_the_queue_and_counted_as_dropped() {
+        let (requests, _queue) = wake_channel();
+        let (requested_before, dropped_before) = (tally(WAKES_REQUESTED), tally(WAKES_DROPPED));
+        let mut counted_at_the_queue = None;
+
+        requests.ask_with(vec![op(CREATE)], |_ops| {
+            counted_at_the_queue = Some(tally(WAKES_REQUESTED) - requested_before);
+            Err("the queue is full")
+        });
+
+        assert_eq!(counted_at_the_queue, Some(1));
+        assert_eq!(
+            (
+                tally(WAKES_REQUESTED) - requested_before,
+                tally(WAKES_DROPPED) - dropped_before
+            ),
+            (1, 1)
+        );
+    }
+
+    #[tokio::test]
     async fn a_request_in_flight_keeps_the_served_and_dropped_below_the_requested() {
         let fixture = fixture().await;
         with_sessions!(&fixture, |sessions| {
