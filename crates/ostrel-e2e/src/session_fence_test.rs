@@ -106,3 +106,25 @@ fn every_wanted_attempt_must_have_a_rebound_lease() {
 fn the_lease_of_a_dead_attempt_of_the_same_call_does_not_stand_for_a_survivors() {
     assert!(!rebound(&[999, 500], 1_000, 1));
 }
+
+#[test]
+fn the_floor_of_a_jump_is_the_clock_before_it_and_the_step_and_the_lease_ttl() {
+    assert_eq!(rebind_floor(1_000_000, 400, 600), 1_001_000);
+}
+
+#[test]
+fn a_lease_rebound_before_the_jump_is_under_the_floor_whenever_the_scenario_moved_the_clock_since() {
+    let clock_before = 1_000_000;
+    let (step, ttl) = (400, 600);
+    let floor = rebind_floor(clock_before, step, ttl);
+    let rebound_before_the_jump = clock_before + ttl;
+    let rebound_just_after_the_jump = clock_before + step + ttl;
+
+    assert!(!rebound(&[rebound_before_the_jump], floor, 1));
+    assert!(rebound(&[rebound_just_after_the_jump], floor, 1));
+}
+
+#[test]
+fn the_floor_saturates_instead_of_wrapping() {
+    assert_eq!(rebind_floor(u64::MAX - 1, 400, 600), u64::MAX);
+}

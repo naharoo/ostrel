@@ -111,6 +111,19 @@ pub fn lease_ends_of(call_id: &str, listing: &[String]) -> Vec<u64> {
         .collect()
 }
 
+/// The lease end only a rebind made after a jump of the clock can produce, for a jump of `step_micros` made when
+/// the clock read `clock_before_micros` and leases of `lease_ttl_micros`.
+///
+/// A heartbeat ends a lease at the node's clock when it rebinds plus the lease ttl. A rebind made before the jump
+/// read a clock below `clock_before_micros` plus the real time between the read and the jump, so it ends below
+/// `clock_before_micros + lease_ttl_micros` plus that real time, which is far under `step_micros`; one made after
+/// the jump read at least `clock_before_micros + step_micros`, and ends at `clock_before_micros + step_micros +
+/// lease_ttl_micros` or later.
+#[must_use]
+pub fn rebind_floor(clock_before_micros: u64, step_micros: u64, lease_ttl_micros: u64) -> u64 {
+    clock_before_micros.saturating_add(step_micros)
+}
+
 /// Whether `wanted` of the attempt leases listed in `ends` end at `floor` or later: leases rebound by a heartbeat
 /// after the clock reached the instant `floor` was computed from.
 #[must_use]
