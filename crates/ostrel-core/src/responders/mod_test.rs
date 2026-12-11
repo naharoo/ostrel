@@ -3129,6 +3129,136 @@ async fn the_wake_loop_goes_on_serving_requests_after_the_first() {
     });
 }
 
+#[cfg(feature = "test-clock")]
+mod wake_observed {
+    use super::*;
+    use crate::armed_waits::{WAKE_LOOP_LABEL, WAKES_REQUESTED, WAKES_SERVED, Waits};
+
+    fn tally(name: &str) -> u64 {
+        Waits::process().tallies().get(name).copied().unwrap_or(0)
+    }
+
+    fn wake_loop_asleep() -> Option<bool> {
+        Waits::process()
+            .snapshot()
+            .iter()
+            .find(|(slot, _armed)| slot.label == WAKE_LOOP_LABEL)
+            .map(|(_slot, armed)| armed.asleep)
+    }
+
+    #[tokio::test]
+    async fn a_registration_counts_the_wake_it_asked_for_once_it_was_queued() {
+        let fixture = fixture().await;
+        with_sessions!(&fixture, |sessions| {
+            let (requests, _queue) = wake_channel();
+            let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+            let before = tally(WAKES_REQUESTED);
+            let mut held = SessionRegistrations::default();
+
+            sessions
+                .register(&fixture.instance, &mut held, request(&[CREATE]))
+                .await
+                .expect("the registration is accepted");
+
+            assert_eq!(tally(WAKES_REQUESTED), before + 1);
+        });
+    }
+
+    #[tokio::test]
+    async fn a_wake_request_the_full_queue_dropped_is_not_counted_as_requested() {
+        let fixture = fixture().await;
+        with_sessions!(&fixture, |sessions| {
+            let (requests, _queue) = wake_channel();
+            let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+            let before = tally(WAKES_REQUESTED);
+            for _ in 0..WAKE_QUEUE_LEN + 1 {
+                let mut held = SessionRegistrations::default();
+                sessions
+                    .register(&fixture.instance, &mut held, request(&[CREATE]))
+                    .await
+                    .expect("the registration is accepted");
+            }
+
+            assert_eq!(
+                tally(WAKES_REQUESTED),
+                before + u64::try_from(WAKE_QUEUE_LEN).unwrap()
+            );
+        });
+    }
+
+    #[tokio::test]
+    async fn the_wake_loop_sleeps_while_no_request_waits_and_counts_each_one_it_served() {
+        let fixture = fixture().await;
+        with_sessions!(&fixture, |sessions| {
+            let (requests, queue) = wake_channel();
+            let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests.clone());
+            let served_before = tally(WAKES_SERVED);
+            requests
+                .0
+                .send(vec![op(CREATE)])
+                .await
+                .expect("the queue is open");
+            requests
+                .0
+                .send(vec![op(LOOKUP)])
+                .await
+                .expect("the queue is open");
+            let mut serving = std::pin::pin!(sessions.serve_wakes(queue));
+
+            for _ in 0..YIELDS_BEFORE_GIVING_UP {
+                if tally(WAKES_SERVED) >= served_before + 2 && wake_loop_asleep() == Some(true) {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut serving => panic!("the wake loop ended"),
+                    () = tokio::task::yield_now() => {}
+                }
+            }
+
+            assert_eq!(tally(WAKES_SERVED), served_before + 2);
+            assert_eq!(wake_loop_asleep(), Some(true));
+        });
+    }
+
+    #[tokio::test]
+    async fn the_wake_loop_is_awake_while_it_serves_a_request() {
+        let fixture = fixture().await;
+        with_sessions!(&fixture, |sessions| {
+            let (requests, queue) = wake_channel();
+            let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests.clone());
+            let mut serving = std::pin::pin!(sessions.serve_wakes(queue));
+            for _ in 0..YIELDS_BEFORE_GIVING_UP {
+                if wake_loop_asleep() == Some(true) {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    () = &mut serving => panic!("the wake loop ended"),
+                    () = tokio::task::yield_now() => {}
+                }
+            }
+            assert_eq!(
+                wake_loop_asleep(),
+                Some(true),
+                "it waits for the first request"
+            );
+
+            requests
+                .0
+                .send(vec![op(CREATE)])
+                .await
+                .expect("the queue is open");
+
+            assert_eq!(
+                wake_loop_asleep(),
+                Some(false),
+                "a request in the queue has woken it, though it has not run yet"
+            );
+        });
+    }
+}
+
 fn stopped(running: &Running) -> crate::stop_notices::StopNotice {
     crate::stop_notices::StopNotice {
         attempt: running.attempt.clone(),

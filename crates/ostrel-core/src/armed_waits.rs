@@ -94,6 +94,27 @@ pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";
 /// `call-watch:<call id>`, which exists exactly as long as the subscription does.
 pub const CALL_WATCH_LABEL: &str = "call-watch";
 
+/// The label of the loop that serves the requests of registrations to dispatch the calls waiting for their ops.
+pub const WAKE_LOOP_LABEL: &str = "wake-queue";
+
+/// The tally of the wake requests a registration queued.
+pub const WAKES_REQUESTED: &str = "wakes-requested";
+
+/// The tally of the wake requests the wake loop served.
+pub const WAKES_SERVED: &str = "wakes-served";
+
+/// The kind of the tallies of membership notifications the waiters handled: `membership-handled:<op>`.
+pub const MEMBERSHIP_HANDLED_KIND: &str = "membership-handled";
+
+/// Adds one to the tally `name` of the process: a step that has no loop to announce says it happened. Without the
+/// `test-clock` feature nothing is counted.
+pub fn tally(name: &(dyn Display + Sync)) {
+    #[cfg(feature = "test-clock")]
+    Waits::process().tally(&name.to_string());
+    #[cfg(not(feature = "test-clock"))]
+    let _ = name;
+}
+
 /// Awaits `wait`, announced as the one loop `label` in the set of the process. Without the `test-clock` feature it
 /// only awaits `wait`. A loop that has instances announces through its [`Instance`].
 pub async fn announced<F: Future>(label: &(dyn Display + Sync), wait: F) -> F::Output {
@@ -164,6 +185,14 @@ mod announcing {
         /// Every loop announced so far, by entry.
         pub fn snapshot(&self) -> BTreeMap<Slot, Armed> {
             lock(&self.loops).clone()
+        }
+
+        /// Adds one to the tally `name`.
+        pub fn tally(&self, _name: &str) {}
+
+        /// Every tally with its count.
+        pub fn tallies(&self) -> BTreeMap<String, u64> {
+            BTreeMap::new()
         }
 
         /// Registers a loop instance named `label`, which has an entry of its own until the value returned is

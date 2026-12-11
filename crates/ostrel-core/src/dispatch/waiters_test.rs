@@ -669,6 +669,46 @@ async fn a_membership_notification_dispatches_the_calls_the_waiters_hold_before_
     assert!(!waiters.holds(&fixture.admitted.call_id));
 }
 
+#[cfg(feature = "test-clock")]
+#[tokio::test(start_paused = true)]
+async fn each_membership_notification_the_waiters_finished_is_counted_under_its_op_even_where_no_call_waits_for_it()
+ {
+    let (fixture, _) = patient().await;
+    let waiters = Waiters::new(ROOM);
+    let other = fixture.admitted.op.clone();
+    let name = format!("{}:{other}", crate::armed_waits::MEMBERSHIP_HANDLED_KIND);
+
+    let counted = serving(&fixture, &waiters, true, async {
+        if !until_subscribed(&fixture).await {
+            return false;
+        }
+        for _ in 0..2 {
+            fixture
+                .backend
+                .notify(
+                    Channel::Membership,
+                    Event::MembershipChanged { op: other.clone() },
+                )
+                .await
+                .expect("the fake carries the notification");
+        }
+        for _ in 0..YIELDS_BEFORE_GIVING_UP {
+            let counted = crate::armed_waits::Waits::process()
+                .tallies()
+                .get(&name)
+                .copied();
+            if counted == Some(2) {
+                return true;
+            }
+            tokio::task::yield_now().await;
+        }
+        false
+    })
+    .await;
+
+    assert!(counted, "two notifications handled, each counted once");
+}
+
 /// Waits, for a bounded number of turns, until the Backend has been asked `wanted` times for what `counts`
 /// recognises, over everything it was asked since `seen` was last read.
 async fn until_asked(
