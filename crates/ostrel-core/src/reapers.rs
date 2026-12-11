@@ -102,7 +102,7 @@ struct HeldClaim {
     /// When the claim was first sent, by the node's monotonic clock: the Backend's hold on its entries cannot
     /// have begun before, so handling that starts within `HANDLING_WINDOW` of it ends inside the hold, whether
     /// the claim was answered at once or repeated after a lost answer.
-    sent_at: tokio::time::Instant,
+    sent_at: Duration,
 }
 
 impl<'a> Reapers<'a> {
@@ -187,7 +187,7 @@ impl<'a> Reapers<'a> {
         let repeating = unanswered.is_some();
         let (claim_id, sent_at) = match unanswered {
             Some(held) => (held.id, held.sent_at),
-            None => (self.new_claim_id(kind), tokio::time::Instant::now()),
+            None => (self.new_claim_id(kind), self.monotonic_now()),
         };
         let due = match self
             .backend
@@ -217,7 +217,7 @@ impl<'a> Reapers<'a> {
         let mut failed = 0;
         let mut deferred = Vec::new();
         for entry in &due {
-            if sent_at.elapsed() >= HANDLING_WINDOW {
+            if self.monotonic_now().saturating_sub(sent_at) >= HANDLING_WINDOW {
                 deferred.push(entry);
                 continue;
             }
@@ -265,6 +265,10 @@ impl<'a> Reapers<'a> {
             deferred: deferred.len(),
             failed,
         })
+    }
+
+    fn monotonic_now(&self) -> Duration {
+        self.dispatcher.local_clock().monotonic_now()
     }
 
     fn new_claim_id(&self, kind: ExpiryKind) -> ClaimId {

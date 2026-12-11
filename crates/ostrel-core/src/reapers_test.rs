@@ -22,9 +22,9 @@ use crate::node_lease::{LEASE_TTL, NodeLease};
 use crate::subscriptions::Subscriptions;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply, unclaimed};
 use crate::test_support::{
-    A_QUARTER_SECOND, CallFixture, CallSettings, a_quarter_second_after, at_least_once,
-    authz_defaults, cel_compiler, config, jittered_fully, SteppedClock, local_clock, logging, new_call, retrying,
-    until_waiting_on,
+    A_QUARTER_SECOND, CallFixture, CallSettings, SteppedClock, a_quarter_second_after,
+    at_least_once, authz_defaults, cel_compiler, config, jittered_fully, local_clock, logging,
+    new_call, retrying, until_waiting_on,
 };
 
 /// The dispatch grace of the fixture's call, after which its watchdog is due.
@@ -280,7 +280,7 @@ async fn a_pass_leaves_the_entries_it_has_no_time_left_to_handle_to_be_claimed_a
         },
         async {
             gate.entered().await;
-            tokio::time::advance(HANDLING_WINDOW).await;
+            node.local.pass_monotonic_only(HANDLING_WINDOW);
             gate.release();
         }
     );
@@ -1311,7 +1311,11 @@ async fn every_reaper_waits_on_the_clock_and_passes_when_the_clock_reaches_its_i
                 "the {kind} reaper is still waiting, unwoken"
             );
             node.advance(A_MICROSECOND);
-            until_waiting_on(node.local.wall(), &format!("the {kind} reaper after its pass")).await;
+            until_waiting_on(
+                node.local.wall(),
+                &format!("the {kind} reaper after its pass"),
+            )
+            .await;
             claims.push(node.claims_of(kind));
             node.advance(A_MICROSECOND_SHORT_OF_THE_SHORTEST);
             claims.push(node.claims_of(kind));
@@ -1321,7 +1325,8 @@ async fn every_reaper_waits_on_the_clock_and_passes_when_the_clock_reaches_its_i
                 "the {kind} reaper is still waiting, unwoken"
             );
             node.advance(A_MICROSECOND);
-            until_waiting_on(node.local.wall(),
+            until_waiting_on(
+                node.local.wall(),
                 &format!("the {kind} reaper after its second pass"),
             )
             .await;
@@ -1741,7 +1746,7 @@ async fn a_pass_that_deferred_an_entry_is_not_counted_and_the_pass_that_handles_
         },
         async {
             gate.entered().await;
-            tokio::time::advance(HANDLING_WINDOW).await;
+            node.local.pass_monotonic_only(HANDLING_WINDOW);
             gate.release();
         }
     );
@@ -1788,7 +1793,7 @@ async fn a_pass_that_left_claimed_entries_unhandled_for_want_of_time_says_so_nam
         },
         async {
             gate.entered().await;
-            tokio::time::advance(HANDLING_WINDOW).await;
+            node.local.pass_monotonic_only(HANDLING_WINDOW);
             gate.release();
         }
     );
@@ -2131,7 +2136,7 @@ async fn a_repeat_answered_after_the_handling_window_of_its_first_claim_is_relea
     let reapers = node.reapers();
 
     reapers.pass(ExpiryKind::CallDeadline).await.unwrap_err();
-    tokio::time::advance(HANDLING_WINDOW).await;
+    node.local.pass_monotonic_only(HANDLING_WINDOW);
     let repeated = reapers
         .pass(ExpiryKind::CallDeadline)
         .await
