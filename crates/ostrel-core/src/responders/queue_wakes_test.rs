@@ -974,7 +974,12 @@ async fn the_hub_announces_the_wait_for_a_held_wake_while_it_sleeps_and_not_afte
  {
     use crate::armed_waits::{Armed, QUEUE_WAKE_HOLD_LABEL, Waits};
 
-    let announced = || Waits::process().snapshot().get(QUEUE_WAKE_HOLD_LABEL).copied();
+    let announced = || {
+        Waits::process()
+            .snapshot()
+            .get(QUEUE_WAKE_HOLD_LABEL)
+            .copied()
+    };
     let mut node = Node::new();
     node.register(R1, "eu", &[CREATE], true).await;
     node.register(R2, "eu", &[CREATE], true).await;
