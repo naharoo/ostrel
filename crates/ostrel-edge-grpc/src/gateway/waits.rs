@@ -1,5 +1,6 @@
 //! The waiting the Gateway service is handed, which the composition root binds to the node's clock.
 
+use std::fmt::Display;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -8,13 +9,43 @@ use std::time::Duration;
 /// A wait that ends once its time has passed on the clock it was made on.
 pub type Sleeping = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+type Instances = Arc<dyn Fn(String) -> Wait + Send + Sync>;
+
 /// A way of waiting: sleeping for a duration on one clock.
+///
+/// A sleep ends at the instant it was asked for plus the duration, which is the instant the sleep is made and not
+/// the first time it is polled: a loop that makes its next sleep before it handles what woke it waits for the
+/// interval from the wake, not from the end of the handling.
 #[derive(Clone)]
-pub struct Wait(Arc<dyn Fn(Duration) -> Sleeping + Send + Sync>);
+pub struct Wait {
+    sleep: Arc<dyn Fn(Duration) -> Sleeping + Send + Sync>,
+    instances: Option<Instances>,
+}
 
 impl Wait {
     pub fn new(sleep: impl Fn(Duration) -> Sleeping + Send + Sync + 'static) -> Self {
-        Self(Arc::new(sleep))
+        Self {
+            sleep: Arc::new(sleep),
+            instances: None,
+        }
+    }
+
+    /// This wait, which also hands each loop instance a wait of its own through `make`, given the id of the
+    /// instance. The wait `make` returns lives as long as the instance does.
+    #[must_use]
+    pub fn with_instances(mut self, make: impl Fn(String) -> Wait + Send + Sync + 'static) -> Self {
+        self.instances = Some(Arc::new(make));
+        self
+    }
+
+    /// The wait of one loop instance, such as one call stream, named by `id`: the node can tell the instances
+    /// of a loop apart, and learns when one ends by the wait being dropped.
+    #[must_use]
+    pub fn for_instance(&self, id: impl Display) -> Wait {
+        match &self.instances {
+            Some(make) => make(id.to_string()),
+            None => self.clone(),
+        }
     }
 
     /// A wait on the runtime's timer, which a runtime with paused time moves by itself.
@@ -23,7 +54,7 @@ impl Wait {
     }
 
     pub fn sleep(&self, after: Duration) -> Sleeping {
-        (self.0)(after)
+        (self.sleep)(after)
     }
 }
 

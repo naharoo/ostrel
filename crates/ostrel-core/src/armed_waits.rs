@@ -125,12 +125,10 @@ mod announcing {
 
         /// Registers a loop instance under `label` until the value returned is dropped.
         pub fn instance(&self, label: &str) -> Instance {
-            lock(&self.loops)
-                .entry(label.to_owned())
-                .or_insert(Armed {
-                    generation: 0,
-                    asleep: false,
-                });
+            lock(&self.loops).entry(label.to_owned()).or_insert(Armed {
+                generation: 0,
+                asleep: false,
+            });
             Instance {
                 loops: Arc::clone(&self.loops),
                 label: label.to_owned(),

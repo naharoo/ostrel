@@ -23,8 +23,8 @@ use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
     FakeNode, Quiet, ResponderSession, attempt_of, capturing_logs, deadline, hello, hello_listing,
     hello_resuming, invocation as claimed, open_session, refused, reg_id, register,
-    registered as registration, registered_with_room_for, session_frame, session_frame_of_result,
-    session_token, spent_token,
+    registered as registration, registered_with_room_for, responder_instance, session_frame,
+    session_frame_of_result, session_token, spent_token,
 };
 use crate::gateway::waits::Waits;
 
@@ -1501,6 +1501,25 @@ async fn the_claim_tick_of_a_session_is_the_wait_it_was_handed() {
         vec![reg_id(), reg_id()],
         "the claim whose answer was lost is repeated at the tick, and at no other time"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_claim_tick_of_a_session_waits_as_an_instance_named_by_the_session() {
+    let ticks = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        claim: ticks.wait(),
+        ..Waits::on_runtime()
+    });
+    let mut session = acknowledged_session(&node).await;
+
+    ticks.asked_at_least(1).await;
+
+    assert_eq!(
+        ticks.instances(),
+        vec![responder_instance().session_id.to_string()]
+    );
+    session.hang_up();
+    assert!(session.ended().await);
 }
 
 #[tokio::test(start_paused = true)]

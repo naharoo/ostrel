@@ -186,6 +186,26 @@ async fn the_keepalive_of_an_open_call_stream_is_the_wait_it_was_handed() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_keepalive_and_the_reads_of_a_call_stream_wait_as_instances_named_by_the_call() {
+    let call_id = CallId::generate();
+    let reads = HandedWait::new();
+    let keepalives = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        attachment_poll: reads.wait(),
+        keepalive: keepalives.wait(),
+        ..Waits::on_runtime()
+    });
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+
+    let _call = serve_call(&node, call_id);
+    keepalives.asked_at_least(1).await;
+    reads.asked_at_least(1).await;
+
+    assert_eq!(keepalives.instances(), vec![call_id.to_string()]);
+    assert_eq!(reads.instances(), vec![call_id.to_string()]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_wait_between_two_reads_of_a_call_is_the_wait_the_stream_was_handed() {
     let call_id = CallId::generate();
     let reads = HandedWait::new();

@@ -52,3 +52,18 @@ async fn ending_a_sleep_twice_is_refused() {
 async fn ending_a_sleep_nobody_asked_for_is_refused() {
     HandedWait::new().end(0);
 }
+
+#[tokio::test]
+async fn the_wait_of_an_instance_records_the_id_and_sleeps_on_the_same_record() {
+    let handed = HandedWait::new();
+
+    let mut sleeping = handed
+        .wait()
+        .for_instance("call-1")
+        .sleep(Duration::from_secs(3));
+
+    assert_eq!(handed.instances(), vec!["call-1".to_owned()]);
+    assert_eq!(handed.asked_at_least(1).await, vec![Duration::from_secs(3)]);
+    handed.end(0);
+    sleeping.as_mut().await;
+}

@@ -16,6 +16,7 @@ struct Asked {
 /// The sleeps one [`Wait`] was asked for, in the order they were asked.
 #[derive(Clone)]
 pub(crate) struct HandedWait {
+    instances: Arc<Mutex<Vec<String>>>,
     asked: Arc<Mutex<Vec<Asked>>>,
     count: Arc<watch::Sender<usize>>,
 }
@@ -23,6 +24,7 @@ pub(crate) struct HandedWait {
 impl HandedWait {
     pub(crate) fn new() -> Self {
         Self {
+            instances: Arc::default(),
             asked: Arc::default(),
             count: Arc::new(watch::channel(0).0),
         }
@@ -30,6 +32,26 @@ impl HandedWait {
 
     /// The wait to hand to the code under test. Each sleep it is asked for lasts until [`Self::end`].
     pub(crate) fn wait(&self) -> Wait {
+        let handed = self.clone();
+        self.sleeping().with_instances(move |id| {
+            handed
+                .instances
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(id);
+            handed.sleeping()
+        })
+    }
+
+    /// The ids of the loop instances that asked for a wait of their own, in the order they asked.
+    pub(crate) fn instances(&self) -> Vec<String> {
+        self.instances
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn sleeping(&self) -> Wait {
         let handed = self.clone();
         Wait::new(move |after| {
             let (ends, ended) = oneshot::channel();
