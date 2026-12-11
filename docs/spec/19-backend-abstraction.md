@@ -114,8 +114,8 @@ pub trait Backend: Send + Sync + 'static {
         // stopped and passes that continuation in the registration's next claim, in the same turn or the next, so a wake or a poll does
         // not restart at the head while a chain is unfinished; a claim made with none starts at the head [SD]. A chain ends when a
         // claim answers no continuation or fills the credits; a claim that fails drops the continuation, and a claim whose answer is
-        // unknown is repeated with its own continuation and goes on from the one it then answers; a turn makes at most
-        // `CLAIM_CHAIN_BOUND` claims [SD]. Within one chain no entry is read twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
+        // unknown is repeated with its own continuation and goes on from the one it then answers; the node goes on from the
+        // continuation with the registration's next claim. Within one chain no entry is read twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
         // the same claim_id with another continuation, or none, is a conflict of the claim id; `passed_over` says whether the claim passed over a queued invocation, not yet past its queue expiry, that only the claim's Session is kept from (`avoid_session`, for a second), which another registration of the group may take, and is false for an empty queue, an expired entry, an entry only another group may claim and an entry a group limit holds back; a replay answers it as the first send did [SD]; a continuation that is garbled, was
         // handed out for another registration, or names a queue the registration does not serve (an op it does not serve, or
         // the queue of another group), is Invalid and nothing is written [SD].

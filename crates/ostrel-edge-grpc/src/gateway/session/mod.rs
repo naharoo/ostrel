@@ -2,6 +2,7 @@
 
 pub mod asked;
 pub mod conversation;
+pub mod flight;
 pub mod frames;
 pub mod hello;
 pub mod invocations;

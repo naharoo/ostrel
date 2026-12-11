@@ -34,8 +34,8 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    InvocationTypes, RegisterError, RegisterRefused, ReportId, ResponderInstance, Resumed,
-    SessionId, SessionTerms, SessionToken,
+    AskedHeartbeat, Claimed, InvocationTypes, RegisterError, RegisterRefused, ReportId,
+    ResponderInstance, ResponderSessions, Resumed, SessionId, SessionTerms, SessionToken,
 };
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
@@ -376,15 +376,33 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
             })
         }),
         deregister: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(())) })),
-        renew: Arc::new(|session| Box::pin(async move { (session, Ok(Vec::new())) })),
-        rebind: Arc::new(|session, _attempts| Box::pin(async move { (session, Ok(Vec::new())) })),
+        begin_heartbeat: Arc::new(|session, attempts| {
+            ResponderSessions::begin_heartbeat(
+                &session.instance,
+                &mut session.registrations,
+                &attempts,
+            )
+        }),
+        ask_heartbeat: Arc::new(|begun| {
+            Box::pin(async move {
+                let asked = AskedHeartbeat {
+                    leases: Ok(Vec::new()),
+                    states: Ok(Vec::new()),
+                };
+                (begun, asked)
+            })
+        }),
+        finish_heartbeat: Arc::new(|session, begun, asked| {
+            ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
+        }),
         stopped: Arc::new(|session, _attempt| Box::pin(async move { (session, Ok(None)) })),
-        claim: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(Vec::new())) })),
+        begin_claim: Arc::new(|_session, _reg_id| Ok(None)),
+        ask_claim: Arc::new(|begun| Box::pin(async move { (begun, Ok(Claimed::default())) })),
+        finish_claim: Arc::new(|_session, _begun, _answered| Ok(Vec::new())),
         types: Arc::new(|_op, _revision| Box::pin(async { InvocationTypes::default() })),
         time_left: Arc::new(|_invocation| None),
-        complete: Arc::new(|session, _attempt, _reported| {
-            Box::pin(async move { (session, Ok(())) })
-        }),
+        record_result: Arc::new(|_session_id, _attempt, _reported| Box::pin(async { Ok(()) })),
+        book_result: Arc::new(|_session, _attempt, _recorded| {}),
         reopen: Arc::new(|_reg_id, _channels| {
             Box::pin(async { Err("these tests hold no queue watch".to_owned()) })
         }),

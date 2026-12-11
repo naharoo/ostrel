@@ -332,10 +332,15 @@ async fn a_session_that_holds_no_registration_renews_nothing() {
         registrations: SessionRegistrations::default(),
     };
 
-    let (_session, renewed) = (node.responders.renew)(session).await;
+    let mut session = session;
+    let begun = (node.responders.begin_heartbeat)(&mut session, Vec::new());
+    let (begun, asked) = (node.responders.ask_heartbeat)(begun).await;
+    let heartbeated = (node.responders.finish_heartbeat)(&mut session, &begun, asked);
 
     assert_eq!(
-        renewed.expect("a session with no registration renews nothing"),
+        heartbeated
+            .expect("a session with no registration renews nothing")
+            .leases,
         Vec::new()
     );
 }

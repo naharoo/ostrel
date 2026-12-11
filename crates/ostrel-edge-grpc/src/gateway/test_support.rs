@@ -28,11 +28,12 @@ use ostrel_core::cancellation::{
 };
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendError, Capacity, ClaimContinuation, GivenUpClaim,
-    HandFedWakes, Invocation, InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered,
-    RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance,
+    AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity,
+    ClaimContinuation, ClaimOutcome, Claimed, GivenUpClaim, HandFedWakes, Invocation,
+    InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
+    RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions,
     ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    SpanId, Unauthenticated,
+    SpanId, Unauthenticated, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -58,9 +59,9 @@ use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_f
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
-    AuthenticateSession, ClaimInvocations, CompleteAttempt, DeclareInvocationTypes,
-    Deregister as DeregisterUseCase, DrawReportId, NameInstance, RebindAttempts,
-    Register as RegisterUseCase, RenewRegistrations, RenewSessionToken, ReopenQueueWatch,
+    AskForClaim, AskForHeartbeat, AuthenticateSession, BeginClaim, BeginHeartbeat, BookResult,
+    DeclareInvocationTypes, Deregister as DeregisterUseCase, DrawReportId, FinishClaim,
+    NameInstance, RecordResult, Register as RegisterUseCase, RenewSessionToken, ReopenQueueWatch,
     ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
@@ -450,6 +451,12 @@ struct Programmed {
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
     claim_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// Claims the fake answers as the core does for a registration the Session no longer holds, which the
+    /// booking of the answer refuses, in step with the claims asked.
+    refused_claims: VecDeque<UnknownRegistration>,
+    completion_gate: Option<Arc<tokio::sync::Semaphore>>,
+    heartbeat_gate: Option<Arc<tokio::sync::Semaphore>>,
+    completion_panics: usize,
     /// The registrations that get a queue watch when the node accepts them, with the group and op it watches.
     watched: BTreeMap<RegId, (GroupName, OpId)>,
     /// Those whose reopen is answered with the feed the node's wakes give, unless an answer was programmed.
@@ -501,6 +508,8 @@ pub(crate) struct Asked {
     /// The op and revision of each invocation the node was asked the types of, in order.
     pub(crate) typed: Vec<(OpId, RevisionNumber)>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
+    /// The attempts whose recorded result was booked in the Session, in order.
+    pub(crate) booked_results: Vec<AttemptRef>,
     pub(crate) stopped: Vec<AttemptRef>,
     pub(crate) watched: Vec<CallId>,
 }
@@ -768,6 +777,30 @@ impl FakeNode {
         }
     }
 
+    /// Resolves once the Session has asked for the recording of `count` results in all.
+    pub(crate) async fn until_completions(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().completed.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the Session asked for {count} recordings of a result, but for only {}",
+                self.asked().completed.len()
+            );
+        }
+    }
+
     /// Resolves once a reopen gave `reg_id` the feed of the node's wakes.
     pub(crate) async fn until_fed(&self, reg_id: RegId) {
         let waiting = async {
@@ -832,6 +865,26 @@ impl FakeNode {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         self.programmed().claim_gate = Some(Arc::clone(&gate));
         ClaimGate(gate)
+    }
+
+    /// Every recording of a result is held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_completions(&self) -> CompletionGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().completion_gate = Some(Arc::clone(&gate));
+        CompletionGate(gate)
+    }
+
+    /// Every heartbeat's questions to the Backend are held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_heartbeats(&self) -> HeartbeatGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().heartbeat_gate = Some(Arc::clone(&gate));
+        HeartbeatGate(gate)
+    }
+
+    /// The next `times` recordings of a result panic once asked, as a step of the Session that failed would.
+    pub(crate) fn will_panic_in_the_completions(&self, times: usize) -> &Self {
+        self.programmed().completion_panics = times;
+        self
     }
 
     /// Where the node's listener publishes the cancels of its attempts.
@@ -967,13 +1020,19 @@ impl FakeNode {
             register: self.registering(),
             resume: self.resuming(),
             deregister: self.deregistering(),
-            renew: self.renewing(),
-            rebind: self.rebinding(),
+            begin_heartbeat: self.beginning_heartbeats(),
+            ask_heartbeat: self.asking_for_heartbeats(),
+            finish_heartbeat: Arc::new(|session, begun, asked| {
+                ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
+            }),
             stopped: self.stopping(),
-            claim: self.claiming(),
+            begin_claim: self.beginning_claims(),
+            ask_claim: self.asking_for_claims(),
+            finish_claim: self.finishing_claims(),
             types: self.declaring_types(),
             time_left: self.telling_time_left(),
-            complete: self.completing(),
+            record_result: self.recording_results(),
+            book_result: self.booking_results(),
             reopen: self.reopening(),
             draw_report_id: Self::drawing_report_ids(),
         }
@@ -1100,42 +1159,49 @@ impl FakeNode {
         })
     }
 
-    fn renewing(&self) -> RenewRegistrations {
+    fn beginning_heartbeats(&self) -> BeginHeartbeat {
         let node = self.clone();
-        Arc::new(move |session| {
-            let node = node.clone();
-            Box::pin(async move {
-                node.asked().renewed += 1;
-                node.asked().advertised.push(
-                    session
-                        .registrations
-                        .renewals()
-                        .into_iter()
-                        .map(|renewal| (renewal.reg_id, renewal.advertised_credits))
-                        .collect(),
-                );
-                let answer = node
-                    .programmed()
-                    .renewals
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(Vec::new()));
-                (session, answer)
-            })
+        Arc::new(move |session, attempts| {
+            node.asked().renewed += 1;
+            node.asked().advertised.push(
+                session
+                    .registrations
+                    .renewals()
+                    .into_iter()
+                    .map(|renewal| (renewal.reg_id, renewal.advertised_credits))
+                    .collect(),
+            );
+            node.asked().rebound.push(attempts.clone());
+            ResponderSessions::begin_heartbeat(
+                &session.instance,
+                &mut session.registrations,
+                &attempts,
+            )
         })
     }
 
-    fn rebinding(&self) -> RebindAttempts {
+    fn asking_for_heartbeats(&self) -> AskForHeartbeat {
         let node = self.clone();
-        Arc::new(move |session, attempts| {
+        Arc::new(move |begun| {
             let node = node.clone();
             Box::pin(async move {
-                node.asked().rebound.push(attempts);
-                let answer = node
-                    .programmed()
-                    .rebindings
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(Vec::new()));
-                (session, answer)
+                let gate = node.programmed().heartbeat_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
+                let mut programmed = node.programmed();
+                let asked = AskedHeartbeat {
+                    leases: programmed
+                        .renewals
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(Vec::new())),
+                    states: programmed
+                        .rebindings
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(Vec::new())),
+                };
+                drop(programmed);
+                (begun, asked)
             })
         })
     }
@@ -1209,23 +1275,44 @@ impl FakeNode {
         })
     }
 
-    fn claiming(&self) -> ClaimInvocations {
+    fn beginning_claims(&self) -> BeginClaim {
         let node = self.clone();
-        Arc::new(move |mut session, reg_id| {
+        Arc::new(move |session, reg_id| {
+            let given_up = session
+                .registrations
+                .give_up_stale_claims(&session.instance.session_id, node.runtime_reading());
+            node.asked().given_up.extend(given_up);
+            session
+                .registrations
+                .claim_began(&reg_id)
+                .map_err(RegistrationError::from)?;
+            let pending = session
+                .registrations
+                .pending_claim(&session.instance.session_id, &reg_id)
+                .ok()
+                .flatten();
+            node.asked().claimed.push(reg_id);
+            node.asked_something.notify_waiters();
+            node.asked().claims.push((reg_id, pending.clone()));
+            if pending.is_none() {
+                session
+                    .registrations
+                    .claim_ended(&reg_id, ClaimOutcome::NotMade);
+            }
+            Ok(pending.map(|pending| BegunClaim {
+                reg_id,
+                session_id: session.instance.session_id.clone(),
+                pending,
+                began: node.runtime_reading(),
+            }))
+        })
+    }
+
+    fn asking_for_claims(&self) -> AskForClaim {
+        let node = self.clone();
+        Arc::new(move |begun| {
             let node = node.clone();
             Box::pin(async move {
-                let given_up = session
-                    .registrations
-                    .give_up_stale_claims(&session.instance.session_id, node.runtime_reading());
-                node.asked().given_up.extend(given_up);
-                let claim = session
-                    .registrations
-                    .pending_claim(&session.instance.session_id, &reg_id)
-                    .ok()
-                    .flatten();
-                node.asked().claimed.push(reg_id);
-                node.asked_something.notify_waiters();
-                node.asked().claims.push((reg_id, claim));
                 let gate = node.programmed().claim_gate.clone();
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
@@ -1240,8 +1327,38 @@ impl FakeNode {
                         programmed.claims_stopped_at.pop_front().flatten(),
                     )
                 };
-                claimed(session, reg_id, answer, stopped_at, node.runtime_reading())
+                let answered = match answer {
+                    Ok(invocations) => Ok(Claimed {
+                        invocations: invocations
+                            .into_iter()
+                            .take(usize::try_from(begun.pending.max.get()).unwrap_or(usize::MAX))
+                            .collect(),
+                        continuation: stopped_at,
+                        passed_over: false,
+                    }),
+                    Err(RegistrationError::Backend(error)) => Err(error),
+                    Err(RegistrationError::UnknownRegistration(unknown)) => {
+                        node.programmed().refused_claims.push_back(unknown);
+                        Ok(Claimed::default())
+                    }
+                    Err(refused @ RegistrationError::ClaimInFlight { .. }) => {
+                        panic!("the fake Backend does not answer {refused}")
+                    }
+                };
+                (begun, answered)
             })
+        })
+    }
+
+    /// What a claim books, which is the core's own rule: the fake only answers a claim the test said the core
+    /// refuses.
+    fn finishing_claims(&self) -> FinishClaim {
+        let node = self.clone();
+        Arc::new(move |session, begun, answered| {
+            if let Some(unknown) = node.programmed().refused_claims.pop_front() {
+                return Err(RegistrationError::UnknownRegistration(unknown));
+            }
+            ResponderSessions::finish_claim(&mut session.registrations, begun, answered)
         })
     }
 
@@ -1320,21 +1437,36 @@ impl FakeNode {
         })
     }
 
-    fn completing(&self) -> CompleteAttempt {
+    fn booking_results(&self) -> BookResult {
         let node = self.clone();
-        Arc::new(move |mut session, attempt, reported| {
+        Arc::new(move |session, attempt, recorded| {
+            node.asked().booked_results.push(attempt.clone());
+            ResponderSessions::book_result(&mut session.registrations, attempt, recorded);
+        })
+    }
+
+    fn recording_results(&self) -> RecordResult {
+        let node = self.clone();
+        Arc::new(move |_session_id, attempt, reported| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().completed.push((attempt.clone(), reported));
-                let answer = node
-                    .programmed()
+                node.asked_something.notify_waiters();
+                let gate = node.programmed().completion_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
+                let panics = {
+                    let mut programmed = node.programmed();
+                    let panics = programmed.completion_panics > 0;
+                    programmed.completion_panics = programmed.completion_panics.saturating_sub(1);
+                    panics
+                };
+                assert!(!panics, "the fake's completion was told to panic");
+                node.programmed()
                     .completions
                     .pop_front()
-                    .expect("the test programmed a completion");
-                if answer.is_ok() {
-                    let _ended = session.registrations.ended(&attempt);
-                }
-                (session, answer)
+                    .expect("the test programmed a completion")
             })
         })
     }
@@ -1484,55 +1616,6 @@ fn resumed(mut session: Session, answer: &Result<Resumed, RegisterError>) -> Ses
         }
     }
     session
-}
-
-/// The invocations a claim answers: at most what the claim may take, each spending one credit, and the
-/// failure of a claim noted as `ResponderSessions::claim` notes it.
-fn claimed(
-    mut session: Session,
-    reg_id: RegId,
-    answer: Result<Vec<Invocation>, RegistrationError>,
-    stopped_at: Option<ClaimContinuation>,
-    now: Duration,
-) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
-    let allowed = session
-        .registrations
-        .pending_claim(&session.instance.session_id, &reg_id)
-        .ok()
-        .flatten()
-        .map_or(0, |pending| pending.max.get());
-    let answer = match answer {
-        Ok(invocations) => {
-            let claimed: Vec<Invocation> = invocations
-                .into_iter()
-                .take(usize::try_from(allowed).unwrap_or(usize::MAX))
-                .collect();
-            session
-                .registrations
-                .claimed(
-                    &reg_id,
-                    claimed
-                        .iter()
-                        .map(|invocation| invocation.attempt_ref.clone()),
-                )
-                .expect("the registration a claim answered is held");
-            session.registrations.continue_from(&reg_id, stopped_at);
-            Ok(claimed)
-        }
-        Err(RegistrationError::Backend(error)) => {
-            let repeated = session
-                .registrations
-                .claim_failed(&reg_id, &error, now, None)
-                .expect("the registration a claim failed for is held");
-            if repeated {
-                Ok(Vec::new())
-            } else {
-                Err(RegistrationError::Backend(error))
-            }
-        }
-        Err(other) => Err(other),
-    };
-    (session, answer)
 }
 
 /// One `Session`: the frames the responder sends, and the frames the node answers with.
@@ -1744,6 +1827,38 @@ impl Drop for Watchdog {
     }
 }
 
+/// Runs the test `body` on a thread of its own, on a runtime of its own with paused time, and fails the test if
+/// it has not ended within the real-time failure bound. A conversation that spins without ever yielding holds
+/// its thread for good, so the bound is kept by the thread that waits for it. The spinning thread is left to
+/// end with the process.
+pub(crate) fn within_real_time_on_a_thread_of_its_own<F>(what: &str, body: fn() -> F)
+where
+    F: Future<Output = ()> + 'static,
+{
+    let (ended, reached) = std::sync::mpsc::channel::<std::thread::Result<()>>();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("a runtime is built");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(body());
+        }));
+        let _sent = ended.send(outcome);
+    });
+    match reached.recv_timeout(REAL_TIME_FAILURE_BOUND) {
+        Ok(Ok(())) => {}
+        Ok(Err(panicked)) => std::panic::resume_unwind(panicked),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("{what} did not end within {REAL_TIME_FAILURE_BOUND:?} of real time")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("the thread of {what} ended without a result")
+        }
+    }
+}
+
 /// Waits until the conversation reading `client` has ended, which it does after it saw its caller gone. A
 /// failure bound on real time, for a test that does not pause the clock.
 pub(crate) async fn conversation_ended<T>(client: &FrameSink<T>) {
@@ -1840,6 +1955,24 @@ impl WatchGate {
 pub(crate) struct ClaimGate(Arc<tokio::sync::Semaphore>);
 
 impl ClaimGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the heartbeats a test held open, one at a time.
+pub(crate) struct HeartbeatGate(Arc<tokio::sync::Semaphore>);
+
+impl HeartbeatGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the recordings of a result a test held open, one at a time.
+pub(crate) struct CompletionGate(Arc<tokio::sync::Semaphore>);
+
+impl CompletionGate {
     pub(crate) fn open_one(&self) {
         self.0.add_permits(1);
     }
