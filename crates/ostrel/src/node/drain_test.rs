@@ -150,6 +150,7 @@ impl Node {
             )),
             retry_queue: ostrel_core::dispatch::retry_timers::retry_timers().1,
             retry_timers: ostrel_core::dispatch::retry_timers::RetryTimers::disconnected(),
+            draws: crate::node::draws::Draws::RANDOM,
         });
         tokio::pin!(loops);
         let mut housekeeping = Housekeeping::new(self.housekeeping, loops.as_mut());

@@ -1,7 +1,7 @@
 //! A Backend that records what the node of a test passes it, and forwards every method to the Backend it wraps.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::{
@@ -19,6 +19,11 @@ use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
+
+/// The record behind `lock`, whether or not a test that failed held it.
+fn recorded<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What the node passed the Backend, in order.
 #[derive(Default)]
@@ -137,7 +142,7 @@ impl Backend for TappedBackend {
     }
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
-        self.tap.admitted.lock().unwrap().push(c.span_id);
+        recorded(&self.tap.admitted).push(c.span_id);
         self.tap.changed.notify_waiters();
         self.inner.admit(c).await
     }
@@ -147,7 +152,7 @@ impl Backend for TappedBackend {
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
-        self.tap.dispatched.lock().unwrap().push(d.target.clone());
+        recorded(&self.tap.dispatched).push(d.target.clone());
         self.tap.changed.notify_waiters();
         self.inner.dispatch(call, d).await
     }
@@ -157,23 +162,20 @@ impl Backend for TappedBackend {
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
-        self.tap
-            .completed
-            .lock()
-            .unwrap()
+        recorded(&self.tap.completed)
             .push((a.clone(), next.clone()));
         self.tap.changed.notify_waiters();
         self.inner.complete(a, r, next).await
     }
 
     async fn resolve(&self, r: Resolve) -> Result<Transition> {
-        self.tap.resolved.lock().unwrap().push(r.clone());
+        recorded(&self.tap.resolved).push(r.clone());
         self.tap.changed.notify_waiters();
         self.inner.resolve(r).await
     }
 
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
-        self.tap.reports.lock().unwrap().extend(
+        recorded(&self.tap.reports).extend(
             p.iter()
                 .filter_map(|entry| entry.progress.as_ref().map(|report| report.id)),
         );
