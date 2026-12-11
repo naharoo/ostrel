@@ -175,7 +175,7 @@ impl FileInterference {
             .filter_map(|line| {
                 let (verb, what) = line.split_once(' ').unwrap_or((line, ""));
                 assert!(
-                    matches!(verb, "drop" | "hold" | "hold-next" | "report") && !what.is_empty(),
+                    matches!(verb, "drop" | "hold" | "hold-next" | "pause-next" | "report") && !what.is_empty(),
                     "the chaos arm file holds `{line}`, which is no directive"
                 );
                 (verb == directive).then(|| what.to_owned())
@@ -189,17 +189,19 @@ impl FileInterference {
             .any(|armed| armed == subject)
     }
 
-    /// The directive (`<method> <n>`) of the `hold-next` that holds this call of `method`, which it then spends.
-    fn spends_a_hold_of_the_next_call(&self, method: &str) -> Option<String> {
-        let armed = self.armed_subjects("hold-next");
+    /// The directive (`<method> <n>`) of the `verb` (`hold-next`, `pause-next`) that holds this call of `method`,
+    /// which it then spends.
+    fn spends_a_next_call_directive(&self, verb: &str, method: &str) -> Option<String> {
+        let armed = self.armed_subjects(verb);
+        let verb = format!("{verb} ");
         let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
         let next = armed.into_iter().find(|directive| {
             directive
                 .split_once(' ')
                 .is_some_and(|(armed_method, _number)| armed_method == method)
-                && !spent.contains(directive)
+                && !spent.contains(&format!("{verb}{directive}"))
         })?;
-        spent.insert(next.clone());
+        spent.insert(format!("{verb}{next}"));
         Some(next)
     }
 
@@ -255,7 +257,7 @@ impl Interference for FileInterference {
     }
 
     fn holds(&self, method: &'static str) -> bool {
-        if let Some(directive) = self.spends_a_hold_of_the_next_call(method) {
+        if let Some(directive) = self.spends_a_next_call_directive("hold-next", method) {
             self.acknowledge("held", &directive);
             return true;
         }
@@ -264,6 +266,16 @@ impl Interference for FileInterference {
             self.acknowledge("held", method);
         }
         held
+    }
+
+    fn pauses(&self, method: &'static str) -> Option<String> {
+        let directive = self.spends_a_next_call_directive("pause-next", method)?;
+        self.acknowledge("paused", &directive);
+        Some(directive)
+    }
+
+    fn still_paused(&self, pause: &str) -> bool {
+        self.armed("pause-next", pause)
     }
 
     fn holds_claims(&self, kind: ExpiryKind) -> bool {
@@ -345,13 +357,23 @@ impl Interventions {
     }
 
     /// Ends every pause of the node of the launch `launch` and no other directive.
-    pub fn release_pauses(&self, _launch: &str) -> std::io::Result<()> {
-        Ok(())
+    pub fn release_pauses(&self, launch: &str) -> std::io::Result<()> {
+        self.without_directives(launch, |line| line.starts_with("pause-next "))
     }
 
     /// Ends the hold of the delivery of the node of the launch `launch` and no other directive, and the node
     /// delivers what its subscriptions kept.
     pub fn release_delivery(&self, launch: &str) -> std::io::Result<()> {
+        self.without_directives(launch, |line| line == "hold notifications\n")
+    }
+
+    /// Rewrites the arm file of `launch` without the lines `removed` names, whole, so that a node that reads it
+    /// never sees half a line.
+    fn without_directives(
+        &self,
+        launch: &str,
+        removed: impl Fn(&str) -> bool,
+    ) -> std::io::Result<()> {
         let armed = arm_file(&self.dir, launch);
         let directives = match std::fs::read_to_string(&armed) {
             Ok(directives) => directives,
@@ -360,7 +382,7 @@ impl Interventions {
         };
         let kept: String = directives
             .split_inclusive('\n')
-            .filter(|line| *line != "hold notifications\n")
+            .filter(|line| !removed(line))
             .collect();
         let writing = armed.with_extension("arm.writing");
         std::fs::write(&writing, kept)?;

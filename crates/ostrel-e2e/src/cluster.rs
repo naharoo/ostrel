@@ -19,7 +19,7 @@ use tokio::process::Command;
 
 use crate::armed_loops::{
     asleep_after, every_instance_asleep_after, exactly_asleep_after, exactly_present,
-    fresh_instances_asleep, instances_all_asleep,
+    fresh_instances_asleep, instances_all_asleep, tally_at_least,
 };
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
@@ -641,6 +641,57 @@ impl Cluster {
         )
         .await?;
         Ok(())
+    }
+
+    /// The count of the tally `name` of `node` now: the node is asked, and answers from what it counted after it
+    /// read the ask, so a step that was finished before this call is in it.
+    pub async fn tally(&self, node: usize, name: &str) -> Result<u64, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let answer = clock.answer(self.node(node).launch_token())?;
+        Ok(answer.tallies.get(name).copied().unwrap_or(0))
+    }
+
+    /// Answers once the tally `name` of `node` reached `count`.
+    pub async fn until_tally_at_least(
+        &self,
+        node: usize,
+        name: &str,
+        count: u64,
+    ) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until("a node's tally reaching its count", GRACE, || async move {
+            tally_at_least(&clock.answer(token).ok()?, name, count).then_some(())
+        })
+        .await?)
+    }
+
+    /// Answers once the wake loop of `node` served every wake request a registration queued before this call. A
+    /// registration queues its request before it is answered, so a scenario that has seen its responder registered
+    /// on `node` has a request counted; a request queued after this call is not waited for, and one still in
+    /// flight at it is.
+    pub async fn until_wakes_served(&self, node: usize) -> Result<(), ClusterError> {
+        let requested = self
+            .tally(node, ostrel_core::armed_waits::WAKES_REQUESTED)
+            .await?;
+        self.until_tally_at_least(node, ostrel_core::armed_waits::WAKES_SERVED, requested)
+            .await
+    }
+
+    /// The number of membership notifications of `op` that the waiters of `node` finished handling.
+    pub async fn membership_handled(&self, node: usize, op: &str) -> Result<u64, ClusterError> {
+        self.tally(node, &membership_handled_name(op)).await
+    }
+
+    /// Answers once the waiters of `node` finished handling `count` membership notifications of `op` in all.
+    pub async fn until_membership_handled(
+        &self,
+        node: usize,
+        op: &str,
+        count: u64,
+    ) -> Result<(), ClusterError> {
+        self.until_tally_at_least(node, &membership_handled_name(op), count)
+            .await
     }
 
     /// As [`Cluster::until_every_instance_asleep_after`] for the first move: every live instance sleeps.
@@ -1491,4 +1542,8 @@ async fn passes_of(
         Err(_unreachable) if node.pid().is_none() => Ok(None),
         Err(unreachable) => Err(ClusterError::from(unreachable)),
     }
+}
+
+fn membership_handled_name(op: &str) -> String {
+    ostrel_core::armed_waits::instance_label(ostrel_core::armed_waits::MEMBERSHIP_HANDLED_KIND, &op)
 }
