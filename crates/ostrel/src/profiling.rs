@@ -155,11 +155,12 @@ impl Profiler {
     }
 
     /// The folded text of what has been sampled so far.
-    pub fn folded(&self) -> String {
-        match self.stacks() {
-            Ok(stacks) => folded(stacks),
-            Err(_unbuilt) => String::new(),
-        }
+    ///
+    /// # Errors
+    ///
+    /// The samples cannot be turned into a profile.
+    pub fn folded(&self) -> Result<String, ProfileError> {
+        self.stacks().map(folded)
     }
 
     /// Stops sampling and writes the profile to the file it was started on.

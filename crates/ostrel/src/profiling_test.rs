@@ -159,6 +159,7 @@ mod sampling {
         let mut counter: u64 = 0;
         while !profiler
             .folded()
+            .unwrap()
             .contains("spin_until_a_sample_names_this_function")
         {
             assert!(
