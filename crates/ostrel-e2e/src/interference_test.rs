@@ -451,7 +451,7 @@ fn holding_the_delivery_of_one_node_holds_no_other_nodes() {
 }
 
 #[test]
-fn a_reported_kind_names_the_call_of_each_notification_that_reaches_the_node_and_still_delivers_it()
+fn a_reported_kind_names_the_call_of_each_notification_a_subscriber_is_given()
 {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
@@ -461,9 +461,9 @@ fn a_reported_kind_names_the_call_of_each_notification_that_reaches_the_node_and
         .report_cancels(LAUNCH)
         .expect("the directive is armed");
 
-    assert!(node.delivers(&cancel_of(first)));
-    assert!(node.delivers(&call_changed()));
-    assert!(node.delivers(&cancel_of(second)));
+    node.reached(&cancel_of(first));
+    node.reached(&call_changed());
+    node.reached(&cancel_of(second));
 
     assert_eq!(
         scenario.acknowledged(LAUNCH).expect("the node said"),
@@ -475,15 +475,42 @@ fn a_reported_kind_names_the_call_of_each_notification_that_reaches_the_node_and
 }
 
 #[test]
-fn a_kind_that_is_not_reported_says_nothing_when_it_reaches_the_node() {
+fn a_kind_that_is_not_reported_says_nothing_when_a_subscriber_is_given_it() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
 
-    assert!(node.delivers(&cancel_of(CallId::generate())));
+    node.reached(&cancel_of(CallId::generate()));
 
     assert_eq!(
         scenario.acknowledged(LAUNCH).expect("nothing was said"),
         Vec::<String>::new()
+    );
+}
+
+#[test]
+fn releasing_the_delivery_ends_that_hold_alone_and_keeps_every_other_directive() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.hold_delivery(LAUNCH).expect("armed");
+    scenario.report_cancels(LAUNCH).expect("armed");
+    scenario.hold(LAUNCH, "dispatch").expect("armed");
+
+    scenario
+        .release_delivery(LAUNCH)
+        .expect("the delivery is released");
+
+    assert!(!node.holds_delivery());
+    assert!(node.holds("dispatch"));
+    node.reached(&cancel_of(CallId::generate()));
+    assert_eq!(
+        scenario
+            .acknowledged(LAUNCH)
+            .expect("the node said")
+            .iter()
+            .filter(|line| line.starts_with("reached CancelAttempt "))
+            .count(),
+        1
     );
 }

@@ -186,6 +186,30 @@ impl Redis {
         Ok(channels)
     }
 
+    /// Publishes `payload` `times` times on the Redis channel `channel`, in one command, and answers once Redis
+    /// has published them all: every subscriber was sent them by then.
+    pub async fn publish_repeatedly(
+        &self,
+        channel: &str,
+        payload: &str,
+        times: u32,
+    ) -> Result<(), RedisUnavailable> {
+        let mut published = self
+            .container
+            .exec(ExecCommand::new([
+                self.server.cli(),
+                "EVAL",
+                "for _ = 1, tonumber(ARGV[2]) do redis.call('PUBLISH', KEYS[1], ARGV[1]) end return 0",
+                "1",
+                channel,
+                payload,
+                &times.to_string(),
+            ]))
+            .await?;
+        published.stdout_to_vec().await?;
+        Ok(())
+    }
+
     /// The names of the groups with a registration that serves `op`, which the cluster has not yet seen
     /// expire.
     pub async fn registered_groups(&self, op: &str) -> Result<Vec<String>, RedisUnavailable> {

@@ -36,5 +36,6 @@ pub mod retry_wait;
 pub mod session_fence;
 pub mod session_frames;
 pub mod shared_clock;
+pub mod stop_notice;
 pub mod wait;
 pub mod warehouse;

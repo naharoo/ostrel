@@ -209,10 +209,6 @@ impl Interference for FileInterference {
         let dropped = self.armed("drop", kind);
         if dropped {
             self.acknowledge("dropped", kind);
-        } else if let Event::CancelAttempt { attempt, .. } = event
-            && self.armed("report", kind)
-        {
-            self.acknowledge("reached", &format!("{kind} {}", attempt.call_id));
         }
         !dropped
     }
@@ -284,6 +280,13 @@ impl Interventions {
     /// reaches its subscribers.
     pub fn report_cancels(&self, launch: &str) -> std::io::Result<()> {
         self.arm(launch, "report CancelAttempt")
+    }
+
+    /// Ends the hold of the delivery of the node of the launch `launch` and no other directive, and the node
+    /// delivers what its subscriptions kept.
+    pub fn release_delivery(&self, launch: &str) -> std::io::Result<()> {
+        let _stub = launch;
+        Ok(())
     }
 
     /// A method the Backend does not have would be armed and never applied, so it is refused.

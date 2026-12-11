@@ -18,9 +18,11 @@ use super::*;
 #[derive(Default)]
 struct Scripted {
     drops_call_changed: bool,
+    drops_cancels: bool,
     holds_everything: bool,
     holds_delivery: std::sync::atomic::AtomicBool,
     said_delivery_held: std::sync::atomic::AtomicUsize,
+    reached: Mutex<Vec<Event>>,
     asked_to_hold: Mutex<Vec<&'static str>>,
     /// The kind whose claims the gate holds while it stands.
     gated_claims: Mutex<Option<ExpiryKind>>,
@@ -30,6 +32,7 @@ struct Scripted {
 impl Interference for Scripted {
     fn delivers(&self, event: &Event) -> bool {
         !(self.drops_call_changed && matches!(event, Event::CallChanged { .. }))
+            && !(self.drops_cancels && matches!(event, Event::CancelAttempt { .. }))
     }
 
     fn holds(&self, method: &'static str) -> bool {
@@ -48,6 +51,10 @@ impl Interference for Scripted {
     fn held_delivery(&self) {
         self.said_delivery_held
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn reached(&self, event: &Event) {
+        self.reached.lock().expect("not poisoned").push(event.clone());
     }
 
     fn holds_claims(&self, kind: ExpiryKind) -> bool {
@@ -466,48 +473,69 @@ fn a_chaos_backend_reports_the_capabilities_of_the_backend_it_wraps() {
 
 const FAILURE_BOUND: Duration = Duration::from_secs(10);
 
-#[tokio::test]
-async fn a_held_delivery_takes_one_notification_out_and_delivers_none_until_it_is_released_and_then_all_in_order()
- {
+fn stop_notice(call_id: CallId) -> Event {
+    Event::CancelAttempt {
+        attempt: ostrel_proto::identifiers::AttemptRef {
+            call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        },
+        reason: "no longer wanted".to_owned(),
+    }
+}
+
+fn holding_delivery() -> Arc<Scripted> {
     let interference = Arc::new(Scripted::default());
     interference
         .holds_delivery
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    interference
+}
+
+fn release(interference: &Scripted) {
+    interference
+        .holds_delivery
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn said_held(interference: &Scripted) -> usize {
+    interference
+        .said_delivery_held
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn a_held_node_subscription_delivers_none_until_it_is_released_and_then_all_in_order() {
+    let interference = holding_delivery();
     let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
-    let call_id = CallId::generate();
+    let node = NodeId::generate();
+    let calls = [CallId::generate(), CallId::generate(), CallId::generate()];
     let mut events = backend
-        .subscribe(&[Channel::Call(call_id)])
+        .subscribe(&[Channel::Node(node)])
         .await
         .expect("the subscription opens");
-    for event in [changed(call_id), activity(call_id), changed(call_id)] {
+    for call in calls {
         backend
-            .notify(Channel::Call(call_id), event)
+            .notify(Channel::Node(node), stop_notice(call))
             .await
             .expect("the notification is published");
     }
 
     assert_eq!(events.next().now_or_never(), None);
-    assert_eq!(
-        interference
-            .said_delivery_held
-            .load(std::sync::atomic::Ordering::SeqCst),
-        1
-    );
-    interference
-        .holds_delivery
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(said_held(&interference), 1);
+    release(&interference);
 
-    for wanted in [changed(call_id), activity(call_id), changed(call_id)] {
+    for call in calls {
         let delivered = tokio::time::timeout(FAILURE_BOUND, events.next())
             .await
             .expect("the released delivery answers");
-        assert_eq!(delivered, Some(wanted));
+        assert_eq!(delivered, Some(stop_notice(call)));
     }
 }
 
 #[tokio::test]
-async fn a_delivery_that_is_not_held_says_nothing_and_delivers_at_once() {
-    let interference = Arc::new(Scripted::default());
+async fn a_subscription_of_anything_but_a_node_channel_is_never_held() {
+    let interference = holding_delivery();
     let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
     let call_id = CallId::generate();
     let mut events = backend
@@ -520,10 +548,85 @@ async fn a_delivery_that_is_not_held_says_nothing_and_delivers_at_once() {
         .expect("the notification is published");
 
     assert_eq!(events.next().now_or_never(), Some(Some(changed(call_id))));
+    assert_eq!(said_held(&interference), 0);
+}
+
+#[tokio::test]
+async fn a_node_subscription_that_is_not_held_delivers_at_once_and_says_nothing() {
+    let interference = Arc::new(Scripted::default());
+    let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
+    let node = NodeId::generate();
+    let call = CallId::generate();
+    let mut events = backend
+        .subscribe(&[Channel::Node(node)])
+        .await
+        .expect("the subscription opens");
+    backend
+        .notify(Channel::Node(node), stop_notice(call))
+        .await
+        .expect("the notification is published");
+
+    assert_eq!(events.next().now_or_never(), Some(Some(stop_notice(call))));
+    assert_eq!(said_held(&interference), 0);
+}
+
+#[tokio::test]
+async fn a_node_subscription_reports_none_of_the_notifications_it_drops() {
+    let interference = Arc::new(Scripted {
+        drops_cancels: true,
+        ..Scripted::default()
+    });
+    let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
+    let node = NodeId::generate();
+    let mut events = backend
+        .subscribe(&[Channel::Node(node)])
+        .await
+        .expect("the subscription opens");
+    backend
+        .notify(Channel::Node(node), stop_notice(CallId::generate()))
+        .await
+        .expect("the notification is published");
+
+    assert_eq!(events.next().now_or_never(), None);
+    assert!(interference.reached.lock().expect("not poisoned").is_empty());
+}
+
+#[tokio::test]
+async fn a_node_subscription_reports_what_it_delivers_in_order_and_another_subscription_reports_nothing() {
+    let interference = Arc::new(Scripted::default());
+    let backend = ChaosBackend::new(Box::new(memory()), interference.clone());
+    let node = NodeId::generate();
+    let (first, second) = (CallId::generate(), CallId::generate());
+    let mut on_the_node = backend
+        .subscribe(&[Channel::Node(node)])
+        .await
+        .expect("the subscription opens");
+    let mut on_the_call = backend
+        .subscribe(&[Channel::Call(first)])
+        .await
+        .expect("the subscription opens");
+    for call in [first, second] {
+        backend
+            .notify(Channel::Node(node), stop_notice(call))
+            .await
+            .expect("the notification is published");
+    }
+    backend
+        .notify(Channel::Call(first), changed(first))
+        .await
+        .expect("the notification is published");
+
     assert_eq!(
-        interference
-            .said_delivery_held
-            .load(std::sync::atomic::Ordering::SeqCst),
-        0
+        on_the_node.next().now_or_never(),
+        Some(Some(stop_notice(first)))
+    );
+    assert_eq!(
+        on_the_node.next().now_or_never(),
+        Some(Some(stop_notice(second)))
+    );
+    assert_eq!(on_the_call.next().now_or_never(), Some(Some(changed(first))));
+    assert_eq!(
+        *interference.reached.lock().expect("not poisoned"),
+        vec![stop_notice(first), stop_notice(second)]
     );
 }

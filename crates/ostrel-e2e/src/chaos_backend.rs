@@ -37,8 +37,13 @@ pub trait Interference: Send + Sync {
         false
     }
 
-    /// Says that a subscription took a notification out and holds it back.
+    /// Says that a subscription holds its delivery back.
     fn held_delivery(&self) {}
+
+    /// Says that a subscription of a node channel is given `event`.
+    fn reached(&self, event: &Event) {
+        let _stub = event;
+    }
 
     /// Whether the call of Backend method `method` is held before it reaches the Backend, so that it never
     /// answers. Every method of the port is asked about, once for each call: a node whose call is held is then
