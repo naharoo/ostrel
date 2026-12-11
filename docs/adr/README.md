@@ -246,5 +246,6 @@ File names are `NNNN-kebab-case-title.md`.
 | [0226](0226-a-scenario-learns-the-loops-of-a-node-by-asking-it-and-the-answer-is-taken-after-the-ask.md) | A scenario learns the loops of a node by asking it, and the answer is taken after the ask | Accepted |
 | [0227](0227-the-wake-of-waiting-calls-is-a-named-loop-and-the-steps-without-a-loop-are-counted.md) | The wake of waiting calls is a named loop, and the steps without a loop are counted | Accepted |
 | [0228](0228-the-sdks-timers-read-one-injected-time-seam-and-an-end-to-end-party-opts-into-the-manual-clock.md) | The SDK's timers read one injected time seam, and an end-to-end party opts into the manual clock | Accepted |
+| [0229](0229-the-session-reads-its-status-without-waiting-and-a-canceled-request-is-not-trusted-as-unwritten.md) | The Session reads the status of a closed stream without waiting, and a request hyper reports canceled is not trusted as unwritten | Accepted |
 | [0230](0230-a-node-built-with-the-profiling-feature-samples-itself-and-writes-folded-stacks-when-it-ends.md) | A node built with the profiling feature samples itself and writes folded stacks when it ends | Accepted |
 | [0231](0231-the-benchmarks-measure-the-ostrel-binary-built-apart-from-the-test-only-features.md) | The benchmarks measure the ostrel binary, built apart from the test-only features | Accepted |
