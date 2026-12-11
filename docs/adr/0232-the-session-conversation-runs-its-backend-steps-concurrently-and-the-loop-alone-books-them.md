@@ -25,6 +25,11 @@ arrival and is kept):
 | a deregistration comes after the claim of its registration that was in flight | `a_deregistration_waits_for_the_claim_of_its_registration_that_is_in_flight` |
 | `Drained` is the last frame of what was in flight when `Drain` was read | `drained_follows_the_acknowledgement_of_a_result_that_was_being_recorded_at_the_drain`, `a_claim_held_open_when_the_drain_arrives_sends_its_invocations_before_drained` |
 | after `Drain` no claim begins, and a claim whose answer is unknown is repeated before `Drained` | the existing `a_claim_whose_answer_was_lost_*` tests |
+| a stop of an attempt is told after the invocation that took it | `the_cancel_of_an_attempt_whose_claim_is_in_flight_is_sent_after_its_invocation` |
+| the progress of an attempt and its result are handled in the order read | `a_heartbeat_that_names_an_attempt_waits_for_the_result_of_it_read_before`, `the_result_of_an_attempt_waits_for_the_heartbeat_that_names_it_read_before` |
+| one heartbeat is in flight at a time, answered in order | `one_heartbeat_is_in_flight_at_a_time_and_is_answered_in_the_order_sent` |
+| a claim in flight when the registration is given up still delivers | `a_claim_held_open_while_a_heartbeat_finds_its_registration_gone_still_delivers_its_invocation` |
+| a node drain, an expired token and a half-close write what is in flight first | `a_claim_held_open_when_the_node_drains_is_written_before_go_away` and its four siblings |
 | a registration is answered before the next frame is handled | `one_session_may_register_more_than_once` |
 | a grant never adds credits the capacity does not allow | `grant_more` in `credits_test.rs`; the credits are only changed by the loop |
 | the stream frames of one invocation (M3e): items in `seq` order, a half-close after the last item, a result after the half-close it answers | none yet: M3e writes the tests; the rule below is the model they plug into |
@@ -70,12 +75,27 @@ about (registrations, token), so each begins only when no step it depends on is 
   order it was read, and its step begins when the earlier one ends. The second report of an attempt that was recorded is then
   answered by the Backend as already completed, as it is today;
 - a heartbeat is answered after its own renewal and progress were booked, and passes are in order;
+- progress and result of one attempt are frames of one invocation and keep the order they were read in: a report and a
+  heartbeat that names the same attempt are begun in the order read, the later waiting for the earlier to be booked, so
+  a progress report sent before a result is never applied after it (the Backend would answer it `Gone` and lose it) and
+  a `HeartbeatAck` never says `GONE` for an attempt before the ack of its result. The frames parked for this wait in one
+  queue in the order read, and count against the bound;
+- a stop of an attempt the Session does not hold while a claim is in flight may be for the attempt that claim took: it
+  is kept and told after the claims in flight were booked and their invocations written, so a `CancelInvocation` follows
+  its `Invocation` at once as it did when claims ran inline;
 - `Drained` is written once no claim is unanswered or in flight and no other step is in flight; every invocation of a
   claim in flight when `Drain` was read is written before it, and no claim begins after `Drain`;
 - the stream frames of M3e (items of one stream, a half-close after the last item, `STREAM_INTERRUPTED` as a call's last
   word) belong to the invocation: they are steps keyed by the attempt, as reports are, so that the frames of one
   invocation are handled in the order read, and different invocations proceed at once. This part builds the unary part of
   that rule (the per-attempt order); M3e adds the stream steps to it.
+
+**Registrations stay inline.** The brief of this part lists registrations and deregistrations among the concurrent
+steps; they are not. A registration and a deregistration change what every other step is about (the registrations
+a claim reads, the credits it spends), they are rare, and each is one Backend call; they are handled by the loop in
+the order read, a deregistration first letting the claim in flight of its registration end. Neither is on the path of a
+call. The read of a stop (`stopped`, a whole call record), the lookup of an invocation's types and the resume of a
+Session are inline for the same reason, and the cost of the first is the next part's to measure.
 
 **The bound.** One Session has at most `STEPS_IN_FLIGHT` (16) steps in flight, of any kind. At the bound the loop reads no
 frame and begins no claim until a step ends, so the Responder's sends wait on the transport's flow control and the
@@ -131,6 +151,33 @@ never offered to the loop again, so no arm of the loop re-arms itself without a 
   claim in flight is added to the credits, and the claim books only what it took.
 - The step tasks run on the runtime's workers, not in the loop's task, so their Backend calls can be in different threads.
 - M3e adds stream steps keyed by the attempt without touching the loop's structure.
+
+## The model of the stream frames (M3e builds it; nothing of it is code here)
+
+A stream is an invocation with frames both ways, and the model so far (steps keyed by attempt) covers only what the
+Responder sends. All of it:
+
+- **Responder to node** (`SessionItem`, `SessionHalfClose`, a `Result` after them): steps keyed by the attempt, handled in
+  the order read. Each item is one append to the stream channel; items of one stream waiting for an append are batched into
+  the next append, so a stream is not capped at one item per Backend round trip. The append is the step's ask; booking
+  it frees the credit the Responder is given back.
+- **Node to Responder** (`SessionItem`, `SessionHalfClose`, `StreamEnd`): the node reads the stream's channel from the
+  Backend, driven by the caller's appends (a notification, or the poll of the stream's state) and by the credits the
+  Responder granted. A read is a step keyed by the attempt like any other, so reads of one stream never overlap. The
+  frames it produces are written by the loop after the `Invocation` that opened the stream (the invocation is written when
+  its claim is booked, and no read of the stream begins before), items in `seq` order, `SessionHalfClose` after the last
+  item, and `StreamEnd` after the last frame of the stream, never before.
+- **`SessionCredits`** changes the credits of one stream: the loop books it in the Session's state in one turn, as it
+  books a grant, and wants the stream's read when a credit made one possible.
+- **Bounds.** Parked and in-flight steps of streams count against their own bound (`STREAM_STEPS_IN_FLIGHT`), not
+  against the 16 shared by results, claims and heartbeats, and a stream's parked frames are capped per stream: a stream
+  at its cap is not read from further, which holds that Responder's frames of that stream back through the transport's
+  flow control, but one slow stream cannot fill the slots a result or a heartbeat needs. Results and heartbeats keep
+  slots of their own for the same reason.
+- **Ending.** A Session that ends writes the stream frames a step in flight produced as it writes any other, and
+  `StreamEnd` of a stream the node loses is the node's reaper's to write, not this loop's.
+
+The bounds named here are the rule; their values are M3e's to choose and measure.
 
 ## Alternatives considered
 
