@@ -403,7 +403,8 @@ impl Cluster {
 
     /// The Backend's time in microseconds: the clock's start (the system clock where it flows) moved by the manual
     /// clock's offset, which is what the nodes hand the Backend.
-    fn backend_micros(&self) -> Result<u64, ClusterError> {
+    /// The Backend's time, in microseconds since the epoch, by the clock of the nodes.
+    pub fn backend_micros(&self) -> Result<u64, ClusterError> {
         let offset = match &self.clock {
             Some(clock) => clock.offset()?,
             None => Duration::ZERO,

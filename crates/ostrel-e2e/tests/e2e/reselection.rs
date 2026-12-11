@@ -13,7 +13,8 @@ use ostrel_sdk::Completion;
 use ostrel_testkit::example_contract::Orders;
 
 use crate::support::{
-    LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, move_call, options, until_groups_serve,
+    LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, move_call, options, outcome_of,
+    recorded, until_groups_serve,
 };
 
 /// Short enough that the heartbeat after the claim of the first call tells the Backend its Responder has no
@@ -88,6 +89,7 @@ async fn a_call_queued_in_a_group_whose_responder_died_in_its_lease_ends_ok_in_t
         move_call(&Behaviour::Answer, "stranded", LONGEST_CALL)?,
     )
     .await?;
+    let stranded_id = stranded.call_id();
     until(
         "the call waiting in the queue of the doomed group",
         GRACE,
@@ -102,7 +104,23 @@ async fn a_call_queued_in_a_group_whose_responder_died_in_its_lease_ends_ok_in_t
     )
     .await?;
     live.release("live-held").await?;
-    cluster.until_credits_advertised(Orders::MOVE, 2).await?;
+    until(
+        "the live group's own registration advertising its credit again, the doomed one still its two",
+        GRACE,
+        || async {
+            let mut credits: Vec<_> = cluster
+                .redis
+                .registrations(Orders::MOVE)
+                .await
+                .ok()?
+                .into_iter()
+                .map(|registration| registration.credits)
+                .collect();
+            credits.sort_unstable();
+            (credits == [1, 2]).then_some(())
+        },
+    )
+    .await?;
 
     cluster.advance_clock(A_SECOND_PAST_THE_GRACE).await?;
     cluster
@@ -114,10 +132,28 @@ async fn a_call_queued_in_a_group_whose_responder_died_in_its_lease_ends_ok_in_t
         matches!(completion, Completion::Response(_)),
         "{completion:?}"
     );
+    let status = recorded(&cluster, 0, stranded_id).await?;
+    assert_eq!(
+        outcome_of(&status)?.attempts,
+        1,
+        "the move is the same attempt, not a retry"
+    );
     live.exactly(
         &format!("started {}", Behaviour::Answer.order_id("stranded")),
         1,
     )
     .await?;
+    let now = cluster.backend_micros()?;
+    let live_leases = cluster
+        .redis
+        .registrations(Orders::MOVE)
+        .await?
+        .into_iter()
+        .filter(|registration| registration.is_live_at(now))
+        .count();
+    assert_eq!(
+        live_leases, 2,
+        "the doomed registration's lease is still live: it was the reselection, not the lease, that moved the call"
+    );
     Ok(())
 }
