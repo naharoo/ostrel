@@ -244,7 +244,7 @@ impl Cluster {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         clock.advance(by)?;
         for node in self.nodes.iter().filter(|node| node.pid().is_some()) {
-            clock.nudge(node.launch_token())?;
+            clock.nudge_a_node_that_may_exit(node.launch_token(), || node.pid().is_some())?;
         }
         Ok(clock.offset()?)
     }

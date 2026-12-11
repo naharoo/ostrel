@@ -129,8 +129,10 @@ impl ClockFile {
         token: &str,
         still_running: impl FnOnce() -> bool,
     ) -> Result<(), ClockFileError> {
-        let _ = still_running;
-        self.nudge(token)
+        match self.nudge(token) {
+            Err(ClockFileError::Probe(probe::ProbeError::Io(_))) if !still_running() => Ok(()),
+            reached => reached,
+        }
     }
 
     fn probe_path(&self, token: &str) -> PathBuf {
