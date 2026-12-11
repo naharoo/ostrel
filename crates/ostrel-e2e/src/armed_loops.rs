@@ -132,6 +132,54 @@ pub fn tally_at_least(answer: &Answer, name: &str, count: u64) -> bool {
     answer.tallies.get(name).copied().unwrap_or(0) >= count
 }
 
+/// What one timer of the SDK of a process has done: how many waits of that name began, how many ran to their end
+/// (a wait that was dropped is neither), and how many are asleep now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitSeen {
+    pub started: u64,
+    pub ended: u64,
+    pub asleep: usize,
+}
+
+impl WaitSeen {
+    /// Whether a wait of the name began and none that began is still to be moved to its end by the clock's moves
+    /// the scenario has yet to make unless one is asleep: the state a scenario that moved the clock waits for,
+    /// which only its own next move changes.
+    pub fn settled(&self) -> bool {
+        self.started > 0 && (self.asleep > 0 || self.ended >= self.started)
+    }
+}
+
+/// The tally an SDK source keeps of the waits of the name `wait` that began, and of those that ended.
+pub fn wait_tally(wait: &str, what: &str) -> String {
+    format!("{wait}:{what}")
+}
+
+/// What the timer of the SDK named `wait` has done in the process that gave `answer`.
+pub fn wait_seen(answer: &Answer, wait: &str) -> WaitSeen {
+    let tally = |what: &str| {
+        answer
+            .tallies
+            .get(&wait_tally(wait, what))
+            .copied()
+            .unwrap_or(0)
+    };
+    WaitSeen {
+        started: tally(STARTED),
+        ended: tally(ENDED),
+        asleep: answer
+            .loops
+            .iter()
+            .filter(|(slot, armed)| slot.label == wait && armed.asleep)
+            .count(),
+    }
+}
+
+/// The tally of the waits of an SDK timer that began.
+pub const STARTED: &str = "started";
+/// The tally of the waits of an SDK timer that ran to their end.
+pub const ENDED: &str = "ended";
+
 /// Whether the wake loop served or dropped, in all, at least `requested` of the requests registrations counted.
 pub fn wakes_settled(answer: &Answer, requested: u64) -> bool {
     let tally = |name| answer.tallies.get(name).copied().unwrap_or(0);

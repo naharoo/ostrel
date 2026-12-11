@@ -548,3 +548,77 @@ fn the_wakes_are_settled_once_the_served_and_the_dropped_reach_the_requested() {
     );
     assert!(!wakes_settled(&Answer::default(), 1));
 }
+
+fn answered(tallies: &[(&str, u64)], loops: BTreeMap<Slot, Armed>) -> Answer {
+    Answer {
+        loops,
+        tallies: tallies
+            .iter()
+            .map(|(name, count)| ((*name).to_owned(), *count))
+            .collect(),
+    }
+}
+
+#[test]
+fn a_timer_of_the_sdk_that_never_began_a_wait_has_seen_nothing_and_is_not_settled() {
+    let seen = wait_seen(&Answer::default(), "sdk-reattach-backoff");
+
+    assert_eq!(
+        seen,
+        WaitSeen {
+            started: 0,
+            ended: 0,
+            asleep: 0
+        }
+    );
+    assert!(!seen.settled());
+}
+
+#[test]
+fn a_wait_that_began_and_is_asleep_is_settled_whatever_ended_before_it() {
+    let answer = answered(
+        &[
+            ("sdk-reattach-backoff:started", 2),
+            ("sdk-reattach-backoff:ended", 1),
+            ("sdk-other:started", 9),
+        ],
+        loops(&[("sdk-reattach-backoff", 4, true), ("sdk-other", 1, true)]),
+    );
+
+    let seen = wait_seen(&answer, "sdk-reattach-backoff");
+
+    assert_eq!(
+        seen,
+        WaitSeen {
+            started: 2,
+            ended: 1,
+            asleep: 1
+        }
+    );
+    assert!(seen.settled());
+}
+
+#[test]
+fn a_wait_that_began_and_ended_without_ever_sleeping_is_settled_and_one_still_to_be_registered_is_not() {
+    let ran_to_its_end = answered(
+        &[
+            ("sdk-reattach-backoff:started", 1),
+            ("sdk-reattach-backoff:ended", 1),
+        ],
+        BTreeMap::new(),
+    );
+    let begun_and_not_asleep_yet = answered(&[("sdk-reattach-backoff:started", 1)], BTreeMap::new());
+
+    assert!(wait_seen(&ran_to_its_end, "sdk-reattach-backoff").settled());
+    assert!(!wait_seen(&begun_and_not_asleep_yet, "sdk-reattach-backoff").settled());
+}
+
+#[test]
+fn a_wait_that_began_and_whose_loop_reads_awake_is_not_settled_until_it_ended() {
+    let woken_and_not_ended = answered(
+        &[("sdk-reattach-backoff:started", 1)],
+        loops(&[("sdk-reattach-backoff", 2, false)]),
+    );
+
+    assert!(!wait_seen(&woken_and_not_ended, "sdk-reattach-backoff").settled());
+}

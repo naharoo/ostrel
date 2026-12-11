@@ -233,6 +233,7 @@ pub fn serve_probe(
     path: PathBuf,
     token: &str,
     clock: Arc<FileClock>,
+    until_refreshed: Arc<dyn Fn() + Send + Sync>,
 ) -> Result<probe::Served, ClockFileError> {
     let file = ClockFile::at(path);
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
@@ -244,12 +245,8 @@ pub fn serve_probe(
             let mut seen = seen
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            step(&file, &clock, &token, &mut seen, || {
-                ostrel_core::node_clock::forced_refresh::wait_refreshed(
-                    ostrel_core::node_clock::forced_refresh::request(),
-                );
-            })
-            .unwrap_or_else(|error| stop(&error));
+            step(&file, &clock, &token, &mut seen, || until_refreshed())
+                .unwrap_or_else(|error| stop(&error));
         })
     };
     let source: Arc<dyn Fn() -> Answer + Send + Sync> = Arc::new(|| Answer {
@@ -361,6 +358,24 @@ impl FileClock {
             self.clock.set(adopted)?;
         }
         Ok(())
+    }
+}
+
+impl FileClock {
+    /// How far the clock is ahead of where it started.
+    pub fn elapsed(&self) -> Duration {
+        let micros = self
+            .clock
+            .now()
+            .unix_micros()
+            .saturating_sub(self.start.unix_micros());
+        Duration::from_micros(u64::try_from(micros).unwrap_or(0))
+    }
+
+    /// The time `since_start` after the clock started, if any time is that far ahead.
+    pub fn after_start(&self, since_start: Duration) -> Option<Ts> {
+        let micros = i64::try_from(since_start.as_micros()).ok()?;
+        Ts::try_from(self.start.unix_micros().checked_add(micros)?).ok()
     }
 }
 

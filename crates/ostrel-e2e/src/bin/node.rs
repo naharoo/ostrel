@@ -44,7 +44,12 @@ fn probe_of_the_clock() -> Result<Option<Served>, Box<dyn std::error::Error>> {
     ostrel_core::node_clock::forced_refresh::install_local_clock(
         Arc::clone(&clock) as Arc<dyn Clock>
     );
-    Ok(Some(serve_probe(path, &token, clock)?))
+    let until_refreshed: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {
+        ostrel_core::node_clock::forced_refresh::wait_refreshed(
+            ostrel_core::node_clock::forced_refresh::request(),
+        );
+    });
+    Ok(Some(serve_probe(path, &token, clock, until_refreshed)?))
 }
 
 #[expect(

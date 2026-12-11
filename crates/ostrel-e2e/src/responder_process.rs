@@ -64,6 +64,7 @@ pub struct ResponderProcess {
     child: Child,
     stdin: Mutex<Option<ChildStdin>>,
     fences: AtomicU64,
+    clock_token: Option<String>,
     pub events: Logs,
 }
 
@@ -71,7 +72,15 @@ impl ResponderProcess {
     pub fn start(binary: &Path, args: &ResponderArgs) -> std::io::Result<Self> {
         let mut command = Command::new(binary);
         command.args(args.to_args());
-        Self::spawn(command)
+        let mut process = Self::spawn(command)?;
+        process.clock_token = args.manual_clock.as_ref().map(|clock| clock.token.clone());
+        Ok(process)
+    }
+
+    /// The name under which the process acknowledges the moves of the cluster's manual clock and answers asks
+    /// about its timers, if it follows that clock.
+    pub fn clock_token(&self) -> Option<&str> {
+        self.clock_token.as_deref()
     }
 
     /// Starts a responder that is the process `command` describes, which answers a line `fence <token>` on its
@@ -95,6 +104,7 @@ impl ResponderProcess {
             child,
             stdin: Mutex::new(stdin),
             fences: AtomicU64::new(0),
+            clock_token: None,
             events,
         })
     }

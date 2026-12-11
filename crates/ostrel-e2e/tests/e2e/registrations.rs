@@ -46,6 +46,7 @@ fn two_groups(endpoint: &str, token_endpoint: Option<String>, capacity: u32) -> 
         clock_ahead_ms: 0,
         second_group: Some(SOUTH.to_owned()),
         group_label_key: None,
+        manual_clock: None,
     }
 }
 
@@ -54,6 +55,7 @@ fn two_groups(endpoint: &str, token_endpoint: Option<String>, capacity: u32) -> 
 fn zoned(cluster: &Cluster, capacity: u32) -> Result<ResponderProcess, Box<dyn Error>> {
     let args = ResponderArgs {
         group_label_key: Some("zone".to_owned()),
+        manual_clock: None,
         ..two_groups(&cluster.node(0).data_endpoint(), None, capacity)
     };
     Ok(ResponderProcess::start(&responder_binary(), &args)?)

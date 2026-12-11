@@ -10,11 +10,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use ostrel_e2e::file_time::FileTime;
 use ostrel_e2e::gates::Gates;
-use ostrel_e2e::responder_args::ResponderArgs;
+use ostrel_e2e::responder_args::{ManualClock, ResponderArgs};
 use ostrel_e2e::responder_process::{NOT_READY_PREFIX, READY_LINE};
 use ostrel_e2e::warehouse::Warehouse;
-use ostrel_sdk::{Client, Config, Credentials, Endpoint, Serve};
+use ostrel_e2e::shared_clock::{FileClock, serve_probe};
+use ostrel_sdk::{Client, Config, Credentials, Endpoint, Serve, Time};
 use ostrel_testkit::billing_contract::InvoicesHandler;
 use ostrel_testkit::example_contract::{Notices, NoticesHandler, Orders, OrdersHandler};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
@@ -47,18 +49,25 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     };
     let ahead = Arc::new(AtomicI64::new(args.clock_ahead_ms));
     let clock = Arc::clone(&ahead);
-    let client = Client::connect_with_clock(
-        &Config::new(
-            endpoint,
-            Credentials::ClientSecret {
-                client_id: args.client_id.parse()?,
-                secret: args.secret.clone().try_into()?,
-            },
-        )
-        .with_token_endpoint(token_endpoint),
-        Arc::new(move || skewed(SystemTime::now(), clock.load(Ordering::SeqCst))),
+    let config = Config::new(
+        endpoint,
+        Credentials::ClientSecret {
+            client_id: args.client_id.parse()?,
+            secret: args.secret.clone().try_into()?,
+        },
     )
-    .await?;
+    .with_token_endpoint(token_endpoint);
+    let client = match &args.manual_clock {
+        // Kept for the whole process: the probe answers until the process is gone.
+        Some(manual) => Client::connect_with_time(&config, following(manual)?).await?,
+        None => {
+            Client::connect_with_clock(
+                &config,
+                Arc::new(move || skewed(SystemTime::now(), clock.load(Ordering::SeqCst))),
+            )
+            .await?
+        }
+    };
     let gates = Gates::default();
     let warehouse = warehouse_in(&args.group, &gates, args.second_group.is_some());
     tokio::spawn(reading_commands(gates.clone(), ahead));
@@ -135,6 +144,17 @@ async fn run(args: ResponderArgs) -> Result<(), Box<dyn std::error::Error>> {
     announcing.await?;
     served?;
     Ok(())
+}
+
+/// The time of the cluster's manual clock, which the process follows as a node does: it serves the probe a scenario
+/// asks for the loops its timers are asleep in and tells of every move.
+fn following(manual: &ManualClock) -> Result<Time, Box<dyn std::error::Error>> {
+    let path = std::path::PathBuf::from(&manual.file);
+    let clock = Arc::new(FileClock::new(path.clone())?);
+    let served = serve_probe(path, &manual.token, Arc::clone(&clock), Arc::new(|| {}))?;
+    // Leaked, not dropped: the probe answers until the process is gone.
+    Box::leak(Box::new(served));
+    Ok(Time::new(FileTime::new(clock)))
 }
 
 /// The registration just declared, labelled with the name of its group under `key` when the scenario asks for it.

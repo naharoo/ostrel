@@ -43,6 +43,16 @@ pub struct ResponderArgs {
     /// The label key each registration of the shipping contract declares, with the name of its group as the value:
     /// one key with a value for each registration of the Session.
     pub group_label_key: Option<String>,
+    /// The offset file of the cluster's manual clock, which the responder's timers follow instead of the runtime's
+    /// clock, with the name under which the responder acknowledges each move; both or neither.
+    pub manual_clock: Option<ManualClock>,
+}
+
+/// The manual clock of a cluster, as a responder process follows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManualClock {
+    pub file: String,
+    pub token: String,
 }
 
 impl ResponderArgs {
@@ -60,6 +70,8 @@ impl ResponderArgs {
         let mut clock_ahead_ms = 0;
         let mut second_group = None;
         let mut group_label_key = None;
+        let mut clock_file = None;
+        let mut clock_token = None;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let value = args
@@ -81,6 +93,8 @@ impl ResponderArgs {
                 "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
                 "--second-group" => second_group = Some(value),
                 "--group-label-key" => group_label_key = Some(value),
+                "--clock-file" => clock_file = Some(value),
+                "--clock-token" => clock_token = Some(value),
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -98,6 +112,12 @@ impl ResponderArgs {
             clock_ahead_ms,
             second_group,
             group_label_key,
+            manual_clock: match (clock_file, clock_token) {
+                (Some(file), Some(token)) => Some(ManualClock { file, token }),
+                (None, None) => None,
+                (Some(_), None) => return Err(ArgsError::Missing("--clock-token")),
+                (None, Some(_)) => return Err(ArgsError::Missing("--clock-file")),
+            },
         })
     }
 
@@ -137,6 +157,14 @@ impl ResponderArgs {
         }
         if let Some(key) = &self.group_label_key {
             args.extend(["--group-label-key".to_owned(), key.clone()]);
+        }
+        if let Some(clock) = &self.manual_clock {
+            args.extend([
+                "--clock-file".to_owned(),
+                clock.file.clone(),
+                "--clock-token".to_owned(),
+                clock.token.clone(),
+            ]);
         }
         args
     }
