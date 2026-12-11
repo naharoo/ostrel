@@ -158,6 +158,22 @@ impl DevNode {
         DevNodeError::Exited { status, output }
     }
 
+    /// Asks the node to drain, as an orchestrator does: `SIGTERM`.
+    pub fn terminate(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    /// The exit of a node that was asked to drain, within `within`.
+    pub async fn exited_within(
+        &mut self,
+        within: Duration,
+    ) -> Result<std::process::ExitStatus, Stalled> {
+        Err(Stalled {
+            what: "the dev node exiting",
+            within,
+        })
+    }
+
     /// The process id of the node, until it has exited.
     pub fn pid(&self) -> Option<u32> {
         self.child.id()

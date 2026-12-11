@@ -24,6 +24,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             runs: 5,
             connections: 20_000,
             responders: 1,
+            profile: None,
         }
     );
 }
@@ -53,6 +54,8 @@ fn every_flag_sets_its_option() {
         "400",
         "--responders",
         "4",
+        "--profile",
+        "/a/profiles",
     ])
     .unwrap();
 
@@ -69,6 +72,7 @@ fn every_flag_sets_its_option() {
             runs: 3,
             connections: 400,
             responders: 4,
+            profile: Some("/a/profiles".into()),
         }
     );
 }

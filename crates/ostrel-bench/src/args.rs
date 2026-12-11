@@ -65,6 +65,8 @@ pub struct Options {
     pub connections: usize,
     /// How many Responders, each with a Session of its own, serve the unary call benchmarks and the decomposition.
     pub responders: usize,
+    /// The directory a profile of each benchmark's node is written to; unset takes none.
+    pub profile: Option<PathBuf>,
 }
 
 impl Options {
@@ -84,6 +86,7 @@ impl Options {
             runs: DEFAULT_RUNS,
             connections: DEFAULT_CONNECTIONS,
             responders: DEFAULT_RESPONDERS,
+            profile: None,
         };
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {

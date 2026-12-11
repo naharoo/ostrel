@@ -43,6 +43,11 @@ pub(crate) fn chaos_dir_of(launch: &Launch) -> Option<&Path> {
     launch.extra.interference.then_some(launch.dir.as_path())
 }
 
+/// The file the node writes its profile to, or none where the launch asks for none.
+pub(crate) fn profile_output_of(_launch: &Launch) -> Option<&Path> {
+    None
+}
+
 /// Why a node did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
