@@ -14,7 +14,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
     assert_eq!(
         parse(&[]).unwrap(),
         Options {
-            node_binary: "/target/release/ostrel-e2e-node".into(),
+            node_binary: "/target/release/ostrel".into(),
             responder_binary: "/target/release/ostrel-e2e-responder".into(),
             backends: Backends::Both,
             only: Vec::new(),
