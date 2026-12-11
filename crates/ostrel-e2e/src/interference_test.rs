@@ -208,6 +208,25 @@ fn a_scenario_arms_a_hold_of_the_next_call_once_for_each_call_and_is_refused_a_m
 }
 
 #[test]
+fn a_hold_of_the_next_call_armed_again_after_a_disarm_holds_the_next_call_and_says_so_under_its_own_number()
+ {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.hold_next(LAUNCH, "admit").expect("armed");
+    assert!(node.holds("admit"), "the first arming holds its call");
+    scenario.disarm(LAUNCH).expect("disarmed");
+    scenario.hold_next(LAUNCH, "admit").expect("armed again");
+
+    assert!(node.holds("admit"), "the second arming holds its call");
+    assert!(!node.holds("admit"), "the call after it passes");
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("said"),
+        ["held admit 1", "held admit 2"]
+    );
+}
+
+#[test]
 fn two_holds_of_the_next_call_hold_the_first_two_calls() {
     let dir = Dir::new();
     let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
