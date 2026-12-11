@@ -6,7 +6,7 @@ use ostrel_backend::types::{
 };
 use std::time::Duration;
 
-use ostrel_backend::types::{ClaimId, ExpiryKind, NodeInfo};
+use ostrel_backend::types::{ClaimId, ExpiryKind, NodeInfo, Seq};
 use ostrel_backend::{Backend, BackendError, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, NodeId, Ts};
@@ -162,17 +162,62 @@ async fn a_dispatch_the_interference_does_not_hold_answers_as_the_backend_does()
     assert_eq!(format!("{answered:?}"), format!("{bare:?}"));
 }
 
+/// Calls `$call` on a decorator whose interference holds everything and asserts that it never answers and that
+/// the interference was asked about exactly the method `$method`.
+macro_rules! assert_held {
+    ($method:literal, |$backend:ident| $call:expr) => {{
+        let scripted = Arc::new(Scripted {
+            holds_everything: true,
+            ..Scripted::default()
+        });
+        let $backend = ChaosBackend::new(
+            Box::new(memory()),
+            Arc::clone(&scripted) as Arc<dyn Interference>,
+        );
+        assert!(
+            $call.now_or_never().is_none(),
+            "the held call of `{}` answered",
+            $method
+        );
+        assert_eq!(
+            *scripted
+                .asked_to_hold
+                .lock()
+                .expect("the list is not poisoned"),
+            vec![$method],
+            "the methods the interference was asked about"
+        );
+    }};
+}
+
 #[tokio::test]
-async fn only_a_dispatch_and_a_reaper_claim_are_ever_asked_about_so_every_other_call_goes_through_whatever_is_held()
- {
-    let scripted = Arc::new(Scripted {
-        holds_everything: true,
-        ..Scripted::default()
-    });
-    let backend = ChaosBackend::new(
-        Box::new(memory()),
-        Arc::clone(&scripted) as Arc<dyn Interference>,
-    );
+async fn a_call_of_any_backend_method_the_interference_holds_never_answers() {
+    let call_id = CallId::generate();
+    let stream = StreamRef {
+        call_id,
+        direction: StreamDirection::Down,
+    };
+
+    assert_held!("now", |backend| backend.now());
+    assert_held!("layout_version", |backend| backend.layout_version());
+    assert_held!("nodes", |backend| backend.nodes());
+    assert_held!("node_leave", |backend| backend
+        .node_leave(&NodeId::generate()));
+    assert_held!("contracts", |backend| backend.contracts(Seq::ZERO));
+    assert_held!("call", |backend| backend.call(&call_id));
+    assert_held!("result", |backend| backend.result(&call_id));
+    assert_held!("branch_results", |backend| backend
+        .branch_results(&call_id, &BTreeSet::new()));
+    assert_held!("stream_state", |backend| backend.stream_state(&stream));
+    assert_held!("read", |backend| backend.read(&stream, 0, 1));
+    assert_held!("grant", |backend| backend.grant(&stream, 1, 1));
+    assert_held!("dispatch", |backend| backend
+        .dispatch(&call_id, dispatch_spec()));
+}
+
+#[tokio::test]
+async fn a_call_the_interference_does_not_hold_answers_as_the_backend_does_whatever_else_is_held() {
+    let backend = ChaosBackend::new(Box::new(memory()), Arc::new(Scripted::default()));
 
     let now = backend.now().now_or_never().expect("now answered at once");
     let layout = backend
@@ -182,12 +227,55 @@ async fn only_a_dispatch_and_a_reaper_claim_are_ever_asked_about_so_every_other_
 
     assert!(now.is_ok(), "{now:?}");
     assert!(layout.is_ok(), "{layout:?}");
+}
+
+/// Holds the first call of the method it is asked about and lets every later one pass.
+#[derive(Default)]
+struct HoldsTheFirstCall {
+    asked: Mutex<usize>,
+}
+
+impl Interference for HoldsTheFirstCall {
+    fn delivers(&self, _event: &Event) -> bool {
+        true
+    }
+
+    fn holds(&self, _method: &'static str) -> bool {
+        let mut asked = self.asked.lock().expect("not poisoned");
+        *asked += 1;
+        *asked == 1
+    }
+
+    fn holds_claims(&self, _kind: ExpiryKind) -> bool {
+        false
+    }
+
+    fn lost_claim(&self, _kind: ExpiryKind, _entries: usize) {}
+}
+
+#[tokio::test]
+async fn a_call_held_does_not_hold_the_call_of_the_same_method_that_comes_after_it() {
+    let backend = ChaosBackend::new(Box::new(memory()), Arc::new(HoldsTheFirstCall::default()));
+    let held_call = CallId::generate();
+    let passing_call = CallId::generate();
+
+    let mut held = Box::pin(backend.call(&held_call));
     assert!(
-        scripted
-            .asked_to_hold
-            .lock()
-            .expect("the list is not poisoned")
-            .is_empty()
+        held.as_mut().now_or_never().is_none(),
+        "the first call was held"
+    );
+    let passed = backend
+        .call(&passing_call)
+        .now_or_never()
+        .expect("the second call of the method answered at once");
+
+    assert!(
+        matches!(passed, Ok(None)),
+        "the Backend knows no such call: {passed:?}"
+    );
+    assert!(
+        held.as_mut().now_or_never().is_none(),
+        "the held call is still held"
     );
 }
 

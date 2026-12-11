@@ -142,20 +142,73 @@ fn a_gate_that_is_opened_holds_no_reaper_claim_any_more() {
 }
 
 #[test]
-fn a_method_the_backend_never_holds_is_refused_loudly_and_arms_nothing() {
+fn any_method_of_the_backend_can_be_held_and_no_other_method_with_it() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    scenario.hold(LAUNCH, "admit").expect("armed");
+
+    assert!(node.holds("admit"));
+    assert!(!node.holds("dispatch"));
+    assert_eq!(scenario.acknowledged(LAUNCH).expect("said"), ["held admit"]);
+}
+
+#[test]
+fn a_method_the_backend_does_not_have_is_refused_loudly_and_arms_nothing() {
     let dir = Dir::new();
     let scenario = Interventions::in_dir(dir.0.clone());
 
     let refused = scenario
-        .hold(LAUNCH, "admit")
+        .hold(LAUNCH, "frobnicate")
         .expect_err("a hold the node would never apply is refused");
 
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
     assert_eq!(
         refused.to_string(),
-        "the node holds no call of the Backend method `admit`; only `dispatch` can be held"
+        "the Backend has no method `frobnicate`, so the node can hold no call of it"
     );
-    assert!(!FileInterference::of_launch(dir.0.clone(), LAUNCH).holds("admit"));
+    assert!(!FileInterference::of_launch(dir.0.clone(), LAUNCH).holds("frobnicate"));
+}
+
+#[test]
+fn a_hold_of_the_next_call_holds_the_first_call_of_the_method_and_lets_every_later_call_pass() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    std::fs::write(arm_file(&dir.0, LAUNCH), "hold-next admit\n").expect("armed");
+
+    assert!(!node.holds("dispatch"), "another method is not held");
+    assert!(node.holds("admit"), "the first call is held");
+    assert!(!node.holds("admit"), "the second call passes");
+    assert!(!node.holds("admit"), "the third call passes");
+    assert_eq!(scenario.acknowledged(LAUNCH).expect("said"), ["held admit"]);
+}
+
+#[test]
+fn two_holds_of_the_next_call_hold_the_first_two_calls() {
+    let dir = Dir::new();
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    std::fs::write(
+        arm_file(&dir.0, LAUNCH),
+        "hold-next admit\nhold-next admit\n",
+    )
+    .expect("armed");
+
+    assert!(node.holds("admit"));
+    assert!(node.holds("admit"));
+    assert!(!node.holds("admit"));
+}
+
+#[test]
+fn a_hold_of_the_next_call_is_not_used_up_by_a_standing_hold_of_another_method() {
+    let dir = Dir::new();
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    std::fs::write(arm_file(&dir.0, LAUNCH), "hold dispatch\nhold-next admit\n").expect("armed");
+
+    assert!(node.holds("dispatch"));
+    assert!(node.holds("dispatch"));
+    assert!(node.holds("admit"));
+    assert!(!node.holds("admit"));
 }
 
 #[test]
