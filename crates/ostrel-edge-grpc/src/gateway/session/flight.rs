@@ -67,11 +67,6 @@ impl Flight {
         self.steps.len() < STEPS_IN_FLIGHT
     }
 
-    /// Whether no step is in flight.
-    pub(crate) fn has_no_step(&self) -> bool {
-        self.steps.is_empty()
-    }
-
     /// Whether nothing is in flight and nothing waits for a step: what a drain waits for.
     pub(crate) fn is_idle(&self) -> bool {
         self.steps.is_empty() && self.parked_reports.is_empty() && self.parked_heartbeats.is_empty()

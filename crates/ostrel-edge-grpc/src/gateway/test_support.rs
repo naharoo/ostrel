@@ -29,11 +29,11 @@ use ostrel_core::cancellation::{
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity,
-    ClaimContinuation, Claimed, GivenUpClaim, HandFedWakes, Invocation, InvocationTypes,
-    LeaseState, PendingClaim, RegisterError, Registered, RegistrationError, RegistrationRequest,
-    Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions, ResultRefused,
-    ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken, SpanId,
-    Unauthenticated, UnknownRegistration,
+    ClaimContinuation, ClaimOutcome, Claimed, GivenUpClaim, HandFedWakes, Invocation,
+    InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
+    RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions,
+    ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
+    SpanId, Unauthenticated, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -1270,6 +1270,10 @@ impl FakeNode {
                 .registrations
                 .give_up_stale_claims(&session.instance.session_id, node.runtime_reading());
             node.asked().given_up.extend(given_up);
+            session
+                .registrations
+                .claim_began(&reg_id)
+                .map_err(RegistrationError::UnknownRegistration)?;
             let pending = session
                 .registrations
                 .pending_claim(&session.instance.session_id, &reg_id)
@@ -1278,6 +1282,11 @@ impl FakeNode {
             node.asked().claimed.push(reg_id);
             node.asked_something.notify_waiters();
             node.asked().claims.push((reg_id, pending.clone()));
+            if pending.is_none() {
+                session
+                    .registrations
+                    .claim_ended(&reg_id, ClaimOutcome::NotMade);
+            }
             Ok(pending.map(|pending| BegunClaim {
                 reg_id,
                 session_id: session.instance.session_id.clone(),
@@ -1308,7 +1317,10 @@ impl FakeNode {
                 };
                 let answered = match answer {
                     Ok(invocations) => Ok(Claimed {
-                        invocations,
+                        invocations: invocations
+                            .into_iter()
+                            .take(usize::try_from(begun.pending.max.get()).unwrap_or(usize::MAX))
+                            .collect(),
                         continuation: stopped_at,
                         passed_over: false,
                     }),
@@ -1323,54 +1335,15 @@ impl FakeNode {
         })
     }
 
-    /// What a claim books: at most what the claim may take, each invocation spending one credit, and the
-    /// failure of a claim noted as `ResponderSessions::claim` notes it.
+    /// What a claim books, which is the core's own rule: the fake only answers a claim the test said the core
+    /// refuses.
     fn finishing_claims(&self) -> FinishClaim {
         let node = self.clone();
         Arc::new(move |session, begun, answered| {
-            let reg_id = begun.reg_id;
             if let Some(unknown) = node.programmed().refused_claims.pop_front() {
                 return Err(RegistrationError::UnknownRegistration(unknown));
             }
-            match answered {
-                Ok(claimed) => {
-                    let taken: Vec<Invocation> = claimed
-                        .invocations
-                        .into_iter()
-                        .take(usize::try_from(begun.pending.max.get()).unwrap_or(usize::MAX))
-                        .collect();
-                    session
-                        .registrations
-                        .claimed(
-                            &reg_id,
-                            taken
-                                .iter()
-                                .map(|invocation| invocation.attempt_ref.clone()),
-                        )
-                        .expect("the registration a claim answered is held");
-                    session
-                        .registrations
-                        .continue_from(&reg_id, claimed.continuation);
-                    Ok(taken)
-                }
-                Err(error) => {
-                    let repeated = session
-                        .registrations
-                        .claim_failed_asking_for(
-                            &reg_id,
-                            &error,
-                            node.runtime_reading(),
-                            None,
-                            begun.pending.max,
-                        )
-                        .expect("the registration a claim failed for is held");
-                    if repeated {
-                        Ok(Vec::new())
-                    } else {
-                        Err(RegistrationError::Backend(error))
-                    }
-                }
-            }
+            ResponderSessions::finish_claim(&mut session.registrations, begun, answered)
         })
     }
 

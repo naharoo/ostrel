@@ -751,7 +751,8 @@ impl<'a> ResponderSessions<'a> {
     ) -> Result<Vec<Invocation>, RegistrationError> {
         let now = self.clock.local().monotonic_now();
         Self::give_up_stale_claims(instance, held, now);
-        held.claim_began(reg_id);
+        held.claim_began(reg_id)
+            .map_err(RegistrationError::UnknownRegistration)?;
         let (claimed, outcome) = self.claim_turn(instance, held, reg_id).await;
         held.claim_ended(reg_id, outcome);
         claimed
@@ -877,7 +878,8 @@ impl<'a> ResponderSessions<'a> {
     ) -> Result<Option<BegunClaim>, RegistrationError> {
         let began = self.clock.local().monotonic_now();
         Self::give_up_stale_claims(instance, held, began);
-        held.claim_began(reg_id);
+        held.claim_began(reg_id)
+            .map_err(RegistrationError::UnknownRegistration)?;
         match held.pending_claim(&instance.session_id, reg_id) {
             Ok(Some(pending)) => Ok(Some(BegunClaim {
                 reg_id: *reg_id,

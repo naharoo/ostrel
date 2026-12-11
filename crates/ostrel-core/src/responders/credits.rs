@@ -53,6 +53,8 @@ struct HeldRegistration {
     /// starting at the head of each queue, whether that claim is the next of the same turn or the first of the
     /// following one. A claim that fails drops it, so a continuation the Backend refuses is tried once.
     carried: Option<ClaimContinuation>,
+    /// Whether a claim of the registration has begun and has not ended: the Backend may be answering it.
+    claiming: bool,
 }
 
 /// A claim the Backend did not answer in a way that says what it took.
@@ -130,6 +132,7 @@ impl SessionRegistrations {
                 released: false,
                 queues: None,
                 carried: None,
+                claiming: false,
             });
     }
 
@@ -144,11 +147,10 @@ impl SessionRegistrations {
     }
 
     /// The registration is about to claim, which is the claim the wake it holds is for.
-    pub fn claim_began(&self, reg_id: &RegId) {
-        let repeating = self
-            .held
-            .get(reg_id)
-            .is_some_and(|held| held.unanswered.is_some());
+    pub fn claim_began(&mut self, reg_id: &RegId) -> Result<(), UnknownRegistration> {
+        let held = self.claim_entry_mut(reg_id)?;
+        held.claiming = true;
+        let repeating = held.unanswered.is_some();
         if let Some(enrollment) = self.enrollment_of(reg_id) {
             if repeating {
                 enrollment.claim_repeated();
@@ -156,12 +158,20 @@ impl SessionRegistrations {
                 enrollment.claim_began();
             }
         }
+        Ok(())
     }
 
-    /// The registration's claim ended with `outcome`, which says whom it wakes next.
-    pub fn claim_ended(&self, reg_id: &RegId, outcome: ClaimOutcome) {
+    /// The registration's claim ended with `outcome`, which says whom it wakes next. A registration the responder
+    /// gave up while the claim was in flight is let go once nothing of it is owed any more.
+    pub fn claim_ended(&mut self, reg_id: &RegId, outcome: ClaimOutcome) {
         if let Some(enrollment) = self.enrollment_of(reg_id) {
             enrollment.claim_ended(outcome);
+        }
+        if let Some(held) = self.held.get_mut(reg_id) {
+            held.claiming = false;
+            if held.released && held.unanswered.is_none() {
+                self.held.remove(reg_id);
+            }
         }
     }
 
