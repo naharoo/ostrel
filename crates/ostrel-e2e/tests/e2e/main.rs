@@ -41,6 +41,7 @@ mod invocation_tenant;
 mod issued_tokens;
 mod joined_dispatch;
 mod key_rotation;
+mod lease_survivors;
 mod observability;
 mod op_quotas;
 mod operations;
