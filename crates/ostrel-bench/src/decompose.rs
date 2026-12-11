@@ -13,6 +13,7 @@ use ostrel_bench::decomposition::{
     threads_of, ticks_per_second,
 };
 use ostrel_bench::method_costs::{method_costs, method_lines};
+use ostrel_bench::profile;
 use ostrel_e2e::warehouse::Behaviour;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -137,7 +138,19 @@ pub(crate) async fn decomposition(
 ) -> Result<Vec<String>, BenchError> {
     let mut lines = Vec::new();
     for in_flight in IN_FLIGHT {
-        let rig = Rig::start(backend, options, Settings::default(), node_cpus).await?;
+        let settings = Settings {
+            profile: options.profile.as_deref().map(|directory| {
+                profile::file_of(
+                    directory,
+                    backend.name(),
+                    &format!("decomposition-{in_flight}"),
+                    1,
+                )
+            }),
+            ..Settings::default()
+        };
+        let profiled = settings.profile.is_some();
+        let mut rig = Rig::start(backend, options, settings, node_cpus).await?;
         let mut responders = Vec::new();
         for _ in 0..options.responders {
             responders.push(rig.responder("bench", RESPONDER_CAPACITY).await?);
@@ -151,6 +164,9 @@ pub(crate) async fn decomposition(
         }
         lines.extend(window(&rig, in_flight, calls).await?);
         rig.confirm_limit()?;
+        if profiled {
+            rig.stop().await?;
+        }
         drop(responders);
     }
     Ok(lines)

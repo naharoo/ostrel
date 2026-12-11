@@ -9,6 +9,7 @@ pub mod entry;
 pub mod io;
 pub mod keygen;
 pub mod node;
+pub mod profiling;
 pub mod run;
 pub mod secret_hash;
 pub mod secrets;

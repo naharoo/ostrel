@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-const NODE_BINARY: &str = "ostrel-e2e-node";
+const NODE_BINARY: &str = "ostrel";
 const RESPONDER_BINARY: &str = "ostrel-e2e-responder";
 const DEFAULT_CALLS: usize = 2_000;
 /// The connections the parties of a watch share: well under the streams a node accepts on one connection.
@@ -33,6 +33,8 @@ pub enum ArgsError {
     NoConnectionsToOpen,
     #[error("`--responders` is zero: a call needs a Responder to serve it")]
     NoResponders,
+    #[error(transparent)]
+    UnknownBenchmark(#[from] crate::selection::UnknownBenchmark),
     #[error("`{0}` is not a Backend the harness runs on: redis, memory or both")]
     UnknownBackend(String),
 }
@@ -65,6 +67,8 @@ pub struct Options {
     pub connections: usize,
     /// How many Responders, each with a Session of its own, serve the unary call benchmarks and the decomposition.
     pub responders: usize,
+    /// The directory a profile of each benchmark's node is written to; unset takes none.
+    pub profile: Option<PathBuf>,
 }
 
 impl Options {
@@ -84,6 +88,7 @@ impl Options {
             runs: DEFAULT_RUNS,
             connections: DEFAULT_CONNECTIONS,
             responders: DEFAULT_RESPONDERS,
+            profile: None,
         };
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
@@ -101,9 +106,11 @@ impl Options {
                 "--runs" => options.runs = runs(&value)?,
                 "--connections" => options.connections = connections_to_open(&value)?,
                 "--responders" => options.responders = responders(&value)?,
+                "--profile" => options.profile = Some(value.into()),
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
+        crate::selection::check(&options.only)?;
         Ok(options)
     }
 }

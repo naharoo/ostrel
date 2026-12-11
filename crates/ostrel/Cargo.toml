@@ -14,6 +14,9 @@ path = "src/lib.rs"
 name = "ostrel"
 path = "src/main.rs"
 
+[features]
+profiling = ["dep:pprof"]
+
 [dependencies]
 async-trait = { workspace = true }
 axum = { workspace = true, features = ["http1", "http2", "json", "tokio"] }
@@ -33,6 +36,7 @@ ostrel-core = { path = "../ostrel-core" }
 ostrel-edge-grpc = { path = "../ostrel-edge-grpc" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry" }
+pprof = { workspace = true, optional = true }
 prost = { workspace = true }
 prost-types = { workspace = true }
 protox = { workspace = true }
