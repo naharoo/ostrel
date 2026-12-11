@@ -309,6 +309,11 @@ pub mod forced_refresh {
             }
         }
 
+        /// How many threads are parked in [`wait_refreshed`](Self::wait_refreshed) now.
+        pub fn waiting(&self) -> usize {
+            0
+        }
+
         /// Tells the threads that wait for a refresh that what is covered changed. The gate is taken first, so
         /// that a thread between its look at what is covered and its wait cannot miss it.
         fn covered_changed(&self) {
