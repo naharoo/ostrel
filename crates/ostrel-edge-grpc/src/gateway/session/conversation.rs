@@ -11,7 +11,6 @@ use ostrel_core::stop_notices::StopInbox;
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::task::{Id as TaskId, JoinError, JoinSet};
-use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tonic::Status;
 use tracing::Instrument as _;
 
@@ -136,11 +135,7 @@ async fn exchange(
     mut frames: ClientFrames<wire::SessionClientFrame>,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) {
-    let mut claims = interval_at(
-        Instant::now() + service.claim_interval,
-        service.claim_interval,
-    );
-    claims.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut claim_tick = service.waits.claim.sleep(service.claim_interval);
     let mut drain = service.drain.clone();
     let mut stops = service.stops.listen();
     let mut draining_responder = false;
@@ -159,7 +154,10 @@ async fn exchange(
         let woke = tokio::select! {
             () = drain.drained() => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
-            _ = claims.tick() => Woke::ClaimDue,
+            () = &mut claim_tick => {
+                claim_tick = service.waits.claim.sleep(service.claim_interval);
+                Woke::ClaimDue
+            }
             reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
             Some(joined) = reopens.join_next_with_id() => Woke::Reopened(settled(&mut reopening, joined)),
             stopped = next_stop(&mut stops) => Woke::Stopped(stopped),
