@@ -2,12 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId};
 use tokio::sync::{Notify, watch};
 
+use crate::responder::attributes::Attributes;
 use crate::responder::handler_error::HandlerError;
 
 /// The longest progress message, in characters.
@@ -34,7 +36,7 @@ pub(crate) struct CallDetails {
 pub struct Identity {
     id: String,
     labels: BTreeMap<String, String>,
-    attributes: Option<prost_types::Struct>,
+    attributes: Option<Attributes>,
 }
 
 impl Identity {
@@ -46,7 +48,7 @@ impl Identity {
         Self {
             id,
             labels,
-            attributes,
+            attributes: attributes.map(Attributes::of),
         }
     }
 
@@ -58,7 +60,7 @@ impl Identity {
         &self.labels
     }
 
-    pub fn attributes(&self) -> Option<&prost_types::Struct> {
+    pub fn attributes(&self) -> Option<&Attributes> {
         self.attributes.as_ref()
     }
 }
@@ -85,6 +87,7 @@ impl fmt::Debug for ForwardedToken {
 
 /// Why an attempt is being stopped, which a handler that stops cooperates with.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Cancelled {
     /// The call was cancelled, or the node stopped the attempt for another reason it names.
     Requested {
@@ -122,7 +125,7 @@ pub(crate) struct Progress {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum ProgressError {
+pub(crate) enum ProgressError {
     #[error("a progress of {percent} percent is more than {MAX_PERCENT}")]
     PercentOver100 { percent: u8 },
     #[error(
@@ -136,6 +139,7 @@ pub enum ProgressError {
 pub(crate) struct ProgressSlot {
     latest: Mutex<Option<Progress>>,
     wake: Arc<Notify>,
+    refusal_logged: AtomicBool,
 }
 
 impl ProgressSlot {
@@ -143,6 +147,16 @@ impl ProgressSlot {
         Self {
             latest: Mutex::new(None),
             wake,
+            refusal_logged: AtomicBool::new(false),
+        }
+    }
+
+    fn log_first_refusal(&self, call: CallId, refused: &ProgressError) {
+        if !self.refusal_logged.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                "a progress report of the call {call} was dropped: {refused}; the reports of this \
+                 invocation that are refused later are dropped without a log"
+            );
         }
     }
 
@@ -271,8 +285,20 @@ impl Ctx {
     }
 
     /// Tells the node how far the handler is. The report is sent at once, and at most once a second per
-    /// attempt: reports in between are replaced by the latest.
-    pub fn progress(&self, percent: Option<u8>, message: &str) -> Result<(), ProgressError> {
+    /// attempt: reports in between are replaced by the latest. A report the node would refuse, a percentage
+    /// over 100 or a message longer than 256 characters, is dropped, and the first of an invocation is
+    /// logged; the handler has nothing to do about it, so no type of the sdk names the refusal:
+    ///
+    /// ```compile_fail,E0432
+    /// use ostrel_sdk::ProgressError;
+    /// ```
+    pub fn progress(&self, percent: Option<u8>, message: &str) {
+        if let Err(refused) = self.try_progress(percent, message) {
+            self.progress.log_first_refusal(self.call_id(), &refused);
+        }
+    }
+
+    fn try_progress(&self, percent: Option<u8>, message: &str) -> Result<(), ProgressError> {
         if let Some(percent) = percent.filter(|percent| *percent > MAX_PERCENT) {
             return Err(ProgressError::PercentOver100 { percent });
         }

@@ -229,14 +229,11 @@ fn header_of_a_call() -> InvokeClientFrame {
 }
 
 async fn refused_with(raw: &RawClient) -> Result<(Code, String), Box<dyn std::error::Error>> {
-    let mut stream = raw.invoke();
-    stream.send(header_of_a_call()).await?;
-    match stream.next(GRACE).await {
-        Err(RawError::Status(status)) => Ok((status.code(), status.message().to_owned())),
-        other => {
-            Err(format!("a call of a client that is not let in was answered {other:?}").into())
-        }
-    }
+    let status = raw
+        .invoke()
+        .refusal_after_sending(header_of_a_call(), GRACE)
+        .await?;
+    Ok((status.code(), status.message().to_owned()))
 }
 
 const TOKEN_LIFETIME: Duration = Duration::from_secs(2);

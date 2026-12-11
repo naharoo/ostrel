@@ -18,6 +18,7 @@ use crate::attachments::{Attached, Finished, Waiting, gave_up};
 use crate::call_authz::CallAuthz;
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeCall};
+use crate::test_support::reported;
 use crate::test_support::{
     BroadcastFixture, CallFixture, CallSettings, authz_defaults, calling_client, cel_compiler,
     listener, local_clock,
@@ -461,7 +462,7 @@ async fn a_party_past_its_own_deadline_gets_no_branch_though_branches_ended() {
         polled,
         Polled {
             branches: Vec::new(),
-            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fleet.call_id))),
+            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fleet.call_id, 2))),
             progress: None,
         },
         "the give-up is the whole answer: no frame precedes its `Final`"
@@ -598,6 +599,7 @@ async fn an_attach_to_a_call_in_progress_knows_whether_it_is_a_broadcast_from_th
             &calling_client(),
             fleet.call_id,
             None,
+            None,
             &listener("internal"),
         )
         .await
@@ -614,6 +616,7 @@ async fn an_attach_to_a_call_in_progress_knows_whether_it_is_a_broadcast_from_th
         .attach(
             &calling_client(),
             fixture.call_id,
+            None,
             None,
             &listener("internal"),
         )
@@ -786,6 +789,14 @@ fn a_report(percent: Option<u32>, message: &str) -> Progress {
     }
 }
 
+/// The report as the call's record holds it once the Backend recorded it at `at`.
+fn stamped(report: Progress, at: Ts) -> Progress {
+    Progress {
+        at: Some(at.into()),
+        ..report
+    }
+}
+
 async fn report_of_unicast(fixture: &CallFixture, progress: Option<Progress>) {
     fixture
         .backend
@@ -794,7 +805,7 @@ async fn report_of_unicast(fixture: &CallFixture, progress: Option<Progress>) {
             session_id: fixture.session.clone(),
             node_id: fixture.node_id,
             lease_ttl: Duration::from_secs(60),
-            progress,
+            progress: progress.map(reported),
         }])
         .await
         .expect("the responder's heartbeat is accepted");
@@ -808,7 +819,7 @@ async fn report_of_branch(fleet: &BroadcastFixture, group: &str, progress: Optio
             session_id: BroadcastFixture::session(group),
             node_id: ostrel_proto::identifiers::NodeId::generate(),
             lease_ttl: Duration::from_secs(60),
-            progress,
+            progress: progress.map(reported),
         }])
         .await
         .expect("the responder's heartbeat is accepted");
@@ -867,7 +878,7 @@ async fn a_wake_of_a_broadcast_carries_the_latest_report_of_its_call_from_the_sa
 
     assert_eq!(
         polled.progress.map(|reported| reported.report),
-        Some(a_report(Some(20), "us")),
+        Some(stamped(a_report(Some(20), "us"), fleet.clock.now())),
         "the record holds one latest report for the call, whichever branch sent it"
     );
     assert_eq!(
@@ -906,7 +917,7 @@ async fn a_wake_of_a_unicast_call_carries_the_report_its_record_holds_with_the_t
             branches: Vec::new(),
             waiting: polling_after_a_second(),
             progress: Some(Reported {
-                report: a_report(Some(40), "exporting"),
+                report: stamped(a_report(Some(40), "exporting"), fixture.clock.now()),
                 read_at: node.clock.backend_now().expect("backend time is in range"),
             }),
         }
@@ -1017,7 +1028,10 @@ async fn a_report_with_no_percent_with_zero_with_one_hundred_and_with_an_empty_m
             .poll_with_branches(&unicast, &given(&[]))
             .await
             .expect("a unicast call answers");
-        assert_eq!(polled.progress.map(|reported| reported.report), Some(sent));
+        assert_eq!(
+            polled.progress.map(|reported| reported.report),
+            Some(stamped(sent, fixture.clock.now()))
+        );
     }
 }
 
@@ -1069,7 +1083,7 @@ async fn a_party_past_its_own_deadline_gets_no_report_though_its_record_holds_on
         polled,
         Polled {
             branches: Vec::new(),
-            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fixture.call_id))),
+            waiting: Waiting::Answered(Finished::of_outcome(gave_up(fixture.call_id, 1))),
             progress: None,
         }
     );
@@ -1104,7 +1118,7 @@ async fn a_wake_for_progress_of_a_unicast_call_reads_the_call_alone_and_carries_
             branches: Vec::new(),
             waiting: polling_after_a_second(),
             progress: Some(Reported {
-                report: a_report(Some(40), "exporting"),
+                report: stamped(a_report(Some(40), "exporting"), fixture.clock.now()),
                 read_at: node.clock.backend_now().expect("backend time is in range"),
             }),
         }
@@ -1136,7 +1150,7 @@ async fn a_wake_for_progress_of_a_broadcast_reads_the_call_alone_and_reports_no_
     assert_eq!(polled.waiting, polling_after_a_second());
     assert_eq!(
         polled.progress.map(|reported| reported.report),
-        Some(a_report(Some(20), "us"))
+        Some(stamped(a_report(Some(20), "us"), fleet.clock.now()))
     );
     assert_eq!(
         the_calls(&fleet),

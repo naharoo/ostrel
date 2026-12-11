@@ -161,7 +161,12 @@ async fn claiming_a_batch_of_no_expired_entries_is_an_invalid_argument() {
     let (backend, _clock) = manual_clock_backend();
 
     let error = backend
-        .claim_expired(ExpiryKind::NodeLease, 0, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::NodeLease,
+            0,
+            Duration::from_secs(30),
+        )
         .await
         .unwrap_err();
 
@@ -176,7 +181,12 @@ async fn claiming_expired_entries_for_no_time_is_an_invalid_argument() {
     let (backend, _clock) = manual_clock_backend();
 
     let error = backend
-        .claim_expired(ExpiryKind::NodeLease, 1, Duration::ZERO)
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::NodeLease,
+            1,
+            Duration::ZERO,
+        )
         .await
         .unwrap_err();
 
@@ -200,18 +210,33 @@ async fn a_claimed_node_lease_reappears_once_its_claim_ends() {
         .unwrap();
     clock.advance(Duration::from_micros(10)).unwrap();
     backend
-        .claim_expired(ExpiryKind::NodeLease, 1, Duration::from_micros(5))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::NodeLease,
+            1,
+            Duration::from_micros(5),
+        )
         .await
         .unwrap();
 
     clock.advance(Duration::from_micros(4)).unwrap();
     let hidden = backend
-        .claim_expired(ExpiryKind::NodeLease, 1, Duration::from_micros(5))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::NodeLease,
+            1,
+            Duration::from_micros(5),
+        )
         .await
         .unwrap();
     clock.advance(Duration::from_micros(1)).unwrap();
     let reappeared = backend
-        .claim_expired(ExpiryKind::NodeLease, 1, Duration::from_micros(5))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::NodeLease,
+            1,
+            Duration::from_micros(5),
+        )
         .await
         .unwrap();
 
@@ -236,6 +261,7 @@ async fn a_dispatch_to_the_unassigned_queue_is_applied() {
     backend.admit(call.clone()).await.unwrap();
     let spec = DispatchSpec {
         target: Target::Unassigned {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             allowed_groups: None,
         },
         ..dispatch_to("default", ts(3_000))

@@ -29,6 +29,7 @@ fn in_progress() -> InProgress {
         progress: None,
         pending_outcome: None,
         pending_branches: Vec::new(),
+        attempts: 0,
     }
 }
 
@@ -47,7 +48,7 @@ fn a_running_call_reports_where_it_stands() {
     let progress = Progress {
         percent: Some(40),
         message: "halfway".to_owned(),
-        at: None,
+        at: Some(Ts::try_from(1_700_000_040_250_000_i64).unwrap().into()),
     };
 
     let status = call_status(
@@ -300,6 +301,7 @@ fn a_broadcast_decided_while_its_branches_stop_reports_its_outcome_and_branches_
                 state: CallState::Completed,
                 pending_outcome: Some(completed()),
                 pending_branches: vec![east_branch()],
+                attempts: 0,
                 ..in_progress()
             },
         }),
@@ -328,6 +330,7 @@ fn a_broadcast_decided_while_its_branches_stop_reports_no_branches_when_the_resu
                 state: CallState::Completed,
                 pending_outcome: Some(completed()),
                 pending_branches: vec![east_branch()],
+                attempts: 0,
                 ..in_progress()
             },
         }),

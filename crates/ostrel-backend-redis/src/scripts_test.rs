@@ -38,14 +38,6 @@ async fn flush_scripts(redis: &TestRedis) {
         .unwrap();
 }
 
-async fn redis_time_micros(redis: &TestRedis) -> i64 {
-    let (seconds, micros): (i64, i64) = redis::cmd("TIME")
-        .query_async(&mut redis.admin().await)
-        .await
-        .unwrap();
-    seconds * 1_000_000 + micros
-}
-
 #[test]
 fn every_script_has_a_distinct_name() {
     let names: Vec<_> = ScriptName::ALL.iter().map(|name| name.as_str()).collect();
@@ -80,6 +72,7 @@ fn every_script_has_a_distinct_name() {
             "result",
             "branch_results",
             "ack_expired",
+            "release_expired",
             "sweep_calls",
             "sweep_results",
             "sweep_registrations",
@@ -277,23 +270,18 @@ async fn reloads_a_script_redis_has_forgotten() {
 }
 
 #[tokio::test]
-async fn scripts_read_redis_time() {
+async fn scripts_read_a_wall_clock_reading_of_redis() {
     let redis = TestRedis::start().await;
     let pool = open(&redis).await;
     let scripts = Scripts::new(TimeSource::Redis, &prefix());
     let mut connection = pool.connection().await.unwrap();
 
-    let before = redis_time_micros(&redis).await;
     let now: i64 = scripts
         .run(&mut connection, ScriptName::Now, &[], &ScriptArgs::new())
         .await
         .unwrap();
-    let after = redis_time_micros(&redis).await;
 
-    assert!(
-        before <= now && now <= after,
-        "{before} <= {now} <= {after}"
-    );
+    crate::test_support::assert_is_a_wall_clock_reading(now);
 }
 
 #[tokio::test]
@@ -303,7 +291,6 @@ async fn under_redis_time_a_time_argument_is_ignored() {
     let scripts = Scripts::new(TimeSource::Redis, &prefix());
     let mut connection = pool.connection().await.unwrap();
 
-    let before = redis_time_micros(&redis).await;
     let now: i64 = scripts
         .run(
             &mut connection,
@@ -314,7 +301,7 @@ async fn under_redis_time_a_time_argument_is_ignored() {
         .await
         .unwrap();
 
-    assert!(now >= before, "{now} >= {before}");
+    crate::test_support::assert_is_a_wall_clock_reading(now);
 }
 
 #[tokio::test]

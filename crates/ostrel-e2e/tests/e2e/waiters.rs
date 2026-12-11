@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_core::armed_waits::{KEEPALIVE_LABEL, instance_label};
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::ConfigOptions;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::proxy::Proxy;
-use ostrel_e2e::reaper_passes::passes_over;
+use ostrel_e2e::reaper_passes::{longest_reaper_wait, passes_over};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -115,14 +116,32 @@ async fn the_waiter_of_the_admitting_node_alone_serves_an_at_most_once_call_when
     Ok(())
 }
 
-/// Answers once the `Wait` reaper of `node` has made two passes that began after this was called, the first of
-/// which may have claimed before it: whatever was due then, a pass has had its chance to handle.
-async fn until_the_wait_reaper_passed_twice(cluster: &Cluster, node: usize) -> Test {
-    let label = ostrel_core::metrics::expiry_kind_label(ExpiryKind::Wait);
-    let wanted = passes_over(&cluster.node(node).metrics().await?, label) + 2;
+/// Moves the clock by `by` and answers once the `Wait` reaper of `node` has made two passes after it was asleep:
+/// whatever was due at the move, a pass has had its chance to handle. The clock stands still between its
+/// moves, so each pass needs a move, and a move reaches the reaper only while it sleeps: the first is made once
+/// it sleeps, the second, by the longest wait of the reaper, once it sleeps again after the first pass. No node
+/// reads either move, since one of them is held.
+async fn moving_until_the_wait_reaper_passed_twice(
+    cluster: &Cluster,
+    node: usize,
+    by: Duration,
+) -> Test {
+    let counted = ostrel_core::metrics::expiry_kind_label(ExpiryKind::Wait);
+    let label = ostrel_core::armed_waits::reaper_label(ExpiryKind::Wait).to_string();
+    let mut slept = cluster.until_asleep(node, &label).await?;
+    let first = passes_over(&cluster.node(node).metrics().await?, counted) + 1;
+    cluster.move_clock(by)?;
+    slept = cluster.until_asleep_after(node, &label, slept).await?;
+    until("the Wait reaper passing", GRACE, || async {
+        let text = cluster.node(node).metrics().await.ok()?;
+        (passes_over(&text, counted) >= first).then_some(())
+    })
+    .await?;
+    cluster.move_clock(longest_reaper_wait(cluster.timing().reaper_interval))?;
+    cluster.until_asleep_after(node, &label, slept).await?;
     until("the Wait reaper passing twice", GRACE, || async {
         let text = cluster.node(node).metrics().await.ok()?;
-        (passes_over(&text, label) >= wanted).then_some(())
+        (passes_over(&text, counted) > first).then_some(())
     })
     .await?;
     Ok(())
@@ -172,8 +191,8 @@ async fn a_survivor_serves_the_call_of_an_admitting_node_that_is_gone(gone: Gone
     let registering = relay(&cluster, 1)?;
     bounded("the wake held", GRACE, registering.until_holding()).await?;
     let registered = cluster.redis.registrations(Orders::MOVE).await?;
-    cluster.move_clock(RECHECK + Duration::from_mins(1))?;
-    until_the_wait_reaper_passed_twice(&cluster, 2).await?;
+    moving_until_the_wait_reaper_passed_twice(&cluster, 2, RECHECK + Duration::from_mins(1))
+        .await?;
     let before = recorded(&cluster, 2, call_id).await?.state();
     cluster.move_clock(RECHECK)?;
     until_in(&cluster, 2, call_id, WireState::Queued).await?;
@@ -259,9 +278,16 @@ impl Seen {
 /// call that waits for the same op from before holds the admitting node's waiter loop to account: the node
 /// handled the notification once the relay sees a command naming the earlier call that it did not see before:
 /// the wake reads the call after the loop listed the waiters of the op, and the call of this scenario has none
-/// then. Nothing else of the node names the earlier call from here on: the poll of the party that waits on it
-/// and the pass of the waiters are `RECHECK` away on real time, and its `Wait` entry is not due on the manual
-/// clock. What dispatches the later call is the recheck of the node after it started waiting.
+/// then. The stream of the party that waits on the earlier call reads it again at its keepalive, which the
+/// scenario moves the clock to once the wake is held. The poll of that party and the pass of the waiters are
+/// `RECHECK` away, and its `Wait` entry is not due on the manual clock. What dispatches the later call is the
+/// recheck of the node after it started waiting.
+///
+/// The gate is the keepalive re-read of the earlier call's stream, which the notification is not needed for: the
+/// relay of the admitting node holds every connection of that node from the `Wait`, so the node's own handling of
+/// the notification can be neither seen nor finished while the call is held, and nothing orders it before the late
+/// call begins to wait. If the handling follows, the handler lists the late call itself, so this scenario shows
+/// that the late call is dispatched and not that the recheck dispatches it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_dispatched_by_the_recheck_of_its_node()
 -> Test {
@@ -299,7 +325,12 @@ async fn a_call_that_starts_waiting_after_the_notification_of_a_registration_is_
         .await?;
         let before = seen.naming(&earlier_id);
         let responder = cluster.responder(1, "warehouse", 1)?;
+
         bounded("the wake held", GRACE, registering.until_holding()).await?;
+        cluster
+            .until_asleep(0, &instance_label(KEEPALIVE_LABEL, &earlier.call_id()))
+            .await?;
+        cluster.move_clock(cluster.keepalive_interval())?;
         until("the node handling the notification", GRACE, || async {
             (seen.naming(&earlier_id) > before).then_some(())
         })

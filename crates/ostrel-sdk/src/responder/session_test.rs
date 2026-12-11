@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::result::Result as Answer;
@@ -10,20 +11,21 @@ use tokio::time::{Instant, advance};
 use tonic::Status;
 
 use crate::client::{SDK_NAME, SDK_VERSION};
+use crate::codes::RejectReason;
 use crate::responder::ctx::Cancelled;
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::{DeclaredReply, Handled, Handler};
 use crate::responder::serve::{Serve, ServeError};
 use crate::responder::test_support::{
-    BILLING_CONTENT_HASH, BILLING_DESCRIPTOR_SET, CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET,
-    FakeNode, HEARTBEAT_INTERVAL, ISSUE, OTHER_CALL, REG, REG_BILLING, SESSION, TRACK, attempt,
-    billing_handlers, cancel, cancel_requested_state, captured, client_of, drained, echoing,
-    go_away, gone_state, handler, handlers, heartbeat_ack, invocation, invocation_frame,
-    invocation_through, issued, issuing_tokens, registered, registered_as, result_ack, running,
-    running_state, serving, settled, tokens_that_answer, tokens_that_stop_answering_after, welcome,
-    welcome_listing_drain_ack, wire_attempt,
+    BILLING_CONTENT_HASH, BILLING_DESCRIPTOR_SET, CALL, CONTENT_HASH, CREATE, DEADLINE,
+    DESCRIPTOR_SET, FakeNode, HEARTBEAT_INTERVAL, ISSUE, OTHER_CALL, REG, REG_BILLING, SESSION,
+    TRACK, attempt, billing_handlers, cancel, cancel_requested_state, captured, client_of, drained,
+    echoing, go_away, gone_state, handler, handlers, heartbeat_ack, invocation, invocation_frame,
+    invocation_through, invocation_with_time_left, issued, issuing_tokens, registered,
+    registered_as, result_ack, running, running_state, serving, settled, tokens_that_answer,
+    tokens_that_stop_answering_after, welcome, welcome_listing_drain_ack, wire_attempt,
 };
-use crate::test_support::within_real_time;
+use crate::test_support::{NOW, at, within_real_time};
 use crate::token::TokenError;
 
 fn gated(gate: &Arc<Semaphore>) -> Handler {
@@ -58,7 +60,7 @@ fn failure_of(result: &wire::Result) -> &wire::Failure {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_its_instance_labels() {
+async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_carries_no_labels() {
     let node = FakeNode::new();
     let _running =
         running(serving(&node, handlers(vec![echoing(CREATE)])).label("zone", "eu-west-1a"));
@@ -76,7 +78,6 @@ async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_its_i
                 "progress".to_owned(),
                 "resume".to_owned()
             ],
-            instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
             resume: None,
         }
     );
@@ -116,6 +117,7 @@ async fn a_welcomed_session_registers_the_ops_the_responder_serves() {
             capacity: 2,
             descriptor_set: DESCRIPTOR_SET.to_vec(),
             descriptor_hash: CONTENT_HASH.to_owned(),
+            labels: HashMap::new(),
         }
     );
 }
@@ -234,6 +236,137 @@ async fn the_responder_heartbeats_every_interval_the_node_named_and_lists_the_at
     let second = session.heartbeat().await;
     assert_eq!(started.elapsed(), HEARTBEAT_INTERVAL * 2);
     assert_eq!(second.in_flight.len(), 1);
+}
+
+/// A responder whose first Session broke while its handler ran, and the second Session, whose `Hello` was read
+/// and whose `Welcome` was not yet sent.
+async fn reconnecting_with_an_attempt_in_flight() -> (
+    crate::responder::test_support::Running,
+    crate::responder::test_support::NodeSession,
+) {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let running = running(serving(&node, handlers(vec![gated(&gate)])));
+    let mut first = node.session().await;
+    first.established().await;
+    first.send(invocation(CALL, 1, CREATE, b"one")).await;
+    settled().await;
+    first.fail(Status::unavailable("the node died")).await;
+    let mut second = node.session().await;
+    second.hello().await;
+    (running, second)
+}
+
+fn heartbeat_of_the_held_attempt() -> wire::Heartbeat {
+    wire::Heartbeat {
+        in_flight: vec![wire::AttemptHeartbeat {
+            r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+            progress: None,
+        }],
+    }
+}
+
+/// What a resumed responder asks of the node with the credits of the one registration, whose attempt holds
+/// one of the two.
+fn grant_of_the_one_free_credit() -> wire::GrantInvocations {
+    wire::GrantInvocations {
+        reg_id: REG.to_owned(),
+        n: 1,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_session_heartbeats_once_the_node_confirmed_its_registrations_and_the_credits_were_granted_before_any_interval_passes()
+ {
+    let (_running, mut second) = reconnecting_with_an_attempt_in_flight().await;
+    let welcomed_at = Instant::now();
+    second.send(server::Frame::Welcome(welcome())).await;
+    second.send(registered("registration")).await;
+
+    let grant = second.grant().await;
+    let heartbeat = second.heartbeat().await;
+
+    assert_eq!(welcomed_at.elapsed(), Duration::ZERO);
+    assert_eq!(grant, grant_of_the_one_free_credit());
+    assert_eq!(heartbeat, heartbeat_of_the_held_attempt());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_session_writes_no_heartbeat_before_the_node_confirmed_its_registrations() {
+    let (_running, mut second) = reconnecting_with_an_attempt_in_flight().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+    settled().await;
+    assert_eq!(
+        second.written(),
+        Vec::new(),
+        "the registrations the node has not confirmed hold no credit to advertise"
+    );
+
+    second.send(registered("registration")).await;
+
+    assert_eq!(second.grant().await, grant_of_the_one_free_credit());
+    assert_eq!(second.heartbeat().await, heartbeat_of_the_held_attempt());
+}
+
+#[tokio::test(start_paused = true)]
+async fn after_the_heartbeat_of_a_resume_the_next_comes_one_interval_later() {
+    let (_running, mut second) = reconnecting_with_an_attempt_in_flight().await;
+    let welcomed_at = Instant::now();
+    second.send(server::Frame::Welcome(welcome())).await;
+    second.send(registered("registration")).await;
+    second.grant().await;
+    second.heartbeat().await;
+    let first_beat = Instant::now();
+    second.send(heartbeat_ack(vec![])).await;
+
+    let next = second.heartbeat().await;
+
+    assert_eq!(first_beat - welcomed_at, Duration::ZERO);
+    assert_eq!(first_beat.elapsed(), HEARTBEAT_INTERVAL);
+    assert_eq!(next, heartbeat_of_the_held_attempt());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_that_asked_to_resume_and_is_welcomed_by_a_node_without_the_capability_registers_before_it_heartbeats()
+ {
+    let (_running, mut second) = reconnecting_with_an_attempt_in_flight().await;
+    let welcomed_at = Instant::now();
+    second
+        .send(server::Frame::Welcome(wire::Welcome {
+            capabilities: vec!["progress".to_owned()],
+            ..welcome()
+        }))
+        .await;
+
+    let register = second.register().await;
+    second.send(registered(&register.reg_ref)).await;
+    let grant = second.grant().await;
+    let heartbeat = second.heartbeat().await;
+
+    assert_eq!(welcomed_at.elapsed(), Duration::ZERO);
+    assert_eq!(register.reg_id, "", "the registration is asked for afresh");
+    assert_eq!(grant, grant_of_the_one_free_credit());
+    assert_eq!(heartbeat, heartbeat_of_the_held_attempt());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_session_sends_no_heartbeat_as_it_opens_but_one_interval_after() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+    let established_at = Instant::now();
+    settled().await;
+    assert_eq!(
+        session.written(),
+        Vec::new(),
+        "nothing follows the first grant until the interval"
+    );
+
+    let heartbeat = session.heartbeat().await;
+
+    assert_eq!(established_at.elapsed(), HEARTBEAT_INTERVAL);
+    assert_eq!(heartbeat, wire::Heartbeat::default());
 }
 
 #[tokio::test(start_paused = true)]
@@ -668,7 +801,7 @@ async fn a_result_the_node_refuses_for_good_ends_the_attempt_and_frees_its_credi
 async fn the_first_progress_of_an_attempt_is_sent_at_once_as_a_heartbeat_of_that_attempt_alone() {
     let node = FakeNode::new();
     let progressing = handler(CREATE, |ctx, _payload| async move {
-        ctx.progress(Some(40), "exporting").expect("within bounds");
+        ctx.progress(Some(40), "exporting");
         std::future::pending().await
     });
     let _running = running(serving(&node, handlers(vec![progressing])));
@@ -699,11 +832,11 @@ async fn the_first_progress_of_an_attempt_is_sent_at_once_as_a_heartbeat_of_that
 async fn progress_is_sent_at_most_once_a_second_per_attempt_and_the_latest_is_the_one_sent() {
     let node = FakeNode::new();
     let progressing = handler(CREATE, |ctx, _payload| async move {
-        ctx.progress(Some(10), "one").expect("within bounds");
+        ctx.progress(Some(10), "one");
         tokio::time::sleep(Duration::from_millis(100)).await;
-        ctx.progress(Some(20), "two").expect("within bounds");
+        ctx.progress(Some(20), "two");
         tokio::time::sleep(Duration::from_millis(100)).await;
-        ctx.progress(Some(30), "three").expect("within bounds");
+        ctx.progress(Some(30), "three");
         std::future::pending().await
     });
     let _running = running(serving(&node, handlers(vec![progressing])));
@@ -736,7 +869,7 @@ async fn progress_is_sent_at_most_once_a_second_per_attempt_and_the_latest_is_th
 async fn progress_is_not_sent_to_a_node_that_does_not_list_the_progress_capability() {
     let node = FakeNode::new();
     let progressing = handler(CREATE, |ctx, _payload| async move {
-        ctx.progress(Some(40), "exporting").expect("within bounds");
+        ctx.progress(Some(40), "exporting");
         std::future::pending().await
     });
     let _running = running(serving(&node, handlers(vec![progressing])));
@@ -1044,6 +1177,7 @@ async fn a_session_that_breaks_while_an_attempt_is_in_flight_is_drained_again_on
 
     assert_eq!(second.drain().await, wire::Drain {});
     second.send(registered("registration")).await;
+    assert_eq!(second.heartbeat().await, heartbeat_of_the_held_attempt());
     second.send(drained()).await;
     gate.add_permits(1);
     second.result_acking_heartbeats().await;
@@ -1215,7 +1349,7 @@ async fn a_registration_the_node_refuses_ends_the_responder_with_the_reason_and_
     assert_eq!(
         running.ended().await,
         Err(ServeError::RegistrationRefused {
-            reason: wire::RejectReason::IncompatibleContract,
+            reason: RejectReason::IncompatibleContract,
             violations: vec!["acme.orders.v1.Orders/Create#FIELD_DELETED".to_owned()],
         })
     );
@@ -1400,7 +1534,7 @@ async fn progress_waiting_for_a_registration_the_node_never_confirms_does_not_ke
                 .await
                 .expect("the gate stays open")
                 .forget();
-            ctx.progress(Some(50), "half").expect("within bounds");
+            ctx.progress(Some(50), "half");
             std::future::pending().await
         }
     });
@@ -1675,7 +1809,6 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                     "progress".to_owned(),
                     "resume".to_owned()
                 ],
-                instance_labels: std::collections::HashMap::new(),
                 resume: None,
             }),
             client::Frame::Register(wire::Register {
@@ -1686,6 +1819,7 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                 capacity: 2,
                 descriptor_set: DESCRIPTOR_SET.to_vec(),
                 descriptor_hash: CONTENT_HASH.to_owned(),
+                labels: HashMap::new(),
             }),
             client::Frame::Grant(wire::GrantInvocations {
                 reg_id: REG.to_owned(),
@@ -1740,6 +1874,7 @@ fn orders_register(reg_id: &str) -> wire::Register {
         capacity: 2,
         descriptor_set: DESCRIPTOR_SET.to_vec(),
         descriptor_hash: CONTENT_HASH.to_owned(),
+        labels: HashMap::new(),
     }
 }
 
@@ -1752,6 +1887,7 @@ fn billing_register(reg_id: &str) -> wire::Register {
         capacity: 1,
         descriptor_set: BILLING_DESCRIPTOR_SET.to_vec(),
         descriptor_hash: BILLING_CONTENT_HASH.to_owned(),
+        labels: HashMap::new(),
     }
 }
 
@@ -1891,12 +2027,15 @@ async fn two_contracts_are_registered_on_one_session_by_one_hello_and_granted_on
     let first = session.register().await;
     let second = session.register().await;
 
-    assert_eq!(
-        hello.instance_labels,
-        [("zone".to_owned(), "eu-west-1a".to_owned())].into()
-    );
+    assert_eq!(hello.protocol, "ostrel.gateway.v1");
     assert_eq!(first, orders_register(""));
-    assert_eq!(second, billing_register(""));
+    assert_eq!(
+        second,
+        wire::Register {
+            labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
+            ..billing_register("")
+        }
+    );
     session.send(registered_as("registration", REG)).await;
     settled().await;
     assert_eq!(
@@ -2066,7 +2205,7 @@ async fn a_registration_the_node_refuses_ends_the_responder_naming_it_and_gives_
         Err(ServeError::OneRegistrationRefused {
             contract: "acme.billing.v1".parse().expect("a package"),
             group: "billing-group".parse().expect("a group"),
-            reason: wire::RejectReason::IncompatibleContract,
+            reason: RejectReason::IncompatibleContract,
             violations: vec!["acme.billing.v1.Invoices/Issue#FIELD_DELETED".to_owned()],
         })
     );
@@ -2077,7 +2216,7 @@ fn the_refusal_of_one_registration_says_which_contract_and_group_it_was() {
     let refused = ServeError::OneRegistrationRefused {
         contract: "acme.billing.v1".parse().expect("a package"),
         group: "billing-group".parse().expect("a group"),
-        reason: wire::RejectReason::IncompatibleContract,
+        reason: RejectReason::IncompatibleContract,
         violations: vec!["a".to_owned(), "b".to_owned()],
     };
 
@@ -2116,6 +2255,7 @@ async fn a_resumed_session_restores_every_registration_and_grants_what_each_has_
     );
     assert_eq!(second.grant().await, grant_of(REG, 1));
     assert_eq!(second.grant().await, grant_of(REG_BILLING, 1));
+    assert_eq!(second.heartbeat().await, heartbeat_of_the_held_attempt());
     settled().await;
     assert_eq!(second.written(), Vec::new());
 }
@@ -2290,7 +2430,7 @@ async fn a_refusal_of_a_registration_nobody_asked_for_is_the_plain_refusal_even_
     assert_eq!(
         running.ended().await,
         Err(ServeError::RegistrationRefused {
-            reason: wire::RejectReason::NotFound,
+            reason: RejectReason::NotFound,
             violations: vec!["acme.nothing.v1 is unknown".to_owned()],
         })
     );
@@ -2558,12 +2698,13 @@ async fn a_held_cancellation_is_acknowledged_on_the_session_that_replaces_the_on
  {
     let (node, _running, first) = holding_its_only_attempt().await;
     let (mut second, _resume) = resumed_with(&node, first, welcome()).await;
-    let heartbeat = second.heartbeat().await;
+    let opening = second.heartbeat().await;
+    let periodic = second.heartbeat().await;
     assert_eq!(
-        second.written(),
-        Vec::new(),
-        "nothing is sent before the node asks, the first heartbeat of the Session ({heartbeat:?}) included"
+        periodic, opening,
+        "the next frame after the heartbeat that opens the Session is its periodic heartbeat, so nothing was sent before the node asked"
     );
+    assert_eq!(second.written(), Vec::new());
 
     second.send(cancel(CALL, 1, "the customer gave up")).await;
     let result = second.result().await;
@@ -2593,12 +2734,17 @@ async fn a_held_cancellation_the_welcome_of_the_replacing_session_says_is_gone_i
         1,
         "the credit of a gone attempt is free"
     );
-    let heartbeat = second.heartbeat().await;
     assert_eq!(
-        second.written(),
-        Vec::new(),
-        "nothing is sent for a gone attempt, the first heartbeat of the Session ({heartbeat:?}) included"
+        second.heartbeat().await,
+        wire::Heartbeat::default(),
+        "the gone attempt is not listed"
     );
+    assert_eq!(
+        second.heartbeat().await,
+        wire::Heartbeat::default(),
+        "the next frame after the first heartbeat is the periodic one, which lists no attempt, so nothing was sent for a gone attempt"
+    );
+    assert_eq!(second.written(), Vec::new());
 }
 
 #[tokio::test(start_paused = true)]
@@ -2629,9 +2775,9 @@ async fn a_held_attempt_sends_no_progress_its_handler_reported_after_the_first()
             let gate = Arc::clone(&gate);
             async move {
                 gate.acquire().await.expect("the gate stays open").forget();
-                ctx.progress(Some(40), "exporting").expect("within bounds");
+                ctx.progress(Some(40), "exporting");
                 ctx.cancelled().await;
-                ctx.progress(Some(60), "almost").expect("within bounds");
+                ctx.progress(Some(60), "almost");
                 Handled::Cancelled
             }
         })
@@ -2810,6 +2956,7 @@ async fn an_invocation_through_a_registration_of_an_earlier_session_the_node_has
     second
         .send(invocation_through(REG, CALL, 1, CREATE, b"stale"))
         .await;
+    settled().await;
     second.send(registered("registration")).await;
     let stale = second.result().await;
 
@@ -2822,6 +2969,11 @@ async fn an_invocation_through_a_registration_of_an_earlier_session_the_node_has
         }
     );
     assert_eq!(second.grant().await, grant_of(REG, 2));
+    assert_eq!(
+        second.heartbeat().await,
+        heartbeat_of_the_held_attempt(),
+        "the attempt that failed is in flight until its result is accepted"
+    );
     second
         .send(invocation_through(REG, OTHER_CALL, 1, CREATE, b"served"))
         .await;
@@ -3092,4 +3244,257 @@ async fn an_invocation_that_names_no_readable_registration_of_a_responder_of_sev
     );
     assert_eq!(payload_of(&served), b"served");
     assert!(running.is_serving());
+}
+
+/// How long after it is sent an invocation that tells it has `left` reaches its handler as stopped, on a
+/// node that lists `time_left` or not, where the wall clock reads the deadline instant at `deadline`.
+async fn stopped_after(
+    welcome: wire::Welcome,
+    deadline: SystemTime,
+    left: Option<Duration>,
+) -> Duration {
+    let node = FakeNode::new();
+    let _running = running(serving(
+        &node,
+        handlers(vec![answering_why_it_was_stopped()]),
+    ));
+    let mut session = node.session().await;
+    session.established_with(welcome).await;
+    let invoked = Instant::now();
+    session
+        .send(invocation_with_time_left(deadline, left))
+        .await;
+
+    let result = session.result_acking_heartbeats().await;
+
+    assert_eq!(payload_of(&result), b"the attempt's deadline passed");
+    invoked.elapsed()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_is_stopped_when_the_time_its_node_gave_has_passed() {
+    assert_eq!(
+        stopped_after(welcome(), at(DEADLINE), Some(Duration::from_secs(5))).await,
+        Duration::from_secs(5)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_the_attempt_to_the_end_of_its_time() {
+    assert_eq!(
+        stopped_after(welcome(), at(NOW - 3_600), Some(Duration::from_secs(20))).await,
+        Duration::from_secs(20)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_responder_whose_wall_clock_is_an_hour_behind_stops_the_handler_at_the_end_of_its_time() {
+    assert_eq!(
+        stopped_after(welcome(), at(NOW + 3_600), Some(Duration::from_secs(5))).await,
+        Duration::from_secs(5)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_with_no_time_left_is_stopped_before_its_handler_first_runs() {
+    let node = FakeNode::new();
+    let _running = running(serving(
+        &node,
+        handlers(vec![handler(CREATE, |ctx, _payload| async move {
+            Handled::Response(vec![u8::from(ctx.is_cancelled())])
+        })]),
+    ));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(invocation_with_time_left(
+            at(DEADLINE),
+            Some(Duration::ZERO),
+        ))
+        .await;
+    let result = session.result_acking_heartbeats().await;
+
+    assert_eq!(payload_of(&result), [1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_with_no_time_left_runs_until_the_node_asks_it_to_stop() {
+    let node = FakeNode::new();
+    let _running = running(serving(
+        &node,
+        handlers(vec![answering_why_it_was_stopped()]),
+    ));
+    let mut session = node.session().await;
+    session.established().await;
+    session
+        .send(invocation_with_time_left(at(NOW - 3_600), None))
+        .await;
+
+    advance(Duration::from_secs(60)).await;
+    session.send(cancel(CALL, 1, "the customer gave up")).await;
+    let result = session.result_acking_heartbeats().await;
+
+    assert_eq!(
+        payload_of(&result),
+        b"the call was cancelled: the customer gave up"
+    );
+}
+
+fn serving_clashing_labels(node: &Arc<FakeNode>) -> Serve {
+    client_of(node, issuing_tokens())
+        .serve(handlers(vec![echoing(CREATE)]))
+        .group("orders-group")
+        .capacity(2)
+        .label("color", "red")
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("billing-group")
+        .capacity(1)
+        .label("color", "blue")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_is_given_each_registration_with_its_own_labels_and_a_hello_that_says_none() {
+    let node = FakeNode::new();
+    let _running = running(serving_clashing_labels(&node));
+    let mut session = node.session().await;
+
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    let first = session.register().await;
+    let second = session.register().await;
+
+    assert_eq!(
+        first,
+        wire::Register {
+            labels: [("color".to_owned(), "red".to_owned())].into(),
+            ..orders_register("")
+        }
+    );
+    assert_eq!(
+        second,
+        wire::Register {
+            labels: [("color".to_owned(), "blue".to_owned())].into(),
+            ..billing_register("")
+        }
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_of_a_single_registration_responder_carries_its_labels_and_the_hello_none() {
+    let node = FakeNode::new();
+    let _running = running(
+        client_of(&node, issuing_tokens())
+            .serve(handlers(vec![echoing(CREATE)]))
+            .group("orders-group")
+            .capacity(2)
+            .label("zone", "eu-west-1a"),
+    );
+    let mut session = node.session().await;
+
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    let register = session.register().await;
+
+    assert_eq!(
+        register,
+        wire::Register {
+            labels: [("zone".to_owned(), "eu-west-1a".to_owned())].into(),
+            ..orders_register("")
+        }
+    );
+}
+
+async fn registers_of_two_registrations(
+    node: &Arc<FakeNode>,
+    serve: Serve,
+) -> (wire::Register, wire::Register) {
+    let _running = running(serve);
+    let mut session = node.session().await;
+    session.hello().await;
+    session.send(server::Frame::Welcome(welcome())).await;
+    (session.register().await, session.register().await)
+}
+
+fn two_registrations(node: &Arc<FakeNode>) -> Serve {
+    client_of(node, issuing_tokens())
+        .serve(handlers(vec![echoing(CREATE)]))
+        .group("orders-group")
+        .capacity(2)
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("billing-group")
+        .capacity(1)
+}
+
+fn zone(value: &str) -> HashMap<String, String> {
+    [("zone".to_owned(), value.to_owned())].into()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_label_of_the_whole_responder_is_in_every_register() {
+    let node = FakeNode::new();
+
+    let (first, second) = registers_of_two_registrations(
+        &node,
+        two_registrations(&node).responder_label("zone", "eu-west-1a"),
+    )
+    .await;
+
+    assert_eq!(
+        (first.labels, second.labels),
+        (zone("eu-west-1a"), zone("eu-west-1a"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_label_a_registration_declares_is_in_its_register_alone() {
+    let node = FakeNode::new();
+    let serve = client_of(&node, issuing_tokens())
+        .serve(handlers(vec![echoing(CREATE)]))
+        .group("orders-group")
+        .capacity(2)
+        .label("zone", "eu-west-1a")
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("billing-group")
+        .capacity(1);
+
+    let (first, second) = registers_of_two_registrations(&node, serve).await;
+
+    assert_eq!(
+        (first.labels, second.labels),
+        (zone("eu-west-1a"), HashMap::new())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registrations_own_value_of_a_label_wins_over_the_one_of_the_whole_responder() {
+    let node = FakeNode::new();
+    let serve = client_of(&node, issuing_tokens())
+        .serve(handlers(vec![echoing(CREATE)]))
+        .group("orders-group")
+        .capacity(2)
+        .label("zone", "eu-west-1b")
+        .and_serve(billing_handlers(vec![echoing(ISSUE)]))
+        .group("billing-group")
+        .capacity(1)
+        .responder_label("zone", "eu-west-1a")
+        .responder_label("pod", "p-7");
+
+    let (first, second) = registers_of_two_registrations(&node, serve).await;
+
+    assert_eq!(
+        (first.labels, second.labels),
+        (
+            [
+                ("zone".to_owned(), "eu-west-1b".to_owned()),
+                ("pod".to_owned(), "p-7".to_owned())
+            ]
+            .into(),
+            [
+                ("zone".to_owned(), "eu-west-1a".to_owned()),
+                ("pod".to_owned(), "p-7".to_owned())
+            ]
+            .into()
+        )
+    );
 }

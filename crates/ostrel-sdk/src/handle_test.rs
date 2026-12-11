@@ -3,8 +3,7 @@ use std::sync::Mutex;
 
 use futures_core::Stream;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted as AcceptedFrame, CallStatus, Executed, OutcomeCode, cancel_request,
-    invoke_server_frame::Frame,
+    Accepted as AcceptedFrame, CallStatus, cancel_request, invoke_server_frame::Frame,
 };
 use tokio::sync::mpsc::{Receiver, channel};
 use tokio::time::Duration;
@@ -12,10 +11,12 @@ use tonic::Code;
 
 use super::*;
 use crate::backoff::{Draw, ReconnectBackoff};
+use crate::codes::{Executed, OutcomeCode};
 use crate::config::{ClientId, ClientSecret, Credentials};
 use crate::conversation::{Conversation, KEEPALIVE_INTERVAL, MISSED_KEEPALIVES, ServerFrames};
 use crate::gateway::Gateway;
 use crate::outcome::{Completion, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken};
+use crate::rpc_code::RpcCode;
 use crate::snapshot::CallState;
 use crate::test_support::{
     Answer, FakeGateway, NOW, accepted, accepted_call, accepted_every, at, branch, branch_ended,
@@ -350,7 +351,7 @@ async fn a_re_attach_the_gateway_refuses_for_good_reaches_the_caller() {
         failure.interruption(),
         Some(&Interruption::Reattach {
             cause: StreamBroken::Rpc {
-                code: Code::PermissionDenied,
+                code: RpcCode::PermissionDenied,
                 message: "the caller may not attach".to_owned()
             }
         })
@@ -523,19 +524,19 @@ async fn a_re_attach_the_gateway_never_answers_ends_at_the_call_s_deadline() {
 fn only_a_refusal_a_later_re_attach_may_pass_is_tried_again() {
     assert_eq!(
         retry_of(RpcFailed::Refused {
-            code: Code::Unavailable,
+            code: RpcCode::Unavailable,
             message: "the node is draining".to_owned()
         }),
         Retry::Again
     );
     assert_eq!(
         retry_of(RpcFailed::Refused {
-            code: Code::PermissionDenied,
+            code: RpcCode::PermissionDenied,
             message: "the caller may not attach".to_owned()
         }),
         Retry::Never(Interruption::Reattach {
             cause: StreamBroken::Rpc {
-                code: Code::PermissionDenied,
+                code: RpcCode::PermissionDenied,
                 message: "the caller may not attach".to_owned()
             }
         })

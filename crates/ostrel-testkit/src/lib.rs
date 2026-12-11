@@ -5,6 +5,9 @@ pub mod broadcast_contract;
 pub mod call_log;
 pub mod drive;
 pub mod example_contract;
+#[cfg(feature = "node")]
 pub mod node;
 pub mod shipping_contract;
 pub mod stall;
+#[cfg(all(test, feature = "node"))]
+mod tapped_backend;

@@ -90,7 +90,7 @@ async fn a_call_stream_that_breaks_the_protocol_ends_with_the_status_it_names_an
 -> Test {
     let cluster = cluster_serving_contracts(1).await?;
     let mut responder = cluster.responder(0, "warehouse", 4)?;
-    cluster.until_serving(&cluster.client(0).await?).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(0).await?;
     let held = |name: &str| Behaviour::Gate("open".to_owned()).order_id(name);
     let mut bystander = raw.invoke();

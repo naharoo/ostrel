@@ -17,7 +17,7 @@ use std::time::Duration;
 use ostrel_backend::Backend;
 use ostrel_backend::types::CallRecord;
 use ostrel_config::{HousekeepingConfig, ListenerConfig};
-use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
@@ -34,7 +34,7 @@ use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
 use crate::call_deadline::{DeadlineReached, reach_deadline};
-use crate::node_clock::NodeClock;
+use crate::node_clock::{NodeClock, wait_on};
 /// What a watch is built from, for a node whose events do not come from a Backend.
 pub use ostrel_backend::types::{
     CallState as BackendCallState, Event as BackendEvent, EventStream,
@@ -104,15 +104,22 @@ impl<'a> Attachments<'a> {
     }
 
     /// Attaches a party to the call: it gets the outcome at once if the call has finished, else an attachment
-    /// with a deadline of its own, `timeout` tightened to the call's own.
+    /// with a deadline of its own, `timeout` tightened to the call's own. A party that names the op it expects
+    /// is refused, once the attach rule admits it, a call of any other op: nothing of the call is read beyond
+    /// its record, so no result of another op reaches it.
     pub async fn attach(
         &self,
         party: &Caller,
         call_id: CallId,
         timeout: Option<Duration>,
+        expected_op: Option<&OpId>,
         listener: &ListenerConfig,
     ) -> Result<Attached, CallRefused> {
-        match self.look_up_of_kind(party, call_id, listener).await? {
+        let record = self.record_for(party, call_id, listener).await?;
+        if let Some(expected) = expected_op {
+            lookup::ensure_op(call_id, &record, expected)?;
+        }
+        match self.described(call_id, &record).await? {
             (CallLookup::Finished { finished, .. }, _) => Ok(Attached::Finished(finished)),
             (CallLookup::InProgress { progress, .. }, broadcast) => {
                 let now = self.backend_now(call_id)?;
@@ -169,11 +176,22 @@ impl<'a> Attachments<'a> {
         call_id: CallId,
         listener: &ListenerConfig,
     ) -> Result<(CallLookup, bool), CallRefused> {
+        let record = self.record_for(party, call_id, listener).await?;
+        self.described(call_id, &record).await
+    }
+
+    /// The record of a call the listener shows and the attach rule admits the party to.
+    async fn record_for(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        listener: &ListenerConfig,
+    ) -> Result<CallRecord, CallRefused> {
         let record = self.record_seen_on(call_id, listener).await?;
         self.authz
             .authorize_attach(party, call_id, &record)
             .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
-        self.described(call_id, &record).await
+        Ok(record)
     }
 
     /// The record of the call, if the listener shows it.
@@ -273,7 +291,7 @@ impl<'a> Attachments<'a> {
         loop {
             match self.poll(attachment).await? {
                 Waiting::Answered(finished) => return Ok(finished),
-                Waiting::Poll { after } => tokio::time::sleep(after).await,
+                Waiting::Poll { after } => wait_on(self.clock.local(), after).await,
             }
         }
     }
@@ -310,7 +328,7 @@ impl<'a> Attachments<'a> {
             Step::Decided { outcome, branches } => {
                 Some(Finished::of_decision(outcome.clone(), branches.clone()))
             }
-            Step::GaveUp => Some(Finished::of_outcome(gave_up(call_id))),
+            Step::GaveUp { attempts } => Some(Finished::of_outcome(gave_up(call_id, *attempts))),
             Step::Poll { .. } | Step::ReachDeadline => None,
         })
     }

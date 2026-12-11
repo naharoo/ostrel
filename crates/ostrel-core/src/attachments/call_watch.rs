@@ -12,6 +12,7 @@ use ostrel_proto::identifiers::CallId;
 pub struct CallWatch {
     call_id: CallId,
     events: Option<EventStream>,
+    mark: Option<Box<dyn Send>>,
 }
 
 impl CallWatch {
@@ -41,7 +42,11 @@ impl CallWatch {
                 None
             }
         };
-        Self { call_id, events }
+        Self {
+            call_id,
+            events,
+            mark: None,
+        }
     }
 
     /// A watch fed by `events`, which carry whatever a node learns of calls.
@@ -49,6 +54,7 @@ impl CallWatch {
         Self {
             call_id,
             events: Some(events),
+            mark: None,
         }
     }
 
@@ -57,7 +63,24 @@ impl CallWatch {
         Self {
             call_id,
             events: None,
+            mark: None,
         }
+    }
+
+    /// Whether the watch holds a subscription that can still announce a change: not one the Backend refused or
+    /// did not make in time, and not one that has ended.
+    pub fn is_subscribed(&self) -> bool {
+        self.events.is_some()
+    }
+
+    /// This watch, which holds what `mark` makes for exactly as long as it holds a subscription: a watch that has
+    /// none never calls `mark`, and one whose subscription ends drops the mark when [`Self::changed`] finds out.
+    #[must_use]
+    pub fn marked_while_subscribed<M: Send + 'static>(mut self, mark: impl FnOnce() -> M) -> Self {
+        self.mark = self
+            .is_subscribed()
+            .then(|| Box::new(mark()) as Box<dyn Send>);
+        self
     }
 
     /// Resolves each time the call changed, and stays pending while nothing did or once the subscription
@@ -70,7 +93,10 @@ impl CallWatch {
             match std::future::poll_fn(|context| events.as_mut().poll_next(context)).await {
                 Some(Event::CallChanged { call_id, .. }) if call_id == self.call_id => return,
                 Some(_) => {}
-                None => self.events = None,
+                None => {
+                    self.events = None;
+                    self.mark = None;
+                }
             }
         }
     }

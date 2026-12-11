@@ -350,6 +350,7 @@ fn the_register_frame_of_a_first_registration_names_no_registration_id() {
             capacity: 8,
             descriptor_set: DESCRIPTOR_SET.to_vec(),
             descriptor_hash: CONTENT_HASH.to_owned(),
+            labels: std::collections::HashMap::new(),
         }
     );
 }

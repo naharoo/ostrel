@@ -42,7 +42,7 @@ pub(crate) fn retry_policy() -> RetrySpec {
     }
 }
 
-fn issue_call(order_id: &str) -> Result<Call, BenchError> {
+pub(crate) fn issue_call(order_id: &str) -> Result<Call, BenchError> {
     let request = billing::IssueRequest {
         order_id: order_id.to_owned(),
     };
@@ -63,7 +63,7 @@ fn create_call(order_id: &str) -> Result<Call, BenchError> {
 }
 
 /// How long `call` took to end, which it must have with a response.
-async fn timed(client: &Client, call: Call) -> Result<Duration, BenchError> {
+pub(crate) async fn timed(client: &Client, call: Call) -> Result<Duration, BenchError> {
     let began = Instant::now();
     let completion = client.call(call).await;
     let took = began.elapsed();

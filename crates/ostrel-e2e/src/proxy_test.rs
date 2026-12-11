@@ -638,3 +638,249 @@ async fn a_redis_commands_hold_from_a_command_second_in_its_chunk_lets_what_a_ba
     proxy.release();
     assert_eq!(read_exactly(&mut server, chunk.len()).await, chunk);
 }
+
+/// The bytes a client writes to open a connection and `streams` streams, with a setting and a window update
+/// among them that open none.
+fn client_bytes(streams: u32) -> Vec<u8> {
+    let mut bytes = crate::h2_streams::PREFACE.to_vec();
+    bytes.extend([0, 0, 0, 4, 0, 0, 0, 0, 0]);
+    bytes.extend([0, 0, 4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    for stream in 0..streams {
+        bytes.extend([0, 0, 0, 1, 0]);
+        bytes.extend((stream * 2 + 1).to_be_bytes());
+    }
+    bytes
+}
+
+async fn until_replies_held(proxy: &Proxy, count: usize) {
+    until("the relay holding replies", GRACE, || async {
+        (proxy.held_replies() == count).then_some(())
+    })
+    .await
+    .expect("the relay holds exactly what the backend sent");
+}
+
+#[tokio::test]
+async fn what_a_backend_sends_is_held_until_the_client_has_opened_the_streams_asked_for() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_replies_until_streams_opened(2);
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut node = accepted_by(&backend).await;
+    let first = client_bytes(1);
+
+    client
+        .write_all(&first)
+        .await
+        .expect("the relay takes bytes");
+    node.write_all(b"settings")
+        .await
+        .expect("the backend writes");
+    until_replies_held(&proxy, 1).await;
+
+    assert_eq!(
+        read_exactly(&mut node, first.len()).await,
+        first,
+        "what the client sends crosses while the replies are held"
+    );
+    assert!(would_block(&client), "a stream is missing");
+    client
+        .write_all(&[0, 0, 0, 1, 0, 0, 0, 0, 3])
+        .await
+        .expect("the relay takes bytes");
+    assert_eq!(read_exactly(&mut client, 8).await, b"settings");
+    until_replies_held(&proxy, 0).await;
+}
+
+#[tokio::test]
+async fn the_hold_of_the_next_connection_does_not_reach_the_connections_after_it() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_replies_until_streams_opened(2);
+    let _held = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let _held_node = accepted_by(&backend).await;
+    let mut second = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut second_node = accepted_by(&backend).await;
+
+    second_node
+        .write_all(b"settings")
+        .await
+        .expect("the backend writes");
+
+    assert_eq!(read_exactly(&mut second, 8).await, b"settings");
+}
+
+#[tokio::test]
+async fn a_hold_for_more_streams_than_the_client_opens_releases_nothing() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_replies_until_streams_opened(3);
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut node = accepted_by(&backend).await;
+    let two = client_bytes(2);
+
+    client.write_all(&two).await.expect("the relay takes bytes");
+    node.write_all(b"settings")
+        .await
+        .expect("the backend writes");
+    until_replies_held(&proxy, 1).await;
+
+    assert_eq!(read_exactly(&mut node, two.len()).await, two);
+    assert!(would_block(&client), "a third stream is missing");
+}
+
+/// What a future answers on its first poll, which a gate whose bound has ended or whose streams are open
+/// answers without waiting for anything.
+fn on_first_poll<F: Future>(future: F) -> std::task::Poll<F::Output> {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    future.as_mut().poll(&mut context)
+}
+
+#[test]
+fn a_gate_whose_bound_ended_before_the_streams_opened_says_how_many_headers_it_saw() {
+    let gate = StreamGate::new(2, Duration::ZERO);
+    gate.read(&client_bytes(1));
+
+    let answer = on_first_poll(gate.until_open_before(std::future::ready(())));
+
+    assert_eq!(
+        answer,
+        std::task::Poll::Ready(Err(GateStalled {
+            seen: 1,
+            wanted: 2,
+            bound: Duration::ZERO,
+        }))
+    );
+}
+
+#[test]
+fn a_gate_that_saw_no_header_says_so() {
+    let gate = StreamGate::new(3, Duration::ZERO);
+
+    let answer = on_first_poll(gate.until_open_before(std::future::ready(())));
+
+    assert_eq!(
+        answer,
+        std::task::Poll::Ready(Err(GateStalled {
+            seen: 0,
+            wanted: 3,
+            bound: Duration::ZERO,
+        }))
+    );
+}
+
+#[test]
+fn a_stalled_gate_prints_what_it_waited_for_and_how_long() {
+    let stalled = GateStalled {
+        seen: 1,
+        wanted: 2,
+        bound: Duration::from_secs(10),
+    };
+
+    assert_eq!(
+        stalled.to_string(),
+        "the relay held the replies of a connection for 10s and saw 1 of the 2 HEADERS frames it waited for"
+    );
+}
+
+#[test]
+fn a_gate_whose_streams_opened_is_open_though_its_bound_has_ended() {
+    let gate = StreamGate::new(2, Duration::ZERO);
+    gate.read(&client_bytes(2));
+
+    let answer = on_first_poll(gate.until_open_before(std::future::ready(())));
+
+    assert_eq!(answer, std::task::Poll::Ready(Ok(())));
+}
+
+#[test]
+fn a_gate_that_waits_for_no_stream_is_open() {
+    let gate = StreamGate::new(0, Duration::ZERO);
+
+    let answer = on_first_poll(gate.until_open_before(std::future::ready(())));
+
+    assert_eq!(answer, std::task::Poll::Ready(Ok(())));
+}
+
+#[test]
+fn a_gate_whose_bound_has_not_ended_waits_for_its_streams() {
+    let gate = StreamGate::new(2, Duration::ZERO);
+    gate.read(&client_bytes(1));
+
+    let answer = on_first_poll(gate.until_open_before(std::future::pending()));
+
+    assert_eq!(answer, std::task::Poll::Pending);
+}
+
+#[tokio::test]
+async fn a_gate_is_opened_by_the_stream_that_arrives_before_its_bound_ends() {
+    let gate = StreamGate::new(2, Duration::ZERO);
+    gate.read(&client_bytes(1));
+
+    let (answer, ()) = bounded("the gate opening", GRACE, async {
+        tokio::join!(gate.until_open_before(std::future::pending()), async {
+            gate.read(&[0, 0, 0, 1, 0, 0, 0, 0, 3]);
+        })
+    })
+    .await
+    .expect("the second stream opens the gate");
+
+    assert_eq!(answer, Ok(()));
+}
+
+#[tokio::test]
+async fn a_relay_whose_bound_ended_records_what_it_saw_and_closes_the_connection() {
+    let backend = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a port is free");
+    let proxy = Proxy::start(vec![backend.local_addr().expect("an address")])
+        .await
+        .expect("the proxy starts");
+    proxy.hold_replies_until_streams_opened_within(2, Duration::ZERO);
+    let mut client = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut node = accepted_by(&backend).await;
+    let one_stream = client_bytes(1);
+    client
+        .write_all(&one_stream)
+        .await
+        .expect("the relay takes bytes");
+    assert_eq!(
+        read_exactly(&mut node, one_stream.len()).await,
+        one_stream,
+        "the relay counted the stream before it forwarded it"
+    );
+
+    node.write_all(b"settings")
+        .await
+        .expect("the backend writes");
+
+    let mut rest = Vec::new();
+    let read = bounded(
+        "the relay closing the connection",
+        GRACE,
+        client.read_to_end(&mut rest),
+    )
+    .await
+    .expect("the relay closes the connection")
+    .expect("the client reads");
+    assert_eq!((read, rest), (0, Vec::new()), "nothing was forwarded");
+    assert_eq!(
+        proxy.stalls(),
+        [
+            "the relay held the replies of a connection for 0ns and saw 1 of the 2 HEADERS frames it waited for"
+        ]
+    );
+}

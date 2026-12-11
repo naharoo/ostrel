@@ -21,6 +21,9 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             calls: 2_000,
             poll_ms: None,
             watch_connections: 20,
+            runs: 5,
+            connections: 20_000,
+            responders: 1,
         }
     );
 }
@@ -44,6 +47,12 @@ fn every_flag_sets_its_option() {
         "5",
         "--watch-connections",
         "1",
+        "--runs",
+        "3",
+        "--connections",
+        "400",
+        "--responders",
+        "4",
     ])
     .unwrap();
 
@@ -57,6 +66,9 @@ fn every_flag_sets_its_option() {
             calls: 50,
             poll_ms: Some(5),
             watch_connections: 1,
+            runs: 3,
+            connections: 400,
+            responders: 4,
         }
     );
 }
@@ -146,4 +158,83 @@ fn a_connection_count_of_zero_is_refused() {
         parse(&["--watch-connections", "0"]),
         Err(ArgsError::NoConnections)
     );
+}
+
+#[test]
+fn a_run_count_that_is_not_a_number_is_refused() {
+    for value in ["abc", "-1", "2.5", ""] {
+        assert_eq!(
+            parse(&["--runs", value]),
+            Err(ArgsError::NotANumber {
+                flag: "--runs",
+                value: value.to_owned()
+            }),
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_run_count_of_zero_is_refused_with_its_message() {
+    let error = parse(&["--runs", "0"]).unwrap_err();
+
+    assert_eq!(error, ArgsError::NoRuns);
+    assert_eq!(
+        error.to_string(),
+        "`--runs` is zero: a benchmark needs at least one run"
+    );
+}
+
+#[test]
+fn one_run_is_a_count() {
+    assert_eq!(parse(&["--runs", "1"]).unwrap().runs, 1);
+}
+
+#[test]
+fn a_connections_count_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        parse(&["--connections", "lots"]),
+        Err(ArgsError::NotANumber {
+            flag: "--connections",
+            value: "lots".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_connections_count_of_zero_is_refused_with_its_message() {
+    let error = parse(&["--connections", "0"]).unwrap_err();
+
+    assert_eq!(error, ArgsError::NoConnectionsToOpen);
+    assert_eq!(
+        error.to_string(),
+        "`--connections` is zero: the benchmark that opens connections needs at least one"
+    );
+}
+
+#[test]
+fn a_responder_count_that_is_not_a_number_is_refused() {
+    assert_eq!(
+        parse(&["--responders", "some"]),
+        Err(ArgsError::NotANumber {
+            flag: "--responders",
+            value: "some".to_owned()
+        })
+    );
+}
+
+#[test]
+fn a_responder_count_of_zero_is_refused_with_its_message() {
+    let error = parse(&["--responders", "0"]).unwrap_err();
+
+    assert_eq!(error, ArgsError::NoResponders);
+    assert_eq!(
+        error.to_string(),
+        "`--responders` is zero: a call needs a Responder to serve it"
+    );
+}
+
+#[test]
+fn one_responder_is_a_count() {
+    assert_eq!(parse(&["--responders", "1"]).unwrap().responders, 1);
 }

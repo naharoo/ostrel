@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::str::FromStr;
 
 use bytes::Bytes;
+use ostrel_backend::types::SpanId;
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
@@ -62,6 +63,14 @@ impl Fields {
                 std::any::type_name::<T>(),
                 &Value::BulkString(text.into_bytes()),
             )
+        })
+    }
+
+    /// The span id's 16 hex digits.
+    pub(crate) fn span_id(&mut self) -> Result<SpanId> {
+        let text = self.text()?;
+        text.parse().map_err(|_unparsable| {
+            self.unexpected("a span id", &Value::BulkString(text.into_bytes()))
         })
     }
 

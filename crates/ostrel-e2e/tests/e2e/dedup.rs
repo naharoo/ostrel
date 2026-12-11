@@ -6,23 +6,25 @@ use std::time::Duration;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
+use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::node_config::{CLIENT_ID, Extra, Timing};
 use ostrel_e2e::raw_client::call_header;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, CallStatus, Executed as WireExecuted, GetCallRequest,
+    Accepted, CallState as WireState, CallStatus, Executed as WireExecuted, GetCallRequest,
     InvokeClientFrame, Outcome, OutcomeCode as WireCode, invoke_client_frame,
 };
 use ostrel_sdk::{Attachment, Call, CallTimeout, Completion, Executed, OutcomeCode};
-use ostrel_testkit::example_contract::{Orders, pb};
+use ostrel_testkit::example_contract::{self, Orders, pb};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted,
-    accepted_call_id, accepted_frame, cancel_frame, cluster_with, failed, final_of, options,
-    outcome_of, recorded, retry_policy, retrying, triple, written,
+    LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test,
+    accepted, accepted_call_id, accepted_frame, cancel_frame, cluster_with, failed, final_of,
+    options, outcome_of, recorded, retry_policy, retrying, triple, until_the_retry_timers_sleep,
+    written,
 };
 
 const OTHER_CLIENT: &str = "e2e-other";
@@ -123,7 +125,7 @@ async fn two_identical_calls_from_two_nodes_run_once_and_both_get_the_result() -
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let first_caller = cluster.client(0).await?;
     let second_caller = cluster.client(2).await?;
-    cluster.until_serving(&first_caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("both".to_owned()).order_id("twice");
 
     let first = accepted(&first_caller, create_call(&order, "A-1")?).await?;
@@ -151,8 +153,7 @@ async fn a_duplicate_is_accepted_as_an_attachment_to_the_first_call_and_a_fresh_
 {
     let cluster = cluster_with(options(2)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(0).await?;
     let order = Behaviour::Gate("attach".to_owned()).order_id("frames");
     let mut first = raw.invoke();
@@ -218,7 +219,7 @@ async fn another_request_under_the_same_key_ends_idempotency_conflict_naming_the
     let cluster = cluster_with(options(2)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(1).await?;
     let order = Behaviour::Gate("conflict".to_owned()).order_id("held");
     let first = accepted(&sdk, create_call(&order, "A-1")?).await?;
@@ -262,7 +263,7 @@ async fn a_duplicate_after_completion_gets_the_cached_result_and_runs_nothing() 
     let cluster = cluster_with(options(2)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("cached");
     let first = accepted(&caller, create_call(&order, "A-1")?).await?;
     let first_id = first.call_id();
@@ -298,7 +299,7 @@ async fn a_duplicate_of_a_result_over_the_cache_limit_ends_result_expired_with_t
     .await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("large");
     let first = accepted(&caller, create_call(&order, "A-1")?).await?;
     let first_result = bounded("the first call ending", GRACE, first.result()).await?;
@@ -332,7 +333,7 @@ async fn a_duplicate_a_minute_before_the_end_of_the_dedup_window_still_gets_the_
     let cluster = cluster_with(manual_clock(2, ConfigOptions::default())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("inside-window");
     let first = accepted(&caller, create_call(&order, "A-1")?).await?;
     let first_id = first.call_id();
@@ -360,7 +361,7 @@ async fn a_duplicate_after_the_dedup_window_runs_anew() -> Test {
     let cluster = cluster_with(manual_clock(2, ConfigOptions::default())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("window");
     let first = accepted(&caller, create_call(&order, "A-1")?).await?;
     let first_id = first.call_id();
@@ -389,7 +390,7 @@ async fn a_call_that_failed_releases_its_key_so_the_same_key_runs_again() -> Tes
     let cluster = cluster_with(options(2)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Panic("released".to_owned()).order_id("failing");
 
     let first = accepted(&caller, create_call(&order, "A-1")?).await?;
@@ -426,7 +427,7 @@ async fn a_call_nothing_executed_releases_its_key_so_the_same_key_runs_once_a_re
     let first_result = failed(bounded("the first call ending", GRACE, first.result()).await?)?;
 
     let responder = cluster.responder(1, "warehouse", 2)?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let second = accepted(&caller, create_call(&order, "A-1")?).await?;
     let second_id = second.call_id();
     let second_result = bounded("the second call ending", GRACE, second.result()).await?;
@@ -453,8 +454,7 @@ async fn a_call_nothing_executed_releases_its_key_so_the_same_key_runs_once_a_re
 async fn a_duplicate_of_a_call_that_is_stopping_attaches_and_starts_no_second_execution() -> Test {
     let cluster = cluster_with(options(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(2).await?;
     let order = Behaviour::AfterCancelled("stopped".to_owned()).order_id("stopping");
     let mut first = raw.invoke();
@@ -516,7 +516,7 @@ async fn a_handler_that_ignores_a_cancel_and_answers_ok_is_what_every_later_read
     let cluster = cluster_with(options(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(2).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("ignored-cancel");
     let mut first = raw.invoke();
@@ -592,7 +592,7 @@ async fn two_clients_that_send_the_same_key_hold_it_apart_and_both_run() -> Test
     let responder = cluster.responder(1, "warehouse", 2)?;
     let mine = cluster.client(0).await?;
     let theirs = cluster.client_as(1, OTHER_CLIENT).await?;
-    cluster.until_serving(&mine).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Answer.order_id("scoped");
 
     let first = accepted(&mine, create_call(&order, "A-1")?).await?;
@@ -642,7 +642,7 @@ async fn two_clients_that_share_a_dedup_scope_attach_to_one_call_conflict_on_it_
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let mine = cluster.client(0).await?;
     let theirs = cluster.client_as(1, OTHER_CLIENT).await?;
-    cluster.until_serving(&mine).await?;
+    responder.until_ready(GRACE).await?;
     let their_raw = cluster.raw_client_as(1, OTHER_CLIENT).await?;
     let order = Behaviour::Gate("shared".to_owned()).order_id("scope");
     let first = accepted(&mine, create_call(&order, "A-1")?).await?;
@@ -708,7 +708,7 @@ async fn an_attached_duplicate_whose_own_deadline_passes_ends_deadline_exceeded_
     let cluster = cluster_with(long_calls_on_a_manual_clock(2)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("running-on".to_owned()).order_id("deadline");
     let first = accepted(&caller, create_call_within(&order, "A-1", HOUR)?).await?;
     let first_id = first.call_id();
@@ -731,6 +731,11 @@ async fn an_attached_duplicate_whose_own_deadline_passes_ends_deadline_exceeded_
     assert_eq!(
         (failure.code(), failure.executed(), failure.detail_code()),
         (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    assert_eq!(
+        failure.attempts(),
+        1,
+        "the duplicate reports the attempt the call it attached to made"
     );
     assert_eq!(still_running.state(), WireState::Running);
     assert_eq!(still_running.outcome, None);
@@ -760,8 +765,9 @@ async fn a_duplicate_of_a_call_waiting_in_backoff_attaches_and_the_call_is_retri
     let duplicate_id = duplicate.call_id();
     let calls_after = written(&cluster).await?.call_keys;
     let responder = cluster.responder(1, "warehouse", 1)?;
-    cluster.until_serving(&caller).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    responder.until_ready(GRACE).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     let first_result = bounded("the first call ending", GRACE, first.result()).await?;
     let duplicate_result = bounded("the duplicate ending", GRACE, duplicate.result()).await?;
 
@@ -785,7 +791,7 @@ async fn duplicates_sent_at_the_same_moment_from_two_nodes_run_once_and_share_on
     let mut responder = cluster.responder(1, "warehouse", 8)?;
     let from_first = cluster.client(0).await?;
     let from_second = cluster.client(2).await?;
-    cluster.until_serving(&from_first).await?;
+    responder.until_ready(GRACE).await?;
     let orders: Vec<String> = (0..CONCURRENT_PAIRS)
         .map(|pair| Behaviour::Gate("pairs".to_owned()).order_id(&format!("pair-{pair}")))
         .collect();
@@ -830,5 +836,118 @@ async fn duplicates_sent_at_the_same_moment_from_two_nodes_run_once_and_share_on
         );
         assert_eq!(ended.attempts, 1, "{order}");
     }
+    Ok(())
+}
+
+fn shorter_timeout_and_wait(options: &mut ostrel_proto::ostrel::OpOptions) {
+    options.timeout = Some("10s".to_owned());
+    options.wait_for_responder = Some("7s".to_owned());
+}
+
+fn effective_policy(
+    frame: &Accepted,
+) -> (
+    u32,
+    Option<prost_types::Duration>,
+    Option<prost_types::Duration>,
+) {
+    (
+        frame.revision,
+        frame.effective_timeout,
+        frame.effective_wait_for_responder,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_of_a_call_is_told_the_revision_and_policy_the_call_was_admitted_under_after_a_push_changed_them()
+-> Test {
+    let cluster = cluster_with(manual_clock(2, ConfigOptions::default())).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    responder.until_ready(GRACE).await?;
+    let raw = cluster.raw_client(0).await?;
+    let held = Behaviour::Gate("revised".to_owned()).order_id("held");
+    let fresh_order = Behaviour::Answer.order_id("fresh");
+    let mut first = raw.invoke();
+    first.send(create_header_frame(&held, "A-1")).await?;
+    let original = accepted_frame(&mut first).await?;
+    responder
+        .event("the handler starting", &format!("started {held}"), GRACE)
+        .await?;
+
+    let revised = Contract::of(example_contract::DESCRIPTOR_SET)?.with_op_options(
+        "Orders",
+        "Create",
+        shorter_timeout_and_wait,
+    )?;
+    let token = cluster.admin_token()?;
+    let pushed = cluster
+        .push_with(
+            0,
+            Some(&token),
+            example_contract::PACKAGE,
+            &revised.descriptor_set,
+            true,
+        )
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    for node in 0..2 {
+        let read = cluster
+            .check(node, example_contract::PACKAGE, &revised.descriptor_set)
+            .await?;
+        assert_eq!(read.status, 200, "node {node}: {:?}", read.body);
+    }
+    let mut second = raw.invoke();
+    second.send(create_header_frame(&held, "A-1")).await?;
+    let duplicate = accepted_frame(&mut second).await?;
+    let mut third = raw.invoke();
+    third.send(create_header_frame(&fresh_order, "A-1")).await?;
+    let fresh = accepted_frame(&mut third).await?;
+    responder.release("revised").await?;
+    let first_final = final_of(&mut first).await?;
+    let second_final = final_of(&mut second).await?;
+    let fresh_final = final_of(&mut third).await?;
+
+    assert!(duplicate.attached);
+    assert_eq!(duplicate.call_id, original.call_id);
+    assert_eq!(effective_policy(&duplicate), effective_policy(&original));
+    assert_eq!(
+        duplicate.effective_max_attempts,
+        original.effective_max_attempts
+    );
+    assert!(
+        fresh.revision > original.revision,
+        "the push made a revision the next call is admitted under"
+    );
+    assert_eq!(
+        (fresh.effective_timeout, fresh.effective_wait_for_responder),
+        (
+            Some(prost_types::Duration {
+                seconds: 10,
+                nanos: 0
+            }),
+            Some(prost_types::Duration {
+                seconds: 7,
+                nanos: 0
+            })
+        ),
+        "a call that joins nothing is told the policy of the revision it is admitted under"
+    );
+    assert_ne!(effective_policy(&fresh), effective_policy(&original));
+    let instant = |frame: &Accepted| {
+        frame
+            .deadline
+            .map(|deadline| (deadline.seconds, deadline.nanos))
+    };
+    assert!(
+        instant(&duplicate) < instant(&original),
+        "the duplicate waits only as long as its own timeout under the current policy: {:?} against {:?}",
+        duplicate.deadline,
+        original.deadline
+    );
+    assert_eq!(second_final, first_final);
+    assert_eq!(
+        fresh_final.outcome.as_ref().map(Outcome::code),
+        Some(WireCode::Ok)
+    );
     Ok(())
 }

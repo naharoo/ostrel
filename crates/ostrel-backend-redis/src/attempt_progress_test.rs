@@ -1,7 +1,9 @@
 use std::time::Duration;
 
-use ostrel_backend::types::SessionId;
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId};
+use std::num::NonZeroU64;
+
+use ostrel_backend::types::{ReportId, ReportedProgress, SessionId};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::Progress;
 use prost::Message as _;
 
@@ -34,6 +36,13 @@ fn report() -> Progress {
     }
 }
 
+fn reported(id: u64, progress: Progress) -> ReportedProgress {
+    ReportedProgress {
+        id: ReportId::from_nonzero(NonZeroU64::new(id).unwrap()),
+        progress,
+    }
+}
+
 fn text(value: &str) -> Value {
     Value::BulkString(value.as_bytes().to_vec())
 }
@@ -50,15 +59,15 @@ fn internal(error: &BackendError) -> &RedisBackendError {
 }
 
 #[test]
-fn every_entry_is_sent_with_its_attempt_new_home_lease_ttl_and_report() {
+fn every_entry_is_sent_with_its_attempt_new_home_lease_ttl_report_and_report_id() {
     let entries = [
         entry(Duration::from_secs(30)),
         AttemptProgress {
-            progress: Some(report()),
+            progress: Some(reported(5, report())),
             ..entry(Duration::from_millis(1_500))
         },
         AttemptProgress {
-            progress: Some(Progress::default()),
+            progress: Some(reported(18_446_744_073_709_551_615, Progress::default())),
             ..entry(Duration::from_secs(1))
         },
     ];
@@ -74,14 +83,17 @@ fn every_entry_is_sent_with_its_attempt_new_home_lease_ttl_and_report() {
                     .text(30_000_000)
                     .text("0")
                     .bytes(&[])
+                    .text("0")
             )
             .text(1_500_000)
             .text("1")
             .bytes(&report().encode_to_vec())
+            .text("5")
         )
         .text(1_000_000)
         .text("1")
         .bytes(&[])
+        .text("18446744073709551615")
     );
 }
 
@@ -209,4 +221,24 @@ fn a_reply_that_does_not_name_an_entry_or_has_another_count_of_states_is_unexpec
             }
         );
     }
+}
+
+#[test]
+fn a_report_is_sent_without_the_time_the_entry_carried() {
+    let carried = Progress {
+        at: Some(Ts::try_from(9_000_000).unwrap().into()),
+        ..report()
+    };
+    let entries = [AttemptProgress {
+        progress: Some(reported(5, carried)),
+        ..entry(Duration::from_secs(30))
+    }];
+
+    let args = Renewing::new(&entries).unwrap().args();
+
+    let expected = AttemptProgress {
+        progress: Some(reported(5, report())),
+        ..entry(Duration::from_secs(30))
+    };
+    assert_eq!(args, Renewing::new(&[expected]).unwrap().args());
 }

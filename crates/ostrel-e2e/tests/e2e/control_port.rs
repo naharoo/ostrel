@@ -298,8 +298,7 @@ async fn a_call_keeps_the_revision_it_was_admitted_under_while_a_new_one_is_push
 -> Test {
     let cluster = cluster_with(options(2)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
-    let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let raw = cluster.raw_client(0).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-revision");
     let mut running = raw.invoke();

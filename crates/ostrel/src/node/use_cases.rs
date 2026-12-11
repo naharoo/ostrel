@@ -3,19 +3,18 @@
 //! The listeners hold neither the Backend nor the node's configuration: each use case is a function this
 //! module builds from the parts of the node, which live as long as the process.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use ostrel_auth::client::ClientAuth;
 use ostrel_core::admission::AdmissionPipeline;
-use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::attachments::Attachments;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
 use ostrel_edge_grpc::gateway::session::use_cases::{
-    DeclareInvocationTypes, ReopenQueueWatch, ResponderUseCases, Session,
+    CompleteAttempt, DeclareInvocationTypes, NameInstance, ReopenQueueWatch, ResponderUseCases,
+    Session,
 };
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
 
@@ -36,10 +35,10 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
     } = parts;
     CallUseCases {
         admit: Arc::new(move |request| Box::pin(admission.admit(request))),
-        attach: Arc::new(move |party, call_id, timeout, listener| {
+        attach: Arc::new(move |party, call_id, timeout, expected_op, listener| {
             Box::pin(async move {
                 attachments
-                    .attach(&party, call_id, timeout, &listener)
+                    .attach(&party, call_id, timeout, expected_op.as_ref(), &listener)
                     .await
             })
         }),
@@ -105,7 +104,31 @@ fn declaring_types(sessions: &'static ResponderSessions<'static>) -> DeclareInvo
 
 /// The subscriptions a Session asks for again when a registration's queue watch is closed.
 fn reopening_queue_watches(sessions: &'static ResponderSessions<'static>) -> ReopenQueueWatch {
-    Arc::new(move |channels| Box::pin(async move { sessions.reopen_queue_watch(&channels).await }))
+    Arc::new(move |ticket, channels| {
+        Box::pin(async move { sessions.reopen_queue_watch(ticket, &channels).await })
+    })
+}
+
+/// The result a Session reports for one of its attempts, recorded and freed of the capacity the attempt held.
+fn completing_attempts(sessions: &'static ResponderSessions<'static>) -> CompleteAttempt {
+    Arc::new(move |mut session: Session, attempt, reported| {
+        Box::pin(async move {
+            let completed = sessions
+                .complete(
+                    &session.instance,
+                    &mut session.registrations,
+                    &attempt,
+                    reported,
+                )
+                .await;
+            (session, completed)
+        })
+    })
+}
+
+/// The instance of a Session, named when its `Hello` is read.
+fn naming_instances() -> NameInstance {
+    Arc::new(|token| ResponderInstance::new(session_id(), token))
 }
 
 /// Binds every responder use case to the node's Sessions.
@@ -122,21 +145,9 @@ pub fn responder_use_cases(
         authenticate: Arc::new(move |token| {
             let auth = Arc::clone(&authenticating);
             let now = Arc::clone(&authenticating_now);
-            Box::pin(async move {
-                let authenticated = match token {
-                    Some(token) => auth
-                        .validate_access_token(&token, now())
-                        .map_err(Rejection::ClientTokenInvalid)?,
-                    None => auth
-                        .tokenless_client(now())
-                        .ok_or(Rejection::ClientTokenMissing)?,
-                };
-                Ok(SessionToken::new(&authenticated))
-            })
+            Box::pin(async move { SessionToken::authenticate(token.as_deref(), &auth, now()) })
         }),
-        instance: Arc::new(|token, labels: BTreeMap<String, String>| {
-            ResponderInstance::new(session_id(), token, labels)
-        }),
+        instance: naming_instances(),
         renew_token: Arc::new(move |held, renewing_token| {
             let auth = Arc::clone(&renewing);
             let now = Arc::clone(&now);
@@ -199,20 +210,10 @@ pub fn responder_use_cases(
             })
         }),
         types: declaring_types(sessions),
+        time_left: Arc::new(move |claimed| sessions.time_left(claimed)),
         reopen: reopening_queue_watches(sessions),
-        complete: Arc::new(move |mut session: Session, attempt, reported| {
-            Box::pin(async move {
-                let completed = sessions
-                    .complete(
-                        &session.instance,
-                        &mut session.registrations,
-                        &attempt,
-                        reported,
-                    )
-                    .await;
-                (session, completed)
-            })
-        }),
+        draw_report_id: Arc::new(move || sessions.draw_report_id()),
+        complete: completing_attempts(sessions),
     }
 }
 

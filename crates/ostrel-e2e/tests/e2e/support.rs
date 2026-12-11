@@ -3,6 +3,8 @@
 use std::error::Error;
 use std::time::Duration;
 
+use ostrel_core::armed_waits::RETRY_TIMER_KIND;
+use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::metrics;
@@ -105,35 +107,6 @@ pub(crate) async fn cluster_serving_broadcast_with(
         .await?;
     assert_eq!(pushed.status, 200, "{:?}", pushed.body);
     Ok(cluster)
-}
-
-/// Waits until the Backend lists every one of `groups` among the members of `op`, which a Broadcast reads once
-/// when it is dispatched and cannot tell from a group that serves nothing.
-pub(crate) async fn until_groups_serve(
-    cluster: &Cluster,
-    op: &str,
-    groups: &[&str],
-) -> Result<(), Box<dyn Error>> {
-    let mut wanted: Vec<String> = groups.iter().map(|group| (*group).to_owned()).collect();
-    wanted.sort();
-    let seen = std::sync::Mutex::new(String::new());
-    let registered = ostrel_e2e::wait::until("the groups registering", GRACE, || async {
-        let listed = cluster.redis.registered_groups(op).await;
-        if let Ok(mut last) = seen.lock() {
-            *last = format!("{listed:?}");
-        }
-        (listed.ok()? == wanted).then_some(())
-    })
-    .await;
-    if let Err(stalled) = registered {
-        let last = seen
-            .lock()
-            .map_or_else(|_poisoned| String::new(), |last| last.clone());
-        return Err(
-            format!("{stalled}; the Backend lists {last}, and {wanted:?} was wanted").into(),
-        );
-    }
-    Ok(())
 }
 
 /// An `Orders/Move` call that behaves as `behaviour` says.
@@ -270,6 +243,26 @@ pub(crate) async fn accepted(client: &Client, call: Call) -> Result<CallHandle, 
     }
 }
 
+/// That the responder `call` can only reach has claimed, executed and answered it, ending it `OK`: its
+/// registration has made its first claim and its credit came back. It does not say that the node's wake of
+/// waiting calls, which the registration asks for and a separate task serves, has run: a scenario that reads an
+/// absence behind it proves what the Backend refuses (a retry dispatched before it is due is answered stale),
+/// not that the wake left a backing-off call alone. `call` must be one no other live responder serves, and its
+/// order must not be one the scenario counts.
+pub(crate) async fn until_the_responder_served(
+    client: &Client,
+    call: Call,
+) -> Result<(), Box<dyn Error>> {
+    let handle = accepted(client, call).await?;
+    let completion = bounded("the serving call ending", GRACE, handle.result()).await?;
+    match completion {
+        Completion::Response(_) => Ok(()),
+        other @ (Completion::Declared(_) | Completion::Failed(_)) => {
+            Err(format!("the serving call was expected to answer, and ended {other:?}").into())
+        }
+    }
+}
+
 /// The number of the invoice a call ended with, or the error saying how it ended instead.
 pub(crate) fn invoice_of(completion: Completion) -> Result<String, Box<dyn Error>> {
     match completion {
@@ -327,7 +320,7 @@ pub(crate) async fn busy_responder_cluster() -> Result<Busy, Box<dyn Error>> {
     .await?;
     let responder = cluster.responder(1, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("occupying");
     let occupying = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     responder
@@ -528,12 +521,18 @@ async fn branches_of_groups<Out>(
     Ok(frames)
 }
 
+/// Reads until the `Final` frame, each frame with no bound of its own: the caller bounds the whole wait, so
+/// that only one timer decides when it gives up.
 async fn final_after_branches<Out>(
     stream: &mut RawStream<Out, InvokeServerFrame>,
     frames: &mut Vec<BranchResult>,
 ) -> Result<Final, Box<dyn Error>> {
     loop {
-        match stream.next(GRACE).await?.and_then(|frame| frame.frame) {
+        match stream
+            .next_within_the_bound_of_the_caller()
+            .await?
+            .and_then(|frame| frame.frame)
+        {
             Some(invoke_server_frame::Frame::Final(done)) => return Ok(done),
             Some(invoke_server_frame::Frame::Branch(branch)) => frames.push(branch),
             Some(
@@ -659,6 +658,32 @@ pub(crate) async fn until_attempts_ended(
 /// least half of it and at most all of it. The manual clock stands still between the jumps of a scenario, so a
 /// backoff ends only by a jump that passes it.
 pub(crate) const FIRST_BACKOFF: Duration = Duration::from_mins(10);
+/// How far the clock goes to reach the retry timer of a first retry whatever its draw: the longest first backoff
+/// and the grace the timer waits after the instant of its retry.
+pub(crate) const PAST_THE_FIRST_BACKOFF: Duration = FIRST_BACKOFF.saturating_add(RETRY_TIMER_GRACE);
+
+/// Waits until the reaper of retries that are due sleeps on every node, so that the move of the clock that follows
+/// reaches it: a retry that an attempt's timeout scheduled has no timer, and the reaper applies it only for a move
+/// that finds it asleep. The reaper has no grace, so [`FIRST_BACKOFF`], the longest first backoff, reaches it.
+pub(crate) async fn until_the_retry_reapers_sleep(cluster: &Cluster) -> Result<(), Box<dyn Error>> {
+    cluster
+        .until_every_node_asleep(
+            &ostrel_core::armed_waits::reaper_label(ostrel_backend::types::ExpiryKind::RetryDue)
+                .to_string(),
+        )
+        .await?;
+    Ok(())
+}
+
+/// Waits until the retry timers of the cluster are armed and asleep, so that the move of the clock that follows
+/// reaches the timer of every retry that is backing off: a timer that is awake reads the clock after the move and
+/// sleeps past it, and a timer not yet armed is not there to wait for. Call it once the call is backing off.
+pub(crate) async fn until_the_retry_timers_sleep(cluster: &Cluster) -> Result<(), Box<dyn Error>> {
+    cluster
+        .until_instances_asleep_on_some_node(RETRY_TIMER_KIND)
+        .await?;
+    Ok(())
+}
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
 pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
 /// `options` with tokens that no jump of the manual clock reaches, for a scenario that moves the clock by a lease.
@@ -760,4 +785,24 @@ pub(crate) fn not_ready(status: Result<Option<u16>, ostrel_e2e::wait::Stalled>) 
         .ok()
         .filter(|status| *status != Some(200))
         .map(|_not_200| ())
+}
+
+/// Waits until the node `node` has logged `message` with `field` set to `value`.
+pub(crate) async fn until_logged(
+    cluster: &Cluster,
+    node: usize,
+    what: &'static str,
+    message: &str,
+    field: &str,
+    value: &str,
+) -> Result<(), Box<dyn Error>> {
+    ostrel_e2e::wait::until(what, GRACE, || async {
+        cluster
+            .node(node)
+            .logs
+            .says(message, field, value)
+            .then_some(())
+    })
+    .await?;
+    Ok(())
 }

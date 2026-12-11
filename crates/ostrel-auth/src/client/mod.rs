@@ -6,6 +6,7 @@ mod client_auth;
 mod federation;
 mod jwks_cache;
 mod jwks_fetcher;
+mod jwks_warmup;
 mod keygen;
 mod metadata;
 pub(crate) mod random;
@@ -28,12 +29,15 @@ pub use jwks_cache::{
     FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy, JwksRefreshPolicyError, KeySetFetch,
 };
 pub use jwks_fetcher::{HttpJwksFetcher, JwksFetchError, JwksFetcherBuildError, JwksSource};
+pub use jwks_warmup::{
+    FIRST_WARMUP_WAIT, JwksWarmup, MAX_WARMUP_WAIT, RunningWarmup, Wait, WarmupClock,
+};
 pub use keygen::{GeneratedSigningKey, KeygenError, generate_signing_key};
 pub use metadata::{
     AUTHORIZATION_SERVER_METADATA_PATH, AuthorizationServerMetadata, JWKS_PATH,
     OPENID_CONFIGURATION_PATH, TOKEN_ENDPOINT_PATH,
 };
-pub use rate_limit::{RateLimit, RateLimited};
+pub use rate_limit::{RateLimit, RateLimited, TokenLimitsRefused};
 pub use registry::{
     ClientAuthMethod, ClientLookupError, ClientRegistry, ClientRegistryError, RegisteredClient,
 };

@@ -33,7 +33,11 @@ fn queued(calls: &mut CallsState, deadline: Ts) -> NewCall {
     call
 }
 
-fn assignment(number: u32, claimed_at: Ts) -> AttemptRecord {
+fn assignment(number: u32, claimed_at: Ts) -> impl FnOnce(SpanId) -> AttemptRecord {
+    move |span_id| assigned(number, claimed_at, span_id)
+}
+
+fn assigned(number: u32, claimed_at: Ts, span_id: SpanId) -> AttemptRecord {
     AttemptRecord {
         client_id: "client-a".to_owned(),
         attempt: AttemptNumber::try_from(number).unwrap(),
@@ -47,6 +51,7 @@ fn assignment(number: u32, claimed_at: Ts) -> AttemptRecord {
         stopping: None,
         outcome: None,
         ended_at: None,
+        span_id,
     }
 }
 
@@ -79,7 +84,9 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
             cancel: None,
             collect: None,
             branches: vec![BranchRecord {
+                dispatched: Vec::new(),
                 queued_group: None,
+                passed_over: Vec::new(),
                 branch: Branch::Unicast,
                 state: CallState::Admitted,
                 current_attempt: AttemptNumber::FIRST,
@@ -93,6 +100,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
             progress: None,
             outcome: None,
             expires_at: None,
+            span_id: call.span_id,
         })
     );
 }
@@ -238,7 +246,10 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
         (
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec![group("default")],
+                    branches: vec![BranchTarget {
+                        group: group("default"),
+                        span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                    }],
                 },
                 ..to_default.clone()
             },
@@ -248,6 +259,7 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
         (
             DispatchSpec {
                 target: Target::Group {
+                    span_id: crate::state::test_support::span(),
                     branch: Branch::Group(group("default")),
                     group: group("default"),
                 },
@@ -290,6 +302,7 @@ fn a_dispatch_to_the_unassigned_queue_queues_the_call_there() {
     let call = admitted(&mut calls, ts(500));
     let spec = DispatchSpec {
         target: Target::Unassigned {
+            span_id: crate::state::test_support::span(),
             allowed_groups: None,
         },
         ..dispatch_to("default", ts(300))
@@ -362,10 +375,10 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
     calls
         .queue(&call.call_id, &dispatch_to("default", ts(300)))
         .unwrap();
-    let running = assignment(1, ts(40));
+    let running = assigned(1, ts(40), crate::state::test_support::span());
 
     let started = calls
-        .start_attempt(&attempt(call.call_id, 1), running.clone())
+        .start_attempt(&attempt(call.call_id, 1), |_| running.clone())
         .unwrap();
 
     assert_eq!(
@@ -387,6 +400,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
                 declared_errors: Vec::new(),
                 progress_interval: Some(Duration::from_millis(10)),
                 attempt_deadline: Some(ts(20_040)),
+                attempt_span_id: crate::state::test_support::span(),
             },
             attempt_timeout: Some(Duration::from_millis(20)),
             progress_interval: Some(Duration::from_millis(10)),

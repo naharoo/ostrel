@@ -12,7 +12,7 @@ use super::event_stream::{assert_injector_discards, assert_silent, heartbeat};
 use super::events::next_event;
 use super::retrying::{attempt_moved, call_moved, cancel_request, made_again, made_new};
 use super::samples::{
-    claim_request, dispatch_to, earlier, group, later, op, registration, session,
+    branches_to, claim_request, dispatch_to, earlier, group, later, op, registration, session,
 };
 use super::scenarios::{call_outcome, ok_result, queue, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
@@ -340,7 +340,7 @@ async fn a_broadcast_is_cancelled_as_by_its_id<F: BackendFactory>(
             &call.call_id,
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec![group("eu"), group("us")],
+                    branches: branches_to(vec![group("eu"), group("us")]),
                 },
                 collect: Some(CollectRule::All),
                 ..dispatch_to(&group("unused"), call.deadline)
@@ -354,7 +354,11 @@ async fn a_broadcast_is_cancelled_as_by_its_id<F: BackendFactory>(
     let claimed = backend
         .claim_invocations(claim_request(&eu, "eu-claim", 1))
         .await?;
-    assert_eq!(claimed.len(), 1, "the eu responder claims its branch");
+    assert_eq!(
+        claimed.invocations.len(),
+        1,
+        "the eu responder claims its branch"
+    );
 
     let stopped = backend
         .cancel(

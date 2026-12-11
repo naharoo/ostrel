@@ -14,7 +14,9 @@ use prost::Message as _;
 
 use super::contracts::RevisionNumber;
 use super::moved::{Made, Moved};
-use super::opaque_id::{ClaimId, SessionId};
+use super::opaque_id::{ClaimContinuation, ClaimId, SessionId};
+use super::report_id::ReportId;
+use super::span_id::SpanId;
 
 /// Everything `admit` needs to create a call atomically.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +31,33 @@ pub struct NewCall {
     pub dedup: Option<DedupSpec>,
     /// The EXACT-mode quotas that apply to the call.
     pub quotas: Vec<QuotaCheck>,
+    /// The id of the call's span, drawn by the node. A call that is admitted again, or joined by a duplicate,
+    /// keeps the id stored first.
+    pub span_id: SpanId,
+}
+
+impl NewCall {
+    /// Whether `other` is a send of the same admission: everything but the span id, which a send again may draw
+    /// anew and a Backend ignores because the first send's id stands.
+    pub fn is_the_same_call_as(&self, other: &Self) -> bool {
+        let Self {
+            call_id,
+            op,
+            record,
+            deadline,
+            dispatch_grace,
+            dedup,
+            quotas,
+            span_id: _,
+        } = self;
+        *call_id == other.call_id
+            && *op == other.op
+            && *record == other.record
+            && *deadline == other.deadline
+            && *dispatch_grace == other.dispatch_grace
+            && *dedup == other.dedup
+            && *quotas == other.quotas
+    }
 }
 
 /// SHA-256 hashes identifying a call's Dedup Record and the request it was admitted with.
@@ -115,6 +144,7 @@ pub enum Transition {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchSpec {
+    /// Where the invocation is queued, and the id of the span of the attempt it creates.
     pub target: Target,
     /// From `BACKOFF` this must equal the branch's `current_attempt`; otherwise it becomes it.
     pub attempt: AttemptNumber,
@@ -128,13 +158,28 @@ pub struct DispatchSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// The queue of one group. `branch` is [`Branch::Unicast`] for a unicast call, else the branch being retried.
-    Group { branch: Branch, group: GroupName },
+    ///
+    /// `span_id` is the id the node drew for the attempt this dispatch creates: the invocation carries it, the
+    /// claim copies it into the attempt's record, and an attempt that ends unclaimed is read with it.
+    Group {
+        branch: Branch,
+        group: GroupName,
+        span_id: SpanId,
+    },
     /// The op's unassigned queue. With `allowed_groups`, only registrations of those groups may claim it.
     Unassigned {
         allowed_groups: Option<Vec<GroupName>>,
+        span_id: SpanId,
     },
-    /// One branch per group of the Membership snapshot.
-    Broadcast { groups: Vec<GroupName> },
+    /// One branch per group of the Membership snapshot, each with the id of its first attempt's span.
+    Broadcast { branches: Vec<BranchTarget> },
+}
+
+/// A group a Broadcast dispatches a branch to, with the id of the span of the branch's first attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchTarget {
+    pub group: GroupName,
+    pub span_id: SpanId,
 }
 
 /// The Collect Policy of a Broadcast, applied by the Backend as a counting rule over its branches.
@@ -153,6 +198,60 @@ pub struct ClaimRequest {
     pub node_id: NodeId,
     pub max: u32,
     pub lease_ttl: Duration,
+    /// Where the claim before it, which stopped at the bound, left each queue; none for a claim that starts at
+    /// the head of every queue.
+    pub continuation: Option<ClaimContinuation>,
+}
+
+impl ClaimRequest {
+    /// Whether `other` is a send of the same claim.
+    pub fn is_the_same_claim_as(&self, other: &Self) -> bool {
+        let Self {
+            claim_id,
+            reg_id,
+            session_id,
+            node_id,
+            max,
+            lease_ttl,
+            continuation,
+        } = self;
+        *claim_id == other.claim_id
+            && *reg_id == other.reg_id
+            && *session_id == other.session_id
+            && *node_id == other.node_id
+            && *max == other.max
+            && *lease_ttl == other.lease_ttl
+            && *continuation == other.continuation
+    }
+}
+
+/// What a claim answered: the invocations it started, and where each queue was left if it stopped at the bound on
+/// the entries it may pass over in a queue, so that more may be claimable.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Claimed {
+    pub invocations: Vec<Invocation>,
+    /// Present exactly when the claim stopped at the bound: the next claim of the registration that carries it
+    /// goes on from there.
+    pub continuation: Option<ClaimContinuation>,
+    /// Whether the claim passed over a queued invocation that its registration may not take but another
+    /// registration of its group may: one that avoids its Session. An empty queue, an entry whose queue expiry
+    /// has come and an entry only another group may claim are not passed over in this sense.
+    pub passed_over: bool,
+}
+
+impl Claimed {
+    /// A claim that read every queue it needed to and passed over nothing.
+    pub fn complete(invocations: Vec<Invocation>) -> Self {
+        Self {
+            invocations,
+            continuation: None,
+            passed_over: false,
+        }
+    }
+
+    pub fn stopped_at_bound(&self) -> bool {
+        self.continuation.is_some()
+    }
 }
 
 /// One claimed delivery of an attempt to a responder. The `payload`, `metadata` (an encoded `CallMetadata`) and
@@ -179,6 +278,8 @@ pub struct Invocation {
     /// When the attempt times out: its own claim plus the attempt timeout, so a redelivery counts from its claim;
     /// absent without an attempt timeout.
     pub attempt_deadline: Option<Ts>,
+    /// The id of the attempt's span, the one its dispatch carried.
+    pub attempt_span_id: SpanId,
 }
 
 /// What a responder reported for an attempt.
@@ -255,7 +356,11 @@ pub enum Next {
     /// `current_attempt += 1`, `retries += 1`, `BACKOFF`, `RetryDue` at the time.
     RetryAt(Ts),
     /// `current_attempt += 1`, enqueued now in the same group; `redeliveries += 1`, `retries` unchanged.
-    Redeliver { queue_expires_at: Ts },
+    /// `span_id` is the id of the span of the attempt the redelivery creates.
+    Redeliver {
+        queue_expires_at: Ts,
+        span_id: SpanId,
+    },
     /// The attempt stays live but stopping; the branch gets the pending outcome.
     Stop { pending_outcome: Outcome },
     /// The attempt stays live but stopping and becomes non-current: `current_attempt += 1`, `retries += 1`,
@@ -295,7 +400,9 @@ impl Next {
     pub fn time(&self) -> Option<Ts> {
         match self {
             Self::RetryAt(at) | Self::StopAndRetryAt(at) => Some(*at),
-            Self::Redeliver { queue_expires_at } => Some(*queue_expires_at),
+            Self::Redeliver {
+                queue_expires_at, ..
+            } => Some(*queue_expires_at),
             Self::Final | Self::Stop { .. } => None,
         }
     }
@@ -358,6 +465,15 @@ pub enum ResolveReason {
     QueueExpired {
         outcome: Outcome,
     },
+    /// An invocation of a unicast call that no registration of the group whose queue held it claimed before its
+    /// queue expiry, moved to the queue of another group of the same op. No attempt ends: the invocation keeps
+    /// its attempt, its span and the call's deadline, the group it leaves is added to the branch's
+    /// `passed_over`, and `queue_expires_at` is the new queue expiry. It carries `Next::Final`, since nothing
+    /// follows an attempt that has not ended.
+    QueueReselected {
+        group: GroupName,
+        queue_expires_at: Ts,
+    },
     WaitExpired,
     Deadline,
     StopGraceExpired,
@@ -398,7 +514,17 @@ pub struct AttemptProgress {
     pub node_id: NodeId,
     pub lease_ttl: Duration,
     /// Present only for a progress report from the handler; automatic heartbeats carry none.
-    pub progress: Option<Progress>,
+    pub progress: Option<ReportedProgress>,
+}
+
+/// A progress report a heartbeat carries, with the id the node drew for it when it received it from the responder.
+///
+/// The Backend records the report with its own time in `at`, whatever time `progress` carries. An entry whose id
+/// is the one recorded last for its attempt is that report sent again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportedProgress {
+    pub id: ReportId,
+    pub progress: Progress,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,6 +611,8 @@ pub struct CallRecord {
     /// Set once the call is terminal.
     pub outcome: Option<Outcome>,
     pub expires_at: Option<Ts>,
+    /// The id of the call's span, the one its admission carried.
+    pub span_id: SpanId,
 }
 
 /// The `op` is the call's own.
@@ -514,6 +642,31 @@ pub struct BranchRecord {
     /// The group whose queue holds the branch's invocation while it waits to be claimed. `None` once it is
     /// claimed or its queue expiry has ended it, and for an invocation in the op's unassigned queue.
     pub queued_group: Option<GroupName>,
+    /// The groups whose queues held the branch's current invocation until their queue expiry came, and which
+    /// moved it to another group, in the order it left them. Empty for an invocation that was never moved, and
+    /// for each new attempt.
+    pub passed_over: Vec<GroupName>,
+    /// The id of the span of every attempt a dispatch or a redelivery created for the branch, claimed or not, in
+    /// the order of the attempts.
+    pub dispatched: Vec<DispatchedAttempt>,
+}
+
+impl BranchRecord {
+    /// The id of the span of attempt `attempt`: the one its dispatch carried, which an attempt that ended
+    /// unclaimed has only here.
+    pub fn span_id_of(&self, attempt: AttemptNumber) -> Option<SpanId> {
+        self.dispatched
+            .iter()
+            .find(|dispatched| dispatched.attempt == attempt)
+            .map(|dispatched| dispatched.span_id)
+    }
+}
+
+/// An attempt a dispatch or a redelivery created, with the id of its span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DispatchedAttempt {
+    pub attempt: AttemptNumber,
+    pub span_id: SpanId,
 }
 
 /// A claimed attempt.
@@ -523,7 +676,7 @@ pub struct AttemptRecord {
     pub group: GroupName,
     pub reg_id: RegId,
     /// The client that owned the registration when the attempt was claimed; only a registration of that client
-    /// holds the attempt. Empty for an attempt stored before owners were recorded, which no registration holds.
+    /// holds the attempt.
     pub client_id: String,
     pub session_id: SessionId,
     pub node_id: NodeId,
@@ -535,6 +688,8 @@ pub struct AttemptRecord {
     /// Set once the attempt ended, together with `ended_at`.
     pub outcome: Option<Outcome>,
     pub ended_at: Option<Ts>,
+    /// The id of the attempt's span, the one its dispatch carried.
+    pub span_id: SpanId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -22,8 +22,7 @@ local stored = redis.call('HMGET', reg, 'group', 'ops', 'advertised_credits', 'e
 local advertised_credits = capacity
 if stored[1] then
   if tonumber(stored[4]) > now then
-    -- A registration a node wrote before owners were recorded has none, and the first client to re-bind it owns it.
-    if stored[5] and stored[5] ~= client then
+    if stored[5] ~= client then
       return {'other_owner'}
     end
     if stored[1] ~= group or stored[2] ~= ops_json then

@@ -87,7 +87,10 @@ pub trait Backend: Send + Sync + 'static {
         // the number of groups, `collect` with any other target, a branch retried in another group, a branch
         // the call does not have, a unicast or unassigned target for a Broadcast call, a Broadcast or branch
         // target for a unicast call. A Broadcast dispatches once (a second is `Stale`); ADR 0108.
-        // Target::Group{branch, group} | Unassigned{allowed_groups} | Broadcast{groups}
+        // Target::Group{branch, group, span_id} | Unassigned{allowed_groups, span_id} | Broadcast{branches: Vec<BranchTarget{group, span_id}>}
+        // `span_id` is the id of the span of the attempt the dispatch creates, drawn by the node (one for each group of a Broadcast):
+        // the invocation carries it, the claim copies it into the attempt's record, and `BranchRecord.dispatched` lists it for every
+        // attempt, claimed or not; a dispatch sent again is Stale and leaves the id of the first (ADR 0190)
         // from BACKOFF the spec's attempt MUST equal the branch's current_attempt (already advanced by
         // RetryAt/StopAndRetryAt), else the dispatch is Stale; otherwise sets current_attempt = attempt.
         // A dispatch is also Stale at or after the call's deadline by Backend time, which only the deadline handling
@@ -99,8 +102,23 @@ pub trait Backend: Send + Sync + 'static {
         // serving the op (or of `allowed_groups` only, when given) claims from; the attempt runs in the claimer's group
         // `queue_expires_at` beyond MAX_BACKEND_TIME_MICROS (2^53 µs) → Invalid, nothing written (as a deadline and a wait's end)
         // Transition::Applied(Moved) | Stale — a dispatch sent again finds the call queued already: Stale
-    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>>;
-        // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl}
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed>;
+        // ClaimRequest{claim_id, reg_id, session_id, node_id, max: u32, lease_ttl, continuation: Option<ClaimContinuation>}; the attempts the claim
+        // starts take the span ids their invocations were dispatched with. Claimed{invocations, continuation, passed_over}: a claim passes over
+        // (skips, or deletes as stale) at most CLAIM_PASS_BOUND = 256 [SD] entries of each queue it reads, an entry it takes is
+        // never counted, and it says when it stopped at the bound, with a continuation, so that more may be claimable [SD]. One
+        // script is bounded by the queues of the registration times 256 entries passed over [SD]. The Backend keeps no position
+        // of a claim [SD]: a claim reads each queue from its head, or from where the continuation of its request left it, and a
+        // continuation is the opaque text of the adapter naming the registration and the position of each queue read (an entry
+        // that left the queue still places it, by its order) [SD]. The node keeps where the last answered claim of a registration
+        // stopped and passes that continuation in the registration's next claim, in the same turn or the next, so a wake or a poll does
+        // not restart at the head while a chain is unfinished; a claim made with none starts at the head [SD]. A chain ends when a
+        // claim answers no continuation or fills the credits; a claim that fails drops the continuation, and a claim whose answer is
+        // unknown is repeated with its own continuation and goes on from the one it then answers; a turn makes at most
+        // `CLAIM_CHAIN_BOUND` claims [SD]. Within one chain no entry is read twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
+        // the same claim_id with another continuation, or none, is a conflict of the claim id; `passed_over` says whether the claim passed over a queued invocation, not yet past its queue expiry, that only the claim's Session is kept from (`avoid_session`, for a second), which another registration of the group may take, and is false for an empty queue, an expired entry, an entry only another group may claim and an entry a group limit holds back; a replay answers it as the first send did [SD]; a continuation that is garbled, was
+        // handed out for another registration, or names a queue the registration does not serve (an op it does not serve, or
+        // the queue of another group), is Invalid and nothing is written [SD].
         // pops eligible queued invocations of the registration's (op, group) queues and the ops' unassigned
         // queues (respecting an invocation's allowed_groups). An invocation is claimable only if its
         // call/branch is non-terminal, not cancelled, its attempt == the branch's current_attempt, and its
@@ -115,14 +133,14 @@ pub trait Backend: Send + Sync + 'static {
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion>;
         // responder-produced result; rules of §13.5 (first-wins, attempt currency, stopping).
         // `next` = core-computed continuation if this result is a non-final current-attempt outcome:
-        // Next::Final | RetryAt(Ts) | Redeliver{queue_expires_at}; Stop and StopAndRetryAt keep the attempt live and
+        // Next::Final | RetryAt(Ts) | Redeliver{queue_expires_at, span_id}; Stop and StopAndRetryAt keep the attempt live and
         // are Invalid. A winning result is final whatever `next` is; a non-current attempt's result ends only that
         // attempt. Completion::Accepted{is_final: bool, moved: Moved} | AlreadyCompleted | Gone
         // an exact replay returns the original completion with moved.made = Replay
         // Every attempt-ending effect removes the attempt from the group in-flight set and its expiry entries.
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
         // node/reaper-produced outcomes, each with core-computed Next:
-        // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, WaitExpired, Deadline,
+        // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, QueueReselected{group, queue_expires_at}, WaitExpired, Deadline,
         //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, Fail{outcome}}
         //   Fail of an attempt no responder has claimed targets the call and the attempt number the failing party read
         //   (ResolveTarget::Unclaimed): applied only to the current attempt of an ADMITTED, WAITING or BACKOFF call while
@@ -133,19 +151,28 @@ pub trait Backend: Send + Sync + 'static {
         //   WaitExpired targets a call and takes Next::Final: once Backend time has reached its `wait_until` and is
         //   before its deadline, a WAITING call completes NO_RESPONDERS, executed NO; otherwise Stale
         //   QueueExpired carries the core's OVERLOADED or NO_RESPONDERS (§11.5 step 4), so `next` can depend on it
+        //   QueueReselected [SD] targets the attempt of a unicast call whose invocation waits in a group queue and takes Next::Final: once
+        //   Backend time has reached its queue expiry and is before the deadline it moves the invocation to the queue of `group`, as one step,
+        //   adds the group it leaves to the branch's `passed_over`, keeps the attempt, its span, its retries and the deadline, and sets its
+        //   `Queue` entry to `queue_expires_at`; otherwise Stale. A Broadcast branch, the unassigned queue and the group it already waits in are Invalid (ADR 0219)
         //   + target (attempt ref or call/branch)
         //   + Next::{Final, RetryAt, Redeliver{queue_expires_at}, Stop{pending_outcome}, StopAndRetryAt}; which a reason
         //   takes is ADR 0104's table (AttemptLost/Fail of an attempt: Final, RetryAt, Redeliver; QueueExpired,
         //   WaitExpired, Fail of a call: Final, RetryAt for a call that has claimed no attempt; AttemptTimedOut,
-        //   ProgressMissed: Stop, StopAndRetryAt; StopGraceExpired, Deadline: Final); any other pair is Invalid
+        //   ProgressMissed: Stop, StopAndRetryAt; QueueReselected: Final; StopGraceExpired, Deadline: Final); any other pair is Invalid
         // Next::Stop / StopAndRetryAt put a running attempt into stopping (§11.10); a StopGrace entry is added
         // if the call's stored stop_grace is set. Ends of non-current attempts never trigger a retry decision or
         // redelivery; after ANY attempt end, if the branch has a pending outcome and no live attempt remains,
         // the pending outcome becomes final (§11.10 step 5).
+        // A pending outcome a timer set, or the end of another attempt that is no declared error, becomes
+        // DEADLINE_EXCEEDED at the call deadline instant, whichever of the deadline, the end of the stopping attempt
+        // and a cancel reaches it first (§11.10 step 4b) [SD].
         // preconditions checked against the attempt/branch identity; stale → Transition::Stale; applied →
         // Transition::Applied(Moved)
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>>;
         // renews attempt leases, records progress, re-homes session/node; returns RUNNING|CANCEL_REQUESTED{reason}|GONE
+        // the backend records a report with its own time in `at`, whatever time the entry carries [SD]
+        // an entry that carries a report carries its id, drawn once by the node when it received the report from the responder and the same for every send of it; an entry whose id and attempt are those recorded last for its branch is that report sent again: it keeps the first stamp, announces nothing and re-arms nothing, and renews the lease as any heartbeat does. Any other entry with a report is a new report, also one of equal content with another id, one with the same id on the next attempt of the branch and one with the same id on another branch of a Broadcast. Only the last id of a branch is remembered, so a report A, then B, then A again records A anew; no node sends A after B, because a Session keeps a report whose `progress` call may have been applied or was not executed only until its next heartbeat pass is answered, a newer report of the attempt replaces it, or the attempt or the Session ends [SD]
         // a Session renews or re-homes only an attempt it holds: its own, or one claimed through a live registration it holds that belongs to the client the attempt was claimed for; to any other Session the attempt is GONE and nothing changes [SD]
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult>;
         // CancelRequest{reason, by}. No live attempt → queued invocations deleted, COMPLETED(CANCELLED,
@@ -178,9 +205,11 @@ pub trait Backend: Send + Sync + 'static {
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>>;  // MAY trim < from_seq
 
     // ── expiry (§22) ──────────────────────────────────────────────────────
-    async fn claim_expired(&self, kind: ExpiryKind, batch: u32, claim_ttl: Duration) -> Result<Vec<Expired>>;
-        // returns entries with expires_at ≤ now, hiding them for claim_ttl (visibility timeout)
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()>;   // remove without action
+    async fn claim_expired(&self, claim_id: ClaimId, kind: ExpiryKind, batch: u32, claim_ttl: Duration) -> Result<Vec<Expired>>;
+        // returns entries with expires_at ≤ now, hiding them for claim_ttl (visibility timeout); idempotent by claim_id within kind, so a reaper can repeat it after a lost answer
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()>;
+        // gives up a live claim: the entries it still holds are due at once
+    async fn ack_expired(&self, kind: ExpiryKind, claim_id: &ClaimId, ids: &[ExpiryId]) -> Result<()>;   // remove without action, for the claim that holds the entries
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64>;
 
     // ── notifications (§22.4) ─────────────────────────────────────────────
@@ -205,7 +234,11 @@ pub struct NewCall {
     pub call_id: CallId, pub op: OpId, pub record: CallRecordInit,   // everything in §11.7 known at admission
     pub deadline: Ts, pub dispatch_grace: Duration,                  // Dispatch watchdog at admitted_at + dispatch_grace
     pub dedup: Option<DedupSpec>, pub quotas: Vec<QuotaCheck>,
+    pub span_id: SpanId,                                             // the call's span, drawn by the node; stored, never derived
 }
+// SpanId: 8 bytes, never all zero (W3C trace context). CallRecord.span_id, AttemptRecord.span_id and
+// Invocation.attempt_span_id are SpanId: every call has the id its admission carried and every attempt the id of its dispatch.
+// An admission that replays a call, or joins one (a dedup attach or conflict), leaves the id stored first [SD].
 pub struct DedupSpec { pub scope_hash: [u8;32], pub key_hash: [u8;32], pub request_hash: [u8;32] }
 pub enum QuotaCheck {
     Rate { name: String, key_hash: [u8;32], rate_per_second: f64, burst: u32 },
@@ -223,7 +256,7 @@ pub enum Next {
     Final,                                   // final for the branch — unless another attempt is still live, in
                                              // which case it becomes the pending outcome (§11.10 step 4a)
     RetryAt(Ts),                             // attempt ended; current_attempt += 1; retries += 1; BACKOFF; RetryDue
-    Redeliver { queue_expires_at: Ts },      // attempt ended (lease lost); current_attempt += 1 and enqueued now,
+    Redeliver { queue_expires_at: Ts, span_id: SpanId }, // attempt ended (lease lost); current_attempt += 1 and enqueued now,
                                              // same group; redeliveries += 1 (retries unchanged)
     Stop { pending_outcome: Outcome },       // attempt stays live but stopping; branch gets pending outcome
     StopAndRetryAt(Ts),                      // attempt stays live but stopping (non-current); current_attempt += 1;
@@ -238,6 +271,7 @@ pub struct Invocation {
     pub lease_expires_at: Ts,
     pub tenant: String, pub declared_errors: Vec<String>,
     pub progress_interval: Option<Duration>, pub attempt_deadline: Option<Ts> /* its own claim + attempt_timeout */,
+    pub attempt_span_id: SpanId /* the attempt's span, the id its dispatch carried */,
 }
 pub enum ExpiryKind {
     NodeLease, Dispatch, AttemptLease, AttemptTimeout, Progress, StopGrace,
@@ -280,9 +314,10 @@ Transitions that change call state, a transition that ends a branch of a Broadca
 
 ## 19.4 Expiry claiming
 
-- `claim_expired(kind, batch, claim_ttl)` atomically selects up to `batch` entries with `expires_at ≤ now` and re-schedules each to `now + claim_ttl` (hidden while being processed). It returns `Expired{id, kind, subject}`. The kind fixes what the subject is: a node (`NodeLease`), a call (`Dispatch`, `Wait`, `CallDeadline`, `StreamIdle`), a call/branch (`RetryDue`) or an attempt (`AttemptLease`, `AttemptTimeout`, `Progress`, `StopGrace`, and `Queue`, whose invocation is identified by its attempt).
-- The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on). `ack_expired` removes an entry only while the claim that hid it still holds it: an entry a transition moved or created again since the claim (a progress report, the next backoff) is left where that put it, because its subject still needs it (ADR 0123) [SD].
-- A reaper pass starts handling an entry only within half of `claim_ttl` after its claim, by the node's monotonic clock; the entries it has no time left for come due again after the hold, for any node's next pass, neither acknowledged nor lost (ADR 0123) [SD].
+- `claim_expired(claim_id, kind, batch, claim_ttl)` atomically selects up to `batch` entries with `expires_at ≤ now` and re-schedules each to `now + claim_ttl` (hidden while being processed). It returns `Expired{id, kind, subject}`. The kind fixes what the subject is: a node (`NodeLease`), a call (`Dispatch`, `Wait`, `CallDeadline`, `StreamIdle`), a call/branch (`RetryDue`) or an attempt (`AttemptLease`, `AttemptTimeout`, `Progress`, `StopGrace`, and `Queue`, whose invocation is identified by its attempt).
+- `claim_expired(claim_id, kind, batch, claim_ttl)` is the one claim of due entries, and a reaper may repeat and give it up. It is idempotent by `claim_id` within `kind`: while the claim's hold lasts a replay returns the entries the claim still holds (not those acknowledged, removed by their transition, moved, or claimed by another claim since) and changes nothing, so the hold stays where the first claim put it; a claim whose hold has lapsed is no claim and the id claims afresh; a replay with another `batch` or `claim_ttl` is `Invalid` and writes nothing. `release_expired(kind, claim_id)` makes the entries the live claim still holds due at once and forgets the claim; an unknown, lapsed or released claim changes nothing (ADR 0197) [SD].
+- The reaper then performs the corresponding transition (`resolve`, `dispatch`, …), which **removes** the entry atomically as part of the state change; or calls `ack_expired` if the subject no longer needs action (state moved on). `ack_expired(kind, claim_id, ids)` removes an entry only while that claim is the entry's holder, the claim that hid it: an entry a transition moved or created again since the claim (a progress report, the next backoff, a reselection) has no holder and is left where that put it, because its subject still needs it, and so is an entry another claim took after the hold lapsed; an acknowledgement by a claim that is not the holder is `Ok` and changes nothing, as does that of an unknown id or of an entry nobody claimed (ADR 0123, ADR 0197) [SD].
+- A reaper pass starts handling an entry only within half of `claim_ttl` after the claim was first sent, by the node's monotonic clock (a repeat counts from the first send); the entries it has no time left for come due again after the hold, for any node's next pass, neither acknowledged nor lost (ADR 0123) [SD].
 - If a node dies mid-processing, the entry reappears after `claim_ttl` [SD: 30 s] and another node handles it. Transitions are idempotent/stale-checked, so double handling is harmless.
 
 ## 19.5 Errors

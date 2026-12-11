@@ -1,4 +1,6 @@
-use ostrel_backend::types::{CollectRule, DispatchSpec, QueueGroup, SessionId, Target, Transition};
+use ostrel_backend::types::{
+    BranchTarget, CollectRule, DispatchSpec, QueueGroup, SessionId, SpanId, Target, Transition,
+};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, Ts};
 use redis::Value;
@@ -53,12 +55,17 @@ impl From<DispatchError> for BackendError {
 /// What a dispatch asks of a call: one group's queue or the unassigned queue, a branch per group, or one branch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mode {
-    One,
+    One {
+        span_id: SpanId,
+    },
     Every {
-        groups: Vec<GroupName>,
+        branches: Vec<BranchTarget>,
         collect: String,
     },
-    Branch(Branch),
+    Branch {
+        branch: Branch,
+        span_id: SpanId,
+    },
 }
 
 /// The dispatch of a call's attempt, or of a Broadcast's branches, into queues.
@@ -91,8 +98,17 @@ impl Dispatching {
             Target::Group {
                 branch: Branch::Unicast,
                 group,
-            } => (QueueGroup::Group(group.clone()), String::new(), Mode::One),
-            Target::Group { branch, group } => {
+                span_id,
+            } => (
+                QueueGroup::Group(group.clone()),
+                String::new(),
+                Mode::One { span_id: *span_id },
+            ),
+            Target::Group {
+                branch,
+                group,
+                span_id,
+            } => {
                 if *branch != Branch::Group(group.clone()) {
                     return Err(DispatchError::BranchOfOtherGroup {
                         call_id,
@@ -103,26 +119,35 @@ impl Dispatching {
                 (
                     QueueGroup::Group(group.clone()),
                     String::new(),
-                    Mode::Branch(branch.clone()),
+                    Mode::Branch {
+                        branch: branch.clone(),
+                        span_id: *span_id,
+                    },
                 )
             }
-            Target::Broadcast { groups } => {
+            Target::Broadcast { branches } => {
+                let groups: Vec<GroupName> =
+                    branches.iter().map(|branch| branch.group.clone()).collect();
+                let groups = &groups;
                 let collect = every_group(call_id, groups, spec.collect)?;
                 (
                     QueueGroup::Unassigned,
                     String::new(),
                     Mode::Every {
-                        groups: groups.clone(),
+                        branches: branches.clone(),
                         collect,
                     },
                 )
             }
-            Target::Unassigned { allowed_groups } => (
+            Target::Unassigned {
+                allowed_groups,
+                span_id,
+            } => (
                 QueueGroup::Unassigned,
                 allowed_groups
                     .as_deref()
                     .map_or_else(String::new, encode_groups),
-                Mode::One,
+                Mode::One { span_id: *span_id },
             ),
         };
         Ok(Self {
@@ -138,8 +163,8 @@ impl Dispatching {
 
     pub(crate) fn args(&self) -> ScriptArgs {
         let branch = match &self.mode {
-            Mode::Branch(branch) => branch.clone(),
-            Mode::One | Mode::Every { .. } => Branch::Unicast,
+            Mode::Branch { branch, .. } => branch.clone(),
+            Mode::One { .. } | Mode::Every { .. } => Branch::Unicast,
         };
         let args = ScriptArgs::new()
             .text(self.call_id)
@@ -154,12 +179,17 @@ impl Dispatching {
             )
             .text(&self.allowed_groups);
         match &self.mode {
-            Mode::One => args.text("one").text(""),
-            Mode::Branch(_) => args.text("branch").text(""),
-            Mode::Every { groups, collect } => groups.iter().fold(
-                args.text("broadcast").text(collect).text(groups.len()),
-                ScriptArgs::text,
-            ),
+            Mode::One { span_id } => args.text("one").text("").text(span_id),
+            Mode::Branch { span_id, .. } => args.text("branch").text("").text(span_id),
+            Mode::Every { branches, collect } => {
+                let named = branches.iter().fold(
+                    args.text("broadcast").text(collect).text(branches.len()),
+                    |args, branch| args.text(&branch.group),
+                );
+                branches
+                    .iter()
+                    .fold(named, |args, branch| args.text(branch.span_id))
+            }
         }
     }
 

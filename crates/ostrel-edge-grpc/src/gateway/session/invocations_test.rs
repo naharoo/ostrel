@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use ostrel_core::responders::InvocationTypes;
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -10,8 +12,12 @@ use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{CLIENT, attempt_of, forwarded, invocation as claimed, reg_id};
 
 fn delivered(claimed: &Invocation) -> wire::Invocation {
+    delivered_with(claimed, None)
+}
+
+fn delivered_with(claimed: &Invocation, time_left: Option<Duration>) -> wire::Invocation {
     let Some(Frame::Invocation(invocation)) =
-        invocation(claimed, reg_id(), &InvocationTypes::default())
+        invocation(claimed, reg_id(), &InvocationTypes::default(), time_left)
             .expect("the call's own data decodes")
             .frame
     else {
@@ -65,6 +71,7 @@ fn an_invocation_delivers_the_attempt_the_op_and_the_request_of_the_call_it_clai
             response_type: String::new(),
             stream: None,
             reg_id: reg_id().to_string(),
+            time_left: None,
         }
     );
 }
@@ -112,7 +119,7 @@ fn an_invocation_whose_call_forwards_an_unreadable_token_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed, reg_id(), &InvocationTypes::default()),
+        invocation(&claimed, reg_id(), &InvocationTypes::default(), None),
         Err(UnreadableInvocation::ForwardedToken)
     );
 }
@@ -125,7 +132,7 @@ fn an_invocation_whose_calls_custom_metadata_does_not_decode_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed, reg_id(), &InvocationTypes::default()),
+        invocation(&claimed, reg_id(), &InvocationTypes::default(), None),
         Err(UnreadableInvocation::Metadata)
     );
 }
@@ -138,7 +145,7 @@ fn an_invocation_whose_calls_identities_do_not_decode_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed, reg_id(), &InvocationTypes::default()),
+        invocation(&claimed, reg_id(), &InvocationTypes::default(), None),
         Err(UnreadableInvocation::Identities)
     );
 }
@@ -165,7 +172,7 @@ fn an_invocation_delivers_the_declared_errors_of_its_op_in_order() {
 #[test]
 fn an_invocation_delivers_the_progress_interval_its_attempt_must_report_within() {
     let claimed = Invocation {
-        progress_interval: Some(std::time::Duration::from_millis(1_500)),
+        progress_interval: Some(Duration::from_millis(1_500)),
         ..claimed(attempt_of(CallId::generate()))
     };
 
@@ -212,10 +219,14 @@ fn an_invocation_delivers_the_request_and_response_types_it_is_given() {
         request: "acme.orders.v1.CreateOrder".to_owned(),
         response: "acme.orders.v1.Order".to_owned(),
     };
-    let Some(Frame::Invocation(delivered)) =
-        invocation(&claimed(attempt_of(CallId::generate())), reg_id(), &types)
-            .expect("the call's own data decodes")
-            .frame
+    let Some(Frame::Invocation(delivered)) = invocation(
+        &claimed(attempt_of(CallId::generate())),
+        reg_id(),
+        &types,
+        None,
+    )
+    .expect("the call's own data decodes")
+    .frame
     else {
         panic!("an invocation frame");
     };
@@ -235,6 +246,7 @@ fn an_invocation_given_no_types_delivers_empty_ones() {
         &claimed(attempt_of(CallId::generate())),
         reg_id(),
         &InvocationTypes::default(),
+        None,
     )
     .expect("the call's own data decodes")
     .frame
@@ -246,4 +258,37 @@ fn an_invocation_given_no_types_delivers_empty_ones() {
         (delivered.request_type, delivered.response_type),
         (String::new(), String::new())
     );
+}
+
+#[test]
+fn an_invocation_delivers_the_time_its_attempt_has_left() {
+    let claimed = claimed(attempt_of(CallId::generate()));
+
+    assert_eq!(
+        delivered_with(&claimed, Some(Duration::from_millis(7_250))).time_left,
+        Some(prost_types::Duration {
+            seconds: 7,
+            nanos: 250_000_000
+        })
+    );
+}
+
+#[test]
+fn an_invocation_whose_attempt_has_nothing_left_delivers_a_time_of_zero_not_none() {
+    let claimed = claimed(attempt_of(CallId::generate()));
+
+    assert_eq!(
+        delivered_with(&claimed, Some(Duration::ZERO)).time_left,
+        Some(prost_types::Duration {
+            seconds: 0,
+            nanos: 0
+        })
+    );
+}
+
+#[test]
+fn an_invocation_given_no_time_left_leaves_the_field_unset_for_a_peer_that_does_not_know_it() {
+    let claimed = claimed(attempt_of(CallId::generate()));
+
+    assert_eq!(delivered_with(&claimed, None).time_left, None);
 }

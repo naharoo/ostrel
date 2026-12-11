@@ -12,8 +12,8 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use super::broadcast::broadcast_to;
 use super::retrying::{by_id, cancel_request, number, of_attempt, of_call, queue_expired};
 use super::samples::{
-    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, op, registration,
-    session, unicast_attempt,
+    ATTEMPT_LEASE_TTL, attempt_span_id, claim_request, dispatch_to, group, later, new_call, op,
+    registration, session, unicast_attempt,
 };
 use super::scenarios::{app_error, decided, ok_result};
 use super::{
@@ -236,7 +236,7 @@ pub(super) async fn running_reporting_every<B: Backend>(
     let claimed = backend
         .claim_invocations(claim_request(&responder, "claim-billing", 1))
         .await?;
-    if claimed.len() != 1 {
+    if claimed.invocations.len() != 1 {
         return Err(ConformanceError::Setup {
             what: "the responder claims the queued call",
         });
@@ -549,7 +549,7 @@ impl Retrying {
         let claimed = backend
             .claim_invocations(claim_request(&self.elsewhere, "claim-elsewhere", 1))
             .await?;
-        if claimed.len() != 1 {
+        if claimed.invocations.len() != 1 {
             return Err(ConformanceError::Setup {
                 what: "the responder elsewhere claims the retry",
             });
@@ -733,6 +733,7 @@ async fn a_retry_of_a_branch_names_the_call_it_dispatches_again<F: BackendFactor
                 DispatchSpec {
                     attempt: number(2),
                     target: Target::Group {
+                        span_id: attempt_span_id(),
                         branch: Branch::Group(group("eu")),
                         group: group("eu"),
                     },

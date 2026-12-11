@@ -28,7 +28,7 @@ async fn a_dev_node_that_exits_while_it_starts_is_reported_at_once_with_what_it_
 
 #[test]
 fn the_config_of_a_dev_node_binds_loopback_ports_and_names_the_memory_backend() {
-    let yaml = config(ports());
+    let yaml = config(ports(), None);
 
     assert!(yaml.contains("backend:\n  kind: memory\n"), "{yaml}");
     assert!(yaml.contains("bind: 127.0.0.1:7001\n"), "{yaml}");
@@ -38,7 +38,30 @@ fn the_config_of_a_dev_node_binds_loopback_ports_and_names_the_memory_backend() 
 
 #[test]
 fn the_config_of_a_dev_node_loads_as_a_config() {
-    let loaded = ostrel_config::ClusterConfig::from_yaml(&config(ports()));
+    let loaded = ostrel_config::ClusterConfig::from_yaml(&config(ports(), None));
+
+    assert!(loaded.is_ok(), "{loaded:?}");
+}
+
+#[test]
+fn the_config_of_a_dev_node_with_no_op_timeout_sets_no_defaults() {
+    assert!(!config(ports(), None).contains("defaults:"));
+}
+
+#[test]
+fn the_config_of_a_dev_node_with_an_op_timeout_sets_it_for_every_op_in_milliseconds() {
+    let yaml = config(ports(), Some(Duration::from_hours(1)));
+
+    assert!(
+        yaml.contains("defaults:\n  op_policy:\n    timeout: 3600000ms\n"),
+        "{yaml}"
+    );
+}
+
+#[test]
+fn the_config_of_a_dev_node_with_an_op_timeout_loads_as_a_config() {
+    let loaded =
+        ostrel_config::ClusterConfig::from_yaml(&config(ports(), Some(Duration::from_hours(1))));
 
     assert!(loaded.is_ok(), "{loaded:?}");
 }

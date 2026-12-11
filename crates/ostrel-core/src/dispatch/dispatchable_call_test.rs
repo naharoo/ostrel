@@ -74,7 +74,9 @@ fn record(call_id: CallId, policy: Option<PolicySnapshot>) -> CallRecord {
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            dispatched: Vec::new(),
             queued_group: None,
+            passed_over: Vec::new(),
             branch: Branch::Unicast,
             state: CallState::Admitted,
             current_attempt: AttemptNumber::FIRST,
@@ -88,6 +90,7 @@ fn record(call_id: CallId, policy: Option<PolicySnapshot>) -> CallRecord {
         progress: None,
         outcome: None,
         expires_at: None,
+        span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
     }
 }
 
@@ -393,6 +396,7 @@ fn claimed_by(attempt: u32, session: &str) -> AttemptRecord {
         stopping: None,
         outcome: None,
         ended_at: None,
+        span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
     }
 }
 
@@ -483,7 +487,9 @@ fn a_first_attempt_has_no_session_to_avoid() {
 
 fn branch_on(group: &str, current: u32, attempts: Vec<AttemptRecord>) -> BranchRecord {
     BranchRecord {
+        dispatched: Vec::new(),
         queued_group: None,
+        passed_over: Vec::new(),
         branch: Branch::Group(group.parse().expect("the test group name is valid")),
         state: CallState::Backoff,
         current_attempt: AttemptNumber::try_from(current).expect("a test attempt is not zero"),

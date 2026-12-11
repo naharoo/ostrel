@@ -1,6 +1,7 @@
 //! The results of a Broadcast's branches as they stand while the call runs: the branches that ended, with the
 //! response of each `OK`, in the order of the dispatch, until the decision fixes the snapshot `Final` carries.
 
+use crate::conformance::samples::redelivery_until;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -302,9 +303,7 @@ async fn f233_a_redelivered_branch_is_not_read_while_it_is_queued_again<F: Backe
         .complete(
             &fleet.attempt("us", 1),
             app_error(true),
-            Next::Redeliver {
-                queue_expires_at: fleet.call.deadline,
-            },
+            redelivery_until(fleet.call.deadline),
         )
         .await?;
     assert_eq!(
@@ -437,6 +436,7 @@ pub async fn f235_a_call_that_is_not_a_dispatched_broadcast_has_no_ended_branch_
         .claim_invocations(claim_request(&responder, "unicast-claim", 1))
         .await?;
     let attempt = claimed
+        .invocations
         .first()
         .map(|invocation| invocation.attempt_ref.clone())
         .ok_or(ConformanceError::Setup {
@@ -631,6 +631,7 @@ async fn f236_failure_the_core_decided<F: BackendFactory>(
         )
         .await?;
     let mut events = backend.subscribe(&[Channel::Call(id)]).await?;
+    fixture.clock().set(later(conformance_start(), BACKOFF))?;
     let failed = backend
         .resolve(Resolve {
             reason: fail(OutcomeCode::NoResponders, ""),

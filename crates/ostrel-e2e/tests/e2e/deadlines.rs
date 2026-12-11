@@ -67,7 +67,7 @@ async fn a_result_that_arrives_just_before_the_deadline_ends_the_call_ok_and_the
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("before");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -101,7 +101,7 @@ async fn a_result_that_arrives_after_the_deadline_is_recorded_as_the_outcome_and
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("after");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -145,7 +145,7 @@ async fn a_party_that_attached_with_a_shorter_deadline_gets_deadline_exceeded_wh
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("joined");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -191,7 +191,7 @@ async fn a_party_that_attached_with_a_deadline_after_the_calls_keeps_waiting_and
     let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("outliving");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -243,7 +243,7 @@ async fn a_call_whose_handler_holds_for_thirty_minutes_of_cluster_time_ends_ok_w
     let through_relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&through_relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("half-an-hour");
     let handle = accepted(&caller, issue_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -297,7 +297,7 @@ async fn the_deadline_reaches_the_handler_on_another_node_long_before_its_next_h
     let cluster = cluster_with(on_a_manual_clock_with_rare_heartbeats(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("deadline-fast-path");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -331,6 +331,9 @@ async fn the_deadline_reaches_the_handler_on_another_node_long_before_its_next_h
 /// One minute past the fifteen the access tokens of this scenario's cluster last: the node closes the Session of a
 /// responder whose token has expired at its next check.
 const PAST_THE_TOKEN: Duration = Duration::from_mins(16);
+/// A heartbeat interval no wait of a scenario reaches, so that only the heartbeat a resumed Session sends as it
+/// opens can tell a handler that its call ended.
+const HEARTBEAT_OUT_OF_REACH: Duration = Duration::from_mins(30);
 /// How far the clock still has to go from [`PAST_THE_TOKEN`] to pass the deadline of a call given `CALL_TIMEOUT`.
 const REST_OF_THE_DEADLINE: Duration = Duration::from_secs(4 * 60 + 1);
 
@@ -338,13 +341,13 @@ const REST_OF_THE_DEADLINE: Duration = Duration::from_secs(4 * 60 + 1);
 async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_handler_with_the_first_heartbeat_of_the_next_one()
 -> Test {
     let mut options = on_a_manual_clock(3, Duration::from_hours(3));
-    options.timing.heartbeat_interval = HEARTBEAT_THAT_RENEWS;
+    options.timing.heartbeat_interval = HEARTBEAT_OUT_OF_REACH;
     options.extra.options.token_ttl = Some(Duration::from_mins(15));
     let cluster = cluster_with(options).await?;
     let through_relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&through_relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("between-sessions");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     responder
@@ -375,6 +378,84 @@ async fn a_deadline_that_passes_while_the_responder_has_no_session_reaches_its_h
             GRACE + CLOCK_REFRESH,
         )
         .await?;
+    let failure = failed(completion)?;
+    assert_eq!(
+        (failure.code(), failure.executed(), failure.detail_code()),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    responder.release("never").await?;
+    Ok(())
+}
+
+/// How far a skewed responder's wall clock is from the nodes'.
+const AN_HOUR: Duration = Duration::from_hours(1);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_wall_clock_is_an_hour_ahead_serves_a_call_to_its_end() -> Test {
+    let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
+    let mut responder = cluster.responder_clock_ahead(1, "warehouse", 2, AN_HOUR)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let order = Behaviour::GateUnlessStopped("held".to_owned()).order_id("hour-ahead");
+    let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    responder.release("held").await?;
+    let completion = bounded("the result", GRACE, handle.result()).await?;
+
+    assert_eq!(invoice_of(completion)?, invoice_number(&order));
+    responder
+        .event("the handler ending", &format!("finished {order}"), GRACE)
+        .await?;
+    assert!(
+        !responder.has_reported(&format!("cancelled {order}")),
+        "the handler was told to stop before its time was out"
+    );
+    let status = until("the call completed", GRACE, || async {
+        let status = recorded(&cluster, 2, call_id).await.ok()?;
+        (status.state() == WireState::Completed).then_some(status)
+    })
+    .await?;
+    assert_eq!(
+        triple(outcome_of(&status)?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    Ok(())
+}
+
+/// A call timeout the responder counts down in real time. It is the awaited condition itself, not an ordering:
+/// the nodes' clock stands still until the scenario moves it, so only the responder counting the time its node
+/// said was left can stop the handler before then, and the bound on that wait is the time itself and `GRACE` on top of it.
+const A_FEW_SECONDS: Duration = Duration::from_secs(3);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_wall_clock_is_an_hour_behind_has_its_handler_stopped_when_its_time_left_has_passed()
+-> Test {
+    let cluster = cluster_with(on_a_manual_clock(3, Duration::from_hours(3))).await?;
+    let mut responder = cluster.responder_clock_behind(1, "warehouse", 2, AN_HOUR)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let order = Behaviour::AfterCancelled("never".to_owned()).order_id("hour-behind");
+    let handle = accepted(&caller, issue_call(&order, A_FEW_SECONDS)?).await?;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+
+    responder
+        .event(
+            "the handler told to stop by the time its node said was left",
+            &format!("cancelled {order}"),
+            A_FEW_SECONDS + GRACE,
+        )
+        .await?;
+    cluster
+        .advance_clock(A_FEW_SECONDS + Duration::from_secs(1))
+        .await?;
+    let completion = bounded("the deadline", GRACE + CLOCK_REFRESH, handle.result()).await?;
+
     let failure = failed(completion)?;
     assert_eq!(
         (failure.code(), failure.executed(), failure.detail_code()),

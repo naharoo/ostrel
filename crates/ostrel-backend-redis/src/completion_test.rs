@@ -62,6 +62,7 @@ fn a_final_result_is_sent_with_its_attempt_and_what_it_makes_of_it() {
             .text(8)
             .text("final")
             .text("")
+            .text("")
     );
 }
 
@@ -82,24 +83,26 @@ fn a_result_cannot_keep_its_attempt_live() {
 }
 
 #[test]
-fn a_continuation_that_ends_the_attempt_is_sent_with_its_time() {
+fn a_continuation_that_ends_the_attempt_is_sent_with_its_time_and_the_span_id_of_a_redelivery() {
     let attempt = attempt();
     let args_of = |next: &Next| Completing::new(&attempt, &ok(), next).unwrap().args();
-    let with = |kind: &str, at: &str| {
+    let with = |kind: &str, at: &str, span: &str| {
         ReportedResult::parse(&ok())
             .unwrap()
             .push_args(ScriptArgs::new().text(CALL).text("").text(2))
             .text(8)
             .text(kind)
             .text(at)
+            .text(span)
     };
 
-    assert_eq!(args_of(&Next::RetryAt(ts(5))), with("retry", "5"));
+    assert_eq!(args_of(&Next::RetryAt(ts(5))), with("retry", "5", ""));
     assert_eq!(
         args_of(&Next::Redeliver {
+            span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             queue_expires_at: ts(6)
         }),
-        with("redeliver", "6")
+        with("redeliver", "6", "0000000000000001")
     );
 }
 
@@ -333,6 +336,7 @@ fn a_result_is_sent_with_the_size_it_counts_against_the_cache_limit() {
                 .push_args(ScriptArgs::new().text(CALL).text("").text(2))
                 .text(size)
                 .text("final")
+                .text("")
                 .text("")
         );
     }

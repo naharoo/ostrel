@@ -2,21 +2,22 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ostrel_backend::ManualClock;
 use ostrel_backend::types::{
     Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, NodeInfo, Registration,
     SessionId,
 };
-use ostrel_backend::{Clock as _, ManualClock};
 use ostrel_proto::identifiers::{OpId, RegId, Ts};
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::{CREATE, backend_clock, group, op};
+use crate::test_support::{CREATE, backend_clock, group, local_clock, op, until_waiting_on};
 
 /// A node that keeps its lease, with the Backend clock its lease is measured against.
 struct Fixture {
     backend: FakeBackend,
     clock: Arc<ManualClock>,
+    local: Arc<ManualClock>,
     node: NodeInfo,
 }
 
@@ -30,13 +31,14 @@ fn fixture() -> Fixture {
     Fixture {
         backend: FakeBackend::new(Arc::clone(&clock)),
         clock,
+        local: local_clock(),
         node,
     }
 }
 
 impl Fixture {
     fn lease(&self) -> NodeLease<'_> {
-        NodeLease::new(&self.backend, self.node.clone())
+        NodeLease::new(&self.backend, &*self.local, self.node.clone())
     }
 
     fn node_id(&self) -> NodeId {
@@ -201,21 +203,55 @@ async fn a_lease_the_backend_would_not_renew_is_reported() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_held_lease_is_renewed_every_heartbeat_interval() {
-    let fixture = fixture();
+const A_MICROSECOND: Duration = Duration::from_micros(1);
 
-    fixture
-        .lease()
-        .hold(tokio::time::sleep(
-            HEARTBEAT_INTERVAL * 2 + Duration::from_secs(2),
-        ))
-        .await;
+#[tokio::test(start_paused = true)]
+async fn a_held_lease_is_renewed_when_the_clock_reaches_each_heartbeat() {
+    let fixture = fixture();
+    let lease = fixture.lease();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&fixture.local, "the heartbeat").await;
+        let mut seen = vec![heartbeats(&fixture.backend)];
+        fixture
+            .local
+            .advance(
+                HEARTBEAT_INTERVAL
+                    .checked_sub(A_MICROSECOND)
+                    .expect("the interval is longer"),
+            )
+            .expect("in range");
+        seen.push(heartbeats(&fixture.backend));
+        assert_eq!(
+            fixture.local.sleepers(),
+            1,
+            "the heartbeat is still waiting, unwoken"
+        );
+        fixture.local.advance(A_MICROSECOND).expect("in range");
+        until_waiting_on(&fixture.local, "the heartbeat after its renewal").await;
+        seen.push(heartbeats(&fixture.backend));
+        fixture
+            .local
+            .advance(
+                HEARTBEAT_INTERVAL
+                    .checked_sub(A_MICROSECOND)
+                    .expect("the interval is longer"),
+            )
+            .expect("in range");
+        seen.push(heartbeats(&fixture.backend));
+        fixture.local.advance(A_MICROSECOND).expect("in range");
+        until_waiting_on(&fixture.local, "the heartbeat after its second renewal").await;
+        seen.push(heartbeats(&fixture.backend));
+        stop.notify_one();
+        seen
+    };
+
+    let ((), seen) = tokio::join!(lease.hold(stop.notified()), scenario);
 
     assert_eq!(
-        heartbeats(&fixture.backend),
-        3,
-        "at once, so a node that just started is in the cluster, and then every interval"
+        seen,
+        vec![1, 0, 1, 0, 1],
+        "one at once, none a microsecond short of the interval, one at it, and so again"
     );
 }
 
@@ -223,19 +259,41 @@ async fn a_held_lease_is_renewed_every_heartbeat_interval() {
 async fn a_renewal_the_backend_refused_does_not_stop_the_heartbeat() {
     let fixture = fixture();
     fixture.backend.fail(FailingMethod::NodeHeartbeat, 1);
+    let lease = fixture.lease();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&fixture.local, "the heartbeat").await;
+        fixture.local.advance(HEARTBEAT_INTERVAL).expect("in range");
+        until_waiting_on(&fixture.local, "the heartbeat after its renewal").await;
+        stop.notify_one();
+    };
 
-    fixture
-        .lease()
-        .hold(tokio::time::sleep(
-            HEARTBEAT_INTERVAL + Duration::from_secs(1),
-        ))
-        .await;
+    tokio::join!(lease.hold(stop.notified()), scenario);
 
     assert_eq!(heartbeats(&fixture.backend), 2);
     assert_eq!(
         fixture.live_nodes().await,
         vec![fixture.node.clone()],
         "the lease outlives two missed heartbeats, so the next renewal is in time"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_while_the_heartbeat_waits_ends_it_without_another_renewal() {
+    let fixture = fixture();
+    let lease = fixture.lease();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&fixture.local, "the heartbeat").await;
+        stop.notify_one();
+    };
+
+    tokio::join!(lease.hold(stop.notified()), scenario);
+
+    assert_eq!(
+        heartbeats(&fixture.backend),
+        1,
+        "only the renewal at the start"
     );
 }
 
@@ -249,9 +307,13 @@ async fn the_lease_of_a_node_that_stopped_heartbeating_is_acknowledged() {
         .expect("the fake Backend takes the heartbeat");
     fixture.advance(LEASE_TTL);
     let (entry, _) = fixture.entry().expect("the lease is claimable");
+    let claim = fixture.backend.claimed_by_a_reaper(
+        ExpiryKind::NodeLease,
+        &ExpirySubject::Node(fixture.node_id()),
+    );
     fixture.backend.take_calls();
 
-    node_lost(&fixture.backend, &entry, fixture.node_id())
+    node_lost(&fixture.backend, &entry, &claim, fixture.node_id())
         .await
         .expect("the lease of a lost node is handled");
 
@@ -279,9 +341,14 @@ async fn the_registrations_of_a_lost_node_are_left_to_their_own_leases() {
     fixture.advance(LEASE_TTL);
     let (entry, _) = fixture.entry().expect("the lease is claimable");
 
-    node_lost(&fixture.backend, &entry, fixture.node_id())
-        .await
-        .expect("the lease of a lost node is handled");
+    node_lost(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        fixture.node_id(),
+    )
+    .await
+    .expect("the lease of a lost node is handled");
 
     assert!(
         fixture.backend.registration(&reg_id).is_some(),
@@ -313,7 +380,13 @@ async fn a_lease_the_backend_would_not_acknowledge_is_reported() {
     let entry = ExpiryId::try_from("n_gone").expect("the test entry id is not empty");
     fixture.backend.fail(FailingMethod::AckExpired, 1);
 
-    let failed = node_lost(&fixture.backend, &entry, fixture.node_id()).await;
+    let failed = node_lost(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        fixture.node_id(),
+    )
+    .await;
 
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),

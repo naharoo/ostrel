@@ -21,7 +21,7 @@ use ostrel_registry::op_policy::{ClusterPolicy, EffectiveOpPolicy};
 use super::credits::SessionRegistrations;
 use super::responder_contract::{ResponderContract, ResponderContractError};
 use super::serve_rule::{ServeDenied, authorize_serve};
-use super::settings::{Capacity, CapacityError};
+use super::settings::{Capacity, CapacityError, InstanceLabelsError};
 use crate::supported_semantics::{UnsupportedFeature, check_supported_semantics};
 
 /// A `Register` frame as the core takes it, with every value still as the responder wrote it.
@@ -36,6 +36,8 @@ pub struct RegistrationRequest {
     /// The canonical descriptor set of the contract the ops belong to, as the responder's codegen embedded it.
     pub descriptor_set: Vec<u8>,
     pub descriptor_hash: String,
+    /// The labels the registration declares, which are all it has.
+    pub labels: BTreeMap<String, String>,
 }
 
 /// A `Register` the node accepted, with every value parsed once.
@@ -112,6 +114,8 @@ pub enum RegisterRefused {
     RegIdTaken {
         reg_id: RegId,
     },
+    /// The labels the registration declares break a bound an instance is held to.
+    Labels(InstanceLabelsError),
 }
 
 impl RegisterRefused {
@@ -124,6 +128,7 @@ impl RegisterRefused {
             | Self::OpNotAnOpId { .. }
             | Self::TwoContracts { .. }
             | Self::Capacity(_)
+            | Self::Labels(_)
             | Self::TooManyRegistrations { .. } => RejectReason::InvalidArgument,
             Self::UnknownContract { .. } => RejectReason::NotFound,
             Self::OpInvalid { .. } | Self::LatestUnreadable(_) => RejectReason::PolicyInvalid,
@@ -168,6 +173,7 @@ impl RegisterRefused {
                 "registration {reg_id} is live and belongs to another client or defines another group or other ops, and only its owner re-binds it as it was defined"
             )],
             Self::Capacity(error) => vec![error.to_string()],
+            Self::Labels(error) => vec![error.to_string()],
             Self::TooManyRegistrations { held, max } => vec![format!(
                 "the Session holds {held} registrations, and responders.max_registrations_per_session allows {max}"
             )],

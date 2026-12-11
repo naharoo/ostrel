@@ -133,7 +133,8 @@ impl<'c> Admitting<'c> {
             &self.quotas,
             args.text(&self.group_limits)
                 .text(dispatch)
-                .text(i32::from(self.exchange_pattern)),
+                .text(i32::from(self.exchange_pattern))
+                .text(self.call.span_id),
         )
     }
 

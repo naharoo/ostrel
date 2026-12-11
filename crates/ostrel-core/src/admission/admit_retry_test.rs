@@ -89,6 +89,7 @@ fn new_call() -> NewCall {
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
+        span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
     }
 }
 

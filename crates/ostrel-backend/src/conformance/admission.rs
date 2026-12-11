@@ -11,13 +11,30 @@ use super::samples::{
 };
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    Admission, BranchRecord, CallRecord, CallState, Channel, Event, ExpiryKind, ExpirySubject,
-    Made, NewCall, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    Admission, BranchRecord, CallRecord, CallState, Channel, ClaimId, Event, ExpiryKind,
+    ExpirySubject, Made, NewCall, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use crate::{Backend, BackendError};
 
 const CLAIM_TTL: Duration = Duration::from_secs(30);
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
+
+/// The one unicast branch of a call as `admit` stores it, not dispatched yet.
+fn admitted_branch() -> BranchRecord {
+    BranchRecord {
+        dispatched: Vec::new(),
+        branch: Branch::Unicast,
+        state: CallState::Admitted,
+        current_attempt: AttemptNumber::FIRST,
+        retries: 0,
+        redeliveries: 0,
+        pending_outcome: None,
+        outcome: None,
+        attempts: Vec::new(),
+        queued_group: None,
+        passed_over: Vec::new(),
+    }
+}
 
 /// A call as `admit` stores it: `ADMITTED`, with its one unicast branch not dispatched yet.
 fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
@@ -30,21 +47,12 @@ fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
         state: CallState::Admitted,
         cancel: None,
         collect: None,
-        branches: vec![BranchRecord {
-            branch: Branch::Unicast,
-            state: CallState::Admitted,
-            current_attempt: AttemptNumber::FIRST,
-            retries: 0,
-            redeliveries: 0,
-            pending_outcome: None,
-            outcome: None,
-            attempts: Vec::new(),
-            queued_group: None,
-        }],
+        branches: vec![admitted_branch()],
         decided_outcome: None,
         progress: None,
         outcome: None,
         expires_at: None,
+        span_id: call.span_id,
     }
 }
 
@@ -93,7 +101,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -103,7 +111,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(ExpiryKind::Dispatch, ExpirySubject::Call(call.call_id))],
@@ -116,7 +124,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::CallDeadline, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -126,7 +134,7 @@ pub async fn f17_admit_creates_an_admitted_call_with_its_dispatch_and_call_deadl
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::CallDeadline, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(ExpiryKind::CallDeadline, ExpirySubject::Call(call.call_id))],
@@ -200,7 +208,7 @@ pub async fn f72_admit_replayed_by_call_id_returns_the_same_admission<F: Backend
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(
@@ -260,15 +268,9 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
             state: CallState::Completed,
             outcome: Some(deadline_exceeded.clone()),
             branches: vec![BranchRecord {
-                branch: Branch::Unicast,
                 state: CallState::Completed,
-                current_attempt: AttemptNumber::FIRST,
-                retries: 0,
-                redeliveries: 0,
-                pending_outcome: None,
                 outcome: Some(deadline_exceeded),
-                attempts: Vec::new(),
-                queued_group: None,
+                ..admitted_branch()
             }],
             expires_at: Some(later(call.deadline, RESULT_RETENTION)),
             ..admitted_record(&call, conformance_start())
@@ -301,7 +303,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -310,7 +312,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::CallDeadline, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::CallDeadline, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),

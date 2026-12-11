@@ -135,6 +135,7 @@ message AttachHeader {
   google.protobuf.Duration timeout = 2;               // attachment deadline (tightened to op timeout)
   TraceContext trace = 3;
   string on_behalf_of = 4;                            // optional (§17.4); the creating client may always attach
+  string expected_op = 5;                             // optional: the op the party expects the call to be of; empty expects none
 }
 
 message CancelRequest {
@@ -184,7 +185,8 @@ message Hello {
   string sdk_version = 2;                // semver
   string protocol = 3;                   // "ostrel.gateway.v1"
   repeated string capabilities = 4;      // §30.9
-  map<string, string> instance_labels = 5;
+  reserved 5;
+  reserved "instance_labels";
   Resume resume = 6;
 }
 message Resume { string previous_session_id = 1; repeated Register registrations = 2; repeated AttemptRef in_flight = 3; }
@@ -196,6 +198,7 @@ message Register {
   uint32 capacity = 5;
   bytes descriptor_set = 6;              // canonical FileDescriptorSet of the ONE contract all `ops` belong to
   string descriptor_hash = 7;
+  map<string, string> labels = 8;        // the labels of this registration, and the only place labels travel
 }
 message Deregister { string reg_id = 1; }
 message GrantInvocations { string reg_id = 1; uint32 n = 2; }   // additive
@@ -279,6 +282,7 @@ message Invocation {
   string response_type = 21;                         // fully-qualified response message type
   StreamLimits stream = 22;                          // streaming ops only
   string reg_id = 23;                                // the registration the attempt was claimed through
+  google.protobuf.Duration time_left = 24;           // what the attempt has left when the node hands this frame to the connection; unset where the node could not read Backend time
 }
 message StreamLimits { uint32 window_items = 1; uint64 window_bytes = 2; uint64 max_item_bytes = 3; uint64 max_items = 4; }
 message Identity { string id = 1; google.protobuf.Struct attributes = 2; map<string, string> labels = 3; }
@@ -298,15 +302,16 @@ message GoAway { string reason = 1; google.protobuf.Duration reconnect_after = 2
 
 ## 23.3 Frame rules
 
-1. `Invoke`: the first client frame MUST be `header`. For `REQUEST_RESPONSE` the payload MUST be in the header. The node replies `Accepted` (or `Final` for REJECTED/THROTTLED/IDEMPOTENCY_CONFLICT/RESULT_EXPIRED, and for the admission ends [§11.1](11-call-lifecycle.md) names: UNAVAILABLE and INTERNAL). For `REQUEST_RESPONSE`, the client may then only send `cancel` or `detach`; any other frame → stream error `INVALID_ARGUMENT`.
+1. `Invoke`: the first client frame MUST be `header`. For `REQUEST_RESPONSE` the payload MUST be in the header. The node replies `Accepted` (or `Final` for REJECTED/THROTTLED/IDEMPOTENCY_CONFLICT/RESULT_EXPIRED, and for the admission ends [§11.1](11-call-lifecycle.md) names: UNAVAILABLE and INTERNAL). For `REQUEST_RESPONSE`, the client may then only send `cancel` or `detach`; any other frame → stream error `INVALID_ARGUMENT`. The `Accepted` of a caller that joined a call by its idempotency key carries the values of the call it joined ([§14.5](14-idempotency-dedup.md)).
 2. Items carry contiguous `seq` from 1 per direction (if `CallHeader.payload` is present for `STREAM_REQUEST`/`CHANNEL`, it is item 1). The node assigns nothing; SDKs number items.
 3. Credits are additive. The node never sends more items than granted (items and bytes). Initial grants: caller → node via `CallHeader.initial_credits` (default policy `window_items`/`window_bytes`); node → caller (`Credits`) mirrors the responder's grants.
 4. `Final` is always the last server frame; the server then completes the RPC with status OK.
 5. Custom metadata (`CallHeader.metadata`): keys lowercase, MUST start with one of `metadata.allowed_prefixes`, ≤ `metadata.max_entries`, total ≤ `metadata.max_total_bytes`; forwarded unchanged to responders in `Invocation.metadata`. Ostrel-reserved names never forwarded: `authorization`, `ostrel-*`, `grpc-*`, `traceparent`, `tracestate`, `baggage`.
-6. `Session`: first client frame MUST be `hello`; until `welcome`, no other frames. Multiple `register` frames allowed. The node sends `invocation` only for registrations with credits. `result` for an attempt not owned by this session's registrations (and not resumed) → `ResultAck{accepted:false}`. Each `invocation` names the registration it was claimed through in `reg_id`, and the contract's own request and response message types in `request_type` and `response_type`. A node answers `drain` with `drained` only on a Session whose `hello` lists `drain_ack`: once it reads `drain` it starts no new claim for that Session (a claim it began before it whose answer is unknown is repeated within the claim replay window, and what such a repeat returns is sent before `drained`) [SD], it sends every invocation it had claimed for the Session before it sends `drained`, and no `invocation` follows `drained`. A claim whose answer is unknown (the Backend lost it, or failed it in a way that does not say it took nothing) may have claimed invocations: the node repeats that claim as it was made, at the cadence of its claim tick, also when the registration it was made for was given up in the meantime, sends what it returns, and sends `drained` once every claim of the Session is answered, or given up when the Backend can no longer replay it, which is 60 s after its first try [SD]. From `drain` on, on every Session, the node advertises no credits for its registrations, a `grant` adds none, and a `register` is refused: the Session is closed with `INVALID_ARGUMENT` [SD]. A node sends `branch` frames only to a caller that lists `broadcast`, and `progress` frames only to one that lists `progress`. An `Invocation` can name a `reg_id` the responder has already given up (the Backend still held that registration when a repeated claim returned it): the node may send it, and the responder answers it as an invocation it cannot serve, which the SDK does by failing that attempt with an error that names the `reg_id`. [SD]
+6. `Session`: first client frame MUST be `hello`; until `welcome`, no other frames. Multiple `register` frames allowed. The node sends `invocation` only for registrations with credits. `result` for an attempt not owned by this session's registrations (and not resumed) → `ResultAck{accepted:false}`. Each `invocation` names the registration it was claimed through in `reg_id`, and the contract's own request and response message types in `request_type` and `response_type`. A node answers `drain` with `drained` only on a Session whose `hello` lists `drain_ack`: once it reads `drain` it starts no new claim for that Session (a claim it began before it whose answer is unknown is repeated within the claim replay window, and what such a repeat returns is sent before `drained`) [SD], it sends every invocation it had claimed for the Session before it sends `drained`, and no `invocation` follows `drained`. A claim whose answer is unknown (the Backend lost it, or failed it in a way that does not say it took nothing) may have claimed invocations: the node repeats that claim as it was made, at the cadence of its claim tick, also when the registration it was made for was given up in the meantime, sends what it returns, and sends `drained` once every claim of the Session is answered, or given up when the Backend can no longer replay it, which is 60 s after its first try [SD]. From `drain` on, on every Session, the node advertises no credits for its registrations, a `grant` adds none, and a `register` is refused: the Session is closed with `INVALID_ARGUMENT` [SD]. A node sends `branch` frames only to a caller that lists `broadcast`, and `progress` frames only to one that lists `progress`. A registration has the `labels` its `Register` declares and no other: a `Register` that breaks the bounds of an instance's labels is refused alone with `INVALID_ARGUMENT` [SD]. A node sends `time_left` in every `Invocation`: what the attempt has left when the node hands the frame to the connection, computed from the earlier of the call's deadline and the attempt's own and the node's clock, never negative (zero where that instant has come) and read after the node has waited for room in the stream, and unset where the node could not read its Backend's time [SD]. A responder stops the handler when that time has passed on its monotonic clock, counted from when it reads the frame, and never reads its wall clock for a stop; an invocation without it has no stop of the responder's own, and the node's stop notice ends the handler; `deadline` and `attempt_deadline` stay for display [SD]. An `Invocation` can name a `reg_id` the responder has already given up (the Backend still held that registration when a repeated claim returned it): the node may send it, and the responder answers it as an invocation it cannot serve, which the SDK does by failing that attempt with an error that names the `reg_id`. [SD]
 7. Keepalive: HTTP/2 PING both ways ([§6.6](06-deployment-runtime.md)). Session heartbeats are independent of PINGs.
 8. Max message size: listener default 32 MiB [SD] (≥ caps + framing).
 9. Connections: a node sets `TCP_NODELAY` on every connection a listener accepts (data, control and ops), so that a small frame is sent at once and not held back for the acknowledgement of the one before it; there is no configuration key for it [SD].
+10. Concurrent streams: a data listener advertises its `max_concurrent_streams_per_connection` in the HTTP/2 SETTINGS of every connection it accepts, and refuses a stream past it with the HTTP/2 reset `REFUSED_STREAM` before any frame of that stream is read, so a request so refused was never written and may be sent again; the streams of one connection do not count against another. The control and ops ports have no such key and advertise a fixed limit of 100 concurrent streams per connection [SD], because the ops port takes connections with no client authentication, and a connection to it must not hold an unbounded number of streams.
 
 ## 23.4 Session invocation mapping
 

@@ -2,7 +2,9 @@
 //! on, the clock their tokens are read against, and a use case of the call lifecycle for each one that
 //! answers what the test programmed and remembers what it was asked.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
@@ -26,11 +28,11 @@ use ostrel_core::cancellation::{
 };
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendError, Capacity, GivenUpClaim, InstanceLabelsError,
-    Invocation, InvocationTypes, LeaseState, PendingClaim, QueueWatch, RegisterError, Registered,
-    RegistrationError, RegistrationRequest, Reopened, ReportedResult, ResponderInstance,
+    AttemptHeartbeat, AttemptState, BackendError, Capacity, ClaimContinuation, GivenUpClaim,
+    HandFedWakes, Invocation, InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered,
+    RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance,
     ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    Unauthenticated,
+    SpanId, Unauthenticated,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -57,14 +59,17 @@ use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
     AuthenticateSession, ClaimInvocations, CompleteAttempt, DeclareInvocationTypes,
-    Deregister as DeregisterUseCase, NameInstance, RebindAttempts, Register as RegisterUseCase,
-    RenewRegistrations, RenewSessionToken, ReopenQueueWatch, ResponderUseCases,
-    Resume as ResumeUseCase, Session, StoppedAttempt,
+    Deregister as DeregisterUseCase, DrawReportId, NameInstance, RebindAttempts,
+    Register as RegisterUseCase, RenewRegistrations, RenewSessionToken, ReopenQueueWatch,
+    ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
-    CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
+    AttachToCall, CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress,
+    RequestCancelOnListener, WatchCall,
 };
+use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
+use ostrel_core::responders::time_left::time_left;
 
 /// The Client every fixture authenticates as.
 pub(crate) const CLIENT: &str = "legacy-batch";
@@ -197,6 +202,10 @@ pub(crate) fn calling_client() -> Caller {
 }
 
 /// An instant 30 seconds into the fixtures' Backend time.
+fn thirty_seconds_before_the_deadline() -> Ts {
+    Ts::try_from(deadline().unix_micros() - 30_000_000).expect("the instant is valid")
+}
+
 pub(crate) fn deadline() -> Ts {
     Ts::try_from(1_800_000_030_000_000).expect("an instant")
 }
@@ -252,16 +261,9 @@ pub(crate) fn session_terms() -> SessionTerms {
     }
 }
 
-/// The responder instance of the fixtures' Session, with no instance labels.
+/// The responder instance of the fixtures' Session.
 pub(crate) fn responder_instance() -> ResponderInstance {
-    instance_of(session_token(), BTreeMap::new()).expect("the fixture carries no labels")
-}
-
-fn instance_of(
-    token: SessionToken,
-    labels: BTreeMap<String, String>,
-) -> Result<ResponderInstance, InstanceLabelsError> {
-    ResponderInstance::new(session_id(), token, labels)
+    ResponderInstance::new(session_id(), session_token())
 }
 
 fn session_id() -> SessionId {
@@ -276,11 +278,17 @@ pub(crate) fn reg_id() -> RegId {
 
 /// A registration the Backend holds, with one op and room for two invocations.
 pub(crate) fn registered() -> Registered {
+    registered_with_room_for(2)
+}
+
+/// A registration the Backend holds, with one op and room for `invocations` of them.
+pub(crate) fn registered_with_room_for(invocations: u32) -> Registered {
     Registered {
         reg_id: reg_id(),
         group: "orders".parse().expect("a group name"),
         ops: vec!["acme.orders.v1.Orders/Create".parse().expect("an op id")],
-        capacity: Capacity::new(2, &CapsConfig::default()).expect("a capacity within the caps"),
+        capacity: Capacity::new(invocations, &CapsConfig::default())
+            .expect("a capacity within the caps"),
         lease_expires_at: deadline(),
     }
 }
@@ -308,7 +316,7 @@ pub(crate) fn forwarded(user: Option<Identity>, token: Vec<u8>) -> Bytes {
     .into()
 }
 
-/// A `Hello` of the fixtures' SDK, with one instance label and no resume.
+/// A `Hello` of the fixtures' SDK, with no resume.
 pub(crate) fn hello() -> SessionClientFrame {
     hello_of(None)
 }
@@ -335,9 +343,6 @@ fn hello_of(resume: Option<Resume>) -> SessionClientFrame {
         sdk_version: "1.9.0".to_owned(),
         protocol: "ostrel.gateway.v1".to_owned(),
         capabilities: vec!["resume".to_owned()],
-        instance_labels: [("zone".to_owned(), "eu-west-1a".to_owned())]
-            .into_iter()
-            .collect(),
         resume,
     }))
 }
@@ -367,6 +372,7 @@ pub(crate) fn register() -> Register {
         capacity: 2,
         descriptor_set: b"the contract".to_vec(),
         descriptor_hash: "sha256:abc".to_owned(),
+        labels: HashMap::new(),
     }
 }
 
@@ -398,6 +404,7 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
         declared_errors: Vec::new(),
         progress_interval: None,
         attempt_deadline: None,
+        attempt_span_id: SpanId::from_nonzero(NonZeroU64::MIN),
     }
 }
 
@@ -414,6 +421,10 @@ pub(crate) fn ok_outcome() -> Outcome {
 /// What the fake use cases answer, in the order they are asked.
 #[derive(Default)]
 struct Programmed {
+    /// The instant this node reads when it tells what an attempt has left; thirty seconds before the deadline
+    /// of the invocations below until a test sets it.
+    now: Option<Ts>,
+    time_unreadable: bool,
     admits: VecDeque<Result<AdmittedCall, AdmissionError>>,
     attaches: VecDeque<Result<Attached, CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
@@ -431,17 +442,23 @@ struct Programmed {
     renewals: VecDeque<Result<Vec<(RegId, LeaseState)>, BackendError>>,
     rebindings: VecDeque<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>,
     claims: VecDeque<Result<Vec<Invocation>, RegistrationError>>,
+    /// Where each answer in `claims` stopped, in step with it.
+    claims_stopped_at: VecDeque<Option<ClaimContinuation>>,
     completions: VecDeque<Result<(), ResultRefused>>,
     type_names: BTreeMap<OpId, InvocationTypes>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
     claim_gate: Option<Arc<tokio::sync::Semaphore>>,
-    queue_wakes: BTreeMap<RegId, QueueWatch>,
+    /// The registrations that get a queue watch when the node accepts them, with the group and op it watches.
+    watched: BTreeMap<RegId, (GroupName, OpId)>,
+    /// Those whose reopen is answered with the feed the node's wakes give, unless an answer was programmed.
+    hub_fed: BTreeSet<RegId>,
     reopens: VecDeque<Reopened>,
     reopen_gate: Option<Arc<tokio::sync::Semaphore>>,
     reopen_entered: Option<Arc<tokio::sync::Notify>>,
     reopen_panics: usize,
+    authentication_gate: Option<(Arc<tokio::sync::Semaphore>, Arc<tokio::sync::Notify>)>,
 }
 
 /// What the fake use cases were asked, in the order they were asked.
@@ -450,7 +467,7 @@ pub(crate) struct Asked {
     /// The claims the node gave up, in order.
     pub(crate) given_up: Vec<GivenUpClaim>,
     pub(crate) admitted: Vec<AdmissionRequest>,
-    pub(crate) attached: Vec<(String, CallId, Option<Duration>)>,
+    pub(crate) attached: Vec<(String, CallId, Option<Duration>, Option<OpId>)>,
     pub(crate) polled: Vec<Attachment>,
     /// The attachment and the groups already given of each poll that also reads branches, in order.
     pub(crate) branch_polled: Vec<(Attachment, BTreeSet<String>)>,
@@ -466,7 +483,7 @@ pub(crate) struct Asked {
     /// The channels of each reopen of a queue watch the Session asked for, in order.
     pub(crate) reopened: Vec<Vec<ostrel_core::responders::BackendChannel>>,
     pub(crate) authenticated: Vec<String>,
-    pub(crate) named: Vec<BTreeMap<String, String>>,
+    pub(crate) named: usize,
     pub(crate) token_renewals: Vec<String>,
     pub(crate) registered: Vec<RegistrationRequest>,
     pub(crate) resumed: Vec<ResumeRequest>,
@@ -476,6 +493,8 @@ pub(crate) struct Asked {
     pub(crate) advertised: Vec<Vec<(RegId, u32)>>,
     pub(crate) rebound: Vec<Vec<AttemptHeartbeat>>,
     pub(crate) claimed: Vec<RegId>,
+    /// The registrations a reopen gave the feed of the node's wakes, in order.
+    pub(crate) fed: Vec<RegId>,
     /// The claim each of those was, as the Session's registrations numbered it: none while the registration had
     /// no credit and no unanswered claim to make.
     pub(crate) claims: Vec<(RegId, Option<PendingClaim>)>,
@@ -528,8 +547,13 @@ pub(crate) struct FakeNode {
     asked: Arc<Mutex<Asked>>,
     drain: Arc<Drain>,
     stops: StopNotices,
+    wakes: Arc<HandFedWakes>,
+    asked_something: Arc<tokio::sync::Notify>,
+    times_read: Arc<tokio::sync::watch::Sender<usize>>,
     keepalive_interval: Duration,
     claim_interval: Duration,
+    waits: Waits,
+    first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
 }
 
 impl Default for FakeNode {
@@ -539,10 +563,15 @@ impl Default for FakeNode {
             asked: Arc::default(),
             drain: Arc::new(Drain::new()),
             stops: StopNotices::new(),
+            wakes: Arc::new(HandFedWakes::new()),
+            asked_something: Arc::new(tokio::sync::Notify::new()),
+            times_read: Arc::new(tokio::sync::watch::channel(0).0),
             keepalive_interval: HousekeepingConfig::default()
                 .invoke_keepalive_interval
                 .as_duration(),
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
+            waits: Waits::on_runtime(),
+            first_reading: Arc::default(),
         }
     }
 }
@@ -550,6 +579,14 @@ impl Default for FakeNode {
 impl FakeNode {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// The reading the claims of this node are timed by: the runtime's time since this node's first reading,
+    /// which a test on the paused runtime moves.
+    fn runtime_reading(&self) -> Duration {
+        self.first_reading
+            .get_or_init(tokio::time::Instant::now)
+            .elapsed()
     }
 
     /// A node whose open call streams carry a `Keepalive` every `interval`.
@@ -679,44 +716,77 @@ impl FakeNode {
         CallChanges(changes)
     }
 
-    /// The registration `reg_id`, once the node accepts it, is woken by the returned handle: each call to
-    /// [`QueueWakes::queue`] is a call queued for it.
-    pub(crate) fn will_watch_queues(&self, reg_id: RegId) -> QueueWakes {
-        let (queued, events) = tokio::sync::mpsc::unbounded_channel();
-        let read = Arc::new(tokio::sync::Notify::new());
-        let op: OpId = "acme.orders.v1.Orders/Create".parse().expect("an op id");
-        let group: GroupName = "orders".parse().expect("a group name");
-        self.programmed().queue_wakes.insert(
-            reg_id,
-            QueueWatch::from_events(
-                reg_id,
-                group.clone(),
-                vec![op.clone()],
-                Box::pin(QueuedCalls {
-                    events,
-                    read: Arc::clone(&read),
-                    op,
-                    group,
-                }),
-            ),
-        );
-        QueueWakes { queued, read }
+    /// The registration `reg_id`, once the node accepts it, watches the queue of `group` for the op of the fake
+    /// contract, and its reopen is answered with the feed the node's wakes give it: the returned handle queues a
+    /// call, which the wakes hand to one registration of `group` that has credits, as a node would.
+    pub(crate) fn will_watch_queues(&self, reg_id: RegId, group: &str) -> QueuedCalls {
+        let calls = self.will_watch_closed_queues_of(reg_id, group);
+        self.programmed().hub_fed.insert(reg_id);
+        calls
     }
 
     /// The registration `reg_id`, once the node accepts it, has a queue watch whose subscription is closed: the
     /// Session asks to reopen it at its claim ticks.
     pub(crate) fn will_watch_closed_queues(&self, reg_id: RegId) -> &Self {
-        let op: OpId = "acme.orders.v1.Orders/Create".parse().expect("an op id");
-        let group: GroupName = "orders".parse().expect("a group name");
-        let channels = vec![ostrel_core::responders::BackendChannel::Queue {
-            op: op.clone(),
-            group: ostrel_core::responders::BackendQueueGroup::Group(group.clone()),
-        }];
-        self.programmed().queue_wakes.insert(
-            reg_id,
-            QueueWatch::closed(reg_id, group, vec![op], channels),
-        );
+        let _calls = self.will_watch_closed_queues_of(reg_id, "orders");
         self
+    }
+
+    fn will_watch_closed_queues_of(&self, reg_id: RegId, group: &str) -> QueuedCalls {
+        let op: OpId = "acme.orders.v1.Orders/Create".parse().expect("an op id");
+        let group: GroupName = group.parse().expect("a group name");
+        self.programmed()
+            .watched
+            .insert(reg_id, (group.clone(), op.clone()));
+        QueuedCalls {
+            wakes: Arc::clone(&self.wakes),
+            op,
+            group,
+        }
+    }
+
+    /// Resolves once the Session has claimed `count` times in all, for any registration: what it claimed
+    /// through each is recorded in [`Asked::claimed`].
+    pub(crate) async fn until_claims(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().claimed.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            let claimed = self.asked().claimed.clone();
+            panic!("the Session made {count} claims, but made only {claimed:?}");
+        }
+    }
+
+    /// Resolves once a reopen gave `reg_id` the feed of the node's wakes.
+    pub(crate) async fn until_fed(&self, reg_id: RegId) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().fed.contains(&reg_id) {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_secs(60), waiting)
+                .await
+                .is_ok(),
+            "no reopen gave {reg_id} the feed of the node's wakes"
+        );
     }
 
     /// What the next reopen of a queue watch answers; a reopen with nothing programmed is refused.
@@ -748,6 +818,15 @@ impl FakeNode {
         WatchGate(gate)
     }
 
+    /// Every authentication of a Session is held, once asked, until the returned gate lets one through: the
+    /// node has read the `Hello` and has not yet answered it.
+    pub(crate) fn will_hold_the_authentication(&self) -> AuthenticationGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        self.programmed().authentication_gate = Some((Arc::clone(&gate), Arc::clone(&entered)));
+        AuthenticationGate { gate, entered }
+    }
+
     /// Every claim is held, once asked, until the returned gate lets one through.
     pub(crate) fn will_hold_the_claims(&self) -> ClaimGate {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -760,8 +839,66 @@ impl FakeNode {
         &self.stops
     }
 
+    /// From now on this node reads `now` when it tells what an attempt has left.
+    pub(crate) fn will_read_the_time(&self, now: Ts) -> &Self {
+        self.programmed().now = Some(now);
+        self
+    }
+
+    /// Resolves once the node has read the time `times` times to tell what an attempt has left.
+    pub(crate) async fn until_the_time_was_read(&self, times: usize) {
+        let mut read = self.times_read.subscribe();
+        within_real_time(
+            "the node reading the time often enough",
+            tokio::time::timeout(
+                Duration::from_mins(5),
+                read.wait_for(|reads| *reads >= times),
+            ),
+        )
+        .await
+        .expect("the node read the time often enough")
+        .expect("the fixture holds its sender");
+    }
+
+    /// From now on this node cannot read Backend time when it tells what an attempt has left.
+    pub(crate) fn will_not_read_the_time(&self) -> &Self {
+        self.programmed().time_unreadable = true;
+        self
+    }
+
     pub(crate) fn will_claim(&self, answer: Result<Vec<Invocation>, RegistrationError>) -> &Self {
-        self.programmed().claims.push_back(answer);
+        let mut programmed = self.programmed();
+        programmed.claims.push_back(answer);
+        programmed.claims_stopped_at.push_back(None);
+        drop(programmed);
+        self
+    }
+
+    /// The next claim answers `invocations` and stops at the bound of what the Backend passes over, leaving
+    /// `continuation` to go on from.
+    pub(crate) fn will_claim_stopping_at(
+        &self,
+        invocations: Vec<Invocation>,
+        continuation: &str,
+    ) -> &Self {
+        let mut programmed = self.programmed();
+        programmed.claims.push_back(Ok(invocations));
+        programmed.claims_stopped_at.push_back(Some(
+            ClaimContinuation::try_from(continuation).expect("the test continuation is not empty"),
+        ));
+        drop(programmed);
+        self
+    }
+
+    /// A node whose loops wait on `waits`.
+    pub(crate) fn waiting_on(mut self, waits: Waits) -> Self {
+        self.waits = waits;
+        self
+    }
+
+    /// A node whose claim tick is `interval`.
+    pub(crate) fn claiming_every(mut self, interval: Duration) -> Self {
+        self.claim_interval = interval;
         self
     }
 
@@ -815,6 +952,7 @@ impl FakeNode {
             node_id: node_id(),
             keepalive_interval: self.keepalive_interval,
             claim_interval: self.claim_interval,
+            waits: self.waits.clone(),
         }
     }
 
@@ -834,9 +972,20 @@ impl FakeNode {
             stopped: self.stopping(),
             claim: self.claiming(),
             types: self.declaring_types(),
+            time_left: self.telling_time_left(),
             complete: self.completing(),
             reopen: self.reopening(),
+            draw_report_id: Self::drawing_report_ids(),
         }
+    }
+
+    /// Draws the report ids 1, 2, 3 and so on, so that a test reads which report an entry carries.
+    fn drawing_report_ids() -> DrawReportId {
+        let drawn = Arc::new(AtomicU64::new(0));
+        Arc::new(move || {
+            let number = drawn.fetch_add(1, Ordering::SeqCst) + 1;
+            ReportId::from_nonzero(NonZeroU64::new(number).unwrap_or(NonZeroU64::MIN))
+        })
     }
 
     fn authenticating(&self) -> AuthenticateSession {
@@ -844,6 +993,14 @@ impl FakeNode {
         Arc::new(move |token| {
             let node = node.clone();
             Box::pin(async move {
+                let held = node.programmed().authentication_gate.clone();
+                if let Some((gate, entered)) = held {
+                    entered.notify_one();
+                    gate.acquire()
+                        .await
+                        .expect("the gate stays open for the life of the node")
+                        .forget();
+                }
                 node.asked().authenticated.push(token.unwrap_or_default());
                 node.programmed()
                     .authentications
@@ -855,9 +1012,9 @@ impl FakeNode {
 
     fn naming(&self) -> NameInstance {
         let node = self.clone();
-        Arc::new(move |token, labels| {
-            node.asked().named.push(labels.clone());
-            instance_of(token, labels)
+        Arc::new(move |token| {
+            node.asked().named += 1;
+            ResponderInstance::new(session_id(), token)
         })
     }
 
@@ -875,6 +1032,17 @@ impl FakeNode {
         })
     }
 
+    /// Has the Session watch the queues of `reg_id` if the test said it does, enrolled among the node's wakes
+    /// as a node enrolls a registration its Backend accepted.
+    fn watch_queues_of(&self, session: &mut Session, reg_id: &RegId) {
+        let watched = self.programmed().watched.remove(reg_id);
+        if let Some((group, op)) = watched {
+            let mut queues = self.wakes.watch(*reg_id, &group, &[op]);
+            queues.enroll_in(self.wakes.wakes());
+            session.registrations.watch_queues(reg_id, queues);
+        }
+    }
+
     fn registering(&self) -> RegisterUseCase {
         let node = self.clone();
         Arc::new(move |session, request| {
@@ -887,12 +1055,8 @@ impl FakeNode {
                     .pop_front()
                     .expect("the test programmed a registration");
                 let mut session = held(session, &answer);
-                if let Ok(registration) = &answer
-                    && let Some(queues) = node.programmed().queue_wakes.remove(&registration.reg_id)
-                {
-                    session
-                        .registrations
-                        .watch_queues(&registration.reg_id, queues);
+                if let Ok(registration) = &answer {
+                    node.watch_queues_of(&mut session, &registration.reg_id);
                 }
                 (session, answer)
             })
@@ -913,13 +1077,7 @@ impl FakeNode {
                 let mut session = resumed(session, &answer);
                 if let Ok(rebound) = &answer {
                     for registration in rebound.registrations.iter().flatten() {
-                        if let Some(queues) =
-                            node.programmed().queue_wakes.remove(&registration.reg_id)
-                        {
-                            session
-                                .registrations
-                                .watch_queues(&registration.reg_id, queues);
-                        }
+                        node.watch_queues_of(&mut session, &registration.reg_id);
                     }
                 }
                 (session, answer)
@@ -1001,6 +1159,26 @@ impl FakeNode {
         })
     }
 
+    fn attaching(&self) -> AttachToCall {
+        let node = self.clone();
+        Arc::new(move |party, call_id, timeout, expected_op, listener| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().listeners_of_named_calls.push(listener.name);
+                node.asked().attached.push((
+                    party.client.id.clone(),
+                    call_id,
+                    timeout,
+                    expected_op,
+                ));
+                node.programmed()
+                    .attaches
+                    .pop_front()
+                    .expect("the test programmed an attach")
+            })
+        })
+    }
+
     fn watching(&self) -> WatchCall {
         let node = self.clone();
         Arc::new(move |call_id| {
@@ -1036,10 +1214,9 @@ impl FakeNode {
         Arc::new(move |mut session, reg_id| {
             let node = node.clone();
             Box::pin(async move {
-                let given_up = session.registrations.give_up_stale_claims(
-                    &session.instance.session_id,
-                    tokio::time::Instant::now(),
-                );
+                let given_up = session
+                    .registrations
+                    .give_up_stale_claims(&session.instance.session_id, node.runtime_reading());
                 node.asked().given_up.extend(given_up);
                 let claim = session
                     .registrations
@@ -1047,24 +1224,30 @@ impl FakeNode {
                     .ok()
                     .flatten();
                 node.asked().claimed.push(reg_id);
+                node.asked_something.notify_waiters();
                 node.asked().claims.push((reg_id, claim));
                 let gate = node.programmed().claim_gate.clone();
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
                 }
-                let answer = node
-                    .programmed()
-                    .claims
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(Vec::new()));
-                claimed(session, reg_id, answer, tokio::time::Instant::now())
+                let (answer, stopped_at) = {
+                    let mut programmed = node.programmed();
+                    (
+                        programmed
+                            .claims
+                            .pop_front()
+                            .unwrap_or_else(|| Ok(Vec::new())),
+                        programmed.claims_stopped_at.pop_front().flatten(),
+                    )
+                };
+                claimed(session, reg_id, answer, stopped_at, node.runtime_reading())
             })
         })
     }
 
     fn reopening(&self) -> ReopenQueueWatch {
         let node = self.clone();
-        Arc::new(move |channels| {
+        Arc::new(move |ticket, channels| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().reopened.push(channels);
@@ -1088,11 +1271,37 @@ impl FakeNode {
                     panics
                 };
                 assert!(!panics, "the fake's reopen was told to panic");
-                node.programmed()
-                    .reopens
-                    .pop_front()
-                    .unwrap_or_else(|| Err("the fake refuses the subscription".to_owned()))
+                let programmed = node.programmed().reopens.pop_front();
+                if let Some(answer) = programmed {
+                    return answer;
+                }
+                let reg_id = ticket.reg_id();
+                if !node.programmed().hub_fed.contains(&reg_id) {
+                    return Err("the fake refuses the subscription".to_owned());
+                }
+                let feed = node.wakes.feed(ticket);
+                if feed.is_ok() {
+                    node.asked().fed.push(reg_id);
+                    node.asked_something.notify_waiters();
+                }
+                feed
             })
+        })
+    }
+
+    /// What an attempt has left on this node: the rule of the core, read at the instant the test set.
+    fn telling_time_left(&self) -> TimeLeftOfInvocation {
+        let node = self.clone();
+        Arc::new(move |claimed| {
+            node.times_read.send_modify(|reads| *reads += 1);
+            let programmed = node.programmed();
+            if programmed.time_unreadable {
+                return None;
+            }
+            let now = programmed
+                .now
+                .unwrap_or_else(thirty_seconds_before_the_deadline);
+            Some(time_left(claimed.deadline, claimed.attempt_deadline, now))
         })
     }
 
@@ -1166,7 +1375,7 @@ impl FakeNode {
 
     fn use_cases(&self) -> CallUseCases {
         let admitting = self.clone();
-        let attaching = self.clone();
+        let attaching = self.attaching();
         let polling = self.clone();
         let reading_branches = self.clone();
         let looking_up = self.clone();
@@ -1185,19 +1394,7 @@ impl FakeNode {
                         .expect("the test programmed an admission")
                 })
             }),
-            attach: Arc::new(move |party, call_id, timeout, listener| {
-                let node = attaching.clone();
-                Box::pin(async move {
-                    node.asked().listeners_of_named_calls.push(listener.name);
-                    node.asked()
-                        .attached
-                        .push((party.client.id.clone(), call_id, timeout));
-                    node.programmed()
-                        .attaches
-                        .pop_front()
-                        .expect("the test programmed an attach")
-                })
-            }),
+            attach: attaching,
             poll: Arc::new(move |attachment| {
                 let node = polling.clone();
                 Box::pin(async move {
@@ -1295,7 +1492,8 @@ fn claimed(
     mut session: Session,
     reg_id: RegId,
     answer: Result<Vec<Invocation>, RegistrationError>,
-    now: tokio::time::Instant,
+    stopped_at: Option<ClaimContinuation>,
+    now: Duration,
 ) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
     let allowed = session
         .registrations
@@ -1318,12 +1516,13 @@ fn claimed(
                         .map(|invocation| invocation.attempt_ref.clone()),
                 )
                 .expect("the registration a claim answered is held");
+            session.registrations.continue_from(&reg_id, stopped_at);
             Ok(claimed)
         }
         Err(RegistrationError::Backend(error)) => {
             let repeated = session
                 .registrations
-                .claim_failed(&reg_id, &error, now)
+                .claim_failed(&reg_id, &error, now, None)
                 .expect("the registration a claim failed for is held");
             if repeated {
                 Ok(Vec::new())
@@ -1367,6 +1566,39 @@ pub(crate) async fn open_session(
     ResponderSession { client, server }
 }
 
+/// Opens a Session whose node has read the `Hello` and not yet opened the Session when `queued` is sent behind
+/// it: the order a real connection cannot be made to take, because the node reads its first frame before any
+/// other. The open is held until the frames are queued, and it has not ended before then.
+pub(crate) async fn open_session_with_frames_queued_during_the_open(
+    node: &FakeNode,
+    queued: &[SessionClientFrame],
+) -> ResponderSession {
+    let gate = node.will_hold_the_authentication();
+    let (client, frames) = frame_channel::<SessionClientFrame>();
+    client.send(hello()).await.expect("the conversation reads");
+    let service = node.service();
+    let caller = authenticated_client().await;
+    let opening = tokio::spawn(async move {
+        crate::gateway::session::serve(&service, caller, supported_sdk(), Box::pin(frames)).await
+    });
+    gate.entered().await;
+    assert!(
+        !opening.is_finished(),
+        "the open waits for the authentication the node was asked for"
+    );
+    for frame in queued {
+        client
+            .send(frame.clone())
+            .await
+            .expect("the conversation reads");
+    }
+    gate.open_one();
+    let server = within_real_time("the session to be opened or refused", opening)
+        .await
+        .expect("the open ran to its end");
+    ResponderSession { client, server }
+}
+
 /// Opens a Session whose stream breaks right behind its `Hello`, as a transport failure does.
 pub(crate) async fn open_broken_session(node: &FakeNode, status: Status) -> ResponderSession {
     let (client, frames) = frame_channel::<SessionClientFrame>();
@@ -1397,11 +1629,14 @@ impl ResponderSession {
 
     /// The next frame, which the node writes within the five minutes the paused clock lets pass.
     pub(crate) async fn next_frame(&mut self) -> SessionServerFrame {
-        tokio::time::timeout(Duration::from_mins(5), next_frame(self.stream()))
-            .await
-            .expect("the node wrote a frame")
-            .expect("a server frame")
-            .expect("a frame, not a status")
+        within_real_time(
+            "the next frame of the node",
+            tokio::time::timeout(Duration::from_mins(5), next_frame(self.stream())),
+        )
+        .await
+        .expect("the node wrote a frame")
+        .expect("a server frame")
+        .expect("a frame, not a status")
     }
 
     /// The `Welcome` every open Session reads first.
@@ -1454,6 +1689,58 @@ impl ResponderSession {
 
     pub(crate) fn refusal(self) -> Status {
         self.server.err().expect("the session was refused")
+    }
+}
+
+/// How long a wait lasts on real time before the test fails: the failure bound that holds also where a task
+/// never lets the paused clock move, which a `tokio::time::timeout` cannot end.
+const REAL_TIME_FAILURE_BOUND: Duration = Duration::from_secs(60);
+
+/// Waits for `wait`, and fails saying what it waited for if it takes longer than the failure bound of real time.
+pub(crate) async fn within_real_time<T>(what: &str, wait: impl Future<Output = T>) -> T {
+    within(REAL_TIME_FAILURE_BOUND, what, wait).await
+}
+
+async fn within<T>(bound: Duration, what: &str, wait: impl Future<Output = T>) -> T {
+    let (watchdog, reached) = Watchdog::start(bound);
+    let waited = tokio::select! {
+        waited = wait => waited,
+        _bound_reached = reached => panic!("{what} did not end within {bound:?} of real time"),
+    };
+    drop(watchdog);
+    waited
+}
+
+/// A thread that says on a channel when `bound` of real time has passed, and ends at once when dropped, so a
+/// wait that ends in time leaves no thread sleeping out the bound.
+struct Watchdog {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watchdog {
+    fn start(bound: Duration) -> (Self, tokio::sync::oneshot::Receiver<()>) {
+        let (expired, reached) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            if released.recv_timeout(bound) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                let _delivered = expired.send(());
+            }
+        });
+        let watchdog = Self {
+            release: Some(release),
+            thread: Some(thread),
+        };
+        (watchdog, reached)
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        if let Some(thread) = self.thread.take() {
+            thread.join().expect("the watchdog thread does not panic");
+        }
     }
 }
 
@@ -1558,6 +1845,27 @@ impl ClaimGate {
     }
 }
 
+/// Lets the authentications of a Session a test held open through one at a time, and says when one was asked.
+pub(crate) struct AuthenticationGate {
+    gate: Arc<tokio::sync::Semaphore>,
+    entered: Arc<tokio::sync::Notify>,
+}
+
+impl AuthenticationGate {
+    pub(crate) fn open_one(&self) {
+        self.gate.add_permits(1);
+    }
+
+    /// Ready once the node has read a `Hello` and asked to authenticate it.
+    pub(crate) async fn entered(&self) {
+        within_real_time(
+            "the node to ask for the authentication of the hello",
+            self.entered.notified(),
+        )
+        .await;
+    }
+}
+
 /// Lets the reopens of a queue watch a test held open, one at a time, and says when one was asked.
 pub(crate) struct ReopenGate {
     gate: Arc<tokio::sync::Semaphore>,
@@ -1604,26 +1912,17 @@ impl futures_core::Stream for Announcements {
     }
 }
 
-/// The calls a test queues for one registration of a Session.
-pub(crate) struct QueueWakes {
-    queued: tokio::sync::mpsc::UnboundedSender<()>,
-    read: Arc<tokio::sync::Notify>,
+/// The calls a test queues in the queue of one group of the fake node.
+pub(crate) struct QueuedCalls {
+    wakes: Arc<HandFedWakes>,
+    op: OpId,
+    group: GroupName,
 }
 
-impl QueueWakes {
-    /// A call was queued for the registration.
+impl QueuedCalls {
+    /// A call was queued for the group: the node's wakes hand it to one registration that has credits.
     pub(crate) fn queue(&self) {
-        self.queued
-            .send(())
-            .expect("the registration is still watched");
-    }
-
-    /// Resolves once the Session has read a call queued, which it acts on before it does anything else: what it
-    /// claimed for it is already recorded.
-    pub(crate) async fn read(&self) {
-        tokio::time::timeout(Duration::from_secs(60), self.read.notified())
-            .await
-            .expect("the Session read the queued call");
+        self.wakes.enqueue(&self.op, &self.group);
     }
 }
 
@@ -1638,33 +1937,6 @@ impl futures_core::Stream for Quiet {
         _context: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         std::task::Poll::Pending
-    }
-}
-
-struct QueuedCalls {
-    events: tokio::sync::mpsc::UnboundedReceiver<()>,
-    read: Arc<tokio::sync::Notify>,
-    op: OpId,
-    group: GroupName,
-}
-
-impl futures_core::Stream for QueuedCalls {
-    type Item = ostrel_core::responders::BackendEvent;
-
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        context: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        let polled = self.events.poll_recv(context);
-        if matches!(polled, std::task::Poll::Ready(Some(()))) {
-            self.read.notify_one();
-        }
-        polled.map(|queued| {
-            queued.map(|()| ostrel_core::responders::BackendEvent::Enqueued {
-                op: self.op.clone(),
-                group: ostrel_core::responders::BackendQueueGroup::Group(self.group.clone()),
-            })
-        })
     }
 }
 

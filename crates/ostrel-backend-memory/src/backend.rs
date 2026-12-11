@@ -6,11 +6,11 @@ use std::time::Duration;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, NewCall, Next,
-    NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
+    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_proto::identifiers::{
@@ -19,7 +19,7 @@ use ostrel_proto::identifiers::{
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
 use crate::error::MemoryBackendError;
-use crate::state::{RecordKey, State, expires_at, node_lease};
+use crate::state::{ClaimIdReused, RecordKey, State, expires_at, node_lease};
 
 /// Nothing persists and nothing is shared beyond the process; payload size limits are the gateway's caps, not
 /// this Backend's.
@@ -217,7 +217,7 @@ impl Backend for MemoryBackend {
         Ok(state.dispatch(call, &d, now)?)
     }
 
-    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         let (mut state, now) = self.lock_at_now()?;
         Ok(state.claim(c, now)?)
     }
@@ -289,6 +289,7 @@ impl Backend for MemoryBackend {
 
     async fn claim_expired(
         &self,
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
@@ -296,11 +297,27 @@ impl Backend for MemoryBackend {
         let batch = positive_batch(batch, "a claim of expired entries")?;
         let (mut state, now) = self.lock_at_now()?;
         let hidden_until = expires_at(now, claim_ttl)?;
-        Ok(state.expiry.claim(kind, now, batch, hidden_until))
+        state
+            .expiry
+            .claim(claim_id, kind, now, batch, claim_ttl, hidden_until)
+            .map_err(|ClaimIdReused| BackendError::Invalid {
+                detail: "a claim id was sent again with another batch or claim ttl".to_owned(),
+            })
     }
 
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
-        self.lock()?.expiry.ack(kind, ids);
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        state.expiry.release(kind, claim_id, now);
+        Ok(())
+    }
+
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()> {
+        self.lock()?.expiry.ack(kind, claim_id, ids);
         Ok(())
     }
 

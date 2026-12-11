@@ -238,6 +238,8 @@ pub(crate) fn client_auth_config(clients: Vec<ClientEntry>) -> ClientAuthConfig 
         token_endpoint: None,
         audience: Some("ostrel-prod".to_owned()),
         token_ttl: ConfigDuration::from_mins(15),
+        token_rate_per_second: 20,
+        token_burst: 40,
         signing_keys: SecretRef::Env("OSTREL_SIGNING_KEYS".to_owned()),
         federation: vec![k8s_federation_entry()],
         clients,
@@ -363,4 +365,204 @@ pub(crate) const FAILING_RANDOM: RandomSource<'static> = RandomSource {
 
 fn failing_fill(_dest: &mut [u8]) -> Result<(), RandomUnavailable> {
     Err(RandomUnavailable)
+}
+
+/// What a [`HeldIssuer`] answers to a request it holds.
+pub(crate) enum IssuerAnswer {
+    Keys(String),
+    Unavailable,
+}
+
+/// An issuer on a local listener the test holds: it reads every request, counts it, and answers only when the
+/// test says so, in the order the requests arrived.
+pub(crate) struct HeldIssuer {
+    pub(crate) base: String,
+    requests: Arc<std::sync::atomic::AtomicUsize>,
+    arrivals: Arc<tokio::sync::Semaphore>,
+    answers: tokio::sync::mpsc::UnboundedSender<IssuerAnswer>,
+}
+
+impl HeldIssuer {
+    pub(crate) async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let arrivals = Arc::new(tokio::sync::Semaphore::new(0));
+        let (answers, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let receiver = Arc::new(tokio::sync::Mutex::new(receiver));
+        let (counted, arriving) = (Arc::clone(&requests), Arc::clone(&arrivals));
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (counted, arriving, receiver) = (
+                    Arc::clone(&counted),
+                    Arc::clone(&arriving),
+                    Arc::clone(&receiver),
+                );
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut head = Vec::new();
+                    let mut byte = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        stream.read_exact(&mut byte).await.unwrap();
+                        head.push(byte[0]);
+                    }
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    arriving.add_permits(1);
+                    let (status, body) = match receiver.lock().await.recv().await {
+                        Some(IssuerAnswer::Keys(body)) => (200, body),
+                        Some(IssuerAnswer::Unavailable) | None => (503, String::new()),
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        Self {
+            base,
+            requests,
+            arrivals,
+            answers,
+        }
+    }
+
+    /// The URL of the key set, which the issuer name `base` and a `jwks_uri` of `keys_url` make a source of.
+    pub(crate) fn keys_url(&self) -> String {
+        format!("{}/keys", self.base)
+    }
+
+    /// Completes when one more request has reached the issuer than the calls before it consumed.
+    pub(crate) async fn request_arrives(&self) {
+        self.arrivals.acquire().await.unwrap().forget();
+    }
+
+    pub(crate) fn answer(&self, answer: IssuerAnswer) {
+        self.answers.send(answer).unwrap();
+    }
+
+    pub(crate) fn requests(&self) -> usize {
+        self.requests.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn keys_document(key: &TestKey, kid: &str) -> IssuerAnswer {
+        IssuerAnswer::Keys(json!({"keys": [key.public_jwk(kid)]}).to_string())
+    }
+}
+
+/// A clock the test moves: its wall time starts at `FakeTime::START` seconds after the epoch and a wait completes
+/// only when the test has advanced it past the wait's instant.
+#[derive(Clone)]
+pub(crate) struct FakeTime {
+    offset: Arc<tokio::sync::watch::Sender<Duration>>,
+    requested: Arc<Mutex<Vec<Duration>>>,
+    started: Arc<tokio::sync::watch::Sender<usize>>,
+    /// The instants, as offsets from `START`, of the waits that are being awaited now.
+    parked: Arc<tokio::sync::watch::Sender<Vec<Duration>>>,
+}
+
+/// A wait that is being awaited, until it completes or is dropped.
+struct Parked {
+    parked: Arc<tokio::sync::watch::Sender<Vec<Duration>>>,
+    until: Duration,
+}
+
+impl Parked {
+    fn new(parked: Arc<tokio::sync::watch::Sender<Vec<Duration>>>, until: Duration) -> Self {
+        parked.send_modify(|waits| waits.push(until));
+        Self { parked, until }
+    }
+}
+
+impl Drop for Parked {
+    fn drop(&mut self) {
+        self.parked.send_modify(|waits| {
+            if let Some(position) = waits.iter().position(|until| *until == self.until) {
+                waits.remove(position);
+            }
+        });
+    }
+}
+
+impl FakeTime {
+    pub(crate) const START: u64 = 1_800_000_000;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            offset: Arc::new(tokio::sync::watch::channel(Duration::ZERO).0),
+            requested: Arc::default(),
+            started: Arc::new(tokio::sync::watch::channel(0).0),
+            parked: Arc::new(tokio::sync::watch::channel(Vec::new()).0),
+        }
+    }
+
+    /// The instants of the waits being awaited now, earliest first, as offsets from `START`.
+    pub(crate) fn parked(&self) -> Vec<Duration> {
+        let mut waits = self.parked.borrow().clone();
+        waits.sort();
+        waits
+    }
+
+    /// Completes once a task awaits a wait for `until`, an offset from `START`.
+    pub(crate) async fn parked_until(&self, until: Duration) {
+        self.parked
+            .subscribe()
+            .wait_for(|waits| waits.contains(&until))
+            .await
+            .unwrap();
+    }
+
+    /// Completes once no wait is awaited: every task that waited has completed or been dropped.
+    pub(crate) async fn none_parked(&self) {
+        self.parked
+            .subscribe()
+            .wait_for(Vec::is_empty)
+            .await
+            .unwrap();
+    }
+
+    pub(crate) fn wall_now(&self) -> SystemTime {
+        at(Self::START) + *self.offset.borrow()
+    }
+
+    pub(crate) fn advance(&self, by: Duration) {
+        self.offset.send_modify(|offset| *offset += by);
+    }
+
+    /// The durations of the waits begun so far, in the order they began.
+    pub(crate) fn requested(&self) -> Vec<Duration> {
+        self.requested.lock().unwrap().clone()
+    }
+
+    /// Completes once `count` waits have begun in all.
+    pub(crate) async fn waits_begun(&self, count: usize) {
+        self.started
+            .subscribe()
+            .wait_for(|begun| *begun >= count)
+            .await
+            .unwrap();
+    }
+
+    pub(crate) fn warmup_clock(&self) -> crate::client::WarmupClock {
+        let (now, wait) = (self.clone(), self.clone());
+        crate::client::WarmupClock {
+            wall_now: Arc::new(move || now.wall_now()),
+            wait: Arc::new(move |duration| {
+                let time = wait.clone();
+                let until = *time.offset.borrow() + duration;
+                time.requested.lock().unwrap().push(duration);
+                time.started.send_modify(|begun| *begun += 1);
+                Box::pin(async move {
+                    let _parked = Parked::new(Arc::clone(&time.parked), until);
+                    time.offset
+                        .subscribe()
+                        .wait_for(|offset| *offset >= until)
+                        .await
+                        .unwrap();
+                })
+            }),
+        }
+    }
 }

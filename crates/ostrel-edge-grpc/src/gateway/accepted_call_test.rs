@@ -10,15 +10,18 @@ use ostrel_proto::ostrel::gateway::v1::{
     invoke_server_frame::Frame,
 };
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tonic::Code;
 
 use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel};
 use crate::gateway::frames::{branch_frame, finished_frame, progress_frame};
+use crate::gateway::handed_waits::HandedWait;
 use crate::gateway::invoke::asked_of_invoke;
 use crate::gateway::test_support::{
     CLIENT, FakeNode, calling_client, cancel_finished, deadline, ok_outcome,
 };
+use crate::gateway::waits::Waits;
 
 /// One accepted call: the client frames the test sends, and the server frames it reads.
 struct Call {
@@ -152,6 +155,186 @@ async fn an_open_call_stream_carries_a_keepalive_every_interval() {
     assert_eq!(call.next_frame().await, keepalive());
     assert_eq!(call.next_frame().await, keepalive());
     assert_eq!(call.next_frame().await, keepalive());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_keepalive_of_an_open_call_stream_is_the_wait_it_was_handed() {
+    let call_id = CallId::generate();
+    let keepalives = HandedWait::new();
+    let node = FakeNode::keeping_alive_every(Duration::from_secs(30)).waiting_on(Waits {
+        keepalive: keepalives.wait(),
+        ..Waits::on_runtime()
+    });
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+
+    let mut call = serve_call(&node, call_id);
+
+    assert_eq!(
+        keepalives.asked_at_least(1).await,
+        vec![Duration::from_secs(30)],
+        "the stream waits one keepalive interval on the wait it was handed"
+    );
+    keepalives.end(0);
+    assert_eq!(call.next_frame().await, keepalive());
+    assert_eq!(
+        keepalives.asked_at_least(2).await,
+        vec![Duration::from_secs(30), Duration::from_secs(30)],
+        "once the keepalive was sent the stream waits the interval again"
+    );
+    keepalives.end(1);
+    assert_eq!(call.next_frame().await, keepalive());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_keepalive_and_the_reads_of_a_call_stream_wait_as_instances_named_by_the_call() {
+    let call_id = CallId::generate();
+    let reads = HandedWait::new();
+    let keepalives = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        attachment_poll: reads.wait(),
+        keepalive: keepalives.wait(),
+        ..Waits::on_runtime()
+    });
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+
+    let _call = serve_call(&node, call_id);
+    keepalives.asked_at_least(1).await;
+    reads.asked_at_least(1).await;
+
+    assert_eq!(keepalives.instances(), vec![call_id.to_string()]);
+    assert_eq!(reads.instances(), vec![call_id.to_string()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_stream_whose_watch_holds_a_subscription_holds_an_instance_named_by_the_call() {
+    let call_id = CallId::generate();
+    let reads = HandedWait::new();
+    let watches = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        attachment_poll: reads.wait(),
+        call_watch: Some(watches.wait()),
+        ..Waits::on_runtime()
+    });
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+    let _changes = node.will_watch(call_id);
+
+    let _call = serve_call(&node, call_id);
+    reads.asked_at_least(1).await;
+
+    assert_eq!(watches.instances(), vec![call_id.to_string()]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_stream_whose_watch_found_no_subscription_holds_no_instance_of_an_open_watch() {
+    let call_id = CallId::generate();
+    let reads = HandedWait::new();
+    let watches = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        attachment_poll: reads.wait(),
+        call_watch: Some(watches.wait()),
+        ..Waits::on_runtime()
+    });
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+
+    let _call = serve_call(&node, call_id);
+    reads.asked_at_least(1).await;
+
+    assert_eq!(watches.instances(), Vec::<String>::new());
+    assert_eq!(watches.held_instances(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_stream_whose_subscription_ended_no_longer_holds_its_instance_of_an_open_watch() {
+    let call_id = CallId::generate();
+    let reads = HandedWait::new();
+    let watches = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        attachment_poll: reads.wait(),
+        call_watch: Some(watches.wait()),
+        ..Waits::on_runtime()
+    });
+    node.will_keep_waiting(Duration::from_secs(1), 100);
+    let changes = node.will_watch(call_id);
+
+    let _call = serve_call(&node, call_id);
+    reads.asked_at_least(1).await;
+    assert_eq!(watches.held_instances(), vec![call_id.to_string()]);
+    drop(changes);
+    watches.until_no_instance_holds_its_wait().await;
+
+    assert_eq!(watches.instances(), vec![call_id.to_string()]);
+    assert_eq!(watches.held_instances(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_stream_answered_by_its_first_read_never_holds_an_instance_of_an_open_watch() {
+    let call_id = CallId::generate();
+    let watches = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        call_watch: Some(watches.wait()),
+        ..Waits::on_runtime()
+    });
+    node.will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+        branches: Vec::new(),
+    })));
+
+    let mut call = serve_call(&node, call_id);
+    call.next_frame().await;
+    assert!(call.next().await.is_none(), "the stream ended");
+
+    assert_eq!(watches.instances(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_between_two_reads_of_a_call_is_the_wait_the_stream_was_handed() {
+    let call_id = CallId::generate();
+    let reads = HandedWait::new();
+    let keepalives = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        attachment_poll: reads.wait(),
+        keepalive: keepalives.wait(),
+        ..Waits::on_runtime()
+    });
+    node.will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(5),
+    }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(9),
+    }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "the response".into(),
+        branches: Vec::new(),
+    })));
+
+    let mut call = serve_call(&node, call_id);
+
+    assert_eq!(
+        reads.asked_at_least(1).await,
+        vec![Duration::from_secs(5)],
+        "the call said to look again in five seconds, on the wait the stream was handed"
+    );
+    reads.end(0);
+    assert_eq!(
+        reads.asked_at_least(2).await,
+        vec![Duration::from_secs(5), Duration::from_secs(9)],
+        "the second read is waited for as the call said"
+    );
+    reads.end(1);
+    assert_eq!(
+        call.next_frame().await,
+        final_outcome(ok_outcome(), b"the response")
+    );
+    assert_eq!(
+        node.asked().polled.len(),
+        4,
+        "the call was read while its watch opened, again before the first wait, and once after each wait"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -853,6 +1036,28 @@ fn start_reporting(node: &FakeNode, call_id: CallId) -> (Call, JoinHandle<()>) {
         BranchFrames::Declined,
         ProgressFrames::Wanted,
     )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_progress_frame_carries_exactly_the_time_the_backend_stamped_on_the_report() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    let stamped = Progress {
+        at: Some(Ts::try_from(7 * SECOND + 250).expect("an instant").into()),
+        ..report(Some(40), "exporting")
+    };
+    node.will_poll_with_progress(Ok(polled_with(
+        polling(Duration::from_secs(1)),
+        Some(Reported {
+            report: stamped.clone(),
+            read_at: Ts::try_from(10 * SECOND).expect("an instant"),
+        }),
+    )))
+    .will_poll_with_progress(Ok(polled_with(answered_with(Vec::new()), None)));
+
+    let (mut call, _conversation) = start_reporting(&node, call_id);
+
+    assert_eq!(call.next_frame().await, progress_frame(stamped));
 }
 
 #[tokio::test(start_paused = true)]

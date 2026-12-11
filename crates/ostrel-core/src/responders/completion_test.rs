@@ -1,3 +1,4 @@
+use crate::dispatch::retry_timers::RetryTimers;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -74,6 +75,7 @@ fn new_call(max_attempts: u32, max_response_bytes: u64) -> NewCall {
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
+        span_id: ostrel_backend::types::SpanId::try_from([1; 8]).unwrap(),
     }
 }
 
@@ -113,6 +115,7 @@ async fn fixture_of(call: NewCall) -> Fixture {
             &call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                     branch: Branch::Unicast,
                     group: "eu".parse().expect("the test group name is valid"),
                 },
@@ -132,10 +135,12 @@ async fn fixture_of(call: NewCall) -> Fixture {
             node_id: NodeId::generate(),
             max: 4,
             lease_ttl: LEASE_TTL,
+            continuation: None,
         })
         .await
         .expect("the test claim is answered");
     let attempt = invocations
+        .invocations
         .first()
         .expect("the claim takes the queued invocation")
         .attempt_ref
@@ -167,6 +172,7 @@ async fn complete_in_session(
         &fixture.attempt,
         reported,
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await
 }
@@ -608,6 +614,7 @@ async fn a_result_for_an_attempt_no_session_ever_claimed_is_unknown() {
         &unknown,
         ReportedResult::Cancelled,
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -820,6 +827,7 @@ async fn a_reported_retryable_error_is_retried_at_the_time_the_injected_draw_giv
             message: String::new(),
         },
         &A_QUARTER_SECOND,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -1073,6 +1081,7 @@ async fn a_contract_the_node_no_longer_holds_asks_the_responder_to_deliver_the_r
         &fixture.attempt,
         ReportedResult::Response(encoded(ORDER, "id", "o-1")),
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await
     .expect_err("the node holds no revision of the contract");
@@ -1106,6 +1115,7 @@ async fn a_cancel_acknowledgement_needs_no_schema() {
         &fixture.attempt,
         ReportedResult::Cancelled,
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -1161,6 +1171,7 @@ async fn a_result_for_a_branch_a_unicast_call_has_not_is_unknown() {
         &branched,
         ReportedResult::Cancelled,
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -1261,6 +1272,7 @@ async fn complete_second(
         second,
         reported,
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await
 }
@@ -1518,6 +1530,7 @@ async fn a_failure_reported_for_one_branch_is_retried_for_that_branch_alone() {
         &attempt,
         a_failure(),
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -1549,6 +1562,7 @@ async fn a_failure_reported_for_one_branch_that_the_policy_does_not_retry_ends_t
         &attempt,
         a_failure(),
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await;
 
@@ -1584,10 +1598,149 @@ async fn a_result_reported_by_the_session_of_another_branch_is_refused_and_chang
         &fleet.attempt("eu", 1),
         a_failure(),
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await;
 
     assert_eq!(refused, Err(ResultRefused::UnknownAttempt));
     assert_eq!(fleet.standing("eu").await, UNTOUCHED_BRANCH);
     assert_eq!(fleet.standing("us").await, UNTOUCHED_BRANCH);
+}
+
+mod arming {
+    use super::*;
+    use crate::dispatch::retry_timers::{ArmedRetry, RetryTimerQueue, retry_timers};
+
+    async fn retryable_failure(
+        fixture: &Fixture,
+        retries: &RetryTimers,
+    ) -> Result<(), ResultRefused> {
+        complete_attempt(
+            &fixture.backend,
+            &fixture.latest,
+            &fixture.session,
+            &fixture.attempt,
+            ReportedResult::AppError {
+                r#type: OUT_OF_STOCK.to_owned(),
+                payload: encoded(OUT_OF_STOCK, "sku", "A-1"),
+                retryable: true,
+                message: String::new(),
+            },
+            &BackoffDraw::UNIFORM,
+            retries,
+        )
+        .await
+    }
+
+    async fn retrying() -> Fixture {
+        fixture_of(retrying_call(
+            3,
+            Delivery::AtMostOnce,
+            &[RetryOn::AppErrorRetryable],
+        ))
+        .await
+    }
+
+    fn the_retry_of(fixture: &Fixture, at: Ts) -> ArmedRetry {
+        ArmedRetry {
+            call_id: fixture.call_id,
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::try_from(2)
+                .expect("the retry of the first attempt is the second"),
+            at,
+        }
+    }
+
+    fn timers() -> (RetryTimers, RetryTimerQueue) {
+        retry_timers()
+    }
+
+    #[tokio::test]
+    async fn a_result_the_backend_accepted_with_a_retry_arms_the_timer_of_its_branch() {
+        let fixture = retrying().await;
+        let Next::RetryAt(retry_at) = retry_one_second_from_now(&fixture) else {
+            unreachable!("the helper names a retry");
+        };
+        let (retries, mut queue) = timers();
+
+        let accepted = retryable_failure(&fixture, &retries).await;
+
+        assert_eq!(accepted, Ok(()));
+        assert_eq!(queue.armed_so_far(), vec![the_retry_of(&fixture, retry_at)]);
+    }
+
+    #[tokio::test]
+    async fn a_result_sent_again_arms_no_second_timer() {
+        let fixture = retrying().await;
+        let (retries, mut queue) = timers();
+        retryable_failure(&fixture, &retries)
+            .await
+            .expect("the first result is accepted");
+        assert_eq!(
+            queue.armed_so_far().len(),
+            1,
+            "the first one armed its timer"
+        );
+
+        let replayed = retryable_failure(&fixture, &retries).await;
+
+        assert_eq!(replayed, Ok(()));
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_result_the_backend_refused_arms_nothing() {
+        let fixture = retrying().await;
+        fixture
+            .backend
+            .script_completes([CompleteReply::Answer(Box::new(
+                Completion::AlreadyCompleted,
+            ))]);
+        let (retries, mut queue) = timers();
+
+        let refused = retryable_failure(&fixture, &retries).await;
+
+        assert_eq!(refused, Err(ResultRefused::AlreadyCompleted));
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_result_the_backend_never_executed_arms_nothing() {
+        let fixture = retrying().await;
+        fixture
+            .backend
+            .script_completes([CompleteReply::NotExecuted]);
+        let (retries, mut queue) = timers();
+
+        let failed = retryable_failure(&fixture, &retries).await;
+
+        assert!(
+            matches!(
+                failed,
+                Err(ResultRefused::Backend(BackendError::NotExecuted { .. }))
+            ),
+            "{failed:?}"
+        );
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn a_result_that_ends_its_call_arms_nothing() {
+        let fixture = retrying().await;
+        let (retries, mut queue) = timers();
+
+        let accepted = complete_attempt(
+            &fixture.backend,
+            &fixture.latest,
+            &fixture.session,
+            &fixture.attempt,
+            ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+            &BackoffDraw::UNIFORM,
+            &retries,
+        )
+        .await;
+
+        assert_eq!(accepted, Ok(()));
+        assert_eq!(queue.armed_so_far(), Vec::new());
+    }
 }

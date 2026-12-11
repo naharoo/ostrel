@@ -3,15 +3,15 @@
 //! branches.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use ostrel_backend::Backend;
 use ostrel_backend::types::{
-    AttemptResult, ClaimId, ClaimRequest, CollectRule, DispatchSpec, NewCall, Next, Registration,
-    SessionId, Target,
+    AttemptResult, BranchTarget, ClaimId, ClaimRequest, CollectRule, DispatchSpec, NewCall, Next,
+    Registration, SessionId, SpanId, Target,
 };
 use ostrel_backend_redis::{KeyPrefix, RedisBackend, RedisSettings, RedisTarget};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId, OpId, Ts};
@@ -20,7 +20,10 @@ use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
 use tokio::task::JoinSet;
 
+use std::io::Write as _;
+
 use crate::rig::BenchError;
+use ostrel_bench::claim_chain::{ClaimChain, Step};
 use ostrel_bench::samples::{Row, summarize};
 
 pub(crate) const CALL_LIFETIME: Duration = Duration::from_hours(2);
@@ -93,6 +96,7 @@ pub(crate) fn call_of(
         dispatch_grace: Duration::from_secs(5),
         dedup: None,
         quotas: Vec::new(),
+        span_id: SpanId::try_from([1; 8])?,
     })
 }
 
@@ -121,6 +125,7 @@ pub(crate) fn claim_of(
         node_id: registration.node_id,
         max: 1,
         lease_ttl: LEASE_TTL,
+        continuation: None,
     })
 }
 
@@ -165,6 +170,7 @@ pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchErro
                     backend.as_ref(),
                     &op,
                     Target::Unassigned {
+                        span_id: SpanId::from_nonzero(NonZeroU64::MIN),
                         allowed_groups: Some(vec![elsewhere]),
                     },
                 )
@@ -179,24 +185,49 @@ pub(crate) async fn claim_under_a_queue(url: &str) -> Result<Vec<Row>, BenchErro
             finish_one(&mut queuing).await?;
         }
         let mut samples = Vec::new();
+        let mut claims = Vec::new();
         for claim in 0..CLAIMS_PER_DEPTH {
             let _call = queue_for(
                 backend.as_ref(),
                 &op,
                 Target::Unassigned {
+                    span_id: SpanId::from_nonzero(NonZeroU64::MIN),
                     allowed_groups: Some(vec![group.clone()]),
                 },
             )
             .await?;
-            let started = Instant::now();
-            let claimed = backend
-                .claim_invocations(claim_of(&registration, &format!("claim-{claim}"))?)
-                .await?;
-            samples.push(started.elapsed());
-            if claimed.len() != 1 {
-                return Err(format!("a claim took {} invocations, not one", claimed.len()).into());
+            let mut chain = ClaimChain::new();
+            let mut request = claim_of(&registration, &format!("claim-{claim}-0"))?;
+            loop {
+                let started = Instant::now();
+                let claimed = backend.claim_invocations(request.clone()).await?;
+                let step = chain.record(
+                    started.elapsed(),
+                    claimed.invocations.len(),
+                    claimed.continuation.is_some(),
+                );
+                match step {
+                    Step::Taken => break,
+                    Step::Continue => {
+                        request =
+                            claim_of(&registration, &format!("claim-{claim}-{}", chain.claims()))?;
+                        request.continuation = claimed.continuation;
+                    }
+                    Step::TookMore(taken) => {
+                        return Err(format!("a claim took {taken} invocations, not one").into());
+                    }
+                    Step::Nothing => {
+                        return Err("the claims ended without taking the invocation".into());
+                    }
+                }
             }
+            samples.push(chain.time());
+            claims.push(chain.claims());
         }
+        writeln!(
+            std::io::stdout(),
+            "claim under {depth} skipped invocations: claim scripts to reach the invocation {claims:?}"
+        )?;
         rows.push(summarize(
             &format!("claim under {depth} skipped invocations"),
             &samples,
@@ -244,7 +275,13 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
                 &call.call_id,
                 DispatchSpec {
                     target: Target::Broadcast {
-                        groups: groups.clone(),
+                        branches: groups
+                            .iter()
+                            .map(|group| BranchTarget {
+                                group: group.clone(),
+                                span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+                            })
+                            .collect(),
                     },
                     attempt: AttemptNumber::FIRST,
                     queue_expires_at: call.deadline,
@@ -270,10 +307,11 @@ pub(crate) async fn branch_reads(url: &str) -> Result<Vec<Row>, BenchError> {
             .take(branches - 1)
             .enumerate()
         {
-            let claimed = backend
+            let invocations = backend
                 .claim_invocations(claim_of(registration, &format!("claim-{index}"))?)
-                .await?;
-            let invocation = claimed.first().ok_or("a branch had nothing to claim")?;
+                .await?
+                .invocations;
+            let invocation = invocations.first().ok_or("a branch had nothing to claim")?;
             let _completion = backend
                 .complete(
                     &invocation.attempt_ref,

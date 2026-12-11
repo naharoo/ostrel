@@ -4,13 +4,13 @@ use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
 
 use super::events::next_event;
 use super::samples::{
-    DISPATCH_GRACE, claim_request, dispatch_to, earlier, group, later, new_call, op, registration,
-    session, subjects, unicast_attempt,
+    DISPATCH_GRACE, attempt_span_id, branches_to, claim_request, dispatch_to, earlier, group,
+    later, new_call, op, registration, session, subjects, unicast_attempt,
 };
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
-    CallState, Channel, CollectRule, DispatchSpec, Event, ExpiryKind, ExpirySubject, QueueGroup,
-    Target, Transition,
+    CallState, Channel, ClaimId, Claimed, CollectRule, DispatchSpec, Event, ExpiryKind,
+    ExpirySubject, QueueGroup, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -87,7 +87,7 @@ pub async fn f25_dispatch_queues_the_call_and_publishes_enqueued<F: BackendFacto
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -116,7 +116,7 @@ pub async fn f31_an_unclaimed_invocation_expires_into_a_claimable_queue_entry<F:
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -127,7 +127,7 @@ pub async fn f31_an_unclaimed_invocation_expires_into_a_claimable_queue_entry<F:
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(
@@ -147,7 +147,7 @@ pub async fn f31_an_unclaimed_invocation_expires_into_a_claimable_queue_entry<F:
         backend
             .claim_invocations(claim_request(&responder, "claim-1", 10))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "an invocation whose queue expiry has passed is not claimable"
     );
     assert_eq!(
@@ -187,7 +187,7 @@ pub async fn f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_
             "a Broadcast target for a unicast call",
             DispatchSpec {
                 target: Target::Broadcast {
-                    groups: vec![default.clone()],
+                    branches: branches_to(vec![default.clone()]),
                 },
                 ..to_default.clone()
             },
@@ -196,6 +196,7 @@ pub async fn f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_
             "a Broadcast branch of a unicast call",
             DispatchSpec {
                 target: Target::Group {
+                    span_id: attempt_span_id(),
                     branch: Branch::Group(default.clone()),
                     group: default.clone(),
                 },
@@ -249,6 +250,7 @@ pub async fn f116_dispatch_is_precondition_checked_and_rejects_targets_the_call_
         backend
             .claim_invocations(claim_request(&responder, "claim-1", 10))
             .await?
+            .invocations
             .len(),
         1,
         "the stale dispatch enqueued nothing"

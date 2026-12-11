@@ -102,6 +102,24 @@ fn a_listener_exposes_the_labels_the_extra_names_and_its_default_label_otherwise
 }
 
 #[test]
+fn a_listener_carries_the_streams_per_connection_the_extra_names_and_its_default_otherwise() {
+    let extra = Extra {
+        listener_max_concurrent_streams: Some(1),
+        ..Extra::default()
+    };
+
+    let named = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+    let default = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    assert_eq!(named.listeners[0].max_concurrent_streams_per_connection, 1);
+    assert_eq!(
+        default.listeners[0].max_concurrent_streams_per_connection,
+        1000
+    );
+}
+
+#[test]
 fn extra_sections_are_appended_to_the_file() {
     let extra = Extra {
         auth_lines: vec!["# an auth line".to_owned()],
@@ -146,8 +164,6 @@ listeners:
     bind: 127.0.0.1:17001
 control:
   bind: 127.0.0.1:17002
-  ui:
-    enabled: false
 ops:
   bind: 127.0.0.1:17003
 responders:

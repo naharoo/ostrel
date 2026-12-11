@@ -50,9 +50,6 @@ listeners:
     kind: grpc
     bind: 127.0.0.1:7700
     require_client_auth: false
-control:
-  ui:
-    enabled: false
 ";
 
 #[test]
@@ -90,6 +87,36 @@ fn a_serve_start_configures_no_client_auth_the_config_has_not_got() {
     let client = start.client_auth(&checked.config, &nothing(), checked.federation);
 
     assert_eq!(client.map(|client| client.is_some()).ok(), Some(false));
+}
+
+#[test]
+fn a_serve_start_whose_token_limits_break_the_rules_aborts_before_it_reads_a_secret() {
+    let settings = DevSettings::built_in();
+    let mut banner = Vec::new();
+    let mut checked = Start::Dev {
+        settings: &settings,
+        banner: &mut banner,
+    }
+    .config(&nothing())
+    .expect("the settings hold");
+    let client = checked
+        .config
+        .auth
+        .client
+        .as_mut()
+        .expect("the dev settings configure client auth");
+    client.token_rate_per_second = 0;
+    client.token_burst = 10_001;
+    let cli = serve_cli("/nonexistent/ostrel.yaml");
+
+    let aborted = Start::Serve { cli: &cli }
+        .client_auth(&checked.config, &nothing(), checked.federation)
+        .err();
+
+    assert_eq!(
+        aborted.map(|abort| abort.to_string()),
+        Some("auth.client: the token endpoint limits are refused: `auth.client.token_rate_per_second`: must be greater than zero; `auth.client.token_burst`: must be at most 10000".to_owned())
+    );
 }
 
 #[test]

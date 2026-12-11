@@ -1,15 +1,14 @@
 //! The responder use cases the Session drives, and the state one node keeps for a Session.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendChannel, BackendError, InstanceLabelsError, Invocation,
+    AttemptHeartbeat, AttemptState, BackendChannel, BackendError, FeedTicket, Invocation,
     InvocationTypes, LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest,
-    Reopened, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
+    Reopened, ReportId, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
     RevisionNumber, SessionRegistrations, SessionTerms, SessionToken, Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
@@ -33,13 +32,8 @@ type Answered<T> = Pin<Box<dyn Future<Output = (Session, T)> + Send>>;
 /// Client's, so an RPC that carried none is refused by the rule that says a Client must authenticate.
 pub type AuthenticateSession =
     Arc<dyn Fn(Option<String>) -> Answer<Result<SessionToken, Rejection>> + Send + Sync>;
-/// The responder instance of a Session this node opens: the node names it, and the instance labels the
-/// `Hello` carries are parsed once.
-pub type NameInstance = Arc<
-    dyn Fn(SessionToken, BTreeMap<String, String>) -> Result<ResponderInstance, InstanceLabelsError>
-        + Send
-        + Sync,
->;
+/// The responder instance of a Session this node opens, which the node names.
+pub type NameInstance = Arc<dyn Fn(SessionToken) -> ResponderInstance + Send + Sync>;
 /// The Session's token after a `ReAuth`, which must belong to the Client the Session authenticated as.
 pub type RenewSessionToken = Arc<
     dyn Fn(SessionToken, String) -> Answer<Result<SessionToken, Unauthenticated>> + Send + Sync,
@@ -80,9 +74,15 @@ pub type ClaimInvocations = Arc<
 /// node cannot read them.
 pub type DeclareInvocationTypes =
     Arc<dyn Fn(OpId, RevisionNumber) -> Answer<InvocationTypes> + Send + Sync>;
+/// What an attempt has left at the instant the node reads this, or nothing where the node cannot tell.
+pub type TimeLeftOfInvocation =
+    Arc<dyn Fn(&Invocation) -> Option<std::time::Duration> + Send + Sync>;
 /// Subscribes to the channels of a registration's queues again, for at most the bound a subscription is given.
 /// The Session's loop runs it beside its frames, never inside a claim.
-pub type ReopenQueueWatch = Arc<dyn Fn(Vec<BackendChannel>) -> Answer<Reopened> + Send + Sync>;
+pub type ReopenQueueWatch =
+    Arc<dyn Fn(FeedTicket, Vec<BackendChannel>) -> Answer<Reopened> + Send + Sync>;
+/// An id for a progress report the node has just received from a responder, drawn once for the report.
+pub type DrawReportId = Arc<dyn Fn() -> ReportId + Send + Sync>;
 pub type CompleteAttempt = Arc<
     dyn Fn(Session, AttemptRef, ReportedResult) -> Answered<Result<(), ResultRefused>>
         + Send
@@ -107,6 +107,8 @@ pub struct ResponderUseCases {
     pub stopped: StoppedAttempt,
     pub claim: ClaimInvocations,
     pub types: DeclareInvocationTypes,
+    pub time_left: TimeLeftOfInvocation,
     pub complete: CompleteAttempt,
+    pub draw_report_id: DrawReportId,
     pub reopen: ReopenQueueWatch,
 }

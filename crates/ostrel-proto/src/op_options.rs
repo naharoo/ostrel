@@ -1,6 +1,9 @@
+//! The Ostrel options of a contract's rpcs and services, read by their field numbers in Ostrel's own
+//! `ostrel/options.proto`.
+
 use std::sync::LazyLock;
 
-use ostrel_proto::ostrel::{FILE_DESCRIPTOR_SET, OpOptions};
+use crate::ostrel::{FILE_DESCRIPTOR_SET, OpOptions};
 use prost_reflect::prost::{DecodeError, Message as _};
 use prost_reflect::{
     DescriptorPool, DynamicMessage, ExtensionDescriptor, MessageDescriptor, MethodDescriptor,
@@ -8,16 +11,16 @@ use prost_reflect::{
 };
 
 /// The extension holding an rpc's options.
-pub(crate) const OP_OPTION: &str = "ostrel.op";
+pub const OP_OPTION: &str = "ostrel.op";
 /// The extension holding a service's defaults for its rpcs.
-pub(crate) const SERVICE_DEFAULTS_OPTION: &str = "ostrel.service_defaults";
+pub const SERVICE_DEFAULTS_OPTION: &str = "ostrel.service_defaults";
 
 /// The `(ostrel.op)` options of `method`; all fields unset when it sets none.
 ///
 /// Options are read by their field numbers in Ostrel's own `ostrel/options.proto`, whatever the contract's
 /// copy of that file calls them or declares under those numbers; a value that is not an `OpOptions` there is
 /// a decode error.
-pub(crate) fn read_op_options(method: &MethodDescriptor) -> Result<OpOptions, DecodeError> {
+pub fn read_op_options(method: &MethodDescriptor) -> Result<OpOptions, DecodeError> {
     decode(
         &method.options(),
         &OSTREL_OPTIONS.method_options,
@@ -26,7 +29,7 @@ pub(crate) fn read_op_options(method: &MethodDescriptor) -> Result<OpOptions, De
 }
 
 /// The `(ostrel.service_defaults)` options of `service`, read like [`read_op_options`].
-pub(crate) fn read_service_defaults(service: &ServiceDescriptor) -> Result<OpOptions, DecodeError> {
+pub fn read_service_defaults(service: &ServiceDescriptor) -> Result<OpOptions, DecodeError> {
     decode(
         &service.options(),
         &OSTREL_OPTIONS.service_options,
@@ -37,9 +40,7 @@ pub(crate) fn read_service_defaults(service: &ServiceDescriptor) -> Result<OpOpt
 /// The fields of `method`'s `(ostrel.op)` that Ostrel's `ostrel/options.proto` does not declare, each written as
 /// the option path of the message holding it followed by its field number (`retry.9`, or `99` at the top), in the
 /// order they appear; empty when it sets none.
-pub(crate) fn unknown_op_option_fields(
-    method: &MethodDescriptor,
-) -> Result<Vec<String>, DecodeError> {
+pub fn unknown_op_option_fields(method: &MethodDescriptor) -> Result<Vec<String>, DecodeError> {
     unknown_fields(
         &method.options(),
         &OSTREL_OPTIONS.method_options,
@@ -48,7 +49,7 @@ pub(crate) fn unknown_op_option_fields(
 }
 
 /// The unknown fields of `service`'s `(ostrel.service_defaults)`, listed like [`unknown_op_option_fields`].
-pub(crate) fn unknown_service_default_fields(
+pub fn unknown_service_default_fields(
     service: &ServiceDescriptor,
 ) -> Result<Vec<String>, DecodeError> {
     unknown_fields(
@@ -159,6 +160,16 @@ fn collect_unknown_fields(value: &Value, path: Option<&str>, found: &mut Vec<Str
     }
 }
 
+/// Whether the rpc or the service holding it is marked `deprecated`.
+pub fn is_deprecated(method: &MethodDescriptor) -> bool {
+    let deprecated = |options: DynamicMessage| {
+        options
+            .get_field_by_name("deprecated")
+            .is_some_and(|value| value.as_bool() == Some(true))
+    };
+    deprecated(method.options()) || deprecated(method.parent_service().options())
+}
+
 #[cfg(test)]
-#[path = "ostrel_options_test.rs"]
-mod ostrel_options_test;
+#[path = "op_options_test.rs"]
+mod op_options_test;

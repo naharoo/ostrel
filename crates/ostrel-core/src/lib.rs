@@ -1,6 +1,7 @@
 //! The use cases of the call lifecycle.
 
 pub mod admission;
+pub mod armed_waits;
 pub mod attachments;
 pub mod attempt_end;
 pub mod attempt_lease;
@@ -22,6 +23,7 @@ pub mod reapers;
 pub mod responders;
 pub mod retry_decision;
 pub mod sdk_support;
+pub mod span_id_draw;
 pub mod stop_grace;
 pub mod stop_notices;
 pub mod subscriptions;

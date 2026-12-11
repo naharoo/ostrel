@@ -134,9 +134,7 @@ fn a_cancel_request_that_names_no_call_is_refused() {
 
 #[test]
 fn a_key_selector_whose_op_is_not_an_op_id_is_refused_naming_why() {
-    let error = ""
-        .parse::<ostrel_proto::identifiers::OpId>()
-        .expect_err("empty");
+    let error = "".parse::<OpId>().expect_err("empty");
 
     let status = ProtocolViolation::NotAnOpId(error).status();
 
@@ -165,5 +163,16 @@ fn a_call_a_frame_names_with_the_wrong_prefix_is_no_call_id() {
     assert_eq!(
         violation.status().message(),
         "the frame names no call: identifier must start with `c_`"
+    );
+}
+
+#[test]
+fn an_expected_op_that_is_not_an_op_id_is_an_invalid_argument_that_names_the_error() {
+    let status = ProtocolViolation::NotAnExpectedOpId(OpIdError::Empty).status();
+
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        status.message(),
+        "the op an attach expects is not an op id: OpId is empty"
     );
 }

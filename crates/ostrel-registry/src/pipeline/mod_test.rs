@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 use bytes::Bytes;
-use ostrel_backend::BackendError;
 use ostrel_backend::types::{CallState, RevisionMeta, RevisionNumber, RevisionWrite, Seq};
+use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
 use ostrel_proto::identifiers::ContractPackage;
 use ostrel_proto::identifiers::Ts;
@@ -14,13 +16,14 @@ use crate::contract_descriptor::test_support::{ORDERS_FILE, op, orders_pool, pac
 use crate::contract_ops::{OptionsError, read_contract_ops};
 use crate::latest_revisions::LatestRevisions;
 use crate::pipeline::test_support::{
-    V1, V1_ADDITIVE, V1_BREAKING, V1_WITHOUT_CANCEL, acme_team, admin, forced, orders_set,
-    orders_team, pipeline, request, rules, stranger,
+    CLUSTER_YAML, V1, V1_ADDITIVE, V1_BREAKING, V1_WITHOUT_CANCEL, acme_team, admin, forced,
+    orders_set, orders_team, pipeline, request, rules, rules_of, stranger,
 };
 use crate::schema_validation::IgnoredValidateRule;
 use crate::schema_validation::test_support::{VALIDATE_FILE, VALIDATE_PROTO};
 use crate::servability::{Unservable, UnservableLabel};
 use crate::test_backend::{FakeBackend, revision_write};
+use ostrel_config::ClusterConfig;
 
 struct Cluster {
     backend: FakeBackend,
@@ -34,6 +37,19 @@ impl Cluster {
             backend: FakeBackend::new(),
             revisions: LatestRevisions::new(rules()),
             pipeline: pipeline(),
+        }
+    }
+
+    fn of(config: &ClusterConfig) -> Self {
+        Self {
+            backend: FakeBackend::new(),
+            revisions: LatestRevisions::new(rules_of(config)),
+            pipeline: ContractPipeline::new(
+                rules_of(config),
+                &config.registry.ownership,
+                Arc::new(ManualClock::new(Ts::UNIX_EPOCH)),
+            )
+            .expect("test ownership rules compile"),
         }
     }
 
@@ -199,6 +215,92 @@ async fn a_push_that_returned_is_the_latest_revision_of_the_node_that_took_it() 
             .map(|loaded| loaded.meta().revision),
         Some(report.revision),
         "a responder registering the moment the push returns finds the contract, without waiting for a notification"
+    );
+}
+
+#[tokio::test]
+async fn a_push_that_returned_is_the_latest_revision_where_no_notification_and_no_subscription_reaches_the_node()
+ {
+    let cluster = Cluster::new();
+    cluster.backend.drop_notifications();
+    cluster.backend.refuse_subscriptions();
+
+    let report = cluster.pushed(V1).await;
+
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        Some(report.revision)
+    );
+}
+
+#[tokio::test]
+async fn a_push_whose_write_the_backend_refuses_fails_and_the_node_believes_no_revision() {
+    let cluster = Cluster::new();
+    cluster.backend.refuse_next_put_revision();
+
+    let result = cluster.push(&admin(), &request(V1)).await;
+
+    assert!(
+        matches!(
+            result,
+            Err(PipelineError::Backend(BackendError::NotExecuted { .. }))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(cluster.backend.stored_revisions(&package()), []);
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        None
+    );
+    assert_eq!(cluster.revisions.snapshot().seq, Seq::from(0));
+}
+
+#[tokio::test]
+async fn a_push_whose_answer_is_lost_fails_and_repeated_it_returns_the_revision_that_was_written() {
+    let cluster = Cluster::new();
+    cluster.backend.lose_the_answer_of_the_next_put_revision();
+
+    let lost = cluster.push(&admin(), &request(V1)).await;
+
+    assert!(
+        matches!(
+            lost,
+            Err(PipelineError::Backend(BackendError::Ambiguous { .. }))
+        ),
+        "{lost:?}"
+    );
+    let written = cluster.backend.stored_revisions(&package());
+    assert_eq!(written.len(), 1, "the write was applied");
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        None,
+        "the node read nothing back from an answer it never got"
+    );
+
+    let repeated = cluster
+        .push(&admin(), &request(V1))
+        .await
+        .expect("the repeat finds the write that was applied");
+
+    assert_eq!(repeated.change, RevisionChange::Unchanged);
+    assert_eq!(repeated.revision, written[0].revision);
+    assert_eq!(cluster.backend.stored_revisions(&package()).len(), 1);
+    assert_eq!(
+        cluster
+            .revisions
+            .contract(&package())
+            .map(|loaded| loaded.meta().revision),
+        Some(written[0].revision),
+        "the node serves the revision that is written"
     );
 }
 
@@ -906,6 +1008,174 @@ async fn an_accepted_push_returns_its_warnings() {
     );
 }
 
+/// The cluster of the tests plus a Listener that takes callers nobody identified and a cluster quota named
+/// `per-sku`, which covers every op of the package.
+fn open_cluster(quota_glob: &str) -> ClusterConfig {
+    let edge = "  - name: edge\n    kind: http\n    bind: 0.0.0.0:7702\n    expose: [open]\n    require_client_auth: false\n";
+    let yaml = CLUSTER_YAML.replace("registry:\n", &format!("{edge}registry:\n"));
+    ClusterConfig::from_yaml(&format!(
+        "{yaml}quotas:\n  - name: per-sku\n    ops: [\"{quota_glob}\"]\n    kind: rate\n    key: \"'all'\"\n    rate_per_second: 5\n    burst: 5\n"
+    ))
+    .expect("test config parses")
+}
+
+/// [`open_cluster`] whose `edge` Listener requires client auth and whose cluster quota covers no op of the
+/// package, so the contract of [`OPEN_OP_WITH_QUOTAS`] warns of nothing there.
+fn closed_cluster() -> ClusterConfig {
+    let edge = "  - name: edge\n    kind: http\n    bind: 0.0.0.0:7702\n    expose: [open]\n";
+    let yaml = CLUSTER_YAML.replace("registry:\n", &format!("{edge}registry:\n"));
+    ClusterConfig::from_yaml(&format!(
+        "{yaml}quotas:\n  - name: per-sku\n    ops: [\"nothing.*\"]\n    kind: rate\n    key: \"'all'\"\n    rate_per_second: 5\n    burst: 5\n"
+    ))
+    .expect("test config parses")
+}
+
+const OPEN_OP_WITH_QUOTAS: &str = r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (M) {
+    option (ostrel.op) = {
+      expose: "open"
+      quotas { name: "per-sku" kind: RATE key: "client.id" rate_per_second: 1 burst: 1 }
+      quotas { name: "per-tenant" kind: RATE key: "tenant" rate_per_second: 1 burst: 1 }
+    };
+  }
+}
+"#;
+
+fn with_options_import(body: &str) -> String {
+    format!(
+        "syntax = \"proto3\";\npackage acme.orders.v1;\nimport \"ostrel/options.proto\";\n{body}"
+    )
+}
+
+fn semantic_warnings(report: &CheckReport) -> Vec<(String, String)> {
+    report
+        .warnings
+        .iter()
+        .map(|warning| match warning {
+            PushWarning::Semantic(violation) => {
+                (violation.rule.code().to_owned(), violation.message.clone())
+            }
+            PushWarning::ValidateRuleIgnored(ignored) => (ignored.rule.clone(), String::new()),
+        })
+        .collect()
+}
+
+fn pushed_set(body: &str) -> PushRequest {
+    PushRequest {
+        package: "acme.orders.v1".to_owned(),
+        descriptor_set: Bytes::from(
+            pool_of(&[(ORDERS_FILE, &with_options_import(body))]).encode_to_vec(),
+        ),
+        mode: PushMode::Normal,
+    }
+}
+
+fn expected_quota_warnings() -> Vec<(String, String)> {
+    vec![
+        (
+            "QUOTA_KEY_ANONYMOUS".to_owned(),
+            "quota `per-sku` is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
+        ),
+        (
+            "QUOTA_KEY_ANONYMOUS".to_owned(),
+            "quota `per-tenant` is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
+        ),
+        (
+            "QUOTA_NAME_CLUSTER".to_owned(),
+            "quota `per-sku` has the name of cluster quota `per-sku`, whose op glob `acme.*` covers this op, so every call to the op ends `REJECTED/POLICY_INVALID`".to_owned(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_push_whose_quotas_a_caller_nobody_identified_or_a_cluster_quota_defeats_is_accepted_with_the_warnings()
+ {
+    let cluster = Cluster::of(&open_cluster("acme.*"));
+
+    let report = cluster
+        .push(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        semantic_warnings(&report.checked),
+        expected_quota_warnings()
+    );
+    assert_eq!(report.revision, RevisionNumber::FIRST);
+    assert!(matches!(report.change, RevisionChange::Written { .. }));
+}
+
+#[tokio::test]
+async fn the_revision_a_warned_push_wrote_is_the_one_the_same_contract_writes_where_it_warns_of_nothing()
+ {
+    let warns = Cluster::of(&open_cluster("acme.*"));
+    let quiet = Cluster::of(&closed_cluster());
+    let package = ContractPackage::try_from("acme.orders.v1").unwrap();
+
+    let warned_report = warns
+        .push(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+    let quiet_report = quiet
+        .push(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        semantic_warnings(&warned_report.checked),
+        expected_quota_warnings()
+    );
+    assert_eq!(semantic_warnings(&quiet_report.checked), []);
+    assert_eq!(
+        warns.backend.stored_revision_writes(&package),
+        quiet.backend.stored_revision_writes(&package)
+    );
+    assert_eq!(warns.backend.stored_revision_writes(&package).len(), 1);
+    assert_eq!(warns.backend.put_revision_calls(), 1);
+
+    let again = warns
+        .push(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+
+    assert_eq!(again.change, RevisionChange::Unchanged);
+    assert_eq!(again.revision, warned_report.revision);
+    assert_eq!(
+        semantic_warnings(&again.checked),
+        expected_quota_warnings(),
+        "a push of what is already the latest revision warns again"
+    );
+}
+
+#[tokio::test]
+async fn a_contract_check_answers_the_same_warnings_as_the_push() {
+    let cluster = Cluster::of(&open_cluster("acme.*"));
+
+    let report = cluster
+        .check(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+
+    assert_eq!(semantic_warnings(&report), expected_quota_warnings());
+}
+
+#[tokio::test]
+async fn a_cluster_quota_whose_glob_does_not_cover_the_op_leaves_only_the_anonymous_warnings() {
+    let cluster = Cluster::of(&open_cluster("acme.billing.*"));
+
+    let report = cluster
+        .check(&orders_team(), &pushed_set(OPEN_OP_WITH_QUOTAS))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        semantic_warnings(&report),
+        expected_quota_warnings()[..2].to_vec()
+    );
+}
+
 #[tokio::test]
 async fn an_ignored_validate_rule_of_a_message_two_ops_share_is_warned_once() {
     let body = format!(
@@ -953,5 +1223,54 @@ fn pipeline_error_messages_name_the_step_that_failed() {
             "another push changed the contracts twice while this one ran (change sequence 4); push again",
             "ownership: no registry.ownership prefix matches globex.v1, so only an admin may push it",
         ]
+    );
+}
+
+const OWNERSHIP_OPENS_AT_MICROS: i64 = 1_893_456_000_000_000;
+
+fn ownership_opening_in_2030() -> ClusterConfig {
+    ClusterConfig::from_yaml(&CLUSTER_YAML.replace(
+        "'team-orders' in control.groups",
+        "now >= timestamp('2030-01-01T00:00:00Z')",
+    ))
+    .expect("the test config parses")
+}
+
+#[tokio::test]
+async fn an_ownership_rule_reads_the_wall_time_of_the_clock_the_pipeline_was_given() {
+    let config = ownership_opening_in_2030();
+    let opens = Ts::try_from(OWNERSHIP_OPENS_AT_MICROS).expect("the instant is valid");
+    let clock = Arc::new(ManualClock::new(
+        Ts::try_from(OWNERSHIP_OPENS_AT_MICROS - 1).expect("the instant is valid"),
+    ));
+    let cluster = Cluster {
+        backend: FakeBackend::new(),
+        revisions: LatestRevisions::new(rules_of(&config)),
+        pipeline: ContractPipeline::new(
+            rules_of(&config),
+            &config.registry.ownership,
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        )
+        .expect("test ownership rules compile"),
+    };
+
+    let a_microsecond_short = cluster.check(&orders_team(), &request(V1)).await;
+    clock
+        .advance(Duration::from_micros(1))
+        .expect("the test clock stays in range");
+    let at_the_instant = cluster.check(&orders_team(), &request(V1)).await;
+
+    assert_eq!(clock.now(), opens);
+    assert!(
+        matches!(
+            &a_microsecond_short,
+            Err(PipelineError::Ownership(OwnershipError::NotOwner { package, prefix }))
+                if package == "acme.orders.v1" && prefix == "acme.orders."
+        ),
+        "a microsecond before the rule opens the push is refused as not owned: {a_microsecond_short:?}"
+    );
+    assert!(
+        at_the_instant.is_ok(),
+        "at the instant the rule opens the push is let through: {at_the_instant:?}"
     );
 }

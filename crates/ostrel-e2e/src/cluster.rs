@@ -1,6 +1,6 @@
 //! A cluster of `ostrel serve` processes on one Redis, with the clients and responders that talk to it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -17,6 +17,10 @@ use prost::Message as _;
 use serde_json::{Value, json};
 use tokio::process::Command;
 
+use crate::armed_loops::{
+    asleep_after, every_instance_asleep_after, exactly_asleep_after, exactly_present,
+    fresh_instances_asleep, instances_all_asleep,
+};
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::issuer::{Issuer, IssuerError};
 use crate::node::{ExitError, Launch, Node, StartError};
@@ -26,16 +30,17 @@ use crate::node_config::{
 use crate::ports::Ports;
 use crate::proxy::Proxy;
 use crate::raw_client::{RawClient, RawError};
-use crate::reaper_passes::{passes_over, sweeps_over};
+use crate::reaper_passes::{longest_reaper_wait, longest_sweeper_wait, passes_over, sweeps_over};
 use crate::redis::{Limits, Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::ResponderArgs;
 use crate::responder_process::ResponderProcess;
-use crate::session_fence::{Dead, Ended, LiveSession, the_one_live_session};
+use crate::session_fence::{Dead, Ended, LiveSession, Surviving, the_one_live_session};
 use crate::shared_clock::{
     CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError,
 };
-use crate::wait::{GRACE, Stalled, until};
+use crate::wait::{GRACE, Stalled, bounded, until};
+use ostrel_proto::identifiers::Ts;
 
 /// The environment variable the CLI reads its control token from.
 const CONTROL_TOKEN_VAR: &str = "OSTREL_CONTROL_TOKEN";
@@ -88,6 +93,15 @@ pub enum ClusterError {
         call_id: String,
         end: u64,
         reached: u64,
+    },
+    #[error(
+        "the leases of the surviving attempts on {call_id} end at {ends:?} and {wanted} were to end at {floor} or later: the heartbeat did not rebind them"
+    )]
+    SurvivorNotRebound {
+        call_id: String,
+        ends: Vec<u64>,
+        wanted: usize,
+        floor: u64,
     },
     #[error(
         "the Sessions {live:?} hold registrations of the group {group} serving {op} and none has ended: exactly one was to be told as a responder's"
@@ -210,6 +224,18 @@ impl Cluster {
     pub async fn advance_clock(&self, by: Duration) -> Result<(), ClusterError> {
         let reached = self.move_clock(by)?;
         self.until_every_node_read_clock(reached).await
+    }
+
+    /// The time the Backend and every node read now: the time the clock started at, plus every advance since.
+    pub fn clock_now(&self) -> Result<Ts, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let started = clock
+            .started_at()
+            .ok_or_else(|| ClockFileError::Io("the clock file records no start".to_owned()))?;
+        let offset = i64::try_from(clock.offset()?.as_micros())
+            .map_err(|_overflow| ClockFileError::Overflow)?;
+        Ts::try_from(started.unix_micros() + offset)
+            .map_err(|_before| ClusterError::Clock(ClockFileError::Overflow))
     }
 
     /// Moves the clock by `by` and answers with the offset it reached, without waiting for any node to read it:
@@ -354,11 +380,29 @@ impl Cluster {
         registrations: usize,
         dead: &[Dead<'_>],
     ) -> Result<(), ClusterError> {
+        self.advance_clock_past_the_lease_keeping(op, registrations, dead, &[])
+            .await
+    }
+
+    /// As [`Cluster::advance_clock_past_the_lease`] for a scenario whose responders that serve `op` also run the
+    /// attempts `surviving`. A heartbeat renews the registrations and then rebinds the leases of the attempts it
+    /// reports, so the wait after each jump also reads each survivor's attempt lease in the Backend and goes on
+    /// once it ends at [`crate::session_fence::rebind_floor`] or later: the clock before the jump, the step and
+    /// the lease ttl, an end that only a rebind made after the jump reaches.
+    pub async fn advance_clock_past_the_lease_keeping(
+        &self,
+        op: &str,
+        registrations: usize,
+        dead: &[Dead<'_>],
+        surviving: &[Surviving<'_>],
+    ) -> Result<(), ClusterError> {
         let step = self.launch.timing.lease_ttl / 3 * 2;
         let before = self.redis.registered_sessions(op).await?;
-        self.advance_clock_renewing(step, op, registrations).await?;
+        self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
+            .await?;
         self.lapsing(dead, step).await?;
-        self.advance_clock_renewing(step, op, registrations).await?;
+        self.jump_and_wait_for_the_survivors(step, op, registrations, surviving)
+            .await?;
         let after = self.redis.registered_sessions(op).await?;
         let new = crate::registration_credits::new_sessions(&before, &after);
         if new.is_empty() {
@@ -369,6 +413,49 @@ impl Cluster {
                 new,
             })
         }
+    }
+
+    async fn jump_and_wait_for_the_survivors(
+        &self,
+        step: Duration,
+        op: &str,
+        registrations: usize,
+        surviving: &[Surviving<'_>],
+    ) -> Result<(), ClusterError> {
+        let step_micros = u64::try_from(step.as_micros()).unwrap_or(u64::MAX);
+        let lease_ttl_micros =
+            u64::try_from(self.launch.timing.lease_ttl.as_micros()).unwrap_or(u64::MAX);
+        let floor = crate::session_fence::rebind_floor(
+            self.backend_micros()?,
+            step_micros,
+            lease_ttl_micros,
+        );
+        self.advance_clock_renewing(step, op, registrations).await?;
+        for survivor in surviving {
+            let seen = std::sync::Mutex::new(Vec::new());
+            let waited = until("a surviving attempt's lease rebound", GRACE, || async {
+                let ends = self.redis.attempt_lease_ends(survivor.call_id).await.ok()?;
+                let rebound = crate::session_fence::rebound(&ends, floor, survivor.attempts);
+                *seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = ends;
+                rebound.then_some(())
+            })
+            .await;
+            if waited.is_err() {
+                let ends = seen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                return Err(ClusterError::SurvivorNotRebound {
+                    call_id: survivor.call_id.to_owned(),
+                    ends,
+                    wanted: survivor.attempts,
+                    floor,
+                });
+            }
+        }
+        Ok(())
     }
 
     async fn lapsing(&self, dead: &[Dead<'_>], step: Duration) -> Result<(), ClusterError> {
@@ -390,7 +477,8 @@ impl Cluster {
 
     /// The Backend's time in microseconds: the clock's start (the system clock where it flows) moved by the manual
     /// clock's offset, which is what the nodes hand the Backend.
-    fn backend_micros(&self) -> Result<u64, ClusterError> {
+    /// The Backend's time, in microseconds since the epoch, by the clock of the nodes.
+    pub fn backend_micros(&self) -> Result<u64, ClusterError> {
         let offset = match &self.clock {
             Some(clock) => clock.offset()?,
             None => Duration::ZERO,
@@ -406,55 +494,320 @@ impl Cluster {
         u64::try_from((since_epoch + offset).as_micros()).map_err(io_error)
     }
 
-    /// Answers once every running node has two more passes of the reaper of `kind` over than its counter read
-    /// when this was called: a node's reaper of one kind runs one pass at a time, so the first of the two may
-    /// have claimed before this call, and the second claimed only once the first was over, after it, and is over
-    /// itself, its claimed entries handled. Whatever was due when this was called, a reaper has had its chance to
-    /// handle and has handled. The counter is read from the node at the call, not from its log.
-    pub async fn until_reapers_passed(&self, kind: ExpiryKind) -> Result<(), ClusterError> {
-        let label = ostrel_core::metrics::expiry_kind_label(kind);
-        let mut wanted = Vec::with_capacity(self.nodes.len());
-        for node in &self.nodes {
-            wanted.push(match node.pid() {
-                Some(_) => Some(passes_over(&node.metrics().await?, label) + 2),
-                None => None,
-            });
-        }
-        for (node, wanted) in self.nodes.iter().zip(wanted) {
-            let Some(wanted) = wanted else { continue };
-            until("a node's reaper passing twice", GRACE, || async {
-                match node.metrics().await {
-                    Ok(text) => {
-                        (node.pid().is_none() || passes_over(&text, label) >= wanted).then_some(())
-                    }
-                    Err(_unreachable) => node.pid().is_none().then_some(()),
-                }
+    /// Answers once the loop `label` of `node` sleeps on its wait, with the generation it sleeps at. A loop is
+    /// asleep from the moment its wait is registered with the clock until a move reaches it, and a move
+    /// acknowledged is a move whose woken loops read as awake, so a loop that reads asleep here has finished
+    /// every pass it began and will pass only when the clock is moved by its wait.
+    pub async fn until_asleep(&self, node: usize, label: &str) -> Result<u64, ClusterError> {
+        self.until_asleep_after(node, label, 0).await
+    }
+
+    /// Answers once the loop `label` of `node` sleeps on its wait at a later generation than `after`: it was
+    /// woken by a move, passed, and has read the clock again, so the next move is one it waits for.
+    pub async fn until_asleep_after(
+        &self,
+        node: usize,
+        label: &str,
+        after: u64,
+    ) -> Result<u64, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(
+            until("a node's loop asleep on its wait", GRACE, || async move {
+                asleep_after(&clock.loops(token).ok()?, label, after)
             })
-            .await?;
-        }
+            .await?,
+        )
+    }
+
+    /// Answers once every live instance of the loop `kind` of `node` (every call stream's keepalive, every
+    /// Session's claim tick) sleeps on its wait at a later generation than `after` holds for it, and there is
+    /// one, with the generation each sleeps at. A move that lands while one instance is inside a pass is one
+    /// that instance misses, so a scenario that moves the clock for every instance waits for all of them. An
+    /// instance that has ended is not waited for.
+    pub async fn until_every_instance_asleep_after(
+        &self,
+        node: usize,
+        kind: &str,
+        after: &BTreeMap<String, u64>,
+    ) -> Result<BTreeMap<String, u64>, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "every instance of a node's loop asleep on its wait",
+            GRACE,
+            || async move { every_instance_asleep_after(&clock.loops(token).ok()?, kind, after) },
+        )
+        .await?)
+    }
+
+    /// Answers once an instance of the loop `kind` of `node` that `known` does not name lives and every such
+    /// instance sleeps on its wait: the claim loop of a Session the node took in after `known` was read, armed, so
+    /// that a move of the clock lands on a Session the node holds and not on one it has yet to take in.
+    pub async fn until_a_new_instance_asleep(
+        &self,
+        node: usize,
+        kind: &str,
+        known: &BTreeMap<String, u64>,
+    ) -> Result<BTreeMap<String, u64>, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "an instance of a node's loop that was not there before, asleep on its wait",
+            GRACE,
+            || async move { fresh_instances_asleep(&clock.loops(token).ok()?, kind, known) },
+        )
+        .await?)
+    }
+
+    /// Answers once exactly `count` instances of the loop `label` of `node` live (`attachment-poll:<call id>`, one
+    /// per party waiting on the call) and every one sleeps on its wait at a later generation than `after` holds
+    /// for it, with the generation each sleeps at. Fewer instances than `count` is an instance whose sleep is not
+    /// armed yet, which a move would miss, so it is waited for; more is a failure that surfaces as the stall.
+    pub async fn until_exactly_instances_asleep_after(
+        &self,
+        node: usize,
+        label: &str,
+        count: usize,
+        after: &BTreeMap<String, u64>,
+    ) -> Result<BTreeMap<String, u64>, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "the wanted number of instances of a node's loop asleep on its wait",
+            GRACE,
+            || async move { exactly_asleep_after(&clock.loops(token).ok()?, label, count, after) },
+        )
+        .await?)
+    }
+
+    /// As [`Cluster::until_exactly_instances_asleep_after`] for the first move.
+    pub async fn until_exactly_instances_asleep(
+        &self,
+        node: usize,
+        label: &str,
+        count: usize,
+    ) -> Result<BTreeMap<String, u64>, ClusterError> {
+        self.until_exactly_instances_asleep_after(node, label, count, &BTreeMap::new())
+            .await
+    }
+
+    /// Answers once exactly `count` instances of `label` live on `node`, asleep or not: the open watches of a call
+    /// (`call-watch:<call id>`), which sleep on nothing.
+    pub async fn until_exactly_instances_live(
+        &self,
+        node: usize,
+        label: &str,
+        count: usize,
+    ) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "the wanted number of instances live on a node",
+            GRACE,
+            || async move {
+                exactly_present(&clock.loops(token).ok()?, label, count).then_some(())
+            },
+        )
+        .await?)
+    }
+
+    /// Answers once at least one instance of the loop `kind` lives on some running node and every instance of it
+    /// on every running node sleeps on its wait: for a scenario that does not know which node ended the attempt
+    /// whose retry timer a move must reach. An instance not yet announced is one a move would miss, and it does
+    /// not exist before it is armed, so a scenario arms the timer (the call backing off) before it waits here.
+    pub async fn until_instances_asleep_on_some_node(
+        &self,
+        kind: &str,
+    ) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        until(
+            "the instances of a node's loop asleep on their wait",
+            GRACE,
+            || async move {
+                let mut live = 0;
+                for node in &self.nodes {
+                    if node.pid().is_none() {
+                        continue;
+                    }
+                    let loops = clock.loops(node.launch_token()).ok()?;
+                    live += instances_all_asleep(&loops, kind)?;
+                }
+                (live > 0).then_some(())
+            },
+        )
+        .await?;
         Ok(())
     }
 
-    /// Answers once every running node has begun two more passes of its sweeper of `kind` than its counter read
-    /// when this was called, as [`Cluster::until_reapers_passed`] does for a reaper: the first of the two began
-    /// after this call and the second only once it had ended.
+    /// As [`Cluster::until_every_instance_asleep_after`] for the first move: every live instance sleeps.
+    pub async fn until_every_instance_asleep(
+        &self,
+        node: usize,
+        kind: &str,
+    ) -> Result<BTreeMap<String, u64>, ClusterError> {
+        self.until_every_instance_asleep_after(node, kind, &BTreeMap::new())
+            .await
+    }
+
+    /// Moves the clock by `by` as [`Cluster::advance_clock`] does, once the heartbeat of the lease of every running
+    /// node sleeps. The heartbeat renews the lease only when a move reaches it, so a move that lands while it is
+    /// inside a renewal is one it misses: the lease then ends in the new time and the node is given up although it
+    /// is alive. A scenario that moves the clock by the lease of a node and needs the nodes it did not kill to stay
+    /// in the cluster moves it so.
+    pub async fn advance_clock_past_a_node_lease(&self, by: Duration) -> Result<(), ClusterError> {
+        self.until_every_node_asleep(ostrel_core::armed_waits::NODE_LEASE_HEARTBEAT_LABEL)
+            .await?;
+        self.advance_clock(by).await
+    }
+
+    /// How often a Session claims and a stream reads again a call that said to look again: the `poll_interval`
+    /// the nodes were started with.
+    pub fn poll_interval(&self) -> Duration {
+        self.launch.timing.poll_interval
+    }
+
+    /// How often an open call stream carries a `Keepalive`.
+    pub fn keepalive_interval(&self) -> Duration {
+        self.launch.timing.invoke_keepalive_interval
+    }
+
+    /// Answers once the loop `label` of every running node sleeps on its wait, as [`Cluster::until_asleep`] says
+    /// for one node.
+    pub async fn until_every_node_asleep(&self, label: &str) -> Result<(), ClusterError> {
+        let asleep: Vec<Option<u64>> = self
+            .nodes
+            .iter()
+            .map(|node| node.pid().map(|_pid| 0))
+            .collect();
+        self.until_every_node_asleep_after(label, &asleep)
+            .await
+            .map(|_generations| ())
+    }
+
+    /// As [`Cluster::until_asleep_after`] for every running node; a node that exited is skipped, and so is a
+    /// node that exits while it is waited for.
+    async fn until_every_node_asleep_after(
+        &self,
+        label: &str,
+        after: &[Option<u64>],
+    ) -> Result<Vec<Option<u64>>, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let mut asleep = Vec::with_capacity(self.nodes.len());
+        for (node, after) in self.nodes.iter().zip(after) {
+            let Some(after) = after else {
+                asleep.push(None);
+                continue;
+            };
+            let token = node.launch_token();
+            asleep.push(
+                until("a node's loop asleep on its wait", GRACE, || async move {
+                    if node.pid().is_none() {
+                        return Some(None);
+                    }
+                    asleep_after(&clock.loops(token).ok()?, label, *after).map(Some)
+                })
+                .await?,
+            );
+        }
+        Ok(asleep)
+    }
+
+    /// Moves the clock by `by` as [`Cluster::advance_clock`] does, once the reaper of `kind` of every running node
+    /// sleeps: a reaper applies what a move brings due only when the move reaches it asleep, and a move that lands
+    /// while it is inside a pass is one it misses.
+    pub async fn advance_clock_once_reapers_sleep(
+        &self,
+        kind: ExpiryKind,
+        by: Duration,
+    ) -> Result<(), ClusterError> {
+        self.until_every_node_asleep(&ostrel_core::armed_waits::reaper_label(kind).to_string())
+            .await?;
+        self.advance_clock(by).await
+    }
+
+    /// Moves the clock by the longest wait of a reaper of `kind` and answers once the reaper of every running
+    /// node has passed, handled what it claimed and read the clock again: a reaper is moved while it sleeps,
+    /// never while it is inside a pass, and a move that reaches it is the one its pass follows. Every pass
+    /// claimed after this call, since the reaper was asleep at the first move. A pass that claims nothing
+    /// because its claim failed or deferred an entry is not counted by the node and uses up its move: the clock
+    /// is moved again once the reaper sleeps again. A cluster on the system clock passes on its own, and is
+    /// waited for.
+    pub async fn until_reapers_passed(&self, kind: ExpiryKind) -> Result<(), ClusterError> {
+        let counted = ostrel_core::metrics::expiry_kind_label(kind);
+        self.moving_until_passed(
+            &ostrel_core::armed_waits::reaper_label(kind).to_string(),
+            longest_reaper_wait(self.launch.timing.reaper_interval),
+            |text| passes_over(text, counted),
+        )
+        .await
+    }
+
+    /// As [`Cluster::until_reapers_passed`] for the sweeper of `kind`. The Backend expires its own records, so
+    /// a sweeper waits ten intervals and time moves by the longest of them (12 s at the default interval).
     pub async fn until_sweeps_passed(&self, kind: SweepKind) -> Result<(), ClusterError> {
-        let label = ostrel_core::metrics::sweep_kind_label(kind);
+        let counted = ostrel_core::metrics::sweep_kind_label(kind);
+        self.moving_until_passed(
+            ostrel_core::armed_waits::SWEEPER_LABEL,
+            longest_sweeper_wait(self.launch.timing.sweep_interval),
+            |text| sweeps_over(text, counted),
+        )
+        .await
+    }
+
+    async fn moving_until_passed(
+        &self,
+        label: &str,
+        wait: Duration,
+        passes: impl Fn(&str) -> usize,
+    ) -> Result<(), ClusterError> {
+        if self.clock.is_none() {
+            return self.until_passed_on_the_system_clock(&passes).await;
+        }
+        let mut asleep: Vec<Option<u64>> = self
+            .nodes
+            .iter()
+            .map(|node| node.pid().map(|_pid| 0))
+            .collect();
+        asleep = self.until_every_node_asleep_after(label, &asleep).await?;
         let mut wanted = Vec::with_capacity(self.nodes.len());
-        for node in &self.nodes {
-            wanted.push(match node.pid() {
-                Some(_) => Some(sweeps_over(&node.metrics().await?, label) + 2),
+        for (node, asleep) in self.nodes.iter().zip(&asleep) {
+            wanted.push(match asleep {
+                Some(_) => passes_of(node, &passes).await?.map(|passes| passes + 1),
                 None => None,
             });
         }
-        for (node, wanted) in self.nodes.iter().zip(wanted) {
-            let Some(wanted) = wanted else { continue };
-            until("a node's sweeper passing twice", GRACE, || async {
-                match node.metrics().await {
-                    Ok(text) => {
-                        (node.pid().is_none() || sweeps_over(&text, label) >= wanted).then_some(())
-                    }
-                    Err(_unreachable) => node.pid().is_none().then_some(()),
+        bounded("every node's loop passing", GRACE, async {
+            loop {
+                self.advance_clock(wait).await?;
+                asleep = self.until_every_node_asleep_after(label, &asleep).await?;
+                let mut all_passed = true;
+                for (node, wanted) in self.nodes.iter().zip(&wanted) {
+                    let Some(wanted) = wanted else { continue };
+                    all_passed &= passes_of(node, &passes)
+                        .await?
+                        .is_none_or(|passes| passes >= *wanted);
+                }
+                if all_passed {
+                    return Ok::<(), ClusterError>(());
+                }
+            }
+        })
+        .await?
+    }
+
+    async fn until_passed_on_the_system_clock(
+        &self,
+        passes: &impl Fn(&str) -> usize,
+    ) -> Result<(), ClusterError> {
+        for node in &self.nodes {
+            let Some(base) = passes_of(node, passes).await? else {
+                continue;
+            };
+            until("a node's loop passing", GRACE, || async {
+                match passes_of(node, passes).await {
+                    Ok(Some(passes)) => (passes >= base + 2).then_some(()),
+                    Ok(None) | Err(_) => node.pid().is_none().then_some(()),
                 }
             })
             .await?;
@@ -484,6 +837,37 @@ impl Cluster {
         let node = Node::start(&launch, self.redis.url()).await?;
         self.nodes.push(node);
         Ok(self.nodes.len() - 1)
+    }
+
+    /// Starts one more node on `options`, which may differ from the options of the other nodes in the caps it
+    /// reads at start, and answers its index. The other nodes, and the nodes started after, keep the options the
+    /// cluster was started with. The options must name the same clients and signing keys as the cluster's, or the
+    /// node refuses the tokens of the others.
+    pub async fn spawn_node_with_options(
+        &mut self,
+        options: crate::config_options::ConfigOptions,
+    ) -> Result<usize, ClusterError> {
+        let mut launch = self.launch.clone();
+        launch.extra.options = options;
+        let node = Node::start(&launch, self.redis.url()).await?;
+        self.nodes.push(node);
+        Ok(self.nodes.len() - 1)
+    }
+
+    /// Replaces the node at `index`, which was killed, by one started on the options of the cluster.
+    pub async fn restart_killed_node(&mut self, index: usize) -> Result<(), ClusterError> {
+        let node = self.nodes.get_mut(index).ok_or_else(|| {
+            ClusterError::Io(std::io::Error::other(format!(
+                "the cluster has no node {index}"
+            )))
+        })?;
+        if node.pid().is_some() {
+            return Err(ClusterError::Io(std::io::Error::other(format!(
+                "node {index} is not killed, so it is not restarted"
+            ))));
+        }
+        *node = Node::start(&self.launch, self.redis.url()).await?;
+        Ok(())
     }
 
     /// Replaces the node at `index` with one started on `signing_keys`, as a rolling restart onto a new key set
@@ -673,24 +1057,16 @@ impl Cluster {
         let client_id: ClientId = CLIENT_ID.parse().map_err(io_error)?;
         let gateway: Endpoint = endpoint.parse().map_err(io_error)?;
         let tokens: Endpoint = self.node(node).data_endpoint().parse().map_err(io_error)?;
-        Ok(Client::connect(&Config {
-            token_endpoint: tokens.serving_tokens(),
-            endpoint: gateway,
-            credentials: Credentials::ClientSecret { client_id, secret },
-            certificate_authority: None,
-        })
+        Ok(Client::connect(
+            &Config::new(gateway, Credentials::ClientSecret { client_id, secret })
+                .with_token_endpoint(tokens.serving_tokens()),
+        )
         .await?)
     }
 
     async fn connect(endpoint: &str, credentials: Credentials) -> Result<Client, ClusterError> {
         let endpoint: Endpoint = endpoint.parse().map_err(io_error)?;
-        Ok(Client::connect(&Config {
-            token_endpoint: endpoint.serving_tokens(),
-            endpoint,
-            credentials,
-            certificate_authority: None,
-        })
-        .await?)
+        Ok(Client::connect(&Config::new(endpoint, credentials)).await?)
     }
 
     /// Starts a responder process of the group `group` that reaches the cluster through `node`.
@@ -714,7 +1090,22 @@ impl Cluster {
     ) -> Result<ResponderProcess, ClusterError> {
         let mut args =
             Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
-        args.clock_ahead_ms = u64::try_from(ahead.as_millis()).map_err(io_error)?;
+        args.clock_ahead_ms = i64::try_from(ahead.as_millis()).map_err(io_error)?;
+        Ok(ResponderProcess::start(&self.responder_binary, &args)?)
+    }
+
+    /// Starts a responder process whose clock runs `behind` the clock the nodes read, so that it reads the
+    /// deadline of every attempt it is given `behind` later than the nodes do.
+    pub fn responder_clock_behind(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+        behind: Duration,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.clock_ahead_ms = -i64::try_from(behind.as_millis()).map_err(io_error)?;
         Ok(ResponderProcess::start(&self.responder_binary, &args)?)
     }
 
@@ -817,11 +1208,14 @@ impl Cluster {
             token_endpoint: None,
             clock_ahead_ms: 0,
             second_group: None,
+            group_label_key: None,
         }
     }
 
-    /// Waits until a responder serves the orders contract, which a call of an op nobody serves cannot tell
-    /// from a responder that has not registered yet: it asks the cheapest op until it is answered, and then
+    /// Waits until a responder that already reported itself ready serves again through the nodes as they are now,
+    /// as after a node died or restarted and the responder resumed or reopened its Session: the ready signal is
+    /// spent once, so only the node's own view shows it. A call of an op nobody serves cannot tell it from a
+    /// responder that has not registered yet: it asks the cheapest op until it is answered, and then
     /// until the Backend lists a credit for the op again, as [`Cluster::until_credits_advertised`] says.
     pub async fn until_serving(&self, client: &Client) -> Result<(), ClusterError> {
         let probe = billing::IssueRequest {
@@ -1082,4 +1476,16 @@ async fn started_together(
         nodes.push(node);
     }
     Ok(nodes)
+}
+
+/// How many passes `node` has made, by `passes` over its metrics; none for a node that exited.
+async fn passes_of(
+    node: &Node,
+    passes: &impl Fn(&str) -> usize,
+) -> Result<Option<usize>, ClusterError> {
+    match node.metrics().await {
+        Ok(text) => Ok(Some(passes(&text))),
+        Err(_unreachable) if node.pid().is_none() => Ok(None),
+        Err(unreachable) => Err(ClusterError::from(unreachable)),
+    }
 }

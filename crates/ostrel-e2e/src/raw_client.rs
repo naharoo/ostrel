@@ -54,11 +54,13 @@ pub enum RawError {
     #[error("the token is no metadata value")]
     TokenNotMetadata,
     #[error("the gateway answered {0}")]
-    Status(Status),
+    Status(#[source] Status),
     #[error(transparent)]
     Stalled(#[from] Stalled),
     #[error("the stream is closed")]
     Closed,
+    #[error("the node answered a frame or ended the stream where a refusal was expected")]
+    NotRefused,
 }
 
 /// A connection to a gateway listener and the access token every rpc of it carries.
@@ -220,6 +222,23 @@ impl<Out, In> RawStream<Out, In> {
         sending.send(frame).await.map_err(|_ended| RawError::Closed)
     }
 
+    /// Writes `frame` to an rpc the node refuses at its headers, and answers the status it refused with.
+    /// The node may refuse before the frame is written, which closes the stream under the write; the
+    /// refusal is the same either way, so a write that found the stream closed is read past, and only the
+    /// answer decides.
+    pub async fn refusal_after_sending(
+        &mut self,
+        frame: Out,
+        within: Duration,
+    ) -> Result<Status, RawError> {
+        drop(self.send(frame).await);
+        match self.next(within).await {
+            Err(RawError::Status(status)) => Ok(status),
+            Err(other) => Err(other),
+            Ok(_answered) => Err(RawError::NotRefused),
+        }
+    }
+
     /// Ends what the scenario writes, as a client that half-closes does. The node's frames can still be read.
     pub fn close(&mut self) {
         self.sending = None;
@@ -229,6 +248,12 @@ impl<Out, In> RawStream<Out, In> {
     /// status it refused with.
     pub async fn next(&mut self, within: Duration) -> Result<Option<In>, RawError> {
         bounded(WAITED_FOR_A_FRAME, within, self.read()).await?
+    }
+
+    /// As [`RawStream::next`] with no bound of its own, for a caller that bounds the whole wait: one timer then
+    /// decides how long the wait takes, never two ordered against each other.
+    pub async fn next_within_the_bound_of_the_caller(&mut self) -> Result<Option<In>, RawError> {
+        self.read().await
     }
 
     /// Every frame up to and including the first one `done` accepts, or up to the end of the stream.

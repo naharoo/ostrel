@@ -11,6 +11,7 @@ use ostrel_config::{BackendConfig, ClusterConfig, SecretSource};
 
 use super::StartupAbort;
 use super::auth::{ClientAuthentication, client_auth};
+use super::draws::Draws;
 use super::embedding::{Embedding, Port};
 use super::serving::{BindFailed, Bound, bound};
 use super::startup::StartStep;
@@ -85,6 +86,14 @@ impl Start<'_> {
         match self {
             Self::Serve { .. } | Self::Dev { .. } => None,
             Self::Embedded { embedding, .. } => embedding.stop_step(),
+        }
+    }
+
+    /// Where the node draws its jitter and ids from: chance, or the draws of its embedding.
+    pub(super) fn draws(&self) -> Draws {
+        match self {
+            Self::Serve { .. } | Self::Dev { .. } => Draws::RANDOM,
+            Self::Embedded { embedding, .. } => embedding.draws(),
         }
     }
 

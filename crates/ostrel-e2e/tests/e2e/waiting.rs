@@ -165,16 +165,16 @@ async fn a_responder_that_registers_while_an_at_most_once_call_waits_is_given_th
     Ok(())
 }
 
-/// The registration of a second responder on a node whose wake loop already served the first one's request
-/// dispatches the call that waits for an op only the second serves: the first registered before the call was
-/// made, and the recheck is out of reach, so nothing but the second wake can have dispatched it.
+/// The registration of a second responder on a node dispatches the call that waits for an op only the second
+/// serves: the first does not serve that op, and the recheck is out of reach, so nothing but the wake the
+/// second registration asks for can have dispatched it. Whether the first registration's own wake has run
+/// does not matter: it concerns the ops the first serves.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_registration_on_a_node_dispatches_the_call_waiting_for_an_op_only_it_serves()
 -> Test {
     let cluster = cluster_serving_shipping_with(waiting_rechecking_every(1, Some(WAIT))).await?;
-    let _first = cluster.responder(0, "warehouse", 1)?;
-    let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    let first = cluster.responder(0, "warehouse", 1)?;
+    first.until_ready(GRACE).await?;
     let header = CallHeader {
         timeout: Some(prost_types::Duration::try_from(LONGEST_CALL)?),
         type_name: "acme.shipping.v1.Parcel".to_owned(),

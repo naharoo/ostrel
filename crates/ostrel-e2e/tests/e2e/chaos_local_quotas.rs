@@ -128,8 +128,7 @@ async fn play_concurrency(schedule: Schedule) -> Test {
     .await?;
     let mut responder = cluster.responder(schedule.survivor(), "warehouse", 16)?;
     let callers = live_callers(&cluster, schedule).await?;
-    let probe = callers.first().ok_or("no caller")?.clone();
-    cluster.until_serving(&probe).await?;
+    responder.until_ready(GRACE).await?;
     if schedule.when == When::BeforeTheStorm {
         kill_node(&mut cluster, schedule.victim).await?;
     }
@@ -247,10 +246,9 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
         ConfigOptions::default(),
     ))
     .await?;
-    let _responder = cluster.responder(schedule.survivor(), "warehouse", 16)?;
+    let responder = cluster.responder(schedule.survivor(), "warehouse", 16)?;
     let callers = live_callers(&cluster, schedule).await?;
-    let probe = callers.first().ok_or("no caller")?.clone();
-    cluster.until_serving(&probe).await?;
+    responder.until_ready(GRACE).await?;
     if schedule.when == When::BeforeTheStorm {
         kill_node(&mut cluster, schedule.victim).await?;
     }
@@ -304,14 +302,20 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
             .push(node_id_of(&cluster.node(node).metrics().await?).ok_or("a node names no id")?);
     }
     survivors.sort();
-    cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
+    cluster
+        .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
+        .await?;
     until("the dead node's record gone", GRACE, || async {
         let mut records = cluster.redis.node_ids().await.ok()?;
         records.sort();
         (records == survivors).then_some(())
     })
     .await?;
+    let before_the_sweeps = cluster.clock_now()?;
     cluster.until_sweeps_passed(SweepKind::Nodes).await?;
+    let swept_by = Duration::from_micros(u64::try_from(
+        cluster.clock_now()?.unix_micros() - before_the_sweeps.unix_micros(),
+    )?);
 
     let survivor = cluster.client(schedule.survivor()).await?;
     let later = move_call(&Behaviour::Answer, "rate-later", CALL_TIMEOUT)?;
@@ -325,7 +329,7 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
             OutcomeCode::Throttled,
             Executed::No,
             String::new(),
-            Some(retry_after_of_the_survivor(burst))
+            Some(retry_after_of_the_survivor(burst, swept_by))
         ),
         "the survivor's wait, which reads two live nodes only if it counted them again"
     );
@@ -337,10 +341,11 @@ async fn play_rate(schedule: Schedule, burst: usize) -> Test {
 /// of two nodes lets it spend ahead by what that burst holds beyond one token, at the interval of two nodes. A
 /// survivor that had not counted again would be told the interval of three, less the move, with no burst to
 /// spend ahead.
-fn retry_after_of_the_survivor(burst: usize) -> Duration {
+fn retry_after_of_the_survivor(burst: usize, swept_by: Duration) -> Duration {
     let share_burst = u32::try_from((burst / (NODES - 1)).max(1)).unwrap_or(u32::MAX);
     token_of_a_share(NODES)
         .saturating_sub(PAST_THE_NODE_LEASE)
+        .saturating_sub(swept_by)
         .saturating_sub(token_of_a_share(NODES - 1) * (share_burst - 1))
 }
 
@@ -385,6 +390,66 @@ fn the_committed_seeds_kill_each_node_before_and_after_the_storm_in_every_combin
             );
         }
     }
+}
+
+/// A node that restarts has no memory of the slots its previous process held, and counts the dead process's
+/// record beside its own, so it reads three live nodes at least: its share is two again, and the cluster holds
+/// two more calls than the limit says, which is the looseness of the local mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restarted_node_admits_its_share_again_whatever_its_previous_process_still_holds() -> Test
+{
+    const RESTARTED: usize = 1;
+    let mut cluster = cluster_with(quota_options(
+        2,
+        &local_slots(SLOTS)?,
+        ConfigOptions::default(),
+    ))
+    .await?;
+    let mut responder = cluster.responder(0, "warehouse", 16)?;
+    responder.until_ready(GRACE).await?;
+
+    let before = cluster.client(RESTARTED).await?;
+    let held = (0..SLOTS)
+        .map(|number| held_call(&format!("before-{number}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let answers = storm(std::slice::from_ref(&before), held).await?;
+    let admitted_before = answers
+        .iter()
+        .filter(|(_, answer)| matches!(answer, Answer::Admitted(_)))
+        .count();
+    assert_eq!(
+        admitted_before, SLOTS_PER_NODE,
+        "the calls the node admitted before it died"
+    );
+
+    kill_node(&mut cluster, RESTARTED).await?;
+    cluster.restart_killed_node(RESTARTED).await?;
+    let after = cluster.client(RESTARTED).await?;
+    let held = (0..SLOTS)
+        .map(|number| held_call(&format!("after-{number}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let answers = storm(std::slice::from_ref(&after), held).await?;
+    let mut admitted = 0_usize;
+    let mut refused = Vec::new();
+    for (_, answer) in answers {
+        match answer {
+            Answer::Admitted(_) => admitted += 1,
+            Answer::Refused(refusal) => refused.push(read(refusal, Duration::ZERO)),
+            Answer::Unexpected(seen) => return Err(seen.into()),
+        }
+    }
+
+    assert_eq!(
+        admitted, SLOTS_PER_NODE,
+        "the calls the restarted node admitted"
+    );
+    assert_eq!(
+        refused,
+        vec![throttled(Wait::Zero); SLOTS - SLOTS_PER_NODE],
+        "the calls the restarted node refused"
+    );
+    responder.release("held").await?;
+    Ok(())
 }
 
 const _: () =

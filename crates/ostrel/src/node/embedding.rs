@@ -8,9 +8,10 @@ use std::sync::Arc;
 use ostrel_backend::Clock;
 use tokio::sync::oneshot;
 
+use super::draws::Draws;
 use super::start::Start;
 use super::startup::StartStep;
-use super::{StartupAbort, run};
+use super::{DecorateBackend, StartupAbort, run};
 use crate::dev::settings::DevSettings;
 
 /// A port of a node, as it is told of to an [`Embedding`] once bound.
@@ -47,6 +48,8 @@ pub struct Embedding {
     control: Option<SocketAddr>,
     listeners: Vec<(String, SocketAddr)>,
     stop_at: Option<StartStep>,
+    draws: Draws,
+    decoration: Option<DecorateBackend>,
 }
 
 impl Embedding {
@@ -62,6 +65,8 @@ impl Embedding {
             control: None,
             listeners: Vec::new(),
             stop_at: None,
+            draws: Draws::RANDOM,
+            decoration: None,
         };
         (embedding, bound)
     }
@@ -74,6 +79,24 @@ impl Embedding {
     pub fn stopping_at(mut self, step: StartStep) -> Self {
         self.stop_at = Some(step);
         self
+    }
+
+    /// Has the node draw its jitter and span ids from `draws`, which a test fixes to know them.
+    #[must_use]
+    pub fn drawing_by(mut self, draws: Draws) -> Self {
+        self.draws = draws;
+        self
+    }
+
+    /// Has the node use what `decoration` makes of the Backend it opened.
+    #[must_use]
+    pub fn decorating(mut self, decoration: DecorateBackend) -> Self {
+        self.decoration = Some(decoration);
+        self
+    }
+
+    pub(super) fn draws(&self) -> Draws {
+        self.draws
     }
 
     pub(super) fn stop_step(&self) -> Option<StartStep> {
@@ -112,20 +135,24 @@ impl Embedding {
 /// node inside itself is not a developer who needs telling what a dev node is.
 pub async fn dev_embedded(
     settings: &DevSettings,
-    embedding: Embedding,
+    mut embedding: Embedding,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), StartupAbort> {
     let secrets = ostrel_config::SecretSource {
         env_var: &|_| None,
         read_file: &|_| Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
     };
+    let decoration = embedding
+        .decoration
+        .take()
+        .unwrap_or_else(|| Box::new(|opened| opened));
     run(
         Start::Embedded {
             settings,
             embedding,
         },
         &secrets,
-        Box::new(|opened| opened),
+        decoration,
         shutdown,
     )
     .await

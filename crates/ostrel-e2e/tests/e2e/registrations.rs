@@ -14,7 +14,7 @@ use ostrel_e2e::responder_process::{ReadyError, ResponderProcess};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, label_number};
 use ostrel_proto::ostrel::gateway::v1::CallState as WireState;
-use ostrel_sdk::{CallError, CallTimeout, CancelReason, Client, Completion};
+use ostrel_sdk::{CallError, CancelReason, Client, Completion};
 use ostrel_testkit::shipping_contract::{ShipmentsClient, ShipmentsRouteError, pb as shipping};
 
 use crate::support::{
@@ -45,7 +45,18 @@ fn two_groups(endpoint: &str, token_endpoint: Option<String>, capacity: u32) -> 
         token_endpoint,
         clock_ahead_ms: 0,
         second_group: Some(SOUTH.to_owned()),
+        group_label_key: None,
     }
+}
+
+/// The responder of two groups whose registrations of the shipping contract each declare the label `zone` with
+/// the name of their group: one label key, two values, in one Session.
+fn zoned(cluster: &Cluster, capacity: u32) -> Result<ResponderProcess, Box<dyn Error>> {
+    let args = ResponderArgs {
+        group_label_key: Some("zone".to_owned()),
+        ..two_groups(&cluster.node(0).data_endpoint(), None, capacity)
+    };
+    Ok(ResponderProcess::start(&responder_binary(), &args)?)
 }
 
 fn start(cluster: &Cluster, capacity: u32) -> Result<ResponderProcess, Box<dyn Error>> {
@@ -61,7 +72,7 @@ async fn routed(caller: &Client, parcel: &str, group: &str) -> Result<Routed, Bo
             parcel_id: parcel.to_owned(),
         })
         .target_group(group.parse()?)
-        .timeout(CallTimeout::try_from(LONG_CALL)?);
+        .timeout(LONG_CALL);
     Ok(bounded("a routed call ending", GRACE, async { call.await })
         .await?
         .map(|label| label.number))
@@ -96,6 +107,28 @@ async fn a_call_targeted_at_a_group_is_served_by_the_handler_of_the_registration
             .exactly(&format!("started {to_south} @north"), 0)
             .await?;
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_registrations_of_one_responder_that_declare_one_label_key_with_two_values_are_held_and_each_serves_the_calls_of_its_group()
+-> Test {
+    let cluster = cluster_serving_shipping(1).await?;
+    let responder = zoned(&cluster, 2)?;
+    responder.until_ready(GRACE).await?;
+    let caller = cluster.client(0).await?;
+
+    let north = routed(&caller, "to-north-zoned", NORTH).await??;
+    let south = routed(&caller, "to-south-zoned", SOUTH).await??;
+
+    assert_eq!(north, label_number("to-north-zoned"));
+    assert_eq!(south, label_number("to-south-zoned"));
+    responder
+        .exactly("started to-north-zoned @north", 1)
+        .await?;
+    responder
+        .exactly("started to-south-zoned @south", 1)
+        .await?;
     Ok(())
 }
 

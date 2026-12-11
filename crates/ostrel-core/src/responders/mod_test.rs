@@ -1,22 +1,27 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU64;
 use std::time::Duration;
 
+use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptProgress, CallFilter, CallState, ExpiryKind, ExpirySubject, GroupInfo, LeaseState,
-    RegRenewal, StateFilter,
+    RegRenewal, ReportId, StateFilter,
 };
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_config::{CapsConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, NodeId};
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, Progress};
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, OutcomeCode, Progress, RejectReason, TraceContext,
+};
 
 use super::*;
 use crate::responders::credits::{Granted, UnknownRegistration};
 use crate::responders::registration::RegistrationRequest;
 use crate::responders::result::ReportedResult;
+use crate::responders::settings::InstanceLabelsError;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, access_token, authz_defaults,
+    CallSettings, LOCAL_START_MICROS, SERVED_CONTRACT, SteppedClock, access_token, authz_defaults,
     authz_defaults_serving_every_client, backend_clock, cel_compiler, client_auth, config,
     local_clock, new_call, op, orders_revision, synced_revisions, system_time,
 };
@@ -38,6 +43,7 @@ struct Fixture {
     clock: NodeClock,
     node_id: NodeId,
     instance: ResponderInstance,
+    wakes: Arc<QueueWakes>,
 }
 
 async fn fixture() -> Fixture {
@@ -49,20 +55,22 @@ async fn fixture_on(backend_time: Arc<ManualClock>) -> Fixture {
 }
 
 /// A node whose local clock is `local`, which a test moves.
-async fn fixture_reading(backend_time: Arc<ManualClock>, local: Arc<ManualClock>) -> Fixture {
+async fn fixture_reading(backend_time: Arc<ManualClock>, local: Arc<dyn Clock>) -> Fixture {
     let backend = FakeBackend::new(backend_time);
     backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
-    let clock = NodeClock::sync(local as Arc<dyn Clock>, &backend)
+    let clock = NodeClock::sync(local, &backend)
         .await
         .expect("the fake Backend answers its time");
     backend.take_calls();
+    let wakes = Arc::new(QueueWakes::new(clock.local_shared()));
     Fixture {
         backend,
         latest,
         clock,
         node_id: NodeId::generate(),
         instance: instance("session-1", "orders-app"),
+        wakes,
     }
 }
 
@@ -70,9 +78,7 @@ fn instance(session: &str, client_id: &str) -> ResponderInstance {
     ResponderInstance::new(
         SessionId::try_from(session).expect("the test session id is not empty"),
         authenticated(client_id),
-        BTreeMap::from([("zone".to_owned(), "eu-west-1a".to_owned())]),
     )
-    .expect("one short instance label is within the bounds")
 }
 
 /// The Client a responder's `Hello` authenticated as.
@@ -119,6 +125,7 @@ fn sessions<'a>(
         &caps(),
         fixture.node_id,
     )
+    .waking_queues_by(Arc::clone(&fixture.wakes))
 }
 
 /// Runs `body` with the node's responder use cases, which borrow the compiled rules.
@@ -150,6 +157,7 @@ fn request(ops: &[&str]) -> RegistrationRequest {
         capacity: 4,
         descriptor_set: revision.descriptor_set.to_vec(),
         descriptor_hash: revision.meta.content_hash.to_string(),
+        labels: BTreeMap::new(),
     }
 }
 
@@ -162,6 +170,427 @@ fn backend_now(fixture: &Fixture) -> Ts {
 
 fn lease_end(fixture: &Fixture) -> Ts {
     Ts::try_from(backend_now(fixture).unix_micros() + 30_000_000).expect("the lease end is valid")
+}
+
+/// A claimed invocation whose deadlines are the given instants, which only `time_left` reads.
+fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
+    Invocation {
+        attempt_ref: AttemptRef {
+            call_id: CallId::generate(),
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        },
+        op: CREATE.parse().expect("the test op id is valid"),
+        revision: revision_number(1),
+        attempt_span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+        exchange_pattern: ExchangePattern::RequestResponse,
+        deadline,
+        idempotency_key: None,
+        payload: Bytes::new(),
+        metadata: Bytes::new(),
+        forward: Bytes::new(),
+        trace: TraceContext::default(),
+        lease_expires_at: deadline,
+        tenant: String::new(),
+        declared_errors: Vec::new(),
+        progress_interval: None,
+        attempt_deadline,
+    }
+}
+
+fn after(now: Ts, by: Duration) -> Ts {
+    Ts::try_from(now.unix_micros() + i64::try_from(by.as_micros()).expect("a test span"))
+        .expect("the test instant is valid")
+}
+
+#[tokio::test]
+async fn the_time_left_of_a_claimed_invocation_is_counted_from_the_nodes_backend_time() {
+    let fixture = fixture().await;
+    let now = backend_now(&fixture);
+
+    let (calls_deadline, attempts_own, calls_own_is_nearer) =
+        with_sessions!(&fixture, |sessions| {
+            (
+                sessions.time_left(&claimed_ending(after(now, Duration::from_secs(30)), None)),
+                sessions.time_left(&claimed_ending(
+                    after(now, Duration::from_secs(30)),
+                    Some(after(now, Duration::from_secs(7))),
+                )),
+                sessions.time_left(&claimed_ending(
+                    after(now, Duration::from_secs(4)),
+                    Some(after(now, Duration::from_secs(7))),
+                )),
+            )
+        });
+
+    assert_eq!(
+        (calls_deadline, attempts_own, calls_own_is_nearer),
+        (
+            Some(Duration::from_secs(30)),
+            Some(Duration::from_secs(7)),
+            Some(Duration::from_secs(4))
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_time_left_shrinks_by_what_the_nodes_clock_has_passed_and_is_zero_once_the_instant_came()
+ {
+    let local = local_clock();
+    let fixture = fixture_reading(backend_clock(), Arc::<ManualClock>::clone(&local)).await;
+    let deadline = after(backend_now(&fixture), Duration::from_secs(10));
+    let claimed = claimed_ending(deadline, None);
+
+    let before = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+    local
+        .advance(Duration::from_secs(4))
+        .expect("the test clock stays in range");
+    let later = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+    local
+        .advance(Duration::from_secs(6))
+        .expect("the test clock stays in range");
+    let at_the_instant = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+    local
+        .advance(Duration::from_secs(1))
+        .expect("the test clock stays in range");
+    let past_it = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+
+    assert_eq!(
+        (before, later, at_the_instant, past_it),
+        (
+            Some(Duration::from_secs(10)),
+            Some(Duration::from_secs(6)),
+            Some(Duration::ZERO),
+            Some(Duration::ZERO)
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_node_that_cannot_read_backend_time_tells_no_time_left() {
+    let mut fixture = fixture().await;
+    let local = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+    let far_ahead = FakeBackend::new(Arc::new(ManualClock::new(
+        Ts::try_from(i64::MAX - 1).expect("the largest test instant is valid"),
+    )));
+    fixture.clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &far_ahead)
+        .await
+        .expect("the fake Backend answers its time");
+    local
+        .advance(Duration::from_micros(2))
+        .expect("the test clock stays in range");
+    let claimed = claimed_ending(Ts::UNIX_EPOCH, None);
+
+    let left = with_sessions!(&fixture, |sessions| { sessions.time_left(&claimed) });
+
+    assert_eq!(left, None);
+}
+
+fn labelled(ops: &[&str], labels: &[(&str, &str)]) -> RegistrationRequest {
+    RegistrationRequest {
+        labels: labels
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        ..request(ops)
+    }
+}
+
+fn many_labels(count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|index| (format!("label-{index:02}"), "v".to_owned()))
+        .collect()
+}
+
+fn labelled_with(ops: &[&str], labels: Vec<(String, String)>) -> RegistrationRequest {
+    RegistrationRequest {
+        labels: labels.into_iter().collect(),
+        ..request(ops)
+    }
+}
+
+fn stored_labels(fixture: &Fixture, registered: &Registered) -> BTreeMap<String, String> {
+    fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds the registration")
+        .0
+        .labels
+}
+
+#[tokio::test]
+async fn a_registration_that_declares_no_labels_has_none() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let unlabelled = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+
+    assert_eq!(stored_labels(&fixture, &unlabelled), BTreeMap::new());
+}
+
+#[tokio::test]
+async fn a_registration_that_declares_labels_has_those_and_one_that_declares_none_has_none() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let (own, none) = with_sessions!(&fixture, |sessions| {
+        let own = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("tier", "hot")]),
+            )
+            .await
+            .expect("the registration is accepted");
+        let none = sessions
+            .register(&fixture.instance, &mut held, labelled(&[LOOKUP], &[]))
+            .await
+            .expect("the registration is accepted");
+        (own, none)
+    });
+
+    assert_eq!(
+        (
+            stored_labels(&fixture, &own),
+            stored_labels(&fixture, &none)
+        ),
+        (
+            BTreeMap::from([("tier".to_owned(), "hot".to_owned())]),
+            BTreeMap::new()
+        )
+    );
+}
+
+#[tokio::test]
+async fn two_registrations_of_one_session_declare_one_label_key_with_two_values_and_each_keeps_its_own()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let (first, second) = with_sessions!(&fixture, |sessions| {
+        let first = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("color", "red")]),
+            )
+            .await
+            .expect("the first registration is accepted");
+        let second = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[LOOKUP], &[("color", "blue")]),
+            )
+            .await
+            .expect("the second registration is accepted");
+        (first, second)
+    });
+
+    assert_eq!(
+        (
+            stored_labels(&fixture, &first),
+            stored_labels(&fixture, &second)
+        ),
+        (
+            BTreeMap::from([("color".to_owned(), "red".to_owned())]),
+            BTreeMap::from([("color".to_owned(), "blue".to_owned())]),
+        )
+    );
+    assert_eq!(held.count(), 2);
+}
+
+#[tokio::test]
+async fn a_registration_may_carry_as_many_labels_as_an_instance_may() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let at_the_bound = many_labels(16);
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled_with(&[CREATE], at_the_bound),
+            )
+            .await
+            .expect("sixteen labels are within the bound")
+    });
+
+    assert_eq!(stored_labels(&fixture, &registered).len(), 16);
+}
+
+#[tokio::test]
+async fn a_registration_that_declares_more_labels_than_an_instance_may_carry_is_refused_and_the_other_is_not_affected()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let (refused, other) = with_sessions!(&fixture, |sessions| {
+        let refused = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled_with(&[CREATE], many_labels(17)),
+            )
+            .await
+            .expect_err("seventeen labels");
+        fixture.backend.take_calls();
+        let other = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[LOOKUP], &[("color", "blue")]),
+            )
+            .await
+            .expect("the other registration is accepted");
+        (refused, other)
+    });
+
+    assert!(
+        matches!(
+            &refused,
+            RegisterError::Refused(RegisterRefused::Labels(InstanceLabelsError::TooMany {
+                count: 17,
+                max: 16
+            }))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(held.count(), 1);
+    assert_eq!(
+        stored_labels(&fixture, &other),
+        BTreeMap::from([("color".to_owned(), "blue".to_owned())])
+    );
+}
+
+#[tokio::test]
+async fn a_registration_whose_label_has_no_name_or_is_too_long_is_refused_with_that_error_and_writes_nothing()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    fixture.backend.take_calls();
+
+    let (nameless, long) = with_sessions!(&fixture, |sessions| {
+        let nameless = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("", "x")]),
+            )
+            .await
+            .expect_err("a label has a name");
+        let value = "v".repeat(253);
+        let long = sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("long", value.as_str())]),
+            )
+            .await
+            .expect_err("the label is 257 bytes");
+        (nameless, long)
+    });
+
+    assert!(
+        matches!(
+            &nameless,
+            RegisterError::Refused(RegisterRefused::Labels(InstanceLabelsError::EmptyName))
+        ),
+        "{nameless:?}"
+    );
+    assert!(
+        matches!(
+            &long,
+            RegisterError::Refused(RegisterRefused::Labels(InstanceLabelsError::LabelTooLong {
+                name,
+                bytes: 257,
+                max: 256,
+            })) if name == "long"
+        ),
+        "{long:?}"
+    );
+    assert_eq!(fixture.backend.take_calls(), Vec::new());
+    assert_eq!(held.count(), 0);
+}
+
+#[tokio::test]
+async fn a_label_of_exactly_the_longest_length_is_accepted() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let value = "v".repeat(252);
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(
+                &fixture.instance,
+                &mut held,
+                labelled(&[CREATE], &[("long", value.as_str())]),
+            )
+            .await
+            .expect("the label is 256 bytes")
+    });
+
+    assert_eq!(
+        stored_labels(&fixture, &registered).get("long"),
+        Some(&value)
+    );
+}
+
+#[test]
+fn a_refused_label_is_told_to_the_responder_as_an_invalid_argument_naming_what_broke_the_bound() {
+    let refused = RegisterRefused::Labels(InstanceLabelsError::TooMany { count: 17, max: 16 });
+
+    assert_eq!(refused.reason(), RejectReason::InvalidArgument);
+    assert_eq!(
+        refused.violations(),
+        vec!["a responder instance carries 17 labels, more than the 16 allowed".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn a_resume_re_binds_each_registration_with_its_own_labels_and_refuses_only_the_one_that_breaks_a_bound()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let resumed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .resume(
+                &fixture.instance,
+                &mut held,
+                ResumeRequest {
+                    registrations: vec![
+                        labelled_with(&[CREATE], many_labels(17)),
+                        labelled(&[LOOKUP], &[("color", "blue")]),
+                    ],
+                    in_flight: Vec::new(),
+                },
+            )
+            .await
+            .expect("a refused registration does not fail the resume")
+    });
+
+    assert_eq!(resumed.registrations.len(), 2);
+    assert_eq!(
+        resumed.registrations[0],
+        Err(RegisterRefused::Labels(InstanceLabelsError::TooMany {
+            count: 17,
+            max: 16
+        }))
+    );
+    let kept = resumed.registrations[1]
+        .as_ref()
+        .expect("the second registration is re-bound");
+    assert_eq!(
+        stored_labels(&fixture, kept),
+        BTreeMap::from([("color".to_owned(), "blue".to_owned())])
+    );
 }
 
 #[tokio::test]
@@ -203,10 +632,7 @@ async fn a_registration_reaches_the_backend_bound_to_the_session_and_its_node() 
     assert_eq!(stored.group, "eu".parse().unwrap());
     assert_eq!(stored.ops, vec![op(CREATE), op(LOOKUP)]);
     assert_eq!(stored.capacity, 4);
-    assert_eq!(
-        stored.labels,
-        BTreeMap::from([("zone".to_owned(), "eu-west-1a".to_owned())])
-    );
+    assert_eq!(stored.labels, BTreeMap::new());
     assert_eq!(stored.lease_ttl, LEASE_TTL);
     assert_eq!(credits, 4, "a new registration advertises its capacity");
     assert_eq!(expires_at, registered.lease_expires_at);
@@ -430,6 +856,62 @@ async fn a_registration_dispatches_the_call_waiting_for_its_op() {
         Some(CallState::Queued),
         "the registration of a responder for its op queued the waiting call"
     );
+}
+
+#[tokio::test]
+async fn the_attempt_a_registration_dispatches_for_a_waiting_call_carries_the_span_id_the_sessions_draw()
+ {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let call = new_call(CallSettings::default(), backend_now(&fixture));
+    fixture
+        .backend
+        .admit(call.clone())
+        .await
+        .expect("the call is admitted");
+    fixture
+        .backend
+        .wait(&call.call_id, call.deadline, None)
+        .await
+        .expect("the call waits");
+    fixture.backend.take_calls();
+
+    with_sessions!(&fixture, |sessions| {
+        let draw = SpanIdDraw {
+            below: &|_bound| 41,
+        };
+        let sessions = sessions.drawing_span_ids_by(draw);
+        let (requests, mut queue) = wake_channel();
+        let sessions = sessions.waking_waiting_calls(&config().housekeeping, requests);
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted");
+        assert_eq!(sessions.serve_queued_wakes(&mut queue).await, 1);
+    });
+
+    let sent: Vec<_> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::Dispatch { spec, .. } = call {
+                Some(spec.target)
+            } else {
+                None
+            }
+        })
+        .collect();
+    let drawn = SpanId::from_nonzero(NonZeroU64::new(42).expect("forty-two is not zero"));
+    let ids: Vec<_> = sent
+        .iter()
+        .map(|target| match target {
+            ostrel_backend::types::Target::Group { span_id, .. }
+            | ostrel_backend::types::Target::Unassigned { span_id, .. } => Some(*span_id),
+            ostrel_backend::types::Target::Broadcast { .. } => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![Some(drawn)], "{sent:?}");
 }
 
 #[tokio::test]
@@ -822,6 +1304,26 @@ async fn queued_call_with(
     fixture: &Fixture,
     adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
 ) -> CallId {
+    let deadline =
+        Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the test deadline is valid");
+    queued_call_expiring_at(fixture, adjust, deadline).await
+}
+
+/// A call of `Create` queued in `eu` whose queue expiry is `queue_expires_at`.
+async fn queued_call_expiring_at(
+    fixture: &Fixture,
+    adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+    queue_expires_at: Ts,
+) -> CallId {
+    queued_call_avoiding(fixture, adjust, queue_expires_at, None).await
+}
+/// A call queued for group `eu` that the Session `avoid_session` may not claim while it is a second old.
+async fn queued_call_avoiding(
+    fixture: &Fixture,
+    adjust: impl FnOnce(&mut ostrel_proto::ostrel::internal::v1::PolicySnapshot),
+    queue_expires_at: Ts,
+    avoid_session: Option<SessionId>,
+) -> CallId {
     use ostrel_backend::types::{DispatchSpec, NewCall, Target};
     use ostrel_proto::ostrel::Dispatch;
     use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -854,6 +1356,7 @@ async fn queued_call_with(
             dispatch_grace: Duration::from_secs(5),
             dedup: None,
             quotas: Vec::new(),
+            span_id: SpanId::try_from([1; 8]).unwrap(),
         })
         .await
         .expect("the test call is admitted");
@@ -863,12 +1366,13 @@ async fn queued_call_with(
             &call_id,
             DispatchSpec {
                 target: Target::Group {
+                    span_id: SpanId::from_nonzero(NonZeroU64::MIN),
                     branch: Branch::Unicast,
                     group: "eu".parse().expect("the test group name is valid"),
                 },
                 attempt: AttemptNumber::FIRST,
-                queue_expires_at: deadline,
-                avoid_session: None,
+                queue_expires_at,
+                avoid_session,
                 collect: None,
             },
         )
@@ -1115,7 +1619,7 @@ async fn holding_a_call_to_claim() -> (
     CallId,
 ) {
     let local = local_clock();
-    let fixture = fixture_reading(backend_clock(), Arc::clone(&local)).await;
+    let fixture = fixture_reading(backend_clock(), Arc::<ManualClock>::clone(&local)).await;
     let mut held = SessionRegistrations::default();
     let registered = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1130,23 +1634,18 @@ async fn holding_a_call_to_claim() -> (
     (fixture, local, held, registered.reg_id, call_id)
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_claim_whose_answer_was_lost_is_repeated_as_the_same_claim_up_to_the_edge_of_the_replay_window()
  {
-    let (fixture, _local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    tokio::time::advance(
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass(
         ostrel_backend::CLAIM_REPLAY_WINDOW
             .checked_sub(Duration::from_micros(1))
             .expect("the window is longer than a microsecond"),
-    )
-    .await;
+    );
 
     let replayed = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1208,18 +1707,14 @@ async fn a_repeat_the_backend_takes_as_a_new_claim_because_its_window_ended_firs
     assert_eq!(held.unanswered_claims(), Vec::new());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_passed_and_the_registration_claims_afresh()
  {
-    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, _call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass(ostrel_backend::CLAIM_REPLAY_WINDOW);
 
     let afresh = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1239,19 +1734,13 @@ async fn a_claim_whose_answer_was_lost_is_given_up_once_the_replay_window_has_pa
     assert_eq!(held.unanswered_claims(), Vec::new());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn the_replay_window_of_a_lost_claim_runs_on_monotonic_time_and_not_on_the_local_clock() {
-    let (fixture, local, mut held, reg_id, call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    local
-        .advance(ostrel_backend::CLAIM_REPLAY_WINDOW)
-        .expect("the local clock stays in range");
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.step_wall(ostrel_backend::CLAIM_REPLAY_WINDOW);
 
     let replayed = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1275,18 +1764,14 @@ async fn the_replay_window_of_a_lost_claim_runs_on_monotonic_time_and_not_on_the
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_lost_claim_is_given_up_when_a_window_of_monotonic_time_has_passed_whatever_the_local_clock_says()
  {
-    let (fixture, _local, mut held, reg_id, _call_id) = holding_a_call_to_claim().await;
-    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
-    with_sessions!(&fixture, |sessions| {
-        sessions
-            .claim(&fixture.instance, &mut held, &reg_id)
-            .await
-            .expect_err("the answer of the claim was lost");
-    });
-    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, _call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass_monotonic_only(ostrel_backend::CLAIM_REPLAY_WINDOW);
 
     let afresh = with_sessions!(&fixture, |sessions| {
         sessions
@@ -1300,6 +1785,96 @@ async fn a_lost_claim_is_given_up_when_a_window_of_monotonic_time_has_passed_wha
     assert_ne!(claim_ids[0], claim_ids[1]);
     assert_eq!(afresh, Vec::new());
     assert_eq!(held.unanswered_claims(), Vec::new());
+}
+
+/// A Session whose registration has a call to claim, on a node whose local clock is `local`.
+async fn holding_a_call_to_claim_reading(
+    local: Arc<SteppedClock>,
+) -> (Fixture, SessionRegistrations, RegId, CallId) {
+    let fixture = fixture_reading(backend_clock(), local).await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let call_id = queued_call(&fixture).await;
+    fixture.backend.take_calls();
+    (fixture, held, registered.reg_id, call_id)
+}
+
+async fn lose_the_answer_of_a_claim(
+    fixture: &Fixture,
+    held: &mut SessionRegistrations,
+    reg_id: &RegId,
+) {
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, held, reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_claim_is_given_up_once_the_nodes_monotonic_reading_has_moved_a_whole_replay_window_though_the_runtime_stood_still()
+ {
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, _call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass(ostrel_backend::CLAIM_REPLAY_WINDOW);
+
+    let afresh = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("a new claim is answered")
+    });
+
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2, "the old claim is not sent again");
+    assert_ne!(claim_ids[0], claim_ids[1]);
+    assert_eq!(afresh, Vec::new());
+    assert_eq!(held.unanswered_claims(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_claim_is_repeated_as_the_same_claim_while_the_nodes_monotonic_reading_is_a_microsecond_short_of_the_window_whatever_the_runtime_and_the_wall_say()
+ {
+    let local = SteppedClock::new();
+    let (fixture, mut held, reg_id, call_id) =
+        holding_a_call_to_claim_reading(Arc::clone(&local)).await;
+    lose_the_answer_of_a_claim(&fixture, &mut held, &reg_id).await;
+    local.pass_monotonic_only(
+        ostrel_backend::CLAIM_REPLAY_WINDOW
+            .checked_sub(Duration::from_micros(1))
+            .expect("the window is longer than a microsecond"),
+    );
+    local.step_wall(ostrel_backend::CLAIM_REPLAY_WINDOW);
+    tokio::time::advance(ostrel_backend::CLAIM_REPLAY_WINDOW).await;
+
+    let replayed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("the repeat is answered")
+    });
+
+    let claim_ids = claim_ids_of(&fixture);
+    assert_eq!(claim_ids.len(), 2);
+    assert_eq!(claim_ids[0], claim_ids[1]);
+    assert_eq!(
+        replayed
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![call_id]
+    );
 }
 
 #[tokio::test]
@@ -1690,8 +2265,13 @@ fn progress_entries(fixture: &Fixture) -> Vec<AttemptProgress> {
         .collect()
 }
 
-fn report_of(percent: u32, message: &str) -> ProgressReport {
-    ProgressReport::new(Some(percent), message.to_owned()).expect("the test report is valid")
+fn report_id(number: u64) -> ReportId {
+    ReportId::from_nonzero(NonZeroU64::new(number).expect("a test report id is not zero"))
+}
+
+fn report_of(percent: u32, message: &str, id: u64) -> ProgressReport {
+    ProgressReport::new(Some(percent), message.to_owned(), report_id(id))
+        .expect("the test report is valid")
 }
 
 #[tokio::test]
@@ -1700,7 +2280,7 @@ async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_atte
     running.fixture.backend.take_calls();
     let reported = AttemptHeartbeat {
         attempt: running.attempt.clone(),
-        progress: Some(report_of(40, "four tenths")),
+        progress: Some(report_of(40, "four tenths", 1)),
     };
 
     let states = with_sessions!(&running.fixture, |sessions| {
@@ -1721,13 +2301,196 @@ async fn a_heartbeat_hands_the_report_of_an_attempt_to_the_backend_with_the_atte
     assert_eq!(entries[0].node_id, running.fixture.node_id);
     assert_eq!(entries[0].lease_ttl, LEASE_TTL);
     assert_eq!(
-        entries[0].progress,
+        entries[0]
+            .progress
+            .as_ref()
+            .map(|reported| reported.progress.clone()),
         Some(Progress {
             percent: Some(40),
             message: "four tenths".to_owned(),
             at: None
         })
     );
+}
+
+async fn beat(
+    running: &mut Running,
+    entries: &[AttemptHeartbeat],
+) -> Result<Vec<(AttemptRef, AttemptState)>, BackendError> {
+    with_sessions!(&running.fixture, |sessions| {
+        sessions
+            .heartbeat_attempts(&running.fixture.instance, &mut running.held, entries)
+            .await
+    })
+}
+
+async fn progress_stamp(running: &Running) -> Option<Progress> {
+    running
+        .fixture
+        .backend
+        .call(&running.call_id)
+        .await
+        .expect("the fake reads the call")
+        .expect("the call exists")
+        .progress
+        .filter(|progress| progress.at.is_some())
+}
+
+fn reporting(running: &Running, report: Option<ProgressReport>) -> AttemptHeartbeat {
+    AttemptHeartbeat {
+        attempt: running.attempt.clone(),
+        progress: report,
+    }
+}
+
+fn sent_ids(running: &Running) -> Vec<Option<ReportId>> {
+    progress_entries(&running.fixture)
+        .iter()
+        .map(|entry| entry.progress.as_ref().map(|reported| reported.id))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_report_whose_progress_call_may_have_been_applied_is_sent_again_with_its_id_and_recorded_once()
+ {
+    let clock = backend_clock();
+    let mut running = running_on(fixture_on(Arc::clone(&clock)).await).await;
+    running.fixture.backend.take_calls();
+    running
+        .fixture
+        .backend
+        .fail(FailingMethod::ProgressAnswerLost, 1);
+    let report = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let silent = reporting(&running, None);
+
+    let lost = beat(&mut running, &[report]).await;
+    assert!(
+        matches!(lost, Err(BackendError::Ambiguous { .. })),
+        "the first pass loses its answer: {lost:?}"
+    );
+    let stamped = progress_stamp(&running).await;
+    assert!(stamped.is_some(), "the lost pass was applied");
+    clock
+        .advance(Duration::from_secs(1))
+        .expect("test time stays in range");
+    let states = beat(&mut running, std::slice::from_ref(&silent))
+        .await
+        .expect("the next pass is answered");
+    let again = beat(&mut running, &[silent])
+        .await
+        .expect("the pass after it is answered");
+
+    assert_eq!(
+        states,
+        vec![(running.attempt.clone(), AttemptState::Running)]
+    );
+    assert_eq!(again, states);
+    assert_eq!(
+        sent_ids(&running),
+        vec![Some(report_id(501)), Some(report_id(501)), None],
+        "the report goes again with its id at the next pass, and once answered no more"
+    );
+    assert_eq!(
+        progress_stamp(&running).await,
+        stamped,
+        "the report is recorded once: the id the Backend already holds stamps nothing again"
+    );
+}
+
+#[tokio::test]
+async fn a_report_whose_progress_call_was_not_executed_is_sent_again_with_its_id_at_the_next_pass()
+{
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    running.fixture.backend.fail(FailingMethod::Progress, 1);
+    let report = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let silent = reporting(&running, None);
+
+    let refused = beat(&mut running, &[report]).await;
+    assert!(
+        matches!(refused, Err(BackendError::NotExecuted { .. })),
+        "the first pass is not executed: {refused:?}"
+    );
+    assert_eq!(progress_stamp(&running).await, None, "nothing was applied");
+    beat(&mut running, &[silent])
+        .await
+        .expect("the next pass is answered");
+
+    assert_eq!(
+        sent_ids(&running),
+        vec![Some(report_id(501)), Some(report_id(501))]
+    );
+    assert!(
+        progress_stamp(&running).await.is_some(),
+        "the second pass recorded it"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_report_replaces_the_unanswered_older_one_which_is_never_sent_after_it() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    running
+        .fixture
+        .backend
+        .fail(FailingMethod::ProgressAnswerLost, 1);
+    let older = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let newer = reporting(&running, Some(report_of(50, "half", 502)));
+    let silent = reporting(&running, None);
+
+    beat(&mut running, &[older])
+        .await
+        .expect_err("the first pass loses its answer");
+    beat(&mut running, &[newer])
+        .await
+        .expect("the newer pass is answered");
+    beat(&mut running, &[silent])
+        .await
+        .expect("the pass after it is answered");
+
+    assert_eq!(
+        sent_ids(&running),
+        vec![Some(report_id(501)), Some(report_id(502)), None]
+    );
+}
+
+#[tokio::test]
+async fn an_unanswered_report_of_an_attempt_that_ended_is_not_sent() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    running.fixture.backend.fail(FailingMethod::Progress, 1);
+    let report = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let silent = reporting(&running, None);
+
+    beat(&mut running, &[report])
+        .await
+        .expect_err("the first pass is not executed");
+    assert!(running.held.ended(&running.attempt));
+    running.held.rebind(&running.attempt);
+    beat(&mut running, &[silent])
+        .await
+        .expect("the next pass is answered");
+
+    assert_eq!(sent_ids(&running), vec![Some(report_id(501)), None]);
+}
+
+#[tokio::test]
+async fn an_unanswered_report_is_kept_by_its_session_and_by_no_other() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    running.fixture.backend.fail(FailingMethod::Progress, 1);
+    let report = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let silent = reporting(&running, None);
+
+    beat(&mut running, &[report])
+        .await
+        .expect_err("the first pass is not executed");
+    running.held = SessionRegistrations::default();
+    beat(&mut running, &[silent])
+        .await
+        .expect("the next pass of the next Session is answered");
+
+    assert_eq!(sent_ids(&running), vec![Some(report_id(501)), None]);
 }
 
 #[tokio::test]
@@ -1745,7 +2508,7 @@ async fn a_heartbeat_entry_without_a_report_carries_none_beside_one_that_has_it(
         },
         AttemptHeartbeat {
             attempt: running.attempt.clone(),
-            progress: Some(report_of(7, "")),
+            progress: Some(report_of(7, "", 1)),
         },
     ];
 
@@ -1759,7 +2522,15 @@ async fn a_heartbeat_entry_without_a_report_carries_none_beside_one_that_has_it(
     let sent = progress_entries(&running.fixture);
     assert_eq!(
         sent.iter()
-            .map(|entry| (entry.attempt_ref.clone(), entry.progress.clone()))
+            .map(|entry| {
+                (
+                    entry.attempt_ref.clone(),
+                    entry
+                        .progress
+                        .as_ref()
+                        .map(|reported| reported.progress.clone()),
+                )
+            })
             .collect::<Vec<_>>(),
         vec![
             (other, None),
@@ -1812,7 +2583,7 @@ async fn an_attempt_a_report_names_that_the_backend_finds_gone_is_answered_gone(
                 &mut running.held,
                 &[AttemptHeartbeat {
                     attempt: ended.clone(),
-                    progress: Some(report_of(1, "")),
+                    progress: Some(report_of(1, "", 1)),
                 }],
             )
             .await
@@ -1909,25 +2680,6 @@ fn order_payload(id: &str) -> Vec<u8> {
     prost::Message::encode_to_vec(&message)
 }
 
-#[test]
-fn an_instance_whose_labels_break_their_bounds_opens_no_session() {
-    let refused = ResponderInstance::new(
-        SessionId::try_from("session-1").expect("the session id is not empty"),
-        authenticated("orders-app"),
-        BTreeMap::from([("zone".to_owned(), "z".repeat(300))]),
-    )
-    .expect_err("the label is over the size bound");
-
-    assert_eq!(
-        refused,
-        InstanceLabelsError::LabelTooLong {
-            name: "zone".to_owned(),
-            bytes: 304,
-            max: 256,
-        }
-    );
-}
-
 #[tokio::test]
 async fn a_resume_the_backend_refuses_is_carried_out_for_nothing() {
     let fixture = fixture().await;
@@ -1968,12 +2720,14 @@ async fn the_now_of_a_serve_rule_is_the_wall_time_of_the_clock() {
     let clock = NodeClock::sync(local as Arc<dyn Clock>, &backend)
         .await
         .expect("the fake Backend answers its time");
+    let wakes = Arc::new(QueueWakes::new(clock.local_shared()));
     let fixture = Fixture {
         backend,
         latest,
         clock,
         node_id: NodeId::generate(),
         instance: instance("session-1", "orders-app"),
+        wakes,
     };
     let mut authz = config().auth.authz;
     authz.default_serve =
@@ -2002,12 +2756,14 @@ async fn a_lease_that_would_end_beyond_backend_time_refuses_the_registration() {
     let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
         .await
         .expect("the fake Backend answers its time");
+    let wakes = Arc::new(QueueWakes::new(clock.local_shared()));
     let fixture = Fixture {
         backend,
         latest,
         clock,
         node_id: NodeId::generate(),
         instance: instance("session-1", "orders-app"),
+        wakes,
     };
     let mut held = SessionRegistrations::default();
 
@@ -3283,6 +4039,30 @@ mod queue_wakes {
             )
             .await
             .expect("the fake publishes on a queue channel");
+        pump(fixture);
+    }
+
+    /// Lets the node's wake loop read what the Backend delivered and subscribe again to what it ended, until it
+    /// has nothing left to do without time passing.
+    async fn serve_until_quiet(fixture: &Fixture) {
+        tokio::select! {
+            biased;
+            () = fixture.wakes.serve(&fixture.backend) => {}
+            () = async {
+                for _ in 0..50 {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+    }
+
+    /// What the node's pump does: reads the notifications the Backend delivered and wakes the registrations.
+    fn pump(fixture: &Fixture) {
+        fixture
+            .wakes
+            .dispatch_ready(&mut std::task::Context::from_waker(
+                futures_util::task::noop_waker_ref(),
+            ));
     }
 
     /// Registers each, and then does what the Session does as soon as its registrations are answered: asks the
@@ -3341,6 +4121,8 @@ mod queue_wakes {
         let fixture = notifying_fixture().await;
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
 
         enqueue(&fixture, CREATE, eu()).await;
 
@@ -3348,10 +4130,78 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_registration_the_session_registers_again_is_still_woken() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert_eq!(woken(&mut held), Some(reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_registration_resumed_by_a_new_session_of_the_node_is_woken_when_the_old_session_ends()
+     {
+        let fixture = notifying_fixture().await;
+        let mut old = SessionRegistrations::default();
+        register_all(&fixture, &mut old, &[(FIRST, "eu", &[CREATE])]).await;
+        let mut resumed = SessionRegistrations::default();
+        register_all(&fixture, &mut resumed, &[(FIRST, "eu", &[CREATE])]).await;
+        resumed
+            .grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+
+        drop(old);
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert_eq!(woken(&mut resumed), Some(reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_register_another_client_had_refused_leaves_the_owner_woken() {
+        let fixture = notifying_fixture().await;
+        let mut owner = SessionRegistrations::default();
+        register_all(&fixture, &mut owner, &[(FIRST, "eu", &[CREATE])]).await;
+        owner
+            .grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+        let mut stranger_held = SessionRegistrations::default();
+
+        let refused = with_sessions_any_client_serves!(&fixture, |sessions| {
+            sessions
+                .register(
+                    &stranger(),
+                    &mut stranger_held,
+                    named(FIRST, "eu", &[CREATE]),
+                )
+                .await
+                .expect_err("the reg_id belongs to another client")
+        });
+        drop(stranger_held);
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert!(
+            matches!(
+                &refused,
+                RegisterError::Refused(RegisterRefused::RegIdTaken { reg_id })
+                    if *reg_id == reg(FIRST)
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(woken(&mut owner), Some(reg(FIRST)));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_call_queued_for_no_group_yet_wakes_the_registrations_that_may_claim_it() {
         let fixture = notifying_fixture().await;
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
 
         enqueue(&fixture, CREATE, QueueGroup::Unassigned).await;
 
@@ -3368,6 +4218,10 @@ mod queue_wakes {
             &[(FIRST, "eu", &[CREATE]), (SECOND, "eu", &[LOOKUP])],
         )
         .await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+        held.grant_more(&reg(SECOND), 1)
+            .expect("the Session holds it");
 
         enqueue(&fixture, LOOKUP, eu()).await;
         let first = woken(&mut held);
@@ -3388,6 +4242,10 @@ mod queue_wakes {
             &[(FIRST, "eu", &[CREATE]), (SECOND, "us", &[CREATE])],
         )
         .await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
+        held.grant_more(&reg(SECOND), 1)
+            .expect("the Session holds it");
 
         enqueue(&fixture, CREATE, us()).await;
         let first = woken(&mut held);
@@ -3457,20 +4315,15 @@ mod queue_wakes {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_woken_registration_without_credits_makes_no_claim() {
+    async fn a_registration_without_credits_is_not_woken_and_makes_no_claim_at_its_tick() {
         let fixture = notifying_fixture().await;
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
         fixture.backend.take_calls();
 
         enqueue(&fixture, CREATE, eu()).await;
-        let woken_reg = woken(&mut held).expect("the enqueue wakes the registration");
-        with_sessions!(&fixture, |sessions| {
-            sessions
-                .claim(&fixture.instance, &mut held, &woken_reg)
-                .await
-                .expect("a claim without credits is answered with nothing");
-        });
+        let woken_reg = woken(&mut held);
+        claim_once(&fixture, &mut held, FIRST).await;
 
         let claims = fixture
             .backend
@@ -3478,7 +4331,7 @@ mod queue_wakes {
             .into_iter()
             .filter(|call| matches!(call, FakeCall::ClaimInvocations(_)))
             .count();
-        assert_eq!(claims, 0);
+        assert_eq!((woken_reg, claims), (None, 0));
     }
 
     #[tokio::test(start_paused = true)]
@@ -3593,9 +4446,10 @@ mod queue_wakes {
     /// registrations that were still held when their answer arrived.
     async fn reopen_once(fixture: &Fixture, held: &mut SessionRegistrations) -> Vec<RegId> {
         let mut answered = Vec::new();
-        for (reg_id, channels) in held.reopen_requests() {
+        for (ticket, channels) in held.reopen_requests() {
+            let reg_id = ticket.reg_id();
             let outcome = with_sessions!(fixture, |sessions| {
-                sessions.reopen_queue_watch(&channels).await
+                sessions.reopen_queue_watch(ticket, &channels).await
             });
             if held.watch_reopened(&reg_id, outcome) {
                 answered.push(reg_id);
@@ -3624,6 +4478,8 @@ mod queue_wakes {
         fixture.backend.fail(FailingMethod::Subscribe, 1);
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
         enqueue(&fixture, CREATE, eu()).await;
         let before = woken(&mut held);
 
@@ -3648,6 +4504,8 @@ mod queue_wakes {
         let gate = fixture.backend.hold_next_subscribe();
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
         drop(gate);
 
         let reopened = reopen_once(&fixture, &mut held).await;
@@ -3721,7 +4579,10 @@ mod queue_wakes {
 
         assert_eq!(
             (
-                asked.iter().map(|(reg_id, _)| *reg_id).collect::<Vec<_>>(),
+                asked
+                    .iter()
+                    .map(|(ticket, _)| ticket.reg_id())
+                    .collect::<Vec<_>>(),
                 asked_again.len()
             ),
             (vec![reg(FIRST)], 0)
@@ -3735,9 +4596,9 @@ mod queue_wakes {
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
         let asked = held.reopen_requests();
-        let (_reg_id, channels) = asked.first().expect("the closed watch asked");
+        let (ticket, channels) = asked.first().expect("the closed watch asked");
         let outcome = with_sessions!(&fixture, |sessions| {
-            sessions.reopen_queue_watch(channels).await
+            sessions.reopen_queue_watch(*ticket, channels).await
         });
         with_sessions!(&fixture, |sessions| {
             sessions
@@ -3850,9 +4711,13 @@ mod queue_wakes {
         let _installed = crate::test_support::set_logger(subscriber);
         let mut held = SessionRegistrations::default();
         register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        held.grant_more(&reg(FIRST), 1)
+            .expect("the Session holds it");
         reopen_once(&fixture, &mut held).await;
 
+        fixture.backend.fail(FailingMethod::Subscribe, 1);
         fixture.backend.end_subscriptions();
+        serve_until_quiet(&fixture).await;
         let while_ended = woken(&mut held);
         let warnings_once_ended = log.text().matches("WARN").count();
         fixture.backend.fail(FailingMethod::Subscribe, 1);
@@ -3875,4 +4740,1029 @@ mod queue_wakes {
             log.text()
         );
     }
+
+    const FOURTH: &str = "r_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e04";
+
+    /// What the claims the node's wakes led to did: each registration that claimed, with how many invocations
+    /// it took, or `None` where the Backend failed the claim. It claims for each wake until none is left.
+    async fn claims_the_wakes_lead_to(
+        fixture: &Fixture,
+        held: &mut SessionRegistrations,
+    ) -> Vec<(RegId, Option<usize>)> {
+        let mut claimed = Vec::new();
+        while let Some(reg_id) = woken(held) {
+            let answer = with_sessions!(fixture, |sessions| {
+                sessions.claim(&fixture.instance, held, &reg_id).await
+            });
+            claimed.push((reg_id, answer.ok().map(|taken| taken.len())));
+        }
+        claimed
+    }
+
+    async fn granted_registrations(
+        fixture: &Fixture,
+        held: &mut SessionRegistrations,
+        ids: &[&str],
+    ) {
+        let requests: Vec<(&str, &str, &[&str])> =
+            ids.iter().map(|id| (*id, "eu", &[CREATE][..])).collect();
+        register_all(fixture, held, &requests).await;
+        for id in ids {
+            held.grant_more(&reg(id), 1).expect("the Session holds it");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_queued_wakes_one_registration_of_a_thousand_and_the_next_finds_nothing() {
+        let fixture = notifying_fixture().await;
+        let ids: Vec<String> = (1..=1000)
+            .map(|n| format!("r_0192f8a4-7b3c-7d2e-9f10-{n:012x}"))
+            .collect();
+        let mut sessions: Vec<SessionRegistrations> = Vec::new();
+        for chunk in ids.chunks(4) {
+            let mut held = SessionRegistrations::default();
+            let chunk: Vec<&str> = chunk.iter().map(String::as_str).collect();
+            granted_registrations(&fixture, &mut held, &chunk).await;
+            sessions.push(held);
+        }
+        fixture.backend.take_calls();
+
+        queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let mut claimed = Vec::new();
+        loop {
+            let woke = sessions
+                .iter_mut()
+                .enumerate()
+                .find_map(|(index, held)| Some((index, woken(held)?)));
+            let Some((index, reg_id)) = woke else {
+                break;
+            };
+            let held = &mut sessions[index];
+            let taken = with_sessions!(&fixture, |node| {
+                node.claim(&fixture.instance, held, &reg_id).await
+            })
+            .expect("the claim is answered");
+            claimed.push((reg_id, taken.len()));
+        }
+
+        assert_eq!(
+            (claimed, claim_requests(&fixture).len()),
+            (vec![(reg(&ids[0]), 1), (reg(&ids[1]), 0)], 2)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_that_avoids_the_session_of_the_registration_the_wake_reached_is_taken_by_the_other_session()
+     {
+        let fixture = notifying_fixture().await;
+        let mut avoiding = SessionRegistrations::default();
+        let mut other = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut avoiding, &[FIRST]).await;
+        let other_instance = instance("session-2", "orders-app");
+        with_sessions!(&fixture, |sessions| {
+            sessions
+                .register(&other_instance, &mut other, named(SECOND, "eu", &[CREATE]))
+                .await
+                .expect("the registration is accepted");
+        });
+        reopen_once(&fixture, &mut other).await;
+        other
+            .grant_more(&reg(SECOND), 1)
+            .expect("the Session holds it");
+        let call_id = queued_call_avoiding(
+            &fixture,
+            |_policy| {},
+            Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).expect("the test expiry is valid"),
+            Some(fixture.instance.session_id.clone()),
+        )
+        .await;
+        enqueue(&fixture, CREATE, eu()).await;
+
+        let first = woken(&mut avoiding);
+        let passed_over = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut avoiding, &reg(FIRST))
+                .await
+                .expect("the claim is answered")
+        });
+        let second = woken(&mut other);
+        let taken = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&other_instance, &mut other, &reg(SECOND))
+                .await
+                .expect("the claim is answered")
+        });
+
+        assert_eq!(
+            (
+                first,
+                passed_over.len(),
+                second,
+                taken
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.call_id)
+                    .collect::<Vec<_>>(),
+            ),
+            (Some(reg(FIRST)), 0, Some(reg(SECOND)), vec![call_id])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_queued_for_a_targeted_group_wakes_a_registration_of_that_group_which_takes_it()
+    {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(
+            &fixture,
+            &mut held,
+            &[(FIRST, "us", &[CREATE]), (SECOND, "eu", &[CREATE])],
+        )
+        .await;
+        for id in [FIRST, SECOND] {
+            held.grant_more(&reg(id), 1).expect("the Session holds it");
+        }
+        let call_id = queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+
+        let woke = woken(&mut held);
+        let taken = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(SECOND))
+                .await
+                .expect("the claim is answered")
+        });
+        let then = woken(&mut held);
+
+        assert_eq!(
+            (
+                woke,
+                taken
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.call_id)
+                    .collect::<Vec<_>>(),
+                then
+            ),
+            (Some(reg(SECOND)), vec![call_id], None)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_woken_registration_whose_credit_went_to_a_claim_meanwhile_passes_the_wake_on() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let first = woken(&mut held);
+        let spent = AttemptRef {
+            call_id: CallId::generate(),
+            branch: Branch::Unicast,
+            attempt: AttemptNumber::FIRST,
+        };
+
+        held.claimed(&reg(FIRST), [spent])
+            .expect("the Session holds it");
+
+        assert_eq!(
+            (first, woken(&mut held)),
+            (Some(reg(FIRST)), Some(reg(SECOND)))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_woken_registration_whose_responder_drains_before_it_claims_passes_the_wake_on() {
+        let fixture = notifying_fixture().await;
+        let mut draining = SessionRegistrations::default();
+        let mut staying = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut draining, &[FIRST]).await;
+        granted_registrations(&fixture, &mut staying, &[SECOND]).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let first = woken(&mut draining);
+
+        draining.stop_credits();
+
+        assert_eq!(
+            (first, woken(&mut staying)),
+            (Some(reg(FIRST)), Some(reg(SECOND)))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_responder_that_drains_is_woken_by_no_queue() {
+        let fixture = notifying_fixture().await;
+        let mut draining = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut draining, &[FIRST]).await;
+        draining.stop_credits();
+
+        enqueue(&fixture, CREATE, eu()).await;
+
+        assert_eq!(woken(&mut draining), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_woken_registration_whose_session_ends_before_it_claims_passes_the_wake_to_another_session()
+     {
+        let fixture = notifying_fixture().await;
+        let mut ending = SessionRegistrations::default();
+        let mut staying = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut ending, &[FIRST]).await;
+        granted_registrations(&fixture, &mut staying, &[SECOND]).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let first = woken(&mut ending);
+
+        drop(ending);
+
+        assert_eq!(
+            (first, woken(&mut staying)),
+            (Some(reg(FIRST)), Some(reg(SECOND)))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_the_backend_did_not_apply_passes_the_wake_to_the_next_registration() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        fixture.backend.fail(FailingMethod::ClaimInvocations, 1);
+
+        let claimed = claims_the_wakes_lead_to(&fixture, &mut held).await;
+
+        assert_eq!(
+            claimed,
+            vec![
+                (reg(FIRST), None),
+                (reg(SECOND), Some(1)),
+                (reg(FIRST), Some(0)),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_whose_answer_was_lost_passes_the_wake_on_and_is_owed_a_repeat() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+
+        let first = claims_the_wakes_lead_to(&fixture, &mut held).await;
+
+        assert_eq!(
+            (
+                first.first().copied(),
+                first.get(1).copied(),
+                held.unanswered_claims()
+            ),
+            (
+                Some((reg(FIRST), None)),
+                Some((reg(SECOND), Some(0))),
+                vec![reg(FIRST)]
+            )
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_repeat_of_a_claim_whose_answer_was_lost_replays_and_passes_the_wake_on() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+        let lost = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(FIRST))
+                .await
+        });
+        queued_call(&fixture).await;
+        enqueue(&fixture, CREATE, eu()).await;
+        let first = woken(&mut held);
+
+        let replayed = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(FIRST))
+                .await
+                .expect("the repeat is replayed")
+        });
+
+        assert_eq!(
+            (
+                lost.is_err(),
+                first,
+                replayed.len(),
+                woken(&mut held),
+                held.unanswered_claims()
+            ),
+            (true, Some(reg(FIRST)), 0, Some(reg(SECOND)), vec![])
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_claim_that_stops_at_the_bound_of_a_turn_goes_on_next_turn_and_wakes_the_next_registration()
+     {
+        let (fixture, mut held, first) = registered_behind(4 * 256 + 1, 2).await;
+        held.release(&first).expect("the Session holds it");
+        let mut held = SessionRegistrations::default();
+        granted_registrations(&fixture, &mut held, &[FIRST, SECOND]).await;
+        fixture.backend.take_calls();
+        enqueue(&fixture, CREATE, eu()).await;
+        let woken_first = woken(&mut held);
+
+        let taken = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg(FIRST))
+                .await
+                .expect("the turn is answered")
+        });
+
+        assert_eq!(
+            (
+                woken_first,
+                taken.len(),
+                held.continuing_claims(),
+                woken(&mut held)
+            ),
+            (Some(reg(FIRST)), 0, vec![reg(FIRST)], Some(reg(SECOND)))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_registrations_of_two_groups_of_one_op_are_each_woken_by_their_own_queue() {
+        let fixture = notifying_fixture().await;
+        let mut held = SessionRegistrations::default();
+        register_all(
+            &fixture,
+            &mut held,
+            &[
+                (FIRST, "eu", &[CREATE]),
+                (SECOND, "eu", &[CREATE]),
+                (THIRD, "us", &[CREATE]),
+                (FOURTH, "us", &[CREATE]),
+            ],
+        )
+        .await;
+        for id in [FIRST, SECOND, THIRD, FOURTH] {
+            held.grant_more(&reg(id), 1).expect("the Session holds it");
+        }
+
+        enqueue(&fixture, CREATE, us()).await;
+        let of_us = woken(&mut held);
+        let none_else = woken(&mut held);
+        claim_once(&fixture, &mut held, THIRD).await;
+        enqueue(&fixture, CREATE, QueueGroup::Unassigned).await;
+        let mut unassigned = Vec::new();
+        while let Some(reg_id) = woken(&mut held) {
+            unassigned.push(reg_id);
+        }
+        unassigned.sort();
+
+        assert_eq!(
+            (of_us, none_else, unassigned),
+            (Some(reg(THIRD)), None, vec![reg(FIRST), reg(FOURTH)])
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_claim_the_node_repeats_after_a_failure_keeps_its_claim_id() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 1)
+        .expect("the Session holds it");
+    queued_call(&fixture).await;
+    fixture.backend.fail(FailingMethod::ClaimInvocations, 1);
+    fixture.backend.take_calls();
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    let sessions = sessions(&fixture, &cel, &defaults);
+
+    sessions
+        .claim(&fixture.instance, &mut held, &registered.reg_id)
+        .await
+        .expect_err("the claim was never sent");
+    sessions
+        .claim(&fixture.instance, &mut held, &registered.reg_id)
+        .await
+        .expect("the repeated claim is answered");
+
+    let claims: Vec<_> = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some(request.claim_id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(claims.len(), 2);
+    assert_eq!(claims[0], claims[1]);
+}
+
+/// How many claims one call of `claim` makes, and how many invocations it returns, when `junk` queued
+/// invocations of the registration's queue, whose queue expiry has come, are ahead of the one it may take.
+async fn claims_made_behind(junk: usize) -> (usize, usize) {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..junk {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    queued_call(&fixture).await;
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+
+    let claimed = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect("the claim is answered")
+    });
+
+    let claims = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::ClaimInvocations(_)))
+        .count();
+    (claims, claimed.len())
+}
+
+/// A registration with `credits`, and ahead of the one invocation it may take `junk` queued invocations whose queue
+/// expiry has come.
+async fn registered_behind(junk: usize, credits: u32) -> (Fixture, SessionRegistrations, RegId) {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, credits)
+        .expect("the Session holds it");
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..junk {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    queued_call(&fixture).await;
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+    (fixture, held, registered.reg_id)
+}
+
+fn claim_requests(fixture: &Fixture) -> Vec<ostrel_backend::types::ClaimRequest> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some(request)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+async fn one_turn(
+    fixture: &Fixture,
+    held: &mut SessionRegistrations,
+    reg_id: &RegId,
+) -> Vec<Invocation> {
+    with_sessions!(fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, held, reg_id)
+            .await
+            .expect("the claim is answered")
+    })
+}
+
+#[tokio::test]
+async fn a_chain_is_at_most_four_claims_a_turn_and_the_next_turn_goes_on_from_its_continuation() {
+    let (fixture, mut held, reg_id) = registered_behind(4 * 256 + 1, 2).await;
+
+    let first = one_turn(&fixture, &mut held, &reg_id).await;
+    let first_requests = claim_requests(&fixture);
+    assert_eq!(
+        (first.len(), first_requests.len()),
+        (0, 4),
+        "four claims pass over 1024 entries, and the turn returns"
+    );
+    assert_eq!(first_requests[0].continuation, None);
+    assert_eq!(
+        held.continuing_claims(),
+        vec![reg_id],
+        "the registration's next claim goes on from where the fourth stopped, with no wake or tick"
+    );
+
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .renew(&fixture.instance, &mut held)
+            .await
+            .expect("the frame between the turns is handled")
+    });
+    assert!(
+        fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Renew { .. })),
+        "the Session handled a frame between the two turns"
+    );
+    let second = one_turn(&fixture, &mut held, &reg_id).await;
+    let second_requests = claim_requests(&fixture);
+    assert_eq!(
+        (second.len(), second_requests.len()),
+        (1, 1),
+        "the fifth claim takes the invocation"
+    );
+    assert!(
+        second_requests[0].continuation.is_some(),
+        "and starts after the entries the first turn passed over, not at the head"
+    );
+    assert_eq!(held.continuing_claims(), Vec::<RegId>::new());
+}
+
+#[tokio::test]
+async fn a_chain_whose_early_claim_passed_over_an_invocation_says_so_though_its_last_claim_passed_over_none()
+ {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let far = Ts::try_from(clock.now().unix_micros() + 3_600_000_000).expect("the expiry is valid");
+    queued_call_avoiding(
+        &fixture,
+        |_policy| {},
+        far,
+        Some(fixture.instance.session_id.clone()),
+    )
+    .await;
+    let soon = Ts::try_from(clock.now().unix_micros() + 500_000).expect("the expiry is valid");
+    for _ in 0..ostrel_backend::CLAIM_PASS_BOUND {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_millis(600))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+
+    let (answer, outcome) = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim_turn(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+    });
+
+    assert_eq!(
+        (
+            answer.expect("the claims are answered").len(),
+            outcome,
+            claim_requests(&fixture).len()
+        ),
+        (0, ClaimOutcome::PassedOver, 2),
+        "the first claim passed over the invocation the Session avoids and stopped at the bound; the second ran out of entries"
+    );
+}
+
+#[tokio::test]
+async fn a_drain_read_between_the_turns_of_a_chain_stops_it() {
+    let (fixture, mut held, reg_id) = registered_behind(4 * 256 + 1, 2).await;
+    one_turn(&fixture, &mut held, &reg_id).await;
+    assert_eq!(claim_requests(&fixture).len(), 4);
+
+    held.stop_credits();
+    let after = one_turn(&fixture, &mut held, &reg_id).await;
+
+    assert_eq!(after.len(), 0);
+    assert_eq!(
+        claim_requests(&fixture).len(),
+        0,
+        "no claim is made after the Drain"
+    );
+    assert_eq!(held.continuing_claims(), Vec::<RegId>::new());
+}
+
+#[tokio::test]
+async fn a_chains_lost_claim_is_repeated_once_with_its_continuation_after_a_drain_and_nothing_is_owed_after()
+ {
+    let (fixture, mut held, reg_id) = registered_behind(600, 2).await;
+    fixture
+        .backend
+        .fail_after(FailingMethod::ClaimAnswerLost, 1, 1);
+    one_turn(&fixture, &mut held, &reg_id).await;
+    let made = claim_requests(&fixture);
+    assert_eq!(
+        made.len(),
+        2,
+        "the second claim of the chain lost its answer"
+    );
+    assert_eq!(held.unanswered_claims(), vec![reg_id]);
+
+    held.stop_credits();
+    one_turn(&fixture, &mut held, &reg_id).await;
+    let repeated = claim_requests(&fixture);
+
+    assert_eq!(
+        repeated,
+        vec![made[1].clone()],
+        "exactly one request: the repeat, with its id and its continuation"
+    );
+    assert_eq!(held.unanswered_claims(), Vec::<RegId>::new());
+}
+
+#[tokio::test]
+async fn a_claim_that_stopped_at_the_bound_is_made_again_at_once_until_the_invocation_is_reached() {
+    let mut made = Vec::new();
+    for junk in [0, 255, 256, 257, 600] {
+        made.push((junk, claims_made_behind(junk).await));
+    }
+
+    assert_eq!(
+        made,
+        vec![
+            (0, (1, 1)),
+            (255, (1, 1)),
+            (256, (1, 1)),
+            (257, (2, 1)),
+            (600, (3, 1)),
+        ],
+        "claim calls and invocations returned, by the entries passed over ahead of the one it may take"
+    );
+}
+
+#[tokio::test]
+async fn a_claim_that_fails_after_an_earlier_one_of_the_same_call_still_delivers_what_the_earlier_took()
+ {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let taken = queued_call(&fixture).await;
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..257 {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture
+        .backend
+        .fail_after(FailingMethod::ClaimInvocations, 1, 1);
+
+    let delivered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect("the claim is answered")
+    });
+
+    let calls: Vec<CallId> = delivered
+        .iter()
+        .map(|invocation| invocation.attempt_ref.call_id)
+        .collect();
+    assert_eq!(
+        calls,
+        vec![taken],
+        "the first claim took one and stopped at the bound; the second failed and the one taken is still delivered"
+    );
+}
+
+#[tokio::test]
+async fn a_turn_whose_later_claim_failed_having_taken_nothing_is_reported_failed_so_that_its_wake_goes_on()
+ {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..257 {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+    fixture
+        .backend
+        .fail_after(FailingMethod::ClaimInvocations, 1, 1);
+
+    let (answer, outcome) = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim_turn(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+    });
+
+    assert_eq!(
+        (
+            answer.expect("the earlier claim is answered").len(),
+            outcome,
+            claim_requests(&fixture).len()
+        ),
+        (0, ClaimOutcome::Failed, 2),
+        "the first claim passed the entries up to the bound and took nothing; the second failed"
+    );
+}
+
+/// A Session whose registration of two credits has `taken` queued first and 257 entries after it that its queue
+/// expiry has passed, so that its claim takes `taken` and stops at the bound, and a claim that goes on from there
+/// reaches the end.
+async fn a_chain_of_two_claims() -> (Fixture, SessionRegistrations, RegId, CallId) {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let taken = queued_call(&fixture).await;
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..257 {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture.backend.take_calls();
+    (fixture, held, registered.reg_id, taken)
+}
+
+/// The claim requests the Backend received, in order.
+fn claim_requests_of(fixture: &Fixture) -> Vec<ostrel_backend::types::ClaimRequest> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| {
+            if let FakeCall::ClaimInvocations(request) = call {
+                Some(request)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_claim_of_a_chain_whose_answer_is_unknown_is_repeated_at_the_next_tick_as_it_was_made() {
+    for method in [FailingMethod::ClaimAnswerLost, FailingMethod::ClaimInternal] {
+        let (fixture, mut held, reg_id, taken) = a_chain_of_two_claims().await;
+        fixture.backend.fail_after(method, 1, 1);
+
+        let delivered = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg_id)
+                .await
+                .expect("the chain delivers what its first claim took")
+        });
+        let owed = held.unanswered_claims();
+        let repeated = with_sessions!(&fixture, |sessions| {
+            sessions
+                .claim(&fixture.instance, &mut held, &reg_id)
+                .await
+                .expect("the repeat is answered")
+        });
+
+        let requests = claim_requests_of(&fixture);
+        let [first, second, repeat] = requests.as_slice() else {
+            panic!(
+                "{method:?}: expected a fresh claim, the one that carries a continuation and its repeat, got {requests:?}"
+            );
+        };
+        assert_eq!(
+            (
+                delivered
+                    .iter()
+                    .map(|invocation| invocation.attempt_ref.call_id)
+                    .collect::<Vec<_>>(),
+                owed,
+                repeated,
+                second.claim_id == repeat.claim_id,
+                first.claim_id == second.claim_id,
+                first.continuation.is_none(),
+                second.continuation.is_some(),
+                second.continuation == repeat.continuation,
+                held.unanswered_claims(),
+            ),
+            (
+                vec![taken],
+                vec![reg_id],
+                Vec::new(),
+                true,
+                false,
+                true,
+                true,
+                true,
+                Vec::new()
+            ),
+            "{method:?}: the claim whose answer is unknown is owed (which a Drain waits for) and repeated with its id and its continuation"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_first_claim_that_is_the_repeat_of_one_that_stopped_goes_on_from_its_continuation() {
+    let (fixture, mut held, reg_id, taken) = a_chain_of_two_claims().await;
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect_err("the answer of the first claim was lost");
+    });
+    fixture.backend.take_calls();
+
+    let delivered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &reg_id)
+            .await
+            .expect("the repeat is answered and the chain goes on")
+    });
+
+    let requests = claim_requests_of(&fixture);
+    let [repeat, onward] = requests.as_slice() else {
+        panic!("expected the repeat of the first claim and one that goes on, got {requests:?}");
+    };
+    let replayed = fixture
+        .backend
+        .claim_invocations(repeat.clone())
+        .await
+        .expect("the first claim is still replayable");
+    assert_eq!(
+        (
+            delivered
+                .iter()
+                .map(|invocation| invocation.attempt_ref.call_id)
+                .collect::<Vec<_>>(),
+            repeat.continuation.clone(),
+            replayed.continuation.is_some(),
+            onward.continuation.clone() == replayed.continuation,
+        ),
+        (vec![taken], None, true, true),
+        "the repeat of the first claim answered stopped, so the claim after it carries the continuation it answered"
+    );
+}
+
+#[tokio::test]
+async fn a_session_that_ends_between_two_claims_of_a_chain_keeps_what_the_first_claim_took() {
+    let (fixture, mut held, reg_id, taken) = a_chain_of_two_claims().await;
+    let gate = fixture.backend.hold_claim_after(1);
+    let ended = with_sessions!(&fixture, |sessions| {
+        let claim = sessions.claim(&fixture.instance, &mut held, &reg_id);
+        tokio::pin!(claim);
+        tokio::select! {
+            () = gate.entered() => true,
+            _ = &mut claim => false,
+        }
+    });
+
+    assert!(
+        ended,
+        "the second claim of the chain is held at the Backend"
+    );
+    let attempt = AttemptRef {
+        call_id: taken,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    assert!(
+        held.holds_attempt(&attempt),
+        "the attempt the first claim took is booked on the Session before the second claim is made, so the end of the Session reaches it"
+    );
+}
+
+#[tokio::test]
+async fn a_chain_whose_second_claim_is_held_delivers_both_claims_once_it_is_released() {
+    let (fixture, mut held, reg_id, taken) = a_chain_of_two_claims().await;
+    let gate = fixture.backend.hold_claim_after(1);
+
+    let (delivered, later) = with_sessions!(&fixture, |sessions| {
+        let claim = sessions.claim(&fixture.instance, &mut held, &reg_id);
+        tokio::pin!(claim);
+        tokio::select! {
+            () = gate.entered() => {}
+            _ = &mut claim => panic!("the second claim was never held"),
+        }
+        let later = queued_call(&fixture).await;
+        gate.release();
+        (claim.await.expect("the chain is answered"), later)
+    });
+
+    assert_eq!(
+        delivered
+            .iter()
+            .map(|invocation| invocation.attempt_ref.call_id)
+            .collect::<Vec<_>>(),
+        vec![taken, later],
+        "what the first claim took and what the call queued while the second was held are both delivered, oldest first"
+    );
+}
+
+#[tokio::test]
+async fn a_replayed_claim_of_a_released_registration_that_stopped_at_the_bound_still_delivers_what_it_took()
+ {
+    let clock = backend_clock();
+    let fixture = fixture_on(Arc::clone(&clock)).await;
+    fixture.backend.notifying();
+    let mut held = SessionRegistrations::default();
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+    held.grant_more(&registered.reg_id, 2)
+        .expect("the Session holds it");
+    let taken = queued_call(&fixture).await;
+    let soon = Ts::try_from(clock.now().unix_micros() + 1_000_000).expect("the expiry is valid");
+    for _ in 0..257 {
+        queued_call_expiring_at(&fixture, |_policy| {}, soon).await;
+    }
+    clock
+        .advance(Duration::from_secs(2))
+        .expect("test time stays in range");
+    fixture.backend.fail(FailingMethod::ClaimAnswerLost, 1);
+    with_sessions!(&fixture, |sessions| {
+        sessions
+            .claim(&fixture.instance, &mut held, &registered.reg_id)
+            .await
+            .expect_err("the answer of the claim was lost");
+    });
+    fixture.backend.fail(FailingMethod::Deregister, 1);
+
+    let (deregistered, delivered) = with_sessions!(&fixture, |sessions| {
+        (
+            sessions.deregister(&mut held, &registered.reg_id).await,
+            sessions
+                .claim(&fixture.instance, &mut held, &registered.reg_id)
+                .await
+                .expect("the repeat is answered and what it took is delivered"),
+        )
+    });
+
+    assert!(
+        matches!(deregistered, Err(RegistrationError::Backend(_))),
+        "{deregistered:?}"
+    );
+    let calls: Vec<CallId> = delivered
+        .iter()
+        .map(|invocation| invocation.attempt_ref.call_id)
+        .collect();
+    assert_eq!(calls, vec![taken]);
+    assert!(held.holds_attempt(&delivered[0].attempt_ref));
 }

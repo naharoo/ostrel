@@ -27,7 +27,12 @@ async fn next_event(events: &mut EventStream) -> Option<Event> {
 
 async fn claim_expired(backend: &FaultyBackend<RecordingBackend>) -> Result<Vec<Expired>> {
     backend
-        .claim_expired(ExpiryKind::CallDeadline, 1, Duration::from_secs(30))
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::CallDeadline,
+            1,
+            Duration::from_secs(30),
+        )
         .await
 }
 
@@ -39,6 +44,7 @@ fn claim_request() -> ClaimRequest {
         node_id: NodeId::generate(),
         max: 1,
         lease_ttl: Duration::from_secs(30),
+        continuation: None,
     }
 }
 
@@ -207,7 +213,7 @@ async fn a_dropped_invocation_claim_executes_and_returns_nothing() {
 
     let claimed = backend.claim_invocations(claim_request()).await.unwrap();
 
-    assert_eq!(claimed, Vec::new());
+    assert_eq!(claimed, Claimed::default());
     assert_eq!(backend.inner().calls(), vec!["claim_invocations"]);
 }
 
@@ -398,4 +404,38 @@ async fn arrived(hold: &Hold, calls: usize) {
         .unwrap_or_else(|_stalled| {
             panic!("{calls} calls never reached the gate, {} did", hold.calls())
         });
+}
+
+#[tokio::test]
+async fn a_subscription_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass()
+ {
+    let backend = Arc::new(faulty());
+    let hold = backend.faults().hold_subscriptions();
+    let subscribing = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move { backend.subscribe(&[Channel::Contracts]).await.map(drop) }
+    });
+
+    arrived(&hold, 1).await;
+    claim_expired(&backend).await.unwrap();
+
+    assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
+    hold.release();
+    subscribing.await.unwrap().unwrap();
+    assert_eq!(backend.inner().calls(), vec!["claim_expired", "subscribe"]);
+    assert_eq!(hold.calls(), 1);
+}
+
+#[tokio::test]
+async fn the_subscription_gate_counts_only_subscriptions() {
+    let backend = faulty();
+    let hold = backend.faults().hold_subscriptions();
+    hold.release();
+
+    claim_expired(&backend).await.unwrap();
+    assert_eq!(hold.calls(), 0);
+    let _first = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+    let _second = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    assert_eq!(hold.calls(), 2);
 }

@@ -71,7 +71,7 @@ async fn a_caller_that_stopped_reading_is_gone() {
     let (sink, stream) = frame_channel::<InvokeServerFrame>();
     drop(stream);
 
-    assert_eq!(sink.send(keepalive()).await, Err(CallerGone));
+    assert_eq!(sink.send(keepalive()).await, Err(StreamReaderGone));
 }
 
 #[tokio::test]
@@ -123,4 +123,67 @@ async fn the_client_frames_of_a_call_stream_are_read_one_by_one() {
         7
     );
     assert!(next_frame(&mut frames).await.is_none());
+}
+
+#[tokio::test]
+async fn a_frame_sent_with_a_maker_is_made_only_when_the_stream_has_room_for_it() {
+    let (sink, mut stream) = frame_channel::<u32>();
+    for filling in 0..u32::try_from(FRAME_BUFFER).expect("a few frames") {
+        sink.send(filling).await.expect("the caller reads");
+    }
+    let made = std::cell::Cell::new(false);
+    let while_full = {
+        let sending = sink.send_with(|| {
+            made.set(true);
+            Some(100)
+        });
+        tokio::pin!(sending);
+        tokio::select! {
+            biased;
+            _ = &mut sending => panic!("the stream is full"),
+            () = std::future::ready(()) => {}
+        }
+        let while_full = made.get();
+        next_frame(&mut stream)
+            .await
+            .expect("a frame")
+            .expect("not a status");
+        sending.await.expect("the caller reads");
+        while_full
+    };
+
+    assert!(!while_full, "nothing was made while the stream had no room");
+    assert!(made.get(), "the frame was made once there was room");
+    drop(sink);
+    let mut last = None;
+    while let Some(frame) = next_frame(&mut stream).await {
+        last = Some(frame.expect("not a status"));
+    }
+    assert_eq!(last, Some(100));
+}
+
+#[tokio::test]
+async fn a_maker_that_makes_nothing_writes_nothing() {
+    let (sink, mut stream) = frame_channel::<u32>();
+
+    sink.send_with(|| None).await.expect("the caller reads");
+    drop(sink);
+
+    assert!(next_frame(&mut stream).await.is_none());
+}
+
+#[tokio::test]
+async fn a_frame_sent_with_a_maker_to_a_caller_that_is_gone_is_never_made() {
+    let (sink, stream) = frame_channel::<u32>();
+    drop(stream);
+    let made = std::cell::Cell::new(false);
+
+    let sent = sink
+        .send_with(|| {
+            made.set(true);
+            Some(1)
+        })
+        .await;
+
+    assert_eq!((sent, made.get()), (Err(StreamReaderGone), false));
 }

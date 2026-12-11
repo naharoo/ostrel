@@ -23,7 +23,7 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 
 | Layer | Crates | Role |
 |---|---|---|
-| Foundation | `ostrel-proto`, `ostrel-config` | Wire and internal protobuf types, shared identifier newtypes, descriptor canonicalisation and content hash (one implementation for registry and codegen); cluster config schema, loading and structural validation. `ostrel-config` builds on `ostrel-proto` and reads config values straight into its identifier newtypes and Op Policy enums; `ostrel-proto` depends on no Ostrel crate. No I/O frameworks. |
+| Foundation | `ostrel-proto`, `ostrel-config` | Wire and internal protobuf types, shared identifier newtypes, descriptor canonicalisation and content hash (one implementation for registry and codegen), and the reading of the `(ostrel.op)` options; cluster config schema, loading and structural validation. `ostrel-config` builds on `ostrel-proto` and reads config values straight into its identifier newtypes and Op Policy enums; `ostrel-proto` depends on no Ostrel crate. No I/O frameworks. |
 | Ports | `ostrel-backend` | The `Backend` trait and its types, `Capabilities`, the `Clock` port, and the conformance suite that defines what a correct Backend is, with its fixture and fault injection (cargo feature `conformance`, for tests only). |
 | Domain / use cases | `ostrel-core`, `ostrel-registry`, `ostrel-auth`, `ostrel-crypto` | All of Ostrel's rules: call lifecycle, outcomes, retries, dedup, broadcast, streams, cancellation (core); contracts, options, Op Policy layer merge and caps, semantic and breaking-change rules, the push pipeline, the node's latest revisions and payload schema validation (registry); CEL, tokens, attributes, authorization (auth); payload envelope and the `KeyProvider` port (crypto). |
 | Driven adapters | `ostrel-backend-memory`, `ostrel-backend-redis` | Implement the `Backend` port. Never imported by domain crates. |
@@ -41,7 +41,7 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 | `Clock` | `ostrel-backend` | `SystemClock`; `ManualClock`, compiled into every build and constructed only by tests and the conformance suite |
 | `KeyProvider` | `ostrel-crypto` | `static`, `aws-kms` (cargo feature) |
 
-These three ports are the only abstraction seams. A test that must replace I/O passes plain functions or values instead of a new trait. One-implementation interfaces, "manager" layers and pass-through wrappers are not added.
+These three ports are the only abstraction seams. A crate the dependency rules keep from `ostrel-backend`, where `Clock` is defined, takes time as a narrow injected seam that the composition root fills from the `Clock` port: `WarmupClock` in `ostrel-auth` and `Wait`/`Waits` in `ostrel-edge-grpc`. Such a seam carries only the readings and waits its crate needs and is never a second source of time. A test that must replace I/O passes plain functions or values instead of a new trait. One-implementation interfaces, "manager" layers and pass-through wrappers are not added.
 
 ## Where each part of the spec lives
 
@@ -49,7 +49,7 @@ These three ports are the only abstraction seams. A test that must replace I/O p
 |---|---|
 | [§5](spec/05-binary-subcommands.md) Binary & subcommands, [§6](spec/06-deployment-runtime.md) Deployment & runtime | `ostrel` (startup, drain, probes, `migrate`, `config check`, `ctl`, `contract`, `keygen`, `secret hash`, busybox codegen entry) |
 | [§7](spec/07-configuration.md) Configuration | `ostrel-config` (schema, loading, secrets references, structural checks); `ostrel-registry` ([§7.2](spec/07-configuration.md) layer merge, [§7.3](spec/07-configuration.md) caps); `ostrel` (`config check` orchestration incl. CEL compilation via `ostrel-auth`) |
-| [§8](spec/08-contracts-idl.md) Contracts & IDL | `ostrel-proto` (`options.proto`); `ostrel-registry` (option parsing) |
+| [§8](spec/08-contracts-idl.md) Contracts & IDL | `ostrel-proto` (`options.proto`, option parsing); `ostrel-registry` (the options' use in the registry) |
 | [§9](spec/09-registry.md) Registry | `ostrel-registry`; [§9.2](spec/09-registry.md) canonical form and content hash in `ostrel-proto` |
 | [§10](spec/10-op-policy.md) Op Policy | `ostrel-registry` (defaults, resolution, source layers); `ostrel-core` ([§10.2](spec/10-op-policy.md) snapshot, [§10.3](spec/10-op-policy.md) caller tightening) |
 | [§11](spec/11-call-lifecycle.md)–[§17](spec/17-cancellation-detach-attach.md) Calls, outcomes, retries, dedup, broadcast, streams, cancellation | `ostrel-core` |

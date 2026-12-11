@@ -1,9 +1,15 @@
 //! Broadcast: one branch per group, each a unicast call of its own, and the counting rule of the Collect Policy
 //! that decides the call from the ends of its branches, in the step that ends the branch that decides it.
 
+mod branch_deadline;
 mod branch_results;
 mod progress;
 
+pub use self::branch_deadline::{
+    f316_at_the_call_deadline_the_pending_end_of_another_attempt_of_a_branch_that_is_no_result_becomes_deadline_exceeded,
+    f317_at_the_call_deadline_the_pending_end_of_another_attempt_of_a_branch_that_is_a_produced_result_stays,
+    f318_one_microsecond_before_the_call_deadline_the_end_of_the_stopping_attempt_ends_the_branch_with_the_end_of_another_attempt,
+};
 pub use self::branch_results::{
     f232_the_results_of_the_branches_that_ended_are_readable_while_the_broadcast_runs_in_the_order_of_the_dispatch,
     f233_a_branch_that_retried_is_read_once_with_its_final_outcome_and_not_while_it_backs_off,
@@ -20,6 +26,7 @@ pub use self::progress::{
     f241_a_stopping_attempt_and_a_branch_the_decision_stopped_still_report_and_an_ended_attempt_does_not,
     f243_one_progress_call_announces_a_call_once_however_many_of_its_branches_reported,
     f244_the_events_of_a_channel_arrive_in_the_order_their_publishing_calls_returned,
+    f280_the_branches_of_a_broadcast_that_report_with_one_id_make_two_reports,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -40,8 +47,8 @@ use super::retrying::{
     deadline_of, fail, number, of_unclaimed, queue_expired, timed_out,
 };
 use super::samples::{
-    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, op,
-    registration, session,
+    ATTEMPT_LEASE_TTL, attempt_span_id, branches_to, claim_request, dispatch_to, earlier,
+    first_branch_span_id, group, later, new_call, op, redelivery_until, registration, session,
 };
 use super::scenarios::{
     app_error, attempt_outcome, call_outcome, entries_due_for, ok_result, record_of,
@@ -52,9 +59,9 @@ use super::{
 };
 use crate::types::{
     Admission, AttemptMove, AttemptPhase, AttemptResult, BranchRecord, CallMove, CallRecord,
-    CallState, CancelResult, Channel, CollectRule, Completion, DecidedOutcome, DedupRecordState,
-    DispatchSpec, Event, EventStream, ExpiryKind, ExpirySubject, Invocation, Made, Moved, NewCall,
-    Next, Registration, ResolveReason, Target, Transition,
+    CallState, CancelResult, Channel, ClaimId, Claimed, CollectRule, Completion, DecidedOutcome,
+    DedupRecordState, DispatchSpec, Event, EventStream, ExpiryKind, ExpirySubject, Invocation,
+    Made, Moved, NewCall, Next, Registration, ResolveReason, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -125,7 +132,7 @@ pub(super) fn broadcast_to(
 ) -> DispatchSpec {
     DispatchSpec {
         target: Target::Broadcast {
-            groups: names.iter().map(|name| group(name)).collect(),
+            branches: branches_to(names.iter().map(|name| group(name)).collect()),
         },
         collect: rule,
         ..dispatch_to(&group("unused"), queue_expires_at)
@@ -136,6 +143,7 @@ pub(super) fn broadcast_to(
 fn retry_branch(name: &str, attempt: u32, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
+            span_id: attempt_span_id(),
             branch: branch_of_group(name),
             group: group(name),
         },
@@ -723,6 +731,10 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         call_moved(CallState::Admitted, CallState::Queued, None)
     );
     let queued = |name: &str| BranchRecord {
+        dispatched: vec![crate::types::DispatchedAttempt {
+            attempt: number(1),
+            span_id: first_branch_span_id(&group(name)),
+        }],
         branch: branch_of_group(name),
         state: CallState::Queued,
         current_attempt: number(1),
@@ -732,6 +744,7 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         outcome: None,
         attempts: Vec::new(),
         queued_group: Some(group(name)),
+        passed_over: Vec::new(),
     };
     let record = fleet.record(backend).await?;
     assert_eq!(record.state, CallState::Queued);
@@ -777,7 +790,7 @@ async fn f172_claims<B: Backend>(
         backend
             .claim_invocations(claim_request(fleet.responder("ap")?, "ap-claim", 10))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "a group that is not a branch is given nothing"
     );
     let eu = fleet.claim(backend, "eu", "first").await?;
@@ -926,9 +939,7 @@ async fn f173_redelivers<B: Backend>(
         .complete(
             &fleet.attempt("us", 1),
             app_error(true),
-            Next::Redeliver {
-                queue_expires_at: fleet.call.deadline,
-            },
+            redelivery_until(fleet.call.deadline),
         )
         .await?;
     assert!(matches!(
@@ -1413,7 +1424,7 @@ async fn probe<B: Backend>(
             5,
         ))
         .await?;
-    Ok(taken.len())
+    Ok(taken.invocations.len())
 }
 
 pub async fn f176_dispatch_rejects_the_targets_a_broadcast_cannot_take<F: BackendFactory>(
@@ -1447,6 +1458,7 @@ pub async fn f176_dispatch_rejects_the_targets_a_broadcast_cannot_take<F: Backen
             "the unassigned queue for a Broadcast",
             DispatchSpec {
                 target: Target::Unassigned {
+                    span_id: attempt_span_id(),
                     allowed_groups: None,
                 },
                 ..unicast_to_eu.clone()
@@ -1460,6 +1472,7 @@ pub async fn f176_dispatch_rejects_the_targets_a_broadcast_cannot_take<F: Backen
             "a branch retried in another group",
             DispatchSpec {
                 target: Target::Group {
+                    span_id: attempt_span_id(),
                     branch: branch_of_group("eu"),
                     group: group("us"),
                 },
@@ -1523,6 +1536,7 @@ async fn f176_after_a_dispatch<B: Backend>(
             "a Broadcast target with a unicast branch",
             DispatchSpec {
                 target: Target::Group {
+                    span_id: attempt_span_id(),
                     branch: Branch::Unicast,
                     group: group("eu"),
                 },
@@ -1634,7 +1648,11 @@ pub async fn f177_a_collect_decision_or_dispatch_sent_again_or_raced_takes_effec
                 10,
             ))
             .await?;
-        assert_eq!(taken.len(), 1, "each branch was made once: {name}");
+        assert_eq!(
+            taken.invocations.len(),
+            1,
+            "each branch was made once: {name}"
+        );
     }
     Ok(())
 }
@@ -2396,7 +2414,12 @@ pub async fn f231_a_waiting_broadcast_failed_incomplete_ends_at_once_where_any_o
         fixture.clock().set(wait_until)?;
         assert_eq!(
             backend
-                .claim_expired(ExpiryKind::Wait, 10, Duration::from_secs(30))
+                .claim_expired(
+                    ClaimId::generate(),
+                    ExpiryKind::Wait,
+                    10,
+                    Duration::from_secs(30)
+                )
                 .await?,
             Vec::new(),
             "the ended call has no Wait entry left"

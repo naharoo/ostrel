@@ -118,7 +118,8 @@ fn refused_status(call_id: CallId, refused: &CallRefused) -> Result<CallStatus, 
         CallRefused::NotFound { .. } | CallRefused::Deadline { .. } => {
             Err(rejected(&refused.outcome()))
         }
-        CallRefused::OpNotAnOpId { .. }
+        CallRefused::OtherOp { .. }
+        | CallRefused::OpNotAnOpId { .. }
         | CallRefused::NoPolicySnapshot { .. }
         | CallRefused::ZeroTimeout { .. }
         | CallRefused::UnknownDispatch { .. }

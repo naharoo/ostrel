@@ -6,7 +6,7 @@ use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::time::Instant;
 
 use super::*;
-use crate::responder::credits::CreditsError;
+use crate::responder::credits::{CapacityError, CreditsError};
 use crate::responder::labels::InstanceLabelsError;
 use crate::responder::registration::{Draft, RegistrationError};
 use crate::responder::test_support::{
@@ -86,6 +86,7 @@ fn registrations_of_two_contracts_register_each_with_its_own_reference_group_ops
                 capacity: 4,
                 descriptor_set: DESCRIPTOR_SET.to_vec(),
                 descriptor_hash: CONTENT_HASH.to_owned(),
+                labels: HashMap::new(),
             },
             wire::Register {
                 reg_ref: "registration-1".to_owned(),
@@ -95,6 +96,7 @@ fn registrations_of_two_contracts_register_each_with_its_own_reference_group_ops
                 capacity: 2,
                 descriptor_set: BILLING_DESCRIPTOR_SET.to_vec(),
                 descriptor_hash: BILLING_CONTENT_HASH.to_owned(),
+                labels: HashMap::new(),
             },
         ]
     );
@@ -117,11 +119,13 @@ fn a_second_registration_for_one_contract_in_one_group_is_refused() {
                 .parse::<ContractPackage>()
                 .expect("a package"),
             group: "orders-group".parse::<GroupName>().expect("a group"),
+            first: 1,
+            second: 2,
         }
     );
     assert_eq!(
         error.to_string(),
-        "the contract `acme.orders.v1` is registered twice in the group `orders-group`"
+        "the contract `acme.orders.v1` is registered twice in the group `orders-group`, by registrations 1 and 2"
     );
 }
 
@@ -176,82 +180,245 @@ fn one_contract_registered_in_two_groups_serving_different_ops_is_allowed() {
     assert_eq!(registrations.len(), 2);
 }
 
-#[test]
-fn a_registration_that_is_invalid_is_refused_with_its_own_error() {
-    let declared = vec![
+fn in_registration(
+    position: usize,
+    group: Option<&str>,
+    fault: RegistrationError,
+) -> RegistrationError {
+    RegistrationError::InRegistration {
+        position,
+        group: group.map(str::to_owned),
+        source: Box::new(fault),
+    }
+}
+
+fn orders_then(second: Draft, billing: Handlers) -> Vec<(Draft, Handlers)> {
+    vec![
         (orders_draft(), handlers(vec![echoing(CREATE)])),
+        (second, billing),
+    ]
+}
+
+#[test]
+fn a_second_registration_without_a_group_is_refused_naming_its_position() {
+    let declared = orders_then(
+        Draft {
+            group: None,
+            ..billing_draft()
+        },
+        billing_handlers(vec![echoing(ISSUE)]),
+    );
+
+    let error = Registrations::of(declared).expect_err("the second names no group");
+
+    assert_eq!(
+        error,
+        in_registration(2, None, RegistrationError::GroupMissing)
+    );
+    assert_eq!(
+        error.to_string(),
+        "registration 2: a responder serves in a group, and none was named"
+    );
+}
+
+#[test]
+fn a_second_registration_with_a_capacity_of_zero_is_refused_naming_its_position_and_group() {
+    let declared = orders_then(
+        Draft {
+            capacity: Some(0),
+            ..billing_draft()
+        },
+        billing_handlers(vec![echoing(ISSUE)]),
+    );
+
+    let error = Registrations::of(declared).expect_err("a capacity of zero");
+
+    assert_eq!(
+        error,
+        in_registration(
+            2,
+            Some("billing-group"),
+            RegistrationError::Capacity(CapacityError::Zero)
+        )
+    );
+    assert_eq!(
+        error.to_string(),
+        "registration 2 (group `billing-group`): the capacity is no capacity: a capacity of zero serves no invocation"
+    );
+}
+
+#[test]
+fn a_second_registration_naming_an_op_nothing_handles_is_refused_naming_its_position_and_group() {
+    let declared = orders_then(
+        Draft {
+            only: Some(vec!["acme.billing.v1.Invoices/Void".to_owned()]),
+            ..billing_draft()
+        },
+        billing_handlers(vec![echoing(ISSUE)]),
+    );
+
+    assert_eq!(
+        Registrations::of(declared).expect_err("an op without a handler"),
+        in_registration(
+            2,
+            Some("billing-group"),
+            RegistrationError::OpNotHandled {
+                op: op("acme.billing.v1.Invoices/Void")
+            }
+        )
+    );
+}
+
+#[test]
+fn the_first_registration_that_is_at_fault_is_named_by_its_position() {
+    let declared = vec![
+        (
+            Draft {
+                capacity: Some(0),
+                ..orders_draft()
+            },
+            handlers(vec![echoing(CREATE)]),
+        ),
+        (billing_draft(), billing_handlers(vec![echoing(ISSUE)])),
+    ];
+
+    assert_eq!(
+        Registrations::of(declared).expect_err("a capacity of zero"),
+        in_registration(
+            1,
+            Some("orders-group"),
+            RegistrationError::Capacity(CapacityError::Zero)
+        )
+    );
+}
+
+#[test]
+fn of_two_registrations_at_fault_the_first_in_declaration_order_is_reported() {
+    let declared = vec![
+        (billing_draft(), billing_handlers(vec![echoing(ISSUE)])),
+        (
+            Draft {
+                capacity: Some(0),
+                ..orders_draft()
+            },
+            handlers(vec![echoing(CREATE)]),
+        ),
         (
             Draft {
                 group: None,
-                ..billing_draft()
+                ..orders_draft()
             },
-            billing_handlers(vec![echoing(ISSUE)]),
+            handlers(vec![echoing(TRACK)]),
         ),
     ];
 
     assert_eq!(
-        Registrations::of(declared).expect_err("the second names no group"),
-        RegistrationError::GroupMissing
+        Registrations::of(declared).expect_err("two faults"),
+        in_registration(
+            2,
+            Some("orders-group"),
+            RegistrationError::Capacity(CapacityError::Zero)
+        )
     );
 }
 
 #[test]
-fn the_labels_of_every_registration_are_one_set_of_instance_labels() {
-    let declared = vec![
+fn the_only_registration_of_a_responder_is_refused_as_the_first() {
+    let declared = vec![(
+        Draft {
+            capacity: Some(0),
+            ..orders_draft()
+        },
+        handlers(vec![echoing(CREATE)]),
+    )];
+
+    assert_eq!(
+        Registrations::of(declared).expect_err("a capacity of zero"),
+        in_registration(
+            1,
+            Some("orders-group"),
+            RegistrationError::Capacity(CapacityError::Zero)
+        )
+    );
+}
+
+fn two_contracts_labelled(
+    orders: &[(&str, &str)],
+    billing: &[(&str, &str)],
+) -> Vec<(Draft, Handlers)> {
+    let labels = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    vec![
         (
             Draft {
-                labels: vec![("zone".to_owned(), "eu-west-1a".to_owned())],
+                labels: labels(orders),
                 ..orders_draft()
             },
             handlers(vec![echoing(CREATE)]),
         ),
         (
             Draft {
-                labels: vec![("version".to_owned(), "4.2".to_owned())],
+                labels: labels(billing),
                 ..billing_draft()
             },
             billing_handlers(vec![echoing(ISSUE)]),
         ),
-    ];
+    ]
+}
 
-    let registrations = Registrations::of(declared).expect("two disjoint sets of labels");
+fn labels_of(register: &wire::Register) -> Vec<(String, String)> {
+    let mut labels: Vec<_> = register.labels.clone().into_iter().collect();
+    labels.sort();
+    labels
+}
+
+#[test]
+fn registrations_that_declare_one_label_key_with_two_values_are_held_and_each_registers_with_its_own()
+ {
+    let mut registrations = Registrations::of(two_contracts_labelled(
+        &[("color", "red"), ("zone", "a")],
+        &[("color", "blue")],
+    ))
+    .expect("a label is declared by the registration that names it");
+
+    let registers = registrations.fresh_registers();
 
     assert_eq!(
-        registrations.labels().as_map(),
-        &[
-            ("version".to_owned(), "4.2".to_owned()),
-            ("zone".to_owned(), "eu-west-1a".to_owned())
+        registers.iter().map(labels_of).collect::<Vec<_>>(),
+        vec![
+            vec![
+                ("color".to_owned(), "red".to_owned()),
+                ("zone".to_owned(), "a".to_owned())
+            ],
+            vec![("color".to_owned(), "blue".to_owned())],
         ]
-        .into_iter()
-        .collect()
     );
 }
 
 #[test]
-fn a_label_two_registrations_both_declare_is_refused_because_the_session_says_it_once() {
-    let zone = vec![("zone".to_owned(), "eu-west-1a".to_owned())];
-    let declared = vec![
-        (
-            Draft {
-                labels: zone.clone(),
-                ..orders_draft()
-            },
-            handlers(vec![echoing(CREATE)]),
-        ),
-        (
-            Draft {
-                labels: zone,
-                ..billing_draft()
-            },
-            billing_handlers(vec![echoing(ISSUE)]),
-        ),
-    ];
+fn a_registration_that_declares_more_labels_than_an_instance_may_is_refused_when_it_is_declared() {
+    let seventeen: Vec<(String, String)> = (0..17)
+        .map(|index| (format!("label-{index:02}"), "v".to_owned()))
+        .collect();
+    let declared = vec![(
+        Draft {
+            labels: seventeen,
+            ..orders_draft()
+        },
+        handlers(vec![echoing(CREATE)]),
+    )];
 
     assert_eq!(
-        Registrations::of(declared).expect_err("a label is declared once"),
-        RegistrationError::Labels(InstanceLabelsError::DeclaredTwice {
-            name: "zone".to_owned()
-        })
+        Registrations::of(declared).expect_err("seventeen labels"),
+        in_registration(
+            1,
+            Some("orders-group"),
+            RegistrationError::Labels(InstanceLabelsError::TooMany { count: 17 })
+        )
     );
 }
 

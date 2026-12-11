@@ -38,6 +38,8 @@ impl TokenIssuer {
             token_endpoint: None,
             audience: None,
             token_ttl: ConfigDuration::from_secs(lifetime.as_secs()),
+            token_rate_per_second: 20,
+            token_burst: 40,
             signing_keys: SecretRef::Env("UNUSED".to_owned()),
             federation: Vec::new(),
             clients: options

@@ -702,6 +702,51 @@ async fn accepted_says_attached_for_a_duplicate_and_not_for_a_new_call() {
     assert!(!accepted_of(original.next_frame().await).attached);
 }
 
+#[tokio::test]
+async fn a_caller_that_joined_a_call_is_sent_an_accepted_with_every_value_of_that_call() {
+    let node = FakeNode::keeping_alive_every(Duration::from_millis(1_500));
+    let call_id = CallId::generate();
+    node.will_admit(Ok(AdmittedCall {
+        attached: true,
+        deprecated: true,
+        revision: 5,
+        effective_timeout: Duration::from_secs(20),
+        effective_wait_for_responder: Duration::from_secs(2),
+        effective_max_attempts: 4,
+        ..admitted_call(call_id)
+    }))
+    .will_poll(Ok(finished_ok()));
+
+    let mut duplicate = invoke(&node, header(create())).await;
+
+    assert_eq!(
+        accepted_of(duplicate.next_frame().await),
+        ostrel_proto::ostrel::gateway::v1::Accepted {
+            call_id: call_id.to_string(),
+            attached: true,
+            deprecated: true,
+            revision: 5,
+            deadline: Some(prost_types::Timestamp {
+                seconds: 1_800_000_030,
+                nanos: 0
+            }),
+            effective_timeout: Some(prost_types::Duration {
+                seconds: 20,
+                nanos: 0
+            }),
+            effective_max_attempts: 4,
+            effective_wait_for_responder: Some(prost_types::Duration {
+                seconds: 2,
+                nanos: 0
+            }),
+            keepalive_interval: Some(prost_types::Duration {
+                seconds: 1,
+                nanos: 500_000_000
+            }),
+        }
+    );
+}
+
 fn reported(percent: u32, message: &str) -> ostrel_core::attachments::Reported {
     ostrel_core::attachments::Reported {
         report: ostrel_proto::ostrel::gateway::v1::Progress {

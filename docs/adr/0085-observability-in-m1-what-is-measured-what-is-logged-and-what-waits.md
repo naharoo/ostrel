@@ -1,6 +1,6 @@
 # 0085. Observability in M1: what is measured, what is logged, and what waits
 
-- Status: Accepted. Amended by [0097](0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md)
+- Status: Accepted. Amended by [0097](0097-a-transition-says-what-it-made-and-a-registration-names-its-owner.md), [0190](0190-span-ids-are-stored-on-the-call-and-on-each-attempt-the-node-draws-them-and-the-backend-keeps-the-first.md)
 - Date: 2026-12-05
 
 ## Context

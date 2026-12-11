@@ -69,11 +69,11 @@ listeners:                           # REQUIRED, ≥1 data listener
     bind: "host:port"
     tls: { cert_file: path, key_file: path }   # optional; omit when mesh/ingress terminates TLS
     expose: [label]                  # visibility labels this listener serves; [SD] default ["internal"]
-    require_client_auth: bool        # [SD] true
+    require_client_auth: bool        # [SD] true; a listener that requires it needs the `auth.client` section (config check)
     accept_user_auth: bool           # [SD] true
     serve_oauth: bool                # serve /oauth2/token + /.well-known/* on this port; [SD] true for grpc kind
     max_connections: int             # [SD] 10000
-    max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc)
+    max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc); streams one connection may have open, a stream past it is refused (§23.3)
     keepalive: { interval: duration, timeout: duration }
     trusted_proxies: [cidr]          # proxies whose X-Forwarded-For names the client: audit/logs, token endpoint per-IP limit (§25.2.1)
     http:                            # kind: http only
@@ -87,7 +87,7 @@ listeners:                           # REQUIRED, ≥1 data listener
 control:
   bind: "host:port"                  # [SD] 0.0.0.0:7790
   public_url: url                    # REQUIRED if ui.enabled (OIDC redirect base)
-  ui: { enabled: bool }              # [SD] true
+  ui: { enabled: bool }              # [SD] false until a release serves a UI
   mcp: { enabled: bool, allow_writes: bool }   # [SD] true, false
   session: { cookie_key_env|cookie_key_file, ttl: duration }   # [SD] ttl 8h
 
@@ -135,7 +135,7 @@ metadata:                            # custom caller→responder metadata
   max_total_bytes: size              # [SD] 8KiB
 
 auth:
-  client: ClientAuthConfig           # §25.2.3 (issuer, token_endpoint?, audience, token_ttl, signing_keys_env|file,
+  client: ClientAuthConfig           # §25.2.3 (issuer, token_endpoint?, audience, token_ttl, token_rate_per_second [SD] 20, token_burst [SD] 40, signing_keys_env|file,
                                      #          federation[] {name, issuer, jwks_uri?, jwks_ca_file?, jwks_bearer_token_file?,
                                      #          audience, condition?, client_id, clock_skew?}, clients[], clients_files[])
   user: UserAuthConfig               # §25.3
@@ -197,4 +197,4 @@ sdk:
   supported_minor_window: int        # 4  (L119)
 ```
 
-`config check` validates: schema, uniqueness of listener names and binds, all CEL expressions compile and type-check against their environments, all `*_env`/`*_file` references resolve (unless `--no-secrets`), `heartbeat_interval ≤ lease_ttl / 3`, defaults within caps, every `expose` label of `defaults.op_policy` is served by some listener, glob syntax, quota definitions, crypto settings consistent.
+`config check` validates: schema, uniqueness of listener names and binds, all CEL expressions compile and type-check against their environments, all `*_env`/`*_file` references resolve (unless `--no-secrets`), `heartbeat_interval ≤ lease_ttl / 3`, defaults within caps, every `expose` label of `defaults.op_policy` is served by some listener, glob syntax, quota definitions, crypto settings consistent. It also warns, without failing, of a cluster quota whose key can be empty for a caller nobody identified beside a listener with `require_client_auth: false` ([§26.1](26-quotas-capacity.md)); the warnings go to the error stream, one per line, and the exit code stays zero [SD] ([ADR 0205](../adr/0205-config-check-prints-its-warnings-on-the-error-stream-and-exits-zero.md)).

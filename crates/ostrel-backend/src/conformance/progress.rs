@@ -6,19 +6,25 @@ use ostrel_proto::ostrel::gateway::v1::Progress;
 use super::FaultyBackend;
 use super::event_stream::assert_silent;
 use super::events::next_event;
-use super::samples::{ATTEMPT_LEASE_TTL, earlier, later, new_call, op, session, unicast_attempt};
+use super::samples::{
+    ATTEMPT_LEASE_TTL, earlier, later, new_call, op, report_id, session, stamped, unicast_attempt,
+};
 use super::scenarios::{call_with_timers, entries_due_for, ok_result, record_of, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::types::{
     AttemptProgress, AttemptResult, AttemptState, CallSelector, CallState, CancelRequest, Channel,
-    Event, ExpiryKind, ExpirySubject, Next, Registration, Resolve, ResolveReason, ResolveTarget,
-    SessionId, Transition,
+    ClaimId, Event, ExpiryKind, ExpirySubject, Next, Registration, ReportedProgress, Resolve,
+    ResolveReason, ResolveTarget, SessionId, Transition,
 };
 use crate::{Backend, BackendError};
 
 const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 
-fn heartbeat(attempt: &AttemptRef, session_text: &str, node_id: NodeId) -> AttemptProgress {
+pub(super) fn heartbeat(
+    attempt: &AttemptRef,
+    session_text: &str,
+    node_id: NodeId,
+) -> AttemptProgress {
     AttemptProgress {
         attempt_ref: attempt.clone(),
         session_id: session(session_text),
@@ -29,16 +35,28 @@ fn heartbeat(attempt: &AttemptRef, session_text: &str, node_id: NodeId) -> Attem
 }
 
 /// A heartbeat from the Session the call's responder registered on.
-fn claimed_on(attempt: &AttemptRef, node_id: NodeId) -> AttemptProgress {
+pub(super) fn claimed_on(attempt: &AttemptRef, node_id: NodeId) -> AttemptProgress {
     heartbeat(attempt, "responder-session", node_id)
 }
 
-fn report(heartbeat: AttemptProgress, percent: u32) -> AttemptProgress {
+pub(super) fn report(heartbeat: AttemptProgress, percent: u32) -> AttemptProgress {
+    report_numbered(heartbeat, percent, u64::from(percent) + 1)
+}
+
+/// A report of `percent` that the node drew `number` for.
+pub(super) fn report_numbered(
+    heartbeat: AttemptProgress,
+    percent: u32,
+    number: u64,
+) -> AttemptProgress {
     AttemptProgress {
-        progress: Some(Progress {
-            percent: Some(percent),
-            message: format!("{percent}% done"),
-            at: None,
+        progress: Some(ReportedProgress {
+            id: report_id(number),
+            progress: Progress {
+                percent: Some(percent),
+                message: format!("{percent}% done"),
+                at: None,
+            },
         }),
         ..heartbeat
     }
@@ -288,8 +306,11 @@ pub async fn f105_only_progress_reports_rearm_the_progress_entry<F: BackendFacto
     );
     assert_eq!(
         record_of(backend, &running.call_id()).await?.progress,
-        reported.progress,
-        "the report is recorded on the call"
+        reported
+            .progress
+            .as_ref()
+            .map(|sent| stamped(sent, reported_at)),
+        "the report is recorded on the call, stamped with the Backend's time of its recording"
     );
     assert_eq!(
         next_event(&mut call_events).await?,
@@ -725,7 +746,7 @@ pub async fn f222_the_client_that_owns_a_lapsed_reg_id_registers_it_again_and_ho
     Ok(())
 }
 
-async fn attempt_records<B: Backend>(
+pub(super) async fn attempt_records<B: Backend>(
     backend: &FaultyBackend<B>,
     call_id: CallId,
 ) -> Result<Vec<(SessionId, NodeId, Ts)>, ConformanceError> {
@@ -784,8 +805,14 @@ pub async fn f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_a
     let attempt = running.attempt();
 
     fixture.clock().set(later(conformance_start(), interval))?;
+    let claim = ClaimId::generate();
     let claimed = backend
-        .claim_expired(ExpiryKind::Progress, 10, super::scenarios::CLAIM_TTL)
+        .claim_expired(
+            claim.clone(),
+            ExpiryKind::Progress,
+            10,
+            super::scenarios::CLAIM_TTL,
+        )
         .await?;
     assert_eq!(claimed.len(), 1, "the silent attempt's entry is claimed");
 
@@ -796,6 +823,7 @@ pub async fn f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_a
     backend
         .ack_expired(
             ExpiryKind::Progress,
+            &claim,
             &claimed
                 .iter()
                 .map(|entry| entry.id().clone())

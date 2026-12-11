@@ -5,6 +5,8 @@ use std::time::SystemTime;
 use ostrel_auth::cel::ClientIdentity;
 use ostrel_auth::client::{AccessTokenError, AuthenticatedClient, ClientAuth};
 
+use crate::admission::rejection::Rejection;
+
 /// The Client a Session authenticated as and the instant its access token expires at. A responder renews it
 /// with a `ReAuth` before then; after then the Session is closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +34,24 @@ impl SessionToken {
             client: authenticated.identity.clone(),
             expires_at: authenticated.expires_at,
         }
+    }
+
+    /// The Session a `Hello` opens: authenticated by the access token it carries, or, carrying none, as the
+    /// Client an open cluster admits without one.
+    pub fn authenticate(
+        token: Option<&str>,
+        auth: &ClientAuth,
+        now: SystemTime,
+    ) -> Result<Self, Rejection> {
+        let authenticated = match token {
+            Some(token) => auth
+                .validate_access_token(token, now)
+                .map_err(Rejection::ClientTokenInvalid)?,
+            None => auth
+                .tokenless_client(now)
+                .ok_or(Rejection::ClientTokenMissing)?,
+        };
+        Ok(Self::new(&authenticated))
     }
 
     pub fn client(&self) -> &ClientIdentity {

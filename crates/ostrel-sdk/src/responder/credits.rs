@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 pub struct Capacity(NonZeroU32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum CapacityError {
     #[error("a capacity of zero serves no invocation")]
     Zero,
@@ -26,6 +27,7 @@ impl Capacity {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum CreditsError {
     #[error("the node sent an invocation the responder granted no credit for")]
     Unrequested,

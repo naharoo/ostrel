@@ -8,9 +8,10 @@
 use std::time::Duration;
 
 use ostrel_e2e::wait::{CALL_TIMEOUT_NO_DELAY_REACHES, bounded, until};
-use ostrel_proto::ostrel::gateway::v1::{Executed as WireExecuted, OutcomeCode as WireCode};
+use ostrel_sdk::{Executed, OutcomeCode};
 
 use crate::support::{Test, cluster_with, failed, invoice_of, issue_call, options, summed};
+use ostrel_e2e::wait::GRACE;
 
 /// How long a node waits for the answer of a Backend command that the relay holds: the one real-time quantity
 /// these scenarios are about, which a held relay never answers within.
@@ -79,7 +80,7 @@ async fn a_call_sent_while_redis_does_not_answer_is_admitted_once_when_it_answer
     let cluster = cluster_with(retrying_admission(2)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = "o-admission-retried";
     let relays = relays(&cluster);
     for relay in &relays {
@@ -120,9 +121,9 @@ const DEADLINE: Duration = Duration::from_secs(20);
 async fn a_redis_that_does_not_answer_until_after_the_deadline_ends_the_call_internal_backend_ambiguous_by_the_deadline()
 -> Test {
     let cluster = cluster_with(retrying_admission(2)).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let relays = relays(&cluster);
     for relay in &relays {
         relay.hold().await;
@@ -147,8 +148,8 @@ async fn a_redis_that_does_not_answer_until_after_the_deadline_ends_the_call_int
             failure.detail_code().to_owned()
         ),
         (
-            WireCode::Internal,
-            WireExecuted::Unknown,
+            OutcomeCode::Internal,
+            Executed::Unknown,
             "BACKEND_AMBIGUOUS".to_owned()
         )
     );

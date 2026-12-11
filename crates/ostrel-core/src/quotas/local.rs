@@ -25,6 +25,11 @@ use crate::quotas::definition::QuotaTerms;
 /// How long a node keeps the count of live nodes it read.
 pub const NODE_COUNT_REFRESH: Duration = Duration::from_secs(10);
 
+/// How far behind the latest arrival a reading of Backend time may be and still be a late reading of a task that
+/// was descheduled between reading the clock and reserving: it is decided as arriving with the latest one. A
+/// reading further behind is Backend time coming back after a jump ahead.
+pub const LATE_READING: Duration = Duration::from_secs(10);
+
 /// What one node of `nodes` may admit of a quota.
 pub fn share(terms: &QuotaTerms, nodes: NonZeroU32) -> QuotaTerms {
     match *terms {
@@ -214,6 +219,9 @@ pub struct LocalLedger {
     /// arrivals are in time order whatever order the node's tasks reach the ledger in, and a key whose arrival
     /// time has passed can be forgotten.
     latest: Option<Ts>,
+    /// Whether the readings since the last one that was not behind the latest include one more than
+    /// [`LATE_READING`] behind it, which has been warned of.
+    behind_the_latest: bool,
 }
 
 impl LocalLedger {
@@ -226,7 +234,7 @@ impl LocalLedger {
         now: Ts,
         until: Ts,
     ) -> Result<(), Refusal> {
-        let now = self.latest.map_or(now, |latest| latest.max(now));
+        let now = self.decision_time(now);
         self.latest = Some(now);
         self.settle_waited_out(now);
         self.forget_rates_passed(now);
@@ -296,6 +304,28 @@ impl LocalLedger {
                 .insert(call_id, Slot { settled: false });
         }
         Ok(())
+    }
+
+    /// The time a call arriving at `now` is decided at: the latest arrival the ledger has seen when `now` is
+    /// behind it, and `now` otherwise. Time handed back would refill rates the node already spent, so a reading
+    /// that came back after a jump ahead refills nothing until readings pass the latest: the node admits less,
+    /// by at most the size of the jump times the rate, and never more. A reading more than [`LATE_READING`]
+    /// behind is warned of once, until a reading is no longer behind.
+    fn decision_time(&mut self, now: Ts) -> Ts {
+        let Some(latest) = self.latest.filter(|latest| *latest > now) else {
+            self.behind_the_latest = false;
+            return now;
+        };
+        let lag = latest.unix_micros().saturating_sub(now.unix_micros());
+        let late = lag > i64::try_from(LATE_READING.as_micros()).unwrap_or(i64::MAX);
+        if late && !self.behind_the_latest {
+            tracing::warn!(
+                behind_by_micros = lag,
+                "Backend time read behind the latest this node has read: the clock of the Backend jumped and came back, and the local rates refill nothing until the readings pass the latest"
+            );
+        }
+        self.behind_the_latest |= late;
+        latest
     }
 
     /// One admission of the call is no longer awaiting an answer, which may still come as it ran: what the call

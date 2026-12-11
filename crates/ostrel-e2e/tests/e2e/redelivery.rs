@@ -15,13 +15,13 @@ use ostrel_testkit::example_contract::{Orders, pb};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, cluster_with, create_call,
+    LEASE_TTL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with, create_call,
     on_a_manual_clock, outcome_of, recorded, retry_policy, retrying, summed, triple,
-    until_backing_off, with_tokens_out_of_reach_of_the_clock,
+    until_backing_off, until_the_responder_served, until_the_retry_timers_sleep,
+    with_tokens_out_of_reach_of_the_clock,
 };
 
 const REAPER_CLAIMS: &str = "ostrel_reaper_claims_total";
-const RETRY_DUE: &[(&str, &str)] = &[("kind", "retry_due")];
 const ATTEMPT_LEASE: &[(&str, &str)] = &[("kind", "attempt_lease")];
 
 #[tokio::test(flavor = "multi_thread")]
@@ -30,7 +30,7 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
     let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1))).await?;
     let mut lost = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    lost.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("redelivered");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -69,9 +69,9 @@ async fn a_killed_responders_at_least_once_call_is_redelivered_at_once_and_ends_
         "the lost lease was claimed by a reaper"
     );
     assert_eq!(
-        summed(&cluster, REAPER_CLAIMS, RETRY_DUE).await?,
+        summed(&cluster, "ostrel_retries_total", &[]).await?,
         0.0,
-        "a redelivery waits for no backoff, so no retry came due"
+        "a redelivery waits for no backoff, so no retry was made (a retry timer takes the entry before a reaper claims it)"
     );
     Ok(())
 }
@@ -87,7 +87,7 @@ async fn a_frame_the_relay_held_when_its_responder_was_killed_never_reaches_the_
     let front = Proxy::start(vec![cluster.data_address(0)]).await?;
     let mut lost = cluster.responder_at(&front.endpoint(), "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    lost.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("late-frame");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let started = format!("started {order}");
@@ -136,7 +136,7 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let mut first = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    first.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("exhausted");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL / 12 * 11)?).await?;
@@ -167,11 +167,17 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
         .await?;
     until_backing_off(&cluster, call_id).await?;
     let mut third = cluster.responder(2, "warehouse", 1)?;
-    cluster.until_serving(&caller).await?;
+    third.until_ready(GRACE).await?;
+    until_the_responder_served(
+        &caller,
+        create_call(&Behaviour::Answer.order_id("served-first"), LONGEST_CALL)?,
+    )
+    .await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
     let waiting = recorded(&cluster, 0, call_id).await?;
     let started_while_waiting = third.settled_count(&started).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     third.event("the retry starting", &started, GRACE).await?;
     third.release("held").await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
@@ -192,9 +198,15 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
     assert_eq!(ended.attempts, 3);
     first.exactly(&started, 1).await?;
     second.exactly(&started, 1).await?;
-    assert!(
-        summed(&cluster, REAPER_CLAIMS, RETRY_DUE).await? >= 1.0,
-        "the third attempt was a retry that came due"
+    assert_eq!(
+        summed(
+            &cluster,
+            "ostrel_retries_total",
+            &[("outcome", "RESPONDER_LOST")]
+        )
+        .await?,
+        1.0,
+        "the third attempt was a retry, once the redeliveries were used up"
     );
     Ok(())
 }

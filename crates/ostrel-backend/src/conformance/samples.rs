@@ -11,11 +11,13 @@ use ostrel_proto::identifiers::{
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
+use sha2::{Digest as _, Sha256};
 
 use super::conformance_start;
 use crate::types::{
-    ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject, NewCall,
-    NodeInfo, Page, Registration, RevisionNumber, RevisionWrite, Seq, SessionId, Target,
+    BranchTarget, ClaimId, ClaimRequest, Cursor, DispatchSpec, Expired, ExpiryKind, ExpirySubject,
+    NewCall, Next, NodeInfo, Page, Registration, ReportId, ReportedProgress, RevisionNumber,
+    RevisionWrite, Seq, SessionId, SpanId, Target,
 };
 
 /// The lease every sample registration asks for.
@@ -179,6 +181,7 @@ pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
         dispatch_grace: DISPATCH_GRACE,
         dedup: None,
         quotas: Vec::new(),
+        span_id: span_id(&format!("span of call {call_id}")),
     }
 }
 
@@ -191,6 +194,7 @@ pub(crate) fn dispatch_to(group: &GroupName, queue_expires_at: Ts) -> DispatchSp
         target: Target::Group {
             branch: Branch::Unicast,
             group: group.clone(),
+            span_id: attempt_span_id(),
         },
         attempt: AttemptNumber::FIRST,
         queue_expires_at,
@@ -208,7 +212,77 @@ pub(crate) fn claim_request(registration: &Registration, claim_id: &str, max: u3
         node_id: registration.node_id,
         max,
         lease_ttl: ATTEMPT_LEASE_TTL,
+        continuation: None,
     }
+}
+
+/// The report id whose number is `number`, which is not zero.
+#[expect(
+    clippy::expect_used,
+    reason = "a sample report id number is a non-zero literal"
+)]
+pub(crate) fn report_id(number: u64) -> ReportId {
+    ReportId::from_nonzero(
+        std::num::NonZeroU64::new(number).expect("a sample report id number is not zero"),
+    )
+}
+
+/// The report as the call's record holds it once the Backend recorded it at `at`: its own time, whatever
+/// time the entry carried.
+pub(crate) fn stamped(
+    report: &ReportedProgress,
+    at: Ts,
+) -> ostrel_proto::ostrel::gateway::v1::Progress {
+    ostrel_proto::ostrel::gateway::v1::Progress {
+        at: Some(at.into()),
+        ..report.progress.clone()
+    }
+}
+
+/// The id of the span of an attempt a sample dispatch creates.
+pub(crate) fn attempt_span_id() -> SpanId {
+    span_id("the span of a sample attempt")
+}
+
+/// A redelivery until `queue_expires_at` whose attempt has the sample span id.
+pub(crate) fn redelivery_until(queue_expires_at: Ts) -> Next {
+    Next::Redeliver {
+        queue_expires_at,
+        span_id: attempt_span_id(),
+    }
+}
+
+/// The groups of a Broadcast with a span id for the first attempt of each branch, as the group's name tells them
+/// apart.
+pub(crate) fn branches_to(groups: Vec<GroupName>) -> Vec<BranchTarget> {
+    groups
+        .into_iter()
+        .map(|group| BranchTarget {
+            span_id: first_branch_span_id(&group),
+            group,
+        })
+        .collect()
+}
+
+/// The id `branches_to` gives the first attempt of the branch of `group`.
+pub(crate) fn first_branch_span_id(group: &GroupName) -> SpanId {
+    span_id(&format!(
+        "the span of the first attempt of the branch of {group}"
+    ))
+}
+
+/// A span id that is the same for the same `seed` and differs, as far as a test can tell, for another.
+#[expect(
+    clippy::expect_used,
+    reason = "eight bytes of a digest are all zero for no seed a conformance test uses"
+)]
+pub(crate) fn span_id(seed: &str) -> SpanId {
+    let digest = Sha256::digest(seed.as_bytes());
+    let bytes: [u8; 8] = digest
+        .first_chunk::<8>()
+        .copied()
+        .expect("a digest has at least eight bytes");
+    SpanId::try_from(bytes).expect("the digest of a sample seed is not all zero")
 }
 
 /// Attempt `attempt` of a unicast call.
@@ -263,7 +337,7 @@ pub(crate) fn later(at: Ts, by: Duration) -> Ts {
     clippy::expect_used,
     reason = "every sample literal is a valid identifier, so parsing cannot fail"
 )]
-fn parse<'a, T>(text: &'a str) -> T
+pub(crate) fn parse<'a, T>(text: &'a str) -> T
 where
     T: TryFrom<&'a str>,
     T::Error: std::fmt::Debug,

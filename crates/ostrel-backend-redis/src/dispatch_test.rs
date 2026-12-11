@@ -22,6 +22,7 @@ fn text(value: &str) -> Value {
 fn to_default() -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: Branch::Unicast,
             group: "default".parse().unwrap(),
         },
@@ -62,6 +63,7 @@ fn dispatch_sends_the_call_its_branch_group_attempt_and_queue_expiry() {
             .text("")
             .text("one")
             .text("")
+            .text("0000000000000001")
     );
 }
 
@@ -84,6 +86,7 @@ fn the_session_to_avoid_is_sent_with_the_dispatch() {
             .text("")
             .text("one")
             .text("")
+            .text("0000000000000001")
     );
 }
 
@@ -91,7 +94,7 @@ fn the_session_to_avoid_is_sent_with_the_dispatch() {
 fn a_broadcast_is_sent_with_its_collect_policy_and_its_groups_in_order() {
     let broadcast = |collect| DispatchSpec {
         target: Target::Broadcast {
-            groups: vec!["blue".parse().unwrap(), "green".parse().unwrap()],
+            branches: branches_of(vec!["blue".parse().unwrap(), "green".parse().unwrap()]),
         },
         collect: Some(collect),
         ..to_default()
@@ -115,6 +118,8 @@ fn a_broadcast_is_sent_with_its_collect_policy_and_its_groups_in_order() {
             .text(2)
             .text("blue")
             .text("green")
+            .text("0000000000000001")
+            .text("0000000000000001")
     };
 
     assert_eq!(sent(CollectRule::All), expected(r#"{"kind":"ALL"}"#));
@@ -133,6 +138,7 @@ fn the_retry_of_a_branch_names_the_branch_and_its_group() {
     let branch = Branch::Group("blue".parse().unwrap());
     let retry = DispatchSpec {
         target: Target::Group {
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             branch: branch.clone(),
             group: "blue".parse().unwrap(),
         },
@@ -150,7 +156,8 @@ fn the_retry_of_a_branch_names_the_branch_and_its_group() {
             .text("")
             .text("")
             .text("branch")
-            .text(""))
+            .text("")
+            .text("0000000000000001"))
     );
 }
 
@@ -158,7 +165,9 @@ fn the_retry_of_a_branch_names_the_branch_and_its_group() {
 fn a_dispatch_no_call_can_take_is_rejected_before_the_call_is_looked_up() {
     let group = |name: &str| -> GroupName { name.parse().unwrap() };
     let broadcast = |groups: Vec<GroupName>, collect| DispatchSpec {
-        target: Target::Broadcast { groups },
+        target: Target::Broadcast {
+            branches: branches_of(groups),
+        },
         collect,
         ..to_default()
     };
@@ -195,6 +204,7 @@ fn a_dispatch_no_call_can_take_is_rejected_before_the_call_is_looked_up() {
     assert_eq!(
         rejection(&DispatchSpec {
             target: Target::Group {
+                span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 branch: Branch::Group(group("blue")),
                 group: group("green"),
             },
@@ -219,6 +229,7 @@ fn a_dispatch_no_call_can_take_is_rejected_before_the_call_is_looked_up() {
 fn a_dispatch_to_the_unassigned_queue_names_the_star_group_and_no_groups_that_may_claim() {
     let unassigned = DispatchSpec {
         target: Target::Unassigned {
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             allowed_groups: None,
         },
         ..to_default()
@@ -235,7 +246,8 @@ fn a_dispatch_to_the_unassigned_queue_names_the_star_group_and_no_groups_that_ma
             .text("")
             .text("")
             .text("one")
-            .text(""))
+            .text("")
+            .text("0000000000000001"))
     );
 }
 
@@ -244,6 +256,7 @@ fn the_groups_that_may_claim_from_the_unassigned_queue_are_sent_as_a_list_even_w
 {
     let allowing = |groups: Vec<GroupName>| DispatchSpec {
         target: Target::Unassigned {
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
             allowed_groups: Some(groups),
         },
         ..to_default()
@@ -260,6 +273,7 @@ fn the_groups_that_may_claim_from_the_unassigned_queue_are_sent_as_a_list_even_w
             .text(groups)
             .text("one")
             .text("")
+            .text("0000000000000001")
     };
 
     assert_eq!(
@@ -289,7 +303,8 @@ fn a_queue_expiry_beyond_the_backend_time_range_is_rejected() {
             .text("")
             .text("")
             .text("one")
-            .text(""))
+            .text("")
+            .text("0000000000000001"))
     );
 
     let beyond = DispatchSpec {
@@ -441,4 +456,14 @@ fn an_unknown_dispatch_outcome_is_unexpected() {
             found: "bulk-string('\"waiting\"')".to_owned(),
         }
     );
+}
+
+fn branches_of(groups: Vec<GroupName>) -> Vec<BranchTarget> {
+    groups
+        .into_iter()
+        .map(|group| BranchTarget {
+            group,
+            span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        })
+        .collect()
 }

@@ -1862,6 +1862,8 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "clap",
+ "hyper",
+ "hyper-util",
  "ostrel-auth",
  "ostrel-backend",
  "ostrel-backend-memory",
@@ -1908,8 +1910,10 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1983,6 +1987,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tonic",
 ]
 
 [[package]]
@@ -2169,6 +2174,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures-core",
+ "h2",
  "http",
  "ostrel-proto",
  "ostrel-testkit",
@@ -2192,10 +2198,12 @@ dependencies = [
 name = "ostrel-testkit"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "bytes",
  "ostrel",
  "ostrel-backend",
  "ostrel-codegen",
+ "ostrel-core",
  "ostrel-proto",
  "ostrel-registry",
  "ostrel-sdk",

@@ -522,6 +522,61 @@ fn payload_limits_are_the_op_policy_defaults_of_the_config() {
 }
 
 #[test]
+fn the_caps_a_scenario_sets_are_the_caps_of_the_config() {
+    let options = ConfigOptions {
+        caps: Caps {
+            max_timeout: Some(Duration::from_secs(30)),
+            max_retry_attempts: Some(3),
+        },
+        ..ConfigOptions::default()
+    };
+
+    let caps = rendered(options, Timing::default()).caps;
+
+    assert_eq!(caps.max_timeout, ConfigDuration::from_secs(30));
+    assert_eq!(caps.max_retry_attempts, 3);
+}
+
+#[test]
+fn no_cap_leaves_the_caps_of_the_config() {
+    let caps = rendered(ConfigOptions::default(), Timing::default()).caps;
+
+    assert_eq!(caps.max_timeout, ConfigDuration::from_secs(4 * 60 * 60));
+    assert_eq!(caps.max_retry_attempts, 10);
+}
+
+#[test]
+fn a_cap_that_allows_nothing_is_refused() {
+    let no_time = ConfigOptions {
+        caps: Caps {
+            max_timeout: Some(Duration::ZERO),
+            max_retry_attempts: None,
+        },
+        ..ConfigOptions::default()
+    };
+    let no_attempt = ConfigOptions {
+        caps: Caps {
+            max_timeout: None,
+            max_retry_attempts: Some(0),
+        },
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        no_time.validate(&Timing::default()),
+        Err(OptionsError::ZeroInterval {
+            name: "max_timeout"
+        })
+    );
+    assert_eq!(
+        no_attempt.validate(&Timing::default()),
+        Err(OptionsError::ZeroLimit {
+            limit: "max_retry_attempts"
+        })
+    );
+}
+
+#[test]
 fn the_call_timeout_a_scenario_sets_is_the_op_policy_default_timeout() {
     let options = ConfigOptions {
         op_timeout: Some(Duration::from_mins(31)),
@@ -1073,5 +1128,46 @@ fn a_progress_interval_that_is_no_time_at_all_is_refused() {
         Err(OptionsError::ZeroInterval {
             name: "progress_interval"
         })
+    );
+}
+
+fn token_limits_of(options: ConfigOptions) -> (u32, u32) {
+    let client = rendered(options, Timing::default())
+        .auth
+        .client
+        .expect("client auth");
+    (client.token_rate_per_second, client.token_burst)
+}
+
+#[test]
+fn the_token_limits_a_scenario_names_are_the_limits_of_the_config() {
+    let options = ConfigOptions {
+        token_rate_per_second: Some(2),
+        token_burst: Some(3),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(token_limits_of(options), (2, 3));
+}
+
+#[test]
+fn a_scenario_that_names_no_token_limit_keeps_the_config_s_own() {
+    assert_eq!(token_limits_of(ConfigOptions::default()), (20, 40));
+}
+
+#[test]
+fn a_scenario_that_names_one_token_limit_keeps_the_config_s_own_for_the_other() {
+    let rate = ConfigOptions {
+        token_rate_per_second: Some(5),
+        ..ConfigOptions::default()
+    };
+    let burst = ConfigOptions {
+        token_burst: Some(7),
+        ..ConfigOptions::default()
+    };
+
+    assert_eq!(
+        (token_limits_of(rate), token_limits_of(burst)),
+        ((5, 40), (20, 7))
     );
 }

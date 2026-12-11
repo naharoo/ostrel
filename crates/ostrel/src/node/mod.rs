@@ -3,6 +3,8 @@
 pub mod auth;
 pub mod control_port;
 pub mod drain;
+pub mod draws;
+pub mod edge_waits;
 pub mod embedding;
 pub mod housekeeping;
 pub mod listeners;
@@ -21,9 +23,10 @@ use std::sync::Arc;
 
 use axum::Router;
 use ostrel_auth::cel::CelCompiler;
-use ostrel_auth::client::{AuthorizationServerMetadata, TrustedProxies};
+use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
+use ostrel_auth::control::ControlAuth;
 use ostrel_backend::types::NodeInfo;
-use ostrel_backend::{Backend, BackendError, LayoutCheckError, check_layout};
+use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
@@ -31,6 +34,7 @@ use ostrel_core::attachments::Attachments;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::dispatch::group_selection::GroupDraw;
+use ostrel_core::dispatch::retry_timers::{RetryTimerQueue, RetryTimers, retry_timers};
 use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::jitter::IntervalJitter;
 use ostrel_core::metrics::{BuildInfo, Metrics};
@@ -38,7 +42,6 @@ use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
-use ostrel_core::retry_decision::BackoffDraw;
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
@@ -53,15 +56,19 @@ use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
 use self::drain::{DrainOf, Housekeeping, Stopper, Switch, drain};
+use self::draws::Draws;
+use self::edge_waits::edge_waits;
 use self::embedding::Port;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
-use self::serving::{BindFailed, Connections, ListenFailed, serve_port};
+use self::serving::{
+    BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, serve_port,
+};
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
-use self::wall_clock::wall_clock;
+use self::wall_clock::{steady_clock, wall_clock, warmup_clock};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
 use crate::config_check::ConfigProblems;
@@ -80,12 +87,6 @@ pub enum StartupAbort {
     Listeners(Listeners),
     #[error("{0}")]
     ClientAuth(#[from] ClientAuthUnavailable),
-    /// A Listener needs client auth to tell its callers apart, and a cluster that configured none has no
-    /// signing keys to issue or validate an access token with.
-    #[error(
-        "listener `{name}` requires client auth, which needs the `auth.client` section the config has not got"
-    )]
-    ClientAuthMissing { name: String },
     #[error("{0}")]
     Backend(#[from] BackendOpenError),
     #[error("{0}")]
@@ -214,25 +215,25 @@ async fn starting(
     taken: &mut Taken,
 ) -> Result<Started, StartupAbort> {
     unless_asked_to_stop!(checkpoints, StartStep::Config);
-    let readiness = Arc::new(Readiness::starting());
 
     let checked = start.config(secrets)?;
-    readiness.satisfy(ReadinessCheck::ConfigValid);
+    let warmup = JwksWarmup::new(
+        checked
+            .federation
+            .warmup_targets()
+            .into_iter()
+            .chain(checked.control.iter().flat_map(ControlAuth::warmup_targets))
+            .collect(),
+    );
     let config = checked.config;
     let served_listeners: Vec<ListenerConfig> = servable(&config.listeners)
         .map_err(|unsupported| StartupAbort::Listeners(Listeners(unsupported)))?
         .into_iter()
         .cloned()
         .collect();
-    if let Some(without_auth) = needs_client_auth(&config, &served_listeners) {
-        return Err(StartupAbort::ClientAuthMissing {
-            name: without_auth.name.clone(),
-        });
-    }
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
-    readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
     let opened = start.open_backend(&config.backend, secrets).await?;
@@ -243,6 +244,9 @@ async fn starting(
     let clock: &'static NodeClock = Box::leak(Box::new(
         NodeClock::sync(start.local_clock(), unmeasured).await?,
     ));
+    let readiness = Arc::new(Readiness::starting(clock.local_shared()));
+    readiness.satisfy(ReadinessCheck::ConfigValid);
+    readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
     let node_id = NodeId::generate();
     telemetry::announce_node(node_id, &config.observability.logs);
     telemetry::warn_about_unsupported(&config.observability);
@@ -254,6 +258,9 @@ async fn starting(
             protocol: version::gateway_protocol(),
         },
     ));
+    let draws = start.draws();
+    let (timers, retry_queue) = retry_timers();
+    let retry_timers = timers.clone();
     let backend: &'static dyn Backend = Box::leak(Box::new(MeteredBackend::new(
         unmeasured,
         clock,
@@ -261,6 +268,7 @@ async fn starting(
     )));
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
         backend,
+        clock.local(),
         NodeInfo {
             node_id,
             version: version::BINARY_VERSION.to_owned(),
@@ -269,7 +277,7 @@ async fn starting(
     )));
     taken.lease(lease);
     lease.renew().await?;
-    housekeeping::probe_once(backend, &readiness, std::time::Instant::now()).await?;
+    housekeeping::probe_once(backend, &readiness).await?;
     unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();
@@ -277,6 +285,7 @@ async fn starting(
         checked.policy,
         checked.cel,
         config.listeners.clone(),
+        config.quotas.clone(),
     ))));
     let latest: &'static LatestRevisions =
         Box::leak(Box::new(LatestRevisions::new(Arc::clone(rules))));
@@ -284,7 +293,6 @@ async fn starting(
     for failed in &synced.failed {
         tracing::error!(%failed, "a contract revision this node holds no longer loads");
     }
-    readiness.satisfy(ReadinessCheck::ContractsLoaded);
     unless_asked_to_stop!(checkpoints, StartStep::Housekeeping);
 
     let cel: &'static CelCompiler = rules.cel();
@@ -296,6 +304,8 @@ async fn starting(
             authz_defaults.clone(),
         )
     });
+
+    let warming = warmup.start(warmup_clock(clock));
 
     let switch = Switch::new();
     let loops = housekeeping_loops(Loops {
@@ -309,6 +319,9 @@ async fn starting(
         kind: opened.kind,
         stop: switch.stopper(),
         metrics: Arc::clone(&metrics),
+        retry_queue,
+        retry_timers: timers,
+        draws,
     });
     tokio::pin!(loops);
     let mut housekeeping = Housekeeping::new(switch, loops);
@@ -328,6 +341,7 @@ async fn starting(
         "the ops port",
         ops_listener,
         &ops_connections,
+        clock.local(),
         ops_port::router(
             Arc::clone(&readiness),
             ops_port::Scrape {
@@ -335,6 +349,7 @@ async fn starting(
                 invalid_ops: Arc::new(|| latest.invalid_op_count()),
             },
         ),
+        CONTROL_AND_OPS_STREAM_LIMIT,
     );
 
     let control_port = if let (Some(_client), Some(control_auth)) =
@@ -343,6 +358,7 @@ async fn starting(
         let pipeline: &'static ContractPipeline = Box::leak(Box::new(ContractPipeline::new(
             Arc::clone(rules),
             &config.registry.ownership,
+            clock.local_shared(),
         )?));
         unless_asked_to_stop!(checkpoints, StartStep::Control);
         let control_listener = start.bind(Port::Control, &config.control.bind).await?;
@@ -379,11 +395,15 @@ async fn starting(
                 node_id,
             )
             .measured_by(Arc::clone(&metrics))
-            .backing_off_by(BackoffDraw::UNIFORM)
+            .backing_off_by(draws.backoff)
+            .drawing_span_ids_by(draws.span_ids)
+            .arming_retries_on(retry_timers.clone())
             .holding_waiters(waiters),
         ));
         let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
-            .backing_off_by(BackoffDraw::UNIFORM)
+            .backing_off_by(draws.backoff)
+            .drawing_span_ids_by(draws.span_ids)
+            .arming_retries_on(retry_timers.clone())
             .holding(waiters);
         let waiters_stop = ports.signal();
         let notified = backend.capabilities().notifications;
@@ -399,9 +419,12 @@ async fn starting(
             CallAuthz::new(latest, cel, authz_defaults),
             &config.housekeeping,
         )));
-        let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
-            Cancellations::new(backend, CallAuthz::new(latest, cel, authz_defaults)),
-        ));
+        let cancellations: &'static Cancellations<'static> =
+            Box::leak(Box::new(Cancellations::new(
+                backend,
+                clock.local(),
+                CallAuthz::new(latest, cel, authz_defaults),
+            )));
         let (wake_requests, wake_queue) = wake_channel();
         let sessions: &'static ResponderSessions<'static> = Box::leak(Box::new(
             ResponderSessions::new(
@@ -415,13 +438,16 @@ async fn starting(
                 &config.caps,
                 node_id,
             )
-            .backing_off_by(BackoffDraw::UNIFORM)
+            .backing_off_by(draws.backoff)
+            .drawing_span_ids_by(draws.span_ids)
+            .arming_retries_on(retry_timers.clone())
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let waking = ports.signal();
         ports.run("the wake loop", async move {
             tokio::select! {
                 () = sessions.serve_wakes(wake_queue) => {}
+                () = sessions.serve_queue_wakes() => {}
                 () = waking => {}
             }
         });
@@ -463,6 +489,7 @@ async fn starting(
                 keepalive_interval: config.housekeeping.invoke_keepalive_interval.as_duration(),
                 claim_interval: config.housekeeping.poll_interval.as_duration(),
                 stops: stops.clone(),
+                waits: edge_waits(clock),
             };
             data_ports.push((
                 bound_listener,
@@ -472,6 +499,7 @@ async fn starting(
                     (client, clock),
                     config.auth.client.as_ref(),
                 ),
+                listener.max_concurrent_streams_per_connection,
             ));
         }
     }
@@ -484,7 +512,11 @@ async fn starting(
         .transpose()?;
     let data_ports = data_ports
         .into_iter()
-        .map(|(bound_listener, router)| bound_listener.listen().map(|listener| (listener, router)))
+        .map(|(bound_listener, router, streams)| {
+            bound_listener
+                .listen()
+                .map(|listener| (listener, router, streams))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((control_listener, admin_api)) = control_port {
         serve_port(
@@ -492,19 +524,40 @@ async fn starting(
             "the control port",
             control_listener,
             &served,
+            clock.local(),
             admin_api,
+            CONTROL_AND_OPS_STREAM_LIMIT,
         );
     }
-    for (listener, router) in data_ports {
-        serve_port(&mut ports, "a data listener", listener, &served, router);
+    for (listener, router, max_concurrent_streams) in data_ports {
+        serve_port(
+            &mut ports,
+            "a data listener",
+            listener,
+            &served,
+            clock.local(),
+            router,
+            max_concurrent_streams,
+        );
     }
 
     taken.handed_to_drain();
     readiness.satisfy(ReadinessCheck::NotDraining);
-    start.ready();
-    tracing::info!(%node_id, "this node is ready");
-
-    housekeeping.alongside(checkpoints.into_shutdown()).await;
+    let mut shutdown = checkpoints.into_shutdown();
+    let stopped_before_ready = housekeeping
+        .alongside(async {
+            tokio::select! {
+                () = readiness.until_satisfied(ReadinessCheck::ContractsLoaded) => false,
+                () = shutdown.as_mut() => true,
+            }
+        })
+        .await;
+    if !stopped_before_ready {
+        start.ready();
+        tracing::info!(%node_id, "this node is ready");
+        housekeeping.alongside(shutdown).await;
+    }
+    warming.stop().await;
     let drain_timeout = config.node.drain_timeout.as_duration();
     let shutdown_grace = config.node.shutdown_grace.as_duration();
     let ends_by = tokio::time::Instant::now() + drain_timeout + shutdown_grace;
@@ -537,6 +590,9 @@ struct Loops<'a> {
     kind: BackendKind,
     stop: Stopper,
     metrics: Arc<Metrics>,
+    retry_queue: RetryTimerQueue,
+    retry_timers: RetryTimers,
+    draws: Draws,
 }
 
 /// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
@@ -557,16 +613,30 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         kind,
         stop,
         metrics,
+        retry_queue,
+        retry_timers,
+        draws,
     } = loops;
     let reapers = Reapers::new(
         backend,
         Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
-            .backing_off_by(BackoffDraw::UNIFORM),
+            .backing_off_by(draws.backoff)
+            .drawing_span_ids_by(draws.span_ids)
+            .arming_retries_on(retry_timers.clone()),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
     )
     .measured_by(metrics);
-    let sweepers = Sweepers::new(backend, &config.housekeeping, IntervalJitter::UNIFORM);
+    let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
+        .backing_off_by(draws.backoff)
+        .drawing_span_ids_by(draws.span_ids)
+        .arming_retries_on(retry_timers);
+    let sweepers = Sweepers::new(
+        backend,
+        clock.local(),
+        &config.housekeeping,
+        IntervalJitter::UNIFORM,
+    );
     let [
         node_lease,
         dispatch,
@@ -598,9 +668,12 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         sweepers.run_until(stop.clone().signal()),
         lease.hold(stop.clone().signal()),
         stopped(
-            latest.follow(
+            housekeeping::follow_contracts(
+                latest,
                 backend,
-                config.housekeeping.contracts_poll_interval.as_duration()
+                clock.local(),
+                config.housekeeping.contracts_poll_interval.as_duration(),
+                &readiness,
             ),
             stop.clone().signal()
         ),
@@ -608,8 +681,12 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             clock.follow(backend, BACKEND_TIME_REFRESH_INTERVAL),
             stop.clone().signal()
         ),
+        stopped(
+            timing_retries.serve_retry_timers(retry_queue),
+            stop.clone().signal()
+        ),
         housekeeping::probe_backend(backend, &readiness, stop.clone().signal()),
-        single_replica_warning(kind, node_id, stop.clone().signal()),
+        single_replica_warning(kind, clock.local(), node_id, stop.clone().signal()),
     );
 }
 
@@ -624,12 +701,13 @@ async fn stopped(loop_without_end: impl Future<Output = ()>, stop: impl Future<O
 /// Warns about the in-memory Backend for as long as a node runs on one, and about nothing otherwise.
 async fn single_replica_warning(
     kind: BackendKind,
+    clock: &dyn Clock,
     node_id: NodeId,
     stop: impl Future<Output = ()>,
 ) {
     match kind {
         BackendKind::Memory => {
-            housekeeping::warn_about_a_single_replica(node_id, stop).await;
+            housekeeping::warn_about_a_single_replica(clock, node_id, stop).await;
         }
         BackendKind::Redis => stop.await,
     }
@@ -656,19 +734,7 @@ fn data_listener(
             TrustedProxies::new(listener.trusted_proxies.clone()),
             wall_clock(clock),
         )
+        .limited_at(steady_clock(clock))
         .into_router(),
     )
-}
-
-/// The first Listener that requires client auth where the config configures none.
-fn needs_client_auth<'a>(
-    config: &ClusterConfig,
-    listeners: &'a [ListenerConfig],
-) -> Option<&'a ListenerConfig> {
-    if config.auth.client.is_some() {
-        return None;
-    }
-    listeners
-        .iter()
-        .find(|listener| listener.require_client_auth)
 }

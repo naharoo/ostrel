@@ -31,6 +31,8 @@ fn every_rule_has_its_immutable_code_in_table_order() {
             "QUOTA_DEFINITION",
             "REDELIVERIES_ALO_ONLY",
             "TOKEN_FORWARD",
+            "QUOTA_KEY_ANONYMOUS",
+            "QUOTA_NAME_CLUSTER",
         ]
     );
 }
@@ -61,6 +63,8 @@ fn only_ignored_settings_are_warnings() {
             SemanticRule::StreamOptionsStreamingOnly,
             SemanticRule::RedeliveriesAloOnly,
             SemanticRule::TokenForward,
+            SemanticRule::QuotaKeyAnonymous,
+            SemanticRule::QuotaNameCluster,
         ]
     );
 }

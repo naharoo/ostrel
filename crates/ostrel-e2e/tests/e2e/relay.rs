@@ -49,9 +49,8 @@ fn kinds(frames: Vec<InvokeServerFrame>) -> Vec<&'static str> {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_relay_counts_the_frames_of_a_call_and_swallows_the_one_a_scenario_names() -> Test {
     let cluster = cluster_serving_contracts(2).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
-    let sdk = cluster.client(0).await?;
-    cluster.until_serving(&sdk).await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    responder.until_ready(GRACE).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(0)]).await?;
     let through = RawClient::with_token(&relay.endpoint(), cluster.raw_client(0).await?.token())?;
     relay.swallow_next(Rpc::Invoke, Direction::ToClient, "Accepted")?;
@@ -114,12 +113,8 @@ async fn a_stream_through_the_relay_ends_with_the_status_the_node_refused_it_wit
     let unauthenticated = RawClient::with_token(&relay.endpoint(), "not-a-token")?;
     let mut call = unauthenticated.invoke();
 
-    call.send(header("relay-3")).await?;
-    let refused = call.next(GRACE).await;
+    let status = call.refusal_after_sending(header("relay-3"), GRACE).await?;
 
-    let Err(RawError::Status(status)) = refused else {
-        return Err(format!("the stream answered {refused:?}").into());
-    };
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(status.message(), "the client access token is not valid");
     Ok(())

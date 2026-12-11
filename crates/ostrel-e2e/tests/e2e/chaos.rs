@@ -19,7 +19,7 @@ async fn the_nodes_of_both_the_caller_and_the_responder_die_and_a_third_node_car
     let in_front_of_responder = Proxy::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_at(&in_front_of_responder.endpoint(), "warehouse", 4)?;
     let caller = cluster.client_of(&in_front_of_caller.endpoint()).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("o-chaos-1");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL_TIMEOUT)?).await?;
     responder
@@ -45,7 +45,7 @@ async fn a_responder_that_resumed_on_another_node_is_given_the_calls_made_after_
     let in_front_of_responder = Proxy::start(vec![cluster.data_address(1)]).await?;
     let responder = cluster.responder_at(&in_front_of_responder.endpoint(), "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
 
     cluster.nodes[1].kill().await?;
     in_front_of_responder.point_at(vec![cluster.data_address(2)]);
@@ -63,8 +63,8 @@ mod no_call_is_lost {
     //! implies. A seed chooses the point and the victim, and each point is a condition the scenario observed; real
     //! time chooses nothing: the deadlines are out of reach and only the manual clock crosses them.
     //!
-    //! Recovery that waits for a poll waits for the nodes' `poll_interval`, which runs on the runtime's clock and not
-    //! on the Backend's, so the scenarios leave it at its short default.
+    //! Recovery that waits for a poll waits for the nodes' `poll_interval`, which runs on the node's clock like every
+    //! other wait, so a scenario that needs the poll moves the clock by it while the waiting loop sleeps.
 
     use std::time::Duration;
 
@@ -184,6 +184,32 @@ mod no_call_is_lost {
         answered_ok(completion, call_id, order, cluster).await
     }
 
+    /// [`ended_ok`] for a call whose caller reads it again only when the poll wait of its stream ends, which on
+    /// the manual clock is when the clock is moved by it while that stream sleeps. One move, ordered on the
+    /// stream of the call being asleep on `node`: the stream wakes, reads the call, which has its result, and
+    /// answers. A stream that answered without a wait needs no move.
+    pub(super) async fn ended_ok_by_the_poll(
+        handle: CallHandle,
+        order: &str,
+        cluster: &Cluster,
+        node: usize,
+    ) -> Test {
+        let stream = ostrel_core::armed_waits::instance_label(
+            ostrel_core::armed_waits::ATTACHMENT_POLL_LABEL,
+            &handle.call_id(),
+        );
+        let mut ended = std::pin::pin!(ended_ok(handle, order, cluster));
+        tokio::select! {
+            biased;
+            done = &mut ended => return done,
+            asleep = cluster.until_asleep(node, &stream) => {
+                asleep?;
+                cluster.advance_clock(cluster.poll_interval()).await?;
+            }
+        }
+        ended.await
+    }
+
     pub(super) async fn answered_ok(
         completion: Completion,
         call_id: ostrel_proto::identifiers::CallId,
@@ -244,7 +270,7 @@ mod no_call_is_lost {
             let responder =
                 cluster.responder_at(&responder_front.endpoint(), "warehouse", credits)?;
             let caller = cluster.client_of(&caller_front.endpoint()).await?;
-            cluster.until_serving(&caller).await?;
+            responder.until_ready(GRACE).await?;
             Ok(Self {
                 schedule,
                 cluster,
@@ -319,6 +345,12 @@ mod no_call_is_lost {
                 )
                 .await?;
             Ok((a, b))
+        }
+
+        async fn both_end_ok_by_the_poll(&self, a: CallHandle, b: CallHandle) -> Test {
+            let node = self.schedule.caller_node();
+            ended_ok_by_the_poll(a, &self.order_a, &self.cluster, node).await?;
+            ended_ok_by_the_poll(b, &self.order_b, &self.cluster, node).await
         }
 
         async fn both_end_ok(&self, a: Option<CallHandle>, b: CallHandle) -> Test {
@@ -486,7 +518,7 @@ mod no_call_is_lost {
             self.interventions
                 .until_acknowledged(&launch, "dropped CallChanged")
                 .await?;
-            self.both_end_ok(Some(a), b).await?;
+            self.both_end_ok_by_the_poll(a, b).await?;
             self.responder
                 .exactly(&Self::started(&self.order_a), 1)
                 .await?;
@@ -627,7 +659,7 @@ mod no_second_execution {
     use ostrel_testkit::example_contract::Orders;
 
     use super::no_call_is_lost::{
-        DISPATCH_GRACE, NODES, answered_ok, ended_ok, options, survivor_of,
+        DISPATCH_GRACE, NODES, answered_ok, ended_ok, ended_ok_by_the_poll, options, survivor_of,
     };
     use crate::chaos_support::{seed_case, seeded_schedule};
     use crate::support::{
@@ -731,7 +763,7 @@ mod no_second_execution {
             Proxy::start(vec![cluster.data_address(schedule.responder_node())]).await?;
         let responder = cluster.responder_at(&responder_front.endpoint(), "warehouse", 4)?;
         let caller = cluster.client_of(&caller_front.endpoint()).await?;
-        cluster.until_serving(&caller).await?;
+        responder.until_ready(GRACE).await?;
         let duplicator = cluster.client_of(&duplicate_front.endpoint()).await?;
         let behaviour = match schedule.point {
             Point::CancelledAndIgnored => Behaviour::AfterCancelled("held".to_owned()),
@@ -899,7 +931,7 @@ mod no_second_execution {
             let duplicate = accepted(&self.duplicator, self.call()?).await?;
             assert_eq!(duplicate.call_id(), first.call_id());
             ended_ok(duplicate, &self.order, &self.cluster).await?;
-            ended_ok(first, &self.order, &self.cluster).await
+            ended_ok_by_the_poll(first, &self.order, &self.cluster, self.schedule.first_node).await
         }
 
         /// The first call is cancelled and its handler ignores the cancel; with no stop grace the clock goes
@@ -1058,7 +1090,7 @@ mod no_second_execution {
         let mut responder = cluster.responder((schedule.first_node + 1) % NODES, "warehouse", 4)?;
         let caller = cluster.client(schedule.first_node).await?;
         let duplicator = cluster.client(schedule.duplicate_node).await?;
-        cluster.until_serving(&caller).await?;
+        responder.until_ready(GRACE).await?;
         let order = Behaviour::AfterCancelled("held".to_owned()).order_id("graced");
         let started = format!("started {order}");
         let call = || create_call(&order, LONGEST_CALL);
@@ -1525,8 +1557,7 @@ mod exact_quotas {
         for node in 0..NODES {
             everyone.push(cluster.client(node).await?);
         }
-        let probe = everyone.first().ok_or("no caller")?.clone();
-        cluster.until_serving(&probe).await?;
+        responder.until_ready(GRACE).await?;
         let (known, held_by_the_victim, held_tags) =
             admit_in_order(&cluster, schedule, &everyone, &responder).await?;
         if schedule.when == When::Before {
@@ -1561,7 +1592,9 @@ mod exact_quotas {
             kill_node(&mut cluster, schedule.victim).await?;
         }
         unanswered_after_the_kill(held_by_the_victim, held_tags.len()).await?;
-        cluster.advance_clock(PAST_THE_NODE_LEASE).await?;
+        cluster
+            .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
+            .await?;
         cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
         let survivor = cluster.client(survivor_of(schedule.victim)).await?;
         let more = storm(
@@ -1613,10 +1646,9 @@ mod exact_quotas {
         );
         options.extra.interference = true;
         let mut cluster = cluster_with(options).await?;
-        let _responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
+        let responder = cluster.responder(survivor_of(schedule.victim), "warehouse", 16)?;
         let callers = live_callers(&cluster, schedule).await?;
-        let probe = callers.first().ok_or("no caller")?.clone();
-        cluster.until_serving(&probe).await?;
+        responder.until_ready(GRACE).await?;
         if schedule.when == When::Before {
             kill_node(&mut cluster, schedule.victim).await?;
         }

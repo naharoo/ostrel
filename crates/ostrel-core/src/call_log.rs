@@ -5,6 +5,7 @@ use ostrel_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
 use tracing::Span;
 use tracing::field::{Empty, display};
 
+use crate::admission::caller::Caller;
 use crate::trace_context::TraceId;
 
 /// The name of the span that carries the call context. Only the fields of spans of this name reach a log
@@ -26,6 +27,30 @@ pub const FIELDS: [&str; 8] = [
     TENANT,
     "outcome",
 ];
+
+/// The words a field name ends in when its value is never logged: a payload, or what authenticates.
+/// A name matches whole, or as its last `_`-separated words, so that `client_secret` is redacted and
+/// `payload_bytes` or `idempotency_key` is not.
+const NEVER_LOGGED: [&str; 9] = [
+    "payload",
+    "token",
+    "secret",
+    "password",
+    "authorization",
+    "bearer",
+    "credentials",
+    "api_key",
+    "private_key",
+];
+
+pub fn is_never_logged(name: &str) -> bool {
+    NEVER_LOGGED.iter().any(|word| {
+        name.strip_suffix(word)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('_'))
+    })
+}
+
+pub const REDACTED: &str = "[redacted]";
 
 /// What a node knows of a call where it works on it. Everything but the call id is optional, because a
 /// node works on a call from places that know no more than the id of what they were handed.
@@ -60,9 +85,9 @@ impl CallLogContext {
     }
 
     #[must_use]
-    pub fn caller(mut self, client_id: &str, tenant: &str) -> Self {
-        self.client_id = Some(client_id.to_owned());
-        self.tenant = Some(tenant.to_owned());
+    pub fn caller(mut self, caller: &Caller) -> Self {
+        self.client_id = Some(caller.client.id.clone());
+        self.tenant = Some(caller.tenant.clone());
         self
     }
 

@@ -314,7 +314,7 @@ fn the_attempts_of_a_registration_released_with_an_unanswered_claim_stay_with_th
     let running = attempt();
     held.claimed(&reg_id, [running.clone()])
         .expect("the Session holds it");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
     held.release(&reg_id).expect("the Session holds it");
 
@@ -391,14 +391,13 @@ fn a_claim_that_took_nothing_still_advances_the_claim_id() {
     );
 }
 
-/// The instant a claim was first tried: one value for the whole test binary, so that two reads agree.
-fn first_try() -> Instant {
-    static FIRST_TRY: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    *FIRST_TRY.get_or_init(Instant::now)
+/// The monotonic reading when a claim was first tried.
+fn first_try() -> Duration {
+    Duration::from_secs(1_000)
 }
 
-/// The instant `after` the first try of a claim.
-fn after_the_first_try(after: Duration) -> Instant {
+/// The monotonic reading `after` the first try of a claim.
+fn after_the_first_try(after: Duration) -> Duration {
     first_try() + after
 }
 
@@ -443,7 +442,7 @@ fn a_claim_whose_answer_was_lost_is_repeated_as_it_was_made_whatever_the_credits
     held.grant_more(&reg_id, 2).expect("the Session holds it");
     let first = pending(&held, &reg_id).expect("it has credits");
 
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
     held.grant_more(&reg_id, 1).expect("the Session holds it");
 
@@ -456,11 +455,11 @@ fn a_second_lost_answer_keeps_the_claim_the_first_one_was() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
     let first = pending(&held, &reg_id).expect("it has credits");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
     held.grant_more(&reg_id, 1).expect("the Session holds it");
 
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
 
     assert_eq!(pending(&held, &reg_id), Some(first));
@@ -470,7 +469,7 @@ fn a_second_lost_answer_keeps_the_claim_the_first_one_was() {
 fn a_claim_answered_settles_the_claim_whose_answer_was_lost() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
 
     held.claimed(&reg_id, [attempt()])
@@ -501,7 +500,7 @@ fn a_failure_that_proves_the_claim_took_nothing_leaves_no_claim_unanswered() {
     ];
 
     for failure in failures {
-        held.claim_failed(&reg_id, &failure, first_try())
+        held.claim_failed(&reg_id, &failure, first_try(), None)
             .expect("the Session holds it");
 
         assert_eq!(held.unanswered_claims(), Vec::new(), "{failure}");
@@ -518,7 +517,7 @@ fn a_registration_the_session_does_not_hold_has_no_claim_to_settle() {
         Err(UnknownRegistration { reg_id })
     );
     assert_eq!(
-        held.claim_failed(&reg_id, &answer_lost(), first_try()),
+        held.claim_failed(&reg_id, &answer_lost(), first_try(), None),
         Err(UnknownRegistration { reg_id })
     );
 }
@@ -571,7 +570,7 @@ fn a_claim_whose_answer_was_lost_is_repeated_after_the_credits_stopped() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
     let first = pending(&held, &reg_id).expect("it has credits");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
 
     held.stop_credits();
@@ -650,7 +649,7 @@ fn an_internal_failure_of_a_claim_leaves_its_answer_unknown_and_the_claim_is_rep
     held.grant_more(&reg_id, 2).expect("the Session holds it");
     let first = pending(&held, &reg_id).expect("it has credits");
 
-    held.claim_failed(&reg_id, &internal_failure(), first_try())
+    held.claim_failed(&reg_id, &internal_failure(), first_try(), None)
         .expect("the Session holds it");
     held.grant_more(&reg_id, 1).expect("the Session holds it");
 
@@ -662,7 +661,7 @@ fn an_internal_failure_of_a_claim_leaves_its_answer_unknown_and_the_claim_is_rep
 fn an_answered_repeat_settles_the_claim_and_its_invocations_are_booked() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
-    held.claim_failed(&reg_id, &internal_failure(), first_try())
+    held.claim_failed(&reg_id, &internal_failure(), first_try(), None)
         .expect("the Session holds it");
     assert_eq!(held.unanswered_claims(), vec![reg_id]);
     let granted = attempt();
@@ -683,7 +682,7 @@ fn a_registration_given_up_with_a_claim_whose_answer_is_unknown_keeps_that_claim
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
     let first = pending(&held, &reg_id).expect("it has credits");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
 
     held.release(&reg_id).expect("the Session holds it");
@@ -705,7 +704,7 @@ fn what_the_repeat_of_a_given_up_registrations_claim_returns_is_held_by_the_sess
  {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
     held.release(&reg_id).expect("the Session holds it");
     let granted = attempt();
@@ -744,7 +743,7 @@ fn just_inside_the_window() -> Duration {
         .expect("the window is longer than a microsecond")
 }
 
-fn given_up(held: &mut SessionRegistrations, at: Instant) -> Vec<(RegId, ClaimId)> {
+fn given_up(held: &mut SessionRegistrations, at: Duration) -> Vec<(RegId, ClaimId)> {
     held.give_up_stale_claims(&session(), at)
         .into_iter()
         .map(|given_up| (given_up.reg_id, given_up.claim_id))
@@ -756,7 +755,7 @@ fn a_claim_whose_answer_is_unknown_is_repeated_up_to_the_edge_of_the_replay_wind
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
     let first = pending(&held, &reg_id).expect("it has credits");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
 
     let given = given_up(&mut held, after_the_first_try(just_inside_the_window()));
@@ -771,7 +770,7 @@ fn a_claim_whose_answer_is_unknown_is_given_up_when_the_replay_window_has_passed
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
     let (claim_id, _max) = pending(&held, &reg_id).expect("it has credits");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
 
     let given = given_up(&mut held, after_the_first_try(CLAIM_REPLAY_WINDOW));
@@ -789,7 +788,7 @@ fn a_claim_given_up_frees_its_registration_to_claim_afresh_under_a_new_claim_id(
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
     let (first_id, _max) = pending(&held, &reg_id).expect("it has credits");
-    held.claim_failed(&reg_id, &internal_failure(), first_try())
+    held.claim_failed(&reg_id, &internal_failure(), first_try(), None)
         .expect("the Session holds it");
     given_up(&mut held, after_the_first_try(CLAIM_REPLAY_WINDOW));
 
@@ -803,12 +802,13 @@ fn a_claim_given_up_frees_its_registration_to_claim_afresh_under_a_new_claim_id(
 fn a_second_failure_of_the_repeat_does_not_move_the_window() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
     held.claim_failed(
         &reg_id,
         &answer_lost(),
         after_the_first_try(Duration::from_secs(30)),
+        None,
     )
     .expect("the Session holds it");
 
@@ -821,7 +821,7 @@ fn a_second_failure_of_the_repeat_does_not_move_the_window() {
 fn a_registration_with_a_claim_whose_answer_is_unknown_advertises_the_credits_it_has() {
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 3).expect("the Session holds it");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
 
     let while_unanswered = held.renewals();
@@ -848,7 +848,7 @@ fn the_unanswered_claim_of_a_registration_given_up_is_repeated_within_the_window
     let (mut held, reg_id) = holding(4);
     held.grant_more(&reg_id, 2).expect("the Session holds it");
     let first = pending(&held, &reg_id).expect("it has credits");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
     held.release(&reg_id).expect("the Session holds it");
 
@@ -874,12 +874,14 @@ fn always_woken(reg_id: RegId, op: &str) -> QueueWatch {
         op: op.clone(),
         group: ostrel_backend::types::QueueGroup::Unassigned,
     };
-    QueueWatch::from_events(
+    let mut watch = QueueWatch::new(
         reg_id,
         "eu".parse().expect("the test group is valid"),
         vec![op],
-        Box::pin(futures_util::stream::repeat(event)),
-    )
+        Vec::new(),
+    );
+    watch.reopened(Ok(Box::pin(futures_util::stream::repeat(event))));
+    watch
 }
 
 const OP: &str = "acme.orders.v1.Orders/Create";
@@ -938,9 +940,129 @@ fn a_registration_given_up_with_a_claim_unanswered_is_woken_by_no_queue() {
     let (mut held, reg_id) = holding(1);
     held.watch_queues(&reg_id, always_woken(reg_id, OP));
     held.grant_more(&reg_id, 1).expect("the Session holds it");
-    held.claim_failed(&reg_id, &answer_lost(), first_try())
+    held.claim_failed(&reg_id, &answer_lost(), first_try(), None)
         .expect("the Session holds it");
     held.release(&reg_id).expect("the Session holds it");
 
     assert_eq!(held.next_wake().now_or_never(), None);
+}
+
+fn continuation(text: &str) -> ClaimContinuation {
+    ClaimContinuation::try_from(text).expect("the test continuation is not empty")
+}
+
+#[test]
+fn a_new_claim_goes_on_from_the_continuation_the_last_claim_left_and_takes_every_credit() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 3).expect("the Session holds it");
+    held.continue_from(&reg_id, Some(continuation("left-here")));
+
+    let pending = held
+        .pending_claim(&session(), &reg_id)
+        .expect("the Session holds it")
+        .expect("it has credits");
+
+    assert_eq!(
+        (pending.max.get(), pending.continuation),
+        (3, Some(continuation("left-here")))
+    );
+}
+
+#[test]
+fn a_registration_without_credits_makes_no_claim_whatever_continuation_it_carries() {
+    let (mut held, reg_id) = holding(4);
+    held.continue_from(&reg_id, Some(continuation("left-here")));
+
+    assert_eq!(held.pending_claim(&session(), &reg_id), Ok(None));
+    assert_eq!(held.continuing_claims(), Vec::<RegId>::new());
+}
+
+#[test]
+fn a_claim_whose_answer_is_unknown_is_repeated_with_its_own_continuation_and_not_the_carried_one() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    held.continue_from(&reg_id, Some(continuation("another")));
+    held.claim_failed(
+        &reg_id,
+        &answer_lost(),
+        first_try(),
+        Some(continuation("first")),
+    )
+    .expect("the Session holds it");
+
+    let pending = held
+        .pending_claim(&session(), &reg_id)
+        .expect("the Session holds it")
+        .expect("a claim is owed");
+
+    assert_eq!(
+        (pending.claim_id, pending.max.get(), pending.continuation),
+        (
+            held.claim_id(&session(), &reg_id)
+                .expect("the Session holds it"),
+            2,
+            Some(continuation("first"))
+        )
+    );
+}
+
+#[test]
+fn a_registration_continues_until_a_claim_reaches_the_end_and_a_claim_that_fails_drops_the_continuation()
+ {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    assert_eq!(
+        (held.is_continuing(&reg_id), held.continuing_claims()),
+        (false, Vec::new())
+    );
+
+    held.continue_from(&reg_id, Some(continuation("left-here")));
+    assert_eq!(
+        (held.is_continuing(&reg_id), held.continuing_claims()),
+        (true, vec![reg_id])
+    );
+
+    held.continue_from(&reg_id, None);
+    assert_eq!(
+        (held.is_continuing(&reg_id), held.continuing_claims()),
+        (false, Vec::new()),
+        "a claim that reached the end of every queue leaves nothing to go on from"
+    );
+
+    for failure in [
+        BackendError::NotExecuted {
+            source: "unreachable".into(),
+        },
+        BackendError::Invalid {
+            detail: "the continuation names no queue".to_owned(),
+        },
+    ] {
+        held.continue_from(&reg_id, Some(continuation("left-here")));
+        held.claim_failed(&reg_id, &failure, first_try(), None)
+            .expect("the Session holds it");
+        assert_eq!(
+            (held.is_continuing(&reg_id), held.continuing_claims()),
+            (false, Vec::new()),
+            "{failure}: the continuation is tried once, so a refusal cannot loop"
+        );
+    }
+}
+
+#[test]
+fn a_registration_that_owes_a_repeat_or_is_given_up_is_not_continued_by_its_turn() {
+    let (mut held, reg_id) = holding(4);
+    held.grant_more(&reg_id, 2).expect("the Session holds it");
+    held.continue_from(&reg_id, Some(continuation("left-here")));
+    held.claim_failed(
+        &reg_id,
+        &answer_lost(),
+        first_try(),
+        Some(continuation("first")),
+    )
+    .expect("the Session holds it");
+    assert_eq!(held.continuing_claims(), Vec::<RegId>::new());
+
+    held.continue_from(&reg_id, Some(continuation("left-here")));
+    held.release(&reg_id).expect("the Session holds it");
+    assert_eq!(held.continuing_claims(), Vec::<RegId>::new());
 }

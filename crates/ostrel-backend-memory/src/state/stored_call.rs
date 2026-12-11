@@ -1,8 +1,9 @@
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
-    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef, LedTo,
-    Made, Moved, NewCall, Next, QueueGroup, RecordEffect, SessionId, StoppingMark, StoredResult,
+    CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef,
+    DispatchedAttempt, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect, ReportId,
+    ReportedProgress, SessionId, SpanId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -35,11 +36,14 @@ pub(crate) struct StoredCall {
     snapshot: CallSnapshot,
     /// The call's record without its state, outcome and branches, which `branch` holds.
     record: CallRecord,
+    /// The id of the report the record holds and the attempt it was reported for, which tell an entry sent again
+    /// from a new report.
+    progress_id: Option<(AttemptNumber, ReportId)>,
     /// The branch's record without its attempts.
     branch: BranchRecord,
     attempts: Vec<StoredAttempt>,
     /// The pending outcome came from an attempt or progress timeout, so an explicit cancel replaces it.
-    pending_yields_to_cancel: bool,
+    pending_kind: PendingKind,
     deadline_applied: bool,
     /// Where the call's invocation waits while it is queued.
     queued_in: Option<QueuePlace>,
@@ -75,6 +79,15 @@ pub(crate) enum Waited {
     Rescheduled,
     /// The same wait was made already.
     Replayed,
+}
+
+/// Why an invocation cannot be reselected whatever Backend time it is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ReselectRefusal {
+    #[error("the invocation waits in the unassigned queue, which belongs to no group")]
+    Unassigned,
+    #[error("the invocation already waits in the queue of group {group}")]
+    SameGroup { group: GroupName },
 }
 
 /// The queue of the group a queued invocation waits in, and when its queue expiry comes.
@@ -182,12 +195,30 @@ impl StoredAttempt {
     }
 }
 
-/// Whether an explicit cancel replaces a pending outcome: only one of an attempt or progress timeout, which no
-/// party has been told yet.
+/// What replaces a pending outcome: a cancel replaces only one of an attempt or progress timeout, which no party
+/// has been told yet; the call deadline replaces that one and the end of another attempt that no responder
+/// produced, so that every party is told the outcome of the call deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingKind {
     Firm,
     YieldsToCancel,
+    EndOfAnotherAttempt,
+}
+
+impl PendingKind {
+    /// How the end of an attempt other than the one a stop is waiting for stands as a pending outcome: a declared
+    /// error is a result the responder produced and is never replaced.
+    fn of_end(source: &Outcome) -> Self {
+        if source.code() == OutcomeCode::AppError {
+            Self::Firm
+        } else {
+            Self::EndOfAnotherAttempt
+        }
+    }
+
+    fn yields_at_deadline(self) -> bool {
+        self != Self::Firm
+    }
 }
 
 /// A way a live attempt ends other than by its responder's result.
@@ -222,7 +253,7 @@ pub(crate) struct Renewal {
     pub(crate) session_id: SessionId,
     pub(crate) node_id: NodeId,
     pub(crate) lease_expires_at: Ts,
-    pub(crate) report: Option<Progress>,
+    pub(crate) report: Option<ReportedProgress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,8 +286,10 @@ impl StoredCall {
             progress: None,
             outcome: None,
             expires_at: None,
+            span_id: admitted.span_id,
         };
         let branch = BranchRecord {
+            dispatched: Vec::new(),
             branch: Branch::Unicast,
             state: CallState::Admitted,
             current_attempt: AttemptNumber::FIRST,
@@ -266,14 +299,16 @@ impl StoredCall {
             outcome: None,
             attempts: Vec::new(),
             queued_group: None,
+            passed_over: Vec::new(),
         };
         Self {
             admitted,
             snapshot,
             record,
+            progress_id: None,
             branch,
             attempts: Vec::new(),
-            pending_yields_to_cancel: false,
+            pending_kind: PendingKind::Firm,
             deadline_applied: false,
             queued_in: None,
             waiting: None,
@@ -544,10 +579,15 @@ impl StoredCall {
         attempt: AttemptNumber,
         group: QueueGroup,
         expires_at: Ts,
+        span_id: SpanId,
     ) -> QueuedInvocation {
+        self.branch
+            .dispatched
+            .push(DispatchedAttempt { attempt, span_id });
         self.waiting = None;
         self.retry_due = None;
         self.branch.current_attempt = attempt;
+        self.branch.passed_over.clear();
         self.begun = attempt.get();
         self.branch.state = CallState::Queued;
         self.queued_in = Some(QueuePlace {
@@ -559,6 +599,11 @@ impl StoredCall {
             group,
             attempt_ref: self.current_attempt(),
         }
+    }
+
+    /// The id of the span of `attempt`, the one its dispatch carried.
+    pub(crate) fn span_id_of(&self, attempt: AttemptNumber) -> Option<SpanId> {
+        self.branch.span_id_of(attempt)
     }
 
     /// Whether the call backs off for a retry that is not due at `now`.
@@ -664,7 +709,7 @@ impl StoredCall {
     /// attempts stop.
     fn end_call_by(&mut self, source: &Outcome, now: Ts) -> CallEffects {
         if self.has_live_attempt() {
-            self.offer_pending(source, PendingKind::Firm);
+            self.offer_pending(source, PendingKind::of_end(source));
             self.stop_live_attempts(source.code().as_str_name(), now)
         } else {
             self.complete_unclaimed(source, now).1
@@ -684,11 +729,13 @@ impl StoredCall {
     /// Sends the call to `BACKOFF` with its next attempt due at `at`: the attempt that ended, or never started,
     /// is followed by the next number.
     fn back_off(&mut self, at: Ts, retried_after: Outcome, effects: &mut CallEffects) {
-        self.latest_led_to = LedTo::Retry {
-            outcome: retried_after,
-        };
         self.waiting = None;
         self.branch.current_attempt = following(self.branch.current_attempt);
+        self.latest_led_to = LedTo::Retry {
+            outcome: retried_after,
+            attempt: self.branch.current_attempt,
+            at,
+        };
         self.branch.retries += 1;
         self.branch.state = CallState::Backoff;
         self.retry_due = Some(at);
@@ -701,6 +748,7 @@ impl StoredCall {
         &mut self,
         group: GroupName,
         queue_expires_at: Ts,
+        span_id: SpanId,
         now: Ts,
         effects: &mut CallEffects,
     ) {
@@ -709,7 +757,7 @@ impl StoredCall {
             group: group.clone(),
         };
         self.branch.redeliveries += 1;
-        let invocation = self.queue(attempt, QueueGroup::Group(group), queue_expires_at);
+        let invocation = self.queue(attempt, QueueGroup::Group(group), queue_expires_at, span_id);
         effects.enqueue = Some(Enqueue {
             invocation,
             expires_at: queue_expires_at,
@@ -743,6 +791,58 @@ impl StoredCall {
             .filter(|_| *attempt_ref == self.current_attempt())?;
         (place.expires_at <= now && now < self.admitted.deadline).then_some(())?;
         Some(self.end_unclaimed(source, next, now))
+    }
+
+    /// Moves the invocation of the call's current attempt from the queue of its group to the queue of `group`,
+    /// once its queue expiry has come and the deadline has not. One that has moved on, or whose expiry has not come
+    /// (a reselection sent again finds the new expiry not come), is stale; one waiting in the unassigned queue, or
+    /// still in `group` at its expiry, refuses.
+    pub(crate) fn reselect(
+        &mut self,
+        attempt_ref: &AttemptRef,
+        group: &GroupName,
+        queue_expires_at: Ts,
+        now: Ts,
+    ) -> Result<Option<CallEffects>, ReselectRefusal> {
+        let Some(place) = self
+            .queued_in
+            .as_ref()
+            .filter(|_| self.branch.state == CallState::Queued)
+            .filter(|_| *attempt_ref == self.current_attempt())
+        else {
+            return Ok(None);
+        };
+        if !(place.expires_at <= now && now < self.admitted.deadline) {
+            return Ok(None);
+        }
+        let QueueGroup::Group(left) = &place.group else {
+            return Err(ReselectRefusal::Unassigned);
+        };
+        if left == group {
+            return Err(ReselectRefusal::SameGroup {
+                group: group.clone(),
+            });
+        }
+        let left = left.clone();
+        let dequeued = self.take_queued();
+        self.branch.passed_over.push(left);
+        self.queued_in = Some(QueuePlace {
+            group: QueueGroup::Group(group.clone()),
+            expires_at: queue_expires_at,
+        });
+        Ok(Some(CallEffects {
+            dequeued,
+            enqueue: Some(Enqueue {
+                invocation: QueuedInvocation {
+                    op: self.admitted.op.clone(),
+                    group: QueueGroup::Group(group.clone()),
+                    attempt_ref: self.current_attempt(),
+                },
+                expires_at: queue_expires_at,
+                enqueued_at: now,
+            }),
+            ..CallEffects::default()
+        }))
     }
 
     fn complete(
@@ -921,12 +1021,21 @@ impl StoredCall {
                 let retried_after = self.outcome_of(ended).unwrap_or_else(|| source.clone());
                 self.back_off(*at, retried_after, &mut effects);
             }
-            Next::Redeliver { queue_expires_at } => {
-                self.redeliver(group.clone(), *queue_expires_at, now, &mut effects);
+            Next::Redeliver {
+                queue_expires_at,
+                span_id,
+            } => {
+                self.redeliver(
+                    group.clone(),
+                    *queue_expires_at,
+                    *span_id,
+                    now,
+                    &mut effects,
+                );
             }
             Next::Final | Next::Stop { .. } | Next::StopAndRetryAt(_) => {
                 if self.has_live_attempt() {
-                    self.offer_pending(source, PendingKind::Firm);
+                    self.offer_pending(source, PendingKind::of_end(source));
                     let stop = self.stop_live_attempts(source.code().as_str_name(), now);
                     effects.absorb(stop);
                 } else {
@@ -937,10 +1046,11 @@ impl StoredCall {
         effects
     }
 
-    /// A pending outcome a timer set stops yielding to a cancel at the call deadline, and becomes the
-    /// `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied yet.
+    /// A pending outcome a timer set, or the end of another attempt that is no produced result, becomes at the
+    /// call deadline the `DEADLINE_EXCEEDED` the call deadline decides, whether or not the deadline was applied
+    /// yet.
     fn end_yielding_at_deadline(&mut self, now: Ts) {
-        if self.pending_yields_to_cancel && now >= self.admitted.deadline {
+        if self.pending_kind.yields_at_deadline() && now >= self.admitted.deadline {
             self.branch.pending_outcome = None;
             self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
         }
@@ -1050,7 +1160,7 @@ impl StoredCall {
             return None;
         }
         self.deadline_applied = true;
-        if self.pending_yields_to_cancel {
+        if self.pending_kind.yields_at_deadline() {
             self.branch.pending_outcome = None;
         }
         self.offer_pending(&of_code(OutcomeCode::DeadlineExceeded), PendingKind::Firm);
@@ -1062,7 +1172,7 @@ impl StoredCall {
 
     /// Fails the call's unclaimed `attempt`, which the failing party read as the current one. It applies once: to
     /// the current attempt of a call with nothing running or queued, whose wait if it waits has ended unless the
-    /// failure is `INCOMPLETE`, before the deadline, whose own handling decides from then on.
+    /// failure is `INCOMPLETE`, whose retry if it backs off is due, before the deadline, whose own handling decides from then on.
     pub(crate) fn fail_unclaimed(
         &mut self,
         attempt: AttemptNumber,
@@ -1080,6 +1190,7 @@ impl StoredCall {
         let applies = unclaimed
             && !waiting_still
             && self.branch.current_attempt == attempt
+            && !self.retry_is_pending(now)
             && now < self.admitted.deadline;
         applies.then_some(())?;
         self.fail(source, next, now)
@@ -1121,17 +1232,11 @@ impl StoredCall {
             }
             let reason = mark.reason.clone();
             self.record.cancel = Some(mark);
-            let stopper = if self.pending_yields_to_cancel {
+            self.end_yielding_at_deadline(now);
+            if self.pending_kind == PendingKind::YieldsToCancel {
                 self.branch.pending_outcome = None;
-                if now >= self.admitted.deadline {
-                    OutcomeCode::DeadlineExceeded
-                } else {
-                    OutcomeCode::Cancelled
-                }
-            } else {
-                OutcomeCode::Cancelled
-            };
-            self.offer_pending(&of_code(stopper), PendingKind::Firm);
+            }
+            self.offer_pending(&of_code(OutcomeCode::Cancelled), PendingKind::Firm);
             let effects = self.stop_live_attempts(&reason, now);
             let moved = self.moved_since(&before);
             return (CancelResult::Stopping { call_id, moved }, effects);
@@ -1153,7 +1258,7 @@ impl StoredCall {
     fn offer_pending(&mut self, source: &Outcome, kind: PendingKind) {
         if self.branch.pending_outcome.is_none() {
             self.branch.pending_outcome = Some(self.call_outcome(source, false));
-            self.pending_yields_to_cancel = kind == PendingKind::YieldsToCancel;
+            self.pending_kind = kind;
         }
     }
 
@@ -1204,6 +1309,11 @@ impl StoredCall {
         });
     }
 
+    /// The report the record holds, with the time it was recorded at.
+    pub(crate) fn recorded_progress(&self) -> Option<Progress> {
+        self.record.progress.clone()
+    }
+
     /// Renews a live attempt's lease and moves it to the reporting Session and node, recording the progress
     /// report it carries. An attempt whose lease has ended by Backend time, or that the reporting Session does
     /// not hold (`holds` says which attempts it holds), is gone to that Session, though nothing ended it.
@@ -1215,6 +1325,11 @@ impl StoredCall {
         now: Ts,
     ) -> Renewed {
         let progress_interval = self.snapshot.progress_interval;
+        let recorded_id = self.progress_id;
+        let fresh = renewal
+            .report
+            .as_ref()
+            .filter(|sent| recorded_id != Some((attempt_ref.attempt, sent.id)));
         let Some(attempt) = self
             .live_attempt_mut(attempt_ref)
             .filter(|attempt| attempt.record.lease_expires_at > now && holds(&attempt.record))
@@ -1229,15 +1344,19 @@ impl StoredCall {
             .stopping
             .as_ref()
             .map(|stopping| stopping.reason.clone());
-        let reported = renewal.report.is_some();
+        let reported = fresh.is_some();
         if reported {
             attempt.progress_from = now;
         }
         let progress_due = progress_interval
             .filter(|_| reported && stop_reason.is_none())
             .and_then(|interval| due_after(now, interval));
-        if let Some(report) = &renewal.report {
-            self.record.progress = Some(report.clone());
+        if let Some(report) = fresh {
+            self.record.progress = Some(Progress {
+                at: Some(now.into()),
+                ..report.progress.clone()
+            });
+            self.progress_id = Some((attempt_ref.attempt, report.id));
         }
         let state = stop_reason.map_or(AttemptState::Running, |reason| {
             AttemptState::CancelRequested { reason }

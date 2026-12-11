@@ -1,18 +1,35 @@
-use ostrel_core::responders::{AttemptHeartbeat as ReportedAttempt, ProgressReport};
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ostrel_core::responders::{AttemptHeartbeat as ReportedAttempt, ProgressReport, ReportId};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     AppError, AttemptHeartbeat, CancelAck, Deregister, Failure, GrantInvocations, Heartbeat,
     Progress, ReAuth, SessionClientFrame, SessionCredits, SessionHalfClose, SessionItem,
     session_client_frame::Frame,
 };
+use std::collections::HashMap;
 use tonic::Code;
 
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{attempt_of, refused, reg_id};
 
+fn report_id(number: u64) -> ReportId {
+    ReportId::from_nonzero(NonZeroU64::new(number).expect("a test report id is not zero"))
+}
+
+/// A draw that answers the ids 1, 2, 3 and so on, one for each report it is asked for.
+fn drawing_from_one() -> impl Fn() -> ReportId {
+    let next = AtomicU64::new(1);
+    move || report_id(next.fetch_add(1, Ordering::SeqCst))
+}
+
 fn asked(frame: Frame) -> Result<Asked, NotAsked> {
-    asked_of(SessionClientFrame { frame: Some(frame) })
+    asked_of(
+        SessionClientFrame { frame: Some(frame) },
+        &drawing_from_one(),
+    )
 }
 
 fn registration_frame() -> wire::Register {
@@ -24,6 +41,7 @@ fn registration_frame() -> wire::Register {
         capacity: 2,
         descriptor_set: b"the contract".to_vec(),
         descriptor_hash: "sha256:abc".to_owned(),
+        labels: HashMap::new(),
     }
 }
 
@@ -131,9 +149,60 @@ fn a_heartbeat_that_carries_progress_reports_it_with_its_attempt() {
         Ok(Asked::Heartbeat(vec![ReportedAttempt {
             attempt,
             progress: Some(
-                ProgressReport::new(Some(40), "halfway".to_owned()).expect("a valid report")
+                ProgressReport::new(Some(40), "halfway".to_owned(), report_id(1))
+                    .expect("a valid report")
             ),
         }]))
+    );
+}
+
+#[test]
+fn each_report_of_a_heartbeat_is_given_an_id_of_its_own_and_an_entry_without_a_report_none() {
+    let report = || {
+        Some(Progress {
+            percent: Some(40),
+            message: "halfway".to_owned(),
+            at: None,
+        })
+    };
+    let attempts = [
+        attempt_of(CallId::generate()),
+        attempt_of(CallId::generate()),
+        attempt_of(CallId::generate()),
+    ];
+    let heartbeat = |attempt: &AttemptRef, progress| AttemptHeartbeat {
+        r#ref: Some(wire_attempt(attempt)),
+        progress,
+    };
+
+    let asked = asked(Frame::Heartbeat(Heartbeat {
+        in_flight: vec![
+            heartbeat(&attempts[0], report()),
+            heartbeat(&attempts[1], None),
+            heartbeat(&attempts[2], report()),
+        ],
+    }));
+
+    let Ok(Asked::Heartbeat(entries)) = asked else {
+        panic!("a heartbeat is asked: {asked:?}");
+    };
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.progress.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Some(
+                ProgressReport::new(Some(40), "halfway".to_owned(), report_id(1))
+                    .expect("a valid report")
+            ),
+            None,
+            Some(
+                ProgressReport::new(Some(40), "halfway".to_owned(), report_id(2))
+                    .expect("a valid report")
+            ),
+        ],
+        "two reports of equal content are two reports, and no draw is spent on an entry without one"
     );
 }
 
@@ -159,7 +228,7 @@ fn a_heartbeat_that_still_carries_the_removed_regs_is_handled_as_one_without_the
     let received = SessionClientFrame::decode(frame.as_slice()).expect("regs is skipped");
 
     assert_eq!(
-        asked_of(received),
+        asked_of(received, &drawing_from_one()),
         Ok(Asked::Heartbeat(vec![ReportedAttempt {
             attempt,
             progress: None
@@ -393,8 +462,8 @@ fn a_second_hello_on_one_session_is_refused() {
 
 #[test]
 fn a_session_frame_that_carries_no_frame_is_refused() {
-    let refusal =
-        asked_of(SessionClientFrame { frame: None }).expect_err("a frame carries a frame");
+    let refusal = asked_of(SessionClientFrame { frame: None }, &drawing_from_one())
+        .expect_err("a frame carries a frame");
 
     assert_eq!(
         refused(&refusal.status()),

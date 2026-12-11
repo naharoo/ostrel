@@ -34,16 +34,16 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, CollectRule, Completion, ContractChange, ContractChanges,
-    Cursor, DecidedOutcome, DedupRecord, DedupRecordState, DedupTerms, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState,
-    LedTo, Made, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter,
-    RegRenewal, Registration, RegistrationInfo, Resolve, ResolveReason, ResolveTarget, Revision,
-    RevisionMeta, RevisionNumber, RevisionWrite, Seq, SessionId, StoppingMark, StoredResult,
-    StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash,
-    expires_at,
+    Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, CollectRule, Completion,
+    ContractChange, ContractChanges, Cursor, DecidedOutcome, DedupRecord, DedupRecordState,
+    DedupTerms, DispatchSpec, DispatchedAttempt, Event, EventStream, Expired, ExpiryId, ExpiryKind,
+    ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo,
+    Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    ReportId, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef,
+    StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
-use ostrel_backend::{Backend, BackendError, Clock, ManualClock, Result};
+use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
 };
@@ -56,6 +56,9 @@ use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, ContractPackage, DekId, GroupName, NodeId, OpId,
     RegId, Ts,
 };
+
+/// How long an invocation that avoids a Session is kept from it.
+const AVOIDING: Duration = Duration::from_secs(1);
 
 const CAPABILITIES: Capabilities = Capabilities {
     native_expiry: false,
@@ -143,9 +146,15 @@ pub(crate) enum FakeCall {
         excluded: BTreeSet<String>,
     },
     ClaimExpired {
+        /// The id of the claim, which its node may repeat or release.
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
+    },
+    ReleaseExpired {
+        kind: ExpiryKind,
+        claim_id: ClaimId,
     },
     AckExpired {
         kind: ExpiryKind,
@@ -178,13 +187,21 @@ pub(crate) enum FailingMethod {
     ClaimInvocations,
     /// The claim is made and its answer is lost: the call answers `Ambiguous`.
     ClaimAnswerLost,
+    /// The claim is made and the call answers `Internal`, as the Redis adapter does for a script that failed
+    /// after it wrote.
+    ClaimInternal,
     Progress,
+    /// The progress entries are applied and the call answers `Ambiguous`.
+    ProgressAnswerLost,
     Cancel,
     Call,
     Revision,
     BranchResults,
     Calls,
     ClaimExpired,
+    /// The claim by id is made and its answer is lost: the call answers `Ambiguous`.
+    ClaimExpiredAnswerLost,
+    ReleaseExpired,
     AckExpired,
     Sweep,
     Now,
@@ -293,6 +310,11 @@ struct StoredCall {
     result: Option<StoredResult>,
     /// The group its invocation waits in while the call is `QUEUED`, and when the invocation leaves the queue.
     queued_in: Option<(GroupName, Ts)>,
+    /// The Session the queued invocation avoids, and when it was queued, from which it is kept from that
+    /// Session for [`AVOIDING`].
+    queue_avoids: Option<(SessionId, Ts)>,
+    /// The groups whose queues held the invocation until its queue expiry and which moved it on.
+    passed_over: Vec<GroupName>,
     /// The attempt a responder claimed; a call of the core loop has at most one.
     attempt: Option<StoredAttempt>,
     /// How many times the call's attempt was redelivered to its group.
@@ -308,6 +330,10 @@ struct StoredCall {
     decided: Option<DecidedOutcome>,
     /// The latest progress report of any attempt of the call.
     progress: Option<Progress>,
+    /// The id of the report the unicast attempt recorded last and the attempt it was reported for.
+    progress_id: Option<(AttemptNumber, ReportId)>,
+    /// The span id each attempt's dispatch or redelivery carried, set once per attempt, claimed or not.
+    dispatched: Vec<(Branch, DispatchedAttempt)>,
     /// The branches of a Broadcast, one per group of its membership snapshot; empty for a unicast call.
     branches: Branches,
 }
@@ -328,6 +354,8 @@ struct StoredBranch {
     /// While the branch is `QUEUED`, when its invocation leaves the queue of the group named like the branch.
     queued_until: Option<Ts>,
     attempt: Option<StoredAttempt>,
+    /// The id of the report the branch recorded last and the attempt it was reported for.
+    progress_id: Option<(AttemptNumber, ReportId)>,
     /// The response of the attempt that won the branch; empty for a branch that did not answer.
     response: Bytes,
 }
@@ -415,6 +443,45 @@ impl StoredAttempt {
 }
 
 impl StoredCall {
+    /// Keeps the span id the dispatch or redelivery of `attempt` carried.
+    fn keep_span_id(&mut self, branch: &Branch, attempt: AttemptNumber, span_id: SpanId) {
+        self.dispatched
+            .push((branch.clone(), DispatchedAttempt { attempt, span_id }));
+    }
+
+    fn progress_id_of(&self, branch: &Branch) -> Option<(AttemptNumber, ReportId)> {
+        match branch {
+            Branch::Unicast => self.progress_id,
+            Branch::Group(group) => self.branches.get(group)?.progress_id,
+        }
+    }
+
+    fn record_progress_id(&mut self, branch: &Branch, recorded: (AttemptNumber, ReportId)) {
+        match branch {
+            Branch::Unicast => self.progress_id = Some(recorded),
+            Branch::Group(group) => {
+                if let Some(stored) = self.branches.get_mut(group) {
+                    stored.progress_id = Some(recorded);
+                }
+            }
+        }
+    }
+
+    fn span_id_of(&self, branch: &Branch, attempt: AttemptNumber) -> Option<SpanId> {
+        self.dispatched
+            .iter()
+            .find(|(kept, dispatched)| kept == branch && dispatched.attempt == attempt)
+            .map(|(_, dispatched)| dispatched.span_id)
+    }
+
+    fn dispatched_of(&self, branch: &Branch) -> Vec<DispatchedAttempt> {
+        self.dispatched
+            .iter()
+            .filter(|(kept, _)| kept == branch)
+            .map(|(_, dispatched)| *dispatched)
+            .collect()
+    }
+
     /// How many attempts the call made: up to the last one dispatched or redelivered, as an attempt that was
     /// dispatched but never claimed still ended with an outcome of its own, and a retry still waiting in
     /// backoff has not begun.
@@ -540,6 +607,14 @@ struct StoredRegistration {
     expires_at: Ts,
 }
 
+/// A claim made by id: what it was asked and which entries it hid.
+struct FakeExpiryClaim {
+    batch: u32,
+    claim_ttl: Duration,
+    hidden_until: Ts,
+    subjects: Vec<ExpirySubject>,
+}
+
 #[derive(Default)]
 struct FakeState {
     calls: Vec<FakeCall>,
@@ -558,7 +633,7 @@ struct FakeState {
     lost_records: BTreeSet<CallId>,
     registrations: BTreeMap<RegId, StoredRegistration>,
     /// The invocations each claim handed out, so a replay by claim id returns them again.
-    claim_replays: BTreeMap<ClaimId, Vec<Invocation>>,
+    claim_replays: BTreeMap<ClaimId, (ClaimRequest, Claimed)>,
     admit_replies: VecDeque<AdmitReply>,
     /// The gates the next `call` reads wait on, after they have read, one gate per read.
     call_holds: VecDeque<Arc<AdmitGate>>,
@@ -567,11 +642,16 @@ struct FakeState {
     wait_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `subscribe` calls wait on, before they subscribe, one gate per call.
     subscribe_holds: VecDeque<Arc<AdmitGate>>,
+    /// The gates the next `claim_invocations` calls wait on, before they apply, one entry per call; a call with
+    /// no gate passes.
+    claim_holds: VecDeque<Option<Arc<AdmitGate>>>,
     /// The membership a test set for an op, which `members` answers instead of the derived one.
     members: BTreeMap<OpId, Vec<GroupInfo>>,
     /// The memberships the next `members` reads answer, one per read, before the one a test set.
     members_replies: VecDeque<Vec<GroupInfo>>,
     /// How many of the next calls of each method fail as never sent.
+    /// The calls of a method that are answered normally before its scripted failures begin.
+    passing: BTreeMap<FailingMethod, u32>,
     failures: BTreeMap<FailingMethod, u32>,
     dispatch_replies: VecDeque<TransitionReply>,
     wait_replies: VecDeque<TransitionReply>,
@@ -579,9 +659,12 @@ struct FakeState {
     complete_replies: VecDeque<CompleteReply>,
     /// The claimable expiry index: the entry of each kind about each subject, and when it is due.
     expiry: HashMap<(ExpiryKind, ExpirySubject), (ExpiryId, Ts)>,
-    /// For each entry a claim hides, when it was due before the claim and until when the claim hides it. An
-    /// entry whose time is no longer the hold was moved or created again since, and an acknowledgement leaves it.
-    holds: HashMap<(ExpiryKind, ExpirySubject), (Ts, Ts)>,
+    /// For each entry a claim hides, when it was due before the claim, until when the claim hides it and which
+    /// claim does. An entry whose time is no longer the hold was moved or created again since, and so is one
+    /// another claim holds: an acknowledgement leaves both.
+    holds: HashMap<(ExpiryKind, ExpirySubject), (Ts, Ts, ClaimId)>,
+    /// The live claims reapers may repeat or release, by kind and claim id.
+    expiry_claims: BTreeMap<(ExpiryKind, ClaimId), FakeExpiryClaim>,
     /// What the transitions published, in order, on the channels that carry it.
     published: Vec<(Channel, Event)>,
     /// The open subscriptions: the channels each holds, and where its events go.
@@ -828,9 +911,28 @@ impl FakeBackend {
         gate
     }
 
+    /// The `claim_invocations` call after the next `passing` ones waits, after it was recorded and before it
+    /// applies, until the returned gate is released.
+    pub(crate) fn hold_claim_after(&self, passing: u32) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        let mut state = self.state();
+        for _ in 0..passing {
+            state.claim_holds.push_back(None);
+        }
+        state.claim_holds.push_back(Some(Arc::clone(&gate)));
+        gate
+    }
+
     /// The next `calls` calls of `method` fail as never sent; later calls answer normally.
     pub(crate) fn fail(&self, method: FailingMethod, calls: u32) {
         self.state().failures.insert(method, calls);
+    }
+
+    /// The next `passing` calls of `method` answer normally; the `calls` after them fail as never sent.
+    pub(crate) fn fail_after(&self, method: FailingMethod, passing: u32, calls: u32) {
+        let mut state = self.state();
+        state.passing.insert(method, passing);
+        state.failures.insert(method, calls);
     }
 
     /// The next `dispatch` calls are answered by `replies`, in order; later calls behave normally.
@@ -965,6 +1067,20 @@ impl FakeBackend {
         }
     }
 
+    /// Puts the entry of `kind` about `subject` in the hands of a reaper's claim, as a claim does, and answers the
+    /// claim, whose acknowledgement then removes the entry.
+    #[cfg(test)]
+    pub(crate) fn claimed_by_a_reaper(&self, kind: ExpiryKind, subject: &ExpirySubject) -> ClaimId {
+        let claim_id = ClaimId::generate();
+        let mut state = self.state();
+        if let Some((_, due_at)) = state.expiry.get(&(kind, subject.clone())).cloned() {
+            state
+                .holds
+                .insert((kind, subject.clone()), (due_at, due_at, claim_id.clone()));
+        }
+        claim_id
+    }
+
     pub(crate) fn expiry_entry(
         &self,
         kind: ExpiryKind,
@@ -1019,7 +1135,7 @@ impl FakeBackend {
         let admitted_at = self.clock.now();
         let mut state = self.state();
         if let Some(stored) = state.admitted.get(&call.call_id) {
-            return if stored.call == call {
+            return if stored.call.is_the_same_call_as(&call) {
                 Ok(Admission::Admitted {
                     call_id: call.call_id,
                     made: Made::Replay,
@@ -1060,6 +1176,8 @@ impl FakeBackend {
                 completed_at: None,
                 result: None,
                 queued_in: None,
+                queue_avoids: None,
+                passed_over: Vec::new(),
                 attempt: None,
                 redeliveries: 0,
                 retries: 0,
@@ -1067,6 +1185,8 @@ impl FakeBackend {
                 collect: None,
                 decided: None,
                 progress: None,
+                progress_id: None,
+                dispatched: Vec::new(),
                 branches: Branches::default(),
             },
         );
@@ -1125,8 +1245,12 @@ impl FakeBackend {
     /// `claim_expired` as the port specifies it: up to `batch` entries of `kind` that are due by Backend time,
     /// earliest first, each re-scheduled to `claim_ttl` from now so that no other reaper sees it while this one
     /// handles it, and so that it comes due again if the reaper never finishes.
+    /// `claim_expired` as the port specifies it: while the claim is live a replay returns the entries
+    /// it still holds and changes nothing, so the hold stays where the first claim put it; a lapsed claim is
+    /// forgotten and the id claims afresh.
     fn apply_claim_expired(
         &self,
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
@@ -1144,25 +1268,64 @@ impl FakeBackend {
         let hidden_until = expires_at(now, claim_ttl).map_err(|error| BackendError::Invalid {
             detail: error.to_string(),
         })?;
-        let mut due: Vec<(Ts, ExpiryId, ExpirySubject)> = state
-            .expiry
-            .iter()
-            .filter(|((entry_kind, _), (_, due_at))| *entry_kind == kind && *due_at <= now)
-            .map(|((_, subject), (id, due_at))| (*due_at, id.clone(), subject.clone()))
-            .collect();
-        due.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
-        due.truncate(usize::try_from(batch).unwrap_or(usize::MAX));
-        for (due_at, id, subject) in &due {
-            state
-                .expiry
-                .insert((kind, subject.clone()), (id.clone(), hidden_until));
-            state
-                .holds
-                .insert((kind, subject.clone()), (*due_at, hidden_until));
+        state
+            .expiry_claims
+            .retain(|_, claim| claim.hidden_until > now);
+        let key = (kind, claim_id);
+        let held = match state.expiry_claims.get(&key) {
+            Some(claim) if claim.batch != batch || claim.claim_ttl != claim_ttl => {
+                return Err(BackendError::Invalid {
+                    detail: "a claim id was sent again with another batch or claim ttl".to_owned(),
+                });
+            }
+            Some(claim) => Some(held_by(&state, kind, claim)),
+            None => None,
+        };
+        let repeated = held.is_some();
+        let entries = match held {
+            Some(subjects) => {
+                let mut held: Vec<(ExpiryId, ExpirySubject)> = subjects
+                    .into_iter()
+                    .map(|subject| {
+                        let (id, _) = state.expiry[&(kind, subject.clone())].clone();
+                        (id, subject)
+                    })
+                    .collect();
+                held.sort_by(|left, right| left.0.cmp(&right.0));
+                held
+            }
+            None => claim_due(&state, kind, now, batch),
+        };
+        if !repeated {
+            for (id, subject) in &entries {
+                let due_at = state
+                    .holds
+                    .get(&(kind, subject.clone()))
+                    .map_or(now, |(due_at, _, _)| *due_at);
+                state
+                    .expiry
+                    .insert((kind, subject.clone()), (id.clone(), hidden_until));
+                state.holds.insert(
+                    (kind, subject.clone()),
+                    (due_at, hidden_until, key.1.clone()),
+                );
+            }
+            state.expiry_claims.insert(
+                key,
+                FakeExpiryClaim {
+                    batch,
+                    claim_ttl,
+                    hidden_until,
+                    subjects: entries.iter().map(|(_, subject)| subject.clone()).collect(),
+                },
+            );
         }
-        Ok(due
+        if failing(&mut state, FailingMethod::ClaimExpiredAnswerLost) {
+            return scripted(|source| BackendError::Ambiguous { source });
+        }
+        Ok(entries
             .into_iter()
-            .map(|(_, id, subject)| {
+            .map(|(id, subject)| {
                 Expired::new(id, kind, subject)
                     .expect("the index pairs a kind with its own subject")
             })
@@ -1306,7 +1469,7 @@ impl FakeBackend {
     /// `claim_invocations` as the port specifies it: a replay by claim id returns the same invocations, and
     /// otherwise the registration's Session claims up to `max` queued invocations of its ops in its group whose
     /// queue expiry has not passed, starting an attempt for each.
-    fn apply_claim(&self, request: &ClaimRequest) -> Result<Vec<Invocation>> {
+    fn apply_claim(&self, request: &ClaimRequest) -> Result<Claimed> {
         let now = self.clock.now();
         let lease_expires_at =
             expires_at(now, request.lease_ttl).map_err(|error| BackendError::Invalid {
@@ -1321,8 +1484,19 @@ impl FakeBackend {
                 detail: "a claim needs a max of at least one invocation".to_owned(),
             });
         }
+        let after = request
+            .continuation
+            .as_ref()
+            .map(|continuation| continuation_position(continuation, &request.reg_id))
+            .transpose()?;
         let answer_lost = failing(&mut state, FailingMethod::ClaimAnswerLost);
-        if let Some(replayed) = state.claim_replays.get(&request.claim_id) {
+        let internal = failing(&mut state, FailingMethod::ClaimInternal);
+        if let Some((first, replayed)) = state.claim_replays.get(&request.claim_id) {
+            if !first.is_the_same_claim_as(request) {
+                return Err(BackendError::Conflict {
+                    detail: "a claim id was sent again as another claim".to_owned(),
+                });
+            }
             if answer_lost {
                 return scripted(|source| BackendError::Ambiguous { source });
             }
@@ -1335,10 +1509,11 @@ impl FakeBackend {
                 stored.expires_at > now && stored.registration.session_id == request.session_id
             })
             .map(|stored| stored.registration.clone());
-        let invocations = match held {
+        let claimed = match held {
             Some(registration) => {
-                let claimable = claimable_calls(&state, &registration, now, request.max);
-                claimable
+                let scan = scan_queue(&state, &registration, now, request.max, after);
+                let invocations = scan
+                    .taken
                     .into_iter()
                     .filter_map(|(call_id, branch)| {
                         start_attempt(
@@ -1347,21 +1522,31 @@ impl FakeBackend {
                             &branch,
                             &registration,
                             request,
-                            now,
-                            lease_expires_at,
+                            (now, lease_expires_at),
                         )
                     })
-                    .collect()
+                    .collect();
+                let continuation = scan
+                    .stopped_at
+                    .map(|last| continuation_after(&registration.reg_id, last));
+                Claimed {
+                    invocations,
+                    continuation,
+                    passed_over: scan.passed_over,
+                }
             }
-            None => Vec::new(),
+            None => Claimed::default(),
         };
         state
             .claim_replays
-            .insert(request.claim_id.clone(), invocations.clone());
+            .insert(request.claim_id.clone(), (request.clone(), claimed.clone()));
         if answer_lost {
             return scripted(|source| BackendError::Ambiguous { source });
         }
-        Ok(invocations)
+        if internal {
+            return scripted(|source| BackendError::Internal { source });
+        }
+        Ok(claimed)
     }
 
     /// `complete` as the port specifies it for a call with one attempt: an exact replay repeats its answer, a
@@ -1432,7 +1617,7 @@ impl FakeBackend {
         if let (Next::RetryAt(retry_at), false, true) =
             (next, reported.wins, stored.pending_outcome.is_none())
         {
-            let moved = back_off(&mut state, attempt_ref.call_id, *retry_at);
+            let moved = back_off(&mut state, attempt_ref.call_id, *retry_at, reported.outcome);
             let completion = Completion::Accepted {
                 is_final: false,
                 moved,
@@ -1484,13 +1669,17 @@ impl FakeBackend {
             .map_err(|error| BackendError::Invalid {
                 detail: error.to_string(),
             })?;
-        Ok(entries
+        let states = entries
             .iter()
             .zip(lease_ends)
             .map(|(entry, lease_expires_at)| {
                 renew_attempt(&mut state, entry, lease_expires_at, now)
             })
-            .collect())
+            .collect();
+        if failing(&mut state, FailingMethod::ProgressAnswerLost) {
+            return scripted(|source| BackendError::Ambiguous { source });
+        }
+        Ok(states)
     }
 
     /// `dispatch` of a unicast call: an `ADMITTED` call becomes `QUEUED`, its `Dispatch` watchdog gives way to
@@ -1511,14 +1700,18 @@ impl FakeBackend {
             Target::Group {
                 branch: Branch::Unicast,
                 group,
+                ..
             } => Some(group.clone()),
             Target::Unassigned { .. } => None,
             Target::Group {
                 branch: Branch::Group(branch),
                 group,
+                ..
             } => return self.dispatch_branch(state, call_id, branch, group, spec),
-            Target::Broadcast { groups } => {
-                return self.dispatch_broadcast(state, call_id, groups, spec);
+            Target::Broadcast { branches } => {
+                let groups: Vec<GroupName> =
+                    branches.iter().map(|branch| branch.group.clone()).collect();
+                return self.dispatch_broadcast(state, call_id, &groups, spec);
             }
         };
         let Some(stored) = state.admitted.get_mut(&call_id).filter(|stored| {
@@ -1533,6 +1726,14 @@ impl FakeBackend {
         stored.begun = spec.attempt.get();
         stored.wait_until = None;
         stored.queued_in = group.map(|group| (group, spec.queue_expires_at));
+        stored.queue_avoids = spec
+            .avoid_session
+            .clone()
+            .map(|session| (session, self.clock.now()));
+        stored.passed_over.clear();
+        if let Target::Group { span_id, .. } | Target::Unassigned { span_id, .. } = &spec.target {
+            stored.keep_span_id(&Branch::Unicast, spec.attempt, *span_id);
+        }
         let attempt = attempt_ref(call_id, spec.attempt);
         state
             .expiry
@@ -1586,8 +1787,8 @@ impl FakeBackend {
             state
                 .holds
                 .get(&key)
-                .filter(|(_, hold)| hold == due_at)
-                .map_or(*due_at, |(before_claim, _)| *before_claim)
+                .filter(|(_, hold, _)| hold == due_at)
+                .map_or(*due_at, |(before_claim, _, _)| *before_claim)
         });
         backing_off && retry_at.is_some_and(|due_at| due_at > now)
     }
@@ -1641,6 +1842,15 @@ impl FakeBackend {
         stored.begun = spec.attempt.get();
         stored.wait_until = None;
         stored.collect = spec.collect;
+        if let Target::Broadcast { branches } = &spec.target {
+            for target in branches {
+                stored.keep_span_id(
+                    &Branch::Group(target.group.clone()),
+                    spec.attempt,
+                    target.span_id,
+                );
+            }
+        }
         stored.branches = groups
             .iter()
             .map(|group| {
@@ -1655,6 +1865,7 @@ impl FakeBackend {
                         pending_outcome: None,
                         queued_until: Some(spec.queue_expires_at),
                         attempt: None,
+                        progress_id: None,
                         response: Bytes::new(),
                     },
                 )
@@ -1713,6 +1924,9 @@ impl FakeBackend {
         };
         stored_branch.state = CallState::Queued;
         stored_branch.queued_until = Some(spec.queue_expires_at);
+        if let Target::Group { span_id, .. } = &spec.target {
+            stored.keep_span_id(&Branch::Group(branch.clone()), spec.attempt, *span_id);
+        }
         let left = stored.state;
         stored.state = derived_state(&stored.branches, left);
         stored.begun = stored.begun.max(spec.attempt.get());
@@ -1775,12 +1989,8 @@ impl FakeBackend {
     fn apply_resolve(&self, resolve: &Resolve) -> Result<Transition> {
         let now = self.clock.now();
         let mut state = self.state();
-        match state.resolve_replies.pop_front() {
-            Some(TransitionReply::NotExecuted) => {
-                return scripted(|source| BackendError::NotExecuted { source });
-            }
-            Some(TransitionReply::Stale) => return Ok(Transition::Stale),
-            None => {}
+        if let Some(scripted) = scripted_resolve(&mut state) {
+            return scripted;
         }
         if matches!(resolve.reason, ResolveReason::WaitExpired) {
             return self.expire_wait(state, resolve, now);
@@ -1788,6 +1998,9 @@ impl FakeBackend {
         if let Some(why) = refusal_of(resolve) {
             drop(state);
             return self.refused(why);
+        }
+        if let Some(reselected) = resolve_reselection(&mut state, resolve, now) {
+            return reselected;
         }
         if let Some(branch) = branch_ended_unclaimed(&state, resolve) {
             return Ok(resolve_branch(&mut state, &branch, &resolve.next, now));
@@ -1887,12 +2100,15 @@ impl FakeBackend {
             admitted_at: stored.admitted_at,
             deadline: stored.call.deadline,
             wait_until: stored.wait_until,
+            span_id: stored.call.span_id,
             state: stored.state,
             cancel: stored.cancel.clone(),
             collect: stored.collect,
             branches: if stored.branches.is_empty() {
                 vec![BranchRecord {
+                    dispatched: stored.dispatched_of(&Branch::Unicast),
                     queued_group: stored.queued_in.as_ref().map(|(group, _)| group.clone()),
+                    passed_over: stored.passed_over.clone(),
                     branch: Branch::Unicast,
                     state: stored.state,
                     current_attempt: stored.current_attempt,
@@ -1911,7 +2127,9 @@ impl FakeBackend {
                     .branches
                     .iter()
                     .map(|(group, branch)| BranchRecord {
+                        dispatched: stored.dispatched_of(&Branch::Group(group.clone())),
                         queued_group: branch.queued_until.map(|_| group.clone()),
+                        passed_over: Vec::new(),
                         branch: Branch::Group(group.clone()),
                         state: branch.state,
                         current_attempt: branch.current_attempt,
@@ -2127,7 +2345,15 @@ fn resolve_stop_of_attempt(
             let held = state.expiry.get(&lease).cloned();
             state.expiry.remove(&timeout);
             stop_live_attempt(state, call_id, timer.reason, now);
-            let ended = back_off(state, call_id, *retry_at);
+            let ended = back_off(
+                state,
+                call_id,
+                *retry_at,
+                Outcome {
+                    code: OutcomeCode::DeadlineExceeded.into(),
+                    ..Outcome::default()
+                },
+            );
             if let Some(held) = held {
                 state.expiry.insert(lease, held);
             }
@@ -2224,16 +2450,30 @@ fn resolve_attempt_lost(
         return Transition::Applied(moved(left, left, None));
     }
     match next {
-        Next::RetryAt(retry_at) => Transition::Applied(back_off(state, call_id, *retry_at)),
-        Next::Redeliver { queue_expires_at } => {
+        Next::RetryAt(retry_at) => Transition::Applied(back_off(
+            state,
+            call_id,
+            *retry_at,
+            Outcome {
+                code: OutcomeCode::ResponderLost.into(),
+                ..Outcome::default()
+            },
+        )),
+        Next::Redeliver {
+            queue_expires_at,
+            span_id,
+        } => {
             let following = AttemptNumber::try_from(stored.current_attempt.get() + 1)
                 .expect("the number after an attempt is not zero");
+            stored.keep_span_id(&Branch::Unicast, following, *span_id);
             stored.redeliveries += 1;
             stored.current_attempt = following;
             stored.begun = following.get();
             stored.state = CallState::Queued;
             stored.attempt = None;
             stored.queued_in = Some((group, *queue_expires_at));
+            stored.queue_avoids = None;
+            stored.passed_over.clear();
             state.expiry.remove(&(
                 ExpiryKind::AttemptLease,
                 ExpirySubject::Attempt(attempt.clone()),
@@ -2264,6 +2504,30 @@ fn back_off_branch(state: &mut FakeState, call_id: CallId, group: &GroupName, re
         retry_due_key_of(call_id, &Branch::Group(group.clone())),
         (id, retry_at),
     );
+}
+
+/// What a branch that backed off for `retry_at` after an attempt that ended with `outcome` answers: the retry is
+/// the attempt after the one that ended.
+fn retry_led_to(ended: AttemptNumber, outcome: Outcome, retry_at: Ts) -> LedTo {
+    LedTo::Retry {
+        outcome,
+        attempt: AttemptNumber::try_from(ended.get() + 1)
+            .expect("the number after an attempt is not zero"),
+        at: retry_at,
+    }
+}
+
+/// The outcome of an attempt that was stopped for `reason` and retried.
+fn outcome_of_stop(reason: &str) -> Outcome {
+    let code = match reason {
+        "ATTEMPT_TIMEOUT" => OutcomeCode::DeadlineExceeded,
+        "PROGRESS_TIMEOUT" => OutcomeCode::ResponderFailed,
+        _ => OutcomeCode::Cancelled,
+    };
+    Outcome {
+        code: code.into(),
+        ..Outcome::default()
+    }
 }
 
 /// A branch ends with `outcome`. The call it belongs to is left for the collect decision the fake does not make.
@@ -2356,11 +2620,13 @@ fn complete_branch_attempt(
     made.record.ended_at = Some(now);
     forget_attempt_entries(state, attempt_ref);
     if !reported.wins && !current {
-        return branch_answered(state, call_id, group, attempt_ref, result);
+        return branch_answered(state, call_id, group, attempt_ref, result, LedTo::Nothing);
     }
+    let mut led_to = LedTo::Nothing;
     let decisive = match (reported.wins, pending, next) {
         (false, Some(pending), _) => Some(pending),
         (false, None, Next::RetryAt(retry_at)) => {
+            led_to = retry_led_to(attempt_ref.attempt, reported.outcome, *retry_at);
             back_off_branch(state, call_id, group, *retry_at);
             None
         }
@@ -2375,7 +2641,7 @@ fn complete_branch_attempt(
             branch.response = response_of(&result);
         }
     }
-    branch_answered(state, call_id, group, attempt_ref, result)
+    branch_answered(state, call_id, group, attempt_ref, result, led_to)
 }
 
 /// Records the answer given to a result of a branch's attempt, so that sending it again repeats it.
@@ -2385,11 +2651,14 @@ fn branch_answered(
     group: &GroupName,
     attempt_ref: &AttemptRef,
     result: AttemptResult,
+    led_to: LedTo,
 ) -> Completion {
     let (left, entered) = settle_call_state(state, call_id);
+    let mut answered = moved(left, entered, None);
+    answered.call.led_to = led_to;
     let completion = Completion::Accepted {
         is_final: false,
-        moved: moved(left, entered, None),
+        moved: answered,
     };
     if let Some(made) = branch_mut(state, call_id, group).and_then(|branch| {
         branch
@@ -2421,7 +2690,8 @@ fn resolve_branch_attempt_lost(
         code: OutcomeCode::ResponderLost.into(),
         ..Outcome::default()
     };
-    let decisive = pending.clone().unwrap_or(lost);
+    let mut led_to = LedTo::Nothing;
+    let decisive = pending.clone().unwrap_or_else(|| lost.clone());
     let decided = branch.decided_outcome(call_id, &decisive);
     let Some(live) = branch
         .live_attempt_numbered(attempt.attempt)
@@ -2435,10 +2705,19 @@ fn resolve_branch_attempt_lost(
         end_branch(state, call_id, group, decided);
     } else if current {
         match next {
-            Next::RetryAt(retry_at) => back_off_branch(state, call_id, group, *retry_at),
-            Next::Redeliver { queue_expires_at } => {
+            Next::RetryAt(retry_at) => {
+                led_to = retry_led_to(attempt.attempt, lost, *retry_at);
+                back_off_branch(state, call_id, group, *retry_at);
+            }
+            Next::Redeliver {
+                queue_expires_at,
+                span_id,
+            } => {
                 let following = AttemptNumber::try_from(attempt.attempt.get() + 1)
                     .expect("the number after an attempt is not zero");
+                if let Some(stored) = state.admitted.get_mut(&call_id) {
+                    stored.keep_span_id(&Branch::Group(group.clone()), following, *span_id);
+                }
                 if let Some(branch) = branch_mut(state, call_id, group) {
                     branch.redeliveries += 1;
                     branch.current_attempt = following;
@@ -2457,7 +2736,9 @@ fn resolve_branch_attempt_lost(
         }
     }
     let (left, entered) = settle_call_state(state, call_id);
-    Transition::Applied(moved(left, entered, None))
+    let mut applied = moved(left, entered, None);
+    applied.call.led_to = led_to;
+    Transition::Applied(applied)
 }
 
 /// `resolve` of a timer that stops an attempt of one branch: the rule of a unicast call's timer, applied to that
@@ -2508,7 +2789,10 @@ fn resolve_stop_of_branch_attempt(
                 .remove(&(timer.kind, ExpirySubject::Attempt(attempt.clone())));
             back_off_branch(state, call_id, group, *retry_at);
             let (left, entered) = settle_call_state(state, call_id);
-            Transition::Applied(moved(left, entered, None))
+            let mut stopped = moved(left, entered, None);
+            stopped.call.led_to =
+                retry_led_to(attempt.attempt, outcome_of_stop(timer.reason), *retry_at);
+            Transition::Applied(stopped)
         }
         Next::Final | Next::RetryAt(_) | Next::Redeliver { .. } | Next::StopAndRetryAt(_) => {
             Transition::Stale
@@ -2567,9 +2851,110 @@ fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
     None
 }
 
+/// The answer a test scripted for the next `resolve`, if it scripted one.
+fn scripted_resolve(state: &mut FakeState) -> Option<Result<Transition>> {
+    match state.resolve_replies.pop_front()? {
+        TransitionReply::NotExecuted => {
+            Some(scripted(|source| BackendError::NotExecuted { source }))
+        }
+        TransitionReply::Stale => Some(Ok(Transition::Stale)),
+    }
+}
+
+/// `resolve(QueueReselected)` as the conformance suite specifies it for a unicast call: the queued invocation
+/// of the current attempt moves to the queue of `group` once its queue expiry has come and the deadline has not,
+/// and the group it left is remembered.
+fn resolve_reselection(
+    state: &mut FakeState,
+    resolve: &Resolve,
+    now: Ts,
+) -> Option<Result<Transition>> {
+    let ResolveReason::QueueReselected {
+        group,
+        queue_expires_at,
+    } = &resolve.reason
+    else {
+        return None;
+    };
+    Some(reselect_in(state, resolve, group, *queue_expires_at, now))
+}
+
+fn reselect_in(
+    state: &mut FakeState,
+    resolve: &Resolve,
+    group: &GroupName,
+    queue_expires_at: Ts,
+    now: Ts,
+) -> Result<Transition> {
+    let invalid = |detail: &str| BackendError::Invalid {
+        detail: detail.to_owned(),
+    };
+    let ResolveTarget::Attempt(attempt) = &resolve.target else {
+        return Err(invalid("a reselection applies to an attempt"));
+    };
+    if !matches!(resolve.next, Next::Final) || attempt.branch != Branch::Unicast {
+        return Err(invalid(
+            "a reselection takes no continuation and moves a unicast invocation",
+        ));
+    }
+    let Some(stored) = state.admitted.get_mut(&attempt.call_id).filter(|stored| {
+        stored.state == CallState::Queued && stored.current_attempt == attempt.attempt
+    }) else {
+        return Ok(Transition::Stale);
+    };
+    let deadline = stored.call.deadline;
+    let queued_in = stored.queued_in.clone();
+    let expires_at = match &queued_in {
+        Some((_, expires_at)) => Some(*expires_at),
+        None => state
+            .expiry
+            .get(&(ExpiryKind::Queue, ExpirySubject::Attempt(attempt.clone())))
+            .map(|(_, due)| *due),
+    };
+    if !expires_at.is_some_and(|expires_at| expires_at <= now && now < deadline) {
+        return Ok(Transition::Stale);
+    }
+    let Some((left, _)) = queued_in else {
+        return Err(invalid("the invocation waits in the unassigned queue"));
+    };
+    if left == *group {
+        return Err(invalid("the invocation already waits in that group"));
+    }
+    let Some(stored) = state.admitted.get_mut(&attempt.call_id) else {
+        return Ok(Transition::Stale);
+    };
+    stored.passed_over.push(left);
+    stored.queued_in = Some((group.clone(), queue_expires_at));
+    let op = stored.call.op.clone();
+    state
+        .holds
+        .remove(&(ExpiryKind::Queue, ExpirySubject::Attempt(attempt.clone())));
+    schedule_attempt_entry(
+        &mut state.expiry,
+        ExpiryKind::Queue,
+        attempt.clone(),
+        queue_expires_at,
+    );
+    state.publish(
+        Channel::Queue {
+            op: op.clone(),
+            group: ostrel_backend::types::QueueGroup::Group(group.clone()),
+        },
+        Event::Enqueued {
+            op,
+            group: ostrel_backend::types::QueueGroup::Group(group.clone()),
+        },
+    );
+    Ok(Transition::Applied(moved(
+        CallState::Queued,
+        CallState::Queued,
+        None,
+    )))
+}
+
 /// Whether a failure of `attempt` applies to the call: it is the current one of a call that has claimed nothing
-/// and is not queued, whose wait if it waits has ended unless the failure is `INCOMPLETE`, and Backend time is
-/// before the deadline.
+/// and is not queued, whose wait if it waits has ended unless the failure is `INCOMPLETE`, whose retry if it backs
+/// off is due, and Backend time is before the deadline.
 fn unclaimed_attempt_is_failable(
     state: &FakeState,
     call_id: &CallId,
@@ -2585,6 +2970,11 @@ fn unclaimed_attempt_is_failable(
             && (outcome.code() == OutcomeCode::Incomplete
                 || stored.wait_until.is_none_or(|until| until <= now))
             && now < stored.call.deadline
+            && (stored.state != CallState::Backoff
+                || state
+                    .expiry
+                    .get(&retry_due_key(*call_id))
+                    .is_none_or(|(_, due)| *due <= now))
     })
 }
 
@@ -2708,8 +3098,10 @@ fn resolve_branch(state: &mut FakeState, named: &NamedBranch, next: &Next, now: 
         return Transition::Stale;
     }
     let ended = branch.current_attempt;
+    let mut led_to = LedTo::Nothing;
     if let Next::RetryAt(retry_at) = next {
         back_off_branch(state, named.call_id, &named.group, *retry_at);
+        led_to = retry_led_to(ended, named.outcome.clone(), *retry_at);
     } else {
         let outcome = Outcome {
             executed: Executed::No.into(),
@@ -2729,7 +3121,9 @@ fn resolve_branch(state: &mut FakeState, named: &NamedBranch, next: &Next, now: 
         .expect("the call was just read");
     let left = stored.state;
     stored.state = derived_state(&stored.branches, left);
-    Transition::Applied(moved(left, stored.state, None))
+    let mut branch_moved = moved(left, stored.state, None);
+    branch_moved.call.led_to = led_to;
+    Transition::Applied(branch_moved)
 }
 
 /// `resolve` with `RetryAt` of a call that has claimed no attempt, or of its queued invocation that expired: the
@@ -2750,11 +3144,16 @@ fn resolve_retry(state: &mut FakeState, resolve: &Resolve, retry_at: Ts, now: Ts
     if !applicable {
         return Transition::Stale;
     }
-    Transition::Applied(back_off(state, call_id, retry_at))
+    let (ResolveReason::Fail { outcome } | ResolveReason::QueueExpired { outcome }) =
+        &resolve.reason
+    else {
+        return Transition::Stale;
+    };
+    Transition::Applied(back_off(state, call_id, retry_at, outcome.clone()))
 }
 
 /// The call's current attempt ended, and the call waits in `BACKOFF` until `retry_at` for the next one.
-fn back_off(state: &mut FakeState, call_id: CallId, retry_at: Ts) -> Moved {
+fn back_off(state: &mut FakeState, call_id: CallId, retry_at: Ts, retried_after: Outcome) -> Moved {
     let stored = state
         .admitted
         .get_mut(&call_id)
@@ -2783,7 +3182,13 @@ fn back_off(state: &mut FakeState, call_id: CallId, retry_at: Ts) -> Moved {
         .remove(&(ExpiryKind::Dispatch, ExpirySubject::Call(call_id)));
     let id = ExpiryId::try_from(format!("{call_id}|")).expect("a call id is never empty");
     state.expiry.insert(retry_due_key(call_id), (id, retry_at));
-    moved(left, CallState::Backoff, None)
+    let mut backing_off = moved(left, CallState::Backoff, None);
+    backing_off.call.led_to = LedTo::Retry {
+        outcome: retried_after,
+        attempt: next,
+        at: retry_at,
+    };
+    backing_off
 }
 
 /// `cancel` of a unicast call selected by its call id.
@@ -2936,8 +3341,54 @@ fn attempt_ref(call_id: CallId, attempt: AttemptNumber) -> AttemptRef {
     }
 }
 
+/// The subjects `claim` still holds: not acknowledged, moved or claimed again since it hid them.
+fn held_by(state: &FakeState, kind: ExpiryKind, claim: &FakeExpiryClaim) -> Vec<ExpirySubject> {
+    claim
+        .subjects
+        .iter()
+        .filter(|subject| {
+            let key = (kind, (*subject).clone());
+            state
+                .expiry
+                .get(&key)
+                .is_some_and(|(_, due_at)| *due_at == claim.hidden_until)
+                && state
+                    .holds
+                    .get(&key)
+                    .is_some_and(|(_, hold, _)| *hold == claim.hidden_until)
+        })
+        .cloned()
+        .collect()
+}
+
+/// The ids and subjects of up to `batch` entries of `kind` due at `now`, earliest due first.
+fn claim_due(
+    state: &FakeState,
+    kind: ExpiryKind,
+    now: Ts,
+    batch: u32,
+) -> Vec<(ExpiryId, ExpirySubject)> {
+    let mut due: Vec<(Ts, ExpiryId, ExpirySubject)> = state
+        .expiry
+        .iter()
+        .filter(|((entry_kind, _), (_, due_at))| *entry_kind == kind && *due_at <= now)
+        .map(|((_, subject), (id, due_at))| (*due_at, id.clone(), subject.clone()))
+        .collect();
+    due.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+    due.truncate(usize::try_from(batch).unwrap_or(usize::MAX));
+    due.into_iter()
+        .map(|(_, id, subject)| (id, subject))
+        .collect()
+}
+
 /// Whether this call of `method` is one a test made fail, counting it off.
 fn failing(state: &mut FakeState, method: FailingMethod) -> bool {
+    if let Some(passing) = state.passing.get_mut(&method)
+        && *passing > 0
+    {
+        *passing -= 1;
+        return false;
+    }
     let Some(left) = state
         .failures
         .get(&method)
@@ -2988,41 +3439,104 @@ fn invalid_registration(registration: &Registration) -> Option<String> {
         })
 }
 
-/// The invocations the registration may claim, oldest call id first, at most `max`: the queued invocation of a
-/// unicast call in its group, and the queued branch of a Broadcast that is named like its group.
-fn claimable_calls(
+/// What a claim read of the registration's queue: what it takes, and where it stopped if it stopped at the bound.
+struct QueueScan {
+    taken: Vec<(CallId, Branch)>,
+    stopped_at: Option<CallId>,
+    /// An invocation of the registration's group was kept from its Session alone.
+    passed_over: bool,
+}
+
+/// The continuation of a claim of `reg_id` that stopped after the call `last`.
+/// The id of a claim no test made, for a handler called on an entry nobody claimed.
+pub(crate) fn unclaimed() -> ClaimId {
+    ClaimId::try_from("claimed-by-no-reaper").expect("a claim id is not empty")
+}
+
+pub(crate) fn continuation_after(reg_id: &RegId, last: CallId) -> ClaimContinuation {
+    ClaimContinuation::try_from(format!("{reg_id};{last}"))
+        .expect("a continuation starts with a registration id")
+}
+
+/// The call a continuation handed out for `reg_id` says its claim stopped after.
+fn continuation_position(continuation: &ClaimContinuation, reg_id: &RegId) -> Result<CallId> {
+    continuation
+        .as_str()
+        .split_once(';')
+        .filter(|(handed_out, _)| *handed_out == reg_id.to_string())
+        .and_then(|(_, last)| last.parse().ok())
+        .ok_or_else(|| BackendError::Invalid {
+            detail: format!(
+                "{continuation:?} is not a continuation handed out by a claim of registration {reg_id}"
+            ),
+        })
+}
+
+/// Reads the registration's queue, oldest call id first, after the call `after` if the claim goes on from a
+/// continuation, as the adapters read a queue: it takes at most `max` of the invocations the registration may
+/// claim, passes over the ones it may not (a queue expiry that has come) and stops at `CLAIM_PASS_BOUND` of them.
+fn scan_queue(
     state: &FakeState,
     registration: &Registration,
     now: Ts,
     max: u32,
-) -> Vec<(CallId, Branch)> {
+    after: Option<CallId>,
+) -> QueueScan {
     let limit = usize::try_from(max).unwrap_or(usize::MAX);
-    state
-        .admitted
-        .iter()
-        .filter(|(_, stored)| registration.ops.contains(&stored.call.op))
-        .filter_map(|(call_id, stored)| {
-            let queued = stored
-                .queued_in
+    let bound = usize::try_from(CLAIM_PASS_BOUND).unwrap_or(usize::MAX);
+    let mut scan = QueueScan {
+        taken: Vec::new(),
+        stopped_at: None,
+        passed_over: false,
+    };
+    let mut passed = 0;
+    let mut last = after;
+    for (call_id, stored) in &state.admitted {
+        if after.is_some_and(|at| *call_id <= at) || !registration.ops.contains(&stored.call.op) {
+            continue;
+        }
+        let queued = stored
+            .queued_in
+            .as_ref()
+            .filter(|(group, _)| stored.state == CallState::Queued && *group == registration.group)
+            .map(|(_, expires_at)| (Branch::Unicast, *expires_at))
+            .or_else(|| {
+                stored
+                    .branches
+                    .get(&registration.group)
+                    .filter(|branch| branch.state == CallState::Queued)
+                    .and_then(|branch| branch.queued_until)
+                    .map(|until| (Branch::Group(registration.group.clone()), until))
+            });
+        let Some((branch, expires_at)) = queued else {
+            continue;
+        };
+        let avoided = expires_at > now
+            && stored
+                .queue_avoids
                 .as_ref()
-                .filter(|(group, expires_at)| {
-                    stored.state == CallState::Queued
-                        && *group == registration.group
-                        && *expires_at > now
-                })
-                .map(|_| Branch::Unicast);
-            let branch = stored
-                .branches
-                .get(&registration.group)
-                .filter(|branch| {
-                    branch.state == CallState::Queued
-                        && branch.queued_until.is_some_and(|until| until > now)
-                })
-                .map(|_| Branch::Group(registration.group.clone()));
-            queued.or(branch).map(|branch| (*call_id, branch))
-        })
-        .take(limit)
-        .collect()
+                .is_some_and(|(session, queued_at)| {
+                    *session == registration.session_id
+                        && ostrel_backend::types::expires_at(*queued_at, AVOIDING)
+                            .is_ok_and(|until| now < until)
+                });
+        if avoided {
+            scan.passed_over = true;
+            passed += 1;
+        } else if expires_at > now {
+            scan.taken.push((*call_id, branch));
+            if scan.taken.len() == limit {
+                break;
+            }
+        } else if passed == bound {
+            scan.stopped_at = last;
+            break;
+        } else {
+            passed += 1;
+        }
+        last = Some(*call_id);
+    }
+    scan
 }
 
 /// Starts the attempt of the call's queued invocation: the call becomes `RUNNING`, its `Queue` entry gives way
@@ -3033,8 +3547,7 @@ fn start_attempt(
     branch: &Branch,
     registration: &Registration,
     request: &ClaimRequest,
-    claimed_at: Ts,
-    lease_expires_at: Ts,
+    (claimed_at, lease_expires_at): (Ts, Ts),
 ) -> Option<Invocation> {
     let stored = state.admitted.get_mut(&call_id)?;
     let (group, number) = match branch {
@@ -3053,6 +3566,7 @@ fn start_attempt(
         branch: branch.clone(),
         attempt: number,
     };
+    let span_id = stored.span_id_of(branch, number)?;
     let record = &stored.call.record;
     let attempt_timeout = record
         .policy
@@ -3080,6 +3594,7 @@ fn start_attempt(
             .map_or_default(|policy| policy.errors.clone()),
         progress_interval: progress_interval(record),
         attempt_deadline: attempt_timeout.and_then(|timeout| expires_at(claimed_at, timeout).ok()),
+        attempt_span_id: span_id,
     };
     let made = StoredAttempt {
         record: AttemptRecord {
@@ -3095,6 +3610,7 @@ fn start_attempt(
             stopping: None,
             outcome: None,
             ended_at: None,
+            span_id,
         },
         accepted: None,
         reported_at: None,
@@ -3172,6 +3688,13 @@ fn renew_attempt(
         .admitted
         .get(&attempt_ref.call_id)
         .and_then(|stored| progress_interval(&stored.call.record));
+    let fresh = entry.progress.as_ref().filter(|sent| {
+        let recorded = state
+            .admitted
+            .get(&attempt_ref.call_id)
+            .and_then(|stored| stored.progress_id_of(&attempt_ref.branch));
+        recorded != Some((attempt_ref.attempt, sent.id))
+    });
     let live = state
         .admitted
         .get_mut(&attempt_ref.call_id)
@@ -3197,18 +3720,20 @@ fn renew_attempt(
         },
         None => AttemptState::Running,
     };
-    let rearmed = entry
-        .progress
-        .as_ref()
+    let rearmed = fresh
         .filter(|_report| attempt.record.stopping.is_none())
         .and_then(|_report| {
             attempt.reported_at = Some(now);
             due_after(now, interval?)
         });
-    if let Some(report) = &entry.progress
+    if let Some(report) = fresh
         && let Some(stored) = state.admitted.get_mut(&attempt_ref.call_id)
     {
-        stored.progress = Some(report.clone());
+        stored.progress = Some(Progress {
+            at: Some(now.into()),
+            ..report.progress.clone()
+        });
+        stored.record_progress_id(&attempt_ref.branch, (attempt_ref.attempt, report.id));
     }
     schedule_attempt_entry(
         &mut state.expiry,
@@ -3744,8 +4269,13 @@ impl Backend for FakeBackend {
         self.apply_dispatch(*call, &d)
     }
 
-    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.record(FakeCall::ClaimInvocations(c.clone()));
+        let hold = self.state().claim_holds.pop_front().flatten();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         self.apply_claim(&c)
     }
 
@@ -3962,19 +4492,50 @@ impl Backend for FakeBackend {
 
     async fn claim_expired(
         &self,
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         self.record(FakeCall::ClaimExpired {
+            claim_id: claim_id.clone(),
             kind,
             batch,
             claim_ttl,
         });
-        self.apply_claim_expired(kind, batch, claim_ttl)
+        self.apply_claim_expired(claim_id, kind, batch, claim_ttl)
     }
 
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        self.record(FakeCall::ReleaseExpired {
+            kind,
+            claim_id: claim_id.clone(),
+        });
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::ReleaseExpired) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let Some(claim) = state.expiry_claims.remove(&(kind, claim_id.clone())) else {
+            return Ok(());
+        };
+        if claim.hidden_until <= now {
+            return Ok(());
+        }
+        for subject in held_by(&state, kind, &claim) {
+            if let Some((_, due_at)) = state.expiry.get_mut(&(kind, subject)) {
+                *due_at = now;
+            }
+        }
+        Ok(())
+    }
+
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()> {
         self.record(FakeCall::AckExpired {
             kind,
             ids: ids.to_vec(),
@@ -3985,7 +4546,9 @@ impl Backend for FakeBackend {
         }
         let FakeState { expiry, holds, .. } = &mut *state;
         expiry.retain(|key @ (entry_kind, _), (id, due_at)| {
-            let still_held = holds.get(key).is_none_or(|(_, hold)| hold == due_at);
+            let still_held = holds
+                .get(key)
+                .is_some_and(|(_, hold, holder)| hold == due_at && holder == claim_id);
             *entry_kind != kind || !ids.contains(id) || !still_held
         });
         Ok(())

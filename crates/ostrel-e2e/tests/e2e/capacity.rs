@@ -29,9 +29,9 @@ use crate::session::{
     orders_registration, refusal, register, result_frame,
 };
 use crate::support::{
-    FIRST_BACKOFF, LEASE_TTL, LONG_CALL, LONGEST_CALL, TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test,
-    accepted, busy_responder_cluster, create_call, invoice_of, issue_call, options, outcome_of,
-    recorded, retry_policy, triple,
+    LEASE_TTL, LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, TOKENS_OUT_OF_REACH_OF_THE_CLOCK,
+    Test, accepted, busy_responder_cluster, create_call, invoice_of, issue_call, options,
+    outcome_of, recorded, retry_policy, triple, until_the_retry_timers_sleep,
 };
 use crate::waiting::until_in;
 
@@ -118,6 +118,37 @@ async fn invocation(session: &mut Session) -> Result<AttemptRef, Box<dyn Error>>
     invocation
         .r#ref
         .ok_or_else(|| "the invocation has no attempt reference".into())
+}
+
+/// Awaits the invocation a Session is given by a claim of the node it is open on: nothing announces a slot that a
+/// group's limit frees to the Sessions that wait for one, so the invocation comes at the claim tick. One move of
+/// the claim interval, ordered on every claim loop of the node being asleep: the call that held the slot has
+/// ended by then, so the claim the tick makes finds the slot free, and no tick can come before it.
+async fn given_at_a_claim(
+    cluster: &Cluster,
+    given: impl Future<Output = Result<AttemptRef, Box<dyn Error>>>,
+) -> Result<AttemptRef, Box<dyn Error>> {
+    cluster
+        .until_every_instance_asleep(0, ostrel_core::armed_waits::SESSION_CLAIM_LABEL)
+        .await?;
+    cluster.advance_clock(cluster.poll_interval()).await?;
+    bounded("the invocation the claim tick gives", GRACE, given).await?
+}
+
+/// Orders the one move of the claim interval that follows on the call having ended and on every stream of the node
+/// being asleep on its poll. A stream learns of the end of its call from a notification, or, where its watch could
+/// not be opened in the bound it has, at its poll, which waits on the clock that stands still. The move that
+/// reaches the claim loops reaches every poll too, and as the call has ended by then the poll it wakes reads the
+/// result, so one move suffices whichever way the stream learns of it.
+async fn ended_and_read_again_at_a_poll(
+    cluster: &Cluster,
+    call_id: CallId,
+) -> Result<(), Box<dyn Error>> {
+    until_in(cluster, 0, call_id, WireState::Completed).await?;
+    cluster
+        .until_every_instance_asleep(0, ostrel_core::armed_waits::ATTACHMENT_POLL_LABEL)
+        .await?;
+    Ok(())
 }
 
 /// A cluster whose calls wait for a responder, so that a call to a group without credit is queued.
@@ -213,7 +244,8 @@ async fn a_retry_after_overloaded_reaches_the_group_that_has_credit_by_then() ->
     let backing_off = recorded(&cluster, 0, call_id).await?;
     grant_credits(&mut other, &other_reg, 1).await?;
     heartbeat_acked(&mut other).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
     let attempt = invocation(&mut other).await?;
     other
         .send(result_frame(&attempt, "INV-second-group"))
@@ -324,7 +356,7 @@ async fn invocation_among(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_responders_and_served_by_the_other_group()
+async fn a_call_queued_in_a_group_whose_responders_are_gone_goes_to_the_other_group_at_its_queue_expiry_and_is_served_there_as_its_first_attempt()
 -> Test {
     let mut options = waiting_for_a_credit()?;
     options.extra.options.retry = Some(retry_policy());
@@ -340,24 +372,19 @@ async fn a_call_queued_in_a_group_whose_responders_are_gone_is_retried_after_no_
     grant_credits(&mut us, &us_reg, 1).await?;
     heartbeat_acked(&mut us).await?;
 
-    advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
-    until_in(&cluster, 0, call_id, WireState::Backoff).await?;
-    let backing_off = recorded(&cluster, 0, call_id).await?;
     let written = advance_keeping_alive(&cluster, &mut us, Duration::from_mins(10)).await?;
     let attempt = invocation_among(written, &mut us).await?;
     us.send(order_result_frame(&attempt, "queued-in-eu"))
         .await?;
 
-    assert_eq!(
-        (backing_off.state(), backing_off.outcome),
-        (WireState::Backoff, None),
-        "the queue expiry of the invocation in eu was no responders, which the retry rule retried"
-    );
     bounded("the result", GRACE, handle.result()).await?;
     let ended = recorded(&cluster, 0, call_id).await?;
     let outcome = outcome_of(&ended)?;
     assert_eq!(triple(outcome), (WireCode::Ok, WireExecuted::Yes, ""));
-    assert_eq!(outcome.attempts, 2);
+    assert_eq!(
+        outcome.attempts, 1,
+        "the call was selected a group again at its queue expiry, which made no retry"
+    );
     Ok(())
 }
 
@@ -406,7 +433,9 @@ async fn a_group_limit_of_one_runs_the_second_call_only_once_the_first_has_ended
     grant_credits(&mut second, &registered[1], 1).await?;
     let given_while_the_first_runs = heartbeat_acked(&mut second).await?;
     first.send(result_frame(&held, "INV-running")).await?;
-    let given_after = invocation(&mut second).await?;
+    ended_and_read_again_at_a_poll(&cluster, running.call_id()).await?;
+    let given_after = given_at_a_claim(&cluster, invocation(&mut second)).await?;
+    let first_result = bounded("the first result", GRACE, running.result()).await?;
     second
         .send(result_frame(&given_after, "INV-waiting"))
         .await?;
@@ -416,10 +445,7 @@ async fn a_group_limit_of_one_runs_the_second_call_only_once_the_first_has_ended
         Vec::new(),
         "a group at its limit gives its second responder nothing, though it has a credit and asked"
     );
-    assert_eq!(
-        invoice_of(bounded("the first result", GRACE, running.result()).await?)?,
-        "INV-running"
-    );
+    assert_eq!(invoice_of(first_result)?, "INV-running");
     assert_eq!(
         invoice_of(bounded("the second result", GRACE, waiting.result()).await?)?,
         "INV-waiting"
@@ -450,7 +476,9 @@ async fn a_group_limit_of_one_holds_for_two_registrations_of_one_session_in_that
     let given_while_the_first_runs = heartbeat_acked(&mut session).await?;
     session.send(result_frame(&held, "INV-running")).await?;
     let acknowledged = next_frame(&mut session).await?;
-    let given_after = invocation(&mut session).await?;
+    ended_and_read_again_at_a_poll(&cluster, running.call_id()).await?;
+    let given_after = given_at_a_claim(&cluster, invocation(&mut session)).await?;
+    let first_result = bounded("the first result", GRACE, running.result()).await?;
     session
         .send(result_frame(&given_after, "INV-waiting"))
         .await?;
@@ -464,10 +492,7 @@ async fn a_group_limit_of_one_holds_for_two_registrations_of_one_session_in_that
         Vec::new(),
         "the limit is the group's: the second registration of the Session has a credit and gets nothing while the first runs"
     );
-    assert_eq!(
-        invoice_of(bounded("the first result", GRACE, running.result()).await?)?,
-        "INV-running"
-    );
+    assert_eq!(invoice_of(first_result)?, "INV-running");
     assert_eq!(
         invoice_of(bounded("the second result", GRACE, waiting.result()).await?)?,
         "INV-waiting"

@@ -19,9 +19,9 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    CallRecord, CallSelector, CallState, CancelRequest, CancelResult, Channel, Event, ExpiryKind,
-    ExpirySubject, Made, Moved, NewCall, Next, QueueGroup, Registration, Resolve, ResolveReason,
-    ResolveTarget, Transition,
+    CallRecord, CallSelector, CallState, CancelRequest, CancelResult, Channel, ClaimId, Claimed,
+    Event, ExpiryKind, ExpirySubject, Made, Moved, NewCall, Next, QueueGroup, Registration,
+    Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -131,7 +131,7 @@ async fn claimed_waits<B: Backend>(
 ) -> Result<Vec<(ExpiryKind, ExpirySubject)>, ConformanceError> {
     Ok(subjects(
         &backend
-            .claim_expired(ExpiryKind::Wait, 10, CLAIM_TTL)
+            .claim_expired(ClaimId::generate(), ExpiryKind::Wait, 10, CLAIM_TTL)
             .await?,
     ))
 }
@@ -231,7 +231,7 @@ pub async fn f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiti
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Dispatch, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Dispatch, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -358,7 +358,7 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
     );
     fixture.clock().set(lease)?;
     let first_reaper = backend
-        .claim_expired(ExpiryKind::Wait, 10, CLAIM_TTL)
+        .claim_expired(ClaimId::generate(), ExpiryKind::Wait, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&first_reaper),
@@ -377,8 +377,9 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
     let responder = responder_in(&call, "responder-session", GROUP);
     backend.register(responder.clone()).await?;
     fixture.clock().set(second_lease)?;
+    let claim = ClaimId::generate();
     let second_reaper = backend
-        .claim_expired(ExpiryKind::Wait, 10, CLAIM_TTL)
+        .claim_expired(claim.clone(), ExpiryKind::Wait, 10, CLAIM_TTL)
         .await?;
     assert_eq!(
         subjects(&second_reaper),
@@ -396,6 +397,7 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
         backend
             .claim_invocations(claim_request(&responder, "claim-1", 10))
             .await?
+            .invocations
             .iter()
             .map(|invocation| invocation.attempt_ref.clone())
             .collect::<Vec<_>>(),
@@ -405,6 +407,7 @@ pub async fn f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_
     backend
         .ack_expired(
             ExpiryKind::Wait,
+            &claim,
             &second_reaper
                 .iter()
                 .map(|expired| expired.id().clone())
@@ -492,7 +495,7 @@ pub async fn f151_a_responder_that_appears_takes_the_waiting_call_exactly_once<
         backend
             .claim_invocations(claim_request(&elsewhere, "claim-elsewhere", 10))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "a responder of another group is not given the call"
     );
     let claims = concurrently(vec![
@@ -502,7 +505,7 @@ pub async fn f151_a_responder_that_appears_takes_the_waiting_call_exactly_once<
     .await;
     let mut claimed = Vec::new();
     for answer in claims {
-        claimed.extend(answer?);
+        claimed.extend(answer?.invocations);
     }
     assert_eq!(
         claimed
@@ -817,6 +820,7 @@ pub async fn f154_an_invocation_queued_for_a_responder_to_appear_expires_at_the_
         .await?;
     assert_eq!(
         claimed
+            .invocations
             .iter()
             .map(|invocation| invocation.attempt_ref.clone())
             .collect::<Vec<_>>(),
@@ -828,7 +832,7 @@ pub async fn f154_an_invocation_queued_for_a_responder_to_appear_expires_at_the_
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
                 .await?
         ),
         Vec::new(),
@@ -838,7 +842,7 @@ pub async fn f154_an_invocation_queued_for_a_responder_to_appear_expires_at_the_
     assert_eq!(
         subjects(
             &backend
-                .claim_expired(ExpiryKind::Queue, 10, CLAIM_TTL)
+                .claim_expired(ClaimId::generate(), ExpiryKind::Queue, 10, CLAIM_TTL)
                 .await?
         ),
         vec![(
@@ -875,7 +879,7 @@ pub async fn f154_an_invocation_queued_for_a_responder_to_appear_expires_at_the_
         backend
             .claim_invocations(claim_request(&responder, "claim-2", 1))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "an expired invocation is never given to a responder"
     );
     Ok(())
@@ -1069,6 +1073,7 @@ pub async fn f158_a_dispatch_or_claim_of_a_waiting_call_whose_answer_was_lost_ta
         .await?;
     assert_eq!(
         claimed
+            .invocations
             .iter()
             .map(|invocation| invocation.attempt_ref.clone())
             .collect::<Vec<_>>(),
@@ -1085,7 +1090,7 @@ pub async fn f158_a_dispatch_or_claim_of_a_waiting_call_whose_answer_was_lost_ta
         backend
             .claim_invocations(claim_request(&responder, "claim-2", 10))
             .await?,
-        Vec::new(),
+        Claimed::default(),
         "and no other claim is given it"
     );
     Ok(())

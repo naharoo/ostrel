@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::CLAIM_REPLAY_WINDOW;
-use ostrel_backend::types::{ClaimId, ClaimRequest, Invocation};
+use ostrel_backend::types::{ClaimId, ClaimRequest, Claimed};
 use ostrel_proto::identifiers::Ts;
 
 /// The claims of the last [`CLAIM_REPLAY_WINDOW`], by claim id, so a node retrying a claim after a lost reply
@@ -15,7 +15,7 @@ pub(crate) struct ClaimReplaysState {
 #[derive(Debug)]
 struct ClaimReplay {
     request: ClaimRequest,
-    invocations: Vec<Invocation>,
+    claimed: Claimed,
     claimed_at: Ts,
 }
 
@@ -42,34 +42,31 @@ impl From<ClaimReplayError> for BackendError {
 }
 
 impl ClaimReplaysState {
-    /// The invocations of an earlier claim with this claim id, if it is still replayable; a claim id reused for
+    /// The answer of an earlier claim with this claim id, if it is still replayable; a claim id reused for
     /// a different claim within the window is rejected. Claims past the window are forgotten.
     pub(crate) fn replay(
         &mut self,
         request: &ClaimRequest,
         now: Ts,
-    ) -> Result<Option<Vec<Invocation>>, ClaimReplayError> {
+    ) -> Result<Option<Claimed>, ClaimReplayError> {
         self.claims.retain(|_, claim| claim.is_replayable(now));
         match self.claims.get(&request.claim_id) {
             None => Ok(None),
-            Some(claim) if claim.request == *request => Ok(Some(claim.invocations.clone())),
+            Some(claim) if claim.request.is_the_same_claim_as(request) => {
+                Ok(Some(claim.claimed.clone()))
+            }
             Some(_) => Err(ClaimReplayError::Reused {
                 claim_id: request.claim_id.clone(),
             }),
         }
     }
 
-    pub(crate) fn remember(
-        &mut self,
-        request: ClaimRequest,
-        invocations: Vec<Invocation>,
-        now: Ts,
-    ) {
+    pub(crate) fn remember(&mut self, request: ClaimRequest, claimed: Claimed, now: Ts) {
         self.claims.insert(
             request.claim_id.clone(),
             ClaimReplay {
                 request,
-                invocations,
+                claimed,
                 claimed_at: now,
             },
         );

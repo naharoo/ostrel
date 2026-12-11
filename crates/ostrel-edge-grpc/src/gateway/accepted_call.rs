@@ -9,7 +9,6 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
-use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep};
 use tonic::Status;
 
 use crate::gateway::GatewayService;
@@ -55,19 +54,25 @@ pub(crate) async fn serve<F>(
     (branches, progress): (BranchFrames, ProgressFrames),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
-    let mut keepalives = interval_at(
-        Instant::now() + service.keepalive_interval,
-        service.keepalive_interval,
-    );
-    keepalives.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let keepalive_wait = service.waits.keepalive.for_instance(attachment.call_id());
+    let poll_wait = service
+        .waits
+        .attachment_poll
+        .for_instance(attachment.call_id());
+    let mut keepalive_due = keepalive_wait.sleep(service.keepalive_interval);
     let mut drain = service.drain.clone();
     let mut sent = Sent {
         given: Given::of(branches),
         feed: Feed::of(progress),
     };
-    let Some(mut watch) = open_watch_while_reading(service, &attachment, &mut sent, sink).await
-    else {
+    let Some(watch) = open_watch_while_reading(service, &attachment, &mut sent, sink).await else {
         return;
+    };
+    let mut watch = match &service.waits.call_watch {
+        Some(call_watch) => {
+            watch.marked_while_subscribed(|| call_watch.for_instance(attachment.call_id()))
+        }
+        None => watch,
     };
     loop {
         let after = match read(service, &attachment, &mut sent, sink).await {
@@ -75,10 +80,11 @@ pub(crate) async fn serve<F>(
             Read::Again { after } => after,
         };
         tokio::select! {
-            () = sleep(after) => {}
+            () = poll_wait.sleep(after) => {}
             () = watch.changed() => {}
             () = drain.drained() => return sink.end_with(moved()).await,
-            _ = keepalives.tick() => {
+            () = &mut keepalive_due => {
+                keepalive_due = keepalive_wait.sleep(service.keepalive_interval);
                 if sink.send(keepalive()).await.is_err() {
                     return;
                 }

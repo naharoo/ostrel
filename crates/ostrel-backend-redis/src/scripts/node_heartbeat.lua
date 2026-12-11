@@ -9,5 +9,5 @@ local node = keys.node(node_id)
 redis.call('HSET', node, 'version', version, 'started_at', started_at)
 set_native_expiry(node, expires_at)
 redis.call('ZADD', keys.nodes(), expires_at, node_id)
-redis.call('ZADD', keys.expiry(lease_kind), expires_at, lease_id)
+schedule_expiry(lease_kind, expires_at, lease_id)
 return {'ok'}

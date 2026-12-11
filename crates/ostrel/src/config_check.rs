@@ -120,6 +120,35 @@ impl fmt::Display for ConfigProblems {
 
 impl std::error::Error for ConfigProblems {}
 
+/// What `config check` accepts and a person should still read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigWarning {
+    /// A cluster quota keyed by who calls, beside a Listener that takes callers nobody identified: what happens to
+    /// such a caller is the `clause`.
+    QuotaKeyAnonymous {
+        index: usize,
+        quota: String,
+        clause: &'static str,
+        listener: String,
+    },
+}
+
+impl fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::QuotaKeyAnonymous {
+                index,
+                quota,
+                clause,
+                listener,
+            } => write!(
+                f,
+                "quotas[{index}].key: QUOTA_KEY_ANONYMOUS: quota `{quota}` {clause}; listener `{listener}` has `require_client_auth: false`"
+            ),
+        }
+    }
+}
+
 /// Everything a node derives from a config that holds: the config itself, the compiler every expression of
 /// the cluster was checked with, the cluster Op Policy, and the auth the cluster configured.
 ///
@@ -137,6 +166,7 @@ pub struct CheckedConfig {
     /// The control-plane auth; none when `auth.control` is unset.
     pub control: Option<ControlAuth>,
     pub ownership: Ownership,
+    pub warnings: Vec<ConfigWarning>,
 }
 
 impl CheckedConfig {
@@ -187,6 +217,7 @@ impl CheckedConfig {
         };
         problems.extend(cluster_expression_problems(&config, &cel));
         problems.extend(cluster_quota_problems(&config));
+        let warnings = cluster_quota_warnings(&config, &cel);
         if problems.is_empty()
             && let (
                 Some(authz_defaults),
@@ -216,6 +247,7 @@ impl CheckedConfig {
                 user_tokens,
                 control,
                 ownership,
+                warnings,
             });
         }
         Err(ConfigProblems(problems))
@@ -247,6 +279,34 @@ fn cluster_quota_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {
                 .map(|source| ConfigProblem::Quota {
                     key: format!("quotas[{index}]"),
                     source,
+                })
+        })
+        .collect()
+}
+
+/// A warning for each cluster quota keyed by who calls and each Listener that takes callers nobody identified,
+/// saying what happens to such a caller; none for a key that computes to something there. Quotas in config order,
+/// then Listeners in config order. A cluster quota applies by op glob, and which labels an op is exposed on is known
+/// only from its contract, so every such Listener counts.
+fn cluster_quota_warnings(config: &ClusterConfig, cel: &CelCompiler) -> Vec<ConfigWarning> {
+    config
+        .quotas
+        .iter()
+        .enumerate()
+        .filter_map(|(index, quota)| {
+            let clause = cel.anonymous_caller_key(quota.key.as_str()).warning()?;
+            Some((index, quota, clause))
+        })
+        .flat_map(|(index, quota, clause)| {
+            config
+                .listeners
+                .iter()
+                .filter(|listener| !listener.require_client_auth)
+                .map(move |listener| ConfigWarning::QuotaKeyAnonymous {
+                    index,
+                    quota: quota.name.clone(),
+                    clause,
+                    listener: listener.name.clone(),
                 })
         })
         .collect()
@@ -421,14 +481,14 @@ pub async fn check(
     secrets: Secrets,
     reach: BackendReach,
     source: &SecretSource<'_>,
-) -> Result<(), ConfigProblems> {
+) -> Result<Vec<ConfigWarning>, ConfigProblems> {
     let checked = checked(path, secrets, source)?;
     if reach == BackendReach::Contact
         && let Err(problem) = reach_backend(&checked.config, source).await
     {
         return Err(ConfigProblems(vec![problem]));
     }
-    Ok(())
+    Ok(checked.warnings)
 }
 
 /// Reads and parses the config file, which nothing else can be checked without.

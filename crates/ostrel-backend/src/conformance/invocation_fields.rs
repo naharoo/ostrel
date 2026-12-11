@@ -5,11 +5,11 @@ use std::time::Duration;
 use ostrel_proto::ostrel::internal::v1::PolicySnapshot;
 
 use super::retrying::claim_one;
-use super::samples::{ATTEMPT_LEASE_TTL, later, new_call, op};
+use super::samples::{ATTEMPT_LEASE_TTL, later, new_call, op, redelivery_until};
 use super::scenarios::{app_error, run};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::Backend;
-use crate::types::{NewCall, Next};
+use crate::types::NewCall;
 
 const DECLARED_ERRORS: [&str; 2] = [
     "acme.orders.v1.OutOfStock",
@@ -96,9 +96,7 @@ pub async fn f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own
         .complete(
             &running.attempt(),
             app_error(true),
-            Next::Redeliver {
-                queue_expires_at: running.call.deadline,
-            },
+            redelivery_until(running.call.deadline),
         )
         .await?;
     let second_claim = fixture.clock().advance(Duration::from_secs(5))?;

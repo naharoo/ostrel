@@ -22,8 +22,9 @@ use crate::quotas::{
     written_with_every_call_counted,
 };
 use crate::support::{
-    FIRST_BACKOFF, LONGEST_CALL, Test, accepted, create_call, failed,
+    LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, create_call, failed,
     past_the_avoiding_of_the_retry, retry_policy, retrying, until_backing_off,
+    until_the_retry_timers_sleep,
 };
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
@@ -162,7 +163,7 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
     let cluster = crate::support::cluster_with(options).await?;
     let mut responder = cluster.responder(0, GROUP, 8)?;
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
-    cluster.until_serving(&first).await?;
+    responder.until_ready(GRACE).await?;
     written_with_every_call_counted(&cluster).await?;
     let baseline = counted(&cluster).await?;
 
@@ -200,8 +201,9 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
     let failing = Behaviour::PanicOnFirstAttempt("boom".to_owned()).order_id("failing");
     let retried = accepted(&first, create_call(&failing, LONGEST_CALL)?).await?;
     until_backing_off(&cluster, retried.call_id()).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
     cluster
-        .advance_clock_renewing(FIRST_BACKOFF, Orders::CREATE, 1)
+        .advance_clock_renewing(PAST_THE_FIRST_BACKOFF, Orders::CREATE, 1)
         .await?;
     past_the_avoiding_of_the_retry(&cluster, retried.call_id()).await?;
     bounded("the retried call ending", GRACE, retried.result()).await?;

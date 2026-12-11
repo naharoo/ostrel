@@ -7,7 +7,7 @@ use ostrel_proto::ostrel::gateway::v1::{CallStatus, Final};
 
 use crate::outcome::{Completion, ProtocolViolation};
 
-pub use ostrel_proto::ostrel::gateway::v1::CallState;
+pub use crate::codes::CallState;
 
 /// Where one call stands, with the result a finished one kept if it was asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -51,15 +51,8 @@ impl CallSnapshot {
 
     /// What the `CallStatus` of a status read or a cancel says.
     pub(crate) fn of(status: CallStatus) -> Result<Self, ProtocolViolation> {
-        let state = match status.state() {
-            CallState::Unspecified => return Err(ProtocolViolation::StatusStateUnreadable),
-            readable @ (CallState::Admitted
-            | CallState::Waiting
-            | CallState::Queued
-            | CallState::Running
-            | CallState::Backoff
-            | CallState::Completed) => readable,
-        };
+        let state =
+            CallState::from_wire(status.state).ok_or(ProtocolViolation::StatusStateUnreadable)?;
         let call_id = status.call_id.parse().map_err(|_not_a_call| {
             ProtocolViolation::StatusCallNotACallId {
                 call_id: status.call_id.clone(),

@@ -28,47 +28,68 @@ Fetch a token at startup; refresh at 2/3 of its lifetime (federation: re-read th
 ## 30.4 Reliability behaviour
 
 - Reconnect with exponential backoff (100 ms → 10 s, full jitter).
-- **Unary calls**: if the `Invoke` stream breaks (or `Moved` is received) after `Accepted`, the SDK attaches (`Attach`) on a new stream with the same call_id and the remaining time to the original deadline, transparently to the application. If it breaks before `Accepted` (or `Moved` is received before it): resubmit only if the call has an idempotency key (field or SDK-generated header key) — the resubmission attaches via dedup; otherwise surface an `UNAVAILABLE`-class error (`executed` unknown) [SD]. The contract marks a call resubmittable, and the generated stub marks only the call of an op whose delivery is `AT_LEAST_ONCE` and that has a key source: the dedup record of an `AT_MOST_ONCE` op is deleted when its call ends `RESPONDER_LOST`, `RESPONDER_FAILED`, a retryable `APP_ERROR`, `UNAVAILABLE` or `INTERNAL` ([§14.6](14-idempotency-dedup.md)), so a resubmission would be a second execution the caller never asked for, and the SDK never submits such a call again, whatever its key; the caller gets the interruption with `executed` unknown and may repeat it with the same key knowingly [SD]. A call is resubmitted only after a stream that closed before `Accepted`, an `UNAVAILABLE` rpc, or a `Moved`, at most four submissions in all, each only within the window of the smaller of the caller's timeout and 60 s from the first submission, which also bounds the token fetch and the connect of a resubmission up to the write of its header; a stream that was silent before `Accepted` is not resubmitted, since the silence outlasts the window [SD].
+- **Unary calls**: if the `Invoke` stream breaks (or `Moved` is received) after `Accepted`, the SDK attaches (`Attach`) on a new stream with the same call_id and the remaining time to the original deadline, transparently to the application. If it breaks before `Accepted` (or `Moved` is received before it): resubmit only if the call has an idempotency key (field or SDK-generated header key) — the resubmission attaches via dedup; otherwise surface an `UNAVAILABLE`-class error (`executed` unknown) [SD]. The contract marks a call resubmittable, and the generated stub marks only the call of an op whose delivery is `AT_LEAST_ONCE` and that has a key source: the dedup record of an `AT_MOST_ONCE` op is deleted when its call ends `RESPONDER_LOST`, `RESPONDER_FAILED`, a retryable `APP_ERROR`, `UNAVAILABLE` or `INTERNAL` ([§14.6](14-idempotency-dedup.md)), so a resubmission would be a second execution the caller never asked for, and the SDK never submits such a call again, whatever its key, except a request it proved never written (next sentence); the caller gets the interruption with `executed` unknown and may repeat it with the same key knowingly [SD]. A request the SDK can prove was never written (the connection could not be made, or the node reset its stream `REFUSED_STREAM`) is submitted once more on a connection of its own, in any delivery mode and with or without a key, within the call's own timeout. Such a request is not a submission a node could have read, so it does not count toward the four below, and the outcome of a submission is the outcome of its last sending: a submission is sent at most three times (once more on a connection of its own when proved never written, once more with a renewed token when the gateway refused its token `UNAUTHENTICATED`, the token being renewed at most once in a submission), so a keyed call reaches the network at most twelve times, of which at most four could have been read [SD]. A call is resubmitted only after a stream that closed before `Accepted`, an `UNAVAILABLE` rpc, or a `Moved`, at most four submissions in all, each only within the window of the smaller of the caller's timeout and 60 s from the first submission, which bounds every sending of it and also bounds the token fetch and the connect of a resubmission up to the write of its header; a stream that was silent before `Accepted` is not resubmitted, since the silence outlasts the window [SD].
 - **Streams**: no transparent recovery; surface `STREAM_INTERRUPTED`.
 - **Sessions**: reconnect and resume ([§18.2](18-responders.md)); keep running in-flight unary handlers; abort streaming handlers; re-send pending results (`ResultAck{retry:true}` handling).
 - The SDK never retries calls on its own beyond the above; retries are Ostrel's job (policy-driven).
 
 ## 30.5 Caller API (normative shape; idiomatic per language)
 
-Rust:
+Rust (the text of `crates/ostrel-sdk/examples/caller_api.rs`, which the build compiles):
 ```rust
-let ostrel = ostrel_sdk::Client::from_env().await?;
-let orders = OrdersClient::new(&ostrel);                 // infallible: the op ids and content hash are checked when the generated code is compiled
+let ostrel = Client::from_env().await?;
+let orders = OrdersClient::new(&ostrel); // infallible: the op ids and content hash are checked when the generated code is compiled, and the runtime range it declares when it is built
 
 // request-response
-let res: Result<CreateOrderResponse, CallError<CreateError>> = orders
-    .create(req)
+let res: Result<pb::CreateOrderResponse, CallError<OrdersCreateError>> = orders
+    .create(request)
     .on_behalf_of(user_jwt)
-    .timeout(Duration::from_secs(10))          // tighten only
+    .timeout(Duration::from_secs(10)) // tighten only
     .metadata("x-ostrel-meta-region", "eu")
     .await;
 match res {
-    Ok(r) => …,
-    Err(CallError::App(declared)) => match declared.error() {      // declared, typed
-        CreateError::InsufficientStock(e) => …,                    // declared.message(), .is_retryable(), .executed() carry the rest
-        …
+    Ok(response) => tracing::info!("created {}", response.order_id),
+    Err(CallError::App(declared)) => match declared.error() {
+        // declared, typed: declared.message(), .is_retryable() and .executed() carry the rest
+        OrdersCreateError::InsufficientStock(stock) => tracing::info!("short of {}", stock.sku),
+        OrdersCreateError::OrderAlreadyExists(_) => tracing::info!("{}", declared.message()),
     },
-    Err(CallError::Ostrel(o)) => match o.code { OutcomeCode::DeadlineExceeded => …, _ => … },
+    Err(CallError::Ostrel(failure)) => {
+        if failure.code() == OutcomeCode::DeadlineExceeded {
+            tracing::info!("too late: {:?}", failure.executed());
+        } else {
+            tracing::info!("ended {:?}", failure.code());
+        }
+    }
 }
 
-// long call with handle
-let h = orders.export(req).start().await?;        // returns after Accepted
-println!("{}", h.call_id());
-let r = h.result().await;                          // or h.cancel("user aborted").await, h.detach()
-let h2 = ostrel.attach::<ExportResponse>(call_id).await?;
+// long call with a handle
+let handle = orders.create(order).start().await?; // returns after Accepted
+tracing::info!("{}", handle.call_id());
+let ended = handle.result().await; // typed as the awaited call is; or handle.cancel("user aborted").await, handle.detach()
+tracing::info!("{ended:?}");
+match orders.attach_create(call_id).await? {
+    OrdersCreateAttachment::Running(joined) => joined.detach().await, // leaves the call running
+    OrdersCreateAttachment::Ended(ended) => tracing::info!("{ended:?}"),
+}
 
 // broadcast
-let mut branches = quotes.quote_all(req).branches().await?;   // Stream<Item = BranchResult<QuoteResponse, QuoteError>>
-let all = quotes.quote_all(req).collect().await?;             // Collected { outcome, branches: Vec<…> }
+let notices = NoticesClient::new(&ostrel);
+let branches = notices.announce(pb::Total::default()).branches().await?; // Stream<Item = NoticesAnnounceBranch>, one as each ends
+tracing::info!("{}", branches.call_id());
+let all = notices.announce(pb::Total::default()).collect().await?; // NoticesAnnounceCollected: outcome() and branches(); the error of a call decided without a response keeps its branches
+tracing::info!("{} branches", all.branches().len());
 
 // progress of any call
-let r = orders.export(req).on_progress(|report| println!("{:?}", report.percent())).await;
+let res = orders
+    .create(pb::CreateOrderRequest::default())
+    .on_progress(|report| tracing::info!("{:?}", report.percent()))
+    .await;
+tracing::info!("{}", res.is_ok());
+```
 
+The streaming calls of the caller API [SD]: the Rust SDK implements them with streaming (the next milestone), and the block is not compiled until then.
+```rust
 // request-stream
 let mut s = orders.watch(req).await?;              // impl Stream<Item = Result<OrderEvent, _>>; credits granted as consumed
 // stream-request / channel
@@ -86,51 +107,84 @@ Python 3.10+: asyncio API (`await orders.create(req, on_behalf_of=…)`), async 
 Generated clients build their op ids and content hashes with `ostrel_proto::op_id!` and `ostrel_proto::content_hash!` (Rust), which refuse an invalid literal at build time.
 
 - Every call has `on_progress(..)`, handing the responder's reports to the function given ([ADR 0153](../adr/0153-a-call-of-a-generated-client-hands-the-reports-of-its-responder-to-the-function-its-caller-gives.md)). A Broadcast op's call has `branches()` and `collect()` and no `.await` of its own ([ADR 0154](../adr/0154-a-broadcast-caller-reads-branches-as-a-stream-and-collects-the-decided-call-as-a-result-that-keeps-the-branches.md)).
+- Every call that is not a Broadcast has `start()`, which answers once Ostrel accepted the call with a handle typed as the awaited call is: `call_id()`, `result()`, `cancel(reason)` and `detach()`. The client has `attach_<op>(call_id)` for each such op, which answers with the handle of the running call or with how it had already ended; it is a method of the op, not a generic of the response type, because the errors an op declares belong to the op. [SD] Each `attach_<op>` names its op in the attach, so a node refuses a call of another op (`IDEMPOTENCY_CONFLICT` / `ATTACH_OP_MISMATCH`, `executed` `NO`, [§17.4](17-cancellation-detach-attach.md)) before any result of it reaches the stub, and the refusal is the failure the caller gets; the untyped `Client::attach` names none, and `Client::attach_expecting` names the op it is given.
 - One method per op; request-response methods return the typed response or `CallError<OpError>` where `OpError` is the union of declared errors.
 - **Idempotency**: for `key_field` ops, the stub validates the field is present/non-empty before sending (local `INVALID_ARGUMENT` otherwise). For `key_header` ops with `AT_LEAST_ONCE`, the stub requires either an explicit `.idempotency_key(..)` or auto-generates a UUIDv4 per logical call (reused on SDK resubmission).
 - `TARGETED` ops expose `.target_group(..)` (omitted when the op's policy defines `target`).
 - Deprecated ops are annotated (`#[deprecated]`, `@Deprecated`, JSDoc `@deprecated`, `warnings.warn`).
-- Each generated module embeds the canonical descriptor set and its hash ([§9.2](09-registry.md)) for responder registration, and declares its required runtime version range; the runtime checks it at load/startup and fails fast on mismatch.
+- Each generated module embeds the canonical descriptor set and its hash ([§9.2](09-registry.md)) for responder registration, and declares its required runtime version range; the build of the generated code checks it against the runtime it links and fails on mismatch.
 
 ## 30.7 Responder API
 
-Rust:
+Rust (the text of `crates/ostrel-sdk/examples/responder_api.rs`, which the build compiles):
 ```rust
-struct MyOrders { db: Db }
+struct MyQuotes {
+    stock: Prices,
+}
 
-impl OrdersHandler for MyOrders {
-    async fn create(&self, ctx: Ctx, req: CreateOrderRequest) -> Result<CreateOrderResponse, HandlerError<CreateError>> {
+impl QuotesHandler for MyQuotes {
+    async fn create(
+        &self,
+        ctx: Ctx,
+        request: pb::Quote,
+    ) -> Result<pb::QuoteResponse, HandlerError<QuotesCreateError>> {
         // ctx.call_id(), ctx.attempt(), ctx.idempotency_key(), ctx.deadline(),
         // ctx.client(), ctx.user(), ctx.tenant(), ctx.metadata(), ctx.forwarded_token(),
         // ctx.attempt_deadline(), ctx.declared_errors()
-        if self.db.exists(&req.order_id).await? { return Err(CreateError::OrderAlreadyExists(..).into()); }
-        …
-    }
-    async fn export(&self, ctx: Ctx, req: ExportRequest) -> Result<ExportResponse, HandlerError<ExportError>> {
-        for (i, chunk) in work.enumerate() {
-            if ctx.is_cancelled() { return Err(ctx.cancelled_error()); }   // reports CANCELLED when the node asked for the cancel
-            ctx.progress(Some(pct(i)), "exporting");                       // counts for progress_interval
-            …
+        tracing::info!("attempt {:?} of {}", ctx.attempt(), ctx.call_id());
+        let available = self.stock.available().await?;
+        if request.line.is_some_and(|line| line.quantity > available) {
+            return Err(
+                QuotesCreateError::InsufficientStock(pb::InsufficientStock::default()).into(),
+            );
         }
+        Ok(pb::QuoteResponse::default())
     }
-    async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), HandlerError<WatchError>> {
-        while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
-        Ok(())
+
+    async fn price(
+        &self,
+        ctx: Ctx,
+        _line: pb::quote::Line,
+    ) -> Result<pb::QuoteResponse, HandlerError<QuotesPriceError>> {
+        for step in 0..10u8 {
+            if ctx.is_cancelled() {
+                return Err(ctx.cancelled_error()); // reports CANCELLED when the node asked for the cancel
+            }
+            ctx.progress(Some(step * 10), "pricing"); // counts for progress_interval
+            self.stock.available().await?;
+        }
+        Ok(pb::QuoteResponse::default())
     }
 }
 
-ostrel.serve(MyOrders { db })
+ostrel
+    .serve(
+        MyQuotes {
+            stock: Prices { stock: 8 },
+        }
+        .handlers(),
+    )
     .group("billing")
-    .only(&[Orders::CREATE, Orders::EXPORT])     // optional subset
+    .only(&[Quotes::CREATE, Quotes::PRICE]) // optional subset
     .capacity(8)
     .drain_timeout(Duration::from_secs(60))
     .label("zone", "eu-west-1a")
-    .run().await?;
+    .run()
+    .await?;
+```
+
+
+The streaming handler of the responder API [SD]: the Rust SDK implements it with streaming (the next milestone), and the block is not compiled until then.
+```rust
+async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), HandlerError<WatchError>> {
+    while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
+    Ok(())
+}
 ```
 
 - Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable and `.with_message(..)` carries a message the caller reads; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
 - Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`. A handler that stops returns `ctx.cancelled_error()`: sent as a cancel ack when the node asked for the cancel (before or after the handler returned), held when only the runtime stopped the handler for the deadline (the attempt stays in flight, its lease renewed and its capacity slot kept, until the node asks it to stop, when the ack is sent, or says it is gone, when it is dropped; the node's own deadline ends the call `DEADLINE_EXCEEDED`), and sent as it is when nothing stopped the attempt (the node ends that call `RESPONDER_FAILED/UNREQUESTED_CANCEL`) [SD].
-- Heartbeats are automatic; `ctx.progress` is explicit.
+- Heartbeats are automatic; `ctx.progress` is explicit and has no result: a report the node would refuse (a percentage over 100, a message over 256 characters) is dropped, and the first of an invocation is logged [SD]. In Rust a handler returns with `?` on the errors of its own work, which end the call `RESPONDER_FAILED`; the op's declared error is built from a value of its union with `.into()` or `?`, and no other error becomes one. `ostrel.serve(MyQuotes { .. }.handlers())` takes the result of making the handlers, and `run` answers the error of the making.
 - A program that serves several contracts declares one registration per contract on the same builder (`.and_serve(handlers)`); the settings that follow narrow that registration, and all of them share the one Session [SD].
 - A responder routes an invocation by the `reg_id` it names, so one op may be served by two registrations of one program (two groups, or two capacities); an invocation whose `reg_id` the responder does not hold, or that is no id, fails that attempt `RESPONDER_FAILED` and leaves the Session open [SD].
 - `Serve::ready()` gives a signal the program awaits (`ready.wait().await`) while the responder runs: it completes once the node accepted every registration, and fails with the error that ended the responder when it ended first, among them the node's refusal of a registration [SD].

@@ -13,8 +13,10 @@ listeners:
 
 /// A config with no structural violations; tests change one thing in it.
 pub(crate) fn valid_config() -> ClusterConfig {
-    parse_with("control:\n  public_url: https://ostrel.example.com\n")
-        .expect("valid config must parse")
+    parse_with(
+        "control:\n  public_url: https://ostrel.example.com\nauth:\n  client:\n    issuer: https://ostrel.example.com\n    signing_keys_env: OSTREL_SIGNING_KEYS\n",
+    )
+    .expect("valid config must parse")
 }
 
 /// The violations of `config` as `(key, kind)` pairs, in reporting order; empty when it is valid.

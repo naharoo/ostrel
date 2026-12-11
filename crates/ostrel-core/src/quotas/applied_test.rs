@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use ostrel_auth::cel::{
-    Attributes, CelEnvironment, ClientIdentity, CompiledExpression, RequestSchema, Variables,
+    AnonymousCallerKey, Attributes, CelEnvironment, ClientIdentity, CompiledExpression,
+    RequestSchema, Variables,
 };
 use ostrel_backend::types::{QuotaCheck, quota_key_hash};
 use ostrel_config::CelExpression;
@@ -466,4 +467,70 @@ mod hash_domains {
             prop_assert_eq!(a == b, applied(&a).key_hash() == applied(&b).key_hash());
         }
     }
+}
+
+fn nobody() -> Caller {
+    caller("", "")
+}
+
+#[test]
+fn a_key_that_computes_to_nothing_for_a_caller_nobody_identified_is_what_the_warning_says_it_is() {
+    for key in [
+        "client.id",
+        "tenant",
+        "has(user.subject) ? user.subject : client.id",
+    ] {
+        assert_eq!(
+            cel_compiler().anonymous_caller_key(key),
+            AnonymousCallerKey::LeftOut,
+            "key `{key}`"
+        );
+        assert_eq!(
+            resolve(&[rate("q", key)], &nobody()),
+            Ok(Vec::new()),
+            "key `{key}`"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_cannot_be_computed_for_a_caller_nobody_identified_is_what_the_warning_says_it_is() {
+    for key in [
+        "user.subject",
+        "client.labels.team",
+        "client.id + '/' + user.subject",
+    ] {
+        assert_eq!(
+            cel_compiler().anonymous_caller_key(key),
+            AnonymousCallerKey::Rejected,
+            "key `{key}`"
+        );
+        assert!(
+            matches!(
+                resolve(&[rate("q", key)], &nobody()),
+                Err(Rejection::QuotaKeyUnresolved(_))
+            ),
+            "key `{key}`"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_computes_to_something_for_a_caller_nobody_identified_is_what_the_warning_says_it_is()
+{
+    let key = "has(user.subject) ? user.subject : 'anonymous'";
+    assert_eq!(
+        cel_compiler().anonymous_caller_key(key),
+        AnonymousCallerKey::Applied
+    );
+
+    let applied = resolve(&[rate("q", key)], &nobody()).unwrap();
+
+    assert_eq!(
+        applied
+            .iter()
+            .map(|quota| quota.key.as_str())
+            .collect::<Vec<_>>(),
+        ["anonymous"]
+    );
 }

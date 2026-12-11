@@ -58,7 +58,7 @@ async fn every_call_ends_ok_once_through_three_nodes_restarted_one_at_a_time_and
         responders.point_at(vec![cluster.data_address(node)]);
         let mut responder = cluster.responder_at(&responders.endpoint(), "warehouse", 4)?;
         let caller = cluster.client_of(&callers.endpoint()).await?;
-        cluster.until_serving(&caller).await?;
+        responder.until_ready(GRACE).await?;
 
         let gate = format!("held-{node}");
         let mut keyed: Vec<(String, CallHandle)> = Vec::new();

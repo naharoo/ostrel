@@ -38,6 +38,7 @@ fn running() -> CallLookup {
             progress: None,
             pending_outcome: None,
             pending_branches: Vec::new(),
+            attempts: 0,
         },
     }
 }

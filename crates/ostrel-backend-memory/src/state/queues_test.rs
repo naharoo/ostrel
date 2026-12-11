@@ -278,7 +278,12 @@ fn round(
         session: &session,
         now: ts(0),
     };
-    queues.take_round(&taker, room, admits)
+    queues.take_round(
+        &mut Sweep::begin(Positions::default()),
+        &taker,
+        room,
+        admits,
+    )
 }
 
 #[test]
@@ -418,4 +423,177 @@ fn an_unassigned_invocation_that_allows_no_group_is_taken_by_none() {
     );
 
     assert_eq!(taken, Vec::new());
+}
+
+/// Takes two rounds from one sweep of the queues of `ops` in the group `default`: `first` admits what the first
+/// round may take, `later` what the second may.
+fn two_rounds(
+    queues: &mut QueuesState,
+    ops: &[OpId],
+    room: usize,
+    start: Positions,
+    later: impl Fn(&OpId, &AttemptRef) -> bool,
+) -> (
+    Vec<QueuedInvocation>,
+    Vec<QueuedInvocation>,
+    Option<Positions>,
+) {
+    let session = session();
+    let default = group("default");
+    let taker = Taker {
+        ops,
+        group: &default,
+        session: &session,
+        now: ts(0),
+    };
+    let mut sweep = Sweep::begin(start);
+    let first = queues.take_round(&mut sweep, &taker, room, |_, _| true);
+    let second = queues.take_round(&mut sweep, &taker, room, later);
+    (first, second, sweep.finish())
+}
+
+/// Three ops, one entry each of the first two queues and `behind` of the third, enqueued in that order.
+fn three_ops(queues: &mut QueuesState, behind: usize) -> [OpId; 3] {
+    let ops = [create(), ship(), op("acme.orders.v1.Orders/Amend")];
+    let mut order = vec![(&ops[0], "default"), (&ops[1], "default")];
+    order.extend(std::iter::repeat_n((&ops[2], "default"), behind));
+    enqueued(queues, &order);
+    ops
+}
+
+#[test]
+fn a_retained_head_that_is_no_longer_admitted_is_counted_as_passed_with_the_entries_behind_it() {
+    let mut queues = QueuesState::default();
+    let ops = three_ops(&mut queues, 257);
+
+    let (first, second, positions) =
+        two_rounds(&mut queues, &ops, 2, Positions::default(), |op, _| {
+            *op != ops[2]
+        });
+
+    assert_eq!(
+        (first.len(), second.len()),
+        (2, 0),
+        "two heads are taken, the third stays retained and is then refused"
+    );
+    let mut expected = BTreeMap::new();
+    for op in &ops {
+        expected.insert(
+            (op.clone(), Place::Group(group("default"))),
+            Position::Ended,
+        );
+        expected.insert((op.clone(), Place::Unassigned), Position::Ended);
+    }
+    expected.insert(
+        (ops[2].clone(), Place::Group(group("default"))),
+        Position::After(258),
+    );
+    assert_eq!(
+        positions,
+        Some(Positions(expected)),
+        "the retained head and 255 entries are passed, 256 in all, the next is left for the next claim, and the \
+         queues read to their end are recorded as ended"
+    );
+}
+
+#[test]
+fn a_retained_head_that_is_no_longer_admitted_does_not_stop_a_queue_that_ends_exactly_at_the_bound()
+{
+    let mut queues = QueuesState::default();
+    let ops = three_ops(&mut queues, 256);
+
+    let (_, second, positions) = two_rounds(&mut queues, &ops, 2, Positions::default(), |op, _| {
+        *op != ops[2]
+    });
+
+    assert_eq!(
+        (second, positions),
+        (Vec::new(), None),
+        "256 passed is the bound and no more: the claim has not stopped"
+    );
+}
+
+#[test]
+fn a_claim_that_goes_on_from_a_position_reads_only_the_entries_after_it() {
+    let mut queues = QueuesState::default();
+    let create = create();
+    let added = enqueued(
+        &mut queues,
+        &[
+            (&create, "default"),
+            (&create, "default"),
+            (&create, "default"),
+        ],
+    );
+    let key = (create.clone(), Place::Group(group("default")));
+    let start = Positions(BTreeMap::from([(key, Position::After(1))]));
+
+    let (first, _, positions) = two_rounds(&mut queues, &[create], 1, start, |_, _| true);
+
+    assert_eq!(
+        (first, positions),
+        (vec![added[1].clone()], None),
+        "the entry of the position and what is before it are not read"
+    );
+}
+
+#[test]
+fn a_queue_a_continuation_says_ended_is_not_read_again() {
+    let mut queues = QueuesState::default();
+    let create = create();
+    let added = enqueued(&mut queues, &[(&create, "default")]);
+    let key = (create.clone(), Place::Group(group("default")));
+    let start = Positions(BTreeMap::from([(key, Position::Ended)]));
+
+    let (first, second, positions) = two_rounds(&mut queues, &[create], 1, start, |_, _| true);
+
+    assert_eq!(
+        (first, second, positions),
+        (Vec::new(), Vec::new(), None),
+        "{added:?} stays queued for the next claim that starts at the head"
+    );
+}
+
+#[test]
+fn a_claim_that_stops_keeps_the_position_it_was_given_for_a_queue_it_did_not_read() {
+    let mut queues = QueuesState::default();
+    let ops = [create(), ship()];
+    enqueued(&mut queues, &[(&ops[0], "default")]);
+    enqueued(&mut queues, &vec![(&ops[1], "default"); 258]);
+    let unread = (op("acme.orders.v1.Orders/Cancel"), Place::Unassigned);
+    let start = Positions(BTreeMap::from([(unread.clone(), Position::After(9))]));
+
+    let (_, _, positions) = two_rounds(&mut queues, &ops, 1, start, |op, _| *op != ops[1]);
+
+    let kept = positions.map(|positions| positions.0.get(&unread).copied());
+    assert_eq!(kept, Some(Some(Position::After(9))));
+}
+
+#[test]
+fn positions_are_served_by_a_registration_only_for_queues_of_its_ops_in_its_group_or_unassigned() {
+    let registration = crate::state::test_support::registration("s1", "blue", &[ship()]);
+    let amend = op("acme.orders.v1.Orders/Amend");
+    let positions = |queues: &[(&OpId, Place)]| {
+        Positions(
+            queues
+                .iter()
+                .map(|(op, place)| (((*op).clone(), place.clone()), Position::Ended))
+                .collect(),
+        )
+    };
+    let blue = || Place::Group(group("blue"));
+
+    let served = positions(&[(&ship(), blue()), (&ship(), Place::Unassigned)]);
+    let other_group = positions(&[(&ship(), blue()), (&ship(), Place::Group(group("green")))]);
+    let other_op = positions(&[(&ship(), Place::Unassigned), (&amend, Place::Unassigned)]);
+
+    assert_eq!(
+        (
+            served.are_served_by(&registration),
+            Positions::default().are_served_by(&registration),
+            other_group.are_served_by(&registration),
+            other_op.are_served_by(&registration),
+        ),
+        (true, true, false, false)
+    );
 }

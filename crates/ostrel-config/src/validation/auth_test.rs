@@ -1,9 +1,11 @@
 use crate::test_support::{parse_section, valid_config, violation, violations};
-use crate::{AuthConfig, ClusterConfig, ViolationKind};
+use crate::{AuthConfig, ClusterConfig, ViolationKind, token_limit_violations};
 
 fn with_auth(yaml: &str) -> ClusterConfig {
     let mut config = valid_config();
+    let client = config.auth.client.take();
     config.auth = parse_section::<AuthConfig>(yaml);
+    config.auth.client = config.auth.client.or(client);
     config
 }
 
@@ -159,5 +161,144 @@ control:
             ),
         ]
         .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}
+
+fn with_token_limits(rate: u32, burst: u32) -> ClusterConfig {
+    with_auth(&format!(
+        "{CLIENT_AUTH}  token_rate_per_second: {rate}\n  token_burst: {burst}\n"
+    ))
+}
+
+#[test]
+fn rejects_a_token_endpoint_limit_of_zero() {
+    assert_eq!(
+        violations(&with_token_limits(0, 0)),
+        [
+            (
+                "auth.client.token_rate_per_second",
+                ViolationKind::NotPositive
+            ),
+            ("auth.client.token_burst", ViolationKind::NotPositive),
+        ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}
+
+#[test]
+fn rejects_a_token_endpoint_rate_a_node_cannot_space_by_a_microsecond() {
+    assert_eq!(
+        violations(&with_token_limits(1_000_001, 1)),
+        violation(
+            "auth.client.token_rate_per_second",
+            ViolationKind::TooLarge { limit: 1_000_000 }
+        )
+    );
+}
+
+#[test]
+fn accepts_the_smallest_and_the_largest_token_endpoint_limits() {
+    assert_eq!(violations(&with_token_limits(1, 1)), []);
+    assert_eq!(violations(&with_token_limits(1, 60)), []);
+    assert_eq!(violations(&with_token_limits(1_000_000, 10_000)), []);
+}
+
+#[test]
+fn rejects_a_token_burst_of_more_than_a_minute_of_the_rate() {
+    for (rate, burst, ceiling) in [(1, 61, 60), (100, 6_001, 6_000), (166, 9_961, 9_960)] {
+        assert_eq!(
+            violations(&with_token_limits(rate, burst)),
+            violation(
+                "auth.client.token_burst",
+                ViolationKind::TooLarge { limit: ceiling }
+            ),
+            "rate {rate} burst {burst}"
+        );
+    }
+}
+
+#[test]
+fn rejects_a_token_burst_over_ten_thousand_whatever_the_rate() {
+    for rate in [167, 1_000_000] {
+        assert_eq!(
+            violations(&with_token_limits(rate, 10_001)),
+            violation(
+                "auth.client.token_burst",
+                ViolationKind::TooLarge { limit: 10_000 }
+            ),
+            "rate {rate}"
+        );
+    }
+    assert_eq!(
+        violations(&with_token_limits(1_000_000, u32::MAX)),
+        violation(
+            "auth.client.token_burst",
+            ViolationKind::TooLarge { limit: 10_000 }
+        )
+    );
+}
+
+#[test]
+fn a_rate_over_the_ceiling_and_a_burst_over_its_ceiling_are_both_reported() {
+    assert_eq!(
+        violations(&with_token_limits(1_000_001, 10_001)),
+        [
+            (
+                "auth.client.token_rate_per_second",
+                ViolationKind::TooLarge { limit: 1_000_000 }
+            ),
+            (
+                "auth.client.token_burst",
+                ViolationKind::TooLarge { limit: 10_000 }
+            ),
+        ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}
+
+#[test]
+fn a_zero_rate_reports_the_rate_and_judges_the_burst_by_the_ceiling_alone() {
+    assert_eq!(
+        violations(&with_token_limits(0, 10_001)),
+        [
+            (
+                "auth.client.token_rate_per_second",
+                ViolationKind::NotPositive
+            ),
+            (
+                "auth.client.token_burst",
+                ViolationKind::TooLarge { limit: 10_000 }
+            ),
+        ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}
+
+#[test]
+fn the_shared_rule_reports_what_validation_reports() {
+    let reported = token_limit_violations(1_000_001, 0)
+        .iter()
+        .map(|violation| (violation.key().to_owned(), violation.kind().clone()))
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        reported,
+        [
+            (
+                "auth.client.token_rate_per_second",
+                ViolationKind::TooLarge { limit: 1_000_000 }
+            ),
+            ("auth.client.token_burst", ViolationKind::NotPositive),
+        ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+    assert_eq!(token_limit_violations(20, 40), []);
+}
+
+#[test]
+fn the_message_of_a_rate_over_the_ceiling_names_the_ceiling() {
+    assert_eq!(
+        ViolationKind::TooLarge { limit: 1_000_000 }.to_string(),
+        "must be at most 1000000"
     );
 }

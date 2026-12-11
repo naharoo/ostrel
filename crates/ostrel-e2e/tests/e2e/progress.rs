@@ -25,7 +25,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     Progress as WireProgress, Result as WireResult, attempt_state, invoke_client_frame,
     invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,
 };
-use ostrel_sdk::{CallHandle, CallTimeout, Completion};
+use ostrel_sdk::{CallHandle, Completion};
 use ostrel_testkit::billing_contract::{self, Invoices};
 use ostrel_testkit::broadcast_contract::Notices;
 use ostrel_testkit::example_contract::{Orders, OrdersClient, pb as orders_pb};
@@ -244,7 +244,7 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
     let cluster = cluster_with(cluster_options).await?;
     let stalled = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    stalled.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelledOnFirstAttempt("never".to_owned()).order_id("silent");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
@@ -271,7 +271,9 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
     .await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;
     let started_while_waiting = serving.settled_count(&started).await?;
-    cluster.advance_clock(FIRST_BACKOFF).await?;
+    cluster
+        .advance_clock_once_reapers_sleep(ExpiryKind::RetryDue, FIRST_BACKOFF)
+        .await?;
     serving.event("the retry starting", &started, GRACE).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -431,7 +433,7 @@ async fn a_responder_that_reports_progress_is_not_stopped_though_it_outlives_the
     let cluster = cluster_with(asking_for_progress()).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = reporting_when_released().order_id("reporting");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -477,7 +479,7 @@ async fn a_responder_that_reports_no_progress_is_stopped_and_its_call_ends_progr
     let cluster = cluster_with(asking_for_progress()).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("never".to_owned()).order_id("silent");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -607,6 +609,31 @@ async fn a_report_a_responder_makes_reaches_a_caller_that_lists_progress_and_sho
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_lists_progress_reads_the_time_the_clock_had_when_each_report_was_recorded_and_an_equal_report_made_later_is_sent_again()
+-> Test {
+    let cluster = cluster_with(asking_for_progress()).await?;
+    let (mut session, attempt, mut caller, _call_id) = reported_call(&cluster, "progress").await?;
+
+    cluster.advance_clock(TWO_MINUTES).await?;
+    let first_at = cluster.clock_now()?;
+    heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
+    let first = next_progress(&mut caller).await?;
+    cluster.advance_clock(PAST_THE_PROGRESS_WINDOW).await?;
+    let second_at = cluster.clock_now()?;
+    heartbeat_reporting_progress(&mut session, &attempt, 40).await?;
+    let second = next_progress(&mut caller).await?;
+
+    assert_eq!(first.at, Some(prost_types::Timestamp::from(first_at)));
+    assert_eq!(second.at, Some(prost_types::Timestamp::from(second_at)));
+    assert_eq!(
+        (second.percent, second.message.as_str()),
+        (first.percent, first.message.as_str()),
+        "the two reports are equal in everything but their time"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_frames_a_caller_is_sent_for_reports_made_in_quick_succession_are_some_of_them_in_order_and_the_last_is_the_last_report()
 -> Test {
     let cluster = cluster_with(asking_for_progress()).await?;
@@ -708,12 +735,8 @@ async fn a_caller_that_does_not_list_progress_is_sent_none_while_one_that_lists_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_lists_progress_is_sent_the_reports_of_two_groups_of_a_broadcast_in_the_order_they_were_made()
 -> Test {
-    let (cluster, mut responders) = cluster_of_groups_with(
-        asking_for_progress_on(3),
-        &["east", "north"],
-        Notices::ANNOUNCE,
-    )
-    .await?;
+    let (cluster, mut responders) =
+        cluster_of_groups_with(asking_for_progress_on(3), &["east", "north"]).await?;
     let notice = Behaviour::by_group(
         "progress-of-two-groups",
         &[
@@ -763,7 +786,7 @@ async fn a_generated_client_is_handed_the_reports_of_its_handler_in_the_order_th
     let cluster = cluster_with(asking_for_progress()).await?;
     let mut responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::ReportsTwice {
         first: "first".to_owned(),
         second: "second".to_owned(),
@@ -777,7 +800,7 @@ async fn a_generated_client_is_handed_the_reports_of_its_handler_in_the_order_th
             sku: "A-1".to_owned(),
             quantity: 1,
         })
-        .timeout(CallTimeout::try_from(LONGEST_CALL)?)
+        .timeout(LONGEST_CALL)
         .on_progress(move |report| drop(reports.send(report)));
     let call = tokio::spawn(async move { call.await });
     responder

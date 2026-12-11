@@ -11,7 +11,6 @@ use ostrel_proto::ostrel::gateway::v1::{
     AttachHeader, BranchResult as BranchFrame, CancelRequest, GetCallRequest, KeySelector,
     cancel_request,
 };
-use tonic::Code;
 
 use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
@@ -23,8 +22,9 @@ use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
-use crate::responder::handlers::Handlers;
+use crate::responder::handlers::IntoHandlers;
 use crate::responder::serve::Serve;
+use crate::rpc_code::RpcCode;
 use crate::snapshot::CallSnapshot;
 use crate::token::{ClientTokens, TokenError};
 use crate::transport::{ConnectError, Connection};
@@ -59,6 +59,7 @@ pub struct Client {
 
 /// Why a client cannot be built.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ClientError {
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -132,6 +133,7 @@ impl Joined {
 
 /// Whether a status read asks for the result a finished call kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StatusRead {
     StateOnly,
     WithResult,
@@ -191,7 +193,7 @@ impl Client {
 
     /// A responder of `handlers`, which serves them once it is told how and runs. It needs a group and a
     /// capacity; everything else narrows what a node sends it.
-    pub fn serve(&self, handlers: Handlers) -> Serve {
+    pub fn serve(&self, handlers: impl IntoHandlers) -> Serve {
         Serve::new(Arc::clone(&self.gateway), handlers)
     }
 
@@ -200,9 +202,11 @@ impl Client {
     /// A call whose stream closed before Ostrel accepted it, or that a draining node moved, is submitted again
     /// with the same key if the contract marks it as keyed (naming a key does not), so the node attaches the
     /// submission to the call it may have admitted: at most `SUBMISSIONS` submissions in all, and only while
-    /// the caller's timeout leaves room. Any other call is **never submitted again**: a second submission
-    /// could run the caller's op twice. The failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the
-    /// caller decides.
+    /// the caller's timeout leaves room. Any other call is **never submitted again** (a request proved never
+    /// written, below, is not a submission): a second submission could run the caller's op twice. The failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the
+    /// caller decides. A request proved never written (the connection could not be made, or the node reset its
+    /// stream `REFUSED_STREAM`) is sent once more on a connection of its own whatever the call is, and that sending
+    /// counts toward none of the `SUBMISSIONS`, and a token the gateway refused is renewed once in a submission: a submission is sent at most three times, a keyed call at most three times `SUBMISSIONS`.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
         self.start_following(call, Following::Result).await
     }
@@ -232,8 +236,7 @@ impl Client {
     }
 
     async fn open(&self, call: Call, following: Following) -> Result<Conversation, Failure> {
-        self.gateway
-            .invoke(call.header(), following)
+        Box::pin(self.gateway.invoke(call.header(), following))
             .await
             .map_err(|failed| Failure::interrupted(failed.before_accepted()))
     }
@@ -362,7 +365,7 @@ impl Client {
         call_id: CallId,
         timeout: Option<CallTimeout>,
     ) -> Result<BroadcastAttachment, Failure> {
-        self.attach_following(call_id, timeout, Following::Branches)
+        self.attach_following(call_id, None, timeout, Following::Branches)
             .await?
             .into_broadcast()
     }
@@ -393,7 +396,20 @@ impl Client {
         call_id: CallId,
         timeout: Option<CallTimeout>,
     ) -> Result<Attachment, Failure> {
-        self.attach_following(call_id, timeout, Following::Result)
+        self.attach_following(call_id, None, timeout, Following::Result)
+            .await
+            .map(Joined::into_attachment)
+    }
+
+    /// Attaches to a call that must be of `op`: a node answers a call of any other op with a refusal naming
+    /// both ops, so the caller never reads another op's result as this op's.
+    pub async fn attach_expecting(
+        &self,
+        op: &OpId,
+        call_id: CallId,
+        timeout: Option<CallTimeout>,
+    ) -> Result<Attachment, Failure> {
+        self.attach_following(call_id, Some(op), timeout, Following::Result)
             .await
             .map(Joined::into_attachment)
     }
@@ -401,6 +417,7 @@ impl Client {
     async fn attach_following(
         &self,
         call_id: CallId,
+        expected_op: Option<&OpId>,
         timeout: Option<CallTimeout>,
         following: Following,
     ) -> Result<Joined, Failure> {
@@ -412,6 +429,7 @@ impl Client {
                     timeout: timeout.map(CallTimeout::into_wire),
                     trace: None,
                     on_behalf_of: String::new(),
+                    expected_op: expected_op.map_or_default(ToString::to_string),
                 },
                 following,
             )
@@ -607,33 +625,9 @@ fn broke_before_acceptance(failure: &Failure) -> bool {
             // The silence that ends a stream outlasts the window of resubmission, so a resubmission would
             // always be written past it.
             StreamBroken::Silent { .. } => false,
-            StreamBroken::Rpc { code, .. } => resubmits_after(*code),
+            StreamBroken::Rpc { code, .. } => *code == RpcCode::Unavailable,
         },
         _other => false,
-    }
-}
-
-/// Whether an rpc the gateway refused with `code` may have reached a node that admitted the call: only
-/// `UNAVAILABLE`, which says no node answered. Every other status is an answer and reaches the caller.
-fn resubmits_after(code: Code) -> bool {
-    match code {
-        Code::Unavailable => true,
-        Code::Ok
-        | Code::Cancelled
-        | Code::Unknown
-        | Code::InvalidArgument
-        | Code::DeadlineExceeded
-        | Code::NotFound
-        | Code::AlreadyExists
-        | Code::PermissionDenied
-        | Code::ResourceExhausted
-        | Code::FailedPrecondition
-        | Code::Aborted
-        | Code::OutOfRange
-        | Code::Unimplemented
-        | Code::Internal
-        | Code::DataLoss
-        | Code::Unauthenticated => false,
     }
 }
 

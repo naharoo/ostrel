@@ -162,6 +162,54 @@ impl Redis {
         Ok(keys)
     }
 
+    /// The channels that match `pattern` and have a subscriber now, sorted: a node's subscription to the channel
+    /// of a call shows here once Redis has it.
+    pub async fn subscribed_channels(
+        &self,
+        pattern: &str,
+    ) -> Result<Vec<String>, RedisUnavailable> {
+        let mut listed = self
+            .container
+            .exec(ExecCommand::new([
+                self.server.cli(),
+                "PUBSUB",
+                "CHANNELS",
+                pattern,
+            ]))
+            .await?;
+        let stdout = listed.stdout_to_vec().await?;
+        let mut channels: Vec<String> = String::from_utf8_lossy(&stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        channels.sort();
+        Ok(channels)
+    }
+
+    /// Publishes `payload` `times` times on the Redis channel `channel`, in one command, and answers once Redis
+    /// has published them all: every subscriber was sent them by then.
+    pub async fn publish_repeatedly(
+        &self,
+        channel: &str,
+        payload: &str,
+        times: u32,
+    ) -> Result<(), RedisUnavailable> {
+        let mut published = self
+            .container
+            .exec(ExecCommand::new([
+                self.server.cli(),
+                "EVAL",
+                "for _ = 1, tonumber(ARGV[2]) do redis.call('PUBLISH', KEYS[1], ARGV[1]) end return 0",
+                "1",
+                channel,
+                payload,
+                &times.to_string(),
+            ]))
+            .await?;
+        published.stdout_to_vec().await?;
+        Ok(())
+    }
+
     /// The names of the groups with a registration that serves `op`, which the cluster has not yet seen
     /// expire.
     pub async fn registered_groups(&self, op: &str) -> Result<Vec<String>, RedisUnavailable> {

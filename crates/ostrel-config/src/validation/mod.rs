@@ -11,6 +11,10 @@ mod observability;
 mod quotas;
 mod timing;
 
+pub use auth::{
+    MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS, MAX_TOKEN_RATE_PER_SECOND, token_limit_violations,
+};
+
 use std::collections::HashMap;
 use std::fmt;
 
@@ -71,6 +75,8 @@ pub enum ViolationKind {
     Empty,
     #[error("must be greater than zero")]
     NotPositive,
+    #[error("must be at most {limit}")]
+    TooLarge { limit: u64 },
     #[error("must be between 0 and 1")]
     NotARatio,
     #[error("must be lowercase")]
@@ -97,6 +103,8 @@ pub enum ViolationKind {
     Required { when: Condition },
     #[error("not allowed when {when}")]
     NotAllowed { when: Condition },
+    #[error("needs the `{section}` section, which the config does not have")]
+    NeedsSection { section: &'static str },
     #[error("label `{label}` is served by no listener")]
     UnservedLabel { label: String },
     #[error("`{name}` names no entry of `{target}`")]
@@ -145,6 +153,7 @@ impl ClusterConfig {
         timing::check_node(&self.node, &mut report);
         backend::check(&self.backend, &mut report);
         listeners::check_listeners(self, &mut report);
+        listeners::check_client_auth_section(self, &mut report);
         control::check(&self.control, &mut report);
         timing::check_responders(&self.responders, &mut report);
         listeners::check_default_expose(self, &mut report);

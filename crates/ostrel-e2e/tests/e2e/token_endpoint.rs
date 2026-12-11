@@ -1,6 +1,7 @@
 //! A responder whose token endpoint is cut: the Session it holds expires, and a node that ends a renewed one
 //! twice ends the responder.
 
+use ostrel_core::armed_waits::SESSION_CLAIM_LABEL;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::frame_relay::{Direction, FrameRelay, Rpc};
 use ostrel_e2e::proxy::Proxy;
@@ -12,7 +13,23 @@ use crate::tokens::{PAST_THE_EXPIRY, short_lived_tokens_on_a_manual_clock};
 
 /// More renewals than a responder writes in the time its tokens live.
 const RENEWALS_SWALLOWED: usize = 20;
+/// The node the responders of these scenarios connect to.
+const NODE: usize = 1;
 const HELLOS_OF_THE_FIRST_SESSION_AND_THE_ONE_AFTER_THE_CUT: usize = 2;
+
+async fn until_the_first_session_is_confirmed(relay: &FrameRelay) -> Test {
+    relay
+        .until_count(
+            "the responder writing what it writes once the node confirmed its Session",
+            Rpc::Session,
+            Direction::ToNode,
+            "Grant",
+            1,
+            GRACE,
+        )
+        .await?;
+    Ok(())
+}
 
 async fn until_session_ended_unauthenticated(cluster: &Cluster, node: usize) -> Test {
     until(
@@ -48,6 +65,7 @@ async fn a_responder_whose_token_endpoint_is_cut_loses_its_session_at_the_expiry
 
     tokens.point_at(Vec::new());
     tokens.cut_connections();
+    until_the_first_session_is_confirmed(&relay).await?;
     cluster.advance_clock(PAST_THE_EXPIRY).await?;
     until_session_ended_unauthenticated(&cluster, 1).await?;
     tokens.point_at(vec![cluster.data_address(1)]);
@@ -83,12 +101,15 @@ async fn a_node_that_ends_a_renewed_session_unauthenticated_a_second_time_ends_t
     let cluster = cluster_with(short_lived_tokens_on_a_manual_clock(2)?).await?;
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 2)?;
-    let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
 
     for _renewal in 0..RENEWALS_SWALLOWED {
         relay.swallow_next(Rpc::Session, Direction::ToNode, "Reauth")?;
     }
+    until_the_first_session_is_confirmed(&relay).await?;
+    let first_session = cluster
+        .until_every_instance_asleep(NODE, SESSION_CLAIM_LABEL)
+        .await?;
     cluster.advance_clock(PAST_THE_EXPIRY).await?;
     relay
         .until_count(
@@ -99,6 +120,19 @@ async fn a_node_that_ends_a_renewed_session_unauthenticated_a_second_time_ends_t
             2,
             GRACE,
         )
+        .await?;
+    relay
+        .until_count(
+            "the responder writing what it writes on the renewed Session once the node confirmed it",
+            Rpc::Session,
+            Direction::ToNode,
+            "Grant",
+            2,
+            GRACE,
+        )
+        .await?;
+    cluster
+        .until_a_new_instance_asleep(NODE, SESSION_CLAIM_LABEL, &first_session)
         .await?;
     cluster.advance_clock(PAST_THE_EXPIRY).await?;
     let exit = responder.exited_within(GRACE).await?;

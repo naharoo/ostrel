@@ -4,7 +4,7 @@ use std::io::Write as _;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use ostrel_config::LogsConfig;
-use ostrel_core::call_log::{FIELDS, SPAN_NAME, TENANT};
+use ostrel_core::call_log::{FIELDS, REDACTED, SPAN_NAME, TENANT, is_never_logged};
 use ostrel_proto::identifiers::NodeId;
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
@@ -27,30 +27,6 @@ const RESERVED: [&str; 5] = [TS, LEVEL, TARGET, MSG, NODE_ID];
 
 /// The field the `tracing` macros give an event's message.
 const MESSAGE: &str = "message";
-
-/// The words a field name ends in when its value is never logged: a payload, or what authenticates.
-/// A name matches whole, or as its last `_`-separated words, so that `client_secret` is redacted and
-/// `payload_bytes` or `idempotency_key` is not.
-const NEVER_LOGGED: [&str; 9] = [
-    "payload",
-    "token",
-    "secret",
-    "password",
-    "authorization",
-    "bearer",
-    "credentials",
-    "api_key",
-    "private_key",
-];
-
-fn is_never_logged(name: &str) -> bool {
-    NEVER_LOGGED.iter().any(|word| {
-        name.strip_suffix(word)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('_'))
-    })
-}
-
-const REDACTED: &str = "[redacted]";
 
 /// What the node told the logger after it was installed, because the logger is installed before the config
 /// is read and before the node has a name.

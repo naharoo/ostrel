@@ -17,9 +17,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ";
 
 fn config_of(yaml: &str) -> ClusterConfig {
@@ -58,6 +56,18 @@ fn a_config_that_holds_builds_what_the_node_derives_from_it() {
 }
 
 #[test]
+fn a_listener_that_requires_client_auth_without_the_auth_client_section_is_a_problem_with_its_path()
+{
+    let without_section = MINIMAL.replace("    require_client_auth: false\n", "");
+    assert_eq!(
+        problems(&without_section),
+        [
+            "`listeners[0].require_client_auth`: needs the `auth.client` section, which the config does not have"
+        ]
+    );
+}
+
+#[test]
 fn every_structural_violation_is_one_problem_of_its_own() {
     assert_eq!(
         problems(
@@ -67,9 +77,6 @@ cluster:
 backend:
   kind: memory
 listeners: []
-control:
-  ui:
-    enabled: false
 "
         ),
         vec![
@@ -310,9 +317,6 @@ cluster:
 backend:
   kind: memory
 listeners: []
-control:
-  ui:
-    enabled: false
 ",
         ),
         Secrets::Resolve,
@@ -354,9 +358,7 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
+    require_client_auth: false
 ",
         ),
         Secrets::Skip,
@@ -379,4 +381,150 @@ control:
         problem.to_string(),
         "the backend cannot be reached: cannot connect to Redis"
     );
+}
+
+const OPEN_LISTENERS: &str = "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+    expose: [internal]
+  - name: edge-a
+    kind: http
+    bind: 127.0.0.1:7701
+    expose: [public]
+    require_client_auth: false
+  - name: edge-b
+    kind: http
+    bind: 127.0.0.1:7702
+    expose: [public]
+    require_client_auth: false
+auth:
+  client:
+    issuer: https://ostrel.internal.acme.com
+    signing_keys_env: OSTREL_SIGNING_KEYS
+";
+
+fn quota(name: &str, key: &str) -> String {
+    format!(
+        "  - name: {name}\n    ops: [\"acme.*\"]\n    kind: rate\n    key: \"{key}\"\n    rate_per_second: 1\n    burst: 1\n"
+    )
+}
+
+fn warnings(yaml: &str) -> Vec<String> {
+    CheckedConfig::of(config_of(yaml), Secrets::Skip, &nothing())
+        .expect("the config holds")
+        .warnings
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn said(clause: &str, index: usize, quota: &str, listener: &str) -> String {
+    format!(
+        "quotas[{index}].key: QUOTA_KEY_ANONYMOUS: quota `{quota}` {clause}; listener `{listener}` has `require_client_auth: false`"
+    )
+}
+
+const LEFT_OUT: &str = "is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls";
+const REJECTED: &str = "is keyed by who calls: its key cannot be computed for a caller nobody identified, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`";
+const UNDETERMINED: &str = "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call";
+
+fn anonymous(index: usize, quota: &str, listener: &str) -> String {
+    said(LEFT_OUT, index, quota, listener)
+}
+
+#[test]
+fn a_cluster_quota_keyed_by_who_calls_beside_a_listener_that_needs_no_client_auth_is_a_warning_for_each_listener()
+ {
+    let yaml = format!(
+        "{OPEN_LISTENERS}quotas:\n{}",
+        quota("per-client", "client.id")
+    );
+
+    assert_eq!(
+        warnings(&yaml),
+        [
+            anonymous(0, "per-client", "edge-a"),
+            anonymous(0, "per-client", "edge-b")
+        ]
+    );
+}
+
+#[test]
+fn the_warnings_are_in_the_order_of_the_quotas_then_the_listeners() {
+    let yaml = format!(
+        "{OPEN_LISTENERS}quotas:\n{}{}{}",
+        quota("by-tenant", "tenant"),
+        quota("constant", "'all'"),
+        quota("by-user", "user.subject")
+    );
+
+    assert_eq!(
+        warnings(&yaml),
+        [
+            anonymous(0, "by-tenant", "edge-a"),
+            anonymous(0, "by-tenant", "edge-b"),
+            said(REJECTED, 2, "by-user", "edge-a"),
+            said(REJECTED, 2, "by-user", "edge-b"),
+        ]
+    );
+}
+
+#[test]
+fn each_kind_of_key_that_reads_the_caller_says_what_happens_to_a_caller_nobody_identified() {
+    for (key, clause) in [
+        ("client.id", LEFT_OUT),
+        ("tenant", LEFT_OUT),
+        ("has(user.subject) ? user.subject : client.id", LEFT_OUT),
+        ("user.subject", REJECTED),
+        ("client.labels.team", REJECTED),
+        ("client.id + '/' + user.subject", REJECTED),
+        ("client.id + string(now)", UNDETERMINED),
+    ] {
+        let yaml = format!("{OPEN_LISTENERS}quotas:\n{}", quota("q", key));
+
+        assert_eq!(
+            warnings(&yaml),
+            [
+                said(clause, 0, "q", "edge-a"),
+                said(clause, 0, "q", "edge-b")
+            ],
+            "key `{key}`"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_computes_to_something_for_a_caller_nobody_identified_is_no_warning() {
+    let yaml = format!(
+        "{OPEN_LISTENERS}quotas:\n{}",
+        quota("q", "has(user.subject) ? user.subject : 'anonymous'")
+    );
+
+    assert_eq!(warnings(&yaml), Vec::<String>::new());
+}
+
+#[test]
+fn a_key_that_reads_nothing_of_the_caller_is_no_warning() {
+    let yaml = format!("{OPEN_LISTENERS}quotas:\n{}", quota("constant", "'all'"));
+
+    assert_eq!(warnings(&yaml), Vec::<String>::new());
+}
+
+#[test]
+fn a_config_whose_listeners_all_need_client_auth_is_no_warning() {
+    let yaml = OPEN_LISTENERS.replace("    require_client_auth: false\n", "");
+    let yaml = format!("{yaml}quotas:\n{}", quota("per-client", "client.id"));
+
+    assert_eq!(warnings(&yaml), Vec::<String>::new());
+}
+
+#[test]
+fn a_config_without_quotas_is_no_warning() {
+    assert_eq!(warnings(OPEN_LISTENERS), Vec::<String>::new());
 }

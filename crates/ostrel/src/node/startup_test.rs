@@ -22,6 +22,7 @@ const BIND_FAILED: &str = "cannot bind 127.0.0.1:7004: address in use";
 
 struct Cluster {
     backend: FaultyBackend<MemoryBackend>,
+    clock: Arc<ManualClock>,
 }
 
 impl Cluster {
@@ -31,7 +32,8 @@ impl Cluster {
             Ts::try_from(1_800_000_000_000_000).expect("an instant"),
         ));
         Box::leak(Box::new(Self {
-            backend: FaultyBackend::new(MemoryBackend::new(clock as Arc<dyn Clock>)),
+            backend: FaultyBackend::new(MemoryBackend::new(Arc::clone(&clock) as Arc<dyn Clock>)),
+            clock,
         }))
     }
 
@@ -39,6 +41,7 @@ impl Cluster {
         let node_id = NodeId::generate();
         let lease = Box::leak(Box::new(NodeLease::new(
             &self.backend,
+            &*self.clock,
             NodeInfo {
                 node_id,
                 version: "0.1.0".to_owned(),

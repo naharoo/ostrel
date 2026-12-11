@@ -19,7 +19,7 @@ async fn a_responder_that_is_told_to_stop_ends_the_attempt_it_will_not_wait_for_
     let cluster = cluster_serving_contracts(3).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("drain-timeout");
     let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -62,7 +62,7 @@ async fn calls_the_node_claimed_before_it_read_the_drain_still_arrive_and_every_
     let relay = FrameRelay::start(vec![cluster.data_address(1)]).await?;
     let mut responder = cluster.responder_through(&relay.endpoint(), 1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     relay.hold(Rpc::Session, Direction::ToClient);
     let first = Behaviour::Answer.order_id("drain-claimed-1");
     let second = Behaviour::Answer.order_id("drain-claimed-2");

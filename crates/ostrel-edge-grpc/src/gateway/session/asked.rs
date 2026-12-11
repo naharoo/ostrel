@@ -1,7 +1,7 @@
 //! What a client frame of an open Session asks the node for.
 
 use ostrel_core::responders::{
-    AttemptHeartbeat, ProgressReport, RegistrationRequest, ReportedResult,
+    AttemptHeartbeat, ProgressReport, RegistrationRequest, ReportId, ReportedResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
@@ -61,7 +61,10 @@ impl From<ProtocolViolation> for NotAsked {
     }
 }
 
-pub fn asked_of(frame: wire::SessionClientFrame) -> Result<Asked, NotAsked> {
+pub fn asked_of(
+    frame: wire::SessionClientFrame,
+    draw_report_id: &dyn Fn() -> ReportId,
+) -> Result<Asked, NotAsked> {
     match frame.frame {
         Some(Frame::Register(register)) => Ok(Asked::Register {
             reg_ref: register.reg_ref.clone(),
@@ -76,7 +79,7 @@ pub fn asked_of(frame: wire::SessionClientFrame) -> Result<Asked, NotAsked> {
             heartbeat
                 .in_flight
                 .iter()
-                .map(reported_attempt)
+                .map(|attempt| reported_attempt(attempt, draw_report_id))
                 .collect::<Result<_, _>>()?,
         )),
         Some(Frame::Result(reported)) => result(reported),
@@ -113,11 +116,14 @@ fn reg_id(named: &str) -> Result<RegId, ProtocolViolation> {
 
 fn reported_attempt(
     heartbeat: &wire::AttemptHeartbeat,
+    draw_report_id: &dyn Fn() -> ReportId,
 ) -> Result<AttemptHeartbeat, ProtocolViolation> {
     let progress = heartbeat
         .progress
         .as_ref()
-        .map(|progress| ProgressReport::new(progress.percent, progress.message.clone()))
+        .map(|progress| {
+            ProgressReport::new(progress.percent, progress.message.clone(), draw_report_id())
+        })
         .transpose()
         .map_err(ProtocolViolation::NotAProgressReport)?;
     Ok(AttemptHeartbeat {

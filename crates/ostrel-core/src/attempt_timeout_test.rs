@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use crate::dispatch::retry_timers::RetryTimers;
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptResult, CallState, CancelReason, CancelResult, Channel, Event, ExpiryId, ExpiryKind,
@@ -92,6 +93,7 @@ async fn a_timed_out_attempt_the_policy_retries_stops_and_its_call_waits_for_the
     let ended = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -151,6 +153,7 @@ async fn a_timed_out_attempt_is_retried_at_the_time_the_injected_draw_gives() {
     let ended = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &A_QUARTER_SECOND,
     )
@@ -182,6 +185,7 @@ async fn a_timed_out_attempt_the_policy_does_not_retry_stops_with_the_timeout_pe
     let ended = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -229,6 +233,7 @@ async fn a_timed_out_attempt_of_an_at_most_once_call_is_never_retried_even_when_
     let ended = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -268,6 +273,7 @@ async fn the_timeout_of_an_attempt_that_already_ended_acknowledges_its_entry() {
     let ended = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -293,11 +299,16 @@ async fn the_timeout_of_an_attempt_whose_call_is_gone_acknowledges_its_entry_and
     let fixture = CallFixture::running_with(LONG_CALL, retries_the_timeout).await;
     let entry = timeout_entry(&fixture);
     fixture.backend.lose_record(fixture.call_id);
+    let claim = fixture.backend.claimed_by_a_reaper(
+        ExpiryKind::AttemptTimeout,
+        &ExpirySubject::Attempt(fixture.attempt.clone()),
+    );
     fixture.backend.take_calls();
 
     let ended = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
+        &claim,
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -330,6 +341,7 @@ async fn a_timeout_whose_call_cannot_be_read_is_reported_and_keeps_its_entry() {
     let failed = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -362,6 +374,7 @@ async fn a_timeout_entry_the_backend_would_not_acknowledge_is_reported() {
     let failed = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -389,6 +402,7 @@ async fn a_timeout_the_backend_did_not_take_is_reported_and_keeps_its_entry() {
     let failed = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -419,6 +433,7 @@ async fn stopped_for_a_retry() -> CallFixture {
     let stopped = stop_timed_out_attempt(
         &fixture.backend,
         &entry,
+        &crate::test_backend::unclaimed(),
         &fixture.attempt,
         &BackoffDraw::UNIFORM,
     )
@@ -437,6 +452,7 @@ async fn report(fixture: &CallFixture, reported: ReportedResult) -> Result<(), R
         &fixture.attempt,
         reported,
         &BackoffDraw::UNIFORM,
+        &RetryTimers::disconnected(),
     )
     .await
 }
@@ -460,6 +476,7 @@ async fn cancel_as(fixture: &CallFixture, party: &Caller) -> Result<CancelResult
     let defaults = authz_defaults();
     Cancellations::new(
         &fixture.backend,
+        &*fixture.clock,
         CallAuthz::new(&fixture.latest, &cel, &defaults),
     )
     .cancel(party, fixture.call_id, &cancel_reason())
@@ -677,9 +694,15 @@ async fn the_timeout_of_one_branch_attempt_stops_it_and_backs_that_branch_off_al
         .entry_of(ExpiryKind::AttemptTimeout, &attempt)
         .expect("a claimed attempt has a timeout");
 
-    let stopped = stop_timed_out_attempt(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
-        .await
-        .expect("the timeout stops the attempt");
+    let stopped = stop_timed_out_attempt(
+        &fleet.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        &attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the timeout stops the attempt");
 
     assert_eq!(stopped, TimedOutAttempt::StoppedForRetry);
     assert!(
@@ -727,9 +750,15 @@ async fn the_timeout_of_one_branch_attempt_that_nothing_retries_leaves_the_timeo
         .entry_of(ExpiryKind::AttemptTimeout, &attempt)
         .expect("a claimed attempt has a timeout");
 
-    let stopped = stop_timed_out_attempt(&fleet.backend, &entry, &attempt, &BackoffDraw::UNIFORM)
-        .await
-        .expect("the timeout stops the attempt");
+    let stopped = stop_timed_out_attempt(
+        &fleet.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        &attempt,
+        &BackoffDraw::UNIFORM,
+    )
+    .await
+    .expect("the timeout stops the attempt");
 
     assert_eq!(stopped, TimedOutAttempt::Stopped);
     assert!(

@@ -5,8 +5,8 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
-    Admission, CallState, DedupRecordState, DedupSpec, DispatchSpec, ExpiryId, ExpiryKind,
-    ExpirySubject, GroupInfo, Made, NewCall, Target,
+    Admission, CallRecord, CallState, DedupRecordState, DedupSpec, DispatchSpec, ExpiryId,
+    ExpiryKind, ExpirySubject, GroupInfo, Made, NewCall, RevisionNumber, Target,
 };
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
@@ -22,6 +22,7 @@ use crate::admission::request_hash::request_hash;
 use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
+use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
 use crate::test_support::{
     BACKEND_AHEAD, KEYED_CONTRACT, LOCAL_START_MICROS, ORDERS_CONTRACT, access_token,
@@ -514,6 +515,7 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Result { .. }
             | FakeCall::BranchResults { .. }
             | FakeCall::ClaimExpired { .. }
+            | FakeCall::ReleaseExpired { .. }
             | FakeCall::AckExpired { .. }
             | FakeCall::Sweep { .. }
             | FakeCall::Subscribe(_)
@@ -1439,7 +1441,13 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
         .set_members(&op(CREATE), vec![group("eu", 2, 4)]);
     fixture.backend.take_calls();
 
+    let next = std::sync::atomic::AtomicU64::new(40);
+    let draw = SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+
     let admitted = pipeline(&fixture)
+        .drawing_span_ids_by(draw)
         .admit(fixture.request.clone())
         .await
         .unwrap();
@@ -1459,6 +1467,9 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
                     call_id: admitted.call_id,
                     spec: DispatchSpec {
                         target: Target::Group {
+                            span_id: ostrel_backend::types::SpanId::from_nonzero(
+                                std::num::NonZeroU64::new(42).unwrap()
+                            ),
                             branch: Branch::Unicast,
                             group: "eu".parse().unwrap(),
                         },
@@ -1574,7 +1585,7 @@ async fn a_dispatch_that_fails_after_the_admission_leaves_the_call_to_the_watchd
         GroupDraw { below: &|_bound| 0 },
     );
     let dispatched = reaper
-        .dispatch_due(&entry, admitted.call_id)
+        .dispatch_due(&entry, &crate::test_backend::unclaimed(), admitted.call_id)
         .await
         .expect("the watchdog dispatches the call the admitting node could not");
     assert!(
@@ -1686,7 +1697,10 @@ async fn the_watchdog_finds_nothing_to_do_for_a_call_its_admitting_node_dispatch
         GroupDraw { below: &|_bound| 0 },
     );
 
-    let dispatched = reaper.dispatch_due(&entry, admitted.call_id).await.unwrap();
+    let dispatched = reaper
+        .dispatch_due(&entry, &crate::test_backend::unclaimed(), admitted.call_id)
+        .await
+        .unwrap();
 
     assert_eq!(dispatched, Dispatched::Stale);
     assert_eq!(
@@ -1712,8 +1726,12 @@ fn keyed_op(name: &str) -> String {
 
 /// A fixture whose Backend holds the keyed contract, with a request for `name` that carries `payload`.
 async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
+    keyed_fixture_of(KEYED_CONTRACT, name, payload).await
+}
+
+async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixture {
     let backend = FakeBackend::new(backend_clock());
-    backend.store_revision(orders_revision(KEYED_CONTRACT, 1));
+    backend.store_revision(orders_revision(contract, 1));
     let latest = synced_revisions(&backend).await;
     let local = crate::test_support::auto_local_clock();
     let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
@@ -2037,6 +2055,16 @@ fn original() -> CallId {
     CallId::generate()
 }
 
+/// A call of the fixture's request the Backend admitted earlier, with a record a duplicate can join.
+async fn original_call(fixture: &Fixture) -> CallId {
+    let first = pipeline(fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+    fixture.backend.take_calls();
+    first.call_id
+}
+
 fn script_admission(fixture: &Fixture, admission: Admission) {
     fixture
         .backend
@@ -2063,7 +2091,7 @@ async fn a_duplicate_of_a_call_in_flight_attaches_to_it_with_its_own_deadline_an
  {
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
-    let first = original();
+    let first = original_call(&fixture).await;
     script_admission(
         &fixture,
         Admission::Attached {
@@ -2087,14 +2115,18 @@ async fn a_duplicate_of_a_call_in_flight_attaches_to_it_with_its_own_deadline_an
         "the attachment waits as long as a call of the op would"
     );
     nothing_else_was_done(&fixture);
-    assert_eq!(fixture.backend.admitted(), Vec::new());
+    assert_eq!(
+        fixture.backend.admitted().len(),
+        1,
+        "only the original call was admitted, none for the duplicate"
+    );
 }
 
 #[tokio::test]
 async fn a_duplicate_of_a_completed_call_whose_result_was_cached_attaches_to_it() {
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
-    let first = original();
+    let first = original_call(&fixture).await;
     script_admission(
         &fixture,
         Admission::Attached {
@@ -2119,7 +2151,7 @@ async fn a_duplicate_of_a_completed_call_whose_result_was_cached_attaches_to_it(
 async fn an_attach_the_backend_answers_again_after_a_lost_reply_is_the_same_attachment() {
     let mut fixture = keyed_fixture("Stamp", stamped()).await;
     header_key(&mut fixture, "stamp-1");
-    let first = original();
+    let first = original_call(&fixture).await;
     script_admission(
         &fixture,
         Admission::Attached {
@@ -2140,47 +2172,516 @@ async fn an_attach_the_backend_answers_again_after_a_lost_reply_is_the_same_atta
     nothing_else_was_done(&fixture);
 }
 
-#[tokio::test]
-async fn a_duplicate_joins_the_call_that_holds_its_key_whatever_the_backend_can_read_of_that_call()
-{
-    for record_state in [
-        DedupRecordState::InFlight,
-        DedupRecordState::Completed { cached: true },
-    ] {
-        let mut fixture = keyed_fixture("Stamp", stamped()).await;
-        header_key(&mut fixture, "stamp-1");
-        let first = original();
-        script_admission(
-            &fixture,
-            Admission::Attached {
-                call_id: first,
-                record_state,
-                made: Made::New,
-            },
-        );
-        fixture.backend.fail(FailingMethod::Call, 1);
-        fixture.backend.take_calls();
-
-        let joined = pipeline(&fixture)
-            .admit(fixture.request.clone())
-            .await
-            .unwrap_or_else(|error| panic!("{record_state:?}: {error:?}"));
-
-        assert_eq!(
-            (joined.attached, joined.call_id),
-            (true, first),
-            "{record_state:?}"
-        );
-        assert!(
-            !fixture
-                .backend
-                .take_calls()
-                .iter()
-                .any(|call| matches!(call, FakeCall::Call { .. })),
-            "{record_state:?}: the admission of a duplicate reads no call record"
-        );
-    }
+/// The `Stamp` op as the first revision of its contract has it: deprecated, with a policy of its own.
+const STAMP_FIRST_REVISION: &str = r#"
+message Stamped { string sku = 1; }
+message Order { string id = 1; }
+service Keyed {
+  rpc Stamp(Stamped) returns (Order) {
+    option deprecated = true;
+    option (ostrel.op) = {
+      idempotency: { key_header: true }, timeout: "10s", wait_for_responder: "3s",
+      retry: {
+        max_attempts: 4, retry_on: [NO_RESPONDERS],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };
+  }
 }
+"#;
+
+/// The `Stamp` op after a push: no longer deprecated, and every value of its policy different.
+const STAMP_SECOND_REVISION: &str = r#"
+message Stamped { string sku = 1; }
+message Order { string id = 1; }
+service Keyed {
+  rpc Stamp(Stamped) returns (Order) {
+    option (ostrel.op) = {
+      idempotency: { key_header: true }, timeout: "40s", wait_for_responder: "7s",
+      retry: {
+        max_attempts: 2, retry_on: [NO_RESPONDERS],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };
+  }
+}
+"#;
+
+/// A call of `Stamp` admitted under the first revision of its contract, and the Backend answering the next
+/// request for its key by attaching it to that call, after the second revision became the latest.
+async fn stamp_call_and_a_push() -> (Fixture, AdmittedCall) {
+    call_and_a_push("Stamp", STAMP_FIRST_REVISION, STAMP_SECOND_REVISION).await
+}
+
+async fn call_and_a_push(
+    name: &str,
+    first_revision: &str,
+    second_revision: &str,
+) -> (Fixture, AdmittedCall) {
+    let mut fixture = keyed_fixture_of(first_revision, name, stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+    fixture
+        .backend
+        .store_revision(orders_revision(second_revision, 2));
+    fixture.latest.sync(&fixture.backend).await.unwrap();
+    (fixture, first)
+}
+
+/// The Backend answers the next admission by attaching it to the call `original` while it runs.
+fn script_attach_to_running(fixture: &Fixture, original: CallId) {
+    script_admission(
+        fixture,
+        Admission::Attached {
+            call_id: original,
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        },
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_is_told_the_revision_and_the_policy_of_the_call_it_joined_not_the_current_ones()
+ {
+    let (fixture, first) = stamp_call_and_a_push().await;
+    script_attach_to_running(&fixture, first.call_id);
+    assert_eq!(
+        (
+            first.revision,
+            first.deprecated,
+            first.effective_timeout,
+            first.effective_max_attempts,
+            first.effective_wait_for_responder,
+        ),
+        (1, true, Duration::from_secs(10), 4, Duration::from_secs(3)),
+        "the call was admitted under the first revision"
+    );
+
+    let joined = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            joined.attached,
+            joined.call_id,
+            joined.revision,
+            joined.deprecated,
+            joined.effective_timeout,
+            joined.effective_max_attempts,
+            joined.effective_wait_for_responder,
+            joined.effective_attempt_timeout,
+        ),
+        (
+            true,
+            first.call_id,
+            1,
+            true,
+            Duration::from_secs(10),
+            4,
+            Duration::from_secs(3),
+            None,
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_new_call_after_a_push_is_still_told_the_current_revision_and_policy() {
+    let (mut fixture, _first) = stamp_call_and_a_push().await;
+    header_key(&mut fixture, "stamp-2");
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            admitted.attached,
+            admitted.revision,
+            admitted.deprecated,
+            admitted.effective_timeout,
+            admitted.effective_max_attempts,
+            admitted.effective_wait_for_responder,
+        ),
+        (
+            false,
+            2,
+            false,
+            Duration::from_secs(40),
+            2,
+            Duration::from_secs(7)
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_deadline_of_a_duplicate_is_its_own_where_the_call_outlasts_it() {
+    let (mut fixture, first) = stamp_call_and_a_push().await;
+    script_attach_to_running(&fixture, first.call_id);
+    fixture.request.options.timeout = Some(prost_types::Duration {
+        seconds: 5,
+        nanos: 0,
+    });
+
+    let joined = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let own = Ts::try_from(joined.admitted_at.unix_micros() + 5_000_000).unwrap();
+    assert!(
+        own < first.deadline,
+        "the call has more time than the duplicate asks"
+    );
+    assert_eq!(joined.deadline, own);
+}
+
+#[tokio::test]
+async fn the_deadline_of_a_duplicate_is_never_later_than_the_deadline_of_the_call_it_joined() {
+    let (fixture, first) = stamp_call_and_a_push().await;
+    script_attach_to_running(&fixture, first.call_id);
+
+    let joined = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    let own = Ts::try_from(joined.admitted_at.unix_micros() + 40_000_000).unwrap();
+    assert!(
+        own > first.deadline,
+        "the current policy gives the duplicate more time"
+    );
+    assert_eq!(joined.deadline, first.deadline);
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_call_that_has_ended_is_told_the_values_of_that_call_too() {
+    let (fixture, first) = stamp_call_and_a_push().await;
+    let mut record = fixture
+        .backend
+        .call(&first.call_id)
+        .await
+        .unwrap()
+        .expect("the call was admitted");
+    record.state = CallState::Completed;
+    fixture.backend.set_record(first.call_id, record);
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first.call_id,
+            record_state: DedupRecordState::Completed { cached: true },
+            made: Made::New,
+        },
+    );
+
+    let joined = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            joined.attached,
+            joined.revision,
+            joined.deprecated,
+            joined.effective_timeout,
+            joined.effective_max_attempts,
+            joined.effective_wait_for_responder,
+            joined.deadline,
+        ),
+        (
+            true,
+            1,
+            true,
+            Duration::from_secs(10),
+            4,
+            Duration::from_secs(3),
+            first.deadline,
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_call_the_backend_cannot_read_is_refused_ambiguous_and_the_key_still_names_the_call()
+ {
+    let (fixture, first) = stamp_call_and_a_push().await;
+    script_attach_to_running(&fixture, first.call_id);
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::BackendAmbiguous {
+            call_id: first.call_id
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_call_the_backend_has_no_record_of_is_refused_contradicted() {
+    let (fixture, first) = stamp_call_and_a_push().await;
+    script_attach_to_running(&fixture, first.call_id);
+    fixture.backend.lose_record(first.call_id);
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::BackendContradicted {
+            call_id: first.call_id
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_call_whose_revision_the_node_cannot_read_is_not_told_it_is_deprecated() {
+    let (fixture, first) = stamp_call_and_a_push().await;
+    script_attach_to_running(&fixture, first.call_id);
+    fixture.backend.forget_revision(
+        &"acme.orders.v1".parse().unwrap(),
+        RevisionNumber::try_from(1).unwrap(),
+    );
+
+    let joined = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (joined.call_id, joined.revision, joined.deprecated),
+        (first.call_id, 1, false)
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_call_whose_revision_the_backend_fails_to_read_joins_it_and_is_not_told_it_is_deprecated()
+ {
+    let (fixture, first) = stamp_call_and_a_push().await;
+    script_attach_to_running(&fixture, first.call_id);
+    fixture.backend.fail(FailingMethod::Revision, 1);
+
+    let joined = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            joined.attached,
+            joined.call_id,
+            joined.revision,
+            joined.deprecated
+        ),
+        (true, first.call_id, 1, false)
+    );
+}
+
+/// A keyed request, and the call `first` that holds its key: its record as `edit` leaves it, and the Backend
+/// answering the request by attaching it to that call while it runs.
+async fn joined_call_recorded_as(edit: impl FnOnce(&mut CallRecord)) -> (Fixture, CallId) {
+    let mut fixture = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut fixture, "stamp-1");
+    let first = original_call(&fixture).await;
+    let mut record = fixture
+        .backend
+        .call(&first)
+        .await
+        .unwrap()
+        .expect("the call has a record");
+    edit(&mut record);
+    fixture.backend.set_record(first, record);
+    script_attach_to_running(&fixture, first);
+    (fixture, first)
+}
+
+/// The duplicate has no call of its own, so its caller's `INTERNAL` is its only count in `ostrel_calls_total`, once,
+/// beside its count attached in `ostrel_dedup_total`.
+async fn refused_and_counted_internal_once_beside_attached(
+    fixture: &Fixture,
+    expected: AdmissionError,
+) {
+    let metrics = metrics_of(fixture);
+
+    let refused = pipeline(fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await;
+
+    assert_eq!(refused.unwrap_err(), expected);
+    assert_eq!(
+        refusals_of_op(&metrics, &fixture.request.op, "INTERNAL"),
+        Some(1.0)
+    );
+    assert_eq!(
+        dedup_results(fixture, &metrics),
+        counted_once_as("attached")
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_joined_call_the_backend_cannot_read_is_counted_internal_once() {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    script_attach_to_running(&fixture, first);
+    fixture.backend.fail(FailingMethod::Call, 1);
+
+    refused_and_counted_internal_once_beside_attached(
+        &fixture,
+        AdmissionError::BackendAmbiguous { call_id: first },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_joined_call_has_no_record_is_counted_internal_once() {
+    let (fixture, first) = keyed_duplicate_fixture().await;
+    script_attach_to_running(&fixture, first);
+
+    refused_and_counted_internal_once_beside_attached(
+        &fixture,
+        AdmissionError::BackendContradicted { call_id: first },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_joined_call_holds_no_policy_is_refused_contradicted_and_counted_internal_once()
+ {
+    let (fixture, first) = joined_call_recorded_as(|record| record.init.policy = None).await;
+
+    refused_and_counted_internal_once_beside_attached(
+        &fixture,
+        AdmissionError::BackendContradicted { call_id: first },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_joined_call_holds_no_retry_rule_is_refused_contradicted() {
+    let (fixture, first) = joined_call_recorded_as(|record| {
+        record
+            .init
+            .policy
+            .as_mut()
+            .expect("a call admitted by a node holds its policy")
+            .retry = None;
+    })
+    .await;
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::BackendContradicted { call_id: first }
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_whose_joined_call_names_revision_zero_is_refused_contradicted() {
+    let (fixture, first) = joined_call_recorded_as(|record| record.init.revision = 0).await;
+
+    let error = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        AdmissionError::BackendContradicted { call_id: first }
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_of_a_broadcast_is_told_the_values_of_the_call_it_joined_not_the_current_ones()
+{
+    let (fixture, first) = call_and_a_push(
+        "Announce",
+        &ANNOUNCE_REVISION.replace("ANNOUNCE_OPTIONS", ANNOUNCE_FIRST_OPTIONS),
+        &ANNOUNCE_REVISION.replace("ANNOUNCE_OPTIONS", ANNOUNCE_SECOND_OPTIONS),
+    )
+    .await;
+    script_attach_to_running(&fixture, first.call_id);
+
+    let joined = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (
+            first.revision,
+            first.deprecated,
+            first.effective_timeout,
+            first.effective_max_attempts,
+        ),
+        (1, true, Duration::from_secs(10), 4),
+        "the call was admitted under the first revision"
+    );
+    assert_eq!(
+        (
+            joined.attached,
+            joined.call_id,
+            joined.revision,
+            joined.deprecated,
+            joined.effective_timeout,
+            joined.effective_max_attempts,
+            joined.effective_wait_for_responder,
+            joined.deadline,
+        ),
+        (
+            true,
+            first.call_id,
+            1,
+            true,
+            Duration::from_secs(10),
+            4,
+            Duration::from_secs(3),
+            first.deadline,
+        )
+    );
+}
+
+/// The `Announce` op, a Broadcast, as a revision of its contract: `ANNOUNCE_OPTIONS` stands for its options.
+const ANNOUNCE_REVISION: &str = r"
+message Stamped { string sku = 1; }
+message Order { string id = 1; }
+service Keyed {
+  rpc Announce(Stamped) returns (Order) {
+    ANNOUNCE_OPTIONS
+  }
+}
+";
+
+const ANNOUNCE_FIRST_OPTIONS: &str = r#"option deprecated = true;
+    option (ostrel.op) = {
+      dispatch: BROADCAST, idempotency: { key_header: true }, timeout: "10s", wait_for_responder: "3s",
+      retry: {
+        max_attempts: 4, retry_on: [NO_RESPONDERS],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };"#;
+
+const ANNOUNCE_SECOND_OPTIONS: &str = r#"option (ostrel.op) = {
+      dispatch: BROADCAST, idempotency: { key_header: true }, timeout: "40s", wait_for_responder: "7s",
+      retry: {
+        max_attempts: 2, retry_on: [NO_RESPONDERS],
+        backoff: { initial: "1s", multiplier: 2.0, max: "30s", jitter: NONE }
+      }
+    };"#;
 
 #[tokio::test]
 async fn a_call_the_backend_admitted_anew_is_not_an_attachment() {
@@ -3021,7 +3522,7 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
             1,
         )),
     ];
-    let held = original();
+    let held = original_call(&fixture).await;
     script_admission(
         &fixture,
         Admission::Attached {
@@ -3038,12 +3539,21 @@ async fn a_keyed_call_the_backend_attaches_to_another_sent_its_exact_rate_and_ho
 
     assert_eq!((attached.attached, next.attached), (true, false));
     let calls = fixture.backend.take_calls();
-    assert!(
-        !calls
-            .iter()
-            .any(|call| matches!(call, FakeCall::Call { .. })),
-        "an attach reads no call record, and it held no slot, so the next call found the quota below its \
-         limit and read none either: {calls:?}"
+    let read: Vec<_> = calls
+        .iter()
+        .filter_map(|call| {
+            if let FakeCall::Call { call_id } = call {
+                Some(*call_id)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        read,
+        vec![held],
+        "the attach read the call it joined and nothing else, and held no slot, so the next call found the \
+         quota below its limit"
     );
     let sent: Vec<_> = calls
         .into_iter()
@@ -3631,5 +4141,33 @@ async fn an_admission_no_quota_refused_counts_no_throttle() {
     assert_eq!(
         series(&metrics.render(), "ostrel_throttled_total", &[]),
         None
+    );
+}
+
+#[tokio::test]
+async fn each_admission_gives_its_call_the_next_span_id_the_nodes_draw_answers() {
+    let fixture = fixture().await;
+    let next = std::sync::atomic::AtomicU64::new(40);
+    let draw = SpanIdDraw {
+        below: &|_bound| next.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+    };
+    let admitting = pipeline(&fixture).drawing_span_ids_by(draw);
+
+    let first = admitting.admit(fixture.request.clone()).await.unwrap();
+    let second = admitting.admit(fixture.request.clone()).await.unwrap();
+
+    let span_of = |call_id| {
+        fixture
+            .backend
+            .admitted_call(&call_id)
+            .map(|call| call.span_id)
+    };
+    assert_eq!(
+        span_of(first.call_id),
+        Some(ostrel_backend::types::SpanId::try_from(41_u64.to_be_bytes()).unwrap())
+    );
+    assert_eq!(
+        span_of(second.call_id),
+        Some(ostrel_backend::types::SpanId::try_from(42_u64.to_be_bytes()).unwrap())
     );
 }

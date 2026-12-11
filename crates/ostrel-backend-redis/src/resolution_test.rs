@@ -101,6 +101,75 @@ fn expected_args(
             },
         )
         .text("")
+        .text("")
+        .text("")
+        .text("")
+}
+
+fn reselected(group: &str, queue_expires_at: i64) -> ResolveReason {
+    ResolveReason::QueueReselected {
+        group: group.parse().unwrap(),
+        queue_expires_at: ts(queue_expires_at),
+    }
+}
+
+#[test]
+fn a_reselection_brings_the_group_and_the_queue_expiry_and_no_outcome() {
+    assert_eq!(
+        args_of(&of_attempt(reselected("beta", 9_000_000), Next::Final)),
+        ScriptArgs::new()
+            .text("reselect")
+            .text(CALL)
+            .text("")
+            .text(2)
+            .text("")
+            .bytes(&[])
+            .text("")
+            .text("")
+            .text("final")
+            .text("")
+            .text("")
+            .text("beta")
+            .text(ts(9_000_000))
+    );
+}
+
+#[test]
+fn a_reselection_of_a_branch_a_continuation_or_a_target_that_is_not_an_attempt_is_refused() {
+    let branch = AttemptRef {
+        branch: Branch::Group("alpha".parse().unwrap()),
+        ..attempt()
+    };
+    let of_branch = Resolve {
+        reason: reselected("beta", 9_000_000),
+        target: ResolveTarget::Attempt(branch.clone()),
+        next: Next::Final,
+    };
+
+    assert_eq!(
+        Resolving::new(&of_branch).unwrap_err(),
+        ResolveError::ReselectedBranch {
+            branch: branch.branch
+        }
+    );
+    assert_eq!(
+        Resolving::new(&of_attempt(
+            reselected("beta", 9_000_000),
+            Next::RetryAt(ts(1))
+        ))
+        .unwrap_err(),
+        ResolveError::WrongContinuation {
+            reason: "QueueReselected",
+            expected: FINAL
+        }
+    );
+    assert_eq!(
+        Resolving::new(&of_call(reselected("beta", 9_000_000), Next::Final)).unwrap_err(),
+        ResolveError::WrongTarget {
+            reason: "QueueReselected",
+            expected: AN_ATTEMPT
+        }
+    );
 }
 
 #[test]
@@ -452,6 +521,7 @@ fn the_failure_of_a_branch_is_sent_with_its_branch_and_its_continuation() {
     assert!(
         Resolving::new(&Resolve {
             next: Next::Redeliver {
+                span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
                 queue_expires_at: ts(9)
             },
             ..resolve

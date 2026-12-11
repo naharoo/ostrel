@@ -1,4 +1,4 @@
-use ostrel_proto::identifiers::{AttemptRef, GroupName, OpId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome};
 
 use super::calls::CallState;
@@ -48,8 +48,13 @@ pub enum LedTo {
     /// The transition scheduled no further attempt.
     Nothing,
     /// The attempt's branch backs off for another attempt, after the attempt that `outcome` is of: an attempt
-    /// that ended, or one that stopped for it, or one no responder claimed.
-    Retry { outcome: Outcome },
+    /// that ended, or one that stopped for it, or one no responder claimed. The retry is attempt `attempt` and
+    /// is due at `at`.
+    Retry {
+        outcome: Outcome,
+        attempt: AttemptNumber,
+        at: Ts,
+    },
     /// The attempt's invocation was queued again in `group`, the group the attempt was claimed in.
     Redelivery { group: GroupName },
 }

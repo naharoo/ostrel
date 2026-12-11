@@ -9,10 +9,10 @@ use ostrel::dev::settings::DevSettings;
 use ostrel::node::StartupAbort;
 use ostrel::node::serving::BindFailed;
 use ostrel_backend::{Clock, ManualClock, SystemClock};
+use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
-use ostrel_proto::ostrel::gateway::v1::{GetCallRequest, RejectReason};
 use ostrel_sdk::{
-    CallError, CallTimeout, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError,
+    CallError, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError, RejectReason,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tonic::Code;
@@ -29,37 +29,6 @@ use crate::example_contract::{
 use crate::stall::{Stalled, within};
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-/// Asks the op the responder serves besides the one under test until it is answered, since a node dispatches a
-/// call at once and refuses it when no responder has registered yet.
-#[expect(
-    deprecated,
-    reason = "Cancel is the only op of the example contract that takes no idempotency key and is not the one under test"
-)]
-async fn until_served(client: &Client) -> TestResult {
-    let deadline = tokio::time::Instant::now() + PATIENCE;
-    loop {
-        let probe = OrdersClient::new(client)
-            .cancel(pb::CancelOrderRequest {
-                order_id: "probe".to_owned(),
-            })
-            .into_future()
-            .await;
-        match probe {
-            Ok(_) => return Ok(()),
-            Err(CallError::Ostrel(failure)) if failure.code() == OutcomeCode::NoResponders => {
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(format!(
-                        "no responder was served within {PATIENCE:?}, the last answer was {failure:?}"
-                    )
-                    .into());
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            Err(other) => return Err(other.into()),
-        }
-    }
-}
 
 const DRIVEN_PATIENCE: Duration = Duration::from_secs(40);
 
@@ -189,21 +158,21 @@ async fn an_attached_caller_of_a_running_call_is_answered_deadline_exceeded_when
         started: started.clone(),
     }
     .handlers()?;
-    let mut responder = Responder::start(
+    let responder = Responder::start(
         client
             .serve(handlers)
             .only(&[Orders::CANCEL, Orders::MOVE])
             .group("warehouse")
             .capacity(1)
             .drain_timeout(Duration::from_millis(100)),
-    );
-    responder.until_ready().await?;
+    )
+    .await?;
     let call = tokio::spawn(
         OrdersClient::new(&client)
             .r#move(pb::CancelOrderRequest {
                 order_id: "o-1".to_owned(),
             })
-            .timeout(CallTimeout::try_from(CALL_TIME)?)
+            .timeout(CALL_TIME)
             .into_future(),
     );
     advancing(
@@ -524,9 +493,14 @@ async fn pushing_the_example_contract_answers_its_first_revision() -> TestResult
     let pushed = node.push(PACKAGE, DESCRIPTOR_SET).await?;
 
     assert_eq!(
-        pushed,
-        format!("revision 1 ({CONTENT_HASH}): first revision")
+        (
+            pushed.revision,
+            pushed.content_hash.as_str(),
+            pushed.diff_summary.as_str()
+        ),
+        (Some(1), CONTENT_HASH, "first revision")
     );
+    assert_eq!(pushed.warnings, Vec::<String>::new());
     node.shutdown().await?;
     Ok(())
 }
@@ -556,7 +530,7 @@ async fn a_responder_of_a_contract_the_node_serves_no_revision_of_is_refused_and
     }
     .handlers()?;
 
-    let ended = Responder::start(client.serve(handlers).group("warehouse").capacity(1))
+    let ended = Responder::spawn(client.serve(handlers).group("warehouse").capacity(1))
         .ended()
         .await;
 
@@ -586,15 +560,14 @@ async fn a_responder_that_is_ready_is_served_by_the_first_call_it_gets() -> Test
         started: CallLog::new(),
     }
     .handlers()?;
-    let mut responder = Responder::start(
+    let responder = Responder::start(
         client
             .serve(handlers)
             .only(&[Orders::CANCEL, Orders::MOVE])
             .group("warehouse")
             .capacity(1),
-    );
-
-    responder.until_ready().await?;
+    )
+    .await?;
 
     let answered = OrdersClient::new(&client)
         .cancel(pb::CancelOrderRequest {
@@ -612,6 +585,28 @@ async fn a_responder_that_is_ready_is_served_by_the_first_call_it_gets() -> Test
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn starting_a_responder_the_node_refuses_fails_with_the_refusal() -> TestResult {
+    let node = Node::start().await?;
+    let client = node.client().await?;
+    let handlers = Stuck {
+        started: CallLog::new(),
+    }
+    .handlers()?;
+
+    let started = Responder::start(client.serve(handlers).group("warehouse").capacity(1)).await;
+
+    assert_eq!(
+        started.map(|_responder| ()),
+        Err(StopError::Serve(ServeError::RegistrationRefused {
+            reason: RejectReason::NotFound,
+            violations: vec!["this node serves no revision of acme.orders.v1".to_owned()],
+        }))
+    );
+    node.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_responder_the_node_refuses_is_never_ready_and_fails_with_the_refusal() -> TestResult {
     let node = Node::start().await?;
     let client = node.client().await?;
@@ -619,7 +614,7 @@ async fn a_responder_the_node_refuses_is_never_ready_and_fails_with_the_refusal(
         started: CallLog::new(),
     }
     .handlers()?;
-    let mut responder = Responder::start(client.serve(handlers).group("warehouse").capacity(1));
+    let mut responder = Responder::spawn(client.serve(handlers).group("warehouse").capacity(1));
 
     let ready = responder.until_ready().await;
 
@@ -642,7 +637,7 @@ async fn a_responder_the_node_refuses_is_asked_again_and_answers_the_refusal_aga
         started: CallLog::new(),
     }
     .handlers()?;
-    let mut responder = Responder::start(client.serve(handlers).group("warehouse").capacity(1));
+    let mut responder = Responder::spawn(client.serve(handlers).group("warehouse").capacity(1));
 
     let first = responder.until_ready().await;
     let again = responder.until_ready().await;
@@ -666,7 +661,7 @@ async fn a_ready_responder_is_asked_again_and_answers_ready_again() -> TestResul
         started: CallLog::new(),
     }
     .handlers()?;
-    let mut responder = Responder::start(
+    let mut responder = Responder::spawn(
         client
             .serve(handlers)
             .only(&[Orders::CANCEL, Orders::MOVE])
@@ -706,14 +701,18 @@ async fn stopping_a_responder_that_could_not_register_answers_why_it_ended() -> 
     }
     .handlers()?;
 
-    let stopped = Responder::start(client.serve(handlers).capacity(1))
+    let stopped = Responder::spawn(client.serve(handlers).capacity(1))
         .stop()
         .await;
 
     assert_eq!(
         stopped,
         Err(StopError::Serve(ServeError::Registration(
-            RegistrationError::GroupMissing
+            RegistrationError::InRegistration {
+                position: 1,
+                group: None,
+                source: Box::new(RegistrationError::GroupMissing),
+            }
         )))
     );
     node.shutdown().await?;
@@ -780,6 +779,10 @@ async fn a_call_nobody_serves_ends_no_responders_at_once_and_not_after_the_dispa
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    deprecated,
+    reason = "Cancel is the only op of the example contract that the stuck handler answers"
+)]
 async fn a_responder_that_registers_right_after_a_push_is_served() -> TestResult {
     let node = Node::start().await?;
     node.push(PACKAGE, DESCRIPTOR_SET).await?;
@@ -794,10 +797,17 @@ async fn a_responder_that_registers_right_after_a_push_is_served() -> TestResult
             .only(&[Orders::CANCEL, Orders::MOVE])
             .group("warehouse")
             .capacity(1),
-    );
+    )
+    .await?;
 
-    within("the responder serving", PATIENCE, until_served(&client)).await??;
+    let answered = OrdersClient::new(&client)
+        .cancel(pb::CancelOrderRequest {
+            order_id: "first".to_owned(),
+        })
+        .into_future()
+        .await;
 
+    assert!(answered.is_ok(), "{answered:?}");
     responder.stop().await?;
     node.shutdown().await?;
     Ok(())

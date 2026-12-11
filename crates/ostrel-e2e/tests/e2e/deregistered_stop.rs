@@ -8,9 +8,9 @@ use std::error::Error;
 
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptRef, Deregister, OutcomeCode, session_client_frame, session_server_frame,
+    AttemptRef, Deregister, session_client_frame, session_server_frame,
 };
-use ostrel_sdk::{CallHandle, CancelReason, Completion};
+use ostrel_sdk::{CallHandle, CancelReason, Completion, OutcomeCode};
 
 use crate::session::{
     Answer, Session, billing_registration, frame, grant_credits, heartbeat_acked,

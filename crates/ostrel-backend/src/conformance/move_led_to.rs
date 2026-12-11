@@ -11,8 +11,11 @@ use super::move_identity::{
     ATTEMPT_TIMEOUT, BILLING, Passing, RETRY_AFTER, accepted, admitted, applied, branch_attempt,
     broadcast_running, running, running_reporting_every,
 };
-use super::retrying::{lost, of_attempt, queue_expired, timed_out};
-use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later, unicast_attempt};
+use super::retrying::{lost, number, of_attempt, queue_expired, timed_out};
+use super::samples::{
+    ATTEMPT_LEASE_TTL, attempt_span_id, dispatch_to, group, later, redelivery_until,
+    unicast_attempt,
+};
 use super::scenarios::{app_error, ok_result};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
 use crate::Backend;
@@ -28,7 +31,7 @@ fn assert_led_to(what: &str, moved: &Moved, expected: &LedTo) {
 /// The code of the outcome of the attempt a move says is retried, if it says one is.
 fn retried_after(moved: &Moved) -> Option<OutcomeCode> {
     match &moved.call.led_to {
-        LedTo::Retry { outcome } => Some(outcome.code()),
+        LedTo::Retry { outcome, .. } => Some(outcome.code()),
         LedTo::Nothing | LedTo::Redelivery { .. } => None,
     }
 }
@@ -99,6 +102,8 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
         &first,
         &LedTo::Retry {
             outcome: retried.clone(),
+            attempt: number(2),
+            at: retry_at,
         },
     );
     time.on(&fixture).await?;
@@ -110,7 +115,11 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
     assert_led_to(
         "the same error sent again",
         &again,
-        &LedTo::Retry { outcome: retried },
+        &LedTo::Retry {
+            outcome: retried,
+            attempt: number(2),
+            at: retry_at,
+        },
     );
 
     let fixture = ConformanceFixture::new(factory).await?;
@@ -124,7 +133,7 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
             .complete(
                 &attempt,
                 app_error(true),
-                Next::Redeliver { queue_expires_at },
+                redelivery_until(queue_expires_at),
             )
             .await?,
     )?;
@@ -139,7 +148,7 @@ async fn a_result_says_what_it_led_to_and_its_replay_says_the_same<F: BackendFac
             .complete(
                 &attempt,
                 app_error(true),
-                Next::Redeliver { queue_expires_at },
+                redelivery_until(queue_expires_at),
             )
             .await?,
     )?;
@@ -164,9 +173,11 @@ async fn an_attempt_lost_says_what_it_led_to<F: BackendFactory>(
         let (_call, _whose, attempt) = running(&fixture, ExchangePattern::Channel).await?;
         let lease_ends = later(backend.now().await?, ATTEMPT_LEASE_TTL);
         fixture.clock().set(lease_ends)?;
+        let retry_at = later(lease_ends, RETRY_AFTER);
         let next = match next_of {
-            Some(false) => Next::RetryAt(later(lease_ends, RETRY_AFTER)),
+            Some(false) => Next::RetryAt(retry_at),
             Some(true) => Next::Redeliver {
+                span_id: attempt_span_id(),
                 queue_expires_at: later(lease_ends, QUEUE_FOR),
             },
             None => Next::Final,
@@ -176,7 +187,11 @@ async fn an_attempt_lost_says_what_it_led_to<F: BackendFactory>(
             Some(false) => {
                 let retried = outcome_of_the_attempt(what, &moved)?;
                 assert_eq!(retried.code(), OutcomeCode::ResponderLost, "{what}");
-                LedTo::Retry { outcome: retried }
+                LedTo::Retry {
+                    outcome: retried,
+                    attempt: number(2),
+                    at: retry_at,
+                }
             }
             Some(true) => redelivery_in(BILLING),
             None => LedTo::Nothing,
@@ -312,6 +327,8 @@ async fn a_branch_that_retries_says_so_and_its_sibling_that_ends_says_nothing<F:
         &retried,
         &LedTo::Retry {
             outcome: outcome.clone(),
+            attempt: number(2),
+            at: retry_at,
         },
     );
     time.on(&fixture).await?;
@@ -323,7 +340,11 @@ async fn a_branch_that_retries_says_so_and_its_sibling_that_ends_says_nothing<F:
     assert_led_to(
         "the same error sent again",
         &retried_again,
-        &LedTo::Retry { outcome },
+        &LedTo::Retry {
+            outcome,
+            attempt: number(2),
+            at: retry_at,
+        },
     );
 
     time.on(&fixture).await?;
@@ -345,7 +366,7 @@ async fn a_branch_that_is_redelivered_says_so_in_its_own_group<F: BackendFactory
     let queue_expires_at = later(backend.now().await?, QUEUE_FOR);
     let redelivered = accepted(
         backend
-            .complete(&us, app_error(true), Next::Redeliver { queue_expires_at })
+            .complete(&us, app_error(true), redelivery_until(queue_expires_at))
             .await?,
     )?;
     assert_eq!(
@@ -361,7 +382,7 @@ async fn a_branch_that_is_redelivered_says_so_in_its_own_group<F: BackendFactory
     time.on(&fixture).await?;
     let redelivered_again = accepted(
         backend
-            .complete(&us, app_error(true), Next::Redeliver { queue_expires_at })
+            .complete(&us, app_error(true), redelivery_until(queue_expires_at))
             .await?,
     )?;
     assert_led_to(
@@ -423,6 +444,7 @@ async fn a_branch_whose_attempt_is_lost_says_what_it_led_to_in_its_own_group<F: 
         fixture.clock().set(lease_ends)?;
         let next = if redelivers {
             Next::Redeliver {
+                span_id: attempt_span_id(),
                 queue_expires_at: later(lease_ends, QUEUE_FOR),
             }
         } else {

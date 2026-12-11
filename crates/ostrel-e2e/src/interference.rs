@@ -3,18 +3,31 @@
 //!
 //! The node reads `chaos-<launch>.arm` in the directory its environment names, `<launch>` being the launch token
 //! the harness gave that start of the node, one directive per line:
-//! `drop <Kind>` drops every notification of that kind that reaches the node, and `hold <method>` holds every call
-//! of that Backend method. Each time the node does either it appends a line to `chaos-<launch>.ack`: `dropped <Kind>`
-//! or `held <method>`. A scenario waits on that line, so that "the notification was lost" is a condition it
+//! `drop <Kind>` drops every notification of that kind that reaches the node, `hold <method>` holds every call
+//! of that Backend method, and `hold-next <method> <n>` holds the first call of it that has not been held yet, one
+//! such line for each call, each numbered `n` by the scenario's arming, so that a call that follows one held
+//! passes. A directive stays armed until the file is removed; the calls a `hold-next` already held are not
+//! forgotten by arming again, and a number is never used twice, so arming again after the file was removed holds
+//! one more call. Each time the node does either it appends a line to `chaos-<launch>.ack`: `dropped <Kind>`,
+//! `held <method>` or, for a `hold-next`, `held <method> <n>`. A scenario waits on that line, so that "the notification was lost" is a condition it
 //! observed and never a guess. While a directive stands it applies to every notification of the kind, not to the
 //! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
+//! `hold notifications` holds the consumer of the subscription of the node's own channel: it says
+//! `held notifications` and reads nothing until the directive is released, so the notifications pile up in the
+//! subscription's inbox; and `report CancelAttempt` says `reached CancelAttempt <call id>` for each stop notice
+//! a subscription delivers, `report ContractsChanged` says `reached ContractsChanged <seq>` for each change of
+//! the contracts, in the order a subscription delivers them. The node reads its Backend notifications from one
+//! pub/sub connection, in publish order, so a change of the contracts published after other notices is reached
+//! only once the hub has taken the others in.
 
-use std::io::Write as _;
+use std::collections::BTreeSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel::node::DecorateBackend;
-use ostrel_backend::types::Event;
+use ostrel_backend::types::{Event, ExpiryKind};
 
 use crate::chaos_backend::{ChaosBackend, Interference};
 use crate::wait::{GRACE, Stalled, until};
@@ -27,8 +40,58 @@ pub const CHAOS_DIR_VAR: &str = "OSTREL_E2E_CHAOS_DIR";
 /// files are named by, because a process id is reused once its process has ended.
 pub const LAUNCH_TOKEN_VAR: &str = "OSTREL_E2E_LAUNCH_TOKEN";
 
-/// The Backend methods the node asks the interference about, which is all a `hold` directive can act on.
-const HOLDABLE_METHODS: [&str; 1] = ["dispatch"];
+/// The methods of the `Backend` port, each of which the node asks the interference about before it calls the
+/// Backend, so that a `hold` directive can act on any of them.
+pub(crate) const HOLDABLE_METHODS: [&str; 44] = [
+    "now",
+    "layout_version",
+    "migrate",
+    "put_revision",
+    "delete_contract",
+    "contracts",
+    "revision",
+    "revisions",
+    "node_heartbeat",
+    "node_leave",
+    "nodes",
+    "register",
+    "renew",
+    "deregister",
+    "members",
+    "registrations",
+    "admit",
+    "wait",
+    "dispatch",
+    "claim_invocations",
+    "complete",
+    "resolve",
+    "progress",
+    "cancel",
+    "call",
+    "calls",
+    "result",
+    "branch_results",
+    "dedup_record",
+    "grant",
+    "stream_state",
+    "append",
+    "read",
+    "claim_expired",
+    "release_expired",
+    "ack_expired",
+    "sweep",
+    "subscribe",
+    "unsubscribe",
+    "notify",
+    "put_dek",
+    "dek",
+    "append_audit",
+    "audit",
+];
+
+fn claim_subject(kind: ExpiryKind) -> String {
+    format!("claim_expired:{kind}")
+}
 
 /// The name of a kind of notification, as a directive writes it.
 pub fn kind_of(event: &Event) -> &'static str {
@@ -85,6 +148,10 @@ fn decorator_of(
 pub struct FileInterference {
     dir: PathBuf,
     launch: String,
+    /// The `hold-next` directives (`<method> <n>`) that have held their call.
+    spent: Arc<Mutex<BTreeSet<String>>>,
+    /// Held while one acknowledgement is written, so that the lines of the ack file are whole.
+    saying: Arc<Mutex<()>>,
 }
 
 impl FileInterference {
@@ -92,24 +159,48 @@ impl FileInterference {
         Self {
             dir,
             launch: launch.to_owned(),
+            spent: Arc::default(),
+            saying: Arc::default(),
         }
     }
 
-    fn armed(&self, directive: &str, subject: &str) -> bool {
+    /// What each line of the arm file with this `directive` names, in order.
+    fn armed_subjects(&self, directive: &str) -> Vec<String> {
         let Ok(armed) = std::fs::read_to_string(arm_file(&self.dir, &self.launch)) else {
-            return false;
+            return Vec::new();
         };
         armed
             .split_inclusive('\n')
             .filter_map(|line| line.strip_suffix('\n'))
-            .any(|line| {
+            .filter_map(|line| {
                 let (verb, what) = line.split_once(' ').unwrap_or((line, ""));
                 assert!(
-                    matches!(verb, "drop" | "hold") && !what.is_empty(),
+                    matches!(verb, "drop" | "hold" | "hold-next" | "report") && !what.is_empty(),
                     "the chaos arm file holds `{line}`, which is no directive"
                 );
-                verb == directive && what == subject
+                (verb == directive).then(|| what.to_owned())
             })
+            .collect()
+    }
+
+    fn armed(&self, directive: &str, subject: &str) -> bool {
+        self.armed_subjects(directive)
+            .iter()
+            .any(|armed| armed == subject)
+    }
+
+    /// The directive (`<method> <n>`) of the `hold-next` that holds this call of `method`, which it then spends.
+    fn spends_a_hold_of_the_next_call(&self, method: &str) -> Option<String> {
+        let armed = self.armed_subjects("hold-next");
+        let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = armed.into_iter().find(|directive| {
+            directive
+                .split_once(' ')
+                .is_some_and(|(armed_method, _number)| armed_method == method)
+                && !spent.contains(directive)
+        })?;
+        spent.insert(next.clone());
+        Some(next)
     }
 
     fn acknowledge(&self, what: &str, subject: &str) {
@@ -117,11 +208,18 @@ impl FileInterference {
             .create(true)
             .append(true)
             .open(ack_file(&self.dir, &self.launch))
-            .and_then(|mut file| writeln!(file, "{what} {subject}"));
+            .and_then(|mut file| self.say(&mut file, what, subject));
         assert!(
             written.is_ok(),
             "the node cannot say that it interfered: {written:?}"
         );
+    }
+
+    /// Writes the line `what subject` to `ack`, which is the ack file opened for appending.
+    fn say(&self, ack: &mut impl Write, what: &str, subject: &str) -> std::io::Result<()> {
+        let line = format!("{what} {subject}\n");
+        let _turn = self.saying.lock().unwrap_or_else(PoisonError::into_inner);
+        ack.write_all(line.as_bytes())
     }
 }
 
@@ -135,12 +233,45 @@ impl Interference for FileInterference {
         !dropped
     }
 
+    fn holds_delivery(&self) -> bool {
+        self.armed("hold", "notifications")
+    }
+
+    fn held_delivery(&self) {
+        self.acknowledge("held", "notifications");
+    }
+
+    fn reached(&self, event: &Event) {
+        if let Event::CancelAttempt { attempt, .. } = event
+            && self.armed("report", "CancelAttempt")
+        {
+            self.acknowledge("reached", &format!("CancelAttempt {}", attempt.call_id));
+        }
+        if let Event::ContractsChanged { seq } = event
+            && self.armed("report", "ContractsChanged")
+        {
+            self.acknowledge("reached", &format!("ContractsChanged {seq}"));
+        }
+    }
+
     fn holds(&self, method: &'static str) -> bool {
+        if let Some(directive) = self.spends_a_hold_of_the_next_call(method) {
+            self.acknowledge("held", &directive);
+            return true;
+        }
         let held = self.armed("hold", method);
         if held {
             self.acknowledge("held", method);
         }
         held
+    }
+
+    fn holds_claims(&self, kind: ExpiryKind) -> bool {
+        self.armed("hold", &claim_subject(kind))
+    }
+
+    fn lost_claim(&self, kind: ExpiryKind, entries: usize) {
+        self.acknowledge("held", &format!("{} {entries}", claim_subject(kind)));
     }
 }
 
@@ -148,11 +279,16 @@ impl Interference for FileInterference {
 #[derive(Debug, Clone)]
 pub struct Interventions {
     dir: PathBuf,
+    /// The number of the last `hold-next` armed: it survives [`Self::disarm`], so no two armings share one.
+    armed_holds: Arc<AtomicU64>,
 }
 
 impl Interventions {
     pub fn in_dir(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            armed_holds: Arc::default(),
+        }
     }
 
     /// Has the node of the launch `launch` drop every notification of `kind` (a name of [`kind_of`]) from now on.
@@ -160,18 +296,79 @@ impl Interventions {
         self.arm(launch, &format!("drop {kind}"))
     }
 
-    /// Has the node of the launch `launch` hold every call of the Backend method `method` from now on. A method the
-    /// node never asks about would be armed and never applied, so it is refused.
+    /// Has the node of the launch `launch` hold every call of the Backend method `method` from now on: a held
+    /// call never answers. [`Self::disarm`] opens the gate.
     pub fn hold(&self, launch: &str, method: &str) -> std::io::Result<()> {
-        if !HOLDABLE_METHODS.contains(&method) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "the node holds no call of the Backend method `{method}`; only `dispatch` can be held"
-                ),
-            ));
-        }
+        Self::refuse_an_unknown_method(method)?;
         self.arm(launch, &format!("hold {method}"))
+    }
+
+    /// Has the node of the launch `launch` hold the first call of the Backend method `method` that reaches it
+    /// after this, and no other: a call that follows it passes. Returns the line the node says when it holds
+    /// it, `held <method> <n>`, which no other arming of this value shares. Call it once more for each further
+    /// call to hold.
+    pub fn hold_next(&self, launch: &str, method: &str) -> std::io::Result<String> {
+        Self::refuse_an_unknown_method(method)?;
+        let number = self.armed_holds.fetch_add(1, Ordering::Relaxed) + 1;
+        self.arm(launch, &format!("hold-next {method} {number}"))?;
+        Ok(format!("held {method} {number}"))
+    }
+
+    /// Has the node of the launch `launch` hold the consumer of its subscriptions: each takes one notification out
+    /// and delivers nothing until [`Self::disarm`], so that the notifications after it pile up in the inbox. The
+    /// node says `held notifications` when a subscription holds one back.
+    pub fn hold_delivery(&self, launch: &str) -> std::io::Result<()> {
+        self.arm(launch, "hold notifications")
+    }
+
+    /// Has the node of the launch `launch` say `reached CancelAttempt <call id>` for each stop notice that
+    /// reaches its subscribers.
+    pub fn report_cancels(&self, launch: &str) -> std::io::Result<()> {
+        self.arm(launch, "report CancelAttempt")
+    }
+
+    /// Has the node of the launch `launch` say `reached ContractsChanged <seq>` for each change of the contracts
+    /// that reaches any of its subscribers: a notification published after others on one pub/sub connection is
+    /// reached only after the hub has read the others, which is how a scenario learns that it has.
+    pub fn report_contracts_changed(&self, launch: &str) -> std::io::Result<()> {
+        self.arm(launch, "report ContractsChanged")
+    }
+
+    /// Ends the hold of the delivery of the node of the launch `launch` and no other directive, and the node
+    /// delivers what its subscriptions kept.
+    pub fn release_delivery(&self, launch: &str) -> std::io::Result<()> {
+        let armed = arm_file(&self.dir, launch);
+        let directives = match std::fs::read_to_string(&armed) {
+            Ok(directives) => directives,
+            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(unreadable) => return Err(unreadable),
+        };
+        let kept: String = directives
+            .split_inclusive('\n')
+            .filter(|line| *line != "hold notifications\n")
+            .collect();
+        let writing = armed.with_extension("arm.writing");
+        std::fs::write(&writing, kept)?;
+        std::fs::rename(writing, armed)
+    }
+
+    /// A method the Backend does not have would be armed and never applied, so it is refused.
+    fn refuse_an_unknown_method(method: &str) -> std::io::Result<()> {
+        if HOLDABLE_METHODS.contains(&method) {
+            return Ok(());
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the Backend has no method `{method}`, so the node can hold no call of it"),
+        ))
+    }
+
+    /// Has the node of the launch `launch` lose the answer of the first claim of every id of reaper claims of
+    /// `kind` that returns entries, once the Backend applied it, and hold back the repeats of that id, which
+    /// answer `NotExecuted`, until [`Self::disarm`]. The node says `held claim_expired:<kind> <n>`
+    /// for each claim it lost, `n` being the entries it returned.
+    pub fn hold_claims(&self, launch: &str, kind: ExpiryKind) -> std::io::Result<()> {
+        self.arm(launch, &format!("hold {}", claim_subject(kind)))
     }
 
     /// Ends every interference of the node of the launch `launch`.
@@ -208,7 +405,11 @@ impl Interventions {
     }
 
     /// Waits until the node of the launch `launch` has said `line` (`dropped CallChanged`, `held dispatch`).
-    pub async fn until_acknowledged(&self, launch: &str, line: &str) -> Result<(), Stalled> {
+    pub async fn until_acknowledged(
+        &self,
+        launch: &str,
+        line: &str,
+    ) -> Result<(), NotAcknowledged> {
         until("the node saying what it interfered with", GRACE, || async {
             self.acknowledged(launch)
                 .ok()
@@ -216,8 +417,50 @@ impl Interventions {
                 .map(|_said| ())
         })
         .await
+        .map_err(|stalled| NotAcknowledged {
+            stalled,
+            said: self.acknowledged(launch).unwrap_or_default(),
+        })
     }
 }
+
+/// How many of the latest lines of the ack file a stall shows.
+const SHOWN_ACKNOWLEDGEMENTS: usize = 20;
+
+/// The node did not say the line a scenario waited for within the bound; the stall shows what it did say.
+pub struct NotAcknowledged {
+    stalled: Stalled,
+    said: Vec<String>,
+}
+
+impl NotAcknowledged {
+    fn report(&self) -> String {
+        let left_out = self.said.len().saturating_sub(SHOWN_ACKNOWLEDGEMENTS);
+        let mut shown = Vec::new();
+        if left_out > 0 {
+            shown.push(format!("({left_out} earlier lines left out)"));
+        }
+        shown.extend(self.said.iter().skip(left_out).cloned());
+        if shown.is_empty() {
+            return "; the ack file of the node held no line".to_owned();
+        }
+        format!("; the ack file of the node held:\n  {}", shown.join("\n  "))
+    }
+}
+
+impl std::fmt::Display for NotAcknowledged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}{}", self.stalled, self.report())
+    }
+}
+
+impl std::fmt::Debug for NotAcknowledged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:?}{}", self.stalled, self.report())
+    }
+}
+
+impl std::error::Error for NotAcknowledged {}
 
 #[cfg(test)]
 #[path = "interference_test.rs"]

@@ -40,6 +40,7 @@ pub struct OAuthRoutes {
     metadata: Arc<Value>,
     trusted_proxies: Arc<TrustedProxies>,
     now: WallClock,
+    limited_at: WallClock,
 }
 
 impl OAuthRoutes {
@@ -55,8 +56,16 @@ impl OAuthRoutes {
             limits,
             metadata: Arc::new(metadata.document()),
             trusted_proxies: Arc::new(trusted_proxies),
+            limited_at: Arc::clone(&now),
             now,
         }
+    }
+
+    /// These routes, whose limits are decided at the reading of `limited_at`, a clock that never steps back, instead
+    /// of at the wall time the tokens are made of.
+    #[must_use]
+    pub fn limited_at(self, limited_at: WallClock) -> Self {
+        Self { limited_at, ..self }
     }
 
     /// The token endpoint limits requests by the client address the peer and `X-Forwarded-For` give, so the router must be served with
@@ -81,9 +90,10 @@ async fn token(
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
     let now = (routes.now)();
+    let limited_at = (routes.limited_at)();
     let hops = forwarded_for(&headers).unwrap_or_default();
     let source = routes.trusted_proxies.client_address(peer.ip(), &hops);
-    if let Err(limited) = routes.limits.admit_source(source, now) {
+    if let Err(limited) = routes.limits.admit_source(source, limited_at) {
         return OAuthErrorResponse::from(&TokenEndpointError::from(limited)).into_response();
     }
     let request = body
@@ -95,7 +105,7 @@ async fn token(
     };
     match routes
         .client_auth
-        .issue_token(&request, &routes.limits, now)
+        .issue_token_on(&request, &routes.limits, now, limited_at)
         .await
     {
         Ok(issued) => token_response(&issued),

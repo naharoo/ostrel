@@ -5,7 +5,7 @@ The bar: write every change as if Robert C. Martin and Martin Fowler will review
 ## Architecture
 
 - Respect the dependency rule ([`ARCHITECTURE.md`](ARCHITECTURE.md)). Business rules live in domain crates; adapters translate and nothing else. If an edge handler or a Redis script starts deciding something, the decision belongs in core.
-- Ports are `Backend`, `Clock` and `KeyProvider`, and they are the only traits that abstract over an implementation. Never add one "for flexibility" or as a test seam: code whose I/O a test must replace takes plain functions or values as parameters, at most grouped in a small struct of function fields (as `SecretSource` is).
+- Ports are `Backend`, `Clock` and `KeyProvider`, and they are the only traits that abstract over an implementation, apart from the narrow time seam of a crate that may not depend on `ostrel-backend` (`WarmupClock`, `Waits`), which the composition root fills from `Clock`. Never add one "for flexibility" or as a test seam: code whose I/O a test must replace takes plain functions or values as parameters, at most grouped in a small struct of function fields (as `SecretSource` is).
 
 ## SOLID, read for Rust
 

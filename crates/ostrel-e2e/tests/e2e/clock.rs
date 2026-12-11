@@ -50,7 +50,7 @@ async fn a_call_with_a_long_deadline_ends_deadline_exceeded_once_the_clock_is_ad
     let cluster = cluster_with(manual_clock(3)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("slow");
     let handle = accepted(&caller, issue_call(&order, LONG_DEADLINE)?).await?;
     let call_id = handle.call_id();
@@ -100,9 +100,9 @@ const CALL_TIMEOUT: Duration = Duration::from_mins(1);
 async fn a_call_admitted_right_after_an_advance_longer_than_its_timeout_gets_a_deadline_in_the_new_time_and_ends_ok()
 -> Test {
     let cluster = cluster_with(manual_clock(2)).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
 
     cluster.advance_clock(CALL_TIMEOUT * 20).await?;
     let handle = accepted(&caller, issue_call("o-after-advance", CALL_TIMEOUT)?).await?;
@@ -118,7 +118,7 @@ async fn a_deadline_computed_before_an_advance_expires_right_after_it_and_one_co
     let cluster = cluster_with(manual_clock(2)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let held = Behaviour::Hang.order_id("before");
     let before = accepted(&caller, issue_call(&held, CALL_TIMEOUT)?).await?;
     responder
@@ -202,13 +202,13 @@ async fn a_node_killed_without_a_drain_has_its_lease_given_up_once_by_the_cluste
 -> Test {
     let mut cluster = cluster_with(manual_clock(3)).await?;
     let lost = node_id_of(&cluster.node(0).metrics().await?).ok_or("the node names no id")?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(2).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     cluster.nodes[0].kill().await?;
 
     cluster
-        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .advance_clock_past_a_node_lease(LEASE_TTL + Duration::from_secs(1))
         .await?;
     cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
     until(
@@ -235,7 +235,7 @@ async fn a_call_in_flight_survives_the_lapse_of_the_leases_of_every_node_that_se
     let cluster = cluster_with(manual_clock(3)).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("lapse".to_owned()).order_id("in-flight");
     let handle = accepted(&caller, issue_call(&order, LONG_DEADLINE)?).await?;
     responder
@@ -243,7 +243,7 @@ async fn a_call_in_flight_survives_the_lapse_of_the_leases_of_every_node_that_se
         .await?;
 
     cluster
-        .advance_clock(LEASE_TTL + Duration::from_secs(1))
+        .advance_clock_past_a_node_lease(LEASE_TTL + Duration::from_secs(1))
         .await?;
     cluster.until_reapers_passed(ExpiryKind::NodeLease).await?;
     responder.release("lapse").await?;

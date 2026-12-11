@@ -11,7 +11,6 @@ use ostrel_core::stop_notices::StopInbox;
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::task::{Id as TaskId, JoinError, JoinSet};
-use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tonic::Status;
 use tracing::Instrument as _;
 
@@ -100,11 +99,29 @@ async fn write(
     Step::Go(session)
 }
 
+/// Ready at once for the registration that has a claim to go on with, and never otherwise.
+async fn when_continuing(reg_id: Option<RegId>) -> RegId {
+    match reg_id {
+        Some(reg_id) => reg_id,
+        None => std::future::pending().await,
+    }
+}
+
+/// The wait of this Session's claim ticks, which the node tells apart from the ticks of every other Session.
+fn claim_ticks(service: &GatewayService, session: &Session) -> crate::gateway::waits::Wait {
+    service
+        .waits
+        .claim
+        .for_instance(&session.instance.session_id)
+}
+
 /// What woke a Session that was waiting.
 enum Woke {
     Drained,
     ClaimDue,
     Queued(RegId),
+    /// A registration whose last turn made as many claims as a turn may and has more to go on from.
+    Continuing(RegId),
     /// A subscription the Session asked for came back, or the task that was to bring it failed and the answer
     /// is the failure.
     Reopened(Option<(RegId, Reopened)>),
@@ -126,11 +143,8 @@ async fn exchange(
     mut frames: ClientFrames<wire::SessionClientFrame>,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) {
-    let mut claims = interval_at(
-        Instant::now() + service.claim_interval,
-        service.claim_interval,
-    );
-    claims.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let ticks = claim_ticks(service, &session);
+    let mut claim_tick = ticks.sleep(service.claim_interval);
     let mut drain = service.drain.clone();
     let mut stops = service.stops.listen();
     let mut draining_responder = false;
@@ -145,9 +159,14 @@ async fn exchange(
         if std::mem::take(&mut registered_meanwhile) && !draining_responder {
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
+        let continuing = session.registrations.continuing_claims().first().copied();
         let woke = tokio::select! {
             () = drain.drained() => Woke::Drained,
-            _ = claims.tick() => Woke::ClaimDue,
+            reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
+            () = &mut claim_tick => {
+                claim_tick = ticks.sleep(service.claim_interval);
+                Woke::ClaimDue
+            }
             reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
             Some(joined) = reopens.join_next_with_id() => Woke::Reopened(settled(&mut reopening, joined)),
             stopped = next_stop(&mut stops) => Woke::Stopped(stopped),
@@ -176,40 +195,46 @@ async fn exchange(
                     Step::Go(session)
                 }
             }
-            Woke::Queued(_) if draining_responder => Step::Go(session),
-            Woke::Queued(reg_id) => claim(service, session, reg_id, sink).await,
+            Woke::Queued(_) | Woke::Continuing(_) if draining_responder => Step::Go(session),
+            Woke::Queued(reg_id) | Woke::Continuing(reg_id) => {
+                claim(service, session, reg_id, sink).await
+            }
             Woke::Asked(None) => return,
             Woke::Asked(Some(Err(status))) => {
                 tracing::debug!(%status, "the stream of a responder's session broke");
                 return;
             }
-            Woke::Asked(Some(Ok(frame))) => match asked_of(*frame) {
-                Err(refusal) => return sink.fail(refusal.status()).await,
-                Ok(Asked::Drain) => {
-                    drained_owed |= drain_ack && !draining_responder;
-                    draining_responder = true;
-                    session.registrations.stop_credits();
-                    settle_drain(session, &mut drained_owed, sink).await
+            Woke::Asked(Some(Ok(frame))) => {
+                match asked_of(*frame, &*service.responders.draw_report_id) {
+                    Err(refusal) => return sink.fail(refusal.status()).await,
+                    Ok(Asked::Drain) => {
+                        drained_owed |= drain_ack && !draining_responder;
+                        draining_responder = true;
+                        session.registrations.stop_credits();
+                        settle_drain(session, &mut drained_owed, sink).await
+                    }
+                    Ok(Asked::Register { .. }) if draining_responder => {
+                        return sink
+                            .fail(ProtocolViolation::RegisterAfterDrain.status())
+                            .await;
+                    }
+                    Ok(Asked::Register { reg_ref, request }) => {
+                        registered_meanwhile = true;
+                        register(service, session, reg_ref, request, sink).await
+                    }
+                    Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
+                    Ok(Asked::Grant { reg_id, credits }) => {
+                        grant(service, session, reg_id, credits, sink).await
+                    }
+                    Ok(Asked::Heartbeat(attempts)) => {
+                        heartbeat(service, session, attempts, sink).await
+                    }
+                    Ok(Asked::Reported { attempt, result }) => {
+                        report(service, session, attempt, result, sink).await
+                    }
+                    Ok(Asked::ReAuth(token)) => reauth(service, session, token, sink).await,
                 }
-                Ok(Asked::Register { .. }) if draining_responder => {
-                    return sink
-                        .fail(ProtocolViolation::RegisterAfterDrain.status())
-                        .await;
-                }
-                Ok(Asked::Register { reg_ref, request }) => {
-                    registered_meanwhile = true;
-                    register(service, session, reg_ref, request, sink).await
-                }
-                Ok(Asked::Deregister(reg_id)) => deregister(service, session, reg_id).await,
-                Ok(Asked::Grant { reg_id, credits }) => {
-                    grant(service, session, reg_id, credits, sink).await
-                }
-                Ok(Asked::Heartbeat(attempts)) => heartbeat(service, session, attempts, sink).await,
-                Ok(Asked::Reported { attempt, result }) => {
-                    report(service, session, attempt, result, sink).await
-                }
-                Ok(Asked::ReAuth(token)) => reauth(service, session, token, sink).await,
-            },
+            }
         };
         match step {
             Step::Go(next) => session = next,
@@ -228,8 +253,9 @@ fn ask_for_reopens(
     reopens: &mut JoinSet<(RegId, Reopened)>,
     reopening: &mut HashMap<TaskId, RegId>,
 ) {
-    for (reg_id, channels) in session.registrations.reopen_requests() {
-        let subscribing = (service.responders.reopen)(channels);
+    for (ticket, channels) in session.registrations.reopen_requests() {
+        let reg_id = ticket.reg_id();
+        let subscribing = (service.responders.reopen)(ticket, channels);
         let task = reopens.spawn(async move { (reg_id, subscribing.await) });
         reopening.insert(task.id(), reg_id);
     }
@@ -413,21 +439,29 @@ async fn claim(
             return Step::Go(session);
         }
     };
-    let mut delivered = Vec::with_capacity(claimed.len());
     for claimed in &claimed {
         let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
-        match invocation(claimed, reg_id, &types) {
-            Ok(frame) => delivered.push(frame),
-            Err(unreadable) => {
-                tracing::warn!(
-                    reason = %unreadable,
-                    call_id = %claimed.attempt_ref.call_id,
-                    "an invocation this node cannot read was not delivered"
-                );
-            }
+        let written = sink
+            .send_with(|| {
+                let time_left = (service.responders.time_left)(claimed);
+                match invocation(claimed, reg_id, &types, time_left) {
+                    Ok(frame) => Some(frame),
+                    Err(unreadable) => {
+                        tracing::warn!(
+                            reason = %unreadable,
+                            call_id = %claimed.attempt_ref.call_id,
+                            "an invocation this node cannot read was not delivered"
+                        );
+                        None
+                    }
+                }
+            })
+            .await;
+        if written.is_err() {
+            return Step::Over;
         }
     }
-    write(sink, delivered, session).await
+    Step::Go(session)
 }
 
 /// Renews the leases of the Session's registrations and re-binds the attempts it reports in flight. A

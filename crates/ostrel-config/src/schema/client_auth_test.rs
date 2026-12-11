@@ -16,6 +16,8 @@ fn client_auth_defaults_match_the_spec() {
             token_endpoint: None,
             audience: None,
             token_ttl: ConfigDuration::from_mins(15),
+            token_rate_per_second: 20,
+            token_burst: 40,
             signing_keys: SecretRef::Env("OSTREL_SIGNING_KEYS".to_owned()),
             federation: Vec::new(),
             clients: Vec::new(),
@@ -292,5 +294,39 @@ fn secret_reference_error_points_at_its_mapping() {
             line: 17,
             column: 11
         })
+    );
+}
+
+#[test]
+fn the_limits_of_the_token_endpoint_are_read_from_their_keys() {
+    let client: ClientAuthConfig = parse_section(
+        "issuer: i\nsigning_keys_env: K\ntoken_rate_per_second: 5\ntoken_burst: 12\n",
+    );
+    assert_eq!((client.token_rate_per_second, client.token_burst), (5, 12));
+}
+
+#[test]
+fn a_limit_of_the_token_endpoint_that_is_not_a_count_of_u32_is_refused() {
+    let messages = [
+        "token_rate_per_second: -1",
+        "token_rate_per_second: 4294967296",
+        "token_burst: -1",
+        "token_burst: 4294967296",
+        "token_burst: 1.5",
+    ]
+    .map(|line| {
+        section_error::<ClientAuthConfig>(&format!("issuer: i\nsigning_keys_env: K\n{line}\n"))
+            .message()
+            .to_owned()
+    });
+    assert_eq!(
+        messages,
+        [
+            "invalid u32",
+            "invalid u32",
+            "invalid u32",
+            "invalid u32",
+            "invalid u32",
+        ]
     );
 }

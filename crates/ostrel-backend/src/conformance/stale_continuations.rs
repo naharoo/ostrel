@@ -1,6 +1,7 @@
 //! A continuation the core decided from a read of the call is applied only if the attempt is still the running
 //! current one of a call with no pending outcome and no cancel, and otherwise ends the attempt alone.
 
+use super::samples::redelivery_until;
 use std::time::Duration;
 
 use ostrel_proto::identifiers::{AttemptRef, CallId};
@@ -116,12 +117,7 @@ impl Continuation {
             }
             Self::RedeliveryOfALostLease => {
                 backend
-                    .resolve(lost(
-                        attempt,
-                        Next::Redeliver {
-                            queue_expires_at: deadline,
-                        },
-                    ))
+                    .resolve(lost(attempt, redelivery_until(deadline)))
                     .await?;
                 Ok(true)
             }

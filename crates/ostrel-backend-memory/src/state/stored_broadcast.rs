@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AttemptRecord, CallMove, CallRecord, CallState, CallSummary, CancelMark, CancelResult,
-    CollectRule, Completion, DecidedOutcome, DedupTerms, LedTo, Made, Moved, NewCall, Next,
-    QueueGroup, RecordEffect, StoredResult,
+    AttemptRecord, BranchTarget, CallMove, CallRecord, CallState, CallSummary, CancelMark,
+    CancelResult, CollectRule, Completion, DecidedOutcome, DedupTerms, LedTo, Made, Moved, NewCall,
+    Next, QueueGroup, RecordEffect, SpanId, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -286,7 +286,7 @@ impl StoredBroadcast {
     /// Dispatches one branch to each group: the call leaves its head, whose record it keeps.
     pub(crate) fn dispatch(
         &mut self,
-        groups: &[GroupName],
+        targets: &[BranchTarget],
         rule: CollectRule,
         attempt: AttemptNumber,
         queue_expires_at: Ts,
@@ -299,9 +299,10 @@ impl StoredBroadcast {
         base.collect = Some(rule);
         base.branches = Vec::new();
         let mut invocations = Vec::new();
-        let branches = groups
+        let branches = targets
             .iter()
-            .map(|group| {
+            .map(|target| {
+                let group = &target.group;
                 let mut branch = StoredCall::new_branch(
                     self.admitted.clone(),
                     self.snapshot.clone(),
@@ -313,6 +314,7 @@ impl StoredBroadcast {
                     attempt,
                     QueueGroup::Group(group.clone()),
                     queue_expires_at,
+                    target.span_id,
                 ));
                 branch
             })
@@ -344,6 +346,7 @@ impl StoredBroadcast {
         attempt: AttemptNumber,
         group: GroupName,
         queue_expires_at: Ts,
+        span_id: SpanId,
     ) -> Option<QueuedInvocation> {
         let Phase::Dispatched(dispatched) = &mut self.phase else {
             return None;
@@ -356,7 +359,7 @@ impl StoredBroadcast {
             .iter_mut()
             .find(|stored| stored.branch() == branch)
             .filter(|stored| stored.accepts_dispatch_of(attempt))?;
-        Some(stored.queue(attempt, QueueGroup::Group(group), queue_expires_at))
+        Some(stored.queue(attempt, QueueGroup::Group(group), queue_expires_at, span_id))
     }
 
     pub(crate) fn wait(&mut self, until: Ts, due: Ts) -> Waited {
@@ -458,15 +461,19 @@ impl StoredBroadcast {
         let Phase::Dispatched(dispatched) = &mut self.phase else {
             return Renewed::Gone;
         };
-        let renewed = dispatched
+        let (renewed, recorded) = dispatched
             .branches
             .iter_mut()
             .find(|stored| stored.branch() == &attempt_ref.branch)
-            .map_or(Renewed::Gone, |stored| {
-                stored.renew(attempt_ref, renewal, holds, now)
+            .map_or((Renewed::Gone, None), |stored| {
+                let renewed = stored.renew(attempt_ref, renewal, holds, now);
+                let recorded = matches!(renewed, Renewed::Live { reported: true, .. })
+                    .then(|| stored.recorded_progress())
+                    .flatten();
+                (renewed, recorded)
             });
-        if let (Renewed::Live { reported: true, .. }, Some(report)) = (&renewed, &renewal.report) {
-            dispatched.progress = Some(report.clone());
+        if recorded.is_some() {
+            dispatched.progress = recorded;
         }
         renewed
     }

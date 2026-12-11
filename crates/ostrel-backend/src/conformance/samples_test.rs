@@ -145,6 +145,7 @@ fn a_sample_dispatch_is_the_first_attempt_of_a_unicast_call_into_one_group() {
         spec,
         DispatchSpec {
             target: Target::Group {
+                span_id: attempt_span_id(),
                 branch: Branch::Unicast,
                 group: group("default"),
             },
@@ -176,6 +177,7 @@ fn a_sample_claim_is_by_the_registrations_own_session_and_node() {
             node_id: r.node_id,
             max: 3,
             lease_ttl: ATTEMPT_LEASE_TTL,
+            continuation: None,
         }
     );
 }
@@ -215,4 +217,18 @@ fn earlier_moves_a_time_back_by_whole_microseconds() {
         earlier(at, Duration::from_millis(2)),
         Ts::try_from(10).unwrap()
     );
+}
+
+#[test]
+fn a_sample_span_id_is_the_same_for_a_seed_and_differs_for_another() {
+    assert_eq!(span_id("one"), span_id("one"));
+    assert_ne!(span_id("one"), span_id("two"));
+}
+
+#[test]
+fn every_sample_call_has_its_own_span_id() {
+    let at = conformance_start();
+    let create = op("acme.orders.v1.Orders/Create");
+
+    assert_ne!(new_call(&create, at).span_id, new_call(&create, at).span_id);
 }

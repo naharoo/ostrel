@@ -5,9 +5,11 @@ use std::fmt;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::cancellation::{CancelReason, CancelReasonError};
-use ostrel_core::responders::{InstanceLabelsError, InvalidProgressReport};
+use ostrel_core::responders::InvalidProgressReport;
 use ostrel_core::sdk_support::SdkError;
-use ostrel_proto::identifiers::{AttemptNumberError, CallId, GroupNameError, IdError, OpIdError};
+use ostrel_proto::identifiers::{
+    AttemptNumberError, CallId, GroupNameError, IdError, OpId, OpIdError,
+};
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
 use tonic::{Code, Status};
 
@@ -26,6 +28,7 @@ pub enum ProtocolViolation {
     ReasonNotAReason(CancelReasonError),
     NoSelector,
     NotAnOpId(OpIdError),
+    NotAnExpectedOpId(OpIdError),
     FirstFrameNotHello,
     NoHello,
     FrameBeforeWelcome,
@@ -42,7 +45,6 @@ pub enum ProtocolViolation {
         hello: String,
     },
     HelloNamesNoSdk(SdkError),
-    InstanceLabels(InstanceLabelsError),
     NoAttempt,
     NotAnAttempt(AttemptRefError),
     NotARegistration(IdError),
@@ -82,6 +84,9 @@ impl fmt::Display for ProtocolViolation {
             Self::NotAnOpId(error) => {
                 write!(f, "the op of a key selector is not an op id: {error}")
             }
+            Self::NotAnExpectedOpId(error) => {
+                write!(f, "the op an attach expects is not an op id: {error}")
+            }
             Self::ReasonNotAReason(error) => {
                 write!(f, "the cancel reason is not one a call keeps: {error}")
             }
@@ -106,7 +111,6 @@ impl fmt::Display for ProtocolViolation {
             Self::HelloNamesNoSdk(error) => {
                 write!(f, "the hello does not name an sdk: {error}")
             }
-            Self::InstanceLabels(error) => write!(f, "{error}"),
             Self::NoAttempt => f.write_str("the frame names no attempt"),
             Self::NotAnAttempt(error) => write!(f, "the frame names no attempt: {error}"),
             Self::NotARegistration(error) => {
@@ -126,6 +130,16 @@ impl fmt::Display for ProtocolViolation {
 /// The call a frame names.
 pub fn parse_call_id(call_id: &str) -> Result<CallId, ProtocolViolation> {
     call_id.parse().map_err(ProtocolViolation::NotACallId)
+}
+
+/// The op an attach expects its call to be of; none when the header names none.
+pub fn parse_expected_op(op: &str) -> Result<Option<OpId>, ProtocolViolation> {
+    if op.is_empty() {
+        return Ok(None);
+    }
+    op.parse()
+        .map(Some)
+        .map_err(ProtocolViolation::NotAnExpectedOpId)
 }
 
 /// The reason a cancel frame gives.

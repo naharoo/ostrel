@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -5,8 +6,8 @@ use ostrel_backend::types::{
     AttemptProgress, AttemptRecord, AttemptResult, AttemptState, CallSelector, CallState,
     CancelReason, CancelRequest, Channel, DedupSpec, Event, Made, NewCall, Next, SweepKind,
 };
-use ostrel_backend::{BackendError, Clock as _};
-use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId};
+use ostrel_backend::{BackendError, ManualClock};
+use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
 
 use ostrel_auth::authz::AuthzDefaultRules;
@@ -40,6 +41,7 @@ fn cancellations<'a>(
 ) -> Cancellations<'a> {
     Cancellations::new(
         &fixture.backend,
+        &*fixture.clock,
         CallAuthz::new(&fixture.latest, cel, defaults),
     )
 }
@@ -1025,14 +1027,15 @@ async fn a_record_whose_call_the_backend_no_longer_holds_is_not_found() {
 
 #[tokio::test]
 async fn a_party_whose_scope_the_op_cannot_compute_is_refused_and_the_backend_is_not_asked() {
-    let backend = FakeBackend::new(backend_clock());
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
     backend.store_revision(orders_revision(KEYED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
     backend.take_calls();
     let cel = cel_compiler();
     let defaults = authz_defaults();
 
-    let refused = Cancellations::new(&backend, CallAuthz::new(&latest, &cel, &defaults))
+    let refused = Cancellations::new(&backend, &*clock, CallAuthz::new(&latest, &cel, &defaults))
         .cancel_by_key(
             &calling_client(),
             &op("acme.orders.v1.Keyed/Unscoped"),
@@ -1418,5 +1421,94 @@ async fn a_call_of_an_exposed_op_is_cancelled_by_call_id_on_the_listener_that_ex
     assert!(
         matches!(&result, CancelResult::Finished { call_id, .. } if *call_id == fixture.call_id),
         "{result:?}"
+    );
+}
+
+const CANCEL_OPENS_AT_MICROS: i64 = 1_893_456_000_000_000;
+
+/// The cluster's cancel rule opens at the first instant of 2030, on the wall time the rule is given.
+fn cancel_opening_in_2030() -> AuthzDefaultRules {
+    AuthzDefaultRules::compile(
+        &cel_compiler(),
+        &AuthzDefaults {
+            default_cancel: CelExpression::new("now >= timestamp('2030-01-01T00:00:00Z')"),
+            ..config().auth.authz
+        },
+    )
+    .expect("the test cancel default compiles")
+}
+
+fn wall_clock_before_the_rule_opens() -> ManualClock {
+    ManualClock::new(Ts::try_from(CANCEL_OPENS_AT_MICROS - 1).expect("the instant is valid"))
+}
+
+#[tokio::test]
+async fn a_cancel_by_id_reads_the_wall_time_of_the_clock_the_node_gave_it() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let cel = cel_compiler();
+    let defaults = cancel_opening_in_2030();
+    let wall = wall_clock_before_the_rule_opens();
+    let cancellations = Cancellations::new(
+        &fixture.backend,
+        &wall,
+        CallAuthz::new(&fixture.latest, &cel, &defaults),
+    );
+
+    let a_microsecond_short = cancellations
+        .cancel(&calling_client(), fixture.call_id, &reason())
+        .await
+        .expect("the cancel is answered");
+    let stopped_short = stop_reason_of(&fixture);
+    wall.advance(Duration::from_micros(1))
+        .expect("the test clock stays in range");
+    let at_the_instant = cancellations
+        .cancel(&calling_client(), fixture.call_id, &reason())
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(a_microsecond_short, CancelResult::NotFound);
+    assert_eq!(stopped_short, None);
+    assert!(
+        matches!(&at_the_instant, CancelResult::Stopping { call_id, .. } if *call_id == fixture.call_id),
+        "at the instant the rule opens the cancel stops the call: {at_the_instant:?}"
+    );
+    assert_eq!(stop_reason_of(&fixture), Some(WENT_AWAY.to_owned()));
+}
+
+async fn cancel_keyed(cancellations: &Cancellations<'_>) -> CancelResult {
+    cancellations
+        .cancel_by_key(
+            &calling_client(),
+            &op(CREATE),
+            KEY,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered")
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_reads_the_wall_time_of_the_clock_the_node_gave_it() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed(&fixture).await;
+    let cel = cel_compiler();
+    let defaults = cancel_opening_in_2030();
+    let wall = wall_clock_before_the_rule_opens();
+    let cancellations = Cancellations::new(
+        &fixture.backend,
+        &wall,
+        CallAuthz::new(&fixture.latest, &cel, &defaults),
+    );
+
+    let a_microsecond_short = cancel_keyed(&cancellations).await;
+    wall.advance(Duration::from_micros(1))
+        .expect("the test clock stays in range");
+    let at_the_instant = cancel_keyed(&cancellations).await;
+
+    assert_eq!(a_microsecond_short, CancelResult::NotFound);
+    assert!(
+        matches!(&at_the_instant, CancelResult::Finished { outcome, .. } if outcome.code == OutcomeCode::Cancelled as i32),
+        "at the instant the rule opens the cancel completes the call: {at_the_instant:?}"
     );
 }

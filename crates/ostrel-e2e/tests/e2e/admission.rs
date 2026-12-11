@@ -8,7 +8,7 @@ use std::time::Duration;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions, Limits};
 use ostrel_e2e::node_config::{CLIENT_ID, Extra};
-use ostrel_e2e::raw_client::{RawClient, RawError, call_header};
+use ostrel_e2e::raw_client::{RawClient, call_header};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, Executed as WireExecuted, InvokeClientFrame, InvokeServerFrame, Outcome,
@@ -90,9 +90,9 @@ fn duration(seconds: i64) -> prost_types::Duration {
 async fn a_call_that_was_admitted_counts_in_the_probe_that_shows_the_rejected_ones_leave_nothing()
 -> Test {
     let cluster = cluster_serving_contracts(2).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let before = written(&cluster).await?;
 
     let completion = caller.call(issue_call("o-1", CALL_TIMEOUT)?).await;
@@ -120,17 +120,12 @@ async fn a_call_with_a_token_the_node_cannot_verify_is_refused_unauthenticated_b
     let before = written(&cluster).await?;
     let raw = RawClient::with_token(&cluster.node(0).data_endpoint(), "not-a-token")?;
     let mut call = raw.invoke();
-    call.send(header_frame(call_header(
-        Shipments::DISPATCH,
-        parcel("p-1"),
-    )))
-    .await?;
-
-    let answered = call.next(GRACE).await;
-
-    let Err(RawError::Status(status)) = answered else {
-        return Err(format!("the node answered {answered:?}").into());
-    };
+    let status = call
+        .refusal_after_sending(
+            header_frame(call_header(Shipments::DISPATCH, parcel("p-1"))),
+            GRACE,
+        )
+        .await?;
     assert_eq!(status.code(), Code::Unauthenticated, "{status:?}");
     assert_eq!(written(&cluster).await?, before);
     Ok(())

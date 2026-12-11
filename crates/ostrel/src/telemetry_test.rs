@@ -1,8 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use ostrel_auth::cel::{Attributes, ClientIdentity};
 use ostrel_config::{MetricsConfig, OtlpConfig, OtlpProtocol};
+use ostrel_core::admission::caller::Caller;
 use ostrel_core::call_log::{CallLogContext, record_outcome};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
 use ostrel_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
@@ -65,10 +67,21 @@ fn op() -> OpId {
     "acme.orders.v1.Orders/Create".parse().expect("an op id")
 }
 
+fn orders_app() -> Caller {
+    Caller {
+        client: ClientIdentity {
+            id: "orders-app".to_owned(),
+            labels: BTreeMap::new(),
+        },
+        user: Attributes::default(),
+        tenant: "acme".to_owned(),
+    }
+}
+
 fn call_span(call_id: CallId) -> tracing::Span {
     CallLogContext::of(call_id)
         .op(&op())
-        .caller("orders-app", "acme")
+        .caller(&orders_app())
         .trace(&TraceContext {
             traceparent: TRACEPARENT.to_owned(),
             ..TraceContext::default()

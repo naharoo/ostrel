@@ -6,6 +6,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::ClusterOptions;
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
 use ostrel_e2e::node_config::{Extra, Timing};
@@ -16,23 +17,25 @@ use ostrel_proto::ostrel::gateway::v1::{
     CallState as WireState, CancelRequest, Executed as WireExecuted, OutcomeCode as WireCode,
     cancel_request,
 };
-use ostrel_sdk::{CallError, CallTimeout, Completion, Executed, OutcomeCode, RejectReason};
+use ostrel_sdk::{CallError, Completion, Executed, OutcomeCode, RejectReason};
 use ostrel_testkit::example_contract::{LedgerClient, Orders, OrdersClient, OrdersCreateError, pb};
 use ostrel_testkit::shipping_contract::{ShipmentsClient, pb as shipping};
 use prost::Message as _;
 
 use crate::support::{
-    FIRST_BACKOFF, LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts,
-    cluster_serving_shipping, cluster_with, create_call, on_a_manual_clock, options, order_call,
-    outcome_of, past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, summed, triple,
-    until_attempts_ended, until_backing_off, with_tokens_out_of_reach_of_the_clock,
+    LONG_CALL, LONGEST_CALL, Test, accepted, cluster_serving_contracts, cluster_serving_shipping,
+    cluster_with, create_call, on_a_manual_clock, options, order_call, outcome_of,
+    past_the_avoiding_of_the_retry, recorded, retry_policy, retrying, summed, triple,
+    until_attempts_ended, until_backing_off, until_the_retry_timers_sleep,
+    with_tokens_out_of_reach_of_the_clock,
 };
 use crate::waiting::until_in;
 
 /// How far the first advance goes: under the least the first retry waits.
 const UNDER_THE_LOWER_BOUND: Duration = Duration::from_secs(270);
-/// How far the second advance goes, which leaves the clock at the backoff and so at the upper bound.
-const TO_THE_UPPER_BOUND: Duration = Duration::from_secs(330);
+/// How far the second advance goes: to the backoff, which is the upper bound, and past the grace its retry timer
+/// waits after it.
+const PAST_THE_UPPER_BOUND: Duration = Duration::from_secs(330).saturating_add(RETRY_TIMER_GRACE);
 /// A lease no scenario of this file outlasts on the wall clock.
 const LEASE_OUT_OF_REACH: Duration = Duration::from_mins(15);
 /// An attempt timeout no delay of the machine reaches, and shorter than the deadline of the call.
@@ -46,7 +49,7 @@ async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_
     let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::RetryableOnFirstAttempt.order_id("retry");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -57,7 +60,8 @@ async fn a_retryable_declared_error_is_retried_and_the_call_ends_with_the_later_
     until_backing_off(&cluster, call_id).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_UPPER_BOUND).await?;
     past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -84,7 +88,7 @@ async fn a_declared_error_that_is_not_retryable_is_final_at_once_and_its_message
     let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Refuse.order_id("refused");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -108,9 +112,9 @@ async fn a_declared_error_that_is_not_retryable_is_final_at_once_and_its_message
 #[tokio::test(flavor = "multi_thread")]
 async fn a_generated_client_reads_a_final_declared_errors_message_flag_and_execution() -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Refuse.order_id("generated-final");
 
     let result = OrdersClient::new(&caller)
@@ -119,7 +123,7 @@ async fn a_generated_client_reads_a_final_declared_errors_message_flag_and_execu
             sku: "A-1".to_owned(),
             quantity: 1,
         })
-        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .timeout(LONG_CALL)
         .await;
 
     let Err(error) = result else {
@@ -151,14 +155,14 @@ async fn a_generated_client_reads_a_retryable_declared_error_that_became_final_a
     let cluster = cluster_serving_shipping(3).await?;
     let responder = cluster.shipping_responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let parcel = Behaviour::RetryableDeclaredError.order_id("generated-retryable");
 
     let result = ShipmentsClient::new(&caller)
         .dispatch(shipping::Parcel {
             parcel_id: parcel.clone(),
         })
-        .timeout(CallTimeout::try_from(LONG_CALL)?)
+        .timeout(LONG_CALL)
         .await;
 
     let Err(error) = result else {
@@ -197,7 +201,7 @@ async fn a_handler_that_returns_its_cancellation_after_a_cancel_ends_the_call_ca
     let cluster = cluster_with(only_a_result_completes_a_call()).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::ReturnCancelled.order_id("cancelled");
     let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -242,7 +246,7 @@ async fn a_cancellation_returned_by_the_second_attempt_of_a_redelivered_call_end
     let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(1))).await?;
     let mut lost = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    lost.until_ready(GRACE).await?;
     let order = Behaviour::ReturnCancelled.order_id("redelivered-cancelled");
     let started = format!("started {order}");
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
@@ -323,7 +327,7 @@ async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a
     let cluster = cluster_serving_contracts(3).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::CancelsUnasked.order_id("unasked");
     let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
     let call_id = handle.call_id();
@@ -349,35 +353,26 @@ async fn a_cancellation_a_handler_returns_though_nothing_cancelled_the_call_is_a
     Ok(())
 }
 
-/// How long an attempt of the cluster below may run.
-const SIX_MINUTES: Duration = Duration::from_mins(6);
+/// An attempt timeout the responder counts down in real time. It is the awaited condition itself, not an
+/// ordering: the nodes' clock stands still until the scenario moves it, so only the responder counting the time
+/// its node said was left can stop the handler before then, and the bound on that wait is the time itself and `GRACE` on top of it.
+const A_FEW_SECONDS: Duration = Duration::from_secs(3);
 /// How far the clock moves to leave an attempt a second past its timeout.
-const PAST_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(361);
-/// How far the responder's clock runs ahead of the nodes': it reads every attempt's deadline as passed.
-const TWICE_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_mins(12);
+const PAST_THE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long a call waits for a credit: more than the cluster's clock moves while a scenario waits for it.
 const WAIT_FOR_A_CREDIT: Duration = Duration::from_mins(20);
 
-/// Asserts only what holds on every schedule: the handler's return, then a call still `RUNNING` (a held
-/// cancellation is never reported to the node), then, once the clock passes the attempt timeout, the call
-/// ending `DEADLINE_EXCEEDED` with `ATTEMPT_TIMEOUT` and the call that waited for the credit served. That the
-/// responder keeps the slot and the lease of the held attempt while it is held, and grants no credit for it,
-/// is pinned on the paused clock by the Session tests
-/// `an_attempt_that_returned_its_cancellation_after_the_deadline_keeps_its_slot_and_its_lease` and
-/// `a_cancellation_returned_by_a_handler_started_after_its_deadline_is_held_not_reported`: no event of the
-/// end-to-end level orders the handling of the return before a heartbeat, so a scenario could only read it
-/// from real time.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_until_the_node_asks_the_attempt_to_stop()
+async fn a_cancellation_returned_after_the_responders_own_stop_is_held_until_the_nodes_attempt_timeout_ends_the_call()
 -> Test {
     let mut timing_out = retrying(1, retry_policy());
-    timing_out.extra.options.attempt_timeout = Some(SIX_MINUTES);
+    timing_out.extra.options.attempt_timeout = Some(A_FEW_SECONDS);
     timing_out.extra.options.wait_for_responder = Some(WAIT_FOR_A_CREDIT);
     let cluster = cluster_with(timing_out).await?;
-    let responder = cluster.responder_clock_ahead(0, "warehouse", 1, TWICE_THE_ATTEMPT_TIMEOUT)?;
+    let responder = cluster.responder(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
-    let order = Behaviour::ReturnCancelled.order_id("deadline-stop");
+    responder.until_ready(GRACE).await?;
+    let order = Behaviour::ReturnCancelled.order_id("own-stop");
     let started = format!("started {order}");
     let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -385,17 +380,10 @@ async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_
         .event(
             "the cancellation returned",
             &format!("returned cancelled {order}"),
-            GRACE,
+            A_FEW_SECONDS + GRACE,
         )
         .await?;
-
-    let told_nothing = recorded(&cluster, 0, call_id).await?;
-    assert_eq!(
-        (told_nothing.state(), told_nothing.outcome),
-        (WireState::Running, None),
-        "the node was told nothing of the attempt"
-    );
-    let later_order = Behaviour::Answer.order_id("after-deadline-stop");
+    let later_order = Behaviour::Answer.order_id("after-own-stop");
     let later = accepted(
         &caller,
         order_call(Orders::AMEND, &later_order, LONGEST_CALL)?,
@@ -410,10 +398,6 @@ async fn a_cancellation_returned_after_the_responders_own_deadline_stop_is_held_
     until_in(&cluster, 0, call_id, WireState::Completed).await?;
     let status = recorded(&cluster, 0, call_id).await?;
     let served = bounded("the later call ending", GRACE, later.result()).await?;
-    cluster
-        .advance_clock_renewing(FIRST_BACKOFF, Orders::AMEND, 1)
-        .await?;
-    cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
 
     let Completion::Failed(failure) = &completion else {
         return Err(format!("the call ended {completion:?}").into());
@@ -442,7 +426,7 @@ async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_ret
     let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::RetryableOnFirstAttempt.order_id("restock");
     let handle = accepted(&caller, order_call(Orders::RESTOCK, &order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
@@ -453,7 +437,8 @@ async fn a_retryable_declared_error_of_an_op_that_retries_on_nothing_else_is_ret
     until_backing_off(&cluster, call_id).await?;
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_UPPER_BOUND).await?;
     past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -480,7 +465,7 @@ async fn a_retryable_declared_error_of_an_op_that_does_not_retry_on_it_is_final_
     let cluster = cluster_with(retrying(3, retry_policy())).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::RetryableOnFirstAttempt.order_id("amend");
     let first = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
     let first_id = first.call_id();
@@ -515,7 +500,7 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
     let cluster = cluster_with(retrying(3, two_attempts)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::CancelsUnasked.order_id("unasked-amend");
     let started = format!("started {order}");
     let handle = accepted(&caller, order_call(Orders::AMEND, &order, LONGEST_CALL)?).await?;
@@ -527,7 +512,8 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
 
     cluster.advance_clock(UNDER_THE_LOWER_BOUND).await?;
     cluster.until_reapers_passed(ExpiryKind::RetryDue).await?;
-    cluster.advance_clock(TO_THE_UPPER_BOUND).await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_UPPER_BOUND).await?;
     past_the_avoiding_of_the_retry(&cluster, call_id).await?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
@@ -557,14 +543,14 @@ async fn a_cancellation_nobody_asked_for_is_a_failed_attempt_that_a_policy_retry
         2.0,
         "both attempts ended as failures, not as cancels"
     );
-    assert!(
+    assert_eq!(
         summed(
             &cluster,
-            "ostrel_reaper_claims_total",
-            &[("kind", "retry_due")]
+            "ostrel_retries_total",
+            &[("outcome", "RESPONDER_FAILED")]
         )
-        .await?
-            >= 1.0,
+        .await?,
+        1.0,
         "the second attempt was a retry after a backoff"
     );
     cluster
@@ -600,7 +586,7 @@ async fn a_handler_reads_its_attempt_deadline_and_the_errors_its_op_declares() -
     .await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::ReadContext.order_id("context");
     let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
 
@@ -617,7 +603,7 @@ async fn a_handler_of_an_op_with_no_attempt_timeout_reads_no_attempt_deadline() 
     let cluster = cluster_with(options(3)).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::ReadContext.order_id("untimed");
     let handle = accepted(&caller, create_call(&order, LONG_CALL)?).await?;
 
@@ -635,7 +621,7 @@ async fn an_op_keyed_by_an_integer_field_accepts_key_zero_and_deduplicates_two_c
     let cluster = cluster_serving_contracts(3).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let orders = OrdersClient::new(&caller);
 
     let first = orders.track(pb::TrackRequest { sequence: 0 }).await;
@@ -679,11 +665,11 @@ const SENT_AND_UNSERVED: (OutcomeCode, RejectReason, Executed) = (
 #[tokio::test(flavor = "multi_thread")]
 async fn a_generated_client_refuses_an_absent_key_of_every_shape_and_sends_a_present_one() -> Test {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let ledger = LedgerClient::new(&caller);
-    let timeout = CallTimeout::try_from(LONG_CALL)?;
+    let timeout = LONG_CALL;
 
     let optional_absent = ledger
         .count(pb::Tally { sequence: None })

@@ -63,8 +63,8 @@ Rules:
 | **Held cancellation** | A cancellation a Handler returned after the SDK stopped it for the attempt's own deadline while the node had asked nothing: the attempt stays in flight, keeping its lease and its place among the attempts the Responder holds, until the node asks it to stop (the cancel is then acknowledged) or says it is gone (the cancellation is dropped). |
 | **Principal** | An authenticated identity (a client, an end user, or a control-plane user). |
 | **Session** | A responder process's long-lived `Session` stream to one node. |
-| **Responder instance** | One Session; identified by `session_id`; carries instance labels. |
-| **Instance label** | A name and value a responder instance declares in its `Hello` (`version`, `zone`, `pod`, …); shown in the UI and kept on every attempt the instance claims. |
+| **Responder instance** | One Session; identified by `session_id`; its registrations carry the labels. |
+| **Instance label** | A name and value a responder instance declares in its `Register` (`version`, `zone`, `pod`, …); shown in the UI and kept on every attempt the instance claims. |
 | **Resume** | A reconnecting responder re-binding its registrations and its in-flight attempts to a new Session, keeping each `reg_id`. |
 | **Re-auth** | A responder renewing its Session's access token before it expires; a token not renewed by then closes the Session `UNAUTHENTICATED`. |
 
@@ -143,6 +143,7 @@ Rules:
 | **Invocation** | One delivery of (a branch of) a call to one responder. |
 | **Attempt** | A numbered invocation of a call/branch: `attempt = 1, 2, …`. Identified by **AttemptRef** `(call_id, branch, attempt)`; `branch` is the group name for broadcast and `""` for unicast. |
 | **Retry** | A new attempt started by Ostrel because of the outcome of a previous attempt, per the op's retry policy. |
+| **Retry timer** | The wait on the `Clock` port of the node that ended an attempt with a retry, until the retry's instant, after which the node dispatches it. A fast path beside the `RetryDue` reaper, which stays what guarantees the retry; one per backing-off branch, dropped when the node stops. |
 | **Redelivery** | A new attempt started because the previous attempt's lease expired (`AT_LEAST_ONCE` only). |
 | **Current attempt** | The attempt of a call/branch whose number equals `current_attempt`, the number most recently assigned by first dispatch, a retry schedule or a redelivery. |
 | **Stopping** | State of a running attempt that Ostrel has decided to end (deadline, cancel, attempt/progress timeout, collect satisfied): cancel sent; ends when the handler stops or its lease is lost, optionally bounded by `stop_grace`. |
@@ -158,6 +159,7 @@ Rules:
 | **Wait lease** | The due time of a held call's `Wait` entry while its node holds a waiter for it: two recheck intervals (`wait_recheck_interval`) from the last renewal, capped at the end of the wait. The node renews it at every pass; a node that stops renewing lets it come due, and the `Wait` reaper of any node takes the call over. |
 | **Stop notice** | The notification on `Node(node_id)` that an attempt held by one of the node's Sessions must stop; the node reads the call and sends the responder a `CancelInvocation` (`StopNotice` in code). |
 | **Call watch** | The notification subscription a party waiting on a call holds on `Call(call_id)`, which wakes its reads before the poll interval (`CallWatch` in code). |
+| **Queue wake** | What a node gives one registration of a group on a notification of a queue the group may claim from, so that it claims at once instead of at its poll: one per op and group, passed on by a claim that took something, by a claim that took nothing but passed over an invocation another registration of the group may take, and by a registration that cannot use it (`QueueWakes` in code). |
 | **Queue expiry** | When an unclaimed invocation leaves its queue (`queue_expires_at`), after which its attempt ends with a pre-claim outcome, unless the call's deadline has passed first. |
 | **Wait expiry** | When a waiting call stops waiting for a responder (`wait_until`), after which its attempt ends `NO_RESPONDERS`, unless the call's deadline has passed first. Its `Wait` expiry entry is due at the end of the wait, or earlier at a re-check that makes a reaper look at the call again. |
 | **Executed** | Whether a handler ran: `NO`, `YES`, `UNKNOWN`. |
@@ -235,7 +237,9 @@ Rules:
 | **Half-close** | One side ending its sending direction of a stream (an `END` marker on its channel). |
 | **Drain** | Graceful shutdown of a node (or a responder SDK): stop accepting work, move clients elsewhere, then exit. |
 | **Drained** | The frame a node sends a Responder's Session once, in answer to its first `Drain`, when the Session's `Hello` lists `drain_ack`: every invocation the node claimed for the Session before it read `Drain` has been sent before it, and none follows it. A Session without `drain_ack` is sent nothing, and `Drain` stops its claims all the same. |
-| **Claim replay window** | How long the Backend can still return what a claim returned (`CLAIM_REPLAY_WINDOW`, 60 s, on the node's clock from the first try): within it a claim sent again with the same claim id and `max` gets the same invocations; after it the node gives the claim up and the attempt leases recover what it took. |
+| **Claim replay window** | How long the Backend can still return what a claim returned (`CLAIM_REPLAY_WINDOW`, 60 s, on the node's monotonic reading from the first try): within it a claim sent again with the same claim id and `max` gets the same invocations; after it the node gives the claim up and the attempt leases recover what it took. |
+| **Claim pass bound** | `CLAIM_PASS_BOUND`, 256: how many entries of one queue a claim passes over, skipped or deleted as stale, before it stops and says so with a continuation; an entry it takes is never counted. |
+| **Claim continuation** | Where a claim that stopped at the bound left each queue it read, as opaque text the adapter chooses and checks, naming the registration. It is in the answer and in the request of the next claim of the same loop, part of the request's identity; the Backend stores nothing of it, and a claim without one starts at the head of every queue. |
 | **Unanswered claim** | A claim whose answer the node never learned (`Ambiguous` or `Internal`): it may have taken invocations, so the node repeats it as made, at each claim tick, until it is answered or its claim replay window has passed. A drain sends `Drained` only once no claim of the Session is unanswered. |
 | **Resubmission** | A Caller's SDK submitting a call again after a break before `Accepted`, which it does only for a call its contract marks resubmittable: an `AT_LEAST_ONCE` op that has an idempotency key source, within a window and a count of submissions. The resubmission joins the first call through its Dedup Record. |
 | **Progress report** | What a running attempt says of itself (a percent and a message): the call's record keeps the latest, and a Caller that lists `progress` is sent it as a `Progress` frame. |

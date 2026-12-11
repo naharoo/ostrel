@@ -21,8 +21,45 @@ pub trait Clock: Send + Sync {
         self.now()
     }
 
+    /// The time since an arbitrary origin, on a reading that never steps: only what is measured as a span
+    /// between two readings of it (how long ago something happened) may use it, never a comparison with a time
+    /// from elsewhere. A clock that only moves when it is moved reads its own time.
+    fn monotonic_now(&self) -> Duration {
+        Duration::from_micros(u64::try_from(self.now().unix_micros()).unwrap_or(0))
+    }
+
     /// Completes once this clock reads `until` or later, and at once when it already does.
     fn sleep_until(&self, until: Ts) -> Sleep<'_>;
+}
+
+/// The instant `after` from `from`, counting whole microseconds; `None` when Backend time does not reach that
+/// far. Every deadline, expiry and grace the core computes goes through it, so none of them can overflow
+/// silently.
+pub fn instant_after(from: Ts, after: Duration) -> Option<Ts> {
+    i64::try_from(after.as_micros())
+        .ok()
+        .and_then(|micros| from.unix_micros().checked_add(micros))
+        .and_then(|micros| Ts::try_from(micros).ok())
+}
+
+/// Waits on `clock` for `after` from its reading now, which on a clock that stands still ends when the clock
+/// is moved there. A wait that would end past the largest time there is never ends.
+pub async fn wait_on(clock: &dyn Clock, after: Duration) {
+    match instant_after(clock.now(), after) {
+        Some(until) => clock.sleep_until(until).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The system time of an instant, for the rules that evaluate against a wall clock rather than Backend time.
+#[expect(
+    clippy::expect_used,
+    reason = "Ts::try_from rejects an instant before the Unix epoch, so its micros are never negative"
+)]
+pub fn system_time(ts: Ts) -> SystemTime {
+    let micros = u64::try_from(ts.unix_micros())
+        .expect("a Ts is never before the Unix epoch, which its only constructor rejects");
+    SystemTime::UNIX_EPOCH + Duration::from_micros(micros)
 }
 
 /// Backend time read from the host's system clock.
@@ -116,6 +153,10 @@ impl<S: TimeSources> TrackedClock<S> {
             .expect("system time is within the backend time range")
     }
 
+    fn monotonic(&self) -> Duration {
+        self.sources.monotonic()
+    }
+
     fn sleep_until(&self, until: Ts) -> Sleep<'_> {
         let remaining = until
             .unix_micros()
@@ -149,6 +190,10 @@ impl Clock for SystemClock {
 
     fn wall_now(&self) -> Ts {
         HOST.wall()
+    }
+
+    fn monotonic_now(&self) -> Duration {
+        HOST.monotonic()
     }
 
     /// Sleeps on the runtime's timer for the span from now to `until`, once: a runtime whose timer is paused

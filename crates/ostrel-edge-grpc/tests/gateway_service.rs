@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::poll_fn;
 use std::io;
+use std::num::NonZeroU64;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -33,8 +34,8 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    InvocationTypes, RegisterError, RegisterRefused, ResponderInstance, Resumed, SessionId,
-    SessionTerms, SessionToken,
+    InvocationTypes, RegisterError, RegisterRefused, ReportId, ResponderInstance, Resumed,
+    SessionId, SessionTerms, SessionToken,
 };
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
@@ -89,6 +90,8 @@ fn client_auth_config() -> ClientAuthConfig {
         token_endpoint: None,
         audience: Some("ostrel-prod".to_owned()),
         token_ttl: ConfigDuration::from_mins(15),
+        token_rate_per_second: 20,
+        token_burst: 40,
         signing_keys: SecretRef::Env("OSTREL_SIGNING_KEYS".to_owned()),
         federation: Vec::new(),
         clients: vec![ClientEntry {
@@ -237,7 +240,7 @@ impl Node {
                     let answer = admit.clone();
                     Box::pin(async move { answer.unwrap_or(Err(AdmissionError::Unavailable)) })
                 }),
-                attach: Arc::new(move |_party, call_id, _timeout, _listener| {
+                attach: Arc::new(move |_party, call_id, _timeout, _expected_op, _listener| {
                     let answer = attach.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
@@ -309,19 +312,24 @@ impl Node {
                 }),
             },
             responders: responder_use_cases()?,
-            authentication: CallerAuthentication::new(
-                listener(),
-                caller_auth()?,
-                Arc::new(|| at(NOW)),
-            ),
+            authentication: fixture_authentication()?,
             drain: drain_signal(),
             sdks: SupportWindow::new(RELEASE.parse()?, &SdkConfig::default()),
             node_id: NODE.parse()?,
             keepalive_interval: Duration::from_secs(30),
             claim_interval: Duration::from_secs(1),
             stops: ostrel_core::stop_notices::StopNotices::new(),
+            waits: ostrel_edge_grpc::gateway::waits::Waits::on_runtime(),
         })
     }
+}
+
+fn fixture_authentication() -> Fixture<CallerAuthentication> {
+    Ok(CallerAuthentication::new(
+        listener(),
+        caller_auth()?,
+        Arc::new(|| at(NOW)),
+    ))
 }
 
 /// The drain switch of the fixture node, held for as long as the tests run: a node whose switch is gone
@@ -351,9 +359,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
                 }))
             })
         }),
-        instance: Arc::new(move |token, labels| {
-            ResponderInstance::new(session_id.clone(), token, labels)
-        }),
+        instance: Arc::new(move |token| ResponderInstance::new(session_id.clone(), token)),
         renew_token: Arc::new(|held, _token| Box::pin(async move { Ok(held) })),
         register: Arc::new(|session, _request| {
             Box::pin(async move { (session, Err(RegisterError::Refused(RegisterRefused::NoOps))) })
@@ -375,12 +381,14 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         stopped: Arc::new(|session, _attempt| Box::pin(async move { (session, Ok(None)) })),
         claim: Arc::new(|session, _reg_id| Box::pin(async move { (session, Ok(Vec::new())) })),
         types: Arc::new(|_op, _revision| Box::pin(async { InvocationTypes::default() })),
+        time_left: Arc::new(|_invocation| None),
         complete: Arc::new(|session, _attempt, _reported| {
             Box::pin(async move { (session, Ok(())) })
         }),
-        reopen: Arc::new(|_channels| {
+        reopen: Arc::new(|_reg_id, _channels| {
             Box::pin(async { Err("these tests hold no queue watch".to_owned()) })
         }),
+        draw_report_id: Arc::new(|| ReportId::from_nonzero(NonZeroU64::MIN)),
     })
 }
 

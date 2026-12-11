@@ -8,9 +8,9 @@ use std::time::Duration;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimRequest, Completion, ContractChanges, DedupRecord, DispatchSpec, Event,
-    EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, Invocation, LeaseState, Moved, NewCall,
-    Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
+    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
+    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, Moved,
+    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
     RevisionWrite, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
     Transition, WrappedDek,
@@ -126,22 +126,6 @@ impl MeteredBackend {
         }
         Ok(cancelled)
     }
-
-    async fn claim_expired_measured(
-        &self,
-        kind: ExpiryKind,
-        batch: u32,
-        claim_ttl: Duration,
-    ) -> Result<Vec<Expired>> {
-        let claimed = self
-            .measured(
-                "claim_expired",
-                self.inner.claim_expired(kind, batch, claim_ttl),
-            )
-            .await?;
-        self.metrics.reaper_claimed(kind, claimed.len());
-        Ok(claimed)
-    }
 }
 
 #[async_trait::async_trait]
@@ -250,7 +234,7 @@ impl Backend for MeteredBackend {
             .await
     }
 
-    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Vec<Invocation>> {
+    async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
         self.measured("claim_invocations", self.inner.claim_invocations(c))
             .await
     }
@@ -318,15 +302,36 @@ impl Backend for MeteredBackend {
 
     async fn claim_expired(
         &self,
+        claim_id: ClaimId,
         kind: ExpiryKind,
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        self.claim_expired_measured(kind, batch, claim_ttl).await
+        let claimed = self
+            .measured(
+                "claim_expired",
+                self.inner.claim_expired(claim_id, kind, batch, claim_ttl),
+            )
+            .await?;
+        self.metrics.reaper_claimed(kind, claimed.len());
+        Ok(claimed)
     }
 
-    async fn ack_expired(&self, kind: ExpiryKind, ids: &[ExpiryId]) -> Result<()> {
-        self.measured("ack_expired", self.inner.ack_expired(kind, ids))
+    async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
+        self.measured(
+            "release_expired",
+            self.inner.release_expired(kind, claim_id),
+        )
+        .await
+    }
+
+    async fn ack_expired(
+        &self,
+        kind: ExpiryKind,
+        claim_id: &ClaimId,
+        ids: &[ExpiryId],
+    ) -> Result<()> {
+        self.measured("ack_expired", self.inner.ack_expired(kind, claim_id, ids))
             .await
     }
 

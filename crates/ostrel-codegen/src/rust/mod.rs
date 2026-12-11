@@ -109,6 +109,16 @@ const SDK_IMPORTS: [&str; 19] = [
 /// The items of the SDK's root a stub imports only when one of its ops is a Broadcast, and reserves always.
 const BROADCAST_IMPORTS: [&str; 3] = ["BranchResult", "BranchStream", "Collected"];
 
+/// The items of the SDK's root a stub imports only when one of its ops is not a Broadcast, and reserves
+/// always: the handle of a call that was started and the attachment to one that is running.
+const UNICAST_IMPORTS: [&str; 5] = [
+    "Attachment",
+    "CallHandle",
+    "CallSnapshot",
+    "CancelError",
+    "ProtocolViolation",
+];
+
 /// The items every stub declares besides those it generates per service.
 const DECLARED_ITEMS: [&str; 7] = [
     "CONTENT_HASH",
@@ -135,6 +145,7 @@ fn is_reserved_item(name: &str) -> bool {
         .chain(std::iter::once(&GROUP_NAME))
         .chain(SDK_IMPORTS.iter())
         .chain(BROADCAST_IMPORTS.iter())
+        .chain(UNICAST_IMPORTS.iter())
         .chain(DECLARED_ITEMS.iter())
         .chain(PRELUDE_ITEMS.iter())
         .any(|reserved| *reserved == name)
@@ -200,6 +211,11 @@ fn check_names(contract: &Contract) -> Result<(), RustStubError> {
             ] {
                 claim(&mut items, name, element.clone())?;
             }
+            if !op.is_broadcast() {
+                for name in [handle_of(service, op), attachment_of(service, op)] {
+                    claim(&mut items, name, element.clone())?;
+                }
+            }
             if op.is_broadcast() {
                 for name in [
                     branches_of(service, op),
@@ -211,6 +227,7 @@ fn check_names(contract: &Contract) -> Result<(), RustStubError> {
             }
             check_declared_errors(op)?;
         }
+        claim_client_methods(service)?;
     }
     Ok(())
 }
@@ -231,6 +248,35 @@ fn claim(
         });
     }
     items.push((name, element));
+    Ok(())
+}
+
+/// The methods of a client: one per op, and for an op that is not a Broadcast the one that attaches to it.
+fn claim_client_methods(service: &Service) -> Result<(), RustStubError> {
+    let mut methods: Vec<(String, String)> = Vec::new();
+    for op in service.ops() {
+        let element = op.id().to_string();
+        claim_method(&mut methods, method_of(op), &element)?;
+        if !op.is_broadcast() {
+            claim_method(&mut methods, attach_method_of(op), &element)?;
+        }
+    }
+    Ok(())
+}
+
+fn claim_method(
+    methods: &mut Vec<(String, String)>,
+    name: String,
+    element: &str,
+) -> Result<(), RustStubError> {
+    if let Some((_, first)) = methods.iter().find(|(taken, _)| *taken == name) {
+        return Err(RustStubError::ClashingItems {
+            name,
+            first: first.clone(),
+            second: element.to_owned(),
+        });
+    }
+    methods.push((name, element.to_owned()));
     Ok(())
 }
 
@@ -276,9 +322,11 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
         for op in service.ops() {
             blocks.push(declared_error(service, op, messages));
             blocks.push(decoder(service, op, messages));
-            blocks.push(call(service, op, messages));
+            blocks.push(call(contract, service, op, messages));
             if op.is_broadcast() {
                 blocks.extend(broadcast_items(service, op, messages));
+            } else {
+                blocks.extend(handle_items(service, op, messages));
             }
             blocks.push(reply(service, op));
             blocks.push(dispatch(service, op, messages));
@@ -338,8 +386,11 @@ fn imports(contract: &Contract) -> Vec<String> {
     let mut sdk = SDK_IMPORTS.to_vec();
     if has_broadcast_op(contract) {
         sdk.extend(BROADCAST_IMPORTS);
-        sdk.sort_unstable();
     }
+    if has_unicast_op(contract) {
+        sdk.extend(UNICAST_IMPORTS);
+    }
+    sdk.sort_unstable();
     lines.extend(use_lines("ostrel_sdk", &sdk));
     lines.push("use prost::Message as _;".to_owned());
     lines
@@ -400,6 +451,14 @@ fn targets_group(contract: &Contract) -> bool {
         .any(Op::caller_targets_group)
 }
 
+/// The method call that says which descriptor set a call was compiled from.
+fn compiled_from(contract: &Contract) -> String {
+    format!(
+        ".compiled_from(ostrel_sdk::content_hash!({:?}))",
+        contract.descriptor_set().content_hash().as_str()
+    )
+}
+
 fn content_hash(contract: &Contract) -> Vec<String> {
     vec![
         "/// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by."
@@ -416,6 +475,8 @@ fn required_runtime() -> Vec<String> {
         "/// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects."
             .to_owned(),
         format!("pub const REQUIRED_RUNTIME: &str = {REQUIRED_RUNTIME:?};"),
+        String::new(),
+        "const _: () = ostrel_sdk::require_runtime(REQUIRED_RUNTIME);".to_owned(),
     ]
 }
 
@@ -424,27 +485,33 @@ fn call_options(contract: &Contract) -> Vec<String> {
         "/// What a caller tightens on a call of this contract before awaiting it.".to_owned(),
         "#[derive(Debug, Default)]".to_owned(),
         "struct CallOptions {".to_owned(),
-        "    on_behalf_of: Option<UserToken>,".to_owned(),
-        "    timeout: Option<CallTimeout>,".to_owned(),
+        "    on_behalf_of: Option<String>,".to_owned(),
+        "    timeout: Option<std::time::Duration>,".to_owned(),
     ];
     if targets_group(contract) {
         lines.push("    target_group: Option<GroupName>,".to_owned());
     }
     lines.extend([
         "    idempotency_key: Option<String>,".to_owned(),
-        "    metadata: Vec<(MetadataName, String)>,".to_owned(),
+        "    metadata: Vec<(String, String)>,".to_owned(),
         "}".to_owned(),
         String::new(),
         "impl CallOptions {".to_owned(),
-        "    fn apply(self, call: Call) -> Call {".to_owned(),
+        "    fn apply(self, call: Call) -> Result<Call, Interruption> {".to_owned(),
         "        let mut call = call;".to_owned(),
         "        if let Some(key) = self.idempotency_key {".to_owned(),
         "            call = call.idempotency_key(key);".to_owned(),
         "        }".to_owned(),
         "        if let Some(user) = self.on_behalf_of {".to_owned(),
+        "            let user = user.parse::<UserToken>().map_err(|error| Interruption::InvalidRequest {".to_owned(),
+        "                detail: format!(\"the user token of the call is not valid: {error}\"),".to_owned(),
+        "            })?;".to_owned(),
         "            call = call.on_behalf_of(user);".to_owned(),
         "        }".to_owned(),
         "        if let Some(timeout) = self.timeout {".to_owned(),
+        "            let timeout = CallTimeout::try_from(timeout).map_err(|error| Interruption::InvalidRequest {".to_owned(),
+        "                detail: format!(\"the timeout of the call is not valid: {error}\"),".to_owned(),
+        "            })?;".to_owned(),
         "            call = call.timeout(timeout);".to_owned(),
         "        }".to_owned(),
     ]);
@@ -457,9 +524,12 @@ fn call_options(contract: &Contract) -> Vec<String> {
     }
     lines.extend([
         "        for (name, value) in self.metadata {".to_owned(),
+        "            let name = name.parse::<MetadataName>().map_err(|error| Interruption::InvalidRequest {".to_owned(),
+        "                detail: format!(\"the metadata name of the call is not valid: {error}\"),".to_owned(),
+        "            })?;".to_owned(),
         "            call = call.metadata(name, value);".to_owned(),
         "        }".to_owned(),
-        "        call".to_owned(),
+        "        Ok(call)".to_owned(),
         "    }".to_owned(),
         "}".to_owned(),
     ]);
@@ -535,8 +605,55 @@ fn client(contract: &Contract, service: &Service, messages: &MessagesPath) -> Ve
     for op in service.ops() {
         lines.push(String::new());
         lines.extend(op_method(service, op, messages));
+        if !op.is_broadcast() {
+            lines.push(String::new());
+            lines.extend(attach_method(service, op));
+        }
     }
     lines.push("}".to_owned());
+    lines
+}
+
+/// The client method that joins a call of the op that is already running, typed as the op's own calls are.
+fn attach_method(service: &Service, op: &Op) -> Vec<String> {
+    let attachment = attachment_of(service, op);
+    let handle = handle_of(service, op);
+    let mut lines = doc(
+        4,
+        &format!(
+            "Joins the call of `{}` that another stream or another process started, or reads how it ended.",
+            op.id()
+        ),
+    );
+    lines.extend(signature(
+        &format!("    pub async fn {}", attach_method_of(op)),
+        &[
+            "&self".to_owned(),
+            "call_id: ostrel_sdk::identifiers::CallId".to_owned(),
+        ],
+        &format!("Result<{attachment}, CallError<{}>>", error_of(service, op)),
+    ));
+    lines.extend([
+        format!(
+            "        match self.ostrel.attach_expecting(&self.{}, call_id, None).await {{",
+            method_of(op)
+        ),
+        format!(
+            "            Ok(Attachment::Running(handle)) => Ok({attachment}::Running({handle} {{"
+        ),
+        "                inner: handle,".to_owned(),
+        "                progress: ProgressObserver::default(),".to_owned(),
+        "            })),".to_owned(),
+        format!("            Ok(Attachment::Ended(completion)) => Ok({attachment}::Ended("),
+        format!(
+            "                completed(completion, {}),",
+            decoder_of(service, op)
+        ),
+        "            )),".to_owned(),
+        "            Err(failure) => Err(CallError::Ostrel(failure)),".to_owned(),
+        "        }".to_owned(),
+        "    }".to_owned(),
+    ]);
     lines
 }
 
@@ -818,7 +935,11 @@ fn declared_error(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<St
         "    }".to_owned(),
         "}".to_owned(),
         String::new(),
-        format!("impl std::error::Error for {error} {{}}"),
+        format!("impl From<{error}> for HandlerError<{error}> {{"),
+        format!("    fn from(error: {error}) -> Self {{"),
+        "        HandlerError::declared(error)".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
     ]);
     lines
 }
@@ -900,7 +1021,7 @@ fn key_marking(op: &Op) -> &'static str {
     }
 }
 
-fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
+fn call(contract: &Contract, service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     let call = call_of(service, op);
     let mut lines = vec![format!(
         "/// The call of `{}` a caller tightens before awaiting it.",
@@ -930,17 +1051,19 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         format!("impl {call} {{"),
         "    /// The end user the call is made for.".to_owned(),
         "    #[must_use]".to_owned(),
-        "    pub fn on_behalf_of(mut self, user: UserToken) -> Self {".to_owned(),
-        "        self.options.on_behalf_of = Some(user);".to_owned(),
+        "    pub fn on_behalf_of(mut self, user: &str) -> Self {".to_owned(),
+        "        self.options.on_behalf_of = Some(user.to_owned());".to_owned(),
         "        self".to_owned(),
         "    }".to_owned(),
     ]);
     lines.extend(call_builders(op));
     if op.is_broadcast() {
-        lines.extend(broadcast_methods(service, op));
+        lines.extend(broadcast_methods(contract, service, op));
         lines.push("}".to_owned());
         return lines;
     }
+    lines.extend(prepared_method(contract, service, op));
+    lines.extend(start_method(service, op));
     lines.extend([
         "}".to_owned(),
         String::new(),
@@ -954,23 +1077,9 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
         String::new(),
         "    fn into_future(self) -> Self::IntoFuture {".to_owned(),
         "        Box::pin(async move {".to_owned(),
-    ]);
-    if let Some(key) = checked_key_field(op) {
-        lines.extend(key_check(service, op, key, 12));
-    }
-    lines.extend([
-        "            let mut progress = self.progress;".to_owned(),
-        "            let call = Call::of(self.op, self.request.encode_to_vec())".to_owned(),
-        format!(
-            "                .request_type({:?}.to_owned());",
-            op.request_type().full_name()
-        ),
-        format!(
-            "            let call = self.options.apply(call){};",
-            key_marking(op)
-        ),
+        "            let (ostrel, call, mut progress) = self.prepared()?;".to_owned(),
         "            completed(".to_owned(),
-        "                self.ostrel.call_reporting(call, progress.observer()).await,".to_owned(),
+        "                ostrel.call_reporting(call, progress.observer()).await,".to_owned(),
         format!("                {},", decoder_of(service, op)),
         "            )".to_owned(),
         "        })".to_owned(),
@@ -980,6 +1089,148 @@ fn call(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
     lines
 }
 
+/// The step every way of sending a unicast call shares: the call the caller described, or why it cannot be sent.
+fn prepared_method(contract: &Contract, service: &Service, op: &Op) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    lines.extend(signature(
+        "    fn prepared",
+        &["self".to_owned()],
+        &format!(
+            "Result<(Client, Call, ProgressObserver), CallError<{}>>",
+            error_of(service, op)
+        ),
+    ));
+    if let Some(key) = checked_key_field(op) {
+        lines.extend(key_check(service, op, key, 8));
+    }
+    lines.extend([
+        "        let call = Call::of(self.op, self.request.encode_to_vec())".to_owned(),
+        format!(
+            "            .request_type({:?}.to_owned())",
+            op.request_type().full_name()
+        ),
+        format!("            {};", compiled_from(contract)),
+        "        let call = match self.options.apply(call) {".to_owned(),
+        format!("            Ok(call) => call{},", key_marking(op)),
+        "            Err(interruption) => return Err(interrupted(interruption)),".to_owned(),
+        "        };".to_owned(),
+        "        Ok((self.ostrel, call, self.progress))".to_owned(),
+        "    }".to_owned(),
+    ]);
+    lines
+}
+
+/// The method of a unicast call that submits it and hands over the handle of the accepted call.
+fn start_method(service: &Service, op: &Op) -> Vec<String> {
+    let handle = handle_of(service, op);
+    let mut lines = vec![String::new()];
+    lines.extend(doc(
+        4,
+        "Submits the call and answers once Ostrel accepted it, with the handle that waits for how it ends.",
+    ));
+    lines.extend(signature(
+        "    pub async fn start",
+        &["self".to_owned()],
+        &format!("Result<{handle}, CallError<{}>>", error_of(service, op)),
+    ));
+    lines.extend([
+        "        let (ostrel, call, progress) = self.prepared()?;".to_owned(),
+        "        match ostrel.start(call).await {".to_owned(),
+        format!(
+            "            Ok(Attachment::Running(inner)) => Ok({handle} {{ inner, progress }}),"
+        ),
+        "            Ok(Attachment::Ended(Completion::Failed(failure))) => {".to_owned(),
+        "                Err(CallError::Ostrel(failure))".to_owned(),
+        "            }".to_owned(),
+        "            Ok(Attachment::Ended(_decided)) => Err(interrupted(Interruption::Protocol("
+            .to_owned(),
+        "                ProtocolViolation::CompletedBeforeAccepted,".to_owned(),
+        "            ))),".to_owned(),
+        "            Err(failure) => Err(CallError::Ostrel(failure)),".to_owned(),
+        "        }".to_owned(),
+        "    }".to_owned(),
+    ]);
+    lines
+}
+
+/// The handle of a started call, and the attachment that joins one: both read the call's end as the op's
+/// response or the error it declares.
+fn handle_items(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<Vec<String>> {
+    let handle = handle_of(service, op);
+    let attachment = attachment_of(service, op);
+    let error = error_of(service, op);
+    let response = type_path(messages, op.response_type());
+    let ended = format!("Result<{response}, CallError<{error}>>");
+    let mut handle_lines = doc(
+        0,
+        &format!(
+            "A call of `{}` that Ostrel accepted: it waits for how the call ends, asks for it to stop, or stops waiting.",
+            op.id()
+        ),
+    );
+    handle_lines.extend([
+        "#[derive(Debug)]".to_owned(),
+        format!("pub struct {handle} {{"),
+        "    inner: CallHandle,".to_owned(),
+        "    progress: ProgressObserver,".to_owned(),
+        "}".to_owned(),
+        String::new(),
+        format!("impl {handle} {{"),
+        "    /// The call a re-attach names and a cancel selects.".to_owned(),
+        "    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {".to_owned(),
+        "        self.inner.call_id()".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        "    /// When the call ends whatever happens.".to_owned(),
+        "    pub fn deadline(&self) -> std::time::SystemTime {".to_owned(),
+        "        self.inner.deadline()".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        "    /// How the call ended: its response, the error it declares, or the outcome Ostrel ended it with."
+            .to_owned(),
+    ]);
+    handle_lines.extend(signature(
+        "    pub async fn result",
+        &["mut self".to_owned()],
+        &ended,
+    ));
+    handle_lines.extend([
+        "        completed(".to_owned(),
+        "            self.inner.result_reporting(self.progress.observer()).await,".to_owned(),
+        format!("            {},", decoder_of(service, op)),
+        "        )".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        "    /// Asks Ostrel to stop the call, for every party waiting on it. A reason longer than the gateway keeps"
+            .to_owned(),
+        "    /// is refused and nothing is sent.".to_owned(),
+        "    pub async fn cancel(&self, reason: &str) -> Result<CallSnapshot, CancelError> {".to_owned(),
+        "        self.inner.cancel_because(reason).await".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        "    /// Stops waiting for the call without affecting it: it keeps running.".to_owned(),
+        "    pub async fn detach(self) {".to_owned(),
+        "        self.inner.detach().await;".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]);
+    let mut attachment_lines = doc(
+        0,
+        &format!(
+            "What a caller that joined a call of `{}` holds: the handle of the running call, or how it had already ended.",
+            op.id()
+        ),
+    );
+    attachment_lines.extend([
+        "#[derive(Debug)]".to_owned(),
+        format!("pub enum {attachment} {{"),
+        format!("    Running({handle}),"),
+        format!("    Ended({ended}),"),
+        "}".to_owned(),
+    ]);
+    vec![handle_lines, attachment_lines]
+}
+
 /// The methods of a call that tighten it, beside the one that has it hand its reports on.
 fn call_builders(op: &Op) -> Vec<String> {
     let mut lines = vec![
@@ -987,7 +1238,7 @@ fn call_builders(op: &Op) -> Vec<String> {
         "    /// How long the caller gives the call, which only tightens the op's own timeout."
             .to_owned(),
         "    #[must_use]".to_owned(),
-        "    pub fn timeout(mut self, timeout: CallTimeout) -> Self {".to_owned(),
+        "    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {".to_owned(),
         "        self.options.timeout = Some(timeout);".to_owned(),
         "        self".to_owned(),
         "    }".to_owned(),
@@ -1010,8 +1261,8 @@ fn call_builders(op: &Op) -> Vec<String> {
         String::new(),
         "    /// One metadata entry the responder receives unchanged.".to_owned(),
         "    #[must_use]".to_owned(),
-        "    pub fn metadata(mut self, name: MetadataName, value: String) -> Self {".to_owned(),
-        "        self.options.metadata.push((name, value));".to_owned(),
+        "    pub fn metadata(mut self, name: &str, value: &str) -> Self {".to_owned(),
+        "        self.options.metadata.push((name.to_owned(), value.to_owned()));".to_owned(),
         "        self".to_owned(),
         "    }".to_owned(),
         String::new(),
@@ -1031,7 +1282,7 @@ fn call_builders(op: &Op) -> Vec<String> {
 
 /// The methods of the call of a Broadcast op that start it: one that hands over its branches as they end,
 /// and one that waits for the call to be decided.
-fn broadcast_methods(service: &Service, op: &Op) -> Vec<String> {
+fn broadcast_methods(contract: &Contract, service: &Service, op: &Op) -> Vec<String> {
     let error = error_of(service, op);
     let branches = branches_of(service, op);
     let collected = collected_of(service, op);
@@ -1052,13 +1303,14 @@ fn broadcast_methods(service: &Service, op: &Op) -> Vec<String> {
     lines.extend([
         "        let call = Call::of(self.op, self.request.encode_to_vec())".to_owned(),
         format!(
-            "            .request_type({:?}.to_owned());",
+            "            .request_type({:?}.to_owned())",
             op.request_type().full_name()
         ),
-        format!(
-            "        let call = self.options.apply(call){};",
-            key_marking(op)
-        ),
+        format!("            {};", compiled_from(contract)),
+        "        let call = match self.options.apply(call) {".to_owned(),
+        format!("            Ok(call) => call{},", key_marking(op)),
+        "            Err(interruption) => return Err(interrupted(interruption)),".to_owned(),
+        "        };".to_owned(),
         "        match self.ostrel.start_broadcast(call).await {".to_owned(),
         format!("            Ok(handle) => Ok({branches} {{"),
         "                stream: handle.into_stream(self.progress),".to_owned(),
@@ -1435,6 +1687,28 @@ fn error_of(service: &Service, op: &Op) -> String {
         namespace_of(service),
         names::upper_camel(op.method())
     )
+}
+
+fn handle_of(service: &Service, op: &Op) -> String {
+    format!(
+        "{}{}Handle",
+        namespace_of(service),
+        names::upper_camel(op.method())
+    )
+}
+
+fn attachment_of(service: &Service, op: &Op) -> String {
+    format!(
+        "{}{}Attachment",
+        namespace_of(service),
+        names::upper_camel(op.method())
+    )
+}
+
+/// The client method that attaches to a running call of the op, which no op's own method may be named like.
+fn attach_method_of(op: &Op) -> String {
+    let method = method_of(op);
+    format!("attach_{}", method.trim_start_matches("r#"))
 }
 
 fn branches_of(service: &Service, op: &Op) -> String {

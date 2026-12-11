@@ -1,0 +1,81 @@
+use std::time::{Duration, Instant};
+
+use crate::wake_round::WakeRound;
+
+const MS: Duration = Duration::from_millis(1);
+
+#[test]
+fn a_round_without_claims_has_none_and_is_not_settled() {
+    let round = WakeRound::new();
+
+    assert_eq!(round.claims(), 0);
+    assert_eq!(round.taken(), 0);
+    assert_eq!(round.time(), Duration::ZERO);
+    assert_eq!(round.first_taken(), None);
+    assert!(!round.is_settled());
+}
+
+#[test]
+fn claims_are_counted_and_their_times_and_takings_summed() {
+    let start = Instant::now();
+    let mut round = WakeRound::new();
+
+    round.record(start, 3 * MS, 1);
+    round.record(start + MS, 4 * MS, 0);
+
+    assert_eq!(round.claims(), 2);
+    assert_eq!(round.taken(), 1);
+    assert_eq!(round.time(), 7 * MS);
+}
+
+#[test]
+fn the_first_taking_is_the_earliest_end_of_a_claim_that_took_something() {
+    let start = Instant::now();
+    let mut round = WakeRound::new();
+
+    round.record(start + 5 * MS, MS, 1);
+    round.record(start + 2 * MS, MS, 1);
+    round.record(start, MS, 0);
+
+    assert_eq!(round.first_taken(), Some(start + 2 * MS));
+}
+
+#[test]
+fn a_claim_that_took_nothing_does_not_settle_a_round_in_which_nothing_was_taken() {
+    let mut round = WakeRound::new();
+
+    round.record(Instant::now(), MS, 0);
+
+    assert!(!round.is_settled());
+}
+
+#[test]
+fn a_taking_alone_does_not_settle_a_round() {
+    let mut round = WakeRound::new();
+
+    round.record(Instant::now(), MS, 1);
+
+    assert!(!round.is_settled());
+}
+
+#[test]
+fn a_claim_that_found_nothing_after_a_taking_settles_a_round() {
+    let start = Instant::now();
+    let mut round = WakeRound::new();
+
+    round.record(start, MS, 1);
+    round.record(start + MS, MS, 0);
+
+    assert!(round.is_settled());
+}
+
+#[test]
+fn a_claim_that_found_nothing_before_the_taking_settles_it_once_something_was_taken() {
+    let start = Instant::now();
+    let mut round = WakeRound::new();
+
+    round.record(start, MS, 0);
+    round.record(start + MS, MS, 1);
+
+    assert!(round.is_settled());
+}

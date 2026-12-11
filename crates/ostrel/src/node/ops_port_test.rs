@@ -1,12 +1,21 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use ostrel_backend::{Clock, ManualClock};
 use ostrel_core::metrics::BuildInfo;
-use ostrel_proto::identifiers::{NodeId, OpId};
+use ostrel_proto::identifiers::{NodeId, OpId, Ts};
 use tower::ServiceExt as _;
 
 use super::*;
+use crate::node::readiness::BACKEND_FRESHNESS;
+
+fn a_clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock::new(
+        Ts::try_from(1_800_000_000_000_000).expect("an instant"),
+    ))
+}
 
 /// What the ops port answered: its status, its content type and its body.
 struct Answered {
@@ -38,7 +47,7 @@ async fn get(readiness: Arc<Readiness>, path: &str) -> Answered {
 }
 
 async fn get_scraped(readiness: Arc<Readiness>, scrape: Scrape, path: &str) -> Answered {
-    let response = router_reading(readiness, scrape, the_instant_of_the_answer)
+    let response = router(readiness, scrape)
         .oneshot(
             Request::builder()
                 .uri(path)
@@ -64,20 +73,13 @@ async fn get_scraped(readiness: Arc<Readiness>, scrape: Scrape, path: &str) -> A
     }
 }
 
-/// The one instant every test's Backend answers at and every `/readyz` is judged at, so no freshness window
-/// is measured against real time.
-fn the_instant_of_the_answer() -> Instant {
-    static AT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    *AT.get_or_init(Instant::now)
-}
-
 fn starting() -> Arc<Readiness> {
-    Arc::new(Readiness::starting())
+    Arc::new(Readiness::starting(a_clock()))
 }
 
 fn ready() -> Arc<Readiness> {
-    let readiness = Readiness::starting();
-    readiness.backend_answered(the_instant_of_the_answer());
+    let readiness = Readiness::starting(a_clock());
+    readiness.backend_answered();
     for check in ReadinessCheck::ALL {
         if check != ReadinessCheck::BackendReachable {
             readiness.satisfy(check);
@@ -198,4 +200,45 @@ async fn readyz_names_the_tasks_check_when_a_task_the_node_needs_ended() {
 
     assert_eq!(answered.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(answered.body, r#"{"failing":["tasks_running"]}"#);
+}
+
+#[tokio::test]
+async fn readyz_follows_the_clock_across_the_freshness_window_and_the_probe_that_stamps_it() {
+    let clock = a_clock();
+    let readiness = Arc::new(Readiness::starting(Arc::clone(&clock) as Arc<dyn Clock>));
+    for check in ReadinessCheck::ALL {
+        readiness.satisfy(check);
+    }
+    let backend = ostrel_backend_memory::MemoryBackend::new(Arc::new(ostrel_backend::SystemClock));
+    crate::node::housekeeping::probe_once(&backend, &readiness)
+        .await
+        .expect("the Backend answers the probe");
+    let mut seen = Vec::new();
+
+    clock
+        .advance(BACKEND_FRESHNESS)
+        .expect("the test clock stays in range");
+    seen.push(get(Arc::clone(&readiness), READYZ_PATH).await.status);
+    clock
+        .advance(Duration::from_micros(1))
+        .expect("the test clock stays in range");
+    let held = get(Arc::clone(&readiness), READYZ_PATH).await;
+    seen.push(held.status);
+    crate::node::housekeeping::probe_once(&backend, &readiness)
+        .await
+        .expect("the Backend answers the probe");
+    let released = get(Arc::clone(&readiness), READYZ_PATH).await;
+    seen.push(released.status);
+
+    assert_eq!(
+        seen,
+        [
+            StatusCode::OK,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::OK
+        ],
+        "200 at the edge of the window, 503 a microsecond past it while the probe is held, 200 once it ran"
+    );
+    assert_eq!(held.body, r#"{"failing":["backend_reachable"]}"#);
+    assert_eq!(released.body, "ok");
 }

@@ -33,13 +33,16 @@ pub struct ResponderArgs {
     /// Where the responder asks for its tokens, when that is not the token endpoint its endpoint serves: a
     /// relay in front of the gateway does not serve one.
     pub token_endpoint: Option<String>,
-    /// How far the responder's clock runs ahead of the system clock, in milliseconds: the deadlines it reads of
-    /// its attempts are measured against it.
-    pub clock_ahead_ms: u64,
+    /// How far the responder's clock runs ahead of the system clock, in milliseconds, or behind it when negative:
+    /// the deadlines it reads of its attempts are measured against it.
+    pub clock_ahead_ms: i64,
     /// The group in which the responder serves the shipping contract in a registration of its own, beside the one
     /// `shipping` asks for: one op served in two registrations of one Session. A cluster that pushed the shipping
     /// contract accepts it; the orders contract has no op a caller can target at a group.
     pub second_group: Option<String>,
+    /// The label key each registration of the shipping contract declares, with the name of its group as the value:
+    /// one key with a value for each registration of the Session.
+    pub group_label_key: Option<String>,
 }
 
 impl ResponderArgs {
@@ -56,6 +59,7 @@ impl ResponderArgs {
         let mut token_endpoint = None;
         let mut clock_ahead_ms = 0;
         let mut second_group = None;
+        let mut group_label_key = None;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let value = args
@@ -76,6 +80,7 @@ impl ResponderArgs {
                 "--token-endpoint" => token_endpoint = Some(value),
                 "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
                 "--second-group" => second_group = Some(value),
+                "--group-label-key" => group_label_key = Some(value),
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
@@ -92,6 +97,7 @@ impl ResponderArgs {
             token_endpoint,
             clock_ahead_ms,
             second_group,
+            group_label_key,
         })
     }
 
@@ -120,7 +126,7 @@ impl ResponderArgs {
         if let Some(token_endpoint) = &self.token_endpoint {
             args.extend(["--token-endpoint".to_owned(), token_endpoint.clone()]);
         }
-        if self.clock_ahead_ms > 0 {
+        if self.clock_ahead_ms != 0 {
             args.extend([
                 "--clock-ahead-ms".to_owned(),
                 self.clock_ahead_ms.to_string(),
@@ -128,6 +134,9 @@ impl ResponderArgs {
         }
         if let Some(second_group) = &self.second_group {
             args.extend(["--second-group".to_owned(), second_group.clone()]);
+        }
+        if let Some(key) = &self.group_label_key {
+            args.extend(["--group-label-key".to_owned(), key.clone()]);
         }
         args
     }

@@ -16,7 +16,7 @@ use ostrel_sdk::{
     Attachment, CallState, CancelReason, Completion, Executed, OutcomeCode, StatusRead,
 };
 use ostrel_testkit::billing_contract::{self, Invoices};
-use ostrel_testkit::example_contract;
+use ostrel_testkit::example_contract::{self, Orders};
 use prost::Message as _;
 
 use crate::support::{
@@ -84,7 +84,7 @@ async fn a_call_whose_deadline_passes_while_it_is_queued_ends_deadline_exceeded_
     .await?;
     let responder = cluster.responder(1, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let occupying = Behaviour::Hang.order_id("occupying");
     let _occupied = accepted(&caller, issue_call(&occupying, CALL_TIMEOUT)?).await?;
     responder
@@ -141,7 +141,7 @@ async fn a_caller_waiting_on_a_call_whose_handler_outlives_the_deadline_is_answe
     let cluster = cluster_with(ClusterOptions { timing, ..manual }).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("slow");
     let handle = accepted(&caller, issue_call(&order, DEADLINE_ON_THE_MANUAL_CLOCK)?).await?;
     let call_id = handle.call_id();
@@ -192,8 +192,7 @@ async fn a_call_whose_caller_detached_is_ended_deadline_exceeded_by_the_reaper_o
     };
     let cluster = cluster_with(ClusterOptions { timing, ..manual }).await?;
     let responder = cluster.responder(1, "warehouse", 2)?;
-    let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Hang.order_id("left");
     let mut header = call_header(
         Invoices::ISSUE,
@@ -245,7 +244,7 @@ async fn a_cancelled_running_call_ends_cancelled_with_executed_unknown_and_its_h
     let cluster = cluster_serving_contracts(3).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::AfterCancelled("answer".to_owned()).order_id("cancel-me");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     responder
@@ -281,9 +280,9 @@ async fn a_cancelled_running_call_ends_cancelled_with_executed_unknown_and_its_h
 async fn a_call_that_ended_ok_is_read_back_whole_by_get_call_and_a_cancel_changes_nothing() -> Test
 {
     let cluster = cluster_serving_contracts(3).await?;
-    let _responder = cluster.responder(1, "warehouse", 2)?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let handle = accepted(&caller, issue_call("done", CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
     assert_eq!(invoice_of(handle.result().await)?, invoice_number("done"));
@@ -314,7 +313,7 @@ async fn a_caller_that_detached_finds_the_result_by_attaching_through_another_no
     let cluster = cluster_serving_contracts(3).await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let order = Behaviour::Gate("held".to_owned()).order_id("detached");
     let handle = accepted(&caller, issue_call(&order, CALL_TIMEOUT)?).await?;
     let call_id = handle.call_id();
@@ -340,12 +339,95 @@ async fn a_caller_that_detached_finds_the_result_by_attaching_through_another_no
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_attach_expecting_another_op_than_the_calls_is_refused_while_the_call_runs_and_after_it_ended()
+-> Test {
+    let cluster = cluster_serving_contracts(2).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let gate = Behaviour::Gate("held".to_owned());
+    let handle = accepted(&caller, move_call(&gate, "mixed-up", CALL_TIMEOUT)?).await?;
+    let call_id = handle.call_id();
+    responder
+        .event(
+            "the handler starting",
+            &format!("started {}", gate.order_id("mixed-up")),
+            GRACE,
+        )
+        .await?;
+    let other = cluster.client(1).await?;
+    let cancel = Orders::CANCEL.parse()?;
+    let wrong_op_detail = format!(
+        "the call is of {}, not of the expected {}",
+        Orders::MOVE,
+        Orders::CANCEL
+    );
+    let refusal =
+        |attached| -> Result<(OutcomeCode, Executed, String, String), Box<dyn std::error::Error>> {
+            match attached {
+                Ok(Attachment::Ended(Completion::Failed(failure))) => Ok((
+                    failure.code(),
+                    failure.executed(),
+                    failure.detail_code().to_owned(),
+                    failure.detail().to_owned(),
+                )),
+                other => Err(format!("the attach was not refused: {other:?}").into()),
+            }
+        };
+
+    let while_running = refusal(other.attach_expecting(&cancel, call_id, None).await)?;
+    let attaching_as_its_op = other
+        .attach_expecting(&Orders::MOVE.parse()?, call_id, None)
+        .await;
+
+    assert_eq!(
+        while_running,
+        (
+            OutcomeCode::IdempotencyConflict,
+            Executed::No,
+            "ATTACH_OP_MISMATCH".to_owned(),
+            wrong_op_detail.clone()
+        )
+    );
+    let Ok(Attachment::Running(joined)) = attaching_as_its_op else {
+        return Err(format!("the call of that op is joined: {attaching_as_its_op:?}").into());
+    };
+    responder.release("held").await?;
+    let joined_result = bounded("the joined result", GRACE, joined.result()).await?;
+    let own_result = bounded("the result of the caller", GRACE, handle.result()).await?;
+    let after_it_ended = refusal(other.attach_expecting(&cancel, call_id, None).await)?;
+
+    assert!(
+        matches!(joined_result, Completion::Response(_)),
+        "{joined_result:?}"
+    );
+    assert!(
+        matches!(own_result, Completion::Response(_)),
+        "{own_result:?}"
+    );
+    assert_eq!(
+        after_it_ended,
+        (
+            OutcomeCode::IdempotencyConflict,
+            Executed::No,
+            "ATTACH_OP_MISMATCH".to_owned(),
+            wrong_op_detail
+        ),
+        "a call that ended answers no result of its own to an attach expecting another op"
+    );
+    responder
+        .exactly(&format!("started {}", gate.order_id("mixed-up")), 1)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_responder_session_serves_two_contracts_and_each_call_reaches_the_handler_of_its_own_contract()
 -> Test {
     let cluster = cluster_serving_contracts(3).await?;
     let mut responder = cluster.responder(1, "warehouse", 4)?;
     let caller = cluster.client(0).await?;
-    cluster.until_serving(&caller).await?;
+    responder.until_ready(GRACE).await?;
     let gate = Behaviour::Gate("both".to_owned());
     let orders_order = gate.order_id("orders");
     let billing_order = gate.order_id("billing");

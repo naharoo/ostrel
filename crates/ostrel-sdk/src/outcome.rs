@@ -7,10 +7,10 @@ use std::time::Duration;
 use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
 use ostrel_proto::ostrel::gateway::v1::{AppError, Final, Outcome};
 
+use crate::rpc_code::RpcCode;
 use crate::token::TokenError;
 
-pub use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
-pub use tonic::Code;
+pub use crate::codes::{Executed, OutcomeCode, RejectReason};
 
 /// How a request-response call ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -30,14 +30,16 @@ impl Completion {
         let Some(outcome) = frame.outcome else {
             return Self::violated(ProtocolViolation::FinalWithoutOutcome);
         };
-        let executed = outcome.executed();
-        match outcome.code() {
+        let Some(code) = OutcomeCode::from_wire(outcome.code) else {
+            return Self::violated(ProtocolViolation::OutcomeUnreadable);
+        };
+        let executed = Executed::from_wire(outcome.executed);
+        match code {
             OutcomeCode::Ok => Self::Response(frame.payload),
             OutcomeCode::AppError => match outcome.app_error {
                 Some(declared) => Self::Declared(DeclaredError::of(declared, executed)),
                 None => Self::violated(ProtocolViolation::AppErrorWithoutError),
             },
-            OutcomeCode::Unspecified => Self::violated(ProtocolViolation::OutcomeUnreadable),
             OutcomeCode::Rejected
             | OutcomeCode::Throttled
             | OutcomeCode::Overloaded
@@ -51,7 +53,7 @@ impl Completion {
             | OutcomeCode::Incomplete
             | OutcomeCode::IdempotencyConflict
             | OutcomeCode::ResultExpired
-            | OutcomeCode::Internal => Self::Failed(Failure::of_outcome(&outcome)),
+            | OutcomeCode::Internal => Self::Failed(Failure::of_outcome(code, &outcome)),
         }
     }
 
@@ -213,11 +215,11 @@ impl Failure {
         self.interruption.as_ref()
     }
 
-    fn of_outcome(outcome: &Outcome) -> Self {
+    fn of_outcome(code: OutcomeCode, outcome: &Outcome) -> Self {
         Self {
-            code: outcome.code(),
-            executed: outcome.executed(),
-            reject_reason: outcome.reject_reason(),
+            code,
+            executed: Executed::from_wire(outcome.executed),
+            reject_reason: RejectReason::from_wire(outcome.reject_reason),
             detail: outcome.detail.clone(),
             detail_code: outcome.detail_code.clone(),
             attempts: outcome.attempts,
@@ -328,6 +330,7 @@ impl std::error::Error for Failure {
 /// What the sdk stood in for: the `Final` frame the gateway never sent, or the call or result it could not
 /// pass on. Each message says its own level; the cause of an interruption is its source.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum Interruption {
     #[error(
         "the call's stream broke before Ostrel accepted the call, which may have admitted it already"
@@ -373,9 +376,10 @@ pub enum Interruption {
 
 /// Why a call's stream carries no more frames, with no outcome of the call on it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum StreamBroken {
     #[error("the gateway ended the call's stream {code:?}: {message}")]
-    Rpc { code: Code, message: String },
+    Rpc { code: RpcCode, message: String },
     #[error("the gateway closed the call's stream without a final frame")]
     Closed,
     #[error(
@@ -389,6 +393,7 @@ pub enum StreamBroken {
 
 /// How the gateway's frames fail to form a request-response call a caller can follow.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ProtocolViolation {
     #[error("a server frame of the call's stream carries no frame")]
     EmptyFrame,
@@ -440,6 +445,7 @@ pub enum ProtocolViolation {
 
 /// The kinds of server frame a call stream carries, so a frame out of place can be named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ServerFrameKind {
     Accepted,
     Item,

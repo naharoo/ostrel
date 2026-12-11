@@ -39,11 +39,10 @@ mod request;
 pub(crate) mod test_support;
 
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use bytes::Bytes;
 use ostrel_backend::types::{PutRevision, RevisionWrite};
-use ostrel_backend::{Backend, BackendError};
+use ostrel_backend::{Backend, BackendError, Clock, system_time};
 use ostrel_config::OwnershipRule;
 use ostrel_proto::identifiers::{ContractPackage, OpId};
 
@@ -141,6 +140,7 @@ pub enum PipelineError {
 pub struct ContractPipeline {
     rules: Arc<ContractRules>,
     ownership: Ownership,
+    clock: Arc<dyn Clock>,
 }
 
 /// A contract that passed every step before the breaking-change check.
@@ -154,9 +154,14 @@ impl ContractPipeline {
     pub fn new(
         rules: Arc<ContractRules>,
         ownership: &[OwnershipRule],
+        clock: Arc<dyn Clock>,
     ) -> Result<Self, OwnershipRuleError> {
         let ownership = Ownership::compile(ownership, rules.cel())?;
-        Ok(Self { rules, ownership })
+        Ok(Self {
+            rules,
+            ownership,
+            clock,
+        })
     }
 
     /// Runs every step against the latest revisions in the Backend, writing nothing.
@@ -229,8 +234,12 @@ impl ContractPipeline {
         request: &PushRequest,
     ) -> Result<Validated, PipelineError> {
         let linked = link(&request.descriptor_set, &request.package)?;
-        self.ownership
-            .authorize(principal, &request.package, request.mode, SystemTime::now())?;
+        self.ownership.authorize(
+            principal,
+            &request.package,
+            request.mode,
+            system_time(self.clock.wall_now()),
+        )?;
         let package = check_naming(&request.package, linked.pool())?;
         let read = read_contract_ops(linked.pool(), &package, self.rules.policy());
         if let Some(errors) = OptionsErrors::new(read.errors) {

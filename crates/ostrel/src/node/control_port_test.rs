@@ -20,9 +20,6 @@ listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:7700
-control:
-  ui:
-    enabled: false
 ";
 
 /// The two endpoints of a node whose Backend holds no contract at all.
@@ -35,10 +32,15 @@ fn endpoints() -> (ContractCheck, ContractPush) {
         ClusterPolicy::from_config(&config).expect("the default policy holds"),
         cel,
         config.listeners.clone(),
+        config.quotas.clone(),
     ));
     let pipeline: &'static ContractPipeline = Box::leak(Box::new(
-        ContractPipeline::new(Arc::clone(&rules), &config.registry.ownership)
-            .expect("there is no ownership rule to compile"),
+        ContractPipeline::new(
+            Arc::clone(&rules),
+            &config.registry.ownership,
+            Arc::new(SystemClock),
+        )
+        .expect("there is no ownership rule to compile"),
     ));
     let backend: &'static dyn Backend =
         Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));

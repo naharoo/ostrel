@@ -1,7 +1,7 @@
 //! The end of an attempt whose responder stopped renewing its lease.
 
 use ostrel_backend::types::{
-    ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+    ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::AttemptRef;
@@ -9,7 +9,9 @@ use ostrel_proto::ostrel::Delivery;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use crate::attempt_end::{allows_retries, next_after};
+use crate::dispatch::retry_timers::RetryTimers;
 use crate::retry_decision::BackoffDraw;
+use crate::span_id_draw::SpanIdDraw;
 
 /// What the expiry of an attempt's lease did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,14 +45,18 @@ pub enum AttemptLeaseEnded {
 /// attempt with nothing watching it. It is acknowledged only once no live attempt of that number is left,
 /// which is the only `Stale` that will never need the entry again.
 ///
-/// `draw` decides the jitter of the backoff of a retry.
+/// `draw` decides the jitter of the backoff of a retry, and `span_ids` the id of the span of a redelivered
+/// attempt.
 pub async fn lease_lost(
     backend: &dyn Backend,
     entry: &ExpiryId,
+    claim_id: &ClaimId,
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
+    span_ids: &SpanIdDraw<'_>,
+    retries: &RetryTimers,
 ) -> Result<AttemptLeaseEnded, BackendError> {
-    let next = continuation(backend, attempt, draw).await?;
+    let next = continuation(backend, attempt, draw, span_ids).await?;
     let ended = match next {
         Next::Redeliver { .. } => AttemptLeaseEnded::Redelivered,
         Next::RetryAt(_) => AttemptLeaseEnded::Retried,
@@ -61,14 +67,20 @@ pub async fn lease_lost(
         target: ResolveTarget::Attempt(attempt.clone()),
         next,
     };
-    if matches!(backend.resolve(lost).await?, Transition::Applied(_)) {
+    let transition = backend.resolve(lost.clone()).await?;
+    retries.after_resolve(&lost, &transition);
+    if matches!(transition, Transition::Applied(_)) {
         return Ok(ended);
     }
     if live(backend, attempt).await? {
         return Ok(AttemptLeaseEnded::Renewed);
     }
     backend
-        .ack_expired(ExpiryKind::AttemptLease, std::slice::from_ref(entry))
+        .ack_expired(
+            ExpiryKind::AttemptLease,
+            claim_id,
+            std::slice::from_ref(entry),
+        )
         .await?;
     Ok(AttemptLeaseEnded::Gone)
 }
@@ -79,6 +91,7 @@ async fn continuation(
     backend: &dyn Backend,
     attempt: &AttemptRef,
     draw: &BackoffDraw<'_>,
+    span_ids: &SpanIdDraw<'_>,
 ) -> Result<Next, BackendError> {
     let Some(record) = backend.call(&attempt.call_id).await? else {
         return Ok(Next::Final);
@@ -100,6 +113,7 @@ async fn continuation(
     if redeliverable && backend.now().await? < record.deadline {
         return Ok(Next::Redeliver {
             queue_expires_at: record.deadline,
+            span_id: span_ids.draw(),
         });
     }
     if !allows_retries(&record) {

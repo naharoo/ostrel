@@ -300,6 +300,14 @@ pub struct Limits {
     pub max_response_bytes: Option<u64>,
 }
 
+/// The hard upper bounds of the cluster that an op breaks by asking for more, which the node reads at start.
+/// Unset leaves the config's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Caps {
+    pub max_timeout: Option<Duration>,
+    pub max_retry_attempts: Option<u32>,
+}
+
 /// The retry every op of the cluster gets that sets none. It names no `retry_on`: a condition that only an
 /// at-least-once op may retry on would make the registry refuse every other op, so the ops that retry say
 /// what they retry on in their contract.
@@ -370,11 +378,16 @@ pub struct ConfigOptions {
     /// The lifetime of the access tokens. Unset, a cluster on a manual clock gets
     /// [`TOKENS_OUT_OF_REACH_OF_THE_CLOCK`] and any other the config's own.
     pub token_ttl: Option<Duration>,
+    /// The steady rate of the token endpoint's limits. Unset leaves the config's own.
+    pub token_rate_per_second: Option<u32>,
+    /// How many token requests the endpoint admits at one instant. Unset leaves the config's own.
+    pub token_burst: Option<u32>,
     pub signing_keys: Vec<SigningKey>,
     pub federation: Option<Federation>,
     /// Principals besides the cluster's own admin. With none, every valid control token is an admin's.
     pub control_principals: Vec<ControlPrincipal>,
     pub limits: Limits,
+    pub caps: Caps,
     /// Whether the nodes and the Backend read a clock that stands still until the scenario moves it, not Redis
     /// time.
     pub manual_clock: bool,
@@ -415,10 +428,13 @@ impl Default for ConfigOptions {
             clients: vec![ClientSpec::registered()],
             authz: Authz::default(),
             token_ttl: None,
+            token_rate_per_second: None,
+            token_burst: None,
             signing_keys: vec![SigningKey::first(KeyStatus::Active)],
             federation: None,
             control_principals: Vec::new(),
             limits: Limits::default(),
+            caps: Caps::default(),
             manual_clock: false,
             op_timeout: None,
             attempt_timeout: None,
@@ -458,6 +474,16 @@ impl ConfigOptions {
         }
         if self.group_max_in_flight == Some(0) {
             return Err(OptionsError::ZeroGroupLimit);
+        }
+        if self.caps.max_timeout == Some(Duration::ZERO) {
+            return Err(OptionsError::ZeroInterval {
+                name: "max_timeout",
+            });
+        }
+        if self.caps.max_retry_attempts == Some(0) {
+            return Err(OptionsError::ZeroLimit {
+                limit: "max_retry_attempts",
+            });
         }
         if self.op_timeout == Some(Duration::ZERO) {
             return Err(OptionsError::ZeroInterval { name: "op_timeout" });
@@ -586,6 +612,12 @@ impl ConfigOptions {
         if let Some(ttl) = self.effective_token_ttl() {
             push_line(&mut yaml, 4, &format!("token_ttl: {}ms", ttl.as_millis()));
         }
+        if let Some(rate) = self.token_rate_per_second {
+            push_line(&mut yaml, 4, &format!("token_rate_per_second: {rate}"));
+        }
+        if let Some(burst) = self.token_burst {
+            push_line(&mut yaml, 4, &format!("token_burst: {burst}"));
+        }
         push_line(
             &mut yaml,
             4,
@@ -672,6 +704,26 @@ impl ConfigOptions {
                 4,
                 &format!("default_cancel: {}", yaml_string(cancel)),
             );
+        }
+        yaml
+    }
+
+    /// The `caps` section, or nothing when no cap is set.
+    pub(crate) fn caps_section(&self) -> String {
+        let mut yaml = String::new();
+        if self.caps == Caps::default() {
+            return yaml;
+        }
+        push_line(&mut yaml, 0, "caps:");
+        if let Some(timeout) = self.caps.max_timeout {
+            push_line(
+                &mut yaml,
+                2,
+                &format!("max_timeout: {}ms", timeout.as_millis()),
+            );
+        }
+        if let Some(attempts) = self.caps.max_retry_attempts {
+            push_line(&mut yaml, 2, &format!("max_retry_attempts: {attempts}"));
         }
         yaml
     }
