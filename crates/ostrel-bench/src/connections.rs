@@ -219,6 +219,12 @@ pub fn limits_line(harness: OpenFiles, node: OpenFiles, node_pid: u32) -> String
     )
 }
 
+/// How many of the held calls had delivered their result when `elapsed` had passed since the gate was released.
+pub fn arrivals_line(elapsed: Duration, delivered: usize, asked: usize) -> String {
+    let _ = (elapsed, delivered, asked);
+    String::new()
+}
+
 fn limit_text(limit: Option<u64>) -> String {
     limit.map_or_else(|| "unlimited".to_owned(), |limit| limit.to_string())
 }

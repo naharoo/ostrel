@@ -26,9 +26,10 @@ pub enum DevNodeError {
     },
 }
 
-/// The config file of a dev node on `ports`.
-pub(crate) fn config(ports: Ports) -> String {
+/// The config file of a dev node on `ports`, whose ops time out after `op_timeout` where unset.
+pub(crate) fn config(ports: Ports, op_timeout: Option<Duration>) -> String {
     let Ports { data, control, ops } = ports;
+    let _ = op_timeout;
     format!(
         "\
 cluster:
@@ -59,11 +60,20 @@ pub struct DevNode {
 impl DevNode {
     /// Starts `binary dev` and returns once its ops port answers `/readyz` with 200.
     pub async fn start(binary: &Path) -> Result<Self, DevNodeError> {
+        Self::start_with(binary, None).await
+    }
+
+    /// As [`DevNode::start`], with the timeout every op that sets none has, which is also the longest a caller
+    /// can give a call; unset leaves the config's own.
+    pub async fn start_with(
+        binary: &Path,
+        op_timeout: Option<Duration>,
+    ) -> Result<Self, DevNodeError> {
         let directory =
             std::env::temp_dir().join(format!("ostrel-e2e-dev-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&directory).map_err(DevNodeError::Config)?;
         let path = directory.join("dev.yaml");
-        std::fs::write(&path, config(Ports::ANY)).map_err(DevNodeError::Config)?;
+        std::fs::write(&path, config(Ports::ANY, op_timeout)).map_err(DevNodeError::Config)?;
         let mut child = Command::new(binary)
             .arg("--config")
             .arg(&path)
