@@ -66,7 +66,7 @@ async fn a_report_waits_for_the_earlier_report_of_its_attempt_and_the_others_go_
     flight.park_report(first.clone(), report());
     flight.park_report(other.clone(), report());
 
-    flight.start_due(&service, &mut session, false);
+    flight.start_due(&service, &mut session, Claims::Any);
     tokio::time::sleep(Duration::from_nanos(1)).await;
 
     assert_eq!(
@@ -84,7 +84,7 @@ async fn a_report_waits_for_the_earlier_report_of_its_attempt_and_the_others_go_
         panic!("a recording ended");
     };
     assert_eq!((ended, recorded), (first.clone(), Ok(())));
-    flight.start_due(&service, &mut session, false);
+    flight.start_due(&service, &mut session, Claims::Any);
     tokio::time::sleep(Duration::from_nanos(1)).await;
     assert_eq!(
         node.asked().completed.len(),

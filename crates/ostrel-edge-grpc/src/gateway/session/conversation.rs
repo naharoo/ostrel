@@ -17,7 +17,7 @@ use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::session::Opened;
 use crate::gateway::session::asked::{Asked, asked_of};
-use crate::gateway::session::flight::{Done, Ended, Flight};
+use crate::gateway::session::flight::{Claims, Done, Ended, Flight};
 use crate::gateway::session::frames::{
     cancel_invocation, drained, go_away, heartbeat_ack, reauth_ok, register_failed, registered,
     result_ack, welcome,
@@ -159,43 +159,54 @@ async fn exchange(
         draining: false,
         drained_owed: false,
         registered_meanwhile: true,
+        ending: None,
     };
     let mut flight = Flight::default();
-    let mut closing = false;
     loop {
-        if let Err(unauthenticated) = session.instance.token.check(service.authentication.now()) {
-            return close(sink, &unauthenticated).await;
+        if stance.ending.is_none()
+            && let Err(unauthenticated) = session.instance.token.check(service.authentication.now())
+        {
+            stance.ending = Some(Ending::Unauthenticated(unauthenticated));
         }
-        if std::mem::take(&mut stance.registered_meanwhile) && !stance.draining {
+        if std::mem::take(&mut stance.registered_meanwhile)
+            && !stance.draining
+            && stance.ending.is_none()
+        {
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
-        flight.start_due(service, &mut session, stance.draining || closing);
-        if closing && flight.is_idle() {
-            return;
-        }
+        flight.start_due(service, &mut session, stance.claims());
         if stance.drained_owed && is_settled(&session, &flight) {
             stance.drained_owed = false;
             if sink.send(drained()).await.is_err() {
                 return;
             }
         }
-        let continuing = continuing_of(&session, &flight);
+        if stance.ending.is_some() && flight.is_idle() {
+            if let Some(ending) = stance.ending.take() {
+                ending.conclude(sink).await;
+            }
+            return;
+        }
+        let continuing = continuing_of(&session, &flight, stance.claims() == Claims::Any);
         let woke = tokio::select! {
             biased;
             Some(ended) = flight.next_ended() => Woke::Ended(ended),
-            () = drain.drained() => Woke::Drained,
+            () = drain.drained(), if stance.ending.is_none() => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
-            () = &mut claim_tick, if flight.has_no_step() => {
+            () = &mut claim_tick, if stance.ending.is_none() => {
                 claim_tick = ticks.sleep(service.claim_interval);
                 Woke::ClaimDue
             }
             reg_id = session.registrations.next_wake() => Woke::Queued(reg_id),
             Some(joined) = reopens.join_next_with_id() => Woke::Reopened(settled(&mut reopening, joined)),
             stopped = next_stop(&mut stops) => Woke::Stopped(stopped),
-            frame = next_frame(&mut frames), if flight.has_room() && !closing => Woke::Asked(frame.map(|read| read.map(Box::new))),
+            frame = next_frame(&mut frames), if flight.has_room() && stance.ending.is_none() => Woke::Asked(frame.map(|read| read.map(Box::new))),
         };
         let step = match woke {
-            Woke::Drained => return sink.end_with(go_away()).await,
+            Woke::Drained => {
+                stance.ending.get_or_insert(Ending::GoAway);
+                Step::Go(session)
+            }
             Woke::Ended(ended) => booked(service, session, ended, sink).await,
             Woke::Stopped(attempt) => stopped(service, session, attempt, sink).await,
             Woke::ClaimDue => {
@@ -223,7 +234,7 @@ async fn exchange(
                 Step::Go(session)
             }
             Woke::Asked(None) => {
-                closing = true;
+                stance.ending.get_or_insert(Ending::HalfClosed);
                 Step::Go(session)
             }
             Woke::Asked(Some(Err(status))) => {
@@ -262,9 +273,11 @@ async fn booked(
     }
 }
 
-/// The registration that goes on from a continuation, when the Session has room for another claim.
-fn continuing_of(session: &Session, flight: &Flight) -> Option<RegId> {
-    if !flight.has_room() {
+/// The registration that goes on from a continuation, when the Session may claim and has room for another claim.
+/// Nothing once the responder drains or the Session ends: a wake that a loop cannot act on would be ready again
+/// at once.
+fn continuing_of(session: &Session, flight: &Flight, may_claim: bool) -> Option<RegId> {
+    if !may_claim || !flight.has_room() {
         return None;
     }
     session
@@ -285,6 +298,41 @@ struct Stance {
     draining: bool,
     drained_owed: bool,
     registered_meanwhile: bool,
+    /// How the Session ends, once it is to: it begins no claim and reads no frame from then on, and ends when
+    /// every step in flight was booked and its frames written.
+    ending: Option<Ending>,
+}
+
+impl Stance {
+    fn claims(&self) -> Claims {
+        if self.ending.is_some() {
+            Claims::None
+        } else if self.draining {
+            Claims::RepeatsOnly
+        } else {
+            Claims::Any
+        }
+    }
+}
+
+/// How a Session that is ending ends.
+enum Ending {
+    /// The node drains: the responder is told to go elsewhere.
+    GoAway,
+    /// The token ran out or did not validate.
+    Unauthenticated(Unauthenticated),
+    /// The responder stopped sending.
+    HalfClosed,
+}
+
+impl Ending {
+    async fn conclude(self, sink: &FrameSink<wire::SessionServerFrame>) {
+        match self {
+            Self::GoAway => sink.end_with(go_away()).await,
+            Self::Unauthenticated(unauthenticated) => close(sink, &unauthenticated).await,
+            Self::HalfClosed => {}
+        }
+    }
 }
 
 /// Does what one frame of the responder asks: what must wait for a step is parked in the flight.
@@ -338,7 +386,7 @@ async fn answer_frame(
             flight.park_report(attempt, result);
             Step::Go(session)
         }
-        Ok(Asked::ReAuth(token)) => reauth(service, session, token, sink).await,
+        Ok(Asked::ReAuth(token)) => reauth(service, session, token, stance, sink).await,
     }
 }
 
@@ -609,6 +657,7 @@ async fn reauth(
     service: &GatewayService,
     mut session: Session,
     token: String,
+    stance: &mut Stance,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
     let renewed = (service.responders.renew_token)(session.instance.token.clone(), token).await;
@@ -619,8 +668,8 @@ async fn reauth(
             write(sink, vec![answered], session).await
         }
         Err(unauthenticated) => {
-            close(sink, &unauthenticated).await;
-            Step::Over
+            stance.ending = Some(Ending::Unauthenticated(unauthenticated));
+            Step::Go(session)
         }
     }
 }

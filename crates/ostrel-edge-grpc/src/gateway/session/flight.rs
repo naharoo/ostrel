@@ -20,6 +20,17 @@ use crate::gateway::session::use_cases::Session;
 /// the transport's flow control.
 pub(crate) const STEPS_IN_FLIGHT: usize = 16;
 
+/// Which claims the Session may begin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Claims {
+    /// Every claim that is wanted.
+    Any,
+    /// Only the repeat of a claim whose answer is unknown, as a responder that drains asks.
+    RepeatsOnly,
+    /// None: the Session is ending, and writes what is in flight.
+    None,
+}
+
 /// What a step that ended hands back to the conversation, which books it in the Session and writes its frames.
 pub(crate) enum Done {
     Claim(BegunClaim, Result<Claimed, BackendError>),
@@ -119,17 +130,16 @@ impl Flight {
     }
 
     /// Begins every step that is due and has room: the reports and the heartbeat that waited, then the claims
-    /// of the registrations that are wanted. While the responder drains only a claim whose answer is unknown
-    /// is made.
+    /// `claims` allows of the registrations that are wanted.
     pub(crate) fn start_due(
         &mut self,
         service: &GatewayService,
         session: &mut Session,
-        draining: bool,
+        claims: Claims,
     ) {
         self.start_reports(service, session);
         self.start_heartbeat(service, session);
-        self.start_claims(service, session, draining);
+        self.start_claims(service, session, claims);
     }
 
     fn start_reports(&mut self, service: &GatewayService, session: &Session) {
@@ -185,13 +195,19 @@ impl Flight {
         });
     }
 
-    fn start_claims(&mut self, service: &GatewayService, session: &mut Session, draining: bool) {
+    fn start_claims(&mut self, service: &GatewayService, session: &mut Session, claims: Claims) {
+        if claims == Claims::None {
+            self.wanted.clear();
+            return;
+        }
         for reg_id in std::mem::take(&mut self.wanted) {
             if self.claiming.contains(&reg_id) || !self.has_room_for_a_step() {
                 self.wanted.insert(reg_id);
                 continue;
             }
-            if draining && !session.registrations.unanswered_claims().contains(&reg_id) {
+            if claims == Claims::RepeatsOnly
+                && !session.registrations.unanswered_claims().contains(&reg_id)
+            {
                 continue;
             }
             match (service.responders.begin_claim)(session, reg_id) {

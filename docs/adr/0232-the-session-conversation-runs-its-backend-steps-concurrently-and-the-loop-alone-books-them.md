@@ -87,7 +87,7 @@ the Backend's connections for the other Sessions of the node.
 **Failure.** A Backend failure inside a step is what it is today: a claim that failed is logged and the registration repeats
 it as its state says; a result that could not be recorded is answered `retry`; a heartbeat that could not be carried out is
 not answered. A step that panics, or a task that is cancelled, ends the Session with `INTERNAL` and the other steps in
-flight are aborted with it (the `JoinSet` is dropped): invocations a claim took and no frame carried end with their leases,
+flight are aborted with it (the `JoinSet` is dropped; the only end that aborts): invocations a claim took and no frame carried end with their leases,
 a report not acknowledged is sent again by the Responder, which resumes elsewhere. A frame that cannot be written
 (the Responder stopped reading) ends the Session in the same way, with no status. A Responder that stops sending (its
 stream ends) is not read again, and the Session ends once every step in flight and every report or heartbeat waiting for
@@ -106,9 +106,21 @@ the registration had no credit. Dropping those claims on a watched registration 
 a claim tick, and is left to the measurement of the next part (a row of `DEFERRED.md`).
 
 **Time.** The conversation adds no wait on the `Clock` port and no timer of its own: a step ends when its Backend call
-ends. The claim tick is the Session's one announced wait (`waits.claim`); it is armed in the loop's `select` only while
-no step is in flight, so a loop registry that reads the Session as asleep reads it with no step running, as it did
-when the loop itself was inside every step. A tick that came due during a step is taken as the step ends.
+ends. The claim tick is the Session's one announced wait (`waits.claim`) and it is selected at every turn, whatever
+is in flight: the loop registry marks a wait asleep from its first poll until the clock wakes it, so a tick
+announced before a step began stays asleep while the step runs, exactly as it did around an inline step. Gating the
+tick on "no step in flight" would starve the poll that makes a registration converge, the reopen of a queue watch
+and the repeat of a claim whose answer is unknown for as long as results keep flowing. A tick that fires while steps
+are in flight wants every registration; one with a claim in flight is claimed for again when that claim is booked.
+
+**Ending.** A node drain, a token that ran out or did not validate, and a responder that stopped sending each put
+the Session in the same state: it reads no frame, begins no claim and goes on from no continuation, and it finishes,
+books and writes every step in flight (each is bounded by one Backend call) and every report or heartbeat already
+read, and only then sends `GoAway`, closes `UNAUTHENTICATED` or ends. A claim the Backend applied is therefore
+written before the Session ends, as it was when the loop ran a claim inline; one aborted with its answer unread
+would leave attempts assigned to a Session that never told its responder of them. A stream that broke ends the
+Session at once. A wake that cannot be acted on (a continuation while the Session ends or the responder drains) is
+never offered to the loop again, so no arm of the loop re-arms itself without a change of state.
 
 ## Consequences
 
