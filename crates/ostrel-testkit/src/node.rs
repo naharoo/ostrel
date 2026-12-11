@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel::contract::{ContractEndpoint, ContractRefused, through_control};
+use ostrel::contract::{ContractAcceptance, ContractEndpoint, ContractRefused, through_control};
 use ostrel::dev::settings::DevSettings;
 use ostrel::node::StartupAbort;
 use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
@@ -161,7 +161,7 @@ impl Node {
         &self,
         package: &str,
         descriptor_set: &'static [u8],
-    ) -> Result<String, PushError> {
+    ) -> Result<ContractAcceptance, PushError> {
         self.through_control(ContractEndpoint::Push, package, descriptor_set)
             .await
     }
@@ -171,7 +171,7 @@ impl Node {
         endpoint: ContractEndpoint,
         package: &str,
         descriptor_set: &'static [u8],
-    ) -> Result<String, PushError> {
+    ) -> Result<ContractAcceptance, PushError> {
         let control = self.control();
         let answered = within(
             "the contract push",
@@ -186,7 +186,7 @@ impl Node {
             ),
         )
         .await?;
-        Ok(answered?.line)
+        Ok(answered?)
     }
 
     /// A client of the node, authenticated as `testkit`.

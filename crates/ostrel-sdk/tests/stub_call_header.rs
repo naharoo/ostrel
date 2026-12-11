@@ -164,19 +164,18 @@ async fn client_of_the_fake_node(node: &Arc<Node>) -> Result<Client, Box<dyn Err
 }
 
 /// The content hash a real node stores for the revision it is pushed the example contract as, which its
-/// answer to the push names: `revision 1 (<hash>): first revision`.
+/// answer to the push names.
 async fn hash_a_node_stores_for_the_pushed_revision() -> Result<String, Box<dyn Error>> {
     let node = TestNode::start().await?;
     let answered = node.push(PACKAGE, DESCRIPTOR_SET).await?;
     node.shutdown().await?;
-    let hash = answered
-        .strip_prefix("revision 1 (")
-        .and_then(|rest| rest.split_once("): first revision"))
-        .map(|(hash, _rest)| hash.to_owned())
-        .ok_or_else(|| {
-            format!("the push answered neither a first revision nor its hash: {answered}")
-        })?;
-    Ok(hash)
+    if answered.revision != Some(1) || answered.diff_summary != "first revision" {
+        return Err(format!(
+            "the push answered neither a first revision nor its hash: {answered:?}"
+        )
+        .into());
+    }
+    Ok(answered.content_hash)
 }
 
 fn recorded(node: &Node) -> Vec<(String, String)> {
