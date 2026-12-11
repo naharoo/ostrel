@@ -1372,6 +1372,11 @@ impl SteppedClock {
         })
     }
 
+    /// The manual clock of the wall reading, which a loop's waits are made on.
+    pub(crate) fn wall(&self) -> &ManualClock {
+        &self.wall
+    }
+
     /// Time passes: both readings move by `by`.
     pub(crate) fn pass(&self, by: Duration) {
         self.step_wall(by);
