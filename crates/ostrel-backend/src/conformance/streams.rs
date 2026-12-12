@@ -1,0 +1,1039 @@
+//! The stream channels of a streaming call: numbered items, credit grants in items and bytes, the end marker,
+//! reading, the idle entry, the announcement of activity and the sweep.
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use ostrel_proto::identifiers::{CallId, OpId};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::internal::v1::policy_snapshot;
+
+use super::events::next_event;
+use super::retrying::{by_id, cancel_request};
+use super::samples::{earlier, later, new_call, node, op, subjects};
+use super::scenarios::CLAIM_TTL;
+use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
+use crate::types::{
+    AppendResult, Channel, ClaimId, Event, EventStream, ExpiryKind, ExpirySubject, NewCall,
+    StreamDirection, StreamItem, StreamRef, StreamState, SweepKind,
+};
+use crate::{Backend, BackendError};
+
+/// How long a streaming call may go without an item, as its policy says.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the channels of a call that ended are kept.
+const STREAM_RETENTION: Duration = Duration::from_secs(60);
+
+const NODE_TTL: Duration = Duration::from_secs(15);
+
+const ONE_MICROSECOND: Duration = Duration::from_micros(1);
+
+fn chat() -> OpId {
+    op("acme.chat.v1.Chat/Talk")
+}
+
+/// A new call of a streaming op with the given pattern, admitted at `admitted_at`, whose policy has an idle
+/// timeout of [`IDLE_TIMEOUT`].
+#[expect(
+    clippy::expect_used,
+    reason = "a sample call always has a policy snapshot"
+)]
+fn streaming_call(pattern: ExchangePattern, admitted_at: ostrel_proto::identifiers::Ts) -> NewCall {
+    let mut call = new_call(&chat(), admitted_at);
+    call.record.exchange_pattern = pattern.into();
+    call.record
+        .policy
+        .as_mut()
+        .expect("a sample call always has a policy snapshot")
+        .stream = Some(policy_snapshot::Stream {
+        window_items: 8,
+        window_bytes: 4096,
+        max_item_bytes: 1024,
+        max_items: None,
+        idle_timeout_ms: u64::try_from(IDLE_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+        validate_items: true,
+    });
+    call
+}
+
+/// A channel call admitted now: both directions exist.
+async fn admitted_channel_call<B: Backend>(
+    backend: &FaultyBackend<B>,
+) -> Result<NewCall, ConformanceError> {
+    let call = streaming_call(ExchangePattern::Channel, backend.now().await?);
+    backend.admit(call.clone()).await?;
+    Ok(call)
+}
+
+fn up(call: &NewCall) -> StreamRef {
+    StreamRef {
+        call_id: call.call_id,
+        direction: StreamDirection::Up,
+    }
+}
+
+fn down(call: &NewCall) -> StreamRef {
+    StreamRef {
+        call_id: call.call_id,
+        direction: StreamDirection::Down,
+    }
+}
+
+fn item(seq: u64, text: &str) -> StreamItem {
+    StreamItem::Item {
+        seq,
+        payload: Bytes::copy_from_slice(text.as_bytes()),
+    }
+}
+
+fn end(seq: u64) -> StreamItem {
+    StreamItem::End { seq }
+}
+
+fn activity(call_id: CallId, direction: StreamDirection) -> Event {
+    Event::StreamActivity {
+        stream: StreamRef { call_id, direction },
+    }
+}
+
+const fn state(
+    granted_seq: u64,
+    granted_bytes: u64,
+    last_seq: u64,
+    cum_bytes: u64,
+    closed: bool,
+    call_terminal: bool,
+) -> StreamState {
+    StreamState {
+        granted_seq,
+        granted_bytes,
+        last_seq,
+        cum_bytes,
+        closed,
+        call_terminal,
+    }
+}
+
+/// A channel that nothing has touched.
+const UNTOUCHED: StreamState = state(0, 0, 0, 0, false, false);
+
+async fn read_all<B: Backend>(
+    backend: &FaultyBackend<B>,
+    stream: &StreamRef,
+) -> Result<Vec<StreamItem>, ConformanceError> {
+    Ok(backend.read(stream, 1, 1000).await?)
+}
+
+/// Asserts that nothing arrives on `events` after what the test did before this point: a marker published on the
+/// call's channel after it must be the next event, and the events of one channel arrive in the order their
+/// publishing calls returned.
+async fn assert_no_more_activity<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call_id: CallId,
+    events: &mut EventStream,
+    what: &str,
+) -> Result<(), ConformanceError> {
+    let marker = Event::CancelAttempt {
+        attempt: super::samples::unicast_attempt(CallId::generate(), 1),
+        reason: "the end of the activity the test expects".to_owned(),
+    };
+    backend
+        .notify(Channel::Call(call_id), marker.clone())
+        .await?;
+    assert_eq!(next_event(events).await?, marker, "{what}");
+    Ok(())
+}
+
+async fn cancelled<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call: &NewCall,
+) -> Result<(), ConformanceError> {
+    backend
+        .cancel(by_id(call.call_id), cancel_request())
+        .await?;
+    Ok(())
+}
+
+pub async fn f50_append_numbers_the_items_of_each_direction_from_1_contiguously<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+
+    assert_eq!(
+        (
+            backend.stream_state(&up(&call)).await?,
+            backend.stream_state(&down(&call)).await?
+        ),
+        (UNTOUCHED, UNTOUCHED),
+        "a channel nothing touched has no grant, no item and is open, and its call has not ended"
+    );
+    backend.grant(&up(&call), 3, 100).await?;
+    backend.grant(&down(&call), 2, 100).await?;
+
+    for (seq, text) in [(1, "one"), (2, "two"), (3, "three")] {
+        assert_eq!(
+            backend.append(&up(&call), item(seq, text)).await?,
+            AppendResult::Ok,
+            "item {seq} follows the last"
+        );
+    }
+    assert_eq!(
+        backend.append(&down(&call), item(1, "answer")).await?,
+        AppendResult::Ok,
+        "the other direction numbers its items from 1 on its own"
+    );
+
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        state(3, 100, 3, 11, false, false),
+        "the channel counts its last seq and the bytes appended"
+    );
+    assert_eq!(
+        backend.stream_state(&down(&call)).await?,
+        state(2, 100, 1, 6, false, false),
+        "the other direction counts on its own"
+    );
+    assert_eq!(
+        read_all(backend, &up(&call)).await?,
+        vec![item(1, "one"), item(2, "two"), item(3, "three")],
+        "the items are read in the order they were appended"
+    );
+    assert_eq!(
+        read_all(backend, &down(&call)).await?,
+        vec![item(1, "answer")],
+        "the other direction holds its own items"
+    );
+    Ok(())
+}
+
+pub async fn f51_an_append_sent_again_is_a_duplicate_that_adds_no_entry_and_no_activity<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+    let mut events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
+    backend.grant(&up(&call), 2, 6).await?;
+    backend.append(&up(&call), item(1, "abc")).await?;
+    let first = backend.stream_state(&up(&call)).await?;
+
+    assert_eq!(
+        backend.append(&up(&call), item(1, "abc")).await?,
+        AppendResult::Duplicate,
+        "the same seq with the same payload is a duplicate"
+    );
+
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        first,
+        "a duplicate counts nothing again"
+    );
+    assert_eq!(
+        read_all(backend, &up(&call)).await?,
+        vec![item(1, "abc")],
+        "a duplicate adds no entry"
+    );
+    backend.append(&up(&call), item(2, "def")).await?;
+    assert_eq!(
+        backend.append(&up(&call), item(2, "def")).await?,
+        AppendResult::Duplicate,
+        "an item that filled the bytes granted is still a duplicate, not a refusal for credit"
+    );
+    assert_eq!(
+        backend.append(&up(&call), item(1, "abc")).await?,
+        AppendResult::SeqConflict,
+        "only the last entry is a duplicate: an older seq is not the next"
+    );
+
+    for (what, expected) in [
+        ("the grant", activity(call.call_id, StreamDirection::Up)),
+        (
+            "the first item",
+            activity(call.call_id, StreamDirection::Up),
+        ),
+        (
+            "the second item",
+            activity(call.call_id, StreamDirection::Up),
+        ),
+    ] {
+        assert_eq!(next_event(&mut events).await?, expected, "{what}");
+    }
+    assert_no_more_activity(
+        backend,
+        call.call_id,
+        &mut events,
+        "a duplicate publishes no activity",
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn f52_a_seq_that_is_neither_the_next_nor_a_duplicate_is_a_conflict_that_writes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+    let mut events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
+
+    for refused in [item(2, "skips one"), item(0, "starts at zero"), end(2)] {
+        assert_eq!(
+            backend.append(&up(&call), refused.clone()).await?,
+            AppendResult::SeqConflict,
+            "{refused:?} on a channel with no entry is not the first seq, and is no credit's concern"
+        );
+    }
+    backend.grant(&up(&call), 3, 100).await?;
+    backend.append(&up(&call), item(1, "one")).await?;
+    backend.append(&up(&call), item(2, "two")).await?;
+    let before = backend.stream_state(&up(&call)).await?;
+
+    for refused in [
+        item(4, "skips one"),
+        item(2, "other payload"),
+        item(1, "one"),
+        item(0, "starts at zero"),
+        end(4),
+        end(2),
+        end(1),
+    ] {
+        assert_eq!(
+            backend.append(&up(&call), refused.clone()).await?,
+            AppendResult::SeqConflict,
+            "{refused:?} is neither the next seq nor a duplicate of the last entry"
+        );
+    }
+    backend.grant(&down(&call), 0, 0).await?;
+    assert_eq!(
+        backend
+            .append(&down(&call), item(2, "no credit and a gap"))
+            .await?,
+        AppendResult::SeqConflict,
+        "a seq that is wrong is a conflict whatever the credit"
+    );
+
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        before,
+        "a conflict writes nothing"
+    );
+    assert_eq!(
+        read_all(backend, &up(&call)).await?,
+        vec![item(1, "one"), item(2, "two")],
+        "a conflict adds no entry"
+    );
+    assert_eq!(
+        backend.append(&up(&call), item(3, "three")).await?,
+        AppendResult::Ok,
+        "the next seq is still the next after every conflict"
+    );
+    for (what, direction) in [
+        ("the grant of up", StreamDirection::Up),
+        ("item 1", StreamDirection::Up),
+        ("item 2", StreamDirection::Up),
+        ("the grant of down", StreamDirection::Down),
+        ("item 3", StreamDirection::Up),
+    ] {
+        assert_eq!(
+            next_event(&mut events).await?,
+            activity(call.call_id, direction),
+            "{what}"
+        );
+    }
+    assert_no_more_activity(
+        backend,
+        call.call_id,
+        &mut events,
+        "a conflict publishes no activity",
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn f53_credits_in_items_and_bytes_are_enforced_by_append_and_a_refused_append_writes_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+
+    assert_eq!(
+        backend.append(&up(&call), item(1, "x")).await?,
+        AppendResult::NoCredit,
+        "a channel with no grant takes no item"
+    );
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        UNTOUCHED,
+        "a refused item writes nothing"
+    );
+
+    backend.grant(&up(&call), 2, 10).await?;
+    backend.append(&up(&call), item(1, "1234")).await?;
+    assert_eq!(
+        backend.append(&up(&call), item(2, "1234")).await?,
+        AppendResult::Ok,
+        "an item whose seq is the last one granted is taken"
+    );
+    assert_eq!(
+        backend.append(&up(&call), item(3, "")).await?,
+        AppendResult::NoCredit,
+        "an item one past the seq granted is refused, though it has no bytes"
+    );
+    backend.grant(&up(&call), 6, 10).await?;
+    assert_eq!(
+        backend.append(&up(&call), item(3, "123")).await?,
+        AppendResult::NoCredit,
+        "an item that takes the bytes appended past the bytes granted is refused: 8 and 3 are 11 of 10"
+    );
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        state(6, 10, 2, 8, false, false),
+        "a refusal for bytes counts nothing, so the seq is still the next"
+    );
+    assert_eq!(
+        backend.append(&up(&call), item(3, "12")).await?,
+        AppendResult::Ok,
+        "an item that brings the bytes appended exactly to the bytes granted is taken"
+    );
+    assert_eq!(
+        backend.append(&up(&call), item(4, "")).await?,
+        AppendResult::Ok,
+        "an item with no bytes fits where the bytes granted are used up"
+    );
+    assert_eq!(
+        backend.append(&up(&call), item(5, "1")).await?,
+        AppendResult::NoCredit,
+        "one byte over the bytes granted is refused"
+    );
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        state(6, 10, 4, 10, false, false),
+        "the channel holds what was taken and nothing a refusal asked"
+    );
+    assert_eq!(
+        read_all(backend, &up(&call)).await?.len(),
+        4,
+        "a refused item adds no entry"
+    );
+
+    assert_eq!(
+        backend.append(&down(&call), item(1, "x")).await?,
+        AppendResult::NoCredit,
+        "a grant of one direction gives the other none"
+    );
+    backend.grant(&up(&call), 6, 11).await?;
+    assert_eq!(
+        backend.append(&up(&call), item(5, "1")).await?,
+        AppendResult::Ok,
+        "the item a refusal turned away is taken once the grant covers it"
+    );
+    Ok(())
+}
+
+pub async fn f54_a_grant_never_lowers_either_cumulative_value<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+
+    for (what, granted_seq, granted_bytes, expected) in [
+        ("a first grant", 5, 100, (5, 100)),
+        ("a grant of fewer items and more bytes", 3, 200, (5, 200)),
+        ("a grant of more items and fewer bytes", 9, 50, (9, 200)),
+        ("a grant of less of both", 1, 1, (9, 200)),
+        ("a grant of nothing", 0, 0, (9, 200)),
+        ("a grant of the same", 9, 200, (9, 200)),
+    ] {
+        backend
+            .grant(&up(&call), granted_seq, granted_bytes)
+            .await?;
+        let reached = backend.stream_state(&up(&call)).await?;
+        assert_eq!(
+            (reached.granted_seq, reached.granted_bytes),
+            expected,
+            "{what} raises each value to the larger of the two and lowers none"
+        );
+    }
+    assert_eq!(
+        backend.stream_state(&down(&call)).await?,
+        UNTOUCHED,
+        "a grant of one direction leaves the other as it was"
+    );
+    Ok(())
+}
+
+pub async fn f55_read_returns_the_items_from_a_seq_up_to_max_in_order<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+    assert_eq!(
+        backend.read(&up(&call), 1, 10).await?,
+        Vec::new(),
+        "a channel with no entry reads empty"
+    );
+    backend.grant(&up(&call), 5, 100).await?;
+    for (seq, text) in [(1, "a"), (2, "bb"), (3, "ccc"), (4, "dddd")] {
+        backend.append(&up(&call), item(seq, text)).await?;
+    }
+    backend.append(&up(&call), end(5)).await?;
+    let before = backend.stream_state(&up(&call)).await?;
+
+    assert_eq!(
+        backend.read(&up(&call), 1, 10).await?,
+        vec![
+            item(1, "a"),
+            item(2, "bb"),
+            item(3, "ccc"),
+            item(4, "dddd"),
+            end(5)
+        ],
+        "a read from the first seq returns every entry in order, the end marker as such"
+    );
+    assert_eq!(
+        backend.read(&up(&call), 1, 2).await?,
+        vec![item(1, "a"), item(2, "bb")],
+        "a read returns at most max entries, the first ones"
+    );
+    assert_eq!(
+        backend.read(&up(&call), 3, 2).await?,
+        vec![item(3, "ccc"), item(4, "dddd")],
+        "a read from a seq starts at it and returns nothing before it"
+    );
+    assert_eq!(
+        backend.read(&up(&call), 5, 10).await?,
+        vec![end(5)],
+        "a read from the end marker returns it"
+    );
+    assert_eq!(
+        backend.read(&up(&call), 6, 10).await?,
+        Vec::new(),
+        "a read past the last entry returns nothing"
+    );
+    assert_eq!(
+        backend.read(&down(&call), 1, 10).await?,
+        Vec::new(),
+        "the other direction holds none of it"
+    );
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        before,
+        "reading changes none of what the state tells"
+    );
+    Ok(())
+}
+
+pub async fn f56_an_end_marker_takes_the_next_seq_needs_no_credit_and_closes_its_channel<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+
+    assert_eq!(
+        backend.append(&down(&call), end(1)).await?,
+        AppendResult::Ok,
+        "an end marker needs no credit, so half-close cannot deadlock"
+    );
+    assert_eq!(
+        backend.stream_state(&down(&call)).await?,
+        state(0, 0, 1, 0, true, false),
+        "the end marker is numbered like an item, counts no bytes and closes the channel"
+    );
+    assert_eq!(
+        backend.append(&down(&call), item(2, "late")).await?,
+        AppendResult::Closed,
+        "an item after the end marker is refused as closed"
+    );
+    assert_eq!(
+        backend.append(&down(&call), end(2)).await?,
+        AppendResult::Closed,
+        "a second end marker with the next seq is refused as closed"
+    );
+    assert_eq!(
+        backend.append(&down(&call), end(1)).await?,
+        AppendResult::Duplicate,
+        "the end marker sent again is the same entry"
+    );
+    assert_eq!(
+        read_all(backend, &down(&call)).await?,
+        vec![end(1)],
+        "the channel holds the end marker alone"
+    );
+
+    backend.grant(&up(&call), 2, 2).await?;
+    backend.append(&up(&call), item(1, "ab")).await?;
+    backend.append(&up(&call), item(2, "")).await?;
+    assert_eq!(
+        backend.append(&up(&call), item(3, "")).await?,
+        AppendResult::NoCredit,
+        "the grant is used up"
+    );
+    assert_eq!(
+        backend.append(&up(&call), end(4)).await?,
+        AppendResult::SeqConflict,
+        "the end marker takes the next seq: the one after the last item"
+    );
+    assert_eq!(
+        backend.append(&up(&call), end(2)).await?,
+        AppendResult::SeqConflict,
+        "an end marker whose seq is an item's is not a duplicate of it"
+    );
+    assert_eq!(
+        backend.append(&up(&call), end(3)).await?,
+        AppendResult::Ok,
+        "an end marker is taken after every item, with the whole grant used up"
+    );
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        state(2, 2, 3, 2, true, false),
+        "the end marker took a seq beyond the grant and no byte"
+    );
+    assert_eq!(
+        read_all(backend, &up(&call)).await?,
+        vec![item(1, "ab"), item(2, ""), end(3)],
+        "the end marker follows the last item"
+    );
+    Ok(())
+}
+
+pub async fn f57_every_append_that_writes_moves_the_stream_idle_entry_of_its_call<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+    let other = admitted_channel_call(backend).await?;
+    for stream in [up(&call), down(&call), up(&other)] {
+        backend.grant(&stream, 5, 100).await?;
+    }
+    let start = backend.now().await?;
+    let second = |seconds: u64| later(start, Duration::from_secs(seconds));
+    let idle_entry = |call: &NewCall| (ExpiryKind::StreamIdle, ExpirySubject::Call(call.call_id));
+
+    backend.append(&up(&call), item(1, "a")).await?;
+    backend.append(&up(&other), item(1, "a")).await?;
+    fixture.clock().set(second(10))?;
+    backend.append(&down(&call), item(1, "b")).await?;
+    fixture.clock().set(second(20))?;
+    assert_eq!(
+        backend.append(&down(&call), item(1, "b")).await?,
+        AppendResult::Duplicate
+    );
+    assert_eq!(
+        backend.append(&down(&call), item(3, "gap")).await?,
+        AppendResult::SeqConflict
+    );
+    backend.grant(&down(&call), 6, 100).await?;
+
+    fixture.clock().set(earlier(second(30), ONE_MICROSECOND))?;
+    assert_eq!(
+        claim_idle(backend).await?.1,
+        Vec::new(),
+        "no entry is due before an idle timeout has passed since an item"
+    );
+    fixture.clock().set(second(30))?;
+    let (claim_id, due) = claim_idle(backend).await?;
+    assert_eq!(
+        due.iter()
+            .map(|entry| (entry.kind(), entry.subject().clone()))
+            .collect::<Vec<_>>(),
+        vec![idle_entry(&other)],
+        "an idle timeout after its item the entry of a call is due; an item of the other direction moved the \
+         entry of the other call, and neither a duplicate, a conflict nor a grant moved it"
+    );
+    let ids: Vec<_> = due.iter().map(|entry| entry.id().clone()).collect();
+    backend
+        .ack_expired(ExpiryKind::StreamIdle, &claim_id, &ids)
+        .await?;
+
+    fixture.clock().set(earlier(second(40), ONE_MICROSECOND))?;
+    assert_eq!(
+        claim_idle(backend).await?.1,
+        Vec::new(),
+        "the entry moved by an item of down at ten seconds is not due before forty"
+    );
+    fixture.clock().set(second(40))?;
+    assert_eq!(
+        claim_idle(backend)
+            .await?
+            .1
+            .iter()
+            .map(|entry| (entry.kind(), entry.subject().clone()))
+            .collect::<Vec<_>>(),
+        vec![idle_entry(&call)],
+        "it is due an idle timeout after that item"
+    );
+
+    fixture.clock().set(second(50))?;
+    assert_eq!(backend.append(&up(&call), end(2)).await?, AppendResult::Ok);
+    fixture.clock().set(second(70))?;
+    assert_eq!(
+        claim_idle(backend).await?.1,
+        Vec::new(),
+        "the end marker moved the entry like an item: the claim's own hold ended at seventy, the entry is due at eighty"
+    );
+    fixture.clock().set(second(80))?;
+    assert_eq!(
+        claim_idle(backend)
+            .await?
+            .1
+            .iter()
+            .map(|entry| (entry.kind(), entry.subject().clone()))
+            .collect::<Vec<_>>(),
+        vec![idle_entry(&call)],
+        "it is due an idle timeout after the end marker"
+    );
+
+    cancelled(backend, &call).await?;
+    fixture.clock().set(second(300))?;
+    assert_eq!(
+        claim_idle(backend).await?.1,
+        Vec::new(),
+        "a call that ended has no idle entry left, whatever claim held it"
+    );
+    Ok(())
+}
+
+/// Claims the due `StreamIdle` entries under a new claim.
+async fn claim_idle<B: Backend>(
+    backend: &FaultyBackend<B>,
+) -> Result<(ClaimId, Vec<crate::types::Expired>), ConformanceError> {
+    let claim_id = ClaimId::generate();
+    let due = backend
+        .claim_expired(claim_id.clone(), ExpiryKind::StreamIdle, 10, CLAIM_TTL)
+        .await?;
+    Ok((claim_id, due))
+}
+
+pub async fn f58_an_append_to_a_call_that_ended_is_closed_and_what_was_appended_stays_readable<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+    backend.grant(&up(&call), 3, 100).await?;
+    backend.append(&up(&call), item(1, "kept")).await?;
+    cancelled(backend, &call).await?;
+    let mut events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
+
+    for refused in [item(2, "late"), end(2), item(1, "kept")] {
+        assert_eq!(
+            backend.append(&up(&call), refused.clone()).await?,
+            AppendResult::Closed,
+            "{refused:?} is refused: the call ended"
+        );
+    }
+    assert_eq!(
+        backend.append(&down(&call), end(1)).await?,
+        AppendResult::Closed,
+        "an end marker needs no credit and is refused all the same: the call ended"
+    );
+    backend.grant(&up(&call), 9, 900).await?;
+
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?,
+        state(3, 100, 1, 4, false, true),
+        "the state says the call ended, keeps what it was, and a grant of an ended call changes nothing"
+    );
+    assert_eq!(
+        read_all(backend, &up(&call)).await?,
+        vec![item(1, "kept")],
+        "what was appended before the call ended is readable until the channel is swept"
+    );
+    assert_no_more_activity(
+        backend,
+        call.call_id,
+        &mut events,
+        "an ended call's refused appends and its grant publish no activity",
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn f82_a_grant_is_published_and_stream_state_reflects_it_at_once<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+    let other = admitted_channel_call(backend).await?;
+    let mut events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
+    let mut other_events = backend.subscribe(&[Channel::Call(other.call_id)]).await?;
+
+    for (stream, granted_seq, granted_bytes, expected) in [
+        (up(&call), 2, 20, state(2, 20, 0, 0, false, false)),
+        (down(&call), 1, 10, state(1, 10, 0, 0, false, false)),
+        (up(&call), 1, 5, state(2, 20, 0, 0, false, false)),
+    ] {
+        backend.grant(&stream, granted_seq, granted_bytes).await?;
+        assert_eq!(
+            backend.stream_state(&stream).await?,
+            expected,
+            "the state shows the grant as soon as it returned"
+        );
+        assert_eq!(
+            next_event(&mut events).await?,
+            activity(call.call_id, stream.direction),
+            "every grant publishes the activity of its direction, one that lowers nothing as well"
+        );
+    }
+    assert_no_more_activity(
+        backend,
+        call.call_id,
+        &mut events,
+        "each grant published once",
+    )
+    .await?;
+    assert_no_more_activity(
+        backend,
+        other.call_id,
+        &mut other_events,
+        "a grant publishes on the channel of its own call alone",
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn f334_the_stream_methods_refuse_a_call_they_cannot_serve_and_a_read_of_nothing<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let plain = new_call(&chat(), backend.now().await?);
+    backend.admit(plain.clone()).await?;
+    let request_stream = streaming_call(ExchangePattern::RequestStream, backend.now().await?);
+    backend.admit(request_stream.clone()).await?;
+    let stream_request = streaming_call(ExchangePattern::StreamRequest, backend.now().await?);
+    backend.admit(stream_request.clone()).await?;
+    let channel = admitted_channel_call(backend).await?;
+    let unknown = streaming_call(ExchangePattern::Channel, backend.now().await?);
+
+    let refusals = [
+        ("an unknown call", up(&unknown)),
+        ("a request-response call", up(&plain)),
+        ("a request-response call", down(&plain)),
+        (
+            "the up channel of a request-stream call",
+            up(&request_stream),
+        ),
+        (
+            "the down channel of a stream-request call",
+            down(&stream_request),
+        ),
+    ];
+    for (what, stream) in &refusals {
+        let results = [
+            ("grant", backend.grant(stream, 1, 1).await.err()),
+            ("stream_state", backend.stream_state(stream).await.err()),
+            ("append", backend.append(stream, item(1, "x")).await.err()),
+            (
+                "append of the end",
+                backend.append(stream, end(1)).await.err(),
+            ),
+            ("read", backend.read(stream, 1, 1).await.err()),
+        ];
+        for (method, error) in results {
+            assert!(
+                matches!(error, Some(BackendError::Invalid { .. })),
+                "{method} of {what} is invalid: {error:?}"
+            );
+        }
+    }
+    assert!(
+        matches!(
+            backend.read(&up(&channel), 0, 1).await,
+            Err(BackendError::Invalid { .. })
+        ),
+        "a read from seq 0 is invalid: seqs start at 1"
+    );
+    assert!(
+        matches!(
+            backend.read(&up(&channel), 1, 0).await,
+            Err(BackendError::Invalid { .. })
+        ),
+        "a read of no items is invalid"
+    );
+    for stream in [down(&request_stream), up(&stream_request)] {
+        backend.grant(&stream, 1, 1).await?;
+        assert_eq!(
+            backend.append(&stream, item(1, "x")).await?,
+            AppendResult::Ok,
+            "the channel a pattern has is served"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f9_a_node_whose_lease_ended_leaves_its_streaming_call_and_channels_as_they_were<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let caller = node("1.0.0");
+    backend.node_heartbeat(&caller, NODE_TTL).await?;
+    let mut call = streaming_call(ExchangePattern::Channel, backend.now().await?);
+    call.record.caller_node = caller.node_id.to_string();
+    backend.admit(call.clone()).await?;
+    backend.grant(&up(&call), 2, 100).await?;
+    backend.append(&up(&call), item(1, "before")).await?;
+
+    fixture.clock().advance(NODE_TTL)?;
+
+    assert_eq!(
+        subjects(
+            &backend
+                .claim_expired(ClaimId::generate(), ExpiryKind::NodeLease, 10, CLAIM_TTL)
+                .await?
+        ),
+        vec![(ExpiryKind::NodeLease, ExpirySubject::Node(caller.node_id))],
+        "the lease of the node that holds the caller's stream is due: the reaper of that kind ends its streams"
+    );
+    assert_eq!(
+        backend.append(&up(&call), item(2, "after")).await?,
+        AppendResult::Ok,
+        "the Backend does not end a stream for the loss of a node: the reaper's transition does"
+    );
+    assert_eq!(
+        read_all(backend, &up(&call)).await?,
+        vec![item(1, "before"), item(2, "after")],
+        "the channel is as the appends left it"
+    );
+    Ok(())
+}
+
+pub async fn f62_sweep_of_streams_removes_only_the_channels_of_calls_that_ended_a_minute_ago<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = admitted_channel_call(backend).await?;
+    let ended = admitted_channel_call(backend).await?;
+    let ended_later = admitted_channel_call(backend).await?;
+    for call in [&running, &ended, &ended_later] {
+        backend.grant(&up(call), 2, 10).await?;
+        backend.append(&up(call), item(1, "kept")).await?;
+    }
+    cancelled(backend, &ended).await?;
+    let ended_at = backend.now().await?;
+    fixture.clock().advance(Duration::from_secs(30))?;
+    cancelled(backend, &ended_later).await?;
+
+    fixture
+        .clock()
+        .set(earlier(later(ended_at, STREAM_RETENTION), ONE_MICROSECOND))?;
+    assert_eq!(
+        backend.sweep(SweepKind::Streams, 10).await?,
+        0,
+        "the channels of a call are kept for a minute after it ended"
+    );
+    fixture.clock().set(later(ended_at, STREAM_RETENTION))?;
+    assert_eq!(
+        backend.sweep(SweepKind::Streams, 10).await?,
+        1,
+        "a minute after it ended, the channel of the call is deleted and the call that ended later is kept"
+    );
+    assert_eq!(
+        backend.sweep(SweepKind::Streams, 10).await?,
+        0,
+        "sweeping again deletes nothing more"
+    );
+    assert_eq!(
+        (
+            backend.read(&up(&ended), 1, 10).await?,
+            backend.stream_state(&up(&ended)).await?
+        ),
+        (Vec::new(), state(0, 0, 0, 0, false, true)),
+        "a swept channel reads as one nothing touched, of a call that ended"
+    );
+    assert_eq!(
+        read_all(backend, &up(&ended_later)).await?,
+        vec![item(1, "kept")],
+        "the channel of the call that ended later is kept"
+    );
+    assert_eq!(
+        read_all(backend, &up(&running)).await?,
+        vec![item(1, "kept")],
+        "the channel of a call that runs is never swept, though its call is old"
+    );
+    fixture.clock().advance(Duration::from_secs(30))?;
+    assert_eq!(
+        backend.sweep(SweepKind::Streams, 10).await?,
+        1,
+        "the channel of the call that ended later is deleted when its own minute is over"
+    );
+    assert!(
+        matches!(
+            backend.sweep(SweepKind::Streams, 0).await,
+            Err(BackendError::Invalid { .. })
+        ),
+        "a sweep of no records is invalid"
+    );
+    Ok(())
+}
+
+pub async fn f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+    let other = admitted_channel_call(backend).await?;
+    let mut events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
+    let mut other_events = backend.subscribe(&[Channel::Call(other.call_id)]).await?;
+
+    backend.grant(&down(&call), 1, 10).await?;
+    backend.append(&down(&call), item(1, "x")).await?;
+    backend.append(&down(&call), end(2)).await?;
+    backend.append(&up(&call), end(1)).await?;
+
+    for (what, direction) in [
+        ("the grant of down", StreamDirection::Down),
+        ("an item of down", StreamDirection::Down),
+        ("the end marker of down", StreamDirection::Down),
+        ("the end marker of up", StreamDirection::Up),
+    ] {
+        assert_eq!(
+            next_event(&mut events).await?,
+            activity(call.call_id, direction),
+            "{what} publishes the activity of its direction"
+        );
+    }
+    assert_no_more_activity(backend, call.call_id, &mut events, "nothing more was done").await?;
+    assert_no_more_activity(
+        backend,
+        other.call_id,
+        &mut other_events,
+        "the activity of a call is published on its own channel alone",
+    )
+    .await?;
+    Ok(())
+}
