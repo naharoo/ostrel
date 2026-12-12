@@ -21,8 +21,8 @@ use tokio::process::Command;
 
 use crate::armed_loops::{
     Answer, WaitSeen, asleep_after, every_instance_asleep_after, exactly_asleep_after,
-    exactly_present, fresh_instances_asleep, instances_all_asleep, tally_at_least, wait_seen,
-    wakes_settled,
+    exactly_present, fresh_instances_asleep, instances_all_asleep, sleeps_of, tally_at_least,
+    wait_seen, wakes_settled,
 };
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
 use crate::file_time::FileTime;
@@ -848,6 +848,21 @@ impl Cluster {
     ) -> Result<BTreeMap<String, u64>, ClusterError> {
         self.until_exactly_instances_asleep_after(node, label, count, &BTreeMap::new())
             .await
+    }
+
+    /// Whether each live instance of the loop `label` of `node` sleeps on its wait, read once: an instance that
+    /// lives and does not sleep has no wait armed, or is inside a pass.
+    pub async fn instances_sleeping(
+        &self,
+        node: usize,
+        label: &str,
+    ) -> Result<Vec<bool>, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(sleeps_of(
+            &clock.answer_off_the_runtime(token).await?.loops,
+            label,
+        ))
     }
 
     /// Answers once exactly `count` instances of `label` live on `node`, asleep or not: the open watches of a call

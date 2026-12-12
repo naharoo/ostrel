@@ -297,8 +297,12 @@ pub fn exactly_asleep_after(
 }
 
 /// Whether each live instance of the loop `label` sleeps on its wait now, in the order of their ids.
-pub fn sleeps_of(_loops: &BTreeMap<Slot, Armed>, _label: &str) -> Vec<bool> {
-    Vec::new()
+pub fn sleeps_of(loops: &BTreeMap<Slot, Armed>, label: &str) -> Vec<bool> {
+    loops
+        .iter()
+        .filter(|(slot, _armed)| slot.label == label)
+        .map(|(_slot, armed)| armed.asleep)
+        .collect()
 }
 
 /// Whether exactly `count` instances of the loop `label` are alive, asleep or not.
