@@ -5,10 +5,11 @@ use std::time::SystemTime;
 use clap::Parser as _;
 use ostrel_auth::cel::Attributes;
 use ostrel_auth::control::{ControlAuth, ControlPrincipal, ControlRole};
-use ostrel_auth::token_issuers::BearerToken;
-use ostrel_config::{BackendKind, SecretSource};
+use ostrel_auth::token_issuers::{BearerToken, IssuedTokenError, TokenIssuers};
+use ostrel_config::{BackendKind, ClusterConfig, SecretSource};
 
 use super::*;
+use crate::config_check::{CheckedConfig, Secrets};
 use crate::dev::banner;
 use crate::dev::settings::{DevRefused, DevSettings};
 use crate::node::embedding::{Embedding, Port};
@@ -596,4 +597,121 @@ async fn an_address_that_cannot_be_taken_is_not_logged_as_bound() {
 
     assert!(failed.is_err());
     assert_eq!(logs.lines(), Vec::<serde_json::Value>::new());
+}
+
+const WITH_A_USER_ISSUER: &str = "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+    require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
+        attributes: { subject: claims.sub }
+";
+
+/// A token no key signed: three parts, the last empty, naming the issuer `https://idp.acme.com`.
+const UNSIGNED_USER_TOKEN: &str = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5hY21lLmNvbSIsInN1YiI6ImFubiJ9.";
+
+fn configured_user_issuers() -> Option<TokenIssuers> {
+    CheckedConfig::of(
+        ClusterConfig::from_yaml(WITH_A_USER_ISSUER).expect("the fixture parses"),
+        Secrets::Skip,
+        &nothing(),
+    )
+    .expect("the fixture checks")
+    .user_tokens
+}
+
+#[tokio::test]
+async fn a_serve_start_verifies_user_tokens_with_the_issuers_its_config_names() {
+    let cli = serve_cli("/unused.yaml");
+    let users = Start::Serve { cli: &cli }.user_auth(configured_user_issuers());
+
+    let refused = users
+        .attributes(
+            &BearerToken::new(UNSIGNED_USER_TOKEN.to_owned()),
+            SystemTime::UNIX_EPOCH,
+        )
+        .await;
+
+    assert!(
+        matches!(refused, Err(IssuedTokenError::Jws(_))),
+        "a token nobody signed is refused by the issuer its iss names: {refused:?}"
+    );
+    assert_eq!(users.warmup_targets().len(), 1);
+}
+
+#[tokio::test]
+async fn a_serve_start_whose_config_names_no_user_issuer_trusts_none() {
+    let cli = serve_cli("/unused.yaml");
+    let users = Start::Serve { cli: &cli }.user_auth(None);
+
+    let refused = users
+        .attributes(
+            &BearerToken::new(UNSIGNED_USER_TOKEN.to_owned()),
+            SystemTime::UNIX_EPOCH,
+        )
+        .await;
+
+    assert_eq!(
+        refused,
+        Err(IssuedTokenError::UnknownIssuer {
+            issuer: "https://idp.acme.com".to_owned()
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_dev_start_reads_the_claims_of_a_user_token_nobody_signed_and_warms_no_keys() {
+    let settings = DevSettings::built_in();
+    let mut banner = Vec::new();
+    let start = Start::Dev {
+        settings: &settings,
+        banner: &mut banner,
+    };
+
+    let users = start.user_auth(configured_user_issuers());
+
+    let attributes = users
+        .attributes(
+            &BearerToken::new(UNSIGNED_USER_TOKEN.to_owned()),
+            SystemTime::UNIX_EPOCH,
+        )
+        .await;
+    assert_eq!(
+        attributes.map(|attributes| attributes.get("subject").cloned()),
+        Ok(Some(ostrel_auth::cel::AttributeValue::String(
+            "ann".to_owned()
+        )))
+    );
+    assert!(
+        users.warmup_targets().is_empty(),
+        "a dev node never fetches the keys of an issuer"
+    );
+}
+
+#[tokio::test]
+async fn an_embedded_start_reads_user_claims_unverified_like_a_dev_start() {
+    let (start, _bound) = embedded_on(manual_clock());
+
+    let users = start.user_auth(None);
+
+    assert!(
+        users
+            .attributes(
+                &BearerToken::new(UNSIGNED_USER_TOKEN.to_owned()),
+                SystemTime::UNIX_EPOCH
+            )
+            .await
+            .is_ok()
+    );
 }

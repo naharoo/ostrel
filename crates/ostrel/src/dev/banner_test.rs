@@ -16,6 +16,8 @@ OSTREL DEV MODE. THIS NODE IS NOT SECURE: DO NOT LET ANYONE ELSE REACH IT.
 - An op that defines no authorization rule allows every call, every responder
   registration and every cancel.
 - The control port accepts any bearer token, as an admin.
+- A user token is read without checking its signature, its expiry or its
+  issuer: whoever sends one is the user its `sub` names.
 - The Backend is in memory and belongs to this process: nothing survives a
   restart, and no second node can share it.
 - Listening on loopback only:

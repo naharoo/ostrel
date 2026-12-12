@@ -453,3 +453,64 @@ fn the_missing_section_is_described_with_its_key_and_the_listener_that_needs_it(
         "1 structural violations in the cluster config:\n  `listeners[0].require_client_auth`: needs the `auth.client` section, which the config does not have"
     );
 }
+
+fn listener_taking(name: &str, bind: &str, client: bool, user: bool) -> ListenerConfig {
+    let mut taking = listener(name, "grpc", bind);
+    taking.require_client_auth = client;
+    taking.accept_user_auth = user;
+    taking
+}
+
+fn nothing_could_authenticate(key: &str) -> (String, ViolationKind) {
+    (key.to_owned(), ViolationKind::NothingCouldAuthenticate)
+}
+
+#[test]
+fn rejects_a_listener_that_takes_no_client_auth_and_no_user_auth_at_its_accept_user_auth_key() {
+    let config = config_with_listeners(vec![listener_taking("public", "0.0.0.0:7700", false, false)]);
+
+    assert_eq!(
+        violations(&config),
+        [nothing_could_authenticate("listeners[0].accept_user_auth")]
+    );
+}
+
+#[test]
+fn accepts_every_other_shape_of_the_two_auth_flags() {
+    for (client, user) in [(true, true), (true, false), (false, true)] {
+        let config =
+            config_with_listeners(vec![listener_taking("edge", "0.0.0.0:7700", client, user)]);
+
+        assert!(
+            config.validate().is_ok(),
+            "require_client_auth {client}, accept_user_auth {user}"
+        );
+    }
+}
+
+#[test]
+fn reports_each_listener_that_takes_no_auth_at_its_own_index_in_listener_order() {
+    let config = config_with_listeners(vec![
+        listener_taking("dead-a", "0.0.0.0:7700", false, false),
+        listener_taking("fine", "0.0.0.0:7710", false, true),
+        listener_taking("dead-b", "0.0.0.0:7720", false, false),
+    ]);
+
+    assert_eq!(
+        violations(&config),
+        [
+            nothing_could_authenticate("listeners[0].accept_user_auth"),
+            nothing_could_authenticate("listeners[2].accept_user_auth"),
+        ]
+    );
+}
+
+#[test]
+fn describes_the_violation_with_both_ways_to_fix_it() {
+    let message = ViolationKind::NothingCouldAuthenticate.to_string();
+
+    assert_eq!(
+        message,
+        "no caller could authenticate: set `accept_user_auth` or `require_client_auth` on the listener"
+    );
+}

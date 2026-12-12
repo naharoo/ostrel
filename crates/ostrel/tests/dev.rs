@@ -472,6 +472,15 @@ async fn a_dev_node_issues_a_token_to_any_client_id_and_lets_a_caller_without_on
 /// The code `GetCall` answers for a call that does not exist, which is the code of whoever got far enough
 /// to ask.
 async fn get_call(port: u16, token: Option<&str>) -> Result<Code, Box<dyn Error>> {
+    get_call_on_behalf_of(port, token, "").await
+}
+
+/// The same, for a call asked about on behalf of the user `on_behalf_of` names.
+async fn get_call_on_behalf_of(
+    port: u16,
+    token: Option<&str>,
+    on_behalf_of: &str,
+) -> Result<Code, Box<dyn Error>> {
     let channel = Channel::from_shared(format!("http://127.0.0.1:{port}"))?
         .connect()
         .await?;
@@ -479,7 +488,7 @@ async fn get_call(port: u16, token: Option<&str>) -> Result<Code, Box<dyn Error>
     let mut request = tonic::Request::new(GetCallRequest {
         call_id: "c_01890000-0000-7000-8000-000000000000".to_owned(),
         include_result: false,
-        on_behalf_of: String::new(),
+        on_behalf_of: on_behalf_of.to_owned(),
     });
     if let Some(token) = token {
         request.metadata_mut().insert(
@@ -492,6 +501,42 @@ async fn get_call(port: u16, token: Option<&str>) -> Result<Code, Box<dyn Error>
         .await
         .err()
         .map_or(Code::Ok, |status| status.code()))
+}
+
+/// A user token nobody signed, which names the user `ann`.
+const UNSIGNED_USER_TOKEN: &str =
+    "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5hY21lLmNvbSIsInN1YiI6ImFubiJ9.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_acts_on_behalf_of_the_user_of_a_token_nobody_signed_and_refuses_what_is_no_token()
+-> Ok {
+    let path = config_file("unverified-user", &production())?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = Vec::new();
+
+    let (served, (unsigned, not_a_token)) = running(
+        &cli,
+        &secrets,
+        &mut banner,
+        &Captured::default(),
+        |ports| async move {
+            let unsigned =
+                get_call_on_behalf_of(ports.data, None, UNSIGNED_USER_TOKEN).await?;
+            let not_a_token = get_call_on_behalf_of(ports.data, None, "not-a-jwt").await?;
+            Ok((unsigned, not_a_token))
+        },
+    )
+    .await?;
+
+    assert!(served.is_ok());
+    assert_eq!(
+        unsigned,
+        Code::NotFound,
+        "the call lookup is reached: the unsigned token was read as the user"
+    );
+    assert_eq!(not_a_token, Code::Unauthenticated);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -647,12 +692,19 @@ async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
 }
 
 /// Where each permissive name may appear: in the module that defines it, in the dev module, in test code.
-const DEFINING_MODULES: [&str; 3] = [
+const DEFINING_MODULES: [&str; 5] = [
     "ostrel-auth/src/client/client_auth.rs",
     "ostrel-auth/src/control/auth.rs",
+    "ostrel-auth/src/jwt/jws.rs",
+    "ostrel-auth/src/user_auth.rs",
     "ostrel-config/src/schema/auth.rs",
 ];
-const PERMISSIVE_NAMES: [&str; 2] = ["open_to_anyone", "allow_all"];
+const PERMISSIVE_NAMES: [&str; 4] = [
+    "open_to_anyone",
+    "allow_all",
+    "unverified_claims",
+    "claims_without_verification",
+];
 
 /// The embedded dev node is started from a test's process: only the node that implements it and the testkit
 /// that embeds it name its entry point.
@@ -735,12 +787,35 @@ fn a_permissive_constructor_named_in_any_crate_outside_the_dev_module_is_an_offe
 }
 
 #[test]
+fn a_constructor_that_reads_user_claims_unverified_named_outside_the_dev_module_is_an_offender() {
+    let files = [
+        file("ostrel/src/node/start.rs", "UserAuth::unverified_claims()"),
+        file(
+            "ostrel-core/src/admission/caller.rs",
+            "jws.claims_without_verification()",
+        ),
+        file("ostrel/src/config_check.rs", "UserAuth::verified(issuers)"),
+    ];
+
+    assert_eq!(
+        offenders_of(&files),
+        vec![
+            "ostrel/src/node/start.rs: unverified_claims".to_owned(),
+            "ostrel-core/src/admission/caller.rs: claims_without_verification".to_owned(),
+        ]
+    );
+}
+
+#[test]
 fn the_defining_modules_the_dev_module_and_test_code_may_name_the_permissive_constructors() {
     let files = [
         file("ostrel-auth/src/client/client_auth.rs", "fn open_to_anyone"),
         file("ostrel-auth/src/control/auth.rs", "fn open_to_anyone"),
         file("ostrel-config/src/schema/auth.rs", "fn allow_all"),
         file("ostrel/src/dev/auth.rs", "ClientAuth::open_to_anyone(t)"),
+        file("ostrel/src/dev/auth.rs", "UserAuth::unverified_claims()"),
+        file("ostrel-auth/src/user_auth.rs", "fn unverified_claims"),
+        file("ostrel-auth/src/jwt/jws.rs", "fn claims_without_verification"),
         file("ostrel-auth/src/authz/rule_test.rs", "allow_all()"),
         file("ostrel-core/src/test_support.rs", "open_to_anyone(t)"),
         file("ostrel-core/src/test_support/auth.rs", "open_to_anyone(t)"),

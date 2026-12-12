@@ -2,6 +2,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderValue};
+use ostrel_auth::jwt::{JwsError, JwsMalformation};
+use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_core::admission::rejection::Rejection;
 use tonic::Code;
 use tonic::metadata::MetadataMap;
@@ -197,21 +199,50 @@ async fn a_request_that_names_no_user_acts_as_its_client_alone() {
 
     let party = authentication
         .party(&authenticated, "")
+        .await
         .expect("the Client is the party");
 
     assert_eq!(&party, authenticated.caller());
 }
 
 #[tokio::test]
-async fn a_request_that_names_a_user_is_refused_while_user_auth_is_unsupported() {
+async fn a_request_that_names_a_user_the_node_cannot_verify_is_refused_unauthenticated() {
     let authentication = authentication();
     let authenticated = authentication
         .authenticate(&bearer().await)
         .expect("a valid token authenticates");
 
     let refusal = authentication
-        .party(&authenticated, "a.user.jwt")
-        .expect_err("user tokens are not supported yet");
+        .party(&authenticated, "not-a-jwt")
+        .await
+        .expect_err("the node trusts no issuer of user tokens");
 
-    assert_eq!(refusal, Rejection::UserTokenUnsupported);
+    assert_eq!(
+        refusal,
+        Rejection::UserTokenInvalid(IssuedTokenError::Jws(JwsError::Malformed(
+            JwsMalformation::PartCount { found: 1 }
+        )))
+    );
+}
+
+#[tokio::test]
+async fn a_listener_that_accepts_no_user_auth_refuses_a_request_that_names_a_user() {
+    let authentication = CallerAuthentication::new(
+        ListenerConfig {
+            accept_user_auth: false,
+            ..listener()
+        },
+        caller_auth(),
+        fixed_clock(),
+    );
+    let authenticated = authentication
+        .authenticate(&bearer().await)
+        .expect("a valid token authenticates");
+
+    let refusal = authentication
+        .party(&authenticated, "not-a-jwt")
+        .await
+        .expect_err("the listener accepts no user auth");
+
+    assert_eq!(refusal, Rejection::UserAuthNotAccepted);
 }
