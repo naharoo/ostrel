@@ -4659,3 +4659,62 @@ async fn a_unary_attempt_is_not_interrupted_when_its_session_ends() {
 
     assert_eq!(node.asked().interrupted, Vec::<CallId>::new());
 }
+
+fn the_backend_failed() -> WriteRefused {
+    WriteRefused::Backend(BackendError::Internal {
+        source: "the entry store is down".into(),
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_item_the_backend_failed_to_take_ends_that_stream_and_not_the_session() {
+    let node = FakeNode::new();
+    let (streamed, other) = (CallId::generate(), CallId::generate());
+    let mut session = streaming_session(
+        &node,
+        &[
+            (streamed, ExchangePattern::Channel),
+            (other, ExchangePattern::Channel),
+        ],
+    )
+    .await;
+    node.will_refuse_a_write(the_backend_failed());
+
+    session.send(stream_item(streamed, 1, "lost")).await;
+    node.until_interrupts(1).await;
+    session.send(stream_item(other, 1, "kept")).await;
+    node.until_writes(2).await;
+    session.send(heartbeat_of_nothing()).await;
+
+    assert_eq!(node.asked().interrupted, vec![streamed]);
+    assert!(
+        matches!(
+            session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "the session lives and answers its heartbeat"
+    );
+    assert_eq!(
+        node.asked().written,
+        [down_item(streamed, 1, "lost"), down_item(other, 1, "kept")],
+        "the other stream's item was written after the failure"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_half_close_the_backend_failed_to_take_ends_that_stream_and_not_the_session() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let mut session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+    node.will_refuse_a_write(the_backend_failed());
+
+    session.send(stream_half_close(call_id, 1)).await;
+    node.until_interrupts(1).await;
+    session.send(heartbeat_of_nothing()).await;
+
+    assert_eq!(node.asked().interrupted, vec![call_id]);
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::HeartbeatAck(_))
+    ));
+}
