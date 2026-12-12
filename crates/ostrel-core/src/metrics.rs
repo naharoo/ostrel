@@ -10,7 +10,7 @@ use std::hash::Hash;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{ExpiryKind, SweepKind};
+use ostrel_backend::types::{ExpiryKind, StreamDirection, SweepKind};
 use ostrel_proto::identifiers::{NodeId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use prometheus_client::encoding::{
@@ -361,6 +361,9 @@ impl Metrics {
             .get_or_create(&OpLabels { op: op.to_string() })
             .inc();
     }
+
+    /// An item was appended to a channel of a stream of `op`.
+    pub fn stream_item_appended(&self, _op: &OpId, _direction: StreamDirection) {}
 
     pub fn call_finished(&self, finished: &CallFinished) {
         let op = finished.op.to_string();
