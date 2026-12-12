@@ -46,6 +46,7 @@ fn a_call_that_tightens_nothing_leaves_every_option_to_the_op_policy() {
     assert!(header.metadata.is_empty());
     assert_eq!(header.trace, None);
     assert_eq!(header.initial_credits, 0);
+    assert_eq!(header.initial_credit_bytes, 0);
     assert_eq!(header.descriptor_hash, "");
     assert_eq!(header.type_name, "");
 }

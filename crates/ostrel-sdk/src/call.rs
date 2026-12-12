@@ -200,6 +200,7 @@ impl Call {
             descriptor_hash: self.descriptor_hash.map_or_default(|hash| hash.to_string()),
             client_request_id: self.client_request_id.to_string(),
             type_name: self.request_type,
+            initial_credit_bytes: 0,
         }
     }
 }
