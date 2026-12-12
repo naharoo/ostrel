@@ -230,6 +230,7 @@ pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
         deprecated: false,
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
+        exchange_pattern: ExchangePattern::RequestResponse,
     }
 }
 

@@ -1,3 +1,4 @@
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use std::time::Duration;
 
 use ostrel_backend::types::GroupLimits;
@@ -79,6 +80,7 @@ fn the_attachment_of_the_caller_a_call_was_admitted_for_has_the_calls_own_deadli
         deprecated: false,
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
+        exchange_pattern: ExchangePattern::RequestResponse,
     };
 
     let attachment = Attachment::of_caller(&admitted);
@@ -200,6 +202,7 @@ fn admitted_with(plan: DispatchPlan) -> AdmittedCall {
         deprecated: false,
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
+        exchange_pattern: ExchangePattern::RequestResponse,
     }
 }
 

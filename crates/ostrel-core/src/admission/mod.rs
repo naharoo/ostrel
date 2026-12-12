@@ -113,6 +113,8 @@ pub struct AdmittedCall {
     /// Whether the call this admission created is unicast or a Broadcast with its collect rule. A caller that
     /// joined a call created nothing, and its attachment learns the kind of the call it joined by reading it.
     pub plan: DispatchPlan,
+    /// What the op's exchange pattern is, which says the directions a caller may send items on.
+    pub exchange_pattern: ExchangePattern,
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -452,6 +454,7 @@ impl<'a> AdmissionPipeline<'a> {
             selection,
             group_limits,
             plan,
+            exchange_pattern: op.exchange_pattern,
         };
         self.told_of_the_joined_call(admitted, waits_on, &op).await
     }

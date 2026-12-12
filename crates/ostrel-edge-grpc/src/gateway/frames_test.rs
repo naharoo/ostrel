@@ -1,3 +1,4 @@
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use std::time::Duration;
 
 use ostrel_core::admission::{AdmittedCall, GroupLimits};
@@ -24,6 +25,7 @@ fn admitted() -> AdmittedCall {
         deprecated: true,
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
+        exchange_pattern: ExchangePattern::RequestResponse,
     }
 }
 

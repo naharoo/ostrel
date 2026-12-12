@@ -1,3 +1,4 @@
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use std::time::Duration;
 
 use std::collections::BTreeMap;
@@ -41,6 +42,7 @@ fn admitted(call_id: CallId, wait_for_responder: Duration) -> AdmittedCall {
         deprecated: false,
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
+        exchange_pattern: ExchangePattern::RequestResponse,
     }
 }
 

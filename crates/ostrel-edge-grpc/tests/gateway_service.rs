@@ -1,6 +1,7 @@
 //! The Gateway service as a gRPC client reaches it: the frames of a call stream, and the status every RPC
 //! completes with.
 
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::poll_fn;
@@ -427,6 +428,7 @@ fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
         deprecated: false,
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
+        exchange_pattern: ExchangePattern::RequestResponse,
     })
 }
 
