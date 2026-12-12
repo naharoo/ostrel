@@ -18,7 +18,7 @@ use ostrel_sdk::{
 use prost::Message as _;
 
 /// The content hash of `DESCRIPTOR_SET`, which a responder registers this contract by.
-pub const CONTENT_HASH: &str = "sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223";
+pub const CONTENT_HASH: &str = "sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0";
 
 /// The versions of `ostrel-sdk` that read the gateway protocol the way this stub expects.
 pub const REQUIRED_RUNTIME: &str = "^0.1.0";
@@ -99,6 +99,23 @@ where
         },
         Completion::Failed(failure) => Err(CallError::Ostrel(failure)),
     }
+}
+
+/// An item of a stream read as a response, or the end of the call read as the error it is.
+fn streamed<R, E>(
+    item: Result<Vec<u8>, ostrel_sdk::StreamEnded>,
+    declared: fn(&DeclaredError) -> Result<E, Interruption>,
+) -> Result<R, CallError<E>>
+where
+    R: prost::Message + Default,
+{
+    completed(
+        match item {
+            Ok(payload) => Completion::Response(payload),
+            Err(ended) => ended.into_completion(),
+        },
+        declared,
+    )
 }
 
 /// The ops of the service `acme.orders.v1.Orders`, as a responder names the subset it serves.
@@ -393,7 +410,7 @@ pub trait OrdersHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
+            ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Orders/Create"), {
                     let handler = Arc::clone(&handler);
@@ -548,7 +565,7 @@ impl OrdersCreateCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call.keyed_by_its_request(),
             Err(interruption) => return Err(interrupted(interruption)),
@@ -777,7 +794,7 @@ impl OrdersAmendCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call.keyed_by_its_request(),
             Err(interruption) => return Err(interrupted(interruption)),
@@ -1003,7 +1020,7 @@ impl OrdersRestockCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.CreateOrderRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call.keyed_by_its_request(),
             Err(interruption) => return Err(interrupted(interruption)),
@@ -1205,7 +1222,7 @@ impl OrdersCancelCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersCancelError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -1409,7 +1426,7 @@ impl OrdersReserveCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.ReserveRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -1607,7 +1624,7 @@ impl OrdersTrackCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersTrackError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.TrackRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -1805,7 +1822,7 @@ impl OrdersMoveCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<OrdersMoveError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -2027,7 +2044,7 @@ pub trait QuotesHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
+            ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Quotes/Create"), {
                     let handler = Arc::clone(&handler);
@@ -2155,7 +2172,7 @@ impl QuotesCreateCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Quote".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -2382,7 +2399,7 @@ impl QuotesPriceCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<QuotesPriceError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Quote.Line".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -2717,7 +2734,7 @@ pub trait LedgerHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
+            ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Ledger/Post"), {
                     let handler = Arc::clone(&handler);
@@ -2833,7 +2850,7 @@ impl LedgerPostCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<LedgerPostError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Total".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call.generating_a_missing_key(),
             Err(interruption) => return Err(interrupted(interruption)),
@@ -3036,7 +3053,7 @@ impl LedgerNoteCall {
     fn prepared(self) -> Result<(Client, Call, ProgressObserver), CallError<LedgerNoteError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Total".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -3238,7 +3255,7 @@ impl LedgerCountCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Tally".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -3440,7 +3457,7 @@ impl LedgerSettleCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Receipt".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -3647,7 +3664,7 @@ impl LedgerCloseCall {
         }
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Batch".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -3831,7 +3848,7 @@ pub trait NoticesHandler: Send + Sync + 'static {
         let handler = Arc::new(self);
         Handlers::for_contract(
             DESCRIPTOR_SET,
-            ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"),
+            ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"),
             vec![
                 Handler::for_op(ostrel_sdk::op_id!("acme.orders.v1.Notices/Announce"), {
                     let handler = Arc::clone(&handler);
@@ -3931,7 +3948,7 @@ impl NoticesAnnounceCall {
     ) -> Result<NoticesAnnounceBranches, CallError<NoticesAnnounceError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Total".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call,
             Err(interruption) => return Err(interrupted(interruption)),
@@ -4201,7 +4218,7 @@ impl NoticesConfirmCall {
     pub async fn branches(self) -> Result<NoticesConfirmBranches, CallError<NoticesConfirmError>> {
         let call = Call::of(self.op, self.request.encode_to_vec())
             .request_type("acme.orders.v1.Total".to_owned())
-            .compiled_from(ostrel_sdk::content_hash!("sha256:38485bfd10d7c6845b2ce8d4ef1c789173c7d1e87840bc86b269f1d1f3656223"));
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
         let call = match self.options.apply(call) {
             Ok(call) => call.generating_a_missing_key(),
             Err(interruption) => return Err(interrupted(interruption)),
@@ -4377,6 +4394,646 @@ fn notices_confirm_dispatch<H: NoticesHandler>(
         match handler.confirm(ctx, request).await {
             Ok(response) => Handled::Response(response.encode_to_vec()),
             Err(error) => error.into_handled(notices_confirm_reply),
+        }
+    })
+}
+
+/// The ops of the service `acme.orders.v1.Feed`, as a responder names the subset it serves.
+pub struct Feed;
+
+impl Feed {
+    pub const WATCH: &str = "acme.orders.v1.Feed/Watch";
+    pub const SYNC: &str = "acme.orders.v1.Feed/Sync";
+    pub const CHAT: &str = "acme.orders.v1.Feed/Chat";
+}
+
+/// A caller's client of the service `acme.orders.v1.Feed`.
+#[derive(Debug, Clone)]
+pub struct FeedClient {
+    ostrel: Client,
+    watch: OpId,
+    sync: OpId,
+    chat: OpId,
+}
+
+impl FeedClient {
+    pub fn new(ostrel: &Client) -> Self {
+        Self {
+            ostrel: ostrel.clone(),
+            watch: ostrel_sdk::op_id!("acme.orders.v1.Feed/Watch"),
+            sync: ostrel_sdk::op_id!("acme.orders.v1.Feed/Sync"),
+            chat: ostrel_sdk::op_id!("acme.orders.v1.Feed/Chat"),
+        }
+    }
+
+    pub fn watch(&self, request: crate::pb::CancelOrderRequest) -> FeedWatchCall {
+        FeedWatchCall {
+            ostrel: self.ostrel.clone(),
+            op: self.watch.clone(),
+            request,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn sync(&self) -> FeedSyncCall {
+        FeedSyncCall {
+            ostrel: self.ostrel.clone(),
+            op: self.sync.clone(),
+            first: None,
+            options: CallOptions::default(),
+        }
+    }
+
+    pub fn chat(&self) -> FeedChatCall {
+        FeedChatCall {
+            ostrel: self.ostrel.clone(),
+            op: self.chat.clone(),
+            first: None,
+            options: CallOptions::default(),
+        }
+    }
+}
+
+/// The handler of the service `acme.orders.v1.Feed`: one method per op, each given what the node
+/// told the responder of the call and answering with the response of the op or an error it
+/// declares.
+pub trait FeedHandler: Send + Sync + 'static {
+    fn watch(
+        &self,
+        ctx: Ctx,
+        request: crate::pb::CancelOrderRequest,
+        out: ostrel_sdk::Sender<crate::pb::OrderEvent>,
+    ) -> impl Future<Output = Result<(), HandlerError<FeedWatchError>>> + Send;
+
+    fn sync(
+        &self,
+        ctx: Ctx,
+        items: ostrel_sdk::Incoming<crate::pb::OrderEvent>,
+    ) -> impl Future<Output = Result<crate::pb::Digest, HandlerError<FeedSyncError>>> + Send;
+
+    fn chat(
+        &self,
+        ctx: Ctx,
+        items: ostrel_sdk::Incoming<crate::pb::OrderEvent>,
+        out: ostrel_sdk::Sender<crate::pb::OrderEvent>,
+    ) -> impl Future<Output = Result<(), HandlerError<FeedChatError>>> + Send;
+
+    /// The handlers of every op of the service, which `Client::serve` runs.
+    fn handlers(self) -> Result<Handlers, HandlersError>
+    where
+        Self: Sized,
+    {
+        let handler = Arc::new(self);
+        Handlers::for_contract(
+            DESCRIPTOR_SET,
+            ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"),
+            vec![
+                Handler::for_request_stream(ostrel_sdk::op_id!("acme.orders.v1.Feed/Watch"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, request, out| {
+                        feed_watch_dispatch(Arc::clone(&handler), ctx, request, out)
+                    }
+                }),
+                Handler::for_stream_request(ostrel_sdk::op_id!("acme.orders.v1.Feed/Sync"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, items| feed_sync_dispatch(Arc::clone(&handler), ctx, items)
+                }),
+                Handler::for_channel(ostrel_sdk::op_id!("acme.orders.v1.Feed/Chat"), {
+                    let handler = Arc::clone(&handler);
+                    move |ctx, items, out| feed_chat_dispatch(Arc::clone(&handler), ctx, items, out)
+                }),
+            ],
+        )
+    }
+}
+
+/// The errors `acme.orders.v1.Feed/Watch` declares.
+#[derive(Debug)]
+pub enum FeedWatchError {
+    OrderAlreadyExists(crate::pb::OrderAlreadyExists),
+}
+
+impl FeedWatchError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for FeedWatchError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OrderAlreadyExists(_) => {
+                formatter.write_str("the op reported `acme.orders.v1.OrderAlreadyExists`")
+            }
+        }
+    }
+}
+
+impl From<FeedWatchError> for HandlerError<FeedWatchError> {
+    fn from(error: FeedWatchError) -> Self {
+        HandlerError::declared(error)
+    }
+}
+
+fn feed_watch_error(error: &DeclaredError) -> Result<FeedWatchError, Interruption> {
+    match error.type_name() {
+        "acme.orders.v1.OrderAlreadyExists" => {
+            crate::pb::OrderAlreadyExists::decode(error.payload())
+                .map(FeedWatchError::OrderAlreadyExists)
+                .map_err(|source| Interruption::UnreadableResponse {
+                    reason: format!(
+                        "the error `acme.orders.v1.OrderAlreadyExists` does not decode: {source}"
+                    ),
+                    executed: error.executed(),
+                })
+        }
+        type_name => Err(Interruption::UndeclaredError {
+            type_name: type_name.to_owned(),
+            executed: error.executed(),
+        }),
+    }
+}
+
+/// The call of `acme.orders.v1.Feed/Watch` a caller tightens before awaiting it.
+#[derive(Debug)]
+pub struct FeedWatchCall {
+    ostrel: Client,
+    op: OpId,
+    request: crate::pb::CancelOrderRequest,
+    options: CallOptions,
+}
+
+impl FeedWatchCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
+        self
+    }
+}
+
+impl IntoFuture for FeedWatchCall {
+    type Output = Result<FeedWatchStream, CallError<FeedWatchError>>;
+    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            let call = Call::of(self.op, self.request.encode_to_vec())
+                .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
+                .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
+            let call = match self.options.apply(call) {
+                Ok(call) => call,
+                Err(interruption) => return Err(interrupted(interruption)),
+            };
+            match self.ostrel.request_stream(call).await {
+                Ok(inner) => Ok(FeedWatchStream { inner }),
+                Err(failure) => Err(CallError::Ostrel(failure)),
+            }
+        })
+    }
+}
+
+/// The items of a call of `acme.orders.v1.Feed/Watch`, as the Responder sends them: each is read, and the stream ends with the call.
+#[derive(Debug)]
+pub struct FeedWatchStream {
+    inner: ostrel_sdk::ItemStream,
+}
+
+impl FeedWatchStream {
+    /// The call Ostrel accepted.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// Asks Ostrel to stop the call. A reason longer than the gateway keeps is refused and nothing is sent.
+    pub async fn cancel(
+        &self,
+        reason: &str,
+    ) -> Result<CallSnapshot, CancelError> {
+        let reason = ostrel_sdk::CancelReason::try_from(reason.to_owned())?;
+        Ok(self.inner.cancel(reason).await?)
+    }
+}
+
+impl ostrel_sdk::Stream for FeedWatchStream {
+    type Item = Result<crate::pb::OrderEvent, CallError<FeedWatchError>>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        ostrel_sdk::Stream::poll_next(Pin::new(&mut self.inner), cx)
+            .map(|item| item.map(|item| streamed(item, feed_watch_error)))
+    }
+}
+
+fn feed_watch_reply(error: &FeedWatchError) -> DeclaredReply {
+    match error {
+        FeedWatchError::OrderAlreadyExists(error) => {
+            DeclaredReply::new("acme.orders.v1.OrderAlreadyExists", error.encode_to_vec())
+        }
+    }
+}
+
+fn feed_watch_dispatch<H: FeedHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    payload: Vec<u8>,
+    out: ostrel_sdk::RawSender,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let request = match crate::pb::CancelOrderRequest::decode(payload.as_slice()) {
+            Ok(request) => request,
+            Err(source) => {
+                return Handled::Undeclared {
+                    description: format!(
+                        "the request does not decode as `acme.orders.v1.CancelOrderRequest`: {source}"
+                    ),
+                };
+            }
+        };
+        let out = out.encoding(|item: &crate::pb::OrderEvent| item.encode_to_vec());
+        match handler.watch(ctx, request, out).await {
+            Ok(()) => Handled::Response(Vec::new()),
+            Err(error) => error.into_handled(feed_watch_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Feed/Sync` declares.
+#[derive(Debug)]
+pub enum FeedSyncError {}
+
+impl FeedSyncError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for FeedSyncError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl From<FeedSyncError> for HandlerError<FeedSyncError> {
+    fn from(error: FeedSyncError) -> Self {
+        HandlerError::declared(error)
+    }
+}
+
+fn feed_sync_error(error: &DeclaredError) -> Result<FeedSyncError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+        executed: error.executed(),
+    })
+}
+
+/// The call of `acme.orders.v1.Feed/Sync` a caller tightens before opening it.
+#[derive(Debug)]
+pub struct FeedSyncCall {
+    ostrel: Client,
+    op: OpId,
+    first: Option<crate::pb::OrderEvent>,
+    options: CallOptions,
+}
+
+impl FeedSyncCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// The first item of the call, which travels in its header: an op whose call rules read the
+    /// request needs it there.
+    #[must_use]
+    pub fn first(mut self, item: crate::pb::OrderEvent) -> Self {
+        self.first = Some(item);
+        self
+    }
+
+    /// Opens the call and answers once Ostrel accepted it, with where the caller sends its items
+    /// and what answers them.
+    pub async fn open(
+        self,
+    ) -> Result<(FeedSyncSender, FeedSyncResponse), CallError<FeedSyncError>> {
+        let mut call = Call::opening(self.op)
+            .request_type("acme.orders.v1.OrderEvent".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
+        if let Some(first) = self.first {
+            call = call.first_item(first.encode_to_vec());
+        }
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        match self.ostrel.stream_request(call).await {
+            Ok((sender, response)) => Ok((
+                    FeedSyncSender { inner: sender },
+                    FeedSyncResponse { inner: response },
+                )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+}
+
+/// Where a caller sends the items of a call of `acme.orders.v1.Feed/Sync`: `send` waits for the credit the Responder grants.
+#[derive(Debug)]
+pub struct FeedSyncSender {
+    inner: ostrel_sdk::ItemSender,
+}
+
+impl FeedSyncSender {
+    /// The call Ostrel accepted.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// Sends one item once the credit covers it, waiting while it does not.
+    pub async fn send(&mut self, item: crate::pb::OrderEvent) -> Result<(), ostrel_sdk::SendError> {
+        self.inner.send(item.encode_to_vec()).await
+    }
+
+    /// Sends nothing more: the half-close of the caller's side of the call. A sender dropped before
+    /// it was closed cancels the call.
+    pub fn close(&mut self) -> Result<(), ostrel_sdk::SendError> {
+        self.inner.close()
+    }
+}
+
+/// What answers a call of `acme.orders.v1.Feed/Sync`, once the caller half-closed and the Responder completed.
+#[derive(Debug)]
+pub struct FeedSyncResponse {
+    inner: ostrel_sdk::ResponseWait,
+}
+
+impl FeedSyncResponse {
+    /// The call Ostrel accepted.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// Asks Ostrel to stop the call. A reason longer than the gateway keeps is refused and nothing is sent.
+    pub async fn cancel(
+        &self,
+        reason: &str,
+    ) -> Result<CallSnapshot, CancelError> {
+        let reason = ostrel_sdk::CancelReason::try_from(reason.to_owned())?;
+        Ok(self.inner.cancel(reason).await?)
+    }
+}
+
+impl Future for FeedSyncResponse {
+    type Output = Result<crate::pb::Digest, CallError<FeedSyncError>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+        Pin::new(&mut self.inner)
+            .poll(cx)
+            .map(|completion| completed(completion, feed_sync_error))
+    }
+}
+
+fn feed_sync_reply(error: &FeedSyncError) -> DeclaredReply {
+    match *error {}
+}
+
+fn feed_sync_dispatch<H: FeedHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    items: ostrel_sdk::RawIncoming,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let items = items.decoding(|bytes| {
+            crate::pb::OrderEvent::decode(bytes).map_err(|source| source.to_string())
+        });
+        match handler.sync(ctx, items).await {
+            Ok(response) => Handled::Response(response.encode_to_vec()),
+            Err(error) => error.into_handled(feed_sync_reply),
+        }
+    })
+}
+
+/// The errors `acme.orders.v1.Feed/Chat` declares.
+#[derive(Debug)]
+pub enum FeedChatError {}
+
+impl FeedChatError {
+    /// Marks the error as one the handler vouches the call may try again after.
+    #[must_use]
+    pub fn retryable(self) -> HandlerError<Self> {
+        HandlerError::from(self).retryable()
+    }
+
+    /// A human-readable message the caller can read, which the node sanitizes first.
+    #[must_use]
+    pub fn with_message(self, message: String) -> HandlerError<Self> {
+        HandlerError::from(self).with_message(message)
+    }
+}
+
+impl fmt::Display for FeedChatError {
+    fn fmt(&self, _formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {}
+    }
+}
+
+impl From<FeedChatError> for HandlerError<FeedChatError> {
+    fn from(error: FeedChatError) -> Self {
+        HandlerError::declared(error)
+    }
+}
+
+fn feed_chat_error(error: &DeclaredError) -> Result<FeedChatError, Interruption> {
+    Err(Interruption::UndeclaredError {
+        type_name: error.type_name().to_owned(),
+        executed: error.executed(),
+    })
+}
+
+/// The call of `acme.orders.v1.Feed/Chat` a caller tightens before opening it.
+#[derive(Debug)]
+pub struct FeedChatCall {
+    ostrel: Client,
+    op: OpId,
+    first: Option<crate::pb::OrderEvent>,
+    options: CallOptions,
+}
+
+impl FeedChatCall {
+    /// The end user the call is made for.
+    #[must_use]
+    pub fn on_behalf_of(mut self, user: &str) -> Self {
+        self.options.on_behalf_of = Some(user.to_owned());
+        self
+    }
+
+    /// How long the caller gives the call, which only tightens the op's own timeout.
+    #[must_use]
+    pub fn timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.options.timeout = Some(timeout);
+        self
+    }
+
+    /// One metadata entry the responder receives unchanged.
+    #[must_use]
+    pub fn metadata(mut self, name: &str, value: &str) -> Self {
+        self.options.metadata.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// The first item of the call, which travels in its header: an op whose call rules read the
+    /// request needs it there.
+    #[must_use]
+    pub fn first(mut self, item: crate::pb::OrderEvent) -> Self {
+        self.first = Some(item);
+        self
+    }
+
+    /// Opens the call and answers once Ostrel accepted it, with where the caller sends its items
+    /// and what answers them.
+    pub async fn open(self) -> Result<(FeedChatSender, FeedChatStream), CallError<FeedChatError>> {
+        let mut call = Call::opening(self.op)
+            .request_type("acme.orders.v1.OrderEvent".to_owned())
+            .compiled_from(ostrel_sdk::content_hash!("sha256:2796c71c92cf85f93295fb57f73a8b3fba50973c1d283f0f89451aa60a53baa0"));
+        if let Some(first) = self.first {
+            call = call.first_item(first.encode_to_vec());
+        }
+        let call = match self.options.apply(call) {
+            Ok(call) => call,
+            Err(interruption) => return Err(interrupted(interruption)),
+        };
+        match self.ostrel.channel(call).await {
+            Ok((sender, items)) => Ok((
+                    FeedChatSender { inner: sender },
+                    FeedChatStream { inner: items },
+                )),
+            Err(failure) => Err(CallError::Ostrel(failure)),
+        }
+    }
+}
+
+/// Where a caller sends the items of a call of `acme.orders.v1.Feed/Chat`: `send` waits for the credit the Responder grants.
+#[derive(Debug)]
+pub struct FeedChatSender {
+    inner: ostrel_sdk::ItemSender,
+}
+
+impl FeedChatSender {
+    /// The call Ostrel accepted.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// Sends one item once the credit covers it, waiting while it does not.
+    pub async fn send(&mut self, item: crate::pb::OrderEvent) -> Result<(), ostrel_sdk::SendError> {
+        self.inner.send(item.encode_to_vec()).await
+    }
+
+    /// Sends nothing more: the half-close of the caller's side of the call. A sender dropped before
+    /// it was closed cancels the call.
+    pub fn close(&mut self) -> Result<(), ostrel_sdk::SendError> {
+        self.inner.close()
+    }
+}
+
+/// The items of a call of `acme.orders.v1.Feed/Chat`, as the Responder sends them: each is read, and the stream ends with the call.
+#[derive(Debug)]
+pub struct FeedChatStream {
+    inner: ostrel_sdk::ItemStream,
+}
+
+impl FeedChatStream {
+    /// The call Ostrel accepted.
+    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {
+        self.inner.call_id()
+    }
+
+    /// Asks Ostrel to stop the call. A reason longer than the gateway keeps is refused and nothing is sent.
+    pub async fn cancel(
+        &self,
+        reason: &str,
+    ) -> Result<CallSnapshot, CancelError> {
+        let reason = ostrel_sdk::CancelReason::try_from(reason.to_owned())?;
+        Ok(self.inner.cancel(reason).await?)
+    }
+}
+
+impl ostrel_sdk::Stream for FeedChatStream {
+    type Item = Result<crate::pb::OrderEvent, CallError<FeedChatError>>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        ostrel_sdk::Stream::poll_next(Pin::new(&mut self.inner), cx)
+            .map(|item| item.map(|item| streamed(item, feed_chat_error)))
+    }
+}
+
+fn feed_chat_reply(error: &FeedChatError) -> DeclaredReply {
+    match *error {}
+}
+
+fn feed_chat_dispatch<H: FeedHandler>(
+    handler: Arc<H>,
+    ctx: Ctx,
+    items: ostrel_sdk::RawIncoming,
+    out: ostrel_sdk::RawSender,
+) -> Pin<Box<dyn Future<Output = Handled> + Send>> {
+    Box::pin(async move {
+        let items = items.decoding(|bytes| {
+            crate::pb::OrderEvent::decode(bytes).map_err(|source| source.to_string())
+        });
+        let out = out.encoding(|item: &crate::pb::OrderEvent| item.encode_to_vec());
+        match handler.chat(ctx, items, out).await {
+            Ok(()) => Handled::Response(Vec::new()),
+            Err(error) => error.into_handled(feed_chat_reply),
         }
     })
 }

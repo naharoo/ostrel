@@ -1760,7 +1760,7 @@ fn a_request_stream_call_is_made_from_its_request_and_awaited_for_its_stream() {
         &stub,
         "let call = Call::of(self.op, self.request.encode_to_vec())",
     );
-    assert_declares(&stub, "match ostrel.request_stream(call).await {");
+    assert_declares(&stub, "match self.ostrel.request_stream(call).await {");
     assert_declares(&stub, "Ok(inner) => Ok(FeedWatchStream { inner }),");
 }
 
@@ -1776,12 +1776,12 @@ fn a_stream_request_and_a_channel_call_open_a_sender_and_what_answers_it() {
     );
     assert_declares(
         &stub,
-        "    pub async fn open(\n        self,\n    ) -> Result<(FeedChatSender, FeedChatStream), CallError<FeedChatError>> {",
+        "    pub async fn open(self) -> Result<(FeedChatSender, FeedChatStream), CallError<FeedChatError>> {",
     );
-    assert_declares(&stub, "let call = Call::opening(self.op)");
+    assert_declares(&stub, "let mut call = Call::opening(self.op)");
     assert_declares(&stub, "call = call.first_item(first.encode_to_vec());");
-    assert_declares(&stub, "match ostrel.stream_request(call).await {");
-    assert_declares(&stub, "match ostrel.channel(call).await {");
+    assert_declares(&stub, "match self.ostrel.stream_request(call).await {");
+    assert_declares(&stub, "match self.ostrel.channel(call).await {");
     assert_declares(
         &stub,
         "    pub fn first(mut self, item: crate::pb::Item) -> Self {",
@@ -1878,7 +1878,7 @@ fn the_handlers_of_a_service_serve_each_streaming_op_by_its_pattern() {
 
     assert_declares(
         &stub,
-        "Handler::for_request_stream(ostrel_sdk::op_id!(\"acme.orders.v1.Feed/Watch\"), {\n                    let handler = Arc::clone(&handler);\n                    move |ctx, request, out| feed_watch_dispatch(Arc::clone(&handler), ctx, request, out)",
+        "Handler::for_request_stream(ostrel_sdk::op_id!(\"acme.orders.v1.Feed/Watch\"), {\n                    let handler = Arc::clone(&handler);\n                    move |ctx, request, out| {\n                        feed_watch_dispatch(Arc::clone(&handler), ctx, request, out)\n                    }",
     );
     assert_declares(
         &stub,
@@ -1958,4 +1958,21 @@ fn the_items_a_streaming_op_generates_cannot_clash_with_those_of_another_service
         matches!(error, RustStubError::ClashingItems { .. }),
         "{error:?}"
     );
+}
+
+#[test]
+fn a_contract_of_streams_alone_imports_what_its_cancels_name_and_nothing_of_the_unary_calls() {
+    let stub = orders_stub(
+        r"
+        message Item {}
+        service Feed { rpc Chat(stream Item) returns (stream Item); }
+        ",
+    );
+
+    assert_declares(&stub, "CallSnapshot,");
+    assert_declares(&stub, "CancelError,");
+    assert_declares(&stub, ") -> Result<CallSnapshot, CancelError> {");
+    assert_does_not_declare(&stub, "CallHandle");
+    assert_does_not_declare(&stub, "Attachment");
+    assert_does_not_declare(&stub, "IntoFuture");
 }
