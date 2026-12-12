@@ -4700,6 +4700,14 @@ async fn an_item_the_backend_failed_to_take_ends_that_stream_and_not_the_session
     session.send(heartbeat_of_nothing()).await;
 
     assert_eq!(node.asked().interrupted, vec![streamed]);
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(stream_end_frame(
+            &attempt_of(streamed),
+            wire::OutcomeCode::StreamInterrupted,
+            ""
+        ))
+    );
     assert!(
         matches!(
             session.next_frame().await.frame,
@@ -4726,6 +4734,14 @@ async fn a_half_close_the_backend_failed_to_take_ends_that_stream_and_not_the_se
     session.send(heartbeat_of_nothing()).await;
 
     assert_eq!(node.asked().interrupted, vec![call_id]);
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(stream_end_frame(
+            &attempt_of(call_id),
+            wire::OutcomeCode::StreamInterrupted,
+            ""
+        ))
+    );
     assert!(matches!(
         session.next_frame().await.frame,
         Some(Server::HeartbeatAck(_))
@@ -5125,5 +5141,99 @@ async fn stream_steps_in_every_stream_slot_leave_all_the_slots_of_results_to_res
         (completed, written),
         (STEPS_IN_FLIGHT, STREAM_STEPS_IN_FLIGHT),
         "every slot of the results is taken beside every slot of the streams: neither counts against the other"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_item_queued_behind_one_the_backend_failed_to_take_is_never_appended_and_the_session_lives()
+ {
+    let node = FakeNode::new();
+    let (streamed, other) = (CallId::generate(), CallId::generate());
+    let mut session = streaming_session(
+        &node,
+        &[
+            (streamed, ExchangePattern::Channel),
+            (other, ExchangePattern::Channel),
+        ],
+    )
+    .await;
+    let writes = node.will_hold_the_writes();
+    node.will_refuse_a_write(the_backend_failed());
+
+    session.send(stream_item(streamed, 1, "lost")).await;
+    session.send(stream_item(streamed, 2, "behind it")).await;
+    session.send(stream_half_close(streamed, 3)).await;
+    session.send(stream_item(other, 1, "kept")).await;
+    node.until_writes(2).await;
+    until_the_session_waits().await;
+    writes.open_one();
+    node.until_interrupts(1).await;
+    writes.open_one();
+    node.until_writes(2).await;
+    session.send(heartbeat_of_nothing()).await;
+
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(stream_end_frame(
+            &attempt_of(streamed),
+            wire::OutcomeCode::StreamInterrupted,
+            ""
+        )),
+        "the Responder is told its stream ended as soon as the step in flight is booked, before the stop reaches it"
+    );
+    assert!(
+        matches!(
+            session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "the session lives and answers its heartbeat"
+    );
+    assert_eq!(
+        node.asked().written,
+        [down_item(streamed, 1, "lost"), down_item(other, 1, "kept")],
+        "nothing queued behind the failed item was appended, and the other stream's item was"
+    );
+    assert_eq!(node.asked().interrupted, vec![streamed]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_stop_that_follows_the_end_of_a_stream_the_session_ended_is_told_after_it_and_the_end_is_not_told_twice()
+ {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let mut session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+    node.will_refuse_a_write(the_backend_failed());
+    let attempt = attempt_of(call_id);
+    node.will_stop(Ok(Some((
+        attempt.clone(),
+        AttemptState::CancelRequested {
+            reason: "STREAM_INTERRUPTED".to_owned(),
+        },
+    ))));
+
+    session.send(stream_item(call_id, 1, "lost")).await;
+    node.until_interrupts(1).await;
+    node.stop_notices()
+        .publish(stop_notice(&attempt, "STREAM_INTERRUPTED"));
+    session.send(heartbeat_of_nothing()).await;
+
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(stream_end_frame(
+            &attempt,
+            wire::OutcomeCode::StreamInterrupted,
+            ""
+        ))
+    );
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(cancel_frame(&attempt, "STREAM_INTERRUPTED"))
+    );
+    assert!(
+        matches!(
+            session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "no second end of the stream"
     );
 }
