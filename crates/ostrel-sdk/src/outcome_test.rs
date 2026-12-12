@@ -464,8 +464,8 @@ fn a_failure_the_sdk_stood_in_for_names_what_interrupted_the_call() {
     );
     assert_eq!(
         chain(&failure).join(": "),
-        "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: a \
-         request-response call's stream carried an item"
+        "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: the \
+         call's stream carried an item, which a call of its kind is never sent"
     );
 }
 

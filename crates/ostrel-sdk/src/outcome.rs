@@ -244,7 +244,7 @@ impl Failure {
                 "",
             ),
             Interruption::StreamLost { .. } => (
-                OutcomeCode::Unavailable,
+                OutcomeCode::StreamInterrupted,
                 Executed::Unknown,
                 RejectReason::Unspecified,
                 "",
@@ -410,7 +410,7 @@ pub enum StreamBroken {
 pub enum ProtocolViolation {
     #[error("a server frame of the call's stream carries no frame")]
     EmptyFrame,
-    #[error("a request-response call's stream carried {frame}")]
+    #[error("the call's stream carried {frame}, which a call of its kind is never sent")]
     UnexpectedFrame { frame: ServerFrameKind },
     #[error("the call's stream carried {frame} before Ostrel accepted the call")]
     BeforeAccepted { frame: ServerFrameKind },
@@ -426,7 +426,7 @@ pub enum ProtocolViolation {
     BranchNotInFinal { group: String },
     #[error("the call's final frame lists the branch `{group}` with another result than its frame")]
     BranchDiffersFromFinal { group: String },
-    #[error("")]
+    #[error("the final frame of a call that answers in items carries a payload")]
     PayloadOnAStreamEnd,
     #[error("the gateway accepted the call twice")]
     AcceptedTwice,
