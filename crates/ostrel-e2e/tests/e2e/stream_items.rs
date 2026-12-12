@@ -201,7 +201,7 @@ impl Stream {
         .await
     }
 
-    async fn responder_sends(&self, frame: session_client_frame::Frame) -> Test {
+    pub(crate) async fn responder_sends(&self, frame: session_client_frame::Frame) -> Test {
         self.session
             .send(SessionClientFrame { frame: Some(frame) })
             .await?;

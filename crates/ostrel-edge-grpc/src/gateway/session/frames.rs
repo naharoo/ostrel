@@ -95,6 +95,8 @@ pub fn stream_end(attempt: &AttemptRef, reason: &str) -> wire::SessionServerFram
         "STREAM_INTERRUPTED" => (wire::OutcomeCode::StreamInterrupted, ""),
         "DEADLINE" => (wire::OutcomeCode::DeadlineExceeded, ""),
         "CALLER_DETACHED" => (wire::OutcomeCode::Cancelled, "CALLER_DETACHED"),
+        "REJECTED" => (wire::OutcomeCode::Rejected, ""),
+        "RESPONDER_FAILED" => (wire::OutcomeCode::ResponderFailed, ""),
         _caller_cancel => (wire::OutcomeCode::Cancelled, ""),
     };
     frame(Frame::StreamEnd(wire::StreamEnd {

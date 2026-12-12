@@ -40,9 +40,14 @@ impl Stream {
     async fn responder_is_told_the_stream_ended(
         &mut self,
     ) -> Result<(String, Outcome), Box<dyn std::error::Error>> {
-        let session_server_frame::Frame::Cancel(cancel) = next_frame(&mut self.session).await?
-        else {
-            return Err("the Responder was not told to stop first".into());
+        let cancel = loop {
+            match next_frame(&mut self.session).await? {
+                session_server_frame::Frame::StreamCredits(_) => {}
+                session_server_frame::Frame::Cancel(cancel) => break cancel,
+                other => {
+                    return Err(format!("the Responder was sent {other:?}, not a stop").into());
+                }
+            }
         };
         let session_server_frame::Frame::StreamEnd(end) = next_frame(&mut self.session).await?
         else {
@@ -465,6 +470,127 @@ async fn the_items_appended_to_a_stream_are_counted_by_op_and_direction_on_the_n
         counted,
         (vec![2.0, 0.0], vec![0.0, 2.0]),
         "the header's item and the second item on the caller's node, the two of the Responder on its own"
+    );
+    Ok(())
+}
+
+/// A message that fits no op's `max_item_bytes` of the scenarios (64).
+fn oversized() -> Vec<u8> {
+    item(&"x".repeat(70))
+}
+
+async fn a_caller_whose_item_is_over_the_limit_has_its_call_rejected(placement: Placement) -> Test {
+    let mut stream = open_stream_idling(CHAT, placement, (0, 0), None).await?;
+    stream.until_both_watch().await?;
+
+    stream
+        .caller_sends(invoke_client_frame::Frame::Item(
+            ostrel_proto::ostrel::gateway::v1::Item {
+                seq: 2,
+                payload: oversized(),
+            },
+        ))
+        .await?;
+    let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+    stream.session.send(cancel_ack(&stream)).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(reason, "REJECTED");
+    assert_eq!(end.code(), OutcomeCode::Rejected);
+    assert_eq!(
+        (outcome.code(), outcome.reject_reason(), outcome.executed()),
+        (
+            OutcomeCode::Rejected,
+            ostrel_proto::ostrel::gateway::v1::RejectReason::PayloadTooLarge,
+            Executed::Unknown
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_whose_item_is_over_the_limit_has_its_call_rejected_on_one_node() -> Test {
+    Box::pin(a_caller_whose_item_is_over_the_limit_has_its_call_rejected(
+        Placement::OneNode,
+    ))
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_whose_item_is_over_the_limit_has_its_call_rejected_across_two_nodes() -> Test {
+    Box::pin(a_caller_whose_item_is_over_the_limit_has_its_call_rejected(
+        Placement::TwoNodes,
+    ))
+    .await
+}
+
+async fn a_responder_whose_item_is_over_the_limit_has_its_call_failed(
+    placement: Placement,
+) -> Test {
+    let mut stream = open_stream_idling(CHAT, placement, (0, 0), None).await?;
+    stream.until_both_watch().await?;
+
+    stream
+        .responder_sends(session_client_frame::Frame::Item(
+            ostrel_proto::ostrel::gateway::v1::SessionItem {
+                r#ref: Some(stream.attempt.clone()),
+                seq: 1,
+                payload: oversized(),
+            },
+        ))
+        .await?;
+    let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+    stream.session.send(cancel_ack(&stream)).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(reason, "RESPONDER_FAILED");
+    assert_eq!(end.code(), OutcomeCode::ResponderFailed);
+    assert_eq!(
+        (outcome.code(), outcome.detail_code.as_str()),
+        (OutcomeCode::ResponderFailed, "PAYLOAD_TOO_LARGE")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_item_is_over_the_limit_has_its_call_failed_on_one_node() -> Test {
+    Box::pin(a_responder_whose_item_is_over_the_limit_has_its_call_failed(Placement::OneNode)).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_item_is_over_the_limit_has_its_call_failed_across_two_nodes() -> Test {
+    Box::pin(a_responder_whose_item_is_over_the_limit_has_its_call_failed(Placement::TwoNodes))
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_that_sends_more_items_than_the_op_allows_has_its_call_failed_with_max_items()
+-> Test {
+    let mut stream = open_stream_idling(CHAT, Placement::TwoNodes, (0, 0), None).await?;
+    stream.until_both_watch().await?;
+
+    for seq in 1..=10 {
+        stream.responder_item(seq, "an item").await?;
+        if seq < 10 {
+            stream.caller_reads_an_item().await?;
+            stream
+                .caller_sends(invoke_client_frame::Frame::Credits(
+                    ostrel_proto::ostrel::gateway::v1::Credits {
+                        items: 1,
+                        bytes: 64,
+                    },
+                ))
+                .await?;
+        }
+    }
+    let (reason, _end) = stream.responder_is_told_the_stream_ended().await?;
+    stream.session.send(cancel_ack(&stream)).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(reason, "RESPONDER_FAILED");
+    assert_eq!(
+        (outcome.code(), outcome.detail_code.as_str()),
+        (OutcomeCode::ResponderFailed, "MAX_ITEMS")
     );
     Ok(())
 }
