@@ -36,6 +36,7 @@ use crate::gateway::test_support::{
     registered_with_room_for, responder_instance, session_frame, session_frame_of_result,
     session_token, spent_token, within_real_time_on_a_thread_of_its_own,
 };
+use crate::gateway::use_cases::ItemDirection;
 use crate::gateway::waits::Waits;
 
 /// Long enough for the claims of a Session to come due several times over.
@@ -4717,4 +4718,52 @@ async fn a_half_close_the_backend_failed_to_take_ends_that_stream_and_not_the_se
         session.next_frame().await.frame,
         Some(Server::HeartbeatAck(_))
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_item_of_a_responder_is_counted_once_it_was_written_and_nothing_else_it_sends_is() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+
+    session.send(stream_item(call_id, 1, "counted")).await;
+    node.until_writes(1).await;
+    session.send(stream_half_close(call_id, 2)).await;
+    node.until_writes(2).await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().counted,
+        vec![(
+            "acme.orders.v1.Orders/Create".parse().expect("an op id"),
+            ItemDirection::Down
+        )],
+        "the item, not the half-close"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_item_the_channel_refused_is_not_counted_for_a_responder() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let mut session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+    node.will_refuse_a_write(WriteRefused::NoCredit);
+
+    session.send(stream_item(call_id, 1, "refused")).await;
+    let _closed = session.closed().await;
+
+    assert_eq!(node.asked().counted, Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_item_the_backend_failed_to_take_is_not_counted_for_a_responder() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+    node.will_refuse_a_write(the_backend_failed());
+
+    session.send(stream_item(call_id, 1, "lost")).await;
+    node.until_interrupts(1).await;
+
+    assert_eq!(node.asked().counted, Vec::new());
 }
