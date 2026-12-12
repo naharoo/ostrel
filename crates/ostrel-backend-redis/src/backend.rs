@@ -48,6 +48,7 @@ use crate::resolution::Resolving;
 use crate::scripts::{ScriptArgs, ScriptName, Scripts};
 use crate::settings::RedisSettings;
 use crate::stored_result::{stored_branch_results, stored_result};
+use crate::streams;
 use crate::sweeping::Sweeping;
 use crate::time::{NonDecreasing, TimeSource, ts_from_reply};
 use crate::waiting::Waiting;
@@ -374,20 +375,24 @@ impl Backend for RedisBackend {
         DedupLookup::record(self.run(ScriptName::DedupRecord, &lookup.args()).await?)
     }
 
-    async fn grant(&self, _s: &StreamRef, _granted_seq: u64, _granted_bytes: u64) -> Result<()> {
-        not_implemented("grant")
+    async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()> {
+        let args = streams::grant_args(s, granted_seq, granted_bytes)?;
+        streams::granted(s, self.run(ScriptName::Grant, &args).await?)
     }
 
-    async fn stream_state(&self, _s: &StreamRef) -> Result<StreamState> {
-        not_implemented("stream_state")
+    async fn stream_state(&self, s: &StreamRef) -> Result<StreamState> {
+        let args = streams::state_args(s);
+        streams::state(s, self.run(ScriptName::StreamState, &args).await?)
     }
 
-    async fn append(&self, _s: &StreamRef, _item: StreamItem) -> Result<AppendResult> {
-        not_implemented("append")
+    async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult> {
+        let args = streams::append_args(s, &item)?;
+        streams::appended(s, self.run(ScriptName::Append, &args).await?)
     }
 
-    async fn read(&self, _s: &StreamRef, _from_seq: u64, _max: u32) -> Result<Vec<StreamItem>> {
-        not_implemented("read")
+    async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>> {
+        let args = streams::read_args(s, from_seq, max)?;
+        streams::read(s, self.run(ScriptName::StreamRead, &args).await?)
     }
 
     async fn claim_expired(

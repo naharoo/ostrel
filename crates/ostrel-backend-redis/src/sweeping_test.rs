@@ -63,9 +63,21 @@ fn registrations_are_swept_with_the_channel_their_membership_changes_are_publish
 
 #[test]
 fn kinds_of_record_the_backend_never_stores_have_nothing_to_sweep() {
-    for kind in [SweepKind::Streams, SweepKind::Deks, SweepKind::Audit] {
+    for kind in [SweepKind::Deks, SweepKind::Audit] {
         assert_eq!(Sweeping::new(kind, 10, &keys()), Ok(None), "{kind:?}");
     }
+}
+
+#[test]
+fn streams_are_swept_by_their_own_script() {
+    let sweeping = Sweeping::new(SweepKind::Streams, 7, &keys())
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        (sweeping.script(), sweeping.args()),
+        (ScriptName::SweepStreams, &ScriptArgs::new().text(7))
+    );
 }
 
 #[test]

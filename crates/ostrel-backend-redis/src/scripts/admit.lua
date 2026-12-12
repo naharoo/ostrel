@@ -3,8 +3,8 @@ local dispatch_grace, attempt_timeout, progress_interval, stop_grace = ARGV[5], 
 local result_retention, tenant, scope, client_id = ARGV[9], ARGV[10], ARGV[11], ARGV[12]
 local dedup, request_hash, dedup_window, max_cached = ARGV[13], ARGV[14], ARGV[15], ARGV[16]
 local group_limits, dispatch, exchange_pattern = ARGV[17], ARGV[18], ARGV[19]
-local span = ARGV[20]
-local quotas = parse_quotas(21)
+local span, stream_idle = ARGV[20], ARGV[21]
+local quotas = parse_quotas(22)
 local call = keys.call(call_id)
 local now = backend_now()
 local admitted = redis.call('HMGET', call, 'init', 'deadline', 'dispatch_grace', 'expires_at', 'dedup', 'request_hash')
@@ -71,6 +71,9 @@ if progress_interval ~= '' then
 end
 if stop_grace ~= '' then
   redis.call('HSET', call, 'stop_grace', stop_grace)
+end
+if stream_idle ~= '' then
+  redis.call('HSET', call, 'stream_idle', stream_idle)
 end
 if dispatch == 'BROADCAST' then
   redis.call('HSET', call, 'dispatch', dispatch)

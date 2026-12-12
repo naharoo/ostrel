@@ -49,11 +49,16 @@ pub(crate) enum ScriptName {
     SweepQuotas,
     DedupRecord,
     Wait,
+    Grant,
+    StreamState,
+    Append,
+    StreamRead,
+    SweepStreams,
 }
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 37] = [
+    pub(crate) const ALL: [Self; 42] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -91,6 +96,11 @@ impl ScriptName {
         Self::SweepQuotas,
         Self::DedupRecord,
         Self::Wait,
+        Self::Grant,
+        Self::StreamState,
+        Self::Append,
+        Self::StreamRead,
+        Self::SweepStreams,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -132,6 +142,11 @@ impl ScriptName {
             Self::SweepQuotas => "sweep_quotas",
             Self::DedupRecord => "dedup_record",
             Self::Wait => "wait",
+            Self::Grant => "grant",
+            Self::StreamState => "stream_state",
+            Self::Append => "append",
+            Self::StreamRead => "stream_read",
+            Self::SweepStreams => "sweep_streams",
         }
     }
 
@@ -174,6 +189,11 @@ impl ScriptName {
             Self::SweepQuotas => include_str!("scripts/sweep_quotas.lua"),
             Self::DedupRecord => include_str!("scripts/dedup_record.lua"),
             Self::Wait => include_str!("scripts/wait.lua"),
+            Self::Grant => include_str!("scripts/grant.lua"),
+            Self::StreamState => include_str!("scripts/stream_state.lua"),
+            Self::Append => include_str!("scripts/append.lua"),
+            Self::StreamRead => include_str!("scripts/stream_read.lua"),
+            Self::SweepStreams => include_str!("scripts/sweep_streams.lua"),
         }
     }
 

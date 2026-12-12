@@ -35,6 +35,8 @@ local keys = {
   calls_waiting = function(op) return key('calls:waiting:' .. op) end,
   calls_done = function() return key('calls:done') end,
   calls_expiry = function() return key('calls:expiry') end,
+  streams_expiry = function() return key('streams:expiry') end,
+  stream = function(call_id, direction) return key('call:' .. call_id .. ':s:' .. direction) end,
   results_expiry = function() return key('results:expiry') end,
   regs_expiry = function() return key('regs:expiry') end,
   regs_membership = function() return key('regs:membership') end,
@@ -187,7 +189,7 @@ local STOPPED_TIMERS = {'AttemptTimeout', 'Progress'}
 -- Every expiry entry an attempt can have.
 local ATTEMPT_ENTRIES = {'AttemptLease', 'AttemptTimeout', 'Progress', 'StopGrace'}
 -- The expiry entries about a call itself, none of which a completed call needs.
-local CALL_ENTRIES = {'Dispatch', 'Wait', 'CallDeadline'}
+local CALL_ENTRIES = {'Dispatch', 'Wait', 'CallDeadline', 'StreamIdle'}
 
 -- The `Wait` entry of a call and its place among the calls its op has waiting, which a wake of the op lists.
 local function stop_waiting(call_id, op)
@@ -606,6 +608,62 @@ local function complete_branch(call, attempts, source, won, now, payload, result
   return outcome
 end
 
+-- How long the channels of a call that ended are kept, in microseconds.
+local STREAM_RETENTION = 60000000
+
+-- The exchange patterns that stream, by the numbers the call hash stores: 2 REQUEST_STREAM, 3 STREAM_REQUEST and
+-- 4 CHANNEL.
+local function streams(pattern)
+  return pattern ~= nil and tonumber(pattern) ~= nil and tonumber(pattern) >= 2
+end
+
+-- Whether a streaming call has the channel of `direction`: a request stream only `down`, a stream request only `up`.
+local function has_channel(pattern, direction)
+  pattern = tonumber(pattern)
+  if pattern == 4 then
+    return true
+  end
+  if pattern == 2 then
+    return direction == 'down'
+  end
+  return direction == 'up'
+end
+
+-- A call hash field of one of the call's stream channels.
+local function stream_field(direction, name)
+  return 's:' .. direction .. ':' .. name
+end
+
+-- The channels of a call that ended are kept for a retention, indexed for the sweep that deletes them, and expire by
+-- themselves at the same time.
+local function retain_streams(call, now)
+  if not streams(call.pattern) then
+    return
+  end
+  local due = lease_end(now, STREAM_RETENTION)
+  if due then
+    redis.call('ZADD', keys.streams_expiry(), due, call.id)
+    set_native_expiry(keys.stream(call.id, 'up'), due)
+    set_native_expiry(keys.stream(call.id, 'down'), due)
+  end
+end
+
+-- The call a stream channel belongs to: `ended` and the call's `idle` timeout in microseconds (nil for none), or nil
+-- and the refusal to reply with when the call is unknown, does not stream, or has no such channel.
+local function stream_call(call_id, direction, now)
+  local f = redis.call('HMGET', keys.call(call_id), 'state', 'expires_at', 'pattern', 'dispatch', 'stream_idle')
+  if not f[1] or has_expired(f[2], now) then
+    return nil, {'unknown'}
+  end
+  if not streams(f[3]) or f[4] then
+    return nil, {'not_streaming'}
+  end
+  if not has_channel(f[3], direction) then
+    return nil, {'no_channel'}
+  end
+  return {ended = f[1] == 'COMPLETED', idle = f[5]}
+end
+
 -- Ends the call with `outcome`, keeping its result: the response `payload` of a winning OK, else nothing. The call
 -- and its result expire once kept for the call's result retention, and no sooner than the Dedup Record it owns
 -- completes with; never, if that is beyond the times scripts hold exactly. `result_size` is what the result counts
@@ -631,6 +689,7 @@ local function finish_call(call, outcome, completes_record, now, payload, result
     set_native_expiry(result, expires_at)
   end
   remove_entries(CALL_ENTRIES, call.id)
+  retain_streams(call, now)
   redis.call('ZREM', keys.calls_waiting(call.op), call.id)
   redis.call('ZREM', keys.calls_active(), call.id)
   redis.call('ZADD', keys.calls_done(), now, call.id)

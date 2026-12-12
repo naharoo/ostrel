@@ -82,6 +82,11 @@ fn every_script_has_a_distinct_name() {
             "sweep_quotas",
             "dedup_record",
             "wait",
+            "grant",
+            "stream_state",
+            "append",
+            "stream_read",
+            "sweep_streams",
         ]
     );
 }

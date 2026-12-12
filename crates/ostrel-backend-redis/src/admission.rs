@@ -67,6 +67,8 @@ pub(crate) struct Admitting<'c> {
     dispatch: Dispatch,
     /// The exchange pattern the call's record names, which every move of the call reports.
     exchange_pattern: ExchangePattern,
+    /// How long the call's streams may go without an item, as its policy says; none for no limit.
+    stream_idle_timeout: Option<Duration>,
 }
 
 impl<'c> Admitting<'c> {
@@ -97,6 +99,7 @@ impl<'c> Admitting<'c> {
             group_limits: crate::group_limits::encode(&validated.group_limits),
             dispatch: validated.dispatch,
             exchange_pattern: validated.exchange_pattern,
+            stream_idle_timeout: validated.stream_idle_timeout,
         })
     }
 
@@ -134,7 +137,8 @@ impl<'c> Admitting<'c> {
             args.text(&self.group_limits)
                 .text(dispatch)
                 .text(i32::from(self.exchange_pattern))
-                .text(self.call.span_id),
+                .text(self.call.span_id)
+                .text(micros(self.stream_idle_timeout)),
         )
     }
 
