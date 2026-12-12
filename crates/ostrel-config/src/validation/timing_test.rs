@@ -186,3 +186,53 @@ fn accepts_the_smallest_shutdown_grace() {
 
     assert_eq!(config.validate(), Ok(()));
 }
+
+fn drains(grace: ConfigDuration, drain_timeout: ConfigDuration) -> ClusterConfig {
+    let mut config = valid_config();
+    config.node.stream_drain_grace = grace;
+    config.node.drain_timeout = drain_timeout;
+    config
+}
+
+#[test]
+fn a_stream_drain_grace_just_under_the_drain_timeout_passes() {
+    let config = drains(ConfigDuration::from_millis(29_999), ConfigDuration::from_secs(30));
+    assert_eq!(violations(&config), []);
+}
+
+#[test]
+fn a_stream_drain_grace_equal_to_the_drain_timeout_is_refused() {
+    let grace = ConfigDuration::from_secs(30);
+    assert_eq!(
+        violations(&drains(grace, grace)),
+        violation(
+            "node.stream_drain_grace",
+            ViolationKind::StreamDrainGraceTooLong {
+                grace,
+                drain_timeout: grace
+            }
+        )
+    );
+}
+
+#[test]
+fn a_stream_drain_grace_above_the_drain_timeout_is_refused() {
+    let grace = ConfigDuration::from_secs(31);
+    let drain_timeout = ConfigDuration::from_secs(30);
+    assert_eq!(
+        violations(&drains(grace, drain_timeout)),
+        violation(
+            "node.stream_drain_grace",
+            ViolationKind::StreamDrainGraceTooLong {
+                grace,
+                drain_timeout
+            }
+        )
+    );
+}
+
+#[test]
+fn a_zero_stream_drain_grace_passes() {
+    let config = drains(ConfigDuration::from_secs(0), ConfigDuration::from_secs(30));
+    assert_eq!(violations(&config), []);
+}
