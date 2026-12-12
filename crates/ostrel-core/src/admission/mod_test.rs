@@ -5028,7 +5028,7 @@ fn judge_schema(
     _fixture: &Fixture,
     name: &str,
 ) -> ostrel_registry::schema_validation::PayloadSchema {
-    let revision = crate::test_support::orders_revision(LIMITS_CONTRACT, 1);
+    let revision = orders_revision(LIMITS_CONTRACT, 1);
     let pool = prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref())
         .expect("the descriptor set decodes");
     ostrel_registry::schema_validation::PayloadSchema::new(

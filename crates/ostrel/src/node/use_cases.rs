@@ -108,6 +108,13 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
                 },
             );
         }),
+        end_stream_violating: Arc::new(move |call_id, outcome| {
+            Box::pin(async move {
+                ostrel_core::stream_end::end_stream_violating(backend, call_id, outcome)
+                    .await
+                    .map(|_ended| ())
+            })
+        }),
         interrupt_stream: Arc::new(move |call_id| {
             Box::pin(async move {
                 ostrel_core::stream_end::interrupt_stream(backend, call_id)

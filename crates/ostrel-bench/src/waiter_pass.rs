@@ -125,6 +125,7 @@ async fn make_wait(
         plan: DispatchPlan::Unicast,
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
+        up_judge: None,
     };
     match dispatcher
         .dispatch(&DispatchableCall::admitted(&admitted)?)

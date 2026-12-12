@@ -362,6 +362,7 @@ impl Node {
                 read_stream,
                 tell_credits,
                 interrupt_stream: Arc::new(|_call_id| Box::pin(async { Ok(()) })),
+                end_stream_violating: Arc::new(|_call_id, _outcome| Box::pin(async { Ok(()) })),
                 count_stream_item: Arc::new(|_op, _direction| {}),
             },
             responders: responder_use_cases()?,
@@ -482,7 +483,6 @@ fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
         group_limits: GroupLimits::default(),
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
-        up_judge: None,
         up_judge: None,
     })
 }

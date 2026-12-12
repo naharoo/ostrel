@@ -24,7 +24,9 @@ tonic = { workspace = true, features = ["codegen"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+ostrel-registry = { path = "../ostrel-registry" }
 prost = { workspace = true }
+prost-reflect = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 tonic-prost = { workspace = true }
 tower = { workspace = true, features = ["util"] }

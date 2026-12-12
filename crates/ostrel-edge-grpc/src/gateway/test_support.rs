@@ -69,9 +69,9 @@ use crate::gateway::session::use_cases::{
     TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
-    AppendEnd, AppendItem, AttachToCall, CallUseCases, CountStreamItem, GrantCredits,
-    InterruptStream, ItemDirection, LookUpAfterCancel, PollAttachmentWithProgress, ReadStream,
-    RequestCancelOnListener, TellCredits, WatchCall,
+    AppendEnd, AppendItem, AttachToCall, CallUseCases, CountStreamItem, EndStreamViolating,
+    GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel, PollAttachmentWithProgress,
+    ReadStream, RequestCancelOnListener, TellCredits, WatchCall,
 };
 use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
@@ -509,6 +509,7 @@ pub(crate) struct Asked {
     pub(crate) looked_up_after_cancel: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
     pub(crate) interrupted: Vec<CallId>,
+    pub(crate) ended_violating: Vec<(CallId, Outcome)>,
     pub(crate) counted: Vec<(OpId, ItemDirection)>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
     pub(crate) cancelled_by_key: Vec<(Caller, String, OpId, String, CancelReason)>,
@@ -1708,6 +1709,42 @@ impl FakeNode {
         })
     }
 
+    fn ending_violating(&self) -> EndStreamViolating {
+        let node = self.clone();
+        Arc::new(move |call_id, outcome| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().ended_violating.push((call_id, outcome));
+                node.asked_something.notify_waiters();
+                Ok(())
+            })
+        })
+    }
+
+    /// Resolves once the node has been asked to end `count` streams for what their items did.
+    pub(crate) async fn until_violations(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().ended_violating.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the node was asked to end {count} streams for their items, but only {:?}",
+                self.asked().ended_violating
+            );
+        }
+    }
+
     fn interrupting(&self) -> InterruptStream {
         let node = self.clone();
         Arc::new(move |call_id| {
@@ -1889,6 +1926,7 @@ impl FakeNode {
             read_stream,
             tell_credits,
             interrupt_stream: self.interrupting(),
+            end_stream_violating: self.ending_violating(),
             count_stream_item: self.counting(),
             append_item,
             append_end,
@@ -2489,3 +2527,62 @@ impl futures_core::Stream for Quiet {
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;
+
+/// The judge of the items of a stream whose message is `Item { string id = 1; }`: at most `max_item_bytes` bytes
+/// each, `max_items` in all, `taken` of them counted already; they are not validated beyond decoding.
+pub(crate) fn item_judge(
+    sender: ostrel_core::stream_items::Sender,
+    max_item_bytes: u64,
+    max_items: Option<u64>,
+    taken: u64,
+) -> ostrel_core::stream_items::ItemJudge {
+    use prost_types::{
+        DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet,
+        field_descriptor_proto::{Label, Type},
+    };
+    let message = DescriptorProto {
+        name: Some("Item".to_owned()),
+        field: vec![FieldDescriptorProto {
+            name: Some("id".to_owned()),
+            number: Some(1),
+            label: Some(Label::Optional.into()),
+            r#type: Some(Type::String.into()),
+            json_name: Some("id".to_owned()),
+            ..FieldDescriptorProto::default()
+        }],
+        ..DescriptorProto::default()
+    };
+    let file = FileDescriptorProto {
+        name: Some("items.proto".to_owned()),
+        package: Some("items.v1".to_owned()),
+        message_type: vec![message],
+        syntax: Some("proto3".to_owned()),
+        ..FileDescriptorProto::default()
+    };
+    let pool = prost_reflect::DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
+        file: vec![file],
+    })
+    .expect("the descriptor set is valid");
+    let schema = ostrel_registry::schema_validation::PayloadSchema::new(
+        pool.get_message_by_name("items.v1.Item")
+            .expect("Item is declared"),
+    )
+    .expect("the schema is built");
+    ostrel_core::stream_items::ItemJudge::new(
+        ostrel_core::stream_items::ItemRules {
+            max_item_bytes,
+            max_items,
+            validate: false,
+            schema,
+        },
+        sender,
+        taken,
+    )
+}
+
+/// An encoded `Item` whose id is `id`.
+pub(crate) fn encoded_item(id: &str) -> Vec<u8> {
+    let mut encoded = vec![0x0a, u8::try_from(id.len()).expect("a short id")];
+    encoded.extend_from_slice(id.as_bytes());
+    encoded
+}

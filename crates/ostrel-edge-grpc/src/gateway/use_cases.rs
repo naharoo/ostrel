@@ -114,6 +114,16 @@ pub type TellCredits = Arc<
 pub type InterruptStream =
     Arc<dyn Fn(CallId) -> Answer<Result<(), ostrel_core::responders::BackendError>> + Send + Sync>;
 
+/// Ends the stream of a call with the outcome the node decided for an item that broke its policy.
+pub type EndStreamViolating = Arc<
+    dyn Fn(
+            CallId,
+            ostrel_proto::ostrel::gateway::v1::Outcome,
+        ) -> Answer<Result<(), ostrel_core::responders::BackendError>>
+        + Send
+        + Sync,
+>;
+
 /// Which channel of a stream an item was appended to: `Up` carries the caller's items, `Down` the Responder's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemDirection {
@@ -146,5 +156,6 @@ pub struct CallUseCases {
     pub read_stream: ReadStream,
     pub tell_credits: TellCredits,
     pub interrupt_stream: InterruptStream,
+    pub end_stream_violating: EndStreamViolating,
     pub count_stream_item: CountStreamItem,
 }

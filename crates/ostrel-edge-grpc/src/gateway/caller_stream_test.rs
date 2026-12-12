@@ -1007,3 +1007,178 @@ async fn an_item_the_channel_refused_is_not_counted() {
     assert_eq!(node.asked().written.len(), 1);
     assert_eq!(node.asked().counted, Vec::new());
 }
+
+use crate::gateway::test_support::{encoded_item, item_judge};
+use ostrel_core::stream_items::Sender;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
+
+/// A call whose caller sends items of at most 7 bytes (an `id` of 5), at most 2 in all, the first of which the
+/// header carried already.
+fn call_judging_items(call_id: CallId) -> AdmittedCall {
+    AdmittedCall {
+        up_judge: Some(item_judge(Sender::Caller, 7, Some(2), 1)),
+        ..call_of(ExchangePattern::Channel, call_id)
+    }
+}
+
+fn violation_of(node: &FakeNode) -> Vec<(CallId, Outcome)> {
+    node.asked().ended_violating.clone()
+}
+
+#[tokio::test]
+async fn an_item_of_a_caller_over_the_size_limit_ends_the_call_rejected_and_is_not_written() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let streaming = streaming(&node, call_judging_items(call_id)).await;
+
+    streaming
+        .send(invoke_client_frame::Frame::Item(Item {
+            seq: 2,
+            payload: encoded_item("abcdef"),
+        }))
+        .await;
+    node.until_violations(1).await;
+
+    assert_eq!(
+        violation_of(&node),
+        vec![(
+            call_id,
+            Outcome {
+                code: OutcomeCode::Rejected.into(),
+                reject_reason: RejectReason::PayloadTooLarge.into(),
+                detail: "an item of 8 bytes is over the limit of 7 bytes".to_owned(),
+                ..Outcome::default()
+            }
+        )]
+    );
+    assert_eq!(node.asked().written, Vec::new(), "nothing was appended");
+}
+
+#[tokio::test]
+async fn the_third_item_of_two_ends_the_call_rejected_with_max_items_and_the_second_is_written() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let streaming = streaming(&node, call_judging_items(call_id)).await;
+
+    streaming
+        .send(invoke_client_frame::Frame::Item(Item {
+            seq: 2,
+            payload: encoded_item("ab"),
+        }))
+        .await;
+    node.until_writes(1).await;
+    assert_eq!(violation_of(&node), Vec::new());
+    streaming
+        .send(invoke_client_frame::Frame::Item(Item {
+            seq: 3,
+            payload: encoded_item("ab"),
+        }))
+        .await;
+    node.until_violations(1).await;
+
+    let ended = violation_of(&node);
+    assert_eq!(
+        ended
+            .iter()
+            .map(|(call, outcome)| (*call, outcome.code(), outcome.detail_code.as_str()))
+            .collect::<Vec<_>>(),
+        vec![(call_id, OutcomeCode::Rejected, "MAX_ITEMS")]
+    );
+    assert_eq!(
+        node.asked().written.len(),
+        1,
+        "only the second item was appended"
+    );
+}
+
+#[tokio::test]
+async fn an_item_of_a_caller_that_does_not_decode_ends_the_call_invalid_argument() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let streaming = streaming(&node, call_judging_items(call_id)).await;
+
+    streaming
+        .send(invoke_client_frame::Frame::Item(Item {
+            seq: 2,
+            payload: vec![0xff, 0xff, 0xff],
+        }))
+        .await;
+    node.until_violations(1).await;
+
+    assert_eq!(
+        violation_of(&node)
+            .iter()
+            .map(|(_call, outcome)| (outcome.code(), outcome.reject_reason()))
+            .collect::<Vec<_>>(),
+        vec![(OutcomeCode::Rejected, RejectReason::InvalidArgument)]
+    );
+    assert_eq!(node.asked().written, Vec::new());
+}
+
+#[tokio::test]
+async fn what_a_caller_sends_after_its_call_was_ended_for_its_items_is_dropped_and_ends_nothing_more()
+ {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let mut streaming = streaming(&node, call_judging_items(call_id)).await;
+    streaming
+        .send(invoke_client_frame::Frame::Item(Item {
+            seq: 2,
+            payload: encoded_item("abcdef"),
+        }))
+        .await;
+    node.until_violations(1).await;
+
+    streaming
+        .send(invoke_client_frame::Frame::Item(Item {
+            seq: 3,
+            payload: encoded_item("ab"),
+        }))
+        .await;
+    streaming
+        .send(invoke_client_frame::Frame::HalfClose(HalfClose { seq: 4 }))
+        .await;
+    streaming
+        .send(invoke_client_frame::Frame::Credits(Credits {
+            items: 1,
+            bytes: 1,
+        }))
+        .await;
+    streaming
+        .send(invoke_client_frame::Frame::Detach(Detach {}))
+        .await;
+    node.until_cancels(1).await;
+
+    assert_eq!(violation_of(&node).len(), 1, "the call was ended once");
+    assert_eq!(
+        node.asked().written,
+        Vec::new(),
+        "nothing after it was appended"
+    );
+    assert!(
+        streaming.next().await.is_none(),
+        "the stream closed on the detach"
+    );
+}
+
+#[tokio::test]
+async fn the_items_of_a_caller_that_the_policy_allows_are_written_and_counted() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let streaming = streaming(&node, call_judging_items(call_id)).await;
+
+    streaming
+        .send(invoke_client_frame::Frame::Item(Item {
+            seq: 2,
+            payload: encoded_item("abcde"),
+        }))
+        .await;
+    node.until_writes(1).await;
+
+    assert_eq!(violation_of(&node), Vec::new());
+    assert_eq!(
+        node.asked().written.len(),
+        1,
+        "a 7 byte item is at the limit"
+    );
+}

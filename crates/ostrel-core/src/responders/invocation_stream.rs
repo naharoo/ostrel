@@ -6,7 +6,7 @@ use ostrel_backend::types::{Invocation, StreamDirection, StreamItem, StreamRef, 
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::internal::v1::policy_snapshot::Stream;
+use ostrel_proto::ostrel::internal::v1::policy_snapshot::Stream as StreamPolicy;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, OpValidity};
 
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
@@ -119,7 +119,7 @@ async fn down_judge_of(
     backend: &dyn Backend,
     latest: &LatestRevisions,
     claimed: &Invocation,
-    policy: &Stream,
+    policy: &StreamPolicy,
     writes_down: bool,
 ) -> Result<Option<ItemJudge>, StreamUnreadable> {
     if !writes_down {
