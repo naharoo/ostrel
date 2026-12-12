@@ -42,6 +42,7 @@ fn two_groups(endpoint: &str, token_endpoint: Option<String>, capacity: u32) -> 
         shipping: true,
         broadcast: false,
         notices: false,
+        feed: false,
         token_endpoint,
         clock_ahead_ms: 0,
         second_group: Some(SOUTH.to_owned()),

@@ -89,6 +89,7 @@ impl ResponderArgs {
         let mut shipping = false;
         let mut broadcast = false;
         let mut notices = false;
+        let mut feed = false;
         let mut token_endpoint = None;
         let mut clock_ahead_ms = 0;
         let mut second_group = None;
@@ -112,6 +113,7 @@ impl ResponderArgs {
                 "--shipping" => shipping = boolean("--shipping", &value)?,
                 "--broadcast" => broadcast = boolean("--broadcast", &value)?,
                 "--notices" => notices = boolean("--notices", &value)?,
+                "--feed" => feed = boolean("--feed", &value)?,
                 "--token-endpoint" => token_endpoint = Some(value),
                 "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
                 "--second-group" => second_group = Some(value),
@@ -137,7 +139,7 @@ impl ResponderArgs {
             shipping,
             broadcast,
             notices,
-            feed: false,
+            feed,
             token_endpoint,
             clock_ahead_ms,
             second_group,
@@ -167,6 +169,8 @@ impl ResponderArgs {
             self.broadcast.to_string(),
             "--notices".to_owned(),
             self.notices.to_string(),
+            "--feed".to_owned(),
+            self.feed.to_string(),
         ];
         if let Some(token_endpoint) = &self.token_endpoint {
             args.extend(["--token-endpoint".to_owned(), token_endpoint.clone()]);
