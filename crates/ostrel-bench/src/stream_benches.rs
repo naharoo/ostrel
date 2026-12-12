@@ -139,7 +139,7 @@ pub(crate) async fn slow_consumer(rig: &Rig, backend: &str) -> Result<String, Be
     let call_id = events.call_id().to_string();
     let mut received = 0_usize;
     let mut most_held: Option<u64> = None;
-    let mut most_ahead = 0_usize;
+    let mut most_ahead: Option<usize> = None;
     while let Some(item) = next(&mut events).await {
         item?;
         received += 1;
@@ -147,7 +147,7 @@ pub(crate) async fn slow_consumer(rig: &Rig, backend: &str) -> Result<String, Be
             most_held = most_held.max(Some(held));
         }
         if let Some(written) = rig.call_field(&call_id, "s:down:last").await? {
-            most_ahead = most_ahead.max(written.parse::<usize>()?.saturating_sub(received));
+            most_ahead = most_ahead.max(Some(written.parse::<usize>()?.saturating_sub(received)));
         }
         tokio::time::sleep(SLOW_PACE).await;
     }
@@ -156,10 +156,14 @@ pub(crate) async fn slow_consumer(rig: &Rig, backend: &str) -> Result<String, Be
         return Err(format!("the consumer read {received} of {SLOW_ITEMS} items").into());
     }
     let held = most_held.map_or_else(
-        || "none counted (the Backend is inside the node)".to_owned(),
-        |held| format!("{held} entries"),
+        || "not counted (it is inside the node)".to_owned(),
+        |held| format!("at most {held} entries"),
+    );
+    let ahead = most_ahead.map_or_else(
+        || "not counted".to_owned(),
+        |ahead| format!("at most {ahead} items"),
     );
     Ok(format!(
-        "[{backend}] slow consumer, {SLOW_ITEMS} items one every {SLOW_PACE:?}: the Backend held at most {held}; the Responder was at most {most_ahead} items ahead of the reader (window {WINDOW_ITEMS}); node resident memory {before} bytes before, {after} after"
+        "[{backend}] slow consumer, {SLOW_ITEMS} items one every {SLOW_PACE:?}: the Backend held {held}; the Responder's lead over the reader {ahead} (window {WINDOW_ITEMS}); node resident memory {before} bytes before, {after} after"
     ))
 }
