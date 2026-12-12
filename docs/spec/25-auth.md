@@ -122,6 +122,7 @@ auth:
 - **Attribute mapping**: each attribute expression is evaluated with `claims` bound to the verified claim set. An evaluation error or missing claim makes that attribute **absent**; a missing `required_attributes` entry → `REJECTED/UNAUTHENTICATED`. All issuers map into one normalized attribute namespace, so rules are written once against `user.*` regardless of IdP.
 - **Uses of attributes**: authz rules, dedup scope, quota keys, `TARGETED` group derivation, tenant resolution, audit log, opt-in trace/log attributes (`observability.trace_user_attributes`, `log_user_attributes`), forwarding to responders ([§25.8](25-auth.md)).
 - User tokens are validated at admission (and at attach/cancel/get when supplied — they are optional there, [§17.4](17-cancellation-detach-attach.md)); expiry during a running call does not affect it.
+- A user token that fails any check is refused `REJECTED/UNAUTHENTICATED` whose detail does not say which check failed [SD]; a node with no `auth.user` section trusts no issuer [SD] ([ADR 0263](../adr/0263-user-tokens-are-verified-at-admission-by-the-issuers-of-auth-user-and-a-public-listener-requires-one.md)). The key sets of the issuers are fetched in the background at start and refreshed every `jwks.refresh_interval` [SD].
 - Responder Sessions never carry user tokens.
 
 ## 25.4 Control auth

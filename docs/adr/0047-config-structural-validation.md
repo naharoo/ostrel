@@ -1,6 +1,6 @@
 # 0047. Config structural validation
 
-- Status: Accepted. Amended by [0054](0054-typed-config-values-and-config-on-proto.md): op globs and group names are checked at parse time; [0201](0201-a-client-auth-listener-without-an-auth-client-section-is-a-structural-violation.md): a client-auth Listener needs `auth.client`
+- Status: Accepted. Amended by [0054](0054-typed-config-values-and-config-on-proto.md): op globs and group names are checked at parse time; [0201](0201-a-client-auth-listener-without-an-auth-client-section-is-a-structural-violation.md): a client-auth Listener needs `auth.client`; [0261](0261-a-listener-that-takes-no-client-auth-and-no-user-auth-is-a-structural-violation.md): a Listener that takes no client auth must accept user auth
 - Date: 2026-12-03
 
 ## Context

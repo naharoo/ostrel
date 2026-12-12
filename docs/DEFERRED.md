@@ -36,10 +36,8 @@ Cheap now and breaking afterwards, because each changes a public type that users
 |---|---|
 | Listener TLS | Refused at startup rather than half served. |
 | The quota of a caller nobody identified | M4 decides, in an ADR, that callers with no client identity share one counter ([§31](spec/31-milestones.md)). |
-| User tokens | The data plane rejects every user token, so `ostrel dev` cannot accept unverified user claims as [§5.2](spec/05-binary-subcommands.md) describes. [ADR 0086](adr/0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md). |
 | User attributes in logs | No call carries any attribute until user auth exists. Those in spans come with the spans, in M6. |
 | A quota keyed by `user.subject` | No call carries a user until user auth exists, so no end-to-end or core test can show a positive key from a user; the core pins that a call with no user is rejected when a quota is keyed by `user.subject`, because the key cannot be computed (`a_key_that_reads_the_subject_of_a_user_nobody_identified_rejects_the_call`). The scenario that two users of one client are counted apart is written with the user tokens. |
-| Warming the keys of user-token issuers | A node warms only the issuers whose keys a token check of the node reads (control issuers and federation entries). The data plane reads no user issuer, so they are warmed by the work that makes it read them. |
 | The anonymous-key warning under a configured tenancy | The classification of a quota key for a caller nobody identified takes that caller's tenant as `""`, the default `tenancy.tenant`'s answer; a cluster whose `tenancy.tenant` gives such a caller another tenant gets a wrong warning for a key that reads `tenant`. The contract push has no tenancy to read; whoever carries the cluster's tenancy to the push (M4, with user tokens) passes the resolved tenant in. |
 | Listener limits | `max_connections` and `keepalive` of a listener are parsed and validated, and nothing applies them: a node serves every connection it is offered and sends no HTTP/2 ping. |
 

@@ -9,7 +9,7 @@ message Outcome {
   RejectReason reject_reason = 3; // only for REJECTED
   AppError app_error = 4;         // only for APP_ERROR
   string detail = 5;              // sanitized human-readable detail (§12.6)
-  string detail_code = 6;         // machine code, e.g. "INVALID_RESPONSE", "PROGRESS_TIMEOUT", "DRAIN_TIMEOUT"
+  string detail_code = 6;         // machine code, e.g. "INVALID_RESPONSE", "PROGRESS_TIMEOUT", "DRAIN_TIMEOUT", "USER_AUTH_NOT_ACCEPTED"
   uint32 attempts = 7;            // attempts made
   google.protobuf.Duration retry_after = 8;   // hint for THROTTLED / OVERLOADED / NO_RESPONDERS
   string call_id = 9;             // empty for REJECTED/THROTTLED (no call created)

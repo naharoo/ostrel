@@ -70,7 +70,7 @@ listeners:                           # REQUIRED, ≥1 data listener
     tls: { cert_file: path, key_file: path }   # optional; omit when mesh/ingress terminates TLS
     expose: [label]                  # visibility labels this listener serves; [SD] default ["internal"]
     require_client_auth: bool        # [SD] true; a listener that requires it needs the `auth.client` section (config check)
-    accept_user_auth: bool           # [SD] true
+    accept_user_auth: bool           # [SD] true; off: a call that carries a user token is `REJECTED/UNAUTHENTICATED`, `detail_code: USER_AUTH_NOT_ACCEPTED`, before the token is verified; off together with `require_client_auth: false` is refused by config check at this key, since nothing could authenticate [SD]
     serve_oauth: bool                # serve /oauth2/token + /.well-known/* on this port; [SD] true for grpc kind
     max_connections: int             # [SD] 10000
     max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc); streams one connection may have open, a stream past it is refused (§23.3)

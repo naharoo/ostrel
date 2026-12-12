@@ -23,7 +23,7 @@ If `argv[0]`'s file name is `protoc-gen-ostrel` (e.g. via symlink), the binary M
 
 In dev mode:
 - Client auth: any client may obtain a token with `client_id` = any string and no credentials at the token endpoint; SDKs MAY also connect with no token (identity `dev`).
-- User auth: on-behalf-of tokens are parsed without signature verification and their claims used as-is (attribute mappings still apply if configured); a startup banner warns loudly.
+- User auth: on-behalf-of tokens are parsed without signature verification and their claims used as-is; the `auth.user` section is ignored in dev, so the fixed default mapping applies (`subject` from `sub`) [SD] ([ADR 0262](../adr/0262-ostrel-dev-reads-the-claims-of-a-user-token-without-verifying-them-and-serve-never-does.md)); a startup banner warns loudly.
 - Authz rules evaluate normally, but the default rule when none is defined is `true` (allow).
 - Control plane: no login, all roles.
 - The in-memory backend is used regardless of config.
