@@ -32,6 +32,9 @@ pub(crate) struct Passed {
     pub(crate) entries: Vec<StreamItem>,
     /// What the grant grew by since the client was told.
     pub(crate) credits: Option<Credits>,
+    /// Whether the pass could not read to the end of what the channel holds: a read failed, or the channel holds a
+    /// gap. Entries after that point were not forwarded.
+    pub(crate) incomplete: bool,
 }
 
 /// The reading of the channel a client receives on and the credits of the channel it sends on, kept between
@@ -70,12 +73,13 @@ impl StreamForward {
         cause: Cause,
     ) -> (Self, Passed) {
         let mut passed = Passed::default();
-        self.read_entries(&read, &mut passed).await;
+        passed.incomplete = !self.read_entries(&read, &mut passed).await;
         self.read_credits(&tell, cause, &mut passed).await;
         (self, passed)
     }
 
-    async fn read_entries(&mut self, read: &ReadStream, passed: &mut Passed) {
+    /// Whether the reading went as far as the channel holds, which is also true of a stream with no reader.
+    async fn read_entries(&mut self, read: &ReadStream, passed: &mut Passed) -> bool {
         while let Some(reader) = self.reader.take() {
             let (reader, found) = read(reader).await;
             let batch = match found {
@@ -83,7 +87,7 @@ impl StreamForward {
                 Err(failed) => {
                     tracing::warn!(reason = %failed, "the entries a client wrote could not be read; the next wake reads them");
                     self.reader = Some(reader);
-                    return;
+                    return false;
                 }
             };
             let ended = batch
@@ -95,15 +99,16 @@ impl StreamForward {
                 tracing::error!(
                     "a channel holds a gap; nothing past it is forwarded to the client that receives it"
                 );
-                return;
+                return false;
             }
             if !ended {
                 self.reader = Some(reader);
             }
             if !batch.more {
-                return;
+                return true;
             }
         }
+        true
     }
 
     async fn read_credits(&mut self, tell: &TellCredits, cause: Cause, passed: &mut Passed) {

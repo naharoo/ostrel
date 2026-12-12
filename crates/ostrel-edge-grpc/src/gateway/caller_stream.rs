@@ -57,6 +57,17 @@ pub(crate) enum StreamFrame {
     Credits { items: u32, bytes: u64 },
 }
 
+/// What a drain of the channel the Responder wrote found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drained {
+    /// Every item was forwarded, so the `Final` frame may follow.
+    Complete,
+    /// A read failed or the channel holds a gap: items are missing.
+    Incomplete,
+    /// The caller is gone.
+    Gone,
+}
+
 /// The channels of one streaming call as its caller's conversation writes them and forwards them.
 pub(crate) struct CallerStream {
     takes: Takes,
@@ -105,8 +116,17 @@ impl CallerStream {
         cause: Cause,
         sink: &FrameSink<InvokeServerFrame>,
     ) -> Open {
+        self.pass_over(service, cause, sink).await.0
+    }
+
+    async fn pass_over(
+        &mut self,
+        service: &GatewayService,
+        cause: Cause,
+        sink: &FrameSink<InvokeServerFrame>,
+    ) -> (Open, bool) {
         let Some(forward) = self.forward.take() else {
-            return Open::Yes;
+            return (Open::Yes, false);
         };
         let (forward, passed) = forward
             .pass(
@@ -120,7 +140,7 @@ impl CallerStream {
             if let StreamItem::Item { seq, payload } = entry
                 && sink.send(item_frame(seq, payload.to_vec())).await.is_err()
             {
-                return Open::No;
+                return (Open::No, passed.incomplete);
             }
         }
         if let Some(credits) = passed.credits
@@ -129,18 +149,23 @@ impl CallerStream {
                 .await
                 .is_err()
         {
-            return Open::No;
+            return (Open::No, passed.incomplete);
         }
-        Open::Yes
+        (Open::Yes, passed.incomplete)
     }
 
     /// Sends the caller every item the Responder wrote, which is all of them once the Responder has its result.
+    /// Whether the channel was read to its end: only then may the `Final` frame follow.
     pub(crate) async fn drain(
         &mut self,
         service: &GatewayService,
         sink: &FrameSink<InvokeServerFrame>,
-    ) -> Open {
-        self.forward(service, Cause::Due, sink).await
+    ) -> Drained {
+        match self.pass_over(service, Cause::Due, sink).await {
+            (Open::No, _incomplete) => Drained::Gone,
+            (Open::Yes, true) => Drained::Incomplete,
+            (Open::Yes, false) => Drained::Complete,
+        }
     }
 
     pub(crate) fn takes(&self) -> Takes {
