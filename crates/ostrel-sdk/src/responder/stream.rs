@@ -139,42 +139,182 @@ impl Port {
         })
     }
 
+    fn state(&self) -> MutexGuard<'_, State> {
+        locked(&self.state)
+    }
+
     /// An item the caller sent on `up`.
     pub(crate) fn item(&self, seq: u64, payload: Vec<u8>) {
-        let _ = (seq, payload);
+        if !self.kind.has_up() {
+            tracing::debug!("an item came for a call that has no channel up");
+            return;
+        }
+        let mut state = self.state();
+        if state.violation.is_some() || state.finished {
+            return;
+        }
+        if state.half_closed.is_some() {
+            state.violation = Some(IncomingError::ItemAfterHalfClose);
+        } else if seq == state.next_in {
+            state.incoming.push_back(payload);
+            state.next_in += 1;
+        } else {
+            let expected = state.next_in;
+            state.violation = Some(IncomingError::OutOfOrder { expected, got: seq });
+        }
+        drop(state);
+        self.changed.notify_waiters();
     }
 
     /// What the caller added to the grant of `down`.
     pub(crate) fn credits(&self, items: u32, bytes: u64) {
-        let _ = (items, bytes);
+        if !self.kind.has_down() {
+            tracing::debug!("credits came for a call that has no channel down");
+            return;
+        }
+        self.state().credit.add(items, bytes);
+        self.changed.notify_waiters();
     }
 
     /// The caller sent nothing more on `up`.
     pub(crate) fn half_close(&self, seq: u64) {
-        let _ = seq;
+        if !self.kind.has_up() {
+            tracing::debug!("a half-close came for a call that has no channel up");
+            return;
+        }
+        let mut state = self.state();
+        if state.violation.is_some() || state.finished {
+            return;
+        }
+        match state.half_closed {
+            Some(marker) if marker == seq => return,
+            Some(_) => {
+                state.violation = Some(IncomingError::ItemAfterHalfClose);
+            }
+            None if seq == state.next_in => state.half_closed = Some(seq),
+            None => {
+                let expected = state.next_in;
+                state.violation = Some(IncomingError::OutOfOrder { expected, got: seq });
+            }
+        }
+        drop(state);
+        self.changed.notify_waiters();
     }
 
-    /// At most `room` frames the Session owes the node, in the order they are due.
+    /// At most `room` frames the Session owes the node, in the order they are due: the items, then the grant.
     pub(crate) fn take_outbound(&self, room: usize) -> Vec<Outbound> {
-        let _ = room;
-        Vec::new()
+        let mut state = self.state();
+        let mut due = Vec::new();
+        while due.len() < room {
+            let Some((seq, payload)) = state.outbox.pop_front() else {
+                break;
+            };
+            due.push(Outbound::Item { seq, payload });
+        }
+        if due.len() < room && state.pending_grant != (0, 0) {
+            let (items, bytes) = std::mem::take(&mut state.pending_grant);
+            due.push(Outbound::Credits { items, bytes });
+        }
+        due
     }
 
     /// Whether frames wait to be written.
     pub(crate) fn has_outbound(&self) -> bool {
-        false
+        let state = self.state();
+        !state.outbox.is_empty() || state.pending_grant != (0, 0)
     }
 
     /// Drops what waits to be written, for a Session that is lost.
-    pub(crate) fn discard_outbound(&self) {}
+    pub(crate) fn discard_outbound(&self) {
+        let mut state = self.state();
+        state.outbox.clear();
+        state.pending_grant = (0, 0);
+    }
+
+    fn stop(&self) -> Option<Cancelled> {
+        self.stopped.borrow().clone()
+    }
+
+    /// Runs `step` on the state until it answers, waiting between tries for something to change: a frame of
+    /// the node, a grant, or the stop. A change that lands between a try and the wait is never missed, since
+    /// the wait is registered before the state is read.
+    async fn until<T>(
+        &self,
+        mut step: impl FnMut(&mut State, Option<Cancelled>) -> Option<T>,
+    ) -> T {
+        loop {
+            let changed = self.changed.notified();
+            let mut changed = std::pin::pin!(changed);
+            changed.as_mut().enable();
+            let stop = self.stop();
+            if let Some(answer) = step(&mut self.state(), stop) {
+                return answer;
+            }
+            let mut stopped = self.stopped.clone();
+            tokio::select! {
+                () = &mut changed => {}
+                _stopped = stopped.wait_for(Option::is_some) => {}
+            }
+        }
+    }
 
     async fn send(&self, payload: Vec<u8>) -> Result<(), SendError> {
-        let _ = payload;
-        Ok(())
+        let length = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+        let mut payload = Some(payload);
+        let sent = self
+            .until(|state, stop| {
+                if let Some(why) = stop {
+                    return Some(Err(SendError::Stopped(why)));
+                }
+                if !state.credit.try_take(length) {
+                    return None;
+                }
+                let seq = state.next_seq;
+                state.next_seq += 1;
+                state
+                    .outbox
+                    .push_back((seq, payload.take().unwrap_or_default()));
+                Some(Ok(()))
+            })
+            .await;
+        if sent.is_ok() {
+            self.wake.notify_one();
+        }
+        sent
     }
 
     async fn next(&self) -> Option<Result<Vec<u8>, IncomingError>> {
-        None
+        let read = self
+            .until(|state, stop| {
+                if state.finished {
+                    return Some(None);
+                }
+                if let Some(why) = stop {
+                    state.finished = true;
+                    state.incoming.clear();
+                    return Some(Some(Err(IncomingError::Stopped(why))));
+                }
+                if let Some(item) = state.incoming.pop_front() {
+                    let length = u64::try_from(item.len()).unwrap_or(u64::MAX);
+                    state.pending_grant.0 = state.pending_grant.0.saturating_add(1);
+                    state.pending_grant.1 = state.pending_grant.1.saturating_add(length);
+                    return Some(Some(Ok(item)));
+                }
+                if let Some(violation) = state.violation.take() {
+                    state.finished = true;
+                    return Some(Some(Err(violation)));
+                }
+                if state.half_closed.is_some() {
+                    state.finished = true;
+                    return Some(None);
+                }
+                None
+            })
+            .await;
+        if matches!(read, Some(Ok(_))) {
+            self.wake.notify_one();
+        }
+        read
     }
 }
 

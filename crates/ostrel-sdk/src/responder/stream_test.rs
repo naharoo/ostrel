@@ -202,12 +202,17 @@ async fn a_gap_a_repeat_and_an_item_after_the_half_close_each_end_the_items_with
             _wrong_marker => ends.port.half_close(5),
         }
 
+        assert_eq!(
+            text(incoming.next().await),
+            Ok("one".to_owned()),
+            "{what}: the items before the violation are read"
+        );
         assert_eq!(text(incoming.next().await), Err(expected), "{what}");
         assert_eq!(incoming.next().await, None, "{what}");
         assert_eq!(
             ends.port.take_outbound(10),
-            Vec::new(),
-            "{what}: the item that was never read grants nothing"
+            vec![Outbound::Credits { items: 1, bytes: 3 }],
+            "{what}: only the item that was read grants"
         );
     }
 }
@@ -283,7 +288,14 @@ async fn a_request_stream_has_no_items_from_its_caller_so_one_that_arrives_is_ig
     let ends = open(StreamKind::RequestStream, None, 1, 1);
     ends.port.item(1, b"x".to_vec());
     ends.port.half_close(1);
+    let mut incoming = ends.incoming();
+    let mut next = pin!(incoming.next());
 
+    assert_eq!(
+        polled_once(&mut next).await,
+        Poll::Pending,
+        "nothing to read, nothing ended"
+    );
     assert_eq!(ends.port.take_outbound(10), Vec::new());
     assert!(!ends.port.has_outbound());
 }
