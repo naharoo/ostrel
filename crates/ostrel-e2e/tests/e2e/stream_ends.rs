@@ -381,3 +381,41 @@ async fn a_stream_that_reaches_its_call_deadline_ends_for_both_sides_on_one_node
 async fn a_stream_that_reaches_its_call_deadline_ends_for_both_sides_across_two_nodes() -> Test {
     a_stream_that_reaches_its_call_deadline_ends_for_both_sides(Placement::TwoNodes).await
 }
+
+const STREAM_ITEMS: &str = "ostrel_stream_items_total";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_items_appended_to_a_stream_are_counted_by_op_and_direction_on_the_node_that_appended_them()
+-> Test {
+    let mut stream = open_stream_idling(CHAT, Placement::TwoNodes, (0, 0), None).await?;
+    stream.until_both_watch().await?;
+
+    stream.caller_item(2, "second").await?;
+    stream.responder_reads_an_item().await?;
+    stream.responder_item(1, "first down").await?;
+    stream.responder_item(2, "second down").await?;
+    stream.caller_reads_an_item().await?;
+    stream.caller_reads_an_item().await?;
+
+    let (up, down) = (
+        &[("op", CHAT), ("direction", "up")][..],
+        &[("op", CHAT), ("direction", "down")][..],
+    );
+    let counted = ostrel_e2e::wait::until("the items counted", ostrel_e2e::wait::GRACE, || async {
+        let up = crate::support::per_node(&stream.cluster, STREAM_ITEMS, up)
+            .await
+            .ok()?;
+        let down = crate::support::per_node(&stream.cluster, STREAM_ITEMS, down)
+            .await
+            .ok()?;
+        (up == [2.0, 0.0] && down == [0.0, 2.0]).then_some((up, down))
+    })
+    .await?;
+
+    assert_eq!(
+        counted,
+        (vec![2.0, 0.0], vec![0.0, 2.0]),
+        "the header's item and the second item on the caller's node, the two of the Responder on its own"
+    );
+    Ok(())
+}
