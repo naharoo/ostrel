@@ -97,6 +97,13 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
                 (reader, read)
             })
         }),
+        interrupt_stream: Arc::new(move |call_id| {
+            Box::pin(async move {
+                ostrel_core::stream_end::interrupt_stream(backend, call_id)
+                    .await
+                    .map(|_ended| ())
+            })
+        }),
         tell_credits: Arc::new(move |mut forwarder| {
             Box::pin(async move {
                 let told = forwarder.forward(backend).await;

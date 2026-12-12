@@ -361,6 +361,7 @@ impl Node {
                 grant_credits,
                 read_stream,
                 tell_credits,
+                interrupt_stream: Arc::new(|_call_id| Box::pin(async { Ok(()) })),
             },
             responders: responder_use_cases()?,
             authentication: fixture_authentication()?,

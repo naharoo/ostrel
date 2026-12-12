@@ -84,6 +84,15 @@ pub async fn interrupt_streams_after(
     interrupt_streams_of(backend, node_id).await
 }
 
+/// Ends one streaming call `STREAM_INTERRUPTED`: the Session that carried its Responder's stream is gone.
+/// Stale when the call has ended or is ending already, which is no failure.
+pub async fn interrupt_stream(
+    backend: &dyn Backend,
+    call_id: CallId,
+) -> Result<StreamEnded, BackendError> {
+    end_stream(backend, ResolveReason::StreamInterrupted, call_id).await
+}
+
 async fn end_stream(
     backend: &dyn Backend,
     reason: ResolveReason,

@@ -69,8 +69,9 @@ use crate::gateway::session::use_cases::{
     TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
-    AppendEnd, AppendItem, AttachToCall, CallUseCases, GrantCredits, LookUpAfterCancel,
-    PollAttachmentWithProgress, ReadStream, RequestCancelOnListener, TellCredits, WatchCall,
+    AppendEnd, AppendItem, AttachToCall, CallUseCases, GrantCredits, InterruptStream,
+    LookUpAfterCancel, PollAttachmentWithProgress, ReadStream, RequestCancelOnListener,
+    TellCredits, WatchCall,
 };
 use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
@@ -506,6 +507,7 @@ pub(crate) struct Asked {
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) looked_up_after_cancel: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
+    pub(crate) interrupted: Vec<CallId>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
     pub(crate) cancelled_by_key: Vec<(Caller, String, OpId, String, CancelReason)>,
     /// The listener each attach, look-up and standalone cancel by call id was asked for, in order.
@@ -1697,6 +1699,42 @@ impl FakeNode {
         })
     }
 
+    fn interrupting(&self) -> InterruptStream {
+        let node = self.clone();
+        Arc::new(move |call_id| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().interrupted.push(call_id);
+                node.asked_something.notify_waiters();
+                Ok(())
+            })
+        })
+    }
+
+    /// Resolves once the node has been asked to interrupt `count` streams in all.
+    pub(crate) async fn until_interrupts(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().interrupted.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the node was asked to interrupt {count} streams, but only {:?}",
+                self.asked().interrupted
+            );
+        }
+    }
+
     /// The writes into the channels of a call, which record what they were asked and answer as programmed.
     fn writing_channels(&self) -> (AppendItem, AppendEnd, GrantCredits) {
         let writing_items = self.clone();
@@ -1841,6 +1879,7 @@ impl FakeNode {
             watch: watching,
             read_stream,
             tell_credits,
+            interrupt_stream: self.interrupting(),
             append_item,
             append_end,
             grant_credits,

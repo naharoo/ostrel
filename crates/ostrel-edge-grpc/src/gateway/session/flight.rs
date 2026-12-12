@@ -11,7 +11,7 @@ use ostrel_core::responders::{
 };
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, STREAM_POLL_INTERVAL};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
-use ostrel_proto::identifiers::{AttemptRef, RegId};
+use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use tokio::task::{JoinError, JoinSet};
 use tracing::Instrument as _;
@@ -483,6 +483,12 @@ impl Flight {
     /// Whether the Session holds a stream whose attempt has not ended: it is not over while it does.
     pub(crate) fn holds_a_stream(&self) -> bool {
         !self.streams.is_empty()
+    }
+
+    /// The calls whose streams the Session still holds and was not told to stop: their Responder is gone with
+    /// the Session.
+    pub(crate) fn streams_left(&self) -> Vec<CallId> {
+        Vec::new()
     }
 
     /// The streams that ended and have no step in flight, each with the reason it ended for, once.

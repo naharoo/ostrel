@@ -4571,3 +4571,91 @@ async fn a_draining_node_claims_nothing_more_for_a_session_that_holds_a_stream()
     );
     assert_eq!(call.session.next_frame().await, go_away());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_is_over_interrupts_the_streams_it_still_held() {
+    for pattern in [
+        ExchangePattern::RequestStream,
+        ExchangePattern::StreamRequest,
+        ExchangePattern::Channel,
+    ] {
+        let mut call = forwarding(pattern, None).await;
+        call.node
+            .until_reads(usize::from(pattern != ExchangePattern::RequestStream))
+            .await;
+
+        call.session.hang_up();
+        call.node.until_interrupts(1).await;
+
+        assert_eq!(
+            call.node.asked().interrupted,
+            vec![call.call_id],
+            "{pattern:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_stream_broke_interrupts_the_streams_it_still_held() {
+    let call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+
+    call.session
+        .break_stream(Status::unavailable("broken"))
+        .await;
+    call.node.until_interrupts(1).await;
+
+    assert_eq!(call.node.asked().interrupted, vec![call.call_id]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_whose_result_was_read_is_not_interrupted_when_its_session_ends() {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    call.session
+        .send(session_frame_of_result(
+            &attempt_of(call.call_id),
+            b"done".to_vec(),
+        ))
+        .await;
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(accepted(&attempt_of(call.call_id)))
+    );
+
+    call.session.hang_up();
+    assert!(call.session.ended().await);
+
+    assert_eq!(call.node.asked().interrupted, Vec::<CallId>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_told_to_stop_is_not_interrupted_when_its_session_ends() {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    let (attempt, notice) = stopped_for(&call, "no longer wanted");
+    call.node.stop_notices().publish(notice);
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(cancel_frame(&attempt, "no longer wanted"))
+    );
+    call.session.next_frame().await;
+
+    call.session.hang_up();
+    assert!(call.session.ended().await);
+
+    assert_eq!(call.node.asked().interrupted, Vec::<CallId>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_unary_attempt_is_not_interrupted_when_its_session_ends() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let mut session =
+        streaming_session(&node, &[(call_id, ExchangePattern::RequestResponse)]).await;
+
+    session.hang_up();
+    assert!(session.ended().await);
+
+    assert_eq!(node.asked().interrupted, Vec::<CallId>::new());
+}

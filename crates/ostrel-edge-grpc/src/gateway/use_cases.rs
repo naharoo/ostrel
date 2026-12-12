@@ -109,6 +109,11 @@ pub type TellCredits = Arc<
     dyn Fn(CreditForwarder) -> Answer<(CreditForwarder, Result<Forward, ReadFailed>)> + Send + Sync,
 >;
 
+/// Ends the stream of a call `STREAM_INTERRUPTED`, as a node does for a stream whose Session it lost. Whether the
+/// Backend took it or the call had ended is no difference to the Session, which is over.
+pub type InterruptStream =
+    Arc<dyn Fn(CallId) -> Answer<Result<(), ostrel_core::responders::BackendError>> + Send + Sync>;
+
 /// The call lifecycle as the gRPC listener drives it: one function per use case, so the listener holds
 /// neither the Backend nor the node's own configuration. The composition root binds each of them to
 /// `ostrel-core`, which owns every rule they apply.
@@ -130,4 +135,5 @@ pub struct CallUseCases {
     pub grant_credits: GrantCredits,
     pub read_stream: ReadStream,
     pub tell_credits: TellCredits,
+    pub interrupt_stream: InterruptStream,
 }

@@ -10,7 +10,7 @@ use ostrel_core::responders::{
 use ostrel_core::stop_notices::StopInbox;
 use ostrel_core::stream_reader::StreamItem;
 use ostrel_core::stream_writer::WriteRefused;
-use ostrel_proto::identifiers::{AttemptRef, RegId};
+use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::task::{Id as TaskId, JoinError, JoinSet};
 use tonic::Status;
@@ -62,10 +62,24 @@ pub(crate) async fn converse(
     )
     .collect();
     match write(sink, opening, session).await {
-        Step::Go(session) => exchange(service, session, drain_ack, frames, sink).await,
+        Step::Go(session) => {
+            let mut flight = Flight::default();
+            exchange(service, &mut flight, session, drain_ack, frames, sink).await;
+            interrupt_streams_left(service, flight.streams_left()).await;
+        }
         Step::Over => {}
     }
     tracing::info!(%session_id, "a session ended; no frame of it is handled any more");
+}
+
+/// A Session that is over leaves its Responder without the streams it still held: a stream is never resumed, so
+/// each ends `STREAM_INTERRUPTED` for its caller at once, rather than when the lease of its attempt lapses.
+async fn interrupt_streams_left(service: &GatewayService, calls: Vec<CallId>) {
+    for call_id in calls {
+        if let Err(error) = (service.calls.interrupt_stream)(call_id).await {
+            tracing::warn!(%error, %call_id, "the stream of a session that is over could not be interrupted; its attempt's lease ends it");
+        }
+    }
 }
 
 /// What a node tells a responder about one of the registrations it asked for.
@@ -147,6 +161,7 @@ enum Woke {
 /// `UNAUTHENTICATED`, which the claim cadence makes prompt even for a responder that has gone quiet.
 async fn exchange(
     service: &GatewayService,
+    flight: &mut Flight,
     mut session: Session,
     drain_ack: bool,
     mut frames: ClientFrames<wire::SessionClientFrame>,
@@ -159,7 +174,6 @@ async fn exchange(
     let mut reopens: JoinSet<(RegId, Reopened)> = JoinSet::new();
     let mut reopening: HashMap<TaskId, RegId> = HashMap::new();
     let mut stance = Stance::new();
-    let mut flight = Flight::default();
     loop {
         stance.note_expiry(service, &session);
         if std::mem::take(&mut stance.registered_meanwhile)
@@ -199,15 +213,13 @@ async fn exchange(
                 stance.node_draining = true;
                 Step::Go(session)
             }
-            Woke::Flight(event) => flight_event(service, session, &mut flight, event, sink).await,
-            Woke::Stopped(attempt) => {
-                stopped(service, session, attempt, &mut flight, true, sink).await
-            }
+            Woke::Flight(event) => flight_event(service, session, flight, event, sink).await,
+            Woke::Stopped(attempt) => stopped(service, session, attempt, flight, true, sink).await,
             Woke::ClaimDue => {
                 due(
                     service,
                     &mut session,
-                    &mut flight,
+                    flight,
                     &stance,
                     &mut reopens,
                     &mut reopening,
@@ -238,7 +250,7 @@ async fn exchange(
                     drain_ack,
                     &mut stance,
                     session,
-                    &mut flight,
+                    flight,
                     sink,
                 )
                 .await
