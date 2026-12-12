@@ -95,18 +95,17 @@ impl CallWatch {
     /// Resolves each time the call changed or had stream activity, and says which. Pending while nothing did and
     /// once the subscription has ended.
     pub async fn woken(&mut self) -> Woken {
-        std::future::pending().await
-    }
-
-    /// Resolves each time the call changed, and stays pending while nothing did or once the subscription
-    /// has ended.
-    pub async fn changed(&mut self) {
         loop {
             let Some(events) = self.events.as_mut() else {
                 return std::future::pending().await;
             };
             match std::future::poll_fn(|context| events.as_mut().poll_next(context)).await {
-                Some(Event::CallChanged { call_id, .. }) if call_id == self.call_id => return,
+                Some(Event::CallChanged { call_id, .. }) if call_id == self.call_id => {
+                    return Woken::Call;
+                }
+                Some(Event::StreamActivity { stream }) if stream.call_id == self.call_id => {
+                    return Woken::Stream;
+                }
                 Some(_) => {}
                 None => {
                     self.events = None;
@@ -114,6 +113,12 @@ impl CallWatch {
                 }
             }
         }
+    }
+
+    /// Resolves each time the call changed, and stays pending while nothing did or once the subscription
+    /// has ended. Stream activity is passed over.
+    pub async fn changed(&mut self) {
+        while self.woken().await != Woken::Call {}
     }
 }
 
