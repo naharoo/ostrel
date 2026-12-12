@@ -12,11 +12,30 @@ use ostrel_proto::canonical_descriptor_set::{ContentHash, ContentHashError};
 use ostrel_proto::identifiers::{OpId, OpIdError};
 
 use crate::responder::ctx::Ctx;
+use crate::responder::stream::{RawIncoming, RawSender, StreamKind};
 
 /// What a handler is running: its answer, once it has one.
 pub type HandlerFuture = Pin<Box<dyn Future<Output = Handled> + Send>>;
 
 type Run = Arc<dyn Fn(Ctx, Vec<u8>) -> HandlerFuture + Send + Sync>;
+type StreamRun = Arc<dyn Fn(Ctx, Vec<u8>, RawIncoming, RawSender) -> HandlerFuture + Send + Sync>;
+
+/// How a handler is run: with the request of a unary op, or with the ends of a stream.
+#[derive(Clone)]
+enum Serving {
+    Unary(Run),
+    Stream(StreamKind, StreamRun),
+}
+
+/// What an attempt hands the handler it starts.
+pub(crate) enum Start {
+    Unary(Vec<u8>),
+    Stream {
+        request: Vec<u8>,
+        incoming: RawIncoming,
+        sender: RawSender,
+    },
+}
 
 /// How a handler ended, in the terms the wire speaks: bytes, since the runtime holds no codec.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,7 +108,7 @@ impl DeclaredReply {
 #[derive(Clone)]
 pub struct Handler {
     op: OpId,
-    run: Run,
+    serving: Serving,
 }
 
 impl std::fmt::Debug for Handler {
@@ -159,7 +178,53 @@ impl Handler {
     {
         Self {
             op,
-            run: Arc::new(run),
+            serving: Serving::Unary(Arc::new(run)),
+        }
+    }
+
+    /// The handler of a request-stream op: it is given the request and the sender of its items.
+    pub fn for_request_stream<Run>(op: OpId, run: Run) -> Self
+    where
+        Run: Fn(Ctx, Vec<u8>, RawSender) -> HandlerFuture + Send + Sync + 'static,
+    {
+        Self::streaming(
+            op,
+            StreamKind::RequestStream,
+            move |ctx, request, _incoming, sender| run(ctx, request, sender),
+        )
+    }
+
+    /// The handler of a stream-request op: it is given its caller's items.
+    pub fn for_stream_request<Run>(op: OpId, run: Run) -> Self
+    where
+        Run: Fn(Ctx, RawIncoming) -> HandlerFuture + Send + Sync + 'static,
+    {
+        Self::streaming(
+            op,
+            StreamKind::StreamRequest,
+            move |ctx, _request, incoming, _sender| run(ctx, incoming),
+        )
+    }
+
+    /// The handler of a channel op: it is given its caller's items and the sender of its own.
+    pub fn for_channel<Run>(op: OpId, run: Run) -> Self
+    where
+        Run: Fn(Ctx, RawIncoming, RawSender) -> HandlerFuture + Send + Sync + 'static,
+    {
+        Self::streaming(
+            op,
+            StreamKind::Channel,
+            move |ctx, _request, incoming, sender| run(ctx, incoming, sender),
+        )
+    }
+
+    fn streaming<Run>(op: OpId, kind: StreamKind, run: Run) -> Self
+    where
+        Run: Fn(Ctx, Vec<u8>, RawIncoming, RawSender) -> HandlerFuture + Send + Sync + 'static,
+    {
+        Self {
+            op,
+            serving: Serving::Stream(kind, Arc::new(run)),
         }
     }
 
@@ -167,8 +232,34 @@ impl Handler {
         &self.op
     }
 
-    pub(crate) fn call(self, ctx: Ctx, payload: Vec<u8>) -> HandlerFuture {
-        (self.run)(ctx, payload)
+    /// The exchange pattern this handler serves when its op is a stream, and none for a unary op.
+    pub fn stream_kind(&self) -> Option<StreamKind> {
+        match &self.serving {
+            Serving::Unary(_run) => None,
+            Serving::Stream(kind, _run) => Some(*kind),
+        }
+    }
+
+    /// Runs the handler. `start` must be the kind this handler serves.
+    pub(crate) fn call(self, ctx: Ctx, start: Start) -> HandlerFuture {
+        match (self.serving, start) {
+            (Serving::Unary(run), Start::Unary(payload)) => run(ctx, payload),
+            (
+                Serving::Stream(_kind, run),
+                Start::Stream {
+                    request,
+                    incoming,
+                    sender,
+                },
+            ) => run(ctx, request, incoming, sender),
+            (Serving::Unary(_), Start::Stream { .. }) | (Serving::Stream(..), Start::Unary(_)) => {
+                Box::pin(async {
+                    Handled::Undeclared {
+                        description: "a handler was started as another kind of op".to_owned(),
+                    }
+                })
+            }
+        }
     }
 }
 

@@ -15,8 +15,9 @@ use tokio::task::{AbortHandle, Id, JoinSet};
 
 use crate::responder::ctx::{Cancelled, Ctx, Progress, ProgressSlot};
 use crate::responder::frames::Invoked;
-use crate::responder::handlers::{Handled, Handler, HandlerFuture};
+use crate::responder::handlers::{Handled, Handler, HandlerFuture, Start};
 use crate::responder::reported::{Failed, Reported};
+use crate::responder::stream::{Outbound, Port, RawIncoming, RawSender};
 use crate::time::{Moment, Time, waits};
 
 /// The shortest time between two progress reports of one attempt.
@@ -179,16 +180,19 @@ impl Attempts {
             payload,
             details,
             time_left,
-            stream: _,
+            stream,
         } = invoked;
         let attempt = details.attempt.clone();
         if self.running.contains_key(&attempt) {
             return Err(AttemptsError::AlreadyRunning { attempt });
         }
+        if stream.is_some() || handler.stream_kind().is_some() {
+            return self.report_unrunnable(attempt, Failed::NoHandler);
+        }
         let mut entry = self.entry(None, State::Running);
         let ctx = Ctx::of(details, entry.stop.subscribe(), Arc::clone(&entry.progress));
         let task = self.tasks.spawn(run_until_deadline(
-            handler.call(ctx, payload),
+            handler.call(ctx, Start::Unary(payload)),
             Arc::clone(&entry.stop),
             time_left,
             self.time.clone(),
@@ -198,6 +202,36 @@ impl Attempts {
         self.running.insert(attempt, entry);
         Ok(())
     }
+
+    /// An item the caller sent for an attempt.
+    pub(crate) fn stream_item(&mut self, attempt: &AttemptRef, seq: u64, payload: Vec<u8>) {
+        let _ = (attempt, seq, payload);
+    }
+
+    /// What the caller granted for the items of an attempt.
+    pub(crate) fn stream_credits(&mut self, attempt: &AttemptRef, items: u32, bytes: u64) {
+        let _ = (attempt, items, bytes);
+    }
+
+    /// The caller of an attempt sent nothing more.
+    pub(crate) fn stream_half_close(&mut self, attempt: &AttemptRef, seq: u64) {
+        let _ = (attempt, seq);
+    }
+
+    /// At most `room` stream frames the attempts owe the node, each attempt's in the order they are due.
+    pub(crate) fn take_stream_frames(&mut self, room: usize) -> Vec<(AttemptRef, Outbound)> {
+        let _ = room;
+        Vec::new()
+    }
+
+    /// Whether stream frames wait to be written.
+    pub(crate) fn has_stream_backlog(&self) -> bool {
+        false
+    }
+
+    /// The Session that carried the streams is lost: their handlers are stopped, their channels closed and
+    /// their attempts forgotten, so that none is resumed or heard of again.
+    pub(crate) fn abort_streams(&mut self) {}
 
     /// Records an attempt no handler can run, as the failure it is, to be reported like any other result.
     pub(crate) fn report_unrunnable(
