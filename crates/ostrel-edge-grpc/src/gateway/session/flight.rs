@@ -9,10 +9,12 @@ use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, BackendError, BegunClaim, BegunHeartbeat, Claimed,
     RegistrationError, ReportedResult, ResultRefused,
 };
+use ostrel_core::stream_items::ItemJudge;
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, STREAM_POLL_INTERVAL};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{AttemptRef, CallId, OpId, RegId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::gateway::v1::Outcome;
 use tokio::task::{JoinError, JoinSet};
 use tracing::Instrument as _;
 
@@ -113,6 +115,10 @@ struct StreamOfAttempt {
     /// The grants of the `up` channel, none while a grant step holds them.
     up: Option<ChannelGrants>,
     op: OpId,
+    /// Judges the items the Responder sends; none where the node was not told how to.
+    judge: Option<ItemJudge>,
+    /// The call was ended for what an item did: the frames the Responder still sends for it are dropped.
+    violated: bool,
     forwarding: Forwarding,
     /// Set once the attempt was told to stop: the stream takes and forwards nothing more.
     ended: Option<StreamEnding>,
@@ -181,6 +187,7 @@ impl Forwarding {
 pub(crate) struct StreamStart {
     /// The seq the reader of `up` starts at: 2 where the invocation carried item 1.
     pub(crate) op: OpId,
+    pub(crate) judge: Option<ItemJudge>,
     pub(crate) up_from: u64,
     /// What the Responder was told of the grant of `down` to begin with, in items and in bytes.
     pub(crate) down_told: (u64, u64),
@@ -303,6 +310,7 @@ impl Flight {
         let up = reads_up.then(|| ChannelGrants::up(attempt.call_id));
         let StreamStart {
             op,
+            judge,
             up_from,
             down_told: (items, bytes),
             watch,
@@ -319,6 +327,8 @@ impl Flight {
                 reads_up,
                 up,
                 op,
+                judge,
+                violated: false,
                 forwarding: Forwarding {
                     forward: Some(forward),
                     watch,
@@ -338,23 +348,28 @@ impl Flight {
         attempt: AttemptRef,
         seq: u64,
         payload: Vec<u8>,
-    ) -> Result<(), ProtocolViolation> {
+    ) -> Result<Option<Outcome>, ProtocolViolation> {
         self.served(&attempt, |stream| stream.writes_down)?;
         if self.is_ended(&attempt) {
-            return Ok(());
+            return Ok(None);
         }
-        let op = self
-            .streams
-            .get(&attempt)
-            .map(|stream| stream.op.clone())
-            .ok_or(ProtocolViolation::NotAStreamOfTheSession)?;
+        let Some(stream) = self.streams.get_mut(&attempt) else {
+            return Err(ProtocolViolation::NotAStreamOfTheSession);
+        };
+        if let Some(judge) = &mut stream.judge
+            && let Err(violation) = judge.judge(&payload)
+        {
+            stream.violated = true;
+            return Ok(Some(judge.outcome(&violation)));
+        }
+        let op = stream.op.clone();
         self.parked.push_back(Parked::StreamItem {
             attempt,
             op,
             seq,
             payload,
         });
-        Ok(())
+        Ok(None)
     }
 
     pub(crate) fn park_stream_half_close(
@@ -394,7 +409,7 @@ impl Flight {
     fn is_ended(&self, attempt: &AttemptRef) -> bool {
         self.streams
             .get(attempt)
-            .is_some_and(|stream| stream.ended.is_some())
+            .is_some_and(|stream| stream.ended.is_some() || stream.violated)
     }
 
     /// Whether the Session holds a stream of the attempt and the direction a frame is for is one of it.

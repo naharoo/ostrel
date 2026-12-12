@@ -4860,8 +4860,13 @@ async fn the_third_item_of_two_from_a_responder_ends_the_call_with_max_items() {
         .send(item_frame_of(call_id, 3, encoded_item("ab")))
         .await;
     node.until_violations(1).await;
+    node.until_writes(2).await;
 
-    assert_eq!(node.asked().written.len(), 2, "the two the policy allows");
+    assert_eq!(
+        node.asked().written.len(),
+        2,
+        "the two the policy allows, which stay delivered"
+    );
     assert_eq!(
         node.asked()
             .ended_violating

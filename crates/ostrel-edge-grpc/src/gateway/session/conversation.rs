@@ -12,6 +12,7 @@ use ostrel_core::stream_reader::StreamItem;
 use ostrel_core::stream_writer::WriteRefused;
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_proto::ostrel::gateway::v1::Outcome;
 use tokio::task::{Id as TaskId, JoinError, JoinSet};
 use tonic::Status;
 
@@ -464,14 +465,17 @@ async fn answer_frame(
             attempt,
             seq,
             payload,
-        }) => {
-            parked(
-                flight.park_stream_item(attempt, seq, payload),
-                session,
-                sink,
-            )
-            .await
-        }
+        }) => match flight.park_stream_item(attempt.clone(), seq, payload) {
+            Ok(None) => Step::Go(session),
+            Ok(Some(outcome)) => {
+                end_stream_violating(service, &attempt, outcome).await;
+                Step::Go(session)
+            }
+            Err(violation) => {
+                sink.fail(violation.status()).await;
+                Step::Over
+            }
+        },
         Ok(Asked::StreamHalfClose { attempt, seq }) => {
             parked(flight.park_stream_half_close(attempt, seq), session, sink).await
         }
@@ -487,6 +491,18 @@ async fn answer_frame(
             )
             .await
         }
+    }
+}
+
+/// Ends the call of a stream whose Responder sent an item that broke its policy. The Session and its other
+/// attempts go on, and the attempt is told to stop like any other.
+async fn end_stream_violating(service: &GatewayService, attempt: &AttemptRef, outcome: Outcome) {
+    let span = CallLogContext::of(attempt.call_id)
+        .attempt(attempt.attempt)
+        .span();
+    span.in_scope(|| tracing::info!(detail = %outcome.detail, "a responder sent an item that broke the policy of its stream"));
+    if let Err(error) = (service.calls.end_stream_violating)(attempt.call_id, outcome).await {
+        span.in_scope(|| tracing::warn!(%error, "the stream could not be ended; its deadline or idle timeout ends it"));
     }
 }
 
@@ -970,6 +986,7 @@ async fn stream_start(
     };
     StreamStart {
         op: claimed.op.clone(),
+        judge: stream.down_judge.clone(),
         up_from: if stream.first_item.is_some() { 2 } else { 1 },
         down_told: (
             u64::from(stream.initial_credits),
