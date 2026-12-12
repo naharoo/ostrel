@@ -430,13 +430,13 @@ async fn a_grant_the_backend_failed_is_in_the_total_the_next_credits_grant() {
 }
 
 #[tokio::test]
-async fn a_state_the_backend_failed_to_read_is_read_again_by_the_next_credits() {
+async fn credits_whose_state_the_backend_failed_to_read_are_part_of_the_next_grant() {
     let (backend, call_id) = channel_call((4, 100)).await;
     let mut grants = ChannelGrants::new(call_id, StreamDirection::Down);
     backend.fail(FailingMethod::StreamState, 1);
 
     let failed = grants.add(&backend, 2, 10).await;
-    let next = grants.add(&backend, 2, 10).await;
+    let next = grants.add(&backend, 3, 5).await;
 
     assert!(failed.is_err(), "{failed:?}");
     assert!(next.is_ok(), "{next:?}");
@@ -445,8 +445,56 @@ async fn a_state_the_backend_failed_to_read_is_read_again_by_the_next_credits() 
         [
             state_call(call_id),
             state_call(call_id),
-            grant_call(call_id, 6, 110)
-        ]
+            grant_call(call_id, 9, 115)
+        ],
+        "the credits of the frame whose state read failed are in the total the next frame grants"
+    );
+}
+
+#[tokio::test]
+async fn pending_credits_are_not_lost_when_the_next_state_read_fails_too() {
+    let (backend, call_id) = channel_call((4, 100)).await;
+    let mut grants = ChannelGrants::new(call_id, StreamDirection::Down);
+    backend.fail(FailingMethod::StreamState, 2);
+
+    grants
+        .add(&backend, 1, 1)
+        .await
+        .expect_err("first read fails");
+    grants
+        .add(&backend, 1, 1)
+        .await
+        .expect_err("second read fails");
+    grants
+        .add(&backend, 1, 1)
+        .await
+        .expect("third frame is granted");
+
+    assert_eq!(
+        backend.take_calls().last(),
+        Some(&grant_call(call_id, 7, 103))
+    );
+}
+
+#[tokio::test]
+async fn a_frame_of_nothing_grants_what_an_earlier_state_failure_left_pending() {
+    let (backend, call_id) = channel_call((4, 100)).await;
+    let mut grants = ChannelGrants::new(call_id, StreamDirection::Down);
+    backend.fail(FailingMethod::StreamState, 1);
+    grants
+        .add(&backend, 2, 10)
+        .await
+        .expect_err("the read fails");
+    backend.take_calls();
+
+    grants
+        .add(&backend, 0, 0)
+        .await
+        .expect("pending credits are granted");
+
+    assert_eq!(
+        backend.take_calls(),
+        [state_call(call_id), grant_call(call_id, 6, 110)]
     );
 }
 

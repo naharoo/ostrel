@@ -4299,3 +4299,26 @@ async fn each_grant_of_credits_of_a_responder_is_made_on_the_grants_the_last_one
         "the second grant is given what the first came back holding, not the grants the stream began with"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_grant_the_backend_failed_does_not_close_the_session_and_its_streams_go_on() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+    node.will_refuse_a_write(WriteRefused::Backend(BackendError::Internal {
+        source: "the Backend is down".into(),
+    }));
+
+    session.send(stream_credits(call_id, 1, 10)).await;
+    session.send(stream_credits(call_id, 2, 10)).await;
+    session
+        .send(stream_item(call_id, 1, "after the failed grant"))
+        .await;
+    node.until_writes(3).await;
+
+    assert_eq!(
+        node.asked().written[2],
+        down_item(call_id, 1, "after the failed grant"),
+        "the Session went on reading frames after the grant failed"
+    );
+}

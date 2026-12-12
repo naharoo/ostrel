@@ -844,3 +844,31 @@ async fn each_grant_of_credits_of_a_caller_is_made_on_the_grants_the_last_one_ke
         "the second grant is given what the first came back holding, not the grants the stream began with"
     );
 }
+
+fn backend_down() -> WriteRefused {
+    WriteRefused::Backend(BackendError::Internal {
+        source: "the Backend is down".into(),
+    })
+}
+
+#[tokio::test]
+async fn a_grant_the_backend_failed_does_not_end_the_stream_and_the_next_credits_are_granted() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let streaming = streaming(&node, call_of(ExchangePattern::Channel, call_id)).await;
+    node.will_refuse_a_write(backend_down());
+    let credits = |items| invoke_client_frame::Frame::Credits(Credits { items, bytes: 10 });
+
+    streaming.send(credits(1)).await;
+    node.until_writes(1).await;
+    streaming.send(credits(2)).await;
+    streaming.item(2, "after the failed grant").await;
+    node.until_writes(3).await;
+
+    assert_eq!(node.asked().written.len(), 3);
+    assert_eq!(
+        node.asked().written[2],
+        item_write(call_id, 2, "after the failed grant"),
+        "the stream went on reading frames after the grant failed"
+    );
+}
