@@ -628,3 +628,16 @@ fn a_wait_that_began_and_whose_loop_reads_awake_is_not_settled_until_it_ended() 
 
     assert!(!wait_seen(&woken_and_not_ended, REATTACH).settled());
 }
+
+#[test]
+fn each_live_instance_of_a_label_says_whether_it_sleeps_and_no_other_label_is_counted() {
+    let held = instances(&[
+        ("stream-poll:c_1", 2, 0, false),
+        ("stream-poll:c_1", 1, 4, true),
+        ("stream-poll:c_2", 1, 5, true),
+    ]);
+
+    assert_eq!(sleeps_of(&held, "stream-poll:c_1"), [true, false]);
+    assert_eq!(sleeps_of(&held, "stream-poll:c_2"), [true]);
+    assert_eq!(sleeps_of(&held, "stream-poll:c_3"), Vec::<bool>::new());
+}
