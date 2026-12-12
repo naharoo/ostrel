@@ -120,3 +120,7 @@ impl CreditForwarder {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "stream_reader_test.rs"]
+mod stream_reader_test;
