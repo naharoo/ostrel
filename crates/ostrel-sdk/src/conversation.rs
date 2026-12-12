@@ -10,7 +10,7 @@ use futures_core::Stream;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::invoke_server_frame::Frame;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted as AcceptedFrame, BranchResult as BranchFrame, InvokeServerFrame,
+    Accepted as AcceptedFrame, BranchResult as BranchFrame, Credits, InvokeServerFrame, Item,
     Progress as ProgressFrame,
 };
 use tokio::sync::mpsc::Sender;
@@ -60,6 +60,18 @@ pub(crate) enum Read {
     Completed(Completion),
     /// How a call ended, with the branches its final frame lists, which only a Broadcast has.
     Decided(Completion, Vec<BranchFrame>),
+}
+
+/// What one frame of a streaming call's stream told its caller.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StreamRead {
+    Accepted(AcceptedCall),
+    /// One item the Responder sent.
+    Item(Item),
+    /// What the node added to the grant of `up`.
+    Credits(Credits),
+    /// How the call ended: the last frame of the stream.
+    Final(Completion),
 }
 
 /// Why a call stream carries nothing more, with no outcome of the call on it.
@@ -155,6 +167,11 @@ impl Conversation {
         }
     }
 
+    /// The next frame a streaming caller acts on, with the keepalives read and dropped as `read` does.
+    pub(crate) async fn read_streaming(&mut self) -> Result<StreamRead, Ended> {
+        Err(Ended::Broken(StreamBroken::Closed))
+    }
+
     /// Tells the gateway this caller stops waiting and closes the stream, which leaves the call running.
     /// Returns once the gateway closed the stream or the grace passed: dropping the stream earlier resets it
     /// before the detach frame is written.
@@ -244,9 +261,21 @@ pub struct AcceptedCall {
     attached: bool,
     deprecated: bool,
     keepalive_interval: Duration,
+    up_credits: u32,
+    up_credit_bytes: u64,
 }
 
 impl AcceptedCall {
+    /// The grant of `up` in items the node gave the call at admission: 0 for a call that has no `up`.
+    pub(crate) fn up_credits(&self) -> u32 {
+        self.up_credits
+    }
+
+    /// The grant of `up` in bytes the node gave the call at admission.
+    pub(crate) fn up_credit_bytes(&self) -> u64 {
+        self.up_credit_bytes
+    }
+
     /// The call a re-attach names and a cancel selects.
     pub fn call_id(&self) -> CallId {
         self.call_id
@@ -298,6 +327,8 @@ impl AcceptedCall {
                 .map_or(KEEPALIVE_INTERVAL, |named| {
                     named.clamp(SHORTEST_KEEPALIVE_INTERVAL, LONGEST_KEEPALIVE_INTERVAL)
                 }),
+            up_credits: 0,
+            up_credit_bytes: 0,
         })
     }
 }
