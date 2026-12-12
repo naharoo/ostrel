@@ -820,3 +820,29 @@ async fn a_caller_that_lists_progress_is_sent_the_report_of_its_call_between_its
     let last = invoke.next_frame().await;
     assert!(matches!(last.frame, Some(Frame::Final(_))), "{last:?}");
 }
+
+#[tokio::test]
+async fn a_call_is_admitted_with_the_streams_capability_its_caller_lists() {
+    for streams in [StreamsCapability::Listed, StreamsCapability::NotListed] {
+        let node = FakeNode::new();
+        node.will_admit(Err(AdmissionError::Rejected(Rejection::UnknownOp)));
+
+        let mut invoke = invoke_listing_streams(
+            &node,
+            header(create()),
+            (BranchFrames::Declined, ProgressFrames::Declined),
+            streams,
+        )
+        .await;
+        invoke.next_frame().await;
+
+        assert_eq!(
+            node.asked()
+                .admitted
+                .iter()
+                .map(|request| request.streams)
+                .collect::<Vec<_>>(),
+            [streams]
+        );
+    }
+}

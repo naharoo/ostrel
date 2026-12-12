@@ -1,3 +1,4 @@
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::responders::{RegistrationRequest, ResumeRequest};
 use ostrel_core::sdk_support::SdkSupport;
 use ostrel_proto::identifiers::CallId;
@@ -289,4 +290,46 @@ async fn a_session_whose_stream_breaks_before_its_hello_carries_the_status_it_br
         refused(&broken),
         (Code::Unavailable, "the connection broke")
     );
+}
+
+fn listing(capabilities: &[&str]) -> wire::Hello {
+    wire::Hello {
+        capabilities: capabilities.iter().map(|&name| name.to_owned()).collect(),
+        ..hello()
+    }
+}
+
+#[test]
+fn a_hello_lists_streams_when_a_capability_of_that_exact_name_is_listed() {
+    for listed in [
+        vec!["streams"],
+        vec!["resume", "streams"],
+        vec!["streams", "resume", "drain_ack"],
+    ] {
+        assert_eq!(
+            streams_of(&listing(&listed)),
+            StreamsCapability::Listed,
+            "{listed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_hello_lists_no_streams_when_no_capability_has_that_exact_name() {
+    for listed in [
+        vec![],
+        vec![""],
+        vec!["resume", "progress", "drain_ack"],
+        vec!["stream"],
+        vec!["Streams"],
+        vec!["streams "],
+        vec!["streams,resume"],
+        vec!["xstreams"],
+    ] {
+        assert_eq!(
+            streams_of(&listing(&listed)),
+            StreamsCapability::NotListed,
+            "{listed:?}"
+        );
+    }
 }

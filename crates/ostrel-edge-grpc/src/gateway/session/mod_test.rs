@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use ostrel_core::admission::rejection::Rejection;
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::responders::{
     AttemptState, BackendError, RegisterError, RegisterRefused, Resumed,
 };
@@ -17,9 +18,9 @@ use tonic::metadata::MetadataMap;
 use super::*;
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
-    FakeNode, SESSION, attempt_of, hello, hello_resuming, node_id, open_broken_session,
-    open_session, open_session_with_frames_queued_during_the_open, refused, reg_id, register,
-    registered as registration, session_frame, session_token,
+    FakeNode, SESSION, attempt_of, hello, hello_listing, hello_resuming, node_id,
+    open_broken_session, open_session, open_session_with_frames_queued_during_the_open, refused,
+    reg_id, register, registered as registration, session_frame, session_token,
 };
 
 /// Long enough for the claims of a Session to come due several times over.
@@ -244,6 +245,127 @@ async fn a_hello_that_disagrees_with_its_metadata_about_its_sdk_is_refused() {
         node.asked().authenticated.is_empty(),
         "two identities open no session"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hello_of_another_protocol_than_the_one_the_node_serves_is_refused() {
+    for (protocol, told) in [
+        (
+            "ostrel.gateway.v2",
+            "the hello names the protocol \"ostrel.gateway.v2\" and this node serves \"ostrel.gateway.v1\"",
+        ),
+        (
+            "",
+            "the hello names the protocol \"\" and this node serves \"ostrel.gateway.v1\"",
+        ),
+        (
+            "OSTREL.GATEWAY.V1",
+            "the hello names the protocol \"OSTREL.GATEWAY.V1\" and this node serves \"ostrel.gateway.v1\"",
+        ),
+        (
+            "ostrel.gateway.v1 ",
+            "the hello names the protocol \"ostrel.gateway.v1 \" and this node serves \"ostrel.gateway.v1\"",
+        ),
+    ] {
+        let node = FakeNode::new();
+        let another = session_frame(Client::Hello(Hello {
+            sdk: "ostrel-rust".to_owned(),
+            sdk_version: "1.9.0".to_owned(),
+            protocol: protocol.to_owned(),
+            capabilities: vec!["resume".to_owned()],
+            resume: None,
+        }));
+
+        let refusal = open_session(&node, another, &[]).await.refusal();
+
+        assert_eq!(
+            refused(&refusal),
+            (Code::InvalidArgument, told),
+            "{protocol:?}"
+        );
+        assert!(
+            node.asked().authenticated.is_empty(),
+            "{protocol:?} opens no session"
+        );
+        assert_eq!(node.asked().named, 0, "{protocol:?} names no instance");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hello_of_the_protocol_the_node_serves_opens_a_session_whatever_it_lists() {
+    for capabilities in [
+        vec![],
+        vec!["resume"],
+        vec!["resume", "progress", "drain_ack", "streams"],
+    ] {
+        let node = FakeNode::new();
+
+        let mut session = open_session(&node, hello_listing(&capabilities), &[]).await;
+
+        assert_eq!(
+            session.welcome().await.session_id,
+            SESSION,
+            "{capabilities:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_registration_is_judged_with_the_streams_capability_the_hello_listed() {
+    for (capabilities, expected) in [
+        (vec!["resume"], StreamsCapability::NotListed),
+        (vec!["resume", "stream"], StreamsCapability::NotListed),
+        (vec!["resume", "streams"], StreamsCapability::Listed),
+    ] {
+        let node = FakeNode::new();
+        node.will_register(Ok(registration()));
+        let mut session = open_session(&node, hello_listing(&capabilities), &[]).await;
+        session.welcome().await;
+
+        session
+            .send(session_frame(Client::Register(register())))
+            .await;
+
+        assert!(matches!(
+            session.next_frame().await.frame,
+            Some(Server::Registered(_))
+        ));
+        assert_eq!(
+            node.asked().registered_streams,
+            [expected],
+            "{capabilities:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_is_judged_with_the_streams_capability_the_hello_listed() {
+    for (capabilities, expected) in [
+        (vec!["resume"], StreamsCapability::NotListed),
+        (vec!["resume", "streams"], StreamsCapability::Listed),
+    ] {
+        let node = FakeNode::new();
+        node.will_resume(Ok(Resumed {
+            registrations: vec![Ok(registration())],
+            attempts: Vec::new(),
+        }));
+        let resuming = session_frame(Client::Hello(Hello {
+            sdk: "ostrel-rust".to_owned(),
+            sdk_version: "1.9.0".to_owned(),
+            protocol: "ostrel.gateway.v1".to_owned(),
+            capabilities: capabilities.iter().map(|&name| name.to_owned()).collect(),
+            resume: Some(Resume {
+                previous_session_id: "s_before".to_owned(),
+                registrations: vec![register()],
+                in_flight: Vec::new(),
+            }),
+        }));
+
+        let mut session = open_session(&node, resuming, &[]).await;
+        session.welcome().await;
+
+        assert_eq!(node.asked().resumed_streams, [expected], "{capabilities:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

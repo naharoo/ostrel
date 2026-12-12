@@ -71,6 +71,7 @@ mod retries;
 mod rolling_restart;
 mod startup_abort;
 mod stop_grace;
+mod stream_capability;
 
 mod session;
 mod session_wire;

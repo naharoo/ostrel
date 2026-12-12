@@ -6,6 +6,7 @@
 use std::sync::LazyLock;
 
 use ostrel_proto::canonical_descriptor_set::{CanonicalizeError, canonicalize};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::{FILE_DESCRIPTOR_SET, OpOptions};
 use prost::Message as _;
 use prost_reflect::prost::DecodeError;
@@ -62,6 +63,41 @@ impl Contract {
                 .as_message_mut()
                 .ok_or_else(|| ContractError::NoService(service.to_owned()))?
                 .set_field_by_name("name", Value::String(method.to_owned()));
+            rpcs.push(added);
+            Ok(())
+        })
+    }
+
+    /// The contract with one more rpc in `service` of the exchange pattern `pattern`, which takes and answers the
+    /// types of the first rpc the service has and sets no option: its op has the policy the cluster gives an op
+    /// that sets none.
+    pub fn with_rpc_of_pattern(
+        self,
+        service: &str,
+        method: &str,
+        pattern: ExchangePattern,
+    ) -> Result<Self, ContractError> {
+        let (client_streaming, server_streaming) = match pattern {
+            ExchangePattern::Unspecified | ExchangePattern::RequestResponse => (false, false),
+            ExchangePattern::RequestStream => (false, true),
+            ExchangePattern::StreamRequest => (true, false),
+            ExchangePattern::Channel => (true, true),
+        };
+        self.changed(|set| {
+            let declared = service_of(set, service)?;
+            let rpcs = list_mut(declared, "method")
+                .ok_or_else(|| ContractError::NoService(service.to_owned()))?;
+            let mut added = rpcs
+                .first()
+                .cloned()
+                .ok_or_else(|| ContractError::NoService(service.to_owned()))?;
+            let rpc = added
+                .as_message_mut()
+                .ok_or_else(|| ContractError::NoService(service.to_owned()))?;
+            rpc.set_field_by_name("name", Value::String(method.to_owned()));
+            rpc.clear_field_by_name("options");
+            rpc.set_field_by_name("client_streaming", Value::Bool(client_streaming));
+            rpc.set_field_by_name("server_streaming", Value::Bool(server_streaming));
             rpcs.push(added);
             Ok(())
         })
