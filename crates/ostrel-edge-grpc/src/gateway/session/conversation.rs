@@ -22,7 +22,7 @@ use crate::gateway::session::asked::{Asked, asked_of};
 use crate::gateway::session::flight::{Claims, Done, Ended, Event, Flight, StreamStart};
 use crate::gateway::session::frames::{
     cancel_invocation, drained, go_away, heartbeat_ack, reauth_ok, register_failed, registered,
-    result_ack, stream_credits, stream_half_close, stream_item, welcome,
+    result_ack, stream_credits, stream_end, stream_half_close, stream_item, welcome,
 };
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
@@ -169,6 +169,11 @@ async fn exchange(
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
         flight.start_due(service, &mut session, stance.claims());
+        for (attempt, reason) in flight.take_ended_streams() {
+            if let Booked::Over = written(sink, stream_end(&attempt, &reason)).await {
+                return;
+            }
+        }
         if stance.drained_owed
             && is_settled(&session, &flight)
             && !tell_drained(&mut stance, sink).await
@@ -708,6 +713,7 @@ async fn stopped(
     let (session, told) = (service.responders.stopped)(session, attempt.clone()).await;
     match told {
         Ok(Some((attempt, AttemptState::CancelRequested { reason }))) => {
+            flight.end_stream(&attempt, &reason);
             write(sink, vec![cancel_invocation(&attempt, &reason)], session).await
         }
         Ok(Some(ended)) => write(sink, vec![heartbeat_ack(&[], &[ended])], session).await,

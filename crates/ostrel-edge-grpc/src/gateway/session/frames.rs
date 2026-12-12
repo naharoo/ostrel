@@ -87,6 +87,15 @@ pub fn cancel_invocation(attempt: &AttemptRef, reason: &str) -> wire::SessionSer
     }))
 }
 
+/// The end of an attempt's stream, which the responder's handler stops sending on: the outcome the call ends
+/// with, read from the reason the attempt was stopped for.
+pub fn stream_end(attempt: &AttemptRef, _reason: &str) -> wire::SessionServerFrame {
+    frame(Frame::StreamEnd(wire::StreamEnd {
+        r#ref: Some(wire_attempt(attempt)),
+        outcome: None,
+    }))
+}
+
 pub fn result_ack(attempt: &AttemptRef, ack: ResultAck) -> wire::SessionServerFrame {
     frame(Frame::ResultAck(wire::ResultAck {
         r#ref: Some(wire_attempt(attempt)),

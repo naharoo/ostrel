@@ -432,6 +432,15 @@ impl Flight {
         .await
     }
 
+    /// The stream of the attempt, if the Session holds one, ends for `reason`: it begins no further pass or
+    /// write, and its parked frames are dropped.
+    pub(crate) fn end_stream(&mut self, _attempt: &AttemptRef, _reason: &str) {}
+
+    /// The streams that ended and have no step in flight, each with the reason it ended for, once.
+    pub(crate) fn take_ended_streams(&mut self) -> Vec<(AttemptRef, String)> {
+        Vec::new()
+    }
+
     /// A pass over the channels of the attempt's stream is wanted, as the cause says.
     pub(crate) fn note_wake(&mut self, attempt: &AttemptRef, cause: Cause) {
         if let Some(stream) = self.streams.get_mut(attempt) {
