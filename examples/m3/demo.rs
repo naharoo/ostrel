@@ -7,7 +7,7 @@
 //!
 //! 1. calls `Feed/Watch` for two hundred events and reads them a hundred milliseconds apart. The Responder
 //!    writes faster than that, so its `send` waits for credit, which the caller grants as it consumes: the demo
-//!    prints how far ahead of the reader the Responder has written, which never passes the window of sixty-four;
+//!    prints how far ahead of the reader the Responder has written, which never passes the window of four;
 //! 2. calls `Feed/Watch` that never ends, kills the second node, and waits for the lease of the node: the caller
 //!    is told `STREAM_INTERRUPTED` and the handler of the Responder is told its Session was lost.
 
