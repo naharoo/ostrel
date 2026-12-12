@@ -295,8 +295,12 @@ pub(super) fn resolve_end(
     now: Ts,
 ) -> std::result::Result<Transition, String> {
     let key = (ExpiryKind::StreamIdle, ExpirySubject::Call(call_id));
-    let entry_is_due_or_held = state.holds.contains_key(&key)
-        || state.expiry.get(&key).is_some_and(|(_id, due)| *due <= now);
+    let entry = state.expiry.get(&key).map(|(_id, due)| *due);
+    let held = state
+        .holds
+        .get(&key)
+        .is_some_and(|(was_due, _until, _claim)| Some(*was_due) == entry);
+    let entry_is_due_or_held = held || entry.is_some_and(|due| due <= now);
     let Some(stored) = state.admitted.get_mut(&call_id) else {
         return Ok(Transition::Stale);
     };

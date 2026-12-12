@@ -232,6 +232,7 @@ pub(crate) enum FailingMethod {
     Append,
     StreamState,
     Read,
+    StreamingCallsOf,
 }
 
 /// How the fake answers one `admit`.
@@ -4562,6 +4563,9 @@ impl Backend for FakeBackend {
 
     async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
         self.record(FakeCall::StreamingCallsOf { node_id: *node_id });
+        if failing(&mut self.state(), FailingMethod::StreamingCallsOf) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         Ok(streams::streaming_calls_of(
             &self.state(),
             &node_id.to_string(),

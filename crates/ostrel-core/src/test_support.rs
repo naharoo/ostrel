@@ -619,6 +619,21 @@ pub(crate) fn authz_defaults_serving_every_client() -> AuthzDefaultRules {
     AuthzDefaultRules::compile(&cel_compiler(), &authz).expect("test authz defaults compile")
 }
 
+/// How long a stream of the test fixtures may take no item.
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn streaming_policy(policy: &mut PolicySnapshot) {
+    policy.stream = Some(policy_snapshot::Stream {
+        window_items: 4,
+        window_bytes: 64,
+        max_item_bytes: 16,
+        max_items: None,
+        idle_timeout_ms: u64::try_from(IDLE_TIMEOUT.as_millis())
+            .expect("the idle timeout of a test is a few seconds"),
+        validate_items: true,
+    });
+}
+
 /// The settings of a test call that the lifecycle after its admission reads from its record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CallSettings {
@@ -732,6 +747,22 @@ impl CallFixture {
     ) -> Self {
         let fixture = Self::new_with(settings, tweak).await;
         fixture.enqueue().await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// A call of a channel op that no responder claimed yet, whose stream idles out after `IDLE_TIMEOUT`.
+    pub(crate) async fn admitted_stream(settings: CallSettings) -> Self {
+        let fixture = Self::built(settings, ExchangePattern::Channel, streaming_policy).await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// A call of a channel op whose attempt a responder claimed and still holds.
+    pub(crate) async fn running_stream(settings: CallSettings) -> Self {
+        let fixture = Self::built(settings, ExchangePattern::Channel, streaming_policy).await;
+        fixture.enqueue().await;
+        fixture.claim("claim-1").await;
         fixture.backend.take_calls();
         fixture
     }
@@ -933,6 +964,14 @@ impl CallFixture {
     }
 
     async fn new_with(settings: CallSettings, tweak: impl FnOnce(&mut PolicySnapshot)) -> Self {
+        Self::built(settings, ExchangePattern::RequestResponse, tweak).await
+    }
+
+    async fn built(
+        settings: CallSettings,
+        pattern: ExchangePattern,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
         backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
@@ -955,6 +994,7 @@ impl CallFixture {
             .await
             .expect("the test registration is accepted");
         let mut call = new_call(settings, clock.now());
+        call.record.exchange_pattern = pattern.into();
         if let Some(policy) = call.record.policy.as_mut() {
             tweak(policy);
         }
