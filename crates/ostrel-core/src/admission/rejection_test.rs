@@ -14,6 +14,7 @@ use ostrel_registry::schema_validation::PayloadError;
 use super::*;
 use crate::admission::custom_metadata::MetadataViolation;
 use crate::admission::idempotency_key::KeyError;
+use crate::capabilities::{Party, StreamsNotListed};
 use crate::policy_snapshot::UnrepresentableDuration;
 use crate::quotas::definition::QuotaDefinitionError;
 use crate::supported_semantics::UnsupportedFeature;
@@ -83,6 +84,13 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
         ),
         (
             Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
+            RejectReason::Unsupported,
+        ),
+        (
+            Rejection::StreamsNotListed(StreamsNotListed {
+                party: Party::Caller,
+                exchange_pattern: ExchangePattern::Channel,
+            }),
             RejectReason::Unsupported,
         ),
         (Rejection::PayloadMissing, RejectReason::InvalidArgument),
@@ -423,6 +431,13 @@ fn every_rejection_tells_the_caller_what_it_is() {
             Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
             "payload encryption is not supported yet",
         ),
+        (
+            Rejection::StreamsNotListed(StreamsNotListed {
+                party: Party::Caller,
+                exchange_pattern: ExchangePattern::Channel,
+            }),
+            "the CHANNEL exchange pattern needs the caller to list the streams capability",
+        ),
         (Rejection::PayloadMissing, "the call has no request payload"),
         (
             Rejection::Payload(PayloadError::TooLarge {
@@ -539,6 +554,10 @@ fn a_rejection_names_itself_in_the_log() {
             dispatch: Dispatch::Unicast,
         },
         Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
+        Rejection::StreamsNotListed(StreamsNotListed {
+            party: Party::Caller,
+            exchange_pattern: ExchangePattern::Channel,
+        }),
         Rejection::PayloadMissing,
         Rejection::Payload(PayloadError::TooLarge {
             size: 11,
@@ -583,6 +602,7 @@ fn a_rejection_names_itself_in_the_log() {
         "the op's result_retention is out of range",
         "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
         "payload encryption is not supported yet",
+        "the CHANNEL exchange pattern needs the caller to list the streams capability",
         "the call has no request payload",
         "payload is 11 bytes, over the limit of 10 bytes",
         "a metadata key is empty",

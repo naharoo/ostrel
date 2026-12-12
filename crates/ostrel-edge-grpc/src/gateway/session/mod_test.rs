@@ -229,6 +229,7 @@ async fn a_hello_that_disagrees_with_its_metadata_about_its_sdk_is_refused() {
     let another = session_frame(Client::Hello(Hello {
         sdk: "ostrel-java".to_owned(),
         sdk_version: "1.9.0".to_owned(),
+        protocol: "ostrel.gateway.v1".to_owned(),
         ..Hello::default()
     }));
 

@@ -45,6 +45,10 @@ pub enum ProtocolViolation {
         hello: String,
     },
     HelloNamesNoSdk(SdkError),
+    /// The `Hello` names another protocol than the one the node serves, or none.
+    UnservedProtocol {
+        named: String,
+    },
     NoAttempt,
     NotAnAttempt(AttemptRefError),
     NotARegistration(IdError),
@@ -111,6 +115,11 @@ impl fmt::Display for ProtocolViolation {
             Self::HelloNamesNoSdk(error) => {
                 write!(f, "the hello does not name an sdk: {error}")
             }
+            Self::UnservedProtocol { named } => write!(
+                f,
+                "the hello names the protocol {named:?} and this node serves {:?}",
+                crate::gateway::session::hello::PROTOCOL
+            ),
             Self::NoAttempt => f.write_str("the frame names no attempt"),
             Self::NotAnAttempt(error) => write!(f, "the frame names no attempt: {error}"),
             Self::NotARegistration(error) => {

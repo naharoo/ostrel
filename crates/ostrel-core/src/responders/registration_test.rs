@@ -463,7 +463,7 @@ async fn an_invalid_op_is_refused_as_policy_invalid() {
 #[tokio::test]
 async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
     let fixture = fixture().await;
-    let held = SessionRegistrations::default();
+    let held = SessionRegistrations::listing(StreamsCapability::Listed);
 
     let streaming = accept(
         &fixture,
@@ -859,7 +859,7 @@ async fn every_refusal_tells_the_responder_what_it_broke() {
     assert_ne!(contract.violations(), Vec::<String>::new());
 }
 
-const STREAMING_CONTRACT: &str = r#"
+const STREAMING_CONTRACT: &str = r"
 message Req { string id = 1; }
 message Res { string id = 1; }
 service Streams {
@@ -868,7 +868,7 @@ service Streams {
   rpc Chat(stream Req) returns (stream Res);
   rpc Create(Req) returns (Res);
 }
-"#;
+";
 
 const STREAMING_OPS: [(&str, &str); 3] = [
     ("acme.orders.v1.Streams/Watch", "REQUEST_STREAM"),

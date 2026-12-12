@@ -333,3 +333,11 @@ fn a_hello_lists_no_streams_when_no_capability_has_that_exact_name() {
         );
     }
 }
+
+#[test]
+fn the_protocol_a_node_serves_is_the_package_of_its_service() {
+    assert_eq!(
+        format!("{PROTOCOL}.Gateway"),
+        ostrel_proto::ostrel::gateway::v1::gateway_server::SERVICE_NAME
+    );
+}

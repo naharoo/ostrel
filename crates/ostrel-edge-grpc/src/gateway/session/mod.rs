@@ -15,7 +15,7 @@ use ostrel_proto::ostrel::gateway::v1 as wire;
 use tonic::Status;
 
 use self::frames::DRAIN_ACK;
-use self::hello::{MetadataSdk, agreed_sdk, first_hello, resumed, streams_of};
+use self::hello::{MetadataSdk, agreed_sdk, first_hello, resumed, served_protocol, streams_of};
 use self::use_cases::Session;
 use crate::gateway::GatewayService;
 use crate::gateway::authentication::AuthenticatedCaller;
@@ -39,7 +39,8 @@ pub(crate) struct Opened {
 ///
 /// Only the responder's own mistake refuses the RPC, before a frame of the Session is written: a first frame
 /// that is not a `Hello`, a frame it sent before its `Welcome`, a `Hello` that disagrees with its metadata
-/// about the SDK it comes from, and instance labels the caps refuse.
+/// about the SDK it comes from, a `Hello` of another protocol than the one the node serves, and instance labels
+/// the caps refuse.
 pub async fn serve(
     service: &GatewayService,
     authenticated: AuthenticatedCaller,
@@ -47,6 +48,7 @@ pub async fn serve(
     mut frames: ClientFrames<wire::SessionClientFrame>,
 ) -> Result<FrameStream<wire::SessionServerFrame>, Status> {
     let hello = first_hello(&mut frames).await?;
+    served_protocol(&hello).map_err(|unserved| unserved.status())?;
     agreed_sdk(&hello, &sdk).map_err(|disagreement| disagreement.status())?;
     let opened = open(service, &authenticated, hello, sdk.support).await?;
     // The `Welcome` is the first frame the node writes, so a frame already waiting here is one the responder

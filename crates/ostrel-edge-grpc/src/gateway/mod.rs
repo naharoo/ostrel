@@ -26,7 +26,7 @@ use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::CallRefused;
 use ostrel_core::cancellation::{CancelReason, CancelResult};
-use ostrel_core::capabilities::StreamsCapability;
+use ostrel_core::capabilities::{STREAMS, StreamsCapability};
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
 use ostrel_proto::identifiers::{CallId, NodeId};
@@ -173,8 +173,8 @@ impl GatewayService {
     }
 
     /// Whether the caller of the RPC lists the capability that lets it be served a streaming exchange pattern.
-    fn streams(_metadata: &MetadataMap) -> StreamsCapability {
-        StreamsCapability::NotListed
+    fn streams(metadata: &MetadataMap) -> StreamsCapability {
+        StreamsCapability::listed_if(Self::lists(metadata, STREAMS))
     }
 
     /// Whether the metadata of an RPC lists the capability, the way a caller states what it can read.

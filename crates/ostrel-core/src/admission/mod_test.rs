@@ -325,9 +325,22 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             Vec::new(),
         ),
         (
+            "an exchange pattern the caller cannot be served without listing streams",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Watch".to_owned();
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::Unsupported,
+                "the REQUEST_STREAM exchange pattern needs the caller to list the streams capability",
+            ),
+            Vec::new(),
+        ),
+        (
             "an exchange pattern the core does not support yet",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.op = "acme.orders.v1.Orders/Watch".to_owned();
+                fixture.request.streams = StreamsCapability::Listed;
             }),
             rejected(
                 OutcomeCode::Rejected,
@@ -4177,7 +4190,7 @@ async fn each_admission_gives_its_call_the_next_span_id_the_nodes_draw_answers()
     );
 }
 
-const STREAMING_CONTRACT: &str = r#"
+const STREAMING_CONTRACT: &str = r"
 message Req { string id = 1; }
 message Res { string id = 1; }
 service Streams {
@@ -4186,7 +4199,7 @@ service Streams {
   rpc Chat(stream Req) returns (stream Res);
   rpc Create(Req) returns (Res);
 }
-"#;
+";
 
 /// A request for the op `name` of the streaming contract, from a caller that lists, or not, the `streams`
 /// capability.
