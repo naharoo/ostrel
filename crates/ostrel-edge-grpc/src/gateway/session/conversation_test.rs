@@ -3480,6 +3480,7 @@ fn read_stream(first_item: Option<&'static [u8]>) -> InvocationStream {
         initial_credits: 2,
         initial_credit_bytes: 30,
         first_item: first_item.map(|item| item.to_vec().into()),
+        down_judge: None,
     }
 }
 

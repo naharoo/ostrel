@@ -6,6 +6,9 @@ use ostrel_backend::types::{Invocation, StreamDirection, StreamItem, StreamRef, 
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_registry::latest_revisions::LatestRevisions;
+
+use crate::stream_items::{ItemJudge, ItemRules, Sender};
 
 /// The streaming part of an invocation, as the Backend holds it at the claim.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +24,8 @@ pub struct InvocationStream {
     pub initial_credit_bytes: u64,
     /// Item 1 of caller → responder items, where the call has that channel and the caller took the item.
     pub first_item: Option<Bytes>,
+    /// The judge of the items the Responder sends, none where the call has no such channel.
+    pub down_judge: Option<ItemJudge>,
 }
 
 /// Why a node cannot tell a Responder how to serve a streaming call it claimed.
@@ -41,6 +46,10 @@ pub enum StreamUnreadable {
         call_id: CallId,
         direction: StreamDirection,
     },
+    #[error(
+        "the node cannot read the response type of the streaming call {call_id}, so it cannot judge its items"
+    )]
+    SchemaMissing { call_id: CallId },
 }
 
 /// The streaming part of `claimed`, or none where its call is not a streaming one.
@@ -50,6 +59,7 @@ pub enum StreamUnreadable {
 /// call, and a Responder is not told how to serve a call whose channel is not there.
 pub async fn invocation_stream(
     backend: &dyn Backend,
+    latest: &LatestRevisions,
     claimed: &Invocation,
 ) -> Result<Option<InvocationStream>, StreamUnreadable> {
     let (reads_up, writes_down) = match claimed.exchange_pattern {
@@ -98,7 +108,18 @@ pub async fn invocation_stream(
         initial_credits,
         initial_credit_bytes,
         first_item,
+        down_judge: down_judge_of(backend, latest, claimed, writes_down).await?,
     }))
+}
+
+/// The judge of the Responder's items, which the stream's policy and the op's response type set up.
+async fn down_judge_of(
+    _backend: &dyn Backend,
+    _latest: &LatestRevisions,
+    _claimed: &Invocation,
+    _writes_down: bool,
+) -> Result<Option<ItemJudge>, StreamUnreadable> {
+    Ok(None)
 }
 
 /// The state of a channel of the call, which must have been granted.

@@ -29,6 +29,7 @@ fn admitted() -> AdmittedCall {
         group_limits: GroupLimits::default(),
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
+        up_judge: None,
     }
 }
 

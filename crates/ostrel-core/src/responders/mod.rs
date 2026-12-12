@@ -911,7 +911,7 @@ impl<'a> ResponderSessions<'a> {
         &self,
         claimed: &Invocation,
     ) -> Result<Option<InvocationStream>, StreamUnreadable> {
-        invocation_stream::invocation_stream(self.backend, claimed).await
+        invocation_stream::invocation_stream(self.backend, self.latest, claimed).await
     }
 
     /// Records a result in the Backend, and reads nothing of the Session.
