@@ -66,6 +66,12 @@ impl DedupResult {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct StreamItemLabels {
+    op: String,
+    direction: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct DedupLabels {
     op: String,
     result: &'static str,
@@ -234,6 +240,7 @@ pub struct Metrics {
     group_label: bool,
     admission_duration: HistogramFamily<OpLabels>,
     deprecated_calls: Family<OpLabels, Counter>,
+    stream_items: Family<StreamItemLabels, Counter>,
     calls: Family<CallLabels, Counter>,
     dedup: Family<DedupLabels, Counter>,
     throttled: Family<ThrottleLabels, Counter>,
@@ -268,6 +275,11 @@ impl Metrics {
             &mut registry,
             "ostrel_deprecated_calls",
             "Calls admitted to an op its contract deprecates",
+        );
+        let stream_items = counters(
+            &mut registry,
+            "ostrel_stream_items",
+            "Items appended to the channels of streams",
         );
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
@@ -334,6 +346,7 @@ impl Metrics {
             group_label,
             admission_duration,
             deprecated_calls,
+            stream_items,
             calls,
             dedup,
             throttled,
@@ -363,7 +376,17 @@ impl Metrics {
     }
 
     /// An item was appended to a channel of a stream of `op`.
-    pub fn stream_item_appended(&self, _op: &OpId, _direction: StreamDirection) {}
+    pub fn stream_item_appended(&self, op: &OpId, direction: StreamDirection) {
+        self.stream_items
+            .get_or_create(&StreamItemLabels {
+                op: op.to_string(),
+                direction: match direction {
+                    StreamDirection::Up => "up",
+                    StreamDirection::Down => "down",
+                },
+            })
+            .inc();
+    }
 
     pub fn call_finished(&self, finished: &CallFinished) {
         let op = finished.op.to_string();

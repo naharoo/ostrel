@@ -311,6 +311,7 @@ fn measured() -> (Metrics, NodeId) {
     let metrics = metrics_of(node);
     metrics.admission_observed(&op(), Duration::from_millis(5));
     metrics.deprecated_call_admitted(&op());
+    metrics.stream_item_appended(&op(), StreamDirection::Up);
     metrics.call_finished(&finished(OutcomeCode::Ok));
     metrics.attempt_ended(&ended(OutcomeCode::Ok));
     metrics.retried(&retried(OutcomeCode::ResponderLost));
