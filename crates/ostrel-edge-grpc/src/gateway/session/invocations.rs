@@ -69,7 +69,6 @@ pub fn invocation(
             time_left: time_left.map(wire_duration),
             request_type: types.request.clone(),
             response_type: types.response.clone(),
-            ..wire::Invocation::default()
         })),
     })
 }
