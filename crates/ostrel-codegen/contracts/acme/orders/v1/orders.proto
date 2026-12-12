@@ -226,6 +226,7 @@ service Feed {
     option (ostrel.op) = {
       errors: ["acme.orders.v1.OrderAlreadyExists"]
       retry: {max_attempts: 1}
+      stream: {window_items: 4}
     };
   }
 
@@ -233,6 +234,7 @@ service Feed {
   rpc Sync(stream OrderEvent) returns (Digest) {
     option (ostrel.op) = {
       retry: {max_attempts: 1}
+      stream: {window_items: 4}
     };
   }
 
@@ -240,6 +242,7 @@ service Feed {
   rpc Chat(stream OrderEvent) returns (stream OrderEvent) {
     option (ostrel.op) = {
       retry: {max_attempts: 1}
+      stream: {window_items: 4}
     };
   }
 }
