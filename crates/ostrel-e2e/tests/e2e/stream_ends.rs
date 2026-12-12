@@ -99,3 +99,30 @@ async fn an_idle_stream_ends_for_both_sides_on_one_node() -> Test {
 async fn an_idle_stream_ends_for_both_sides_across_two_nodes() -> Test {
     an_idle_stream_ends_for_both_sides(Placement::TwoNodes).await
 }
+
+/// A move of the clock past the lease of a node (fifteen seconds).
+const PAST_THE_NODE_LEASE: Duration = Duration::from_secs(16);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_whose_caller_node_is_lost_ends_interrupted_for_its_responder() -> Test {
+    let mut stream = open_stream_idling(CHAT, Placement::TwoNodes, (0, 0), None).await?;
+    stream.until_both_watch().await?;
+
+    stream.cluster.nodes[stream.caller_node].kill().await?;
+    stream
+        .cluster
+        .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
+        .await?;
+    stream
+        .cluster
+        .until_reapers_passed(ExpiryKind::NodeLease)
+        .await?;
+    let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+
+    assert_eq!(reason, "STREAM_INTERRUPTED");
+    assert_eq!(
+        (end.code(), end.detail_code.as_str()),
+        (OutcomeCode::StreamInterrupted, "")
+    );
+    Ok(())
+}
