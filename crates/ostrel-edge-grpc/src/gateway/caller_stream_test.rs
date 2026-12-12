@@ -354,7 +354,12 @@ async fn a_half_close_the_channel_refuses_fails_the_stream_too() {
     );
 }
 
-#[tokio::test]
+/// Resolves once every task of the runtime is idle: on a paused clock the next instant is reached only then.
+async fn until_the_conversation_waits() {
+    tokio::time::sleep(Duration::from_nanos(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_writes_of_a_caller_are_one_at_a_time_and_in_the_order_it_sent_them() {
     let node = FakeNode::new();
     let call_id = CallId::generate();
@@ -367,8 +372,20 @@ async fn the_writes_of_a_caller_are_one_at_a_time_and_in_the_order_it_sent_them(
         .send(invoke_client_frame::Frame::HalfClose(HalfClose { seq: 4 }))
         .await;
     node.until_writes(1).await;
+    until_the_conversation_waits().await;
+    assert_eq!(
+        node.asked().written,
+        [item_write(call_id, 2, "first")],
+        "the second item waits for the answer of the first"
+    );
     gate.open_one();
     node.until_writes(2).await;
+    until_the_conversation_waits().await;
+    assert_eq!(
+        node.asked().written.len(),
+        2,
+        "the half-close waits for the second item"
+    );
     gate.open_one();
     node.until_writes(3).await;
     gate.open_one();
@@ -387,7 +404,7 @@ async fn the_writes_of_a_caller_are_one_at_a_time_and_in_the_order_it_sent_them(
     assert_eq!(node.asked().overlapped_writes, 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cancel_after_an_item_is_asked_after_the_item_was_written() {
     let node = FakeNode::new();
     let call_id = CallId::generate();
@@ -402,6 +419,7 @@ async fn a_cancel_after_an_item_is_asked_after_the_item_was_written() {
         }))
         .await;
     node.until_writes(1).await;
+    until_the_conversation_waits().await;
     assert!(
         node.asked().cancelled.is_empty(),
         "the conversation reads no frame while the item it read is being written"
