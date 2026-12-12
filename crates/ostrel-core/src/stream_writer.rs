@@ -2,7 +2,7 @@
 //! grant of the channel the client receives on.
 
 use bytes::Bytes;
-use ostrel_backend::types::{StreamDirection, StreamRef};
+use ostrel_backend::types::{AppendResult, StreamDirection, StreamItem, StreamRef};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 
@@ -35,43 +35,78 @@ impl ChannelWriter {
     /// Appends the item the client numbered `seq`.
     pub async fn item(
         &self,
-        _backend: &dyn Backend,
-        _seq: u64,
-        _payload: Bytes,
+        backend: &dyn Backend,
+        seq: u64,
+        payload: Bytes,
     ) -> Result<(), WriteRefused> {
-        let _ = self.stream.call_id;
-        Err(WriteRefused::Closed)
+        self.append(backend, StreamItem::Item { seq, payload })
+            .await
     }
 
     /// Appends the end marker the client numbered `seq`, which needs no credit.
-    pub async fn half_close(&self, _backend: &dyn Backend, _seq: u64) -> Result<(), WriteRefused> {
-        let _ = self.stream.call_id;
-        Err(WriteRefused::Closed)
+    pub async fn half_close(&self, backend: &dyn Backend, seq: u64) -> Result<(), WriteRefused> {
+        self.append(backend, StreamItem::End { seq }).await
     }
+
+    async fn append(&self, backend: &dyn Backend, entry: StreamItem) -> Result<(), WriteRefused> {
+        match backend.append(&self.stream, entry).await? {
+            AppendResult::Ok | AppendResult::Duplicate => Ok(()),
+            AppendResult::NoCredit => Err(WriteRefused::NoCredit),
+            AppendResult::SeqConflict => Err(WriteRefused::OutOfOrder),
+            AppendResult::Closed => Err(WriteRefused::Closed),
+        }
+    }
+}
+
+/// The items and the bytes a channel is granted in all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GrantTotal {
+    items: u64,
+    bytes: u64,
 }
 
 /// The cumulative grant of one channel, kept by the node that grants it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelGrants {
     stream: StreamRef,
+    total: Option<GrantTotal>,
 }
 
 impl ChannelGrants {
     pub fn new(call_id: CallId, direction: StreamDirection) -> Self {
         Self {
             stream: StreamRef { call_id, direction },
+            total: None,
         }
     }
 
-    /// Adds `items` and `bytes` to the total and grants the whole total.
+    /// Adds `items` and `bytes` to the total and grants the whole total. The total is the Backend's grant at the
+    /// first frame that adds something, and the node's own after, so a grant that failed is part of the total
+    /// the next one grants.
     pub async fn add(
         &mut self,
-        _backend: &dyn Backend,
-        _items: u32,
-        _bytes: u64,
+        backend: &dyn Backend,
+        items: u32,
+        bytes: u64,
     ) -> Result<(), BackendError> {
-        let _ = self.stream.call_id;
-        Ok(())
+        if items == 0 && bytes == 0 {
+            return Ok(());
+        }
+        let held = if let Some(total) = self.total {
+            total
+        } else {
+            let state = backend.stream_state(&self.stream).await?;
+            GrantTotal {
+                items: state.granted_seq,
+                bytes: state.granted_bytes,
+            }
+        };
+        let total = GrantTotal {
+            items: held.items.saturating_add(u64::from(items)),
+            bytes: held.bytes.saturating_add(bytes),
+        };
+        self.total = Some(total);
+        backend.grant(&self.stream, total.items, total.bytes).await
     }
 }
 
