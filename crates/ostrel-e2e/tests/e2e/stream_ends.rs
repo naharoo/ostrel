@@ -16,7 +16,9 @@ use ostrel_core::armed_waits::STREAM_DRAIN_GRACE_LABEL;
 use crate::session::{frame, next_frame};
 use crate::stream_capability::CHAT;
 use crate::stream_invocation::item;
-use crate::stream_items::{Placement, Stream, open_stream_idling, open_stream_stopping};
+use crate::stream_items::{
+    Placement, Stream, open_stream_idling, open_stream_stopping, open_stream_with,
+};
 use crate::support::{Test, triple};
 
 /// How long the ops of these scenarios may take no item before their stream ends.
@@ -337,4 +339,45 @@ async fn a_stream_whose_responder_node_is_lost_ends_interrupted_for_its_caller()
         (OutcomeCode::StreamInterrupted, Executed::Unknown, "")
     );
     Ok(())
+}
+
+/// The deadline of the calls of the scenario that ends at it, which stays inside the lease of a node.
+const CALL_DEADLINE: Duration = Duration::from_secs(10);
+
+async fn a_stream_that_reaches_its_call_deadline_ends_for_both_sides(placement: Placement) -> Test {
+    let mut stream = open_stream_with(CHAT, placement, (0, 0), None, None, |header| {
+        header.timeout = prost_types::Duration::try_from(CALL_DEADLINE).ok();
+    })
+    .await?;
+    stream.until_both_watch().await?;
+
+    stream.cluster.advance_clock(PAST_THE_IDLE_TIMEOUT).await?;
+    stream
+        .cluster
+        .until_reapers_passed(ExpiryKind::CallDeadline)
+        .await?;
+    let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+    stream.session.send(cancel_ack(&stream)).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(reason, "DEADLINE");
+    assert_eq!(
+        (end.code(), end.detail_code.as_str()),
+        (OutcomeCode::DeadlineExceeded, "")
+    );
+    assert_eq!(
+        triple(&outcome),
+        (OutcomeCode::DeadlineExceeded, Executed::Unknown, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_reaches_its_call_deadline_ends_for_both_sides_on_one_node() -> Test {
+    a_stream_that_reaches_its_call_deadline_ends_for_both_sides(Placement::OneNode).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_reaches_its_call_deadline_ends_for_both_sides_across_two_nodes() -> Test {
+    a_stream_that_reaches_its_call_deadline_ends_for_both_sides(Placement::TwoNodes).await
 }

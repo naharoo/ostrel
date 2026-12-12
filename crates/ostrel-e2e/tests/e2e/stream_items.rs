@@ -99,6 +99,26 @@ pub(crate) async fn open_stream_stopping(
     idle_timeout: Option<&'static str>,
     stop_grace: Option<Duration>,
 ) -> Result<Stream, Box<dyn std::error::Error>> {
+    open_stream_with(
+        op,
+        placement,
+        initial,
+        idle_timeout,
+        stop_grace,
+        |_header| {},
+    )
+    .await
+}
+
+/// As [`open_stream_stopping`], with `adjust` changing the header of the call.
+pub(crate) async fn open_stream_with(
+    op: &str,
+    placement: Placement,
+    initial: (u32, u64),
+    idle_timeout: Option<&'static str>,
+    stop_grace: Option<Duration>,
+    adjust: impl FnOnce(&mut ostrel_proto::ostrel::gateway::v1::CallHeader),
+) -> Result<Stream, Box<dyn std::error::Error>> {
     let windowed = move |options: &mut ostrel_proto::ostrel::OpOptions| {
         windowed(options);
         if let Some(stream) = options.stream.as_mut() {
@@ -125,6 +145,7 @@ pub(crate) async fn open_stream_stopping(
     let mut header = call_header(op, item("one"));
     header.initial_credits = initial.0;
     header.initial_credit_bytes = initial.1;
+    adjust(&mut header);
     call.send(header_frame(header)).await?;
     let call_id = accepted_call_id(&mut call).await?;
     let invocation = invocation_of(&mut session).await?;
