@@ -30,6 +30,8 @@ pub struct ResponderArgs {
     /// Whether the responder also serves the `Notices` ops of the orders contract, which are Broadcasts a generated
     /// client calls.
     pub notices: bool,
+    /// Whether the responder also serves the `Feed` streaming ops of the orders contract.
+    pub feed: bool,
     /// Where the responder asks for its tokens, when that is not the token endpoint its endpoint serves: a
     /// relay in front of the gateway does not serve one.
     pub token_endpoint: Option<String>,
@@ -135,6 +137,7 @@ impl ResponderArgs {
             shipping,
             broadcast,
             notices,
+            feed: false,
             token_endpoint,
             clock_ahead_ms,
             second_group,

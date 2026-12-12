@@ -1548,6 +1548,7 @@ impl Cluster {
             shipping,
             broadcast: false,
             notices: false,
+            feed: false,
             token_endpoint: None,
             clock_ahead_ms: 0,
             second_group: None,
