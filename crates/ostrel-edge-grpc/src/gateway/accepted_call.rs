@@ -61,10 +61,46 @@ pub(crate) async fn serve<F>(
     service: &GatewayService,
     party: &Caller,
     attachment: Attachment,
+    client: Client<F>,
+    frames: (BranchFrames, ProgressFrames),
+    sink: &FrameSink<InvokeServerFrame>,
+) {
+    let call_id = attachment.call_id();
+    let streaming = client.stream.is_some();
+    let over = converse(service, party, attachment, client, frames, sink).await;
+    if streaming && over == Over::PartyLeft {
+        request_cancel(service, party, call_id, caller_detached()).await;
+    }
+}
+
+/// How the conversation with the party of an accepted call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Over {
+    /// The party has its outcome, or the node moved it: the call is not its to cancel.
+    Settled,
+    /// The party detached, closed its stream, broke it, or was failed by the node. A streaming call cannot be
+    /// attached again, so nobody waits for it any more.
+    PartyLeft,
+}
+
+/// The reason a streaming call is cancelled with when its caller left without cancelling it.
+fn caller_detached() -> CancelReason {
+    CancelReason::try_from(CALLER_DETACHED.to_owned())
+        .expect("the reason of a detach is a short text")
+}
+
+/// What the cancel of a streaming call whose caller left is named, as the Responder is told.
+const CALLER_DETACHED: &str = "CALLER_DETACHED";
+
+/// Serves the frames of the party of an accepted call until the call settles or the party leaves.
+async fn converse<F>(
+    service: &GatewayService,
+    party: &Caller,
+    attachment: Attachment,
     mut client: Client<F>,
     (branches, progress): (BranchFrames, ProgressFrames),
     sink: &FrameSink<InvokeServerFrame>,
-) {
+) -> Over {
     let takes = Takes::of_stream(client.stream.as_ref());
     let keepalive_wait = service.waits.keepalive.for_instance(attachment.call_id());
     let poll_wait = service
@@ -87,7 +123,7 @@ pub(crate) async fn serve<F>(
     )
     .await
     else {
-        return;
+        return Over::Settled;
     };
     let mut watch = match &service.waits.call_watch {
         Some(call_watch) => {
@@ -98,7 +134,7 @@ pub(crate) async fn serve<F>(
     let mut poll_due = None;
     let initial = stream_poll.forward(service, client.stream.as_mut(), Cause::Woken, sink);
     if let Open::No = initial.await {
-        return;
+        return Over::PartyLeft;
     }
     loop {
         if poll_due.is_none() {
@@ -111,7 +147,7 @@ pub(crate) async fn serve<F>(
             )
             .await
             {
-                Read::Answered => return,
+                Read::Answered => return Over::Settled,
                 Read::Again { after } => Some(poll_wait.sleep(after)),
             };
         }
@@ -125,7 +161,7 @@ pub(crate) async fn serve<F>(
             () = stream_poll.due() => {
                 let due = stream_poll.forward(service, client.stream.as_mut(), Cause::Due, sink);
                 if let Open::No = due.await {
-                    return;
+                    return Over::PartyLeft;
                 }
             }
             woken = watch.woken() => match woken {
@@ -133,16 +169,19 @@ pub(crate) async fn serve<F>(
                 Woken::Stream => {
                     let woken = stream_poll.forward(service, client.stream.as_mut(), Cause::Woken, sink);
                     if let Open::No = woken.await {
-                        return;
+                        return Over::PartyLeft;
                     }
                 }
             },
-            () = drain.drained() => return sink.end_with(moved()).await,
+            () = drain.drained() => {
+                sink.end_with(moved()).await;
+                return Over::Settled;
+            }
             () = &mut keepalive_due => {
                 keepalive_due = keepalive_wait.sleep(service.keepalive_interval);
                 poll_due = None;
                 if sink.send(keepalive()).await.is_err() {
-                    return;
+                    return Over::PartyLeft;
                 }
             }
             frame = next_frame(&mut client.frames) => match client_asked(frame, client.asked, takes) {
@@ -154,11 +193,15 @@ pub(crate) async fn serve<F>(
                     if let Some(stream) = client.stream.as_mut()
                         && let Err(refused) = stream.take(service, frame).await
                     {
-                        return sink.fail(refused_write(&refused)).await;
+                        sink.fail(refused_write(&refused)).await;
+                        return Over::PartyLeft;
                     }
                 }
-                ClientAsked::Gone => return,
-                ClientAsked::Violated(violation) => return sink.fail(violation.status()).await,
+                ClientAsked::Gone => return Over::PartyLeft,
+                ClientAsked::Violated(violation) => {
+                    sink.fail(violation.status()).await;
+                    return Over::PartyLeft;
+                }
             },
         }
     }
