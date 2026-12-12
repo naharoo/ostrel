@@ -136,6 +136,9 @@ pub fn begin_from_environment() -> Result<Option<Profiler>, ProfileError> {
 pub struct Profiler {
     guard: pprof::ProfilerGuard<'static>,
     path: PathBuf,
+    /// The libraries the guard was built to take no sample inside; kept only so that a test can read them.
+    #[cfg(test)]
+    blocked: &'static [&'static str],
 }
 
 #[cfg(feature = "profiling")]
@@ -146,21 +149,18 @@ impl Profiler {
     ///
     /// The profiler cannot be started.
     pub fn start(path: PathBuf) -> Result<Self, ProfileError> {
-        Self::start_blocking(path, BLOCKED_LIBRARIES)
-    }
-
-    /// As [`Profiler::start`], taking no sample inside the libraries named.
-    ///
-    /// # Errors
-    ///
-    /// The profiler cannot be started.
-    pub fn start_blocking(path: PathBuf, blocked: &[&str]) -> Result<Self, ProfileError> {
+        let blocked = BLOCKED_LIBRARIES;
         let guard = pprof::ProfilerGuardBuilder::default()
             .frequency(SAMPLES_PER_SECOND)
             .blocklist(blocked)
             .build()
             .map_err(|error| ProfileError::Start(error.to_string()))?;
-        Ok(Self { guard, path })
+        Ok(Self {
+            guard,
+            path,
+            #[cfg(test)]
+            blocked,
+        })
     }
 
     /// The folded text of what has been sampled so far.

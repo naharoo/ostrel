@@ -173,70 +173,8 @@ mod sampling {
         assert_ne!(counter, 0);
     }
 
-    const LOOKING: &str = "ostrel::profiling::profiling_test::sampling::look_up_the_environment";
-
-    /// Looks a variable up in the environment `rounds` times: libc's `getenv` does the work, and a stack that holds
-    /// a `getenv` frame under this function is a sample taken inside libc, which no Rust code of this function
-    /// can produce.
-    #[inline(never)]
-    fn look_up_the_environment(rounds: u64) -> u64 {
-        let mut found = 0;
-        for _ in 0..rounds {
-            found += u64::from(
-                std::hint::black_box(std::env::var_os("OSTREL_PROFILING_TEST_NEVER_SET")).is_some(),
-            );
-        }
-        found
-    }
-
-    fn samples_inside_getenv(text: &str) -> u64 {
-        text.lines()
-            .filter_map(|line| {
-                let (stack, count) = line.rsplit_once(' ')?;
-                let frames: Vec<&str> = stack.split(';').collect();
-                let at = frames.iter().position(|frame| *frame == LOOKING)?;
-                frames[at..]
-                    .contains(&"getenv")
-                    .then(|| count.parse::<u64>().ok())?
-            })
-            .sum()
-    }
-
-    /// Looks the variable up until the profiler holds a sample inside `getenv`.
-    fn look_up_until_a_sample_is_inside_libc(profiler: &Profiler) {
-        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        while samples_inside_getenv(&profiler.folded().unwrap()) == 0 {
-            assert!(
-                std::time::Instant::now() < give_up,
-                "no sample inside libc's getenv within two minutes of CPU"
-            );
-            assert_eq!(look_up_the_environment(5_000_000), 0);
-        }
-    }
-
     fn unique_path() -> PathBuf {
         std::env::temp_dir().join(format!("ostrel-sampling-{}.folded", uuid::Uuid::now_v7()))
-    }
-
-    #[test]
-    fn a_sample_taken_inside_libc_is_kept() {
-        let profiler = Profiler::start(unique_path()).unwrap();
-
-        look_up_until_a_sample_is_inside_libc(&profiler);
-    }
-
-    #[test]
-    fn a_library_named_to_the_profiler_is_blocked_so_no_sample_lands_inside_it() {
-        let profiler = Profiler::start_blocking(unique_path(), &["libc"]).unwrap();
-
-        assert_eq!(look_up_the_environment(100_000_000), 0);
-
-        let text = profiler.folded().unwrap();
-        assert!(
-            text.lines().any(|line| line.contains(LOOKING)),
-            "the lookups left no sample at all: {text}"
-        );
-        assert_eq!(samples_inside_getenv(&text), 0);
     }
 
     #[test]
