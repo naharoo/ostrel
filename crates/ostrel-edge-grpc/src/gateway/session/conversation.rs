@@ -692,8 +692,8 @@ fn grant(session: &mut Session, flight: &mut Flight, reg_id: RegId, credits: u32
     flight.want(reg_id);
 }
 
-/// Writes the invocations one registration's credits claimed. An invocation of a call whose own data this
-/// node cannot read is not delivered; its attempt ends with its lease.
+/// Writes the invocations one registration's credits claimed. An invocation of a call whose own data or whose
+/// streams this node cannot read is not delivered; its attempt ends with its lease.
 async fn deliver(
     service: &GatewayService,
     reg_id: RegId,
@@ -702,10 +702,21 @@ async fn deliver(
 ) -> Booked {
     for claimed in claimed {
         let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
+        let stream = match (service.responders.streams)(claimed.clone()).await {
+            Ok(stream) => stream,
+            Err(unreadable) => {
+                tracing::warn!(
+                    reason = %unreadable,
+                    call_id = %claimed.attempt_ref.call_id,
+                    "an invocation whose streams this node cannot read was not delivered"
+                );
+                continue;
+            }
+        };
         let written = sink
             .send_with(|| {
                 let time_left = (service.responders.time_left)(claimed);
-                match invocation(claimed, reg_id, &types, None, time_left) {
+                match invocation(claimed, reg_id, &types, stream.as_ref(), time_left) {
                     Ok(frame) => Some(frame),
                     Err(unreadable) => {
                         tracing::warn!(
