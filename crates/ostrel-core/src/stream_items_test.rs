@@ -95,12 +95,12 @@ fn an_item_that_was_refused_is_not_counted() {
 
 #[test]
 fn the_size_is_judged_before_the_count_and_the_count_before_the_message() {
-    let mut judge = judge(rules(4, Some(1), true), Sender::Caller);
+    let mut judge = judge(rules(5, Some(1), true), Sender::Caller);
     assert_eq!(judge.judge(&named("abc")), Ok(()));
 
     assert_eq!(
         judge.judge(&[0xff; 9]),
-        Err(Violation::TooLarge { size: 9, limit: 4 }),
+        Err(Violation::TooLarge { size: 9, limit: 5 }),
         "too large and too many and undecodable: the size"
     );
     assert_eq!(

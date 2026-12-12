@@ -1,9 +1,9 @@
 //! The items of a stream, judged against the policy of its op before they are appended: their size, their count
 //! in a direction and, where the op validates its items, their message.
 
-use ostrel_config::ByteSize;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
-use ostrel_registry::schema_validation::PayloadSchema;
+use ostrel_registry::schema_validation::{PayloadError, PayloadSchema};
+use prost_reflect::DynamicMessage;
 
 /// What the policy of a stream says of one direction's items, and the schema they are of.
 #[derive(Debug, Clone)]
@@ -62,20 +62,79 @@ impl ItemJudge {
         }
     }
 
-    /// Judges the next item. A judged item is counted; one that broke the policy is not.
+    /// Judges the next item: its size first, then its count, then its message, the cheapest check first. A
+    /// judged item is counted; one that broke the policy is not.
     pub fn judge(&mut self, payload: &[u8]) -> Result<(), Violation> {
-        let _ = (&self.rules, payload);
+        let size = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+        if size > self.rules.max_item_bytes {
+            return Err(Violation::TooLarge {
+                size,
+                limit: self.rules.max_item_bytes,
+            });
+        }
+        if let Some(limit) = self.rules.max_items
+            && self.taken >= limit
+        {
+            return Err(Violation::TooMany { limit });
+        }
+        let message = DynamicMessage::decode(self.rules.schema.message().clone(), payload)
+            .map_err(|error| Violation::Invalid {
+                detail: PayloadError::Undecodable(error).to_string(),
+            })?;
+        if self.rules.validate {
+            self.rules
+                .schema
+                .check(&message)
+                .map_err(|error| Violation::Invalid {
+                    detail: error.to_string(),
+                })?;
+        }
         self.taken += 1;
         Ok(())
     }
 
     /// The outcome a stream ends with when `violation` was found in the items of the side this judge is for.
     pub fn outcome(&self, violation: &Violation) -> Outcome {
-        let _ = (&violation, self.sender, ByteSize::from_kib(1));
-        Outcome {
-            code: OutcomeCode::Rejected.into(),
-            reject_reason: RejectReason::Unspecified.into(),
-            ..Outcome::default()
+        let (detail, detail_code, reject_reason) = match violation {
+            Violation::TooLarge { size, limit } => (
+                format!("an item of {size} bytes is over the limit of {limit} bytes"),
+                "PAYLOAD_TOO_LARGE",
+                RejectReason::PayloadTooLarge,
+            ),
+            Violation::TooMany { limit } => (
+                format!(
+                    "the {} sent more than the {limit} items the op allows",
+                    match self.sender {
+                        Sender::Caller => "caller",
+                        Sender::Responder => "responder",
+                    }
+                ),
+                "MAX_ITEMS",
+                RejectReason::PayloadTooLarge,
+            ),
+            Violation::Invalid { detail } => (
+                detail.clone(),
+                "INVALID_RESPONSE",
+                RejectReason::InvalidArgument,
+            ),
+        };
+        match self.sender {
+            Sender::Caller => Outcome {
+                code: OutcomeCode::Rejected.into(),
+                reject_reason: reject_reason.into(),
+                detail,
+                detail_code: match violation {
+                    Violation::TooMany { .. } => detail_code.to_owned(),
+                    Violation::TooLarge { .. } | Violation::Invalid { .. } => String::new(),
+                },
+                ..Outcome::default()
+            },
+            Sender::Responder => Outcome {
+                code: OutcomeCode::ResponderFailed.into(),
+                detail,
+                detail_code: detail_code.to_owned(),
+                ..Outcome::default()
+            },
         }
     }
 }
