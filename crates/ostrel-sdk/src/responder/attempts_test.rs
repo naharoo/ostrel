@@ -1234,8 +1234,11 @@ async fn a_request_stream_handler_is_given_the_request_and_a_stream_request_hand
         stream_invoked(OTHER_CALL, 1, StreamKind::StreamRequest, None, 0, 0),
         stream_requesting(SYNC, |_ctx, mut items| async move {
             let mut total = 0;
-            while let Some(Ok(item)) = items.next().await {
-                total += item.len();
+            while let Some(read) = items.next().await {
+                match read {
+                    Ok(item) => total += item.len(),
+                    Err(error) => return Handled::Response(error.to_string().into_bytes()),
+                }
             }
             Handled::Response(total.to_string().into_bytes())
         }),

@@ -10,9 +10,11 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, advance};
 use tonic::Status;
 
+use super::Link;
 use crate::client::{SDK_NAME, SDK_VERSION};
 use crate::codes::RejectReason;
 use crate::responder::ctx::Cancelled;
+use crate::responder::frames;
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::{DeclaredReply, Handled, Handler};
 use crate::responder::serve::{Serve, ServeError};
@@ -3951,7 +3953,16 @@ async fn until_a_result(
     for _ in 0..FRAMES_BEFORE_A_RESULT {
         match session.frame_acking_heartbeats().await {
             client::Frame::Result(result) => return (before, result),
-            other => before.push(other),
+            other @ (client::Frame::Hello(_)
+            | client::Frame::Register(_)
+            | client::Frame::Deregister(_)
+            | client::Frame::Grant(_)
+            | client::Frame::Heartbeat(_)
+            | client::Frame::Item(_)
+            | client::Frame::StreamCredits(_)
+            | client::Frame::HalfClose(_)
+            | client::Frame::Reauth(_)
+            | client::Frame::Drain(_)) => before.push(other),
         }
     }
     panic!("no result came in {FRAMES_BEFORE_A_RESULT} frames: {before:?}");
@@ -3971,7 +3982,16 @@ fn grants_of(frames: &[client::Frame]) -> (u32, u64) {
         .iter()
         .filter_map(|frame| match frame {
             client::Frame::StreamCredits(credits) => Some((credits.items, credits.bytes)),
-            _other => None,
+            client::Frame::Hello(_)
+            | client::Frame::Register(_)
+            | client::Frame::Deregister(_)
+            | client::Frame::Grant(_)
+            | client::Frame::Heartbeat(_)
+            | client::Frame::Result(_)
+            | client::Frame::Item(_)
+            | client::Frame::HalfClose(_)
+            | client::Frame::Reauth(_)
+            | client::Frame::Drain(_) => None,
         })
         .fold((0, 0), |(items, bytes), (more, more_bytes)| {
             (items + more, bytes + more_bytes)
@@ -4060,8 +4080,11 @@ async fn a_stream_request_reads_the_items_until_the_half_close_and_answers_once(
     let node = FakeNode::new();
     let uploading = stream_requesting(SYNC, |_ctx, mut items| async move {
         let mut total = 0;
-        while let Some(Ok(item)) = items.next().await {
-            total += item.len();
+        while let Some(read) = items.next().await {
+            match read {
+                Ok(item) => total += item.len(),
+                Err(error) => return Handled::Response(error.to_string().into_bytes()),
+            }
         }
         Handled::Response(total.to_string().into_bytes())
     });
@@ -4250,7 +4273,7 @@ async fn an_invocation_of_a_request_stream_with_no_request_fails_that_attempt() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_sender_faster_than_the_connection_never_stalls_the_session_and_its_items_arrive_in_order()
+async fn a_sender_faster_than_the_connection_never_stalls_the_session_and_nothing_waits_for_a_heartbeat()
  {
     let node = FakeNode::with_room(16);
     let streaming = request_streaming(WATCH, |_ctx, _request, out| async move {
@@ -4276,17 +4299,83 @@ async fn a_sender_faster_than_the_connection_never_stalls_the_session_and_its_it
             1000,
         ))
         .await;
-    let (before, result) = until_a_result(&mut session).await;
+    let mut written = Vec::new();
+    for _ in 0..41 {
+        written.push(session.frame().await.expect("a frame"));
+    }
 
+    let mut expected: Vec<client::Frame> = (0..40_u8)
+        .map(|number| written_item(CALL, u64::from(number) + 1, &[number]))
+        .collect();
+    expected.push(client::Frame::Result(wire::Result {
+        r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+        result: Some(Answer::Payload(Vec::new())),
+    }));
     assert_eq!(
-        items_of(&before),
-        (0..40_u8)
-            .map(|number| written_item(CALL, u64::from(number) + 1, &[number]))
-            .collect::<Vec<_>>()
+        written, expected,
+        "every item and then the result, with no heartbeat between: a stream waits for the connection, not for the next beat"
     );
-    assert_eq!(result.result, Some(Answer::Payload(Vec::new())));
     assert!(
         running.is_serving(),
         "the session was never ended as stalled"
     );
+}
+
+fn link_of(room: usize) -> (Link, tokio::sync::mpsc::Receiver<wire::SessionClientFrame>) {
+    let (outgoing, received) = tokio::sync::mpsc::channel(room);
+    (Link { outgoing }, received)
+}
+
+fn a_frame() -> wire::SessionClientFrame {
+    frames::heartbeat(&[])
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_may_use_all_but_an_eighth_of_the_connection_so_results_and_beats_keep_their_room()
+{
+    let (link, mut received) = link_of(16);
+    assert_eq!(link.room_for_streams(), 14);
+    for _ in 0..10 {
+        link.send(a_frame()).expect("room");
+    }
+    assert_eq!(link.room_for_streams(), 4);
+    for _ in 0..4 {
+        link.send(a_frame()).expect("room");
+    }
+    assert_eq!(link.room_for_streams(), 0);
+    received.recv().await.expect("a frame");
+    assert_eq!(
+        link.room_for_streams(),
+        1,
+        "three are free and two are reserved"
+    );
+    received.recv().await.expect("a frame");
+    received.recv().await.expect("a frame");
+    assert_eq!(link.room_for_streams(), 3);
+    let (small, _received) = link_of(4);
+    assert_eq!(
+        small.room_for_streams(),
+        4,
+        "a connection of four reserves nothing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn more_room_for_streams_is_there_once_the_connection_took_enough_and_not_before() {
+    let (link, mut received) = link_of(16);
+    for _ in 0..14 {
+        link.send(a_frame()).expect("room");
+    }
+    let mut more = std::pin::pin!(link.more_room());
+    let waiting =
+        std::future::poll_fn(|context| std::task::Poll::Ready(more.as_mut().poll(context))).await;
+    assert_eq!(
+        waiting,
+        std::task::Poll::Pending,
+        "two are free, three are wanted"
+    );
+
+    received.recv().await.expect("a frame");
+
+    within_real_time("room", more).await;
 }

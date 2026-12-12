@@ -880,9 +880,14 @@ where
 /// bytes `done` when the caller half-closed.
 pub(crate) fn shouting(op: &str) -> Handler {
     channelling(op, |_ctx, mut items, out| async move {
-        while let Some(Ok(item)) = items.next().await {
-            if out.send(item.to_ascii_uppercase()).await.is_err() {
-                return Handled::Cancelled;
+        while let Some(read) = items.next().await {
+            match read {
+                Ok(item) => {
+                    if out.send(item.to_ascii_uppercase()).await.is_err() {
+                        return Handled::Cancelled;
+                    }
+                }
+                Err(error) => return Handled::Response(error.to_string().into_bytes()),
             }
         }
         Handled::Response(Vec::new())
@@ -900,7 +905,7 @@ pub(crate) fn stream_invoked(
     credit_bytes: u64,
 ) -> Invoked {
     Invoked {
-        payload: payload.map(<[u8]>::to_vec).unwrap_or_default(),
+        payload: payload.map_or_else(Vec::new, <[u8]>::to_vec),
         stream: Some(StreamStart {
             kind,
             first_item_carried: kind != StreamKind::RequestStream && payload.is_some(),

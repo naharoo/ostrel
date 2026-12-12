@@ -224,30 +224,23 @@ impl Port {
         !state.outbox.is_empty() || state.pending_grant != (0, 0)
     }
 
-    /// Drops what waits to be written, for a Session that is lost.
-    pub(crate) fn discard_outbound(&self) {
-        let mut state = self.state();
-        state.outbox.clear();
-        state.pending_grant = (0, 0);
-    }
-
     fn stop(&self) -> Option<Cancelled> {
         self.stopped.borrow().clone()
     }
 
-    /// Runs `step` on the state until it answers, waiting between tries for something to change: a frame of
+    /// Runs `decide` on the state until it answers, waiting between tries for something to change: a frame of
     /// the node, a grant, or the stop. A change that lands between a try and the wait is never missed, since
     /// the wait is registered before the state is read.
     async fn until<T>(
         &self,
-        mut step: impl FnMut(&mut State, Option<Cancelled>) -> Option<T>,
+        mut decide: impl FnMut(&mut State, Option<Cancelled>) -> Option<T>,
     ) -> T {
         loop {
             let changed = self.changed.notified();
             let mut changed = std::pin::pin!(changed);
             changed.as_mut().enable();
             let stop = self.stop();
-            if let Some(answer) = step(&mut self.state(), stop) {
+            if let Some(answer) = decide(&mut self.state(), stop) {
                 return answer;
             }
             let mut stopped = self.stopped.clone();
@@ -318,10 +311,13 @@ impl Port {
     }
 }
 
+/// A read of the next item that has not completed.
+type Waiting = Pin<Box<dyn Future<Output = Option<Result<Vec<u8>, IncomingError>>> + Send>>;
+
 /// The caller's items of a streaming call, as bytes.
 pub struct RawIncoming {
     port: Arc<Port>,
-    waiting: Option<Pin<Box<dyn Future<Output = Option<Result<Vec<u8>, IncomingError>>> + Send>>>,
+    waiting: Option<Waiting>,
 }
 
 impl RawIncoming {

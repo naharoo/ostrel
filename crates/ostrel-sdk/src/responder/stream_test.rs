@@ -510,16 +510,3 @@ async fn the_session_takes_no_more_frames_than_it_has_room_for_and_the_rest_wait
     );
     assert!(!ends.port.has_outbound());
 }
-
-#[tokio::test]
-async fn discarding_what_waits_leaves_nothing_to_write() {
-    let ends = open(StreamKind::Channel, Some(b"carried"), 4, 100);
-    let mut incoming = ends.incoming();
-    assert_eq!(ends.sender().send(b"a".to_vec()).await, Ok(()));
-    assert_eq!(text(incoming.next().await), Ok("carried".to_owned()));
-
-    ends.port.discard_outbound();
-
-    assert!(!ends.port.has_outbound());
-    assert_eq!(ends.port.take_outbound(10), Vec::new());
-}
