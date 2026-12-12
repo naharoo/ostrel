@@ -43,6 +43,8 @@ pub(crate) struct Passed {
 pub(crate) struct StreamForward {
     /// Reads until the end marker was found or the channel was found with a gap.
     reader: Option<ChannelReader>,
+    /// Whether the channel was found with a gap, so that what follows it is never forwarded.
+    broken: bool,
     told: Option<CreditForwarder>,
     /// Whether the client has used all the credit it was told, which is when the grant is read at each poll.
     blocked: bool,
@@ -52,6 +54,7 @@ impl StreamForward {
     pub(crate) fn new(reader: Option<ChannelReader>, told: Option<CreditForwarder>) -> Self {
         Self {
             reader,
+            broken: false,
             told,
             blocked: false,
         }
@@ -80,6 +83,9 @@ impl StreamForward {
 
     /// Whether the reading went as far as the channel holds, which is also true of a stream with no reader.
     async fn read_entries(&mut self, read: &ReadStream, passed: &mut Passed) -> bool {
+        if self.broken {
+            return false;
+        }
         while let Some(reader) = self.reader.take() {
             let (reader, found) = read(reader).await;
             let batch = match found {
@@ -99,6 +105,7 @@ impl StreamForward {
                 tracing::error!(
                     "a channel holds a gap; nothing past it is forwarded to the client that receives it"
                 );
+                self.broken = true;
                 return false;
             }
             if !ended {
