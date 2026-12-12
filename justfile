@@ -40,11 +40,13 @@ e2e *args:
     cargo nextest run --package ostrel-e2e --all-features --locked --no-tests=warn --test-threads 2 {{args}}
 
 # The demos (need Docker): a caller, three nodes on Redis and a Responder; then a call that survives a killed
-# Responder, and a throttle with its retry_after
+# Responder, and a throttle with its retry_after; then a stream held to its window by credits, and a stream whose
+# Responder's node is killed
 demo:
     cargo build --package ostrel-e2e --bins --locked
     cargo run --package ostrel-e2e --example m1_demo --locked
     cargo run --package ostrel-e2e --example m2_demo --locked
+    cargo run --package ostrel-e2e --example m3_demo --locked
 
 # API docs, rustdoc warnings denied
 doc:
