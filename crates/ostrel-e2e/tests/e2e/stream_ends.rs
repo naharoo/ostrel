@@ -1,0 +1,101 @@
+//! The ways a stream ends that its two natural completions are not: each is the end of the call, and each side of
+//! it is told what it ends with. The Responder is told by `CancelInvocation` and `StreamEnd`, the caller by the
+//! `Final` frame after the last item. Every end here goes through the Backend, on one node and across two.
+
+use std::time::Duration;
+
+use ostrel_backend::types::ExpiryKind;
+use ostrel_proto::ostrel::gateway::v1::{
+    CancelAck, Executed, Outcome, OutcomeCode, Result as WireResult, SessionClientFrame,
+    invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,
+};
+
+use crate::session::{frame, next_frame};
+use crate::stream_capability::CHAT;
+use crate::stream_items::{Placement, Stream, open_stream_idling};
+use crate::support::{Test, triple};
+
+/// How long the ops of these scenarios may take no item before their stream ends.
+const IDLE_TIMEOUT: &str = "10s";
+
+/// A move of the clock past the idle timeout that stays inside the lease of a node (fifteen seconds).
+const PAST_THE_IDLE_TIMEOUT: Duration = Duration::from_secs(11);
+
+/// The Responder acknowledges the stop it was told, which ends its attempt and so the call.
+fn cancel_ack(stream: &Stream) -> SessionClientFrame {
+    frame(session_client_frame::Frame::Result(WireResult {
+        r#ref: Some(stream.attempt.clone()),
+        result: Some(wire_result::Result::Cancelled(CancelAck {})),
+    }))
+}
+
+impl Stream {
+    /// What the Responder is told when its stream ends: the stop, then the end of the stream with its outcome.
+    async fn responder_is_told_the_stream_ended(
+        &mut self,
+    ) -> Result<(String, Outcome), Box<dyn std::error::Error>> {
+        let session_server_frame::Frame::Cancel(cancel) = next_frame(&mut self.session).await?
+        else {
+            return Err("the Responder was not told to stop first".into());
+        };
+        let session_server_frame::Frame::StreamEnd(end) = next_frame(&mut self.session).await?
+        else {
+            return Err("the Responder was not told its stream ended after the stop".into());
+        };
+        assert_eq!(end.r#ref, Some(self.attempt.clone()));
+        Ok((
+            cancel.reason,
+            end.outcome.ok_or("the end of the stream has no outcome")?,
+        ))
+    }
+
+    /// The outcome the caller is sent in its `Final` frame.
+    async fn caller_is_told_the_call_ended(
+        &mut self,
+    ) -> Result<Outcome, Box<dyn std::error::Error>> {
+        let read = self.caller_reads().await?;
+        let invoke_server_frame::Frame::Final(done) = read else {
+            return Err(format!("the caller was sent {read:?}, not the final frame").into());
+        };
+        Ok(done.outcome.ok_or("the final frame has no outcome")?)
+    }
+}
+
+async fn an_idle_stream_ends_for_both_sides(placement: Placement) -> Test {
+    let mut stream = open_stream_idling(CHAT, placement, (0, 0), Some(IDLE_TIMEOUT)).await?;
+    stream.until_both_watch().await?;
+
+    stream.cluster.advance_clock(PAST_THE_IDLE_TIMEOUT).await?;
+    stream
+        .cluster
+        .until_reapers_passed(ExpiryKind::StreamIdle)
+        .await?;
+    let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+    stream.session.send(cancel_ack(&stream)).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(reason, "IDLE_TIMEOUT");
+    assert_eq!(
+        (end.code(), end.detail_code.as_str()),
+        (OutcomeCode::DeadlineExceeded, "IDLE_TIMEOUT")
+    );
+    assert_eq!(
+        triple(&outcome),
+        (
+            OutcomeCode::DeadlineExceeded,
+            Executed::Unknown,
+            "IDLE_TIMEOUT"
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_stream_ends_for_both_sides_on_one_node() -> Test {
+    an_idle_stream_ends_for_both_sides(Placement::OneNode).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_stream_ends_for_both_sides_across_two_nodes() -> Test {
+    an_idle_stream_ends_for_both_sides(Placement::TwoNodes).await
+}

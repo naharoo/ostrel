@@ -33,36 +33,36 @@ use crate::support::{
 /// The advance of the clock that reaches a stream poll made just before it.
 const STREAM_POLL: Duration = Duration::from_millis(200);
 
-type Call = RawStream<InvokeClientFrame, InvokeServerFrame>;
+pub(crate) type Call = RawStream<InvokeClientFrame, InvokeServerFrame>;
 
 /// One stream of a call that a caller and a Responder hold open.
-struct Stream {
-    cluster: Cluster,
-    call: Call,
-    session: Session,
-    call_id: CallId,
-    attempt: AttemptRef,
-    invocation: Invocation,
-    caller_node: usize,
-    responder_node: usize,
+pub(crate) struct Stream {
+    pub(crate) cluster: Cluster,
+    pub(crate) call: Call,
+    pub(crate) session: Session,
+    pub(crate) call_id: CallId,
+    pub(crate) attempt: AttemptRef,
+    pub(crate) invocation: Invocation,
+    pub(crate) caller_node: usize,
+    pub(crate) responder_node: usize,
 }
 
 /// Where the caller and the Responder of a stream are served.
 #[derive(Clone, Copy)]
-enum Placement {
+pub(crate) enum Placement {
     OneNode,
     TwoNodes,
 }
 
 impl Placement {
-    fn nodes(self) -> usize {
+    pub(crate) fn nodes(self) -> usize {
         match self {
             Self::OneNode => 1,
             Self::TwoNodes => 2,
         }
     }
 
-    fn responder_node(self) -> usize {
+    pub(crate) fn responder_node(self) -> usize {
         match self {
             Self::OneNode => 0,
             Self::TwoNodes => 1,
@@ -77,6 +77,22 @@ async fn open_stream(
     placement: Placement,
     initial: (u32, u64),
 ) -> Result<Stream, Box<dyn std::error::Error>> {
+    open_stream_idling(op, placement, initial, None).await
+}
+
+/// As [`open_stream`] for ops that end after `idle_timeout` without an item, where one is given.
+pub(crate) async fn open_stream_idling(
+    op: &str,
+    placement: Placement,
+    initial: (u32, u64),
+    idle_timeout: Option<&'static str>,
+) -> Result<Stream, Box<dyn std::error::Error>> {
+    let windowed = move |options: &mut ostrel_proto::ostrel::OpOptions| {
+        windowed(options);
+        if let Some(stream) = options.stream.as_mut() {
+            stream.idle_timeout = idle_timeout.map(str::to_owned);
+        }
+    };
     let mut options = on_a_manual_clock(placement.nodes());
     options.extra.interference = true;
     let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
@@ -118,7 +134,7 @@ async fn open_stream(
 impl Stream {
     /// Waits until the node of the caller and the node of the Responder each hold a live watch of the call for
     /// their reader, so that an entry written next is announced to both.
-    async fn until_both_watch(&self) -> Test {
+    pub(crate) async fn until_both_watch(&self) -> Test {
         self.cluster
             .until_exactly_instances_live(
                 self.caller_node,
@@ -143,7 +159,7 @@ impl Stream {
         Ok(())
     }
 
-    async fn caller_item(&self, seq: u64, name: &str) -> Test {
+    pub(crate) async fn caller_item(&self, seq: u64, name: &str) -> Test {
         self.caller_sends(invoke_client_frame::Frame::Item(Item {
             seq,
             payload: item(name),
@@ -158,7 +174,7 @@ impl Stream {
         Ok(())
     }
 
-    async fn responder_item(&self, seq: u64, name: &str) -> Test {
+    pub(crate) async fn responder_item(&self, seq: u64, name: &str) -> Test {
         self.responder_sends(session_client_frame::Frame::Item(SessionItem {
             r#ref: Some(self.attempt.clone()),
             seq,
@@ -168,7 +184,7 @@ impl Stream {
     }
 
     /// The next frame the caller is sent, but a keepalive.
-    async fn caller_reads(
+    pub(crate) async fn caller_reads(
         &mut self,
     ) -> Result<invoke_server_frame::Frame, Box<dyn std::error::Error>> {
         loop {
