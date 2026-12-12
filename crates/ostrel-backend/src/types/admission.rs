@@ -51,6 +51,9 @@ pub struct ValidatedCall {
     pub dedup: Option<DedupTerms>,
     /// How many of the call's op may run in one group at once.
     pub group_limits: GroupLimits,
+    /// How long the call's streams may go without an item before their `StreamIdle` entry is due; none when the
+    /// policy snapshot has no stream or an idle timeout of zero.
+    pub stream_idle_timeout: Option<Duration>,
 }
 
 /// The group a call's record says it is pinned to, parsed once; `None` when the record names none.
@@ -186,6 +189,11 @@ impl ValidatedCall {
             pinned_group: group,
             dedup,
             group_limits,
+            stream_idle_timeout: policy
+                .stream
+                .as_ref()
+                .map(|stream| Duration::from_millis(stream.idle_timeout_ms))
+                .filter(|idle_timeout| !idle_timeout.is_zero()),
         })
     }
 }

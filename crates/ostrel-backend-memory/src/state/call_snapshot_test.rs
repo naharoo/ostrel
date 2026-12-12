@@ -54,6 +54,7 @@ fn a_unicast_at_most_once_call_parses_into_what_the_backend_delivers() {
             pinned_group: None,
             dedup: None,
             group_limits: ostrel_backend::types::GroupLimits::default(),
+            stream_idle_timeout: None,
         }
     );
 }

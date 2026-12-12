@@ -360,6 +360,11 @@ impl Backend for ChaosBackend {
         self.inner.append(s, item).await
     }
 
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
+        self.gate("streaming_calls_of").await;
+        self.inner.streaming_calls_of(node_id).await
+    }
+
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>> {
         self.gate("read").await;
         self.inner.read(s, from_seq, max).await

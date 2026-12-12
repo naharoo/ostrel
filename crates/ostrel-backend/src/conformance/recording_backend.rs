@@ -280,6 +280,10 @@ impl Backend for RecordingBackend {
         self.refuse("append")
     }
 
+    async fn streaming_calls_of(&self, _node_id: &NodeId) -> Result<Vec<CallId>> {
+        self.refuse("streaming_calls_of")
+    }
+
     async fn read(&self, _s: &StreamRef, _from_seq: u64, _max: u32) -> Result<Vec<StreamItem>> {
         self.refuse("read")
     }

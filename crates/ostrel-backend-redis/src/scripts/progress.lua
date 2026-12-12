@@ -63,6 +63,7 @@ local function renew(entry)
     end
   end
   save_attempt(call, attempt)
+  reconcile_parties(call.id)
   if record.stopping then
     return {'cancel_requested', record.stopping.reason}
   end

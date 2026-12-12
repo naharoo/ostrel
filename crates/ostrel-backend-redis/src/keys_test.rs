@@ -1,4 +1,5 @@
 use ostrel_backend::types::{Channel, QueueGroup};
+use ostrel_proto::identifiers::NodeId;
 
 use super::*;
 
@@ -55,4 +56,12 @@ fn keys_know_their_prefix() {
     let keys = Keys::new(KeyPrefix::new("tenant-a/").unwrap());
 
     assert_eq!(keys.prefix(), &KeyPrefix::new("tenant-a/").unwrap());
+}
+
+#[test]
+fn the_calls_of_a_node_are_a_set_named_by_the_node_under_the_prefix() {
+    let keys = Keys::new(KeyPrefix::new("p:").unwrap());
+    let node_id = NodeId::generate();
+
+    assert_eq!(keys.node_calls(&node_id), format!("p:calls:node:{node_id}"));
 }

@@ -83,10 +83,11 @@ const ATTEMPT_ENTRIES: [ExpiryKind; 4] = [
 ];
 
 /// The entries about a call itself, none of which a completed call needs.
-const CALL_ENTRIES: [ExpiryKind; 3] = [
+const CALL_ENTRIES: [ExpiryKind; 4] = [
     ExpiryKind::Dispatch,
     ExpiryKind::Wait,
     ExpiryKind::CallDeadline,
+    ExpiryKind::StreamIdle,
 ];
 
 impl State {

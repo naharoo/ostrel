@@ -55,6 +55,7 @@ mod samples;
 mod scenarios;
 mod span_ids;
 mod stale_continuations;
+mod streams;
 mod superseding;
 mod unclaimed_failures;
 mod waiting;
@@ -426,6 +427,30 @@ pub use span_ids::{
     f259_fifty_parallel_claimers_leave_every_attempt_the_id_of_its_own_dispatch,
 };
 pub use stale_continuations::f190_a_continuation_decided_on_a_stale_read_ends_the_attempt_alone;
+pub use streams::{
+    f9_a_node_whose_lease_ended_has_its_streaming_calls_interrupted_through_the_set_and_the_resolve,
+    f50_append_numbers_the_items_of_each_direction_from_1_contiguously,
+    f51_an_append_sent_again_is_a_duplicate_that_adds_no_entry_and_no_activity,
+    f52_a_seq_that_is_neither_the_next_nor_a_duplicate_is_a_conflict_that_writes_nothing,
+    f53_credits_in_items_and_bytes_are_enforced_by_append_and_a_refused_append_writes_nothing,
+    f54_a_grant_never_lowers_either_cumulative_value,
+    f55_read_returns_the_items_from_a_seq_up_to_max_in_order,
+    f56_an_end_marker_takes_the_next_seq_needs_no_credit_and_closes_its_channel,
+    f57_every_append_that_writes_moves_the_stream_idle_entry_of_its_call,
+    f58_an_append_to_a_call_that_ended_is_closed_and_what_was_appended_stays_readable,
+    f62_sweep_of_streams_removes_only_the_channels_of_calls_that_ended_a_minute_ago,
+    f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call,
+    f82_a_grant_is_published_and_stream_state_reflects_it_at_once,
+    f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt_it_holds_until_they_end,
+    f334_the_stream_methods_refuse_a_call_they_cannot_serve_and_a_read_of_nothing,
+    f335_a_stream_idle_resolve_stops_the_attempt_of_a_running_call_with_idle_timeout_pending,
+    f336_a_stream_idle_resolve_is_stale_unless_the_idle_entry_is_the_one_that_came_due,
+    f337_a_stream_idle_resolve_completes_a_call_nobody_claimed_with_idle_timeout,
+    f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_call_and_is_applied_once,
+    f339_a_stream_interrupted_resolve_completes_a_call_nobody_claimed_and_is_stale_for_a_call_that_is_not_there,
+    f340_the_stream_resolves_refuse_a_target_a_continuation_and_a_call_they_do_not_end,
+    f341_a_claimed_streaming_call_that_takes_no_item_has_its_stream_idle_entry_due_an_idle_timeout_after_the_claim,
+};
 pub use superseding::{
     f35_a_late_completion_of_an_older_attempt_wins_if_it_is_first,
     f77_a_non_current_attempts_failure_cancel_or_retryable_error_does_not_end_the_call,
@@ -804,6 +829,28 @@ macro_rules! run_conformance {
             f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due,
             f332_an_acknowledgement_or_a_release_acts_on_an_entry_only_while_its_claim_is_the_holder_and_a_reselection_ends_that_hold,
             f333_an_acknowledgement_by_a_claim_whose_hold_lapsed_leaves_the_entry_another_claim_took,
+            f50_append_numbers_the_items_of_each_direction_from_1_contiguously,
+            f51_an_append_sent_again_is_a_duplicate_that_adds_no_entry_and_no_activity,
+            f52_a_seq_that_is_neither_the_next_nor_a_duplicate_is_a_conflict_that_writes_nothing,
+            f53_credits_in_items_and_bytes_are_enforced_by_append_and_a_refused_append_writes_nothing,
+            f54_a_grant_never_lowers_either_cumulative_value,
+            f55_read_returns_the_items_from_a_seq_up_to_max_in_order,
+            f56_an_end_marker_takes_the_next_seq_needs_no_credit_and_closes_its_channel,
+            f57_every_append_that_writes_moves_the_stream_idle_entry_of_its_call,
+            f58_an_append_to_a_call_that_ended_is_closed_and_what_was_appended_stays_readable,
+            f82_a_grant_is_published_and_stream_state_reflects_it_at_once,
+            f334_the_stream_methods_refuse_a_call_they_cannot_serve_and_a_read_of_nothing,
+            f9_a_node_whose_lease_ended_has_its_streaming_calls_interrupted_through_the_set_and_the_resolve,
+            f335_a_stream_idle_resolve_stops_the_attempt_of_a_running_call_with_idle_timeout_pending,
+            f336_a_stream_idle_resolve_is_stale_unless_the_idle_entry_is_the_one_that_came_due,
+            f337_a_stream_idle_resolve_completes_a_call_nobody_claimed_with_idle_timeout,
+            f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_call_and_is_applied_once,
+            f339_a_stream_interrupted_resolve_completes_a_call_nobody_claimed_and_is_stale_for_a_call_that_is_not_there,
+            f340_the_stream_resolves_refuse_a_target_a_continuation_and_a_call_they_do_not_end,
+            f341_a_claimed_streaming_call_that_takes_no_item_has_its_stream_idle_entry_due_an_idle_timeout_after_the_claim,
+            f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt_it_holds_until_they_end,
+            f62_sweep_of_streams_removes_only_the_channels_of_calls_that_ended_a_minute_ago,
+            f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call,
         );
     };
     ($factory:expr; $($test:ident),+ $(,)?) => {

@@ -29,7 +29,7 @@ Items carry `seq` starting at 1, contiguous per direction. The writer node appen
 ## 16.5 Timeouts
 
 - `timeout`: maximum total duration (may be hours; capped by `caps.max_timeout`).
-- `idle_timeout`: if no item is appended in either direction for `idle_timeout`, the `STREAM_IDLE` reaper ends the stream with `DEADLINE_EXCEEDED` (detail_code `IDLE_TIMEOUT`) and cancels the responder.
+- `idle_timeout`: if no item is appended in either direction for `idle_timeout`, the `STREAM_IDLE` reaper ends the stream with `DEADLINE_EXCEEDED` (detail_code `IDLE_TIMEOUT`) and cancels the responder. [SD] The clock starts at the call's claim by a responder, so that a stream nobody has yet taken up is not idle; it is reset by each item, exactly as the general rule above says ([ADR 0243](../adr/0243-the-claim-of-a-streaming-call-arms-its-idle-entry.md)).
 
 ## 16.6 Limits and validation
 

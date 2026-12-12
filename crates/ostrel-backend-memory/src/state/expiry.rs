@@ -125,6 +125,15 @@ impl ExpiryState {
         }
     }
 
+    /// Whether the entry exists and is the one that came due: it is due at `now`, or a claim holds it. An entry
+    /// that a transition moved after a claim took it is neither.
+    pub(crate) fn is_due_or_held(&self, entry: &Expired, now: Ts) -> bool {
+        self.indexes
+            .get(&entry.kind())
+            .and_then(|index| index.entries.get(entry.id()))
+            .is_some_and(|scheduled| scheduled.holder.is_some() || scheduled.due_at <= now)
+    }
+
     /// Moves an existing entry to `due_at` if that is earlier; an absent entry stays absent.
     pub(crate) fn bring_forward(&mut self, kind: ExpiryKind, id: &ExpiryId, due_at: Ts) {
         let Some(index) = self.indexes.get_mut(&kind) else {

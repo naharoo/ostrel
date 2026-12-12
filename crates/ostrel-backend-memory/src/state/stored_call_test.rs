@@ -374,8 +374,7 @@ fn an_exact_replay_returns_the_original_completion_and_changes_nothing() {
                     call: CallMove {
                         led_to: LedTo::Nothing,
                         op: create(),
-                        exchange_pattern:
-                            ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                        exchange_pattern: ExchangePattern::RequestResponse,
                         admitted_at: ts(0),
                         left: CallState::Completed,
                         entered: CallState::Completed,
@@ -1647,8 +1646,7 @@ fn an_ok_reports_the_call_and_attempt_it_ended() {
                 call: CallMove {
                     led_to: LedTo::Nothing,
                     op: create(),
-                    exchange_pattern:
-                        ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    exchange_pattern: ExchangePattern::RequestResponse,
                     admitted_at: ts(0),
                     left: CallState::Running,
                     entered: CallState::Completed,
@@ -1684,8 +1682,7 @@ fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a
                 call: CallMove {
                     led_to: LedTo::Nothing,
                     op: create(),
-                    exchange_pattern:
-                        ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    exchange_pattern: ExchangePattern::RequestResponse,
                     admitted_at: ts(0),
                     left: CallState::Running,
                     entered: CallState::Running,
@@ -1711,8 +1708,7 @@ fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a
                 call: CallMove {
                     led_to: LedTo::Nothing,
                     op: create(),
-                    exchange_pattern:
-                        ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    exchange_pattern: ExchangePattern::RequestResponse,
                     admitted_at: ts(0),
                     left: CallState::Running,
                     entered: CallState::Running,
@@ -1750,8 +1746,7 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
                 call: CallMove {
                     led_to: LedTo::Nothing,
                     op: create(),
-                    exchange_pattern:
-                        ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    exchange_pattern: ExchangePattern::RequestResponse,
                     admitted_at: ts(0),
                     left: CallState::Queued,
                     entered: CallState::Completed,
@@ -1771,8 +1766,7 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
                 call: CallMove {
                     led_to: LedTo::Nothing,
                     op: create(),
-                    exchange_pattern:
-                        ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+                    exchange_pattern: ExchangePattern::RequestResponse,
                     admitted_at: ts(0),
                     left: CallState::Completed,
                     entered: CallState::Completed,
