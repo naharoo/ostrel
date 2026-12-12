@@ -2,7 +2,7 @@
 //!
 //! One invocation writes the stubs of **one** contract: the files to generate all belong to one protobuf
 //! package, whose transitive closure becomes the canonical descriptor set the stub embeds. Everything a
-//! stub cannot express — a streaming exchange pattern, a type of another package — is
+//! stub cannot express — a type of another package, a key on a stream — is
 //! refused here, so the emitter only ever writes code that compiles.
 
 use ostrel_proto::canonical_descriptor_set::{
@@ -140,11 +140,6 @@ pub enum ContractError {
         #[source]
         source: DecodeError,
     },
-    #[error(
-        "this release generates no stub for `{op}`, whose exchange pattern is {}",
-        pattern.as_str_name()
-    )]
-    UnsupportedExchangePattern { op: OpId, pattern: ExchangePattern },
     #[error(
         "`{op}` is a streaming op, which has no {option}: a stream is never retried or deduplicated"
     )]
@@ -293,7 +288,7 @@ impl Op {
 
     /// The exchange pattern of the op: how many requests and responses its call carries.
     pub fn exchange_pattern(&self) -> ExchangePattern {
-        ExchangePattern::RequestResponse
+        self.pattern
     }
 
     /// Whether the op is one of the three streaming patterns.
@@ -474,7 +469,18 @@ fn op_of(
     );
     let pattern = exchange_pattern(method);
     if pattern != ExchangePattern::RequestResponse {
-        return Err(ContractError::UnsupportedExchangePattern { op: id, pattern });
+        if options.idempotency.is_some() {
+            return Err(ContractError::StreamingOpOption {
+                op: id,
+                option: "idempotency key",
+            });
+        }
+        if options.dispatch() == Dispatch::Broadcast {
+            return Err(ContractError::StreamingOpOption {
+                op: id,
+                option: "broadcast dispatch",
+            });
+        }
     }
     Ok(Op {
         request: message_type(&method.input(), &id, package)?,
