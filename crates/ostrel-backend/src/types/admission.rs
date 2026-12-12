@@ -189,7 +189,11 @@ impl ValidatedCall {
             pinned_group: group,
             dedup,
             group_limits,
-            stream_idle_timeout: None,
+            stream_idle_timeout: policy
+                .stream
+                .as_ref()
+                .map(|stream| Duration::from_millis(stream.idle_timeout_ms))
+                .filter(|idle_timeout| !idle_timeout.is_zero()),
         })
     }
 }
