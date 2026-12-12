@@ -56,13 +56,42 @@ impl ChannelReader {
         self.ended
     }
 
-    /// Reads the next batch and moves past the entries it returns.
+    /// Reads the next batch and moves past the entries it returns. An entry that is not the one the reader is at
+    /// ends the batch before it, whatever follows it: the entries between were taken by another reader.
     pub async fn read(&mut self, backend: &dyn Backend) -> Result<Batch, ReadFailed> {
-        let _ = (backend, &self.stream, self.next);
+        if self.ended {
+            return Ok(Batch {
+                entries: Vec::new(),
+                more: false,
+                gap: false,
+            });
+        }
+        let found = backend
+            .read(&self.stream, self.next, STREAM_READ_BATCH)
+            .await?;
+        let filled = found.len() >= usize::try_from(STREAM_READ_BATCH).unwrap_or(usize::MAX);
+        let mut entries = Vec::with_capacity(found.len());
+        let mut gap = false;
+        for entry in found {
+            let seq = match &entry {
+                StreamItem::Item { seq, .. } | StreamItem::End { seq } => *seq,
+            };
+            if seq != self.next {
+                gap = true;
+                break;
+            }
+            self.next = self.next.saturating_add(1);
+            let is_end = matches!(entry, StreamItem::End { .. });
+            entries.push(entry);
+            if is_end {
+                self.ended = true;
+                break;
+            }
+        }
         Ok(Batch {
-            entries: Vec::new(),
-            more: false,
-            gap: false,
+            entries,
+            more: filled && !gap && !self.ended,
+            gap,
         })
     }
 }
@@ -111,12 +140,19 @@ impl CreditForwarder {
         Self::new(call_id, StreamDirection::Down, items, bytes)
     }
 
-    /// Reads the grant and moves the total told up to what it returns.
+    /// Reads the grant and moves the total told up to what it returns. A grant that grew by more than a frame can
+    /// say is told in as many frames as it takes, one for each call.
     pub async fn forward(&mut self, backend: &dyn Backend) -> Result<Forward, ReadFailed> {
-        let _ = (backend, &self.stream, self.told_items, self.told_bytes);
+        let state = backend.stream_state(&self.stream).await?;
+        let items = state.granted_seq.saturating_sub(self.told_items);
+        let bytes = state.granted_bytes.saturating_sub(self.told_bytes);
+        let items = u32::try_from(items).unwrap_or(u32::MAX);
+        self.told_items = self.told_items.saturating_add(u64::from(items));
+        self.told_bytes = self.told_bytes.saturating_add(bytes);
+        let used_all = state.last_seq >= self.told_items || state.cum_bytes >= self.told_bytes;
         Ok(Forward {
-            credits: None,
-            blocked: false,
+            credits: (items > 0 || bytes > 0).then_some(Credits { items, bytes }),
+            blocked: used_all && !state.closed && !state.call_terminal,
         })
     }
 }

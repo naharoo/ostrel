@@ -54,6 +54,7 @@ async fn append_items(
             "item {seq}"
         );
     }
+    backend.take_calls();
 }
 
 fn read_call(call_id: CallId, direction: StreamDirection, from_seq: u64) -> FakeCall {
