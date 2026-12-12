@@ -809,3 +809,38 @@ async fn the_items_the_responder_wrote_before_its_result_are_sent_before_the_fin
     );
     drop(client);
 }
+
+#[tokio::test]
+async fn each_grant_of_credits_of_a_caller_is_made_on_the_grants_the_last_one_kept() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_keep_grants(ChannelGrants::up(call_id));
+    let streaming = streaming(&node, call_of(ExchangePattern::RequestStream, call_id)).await;
+
+    for _ in 0..2 {
+        streaming
+            .send(invoke_client_frame::Frame::Credits(Credits {
+                items: 1,
+                bytes: 10,
+            }))
+            .await;
+    }
+    node.until_writes(2).await;
+
+    assert_eq!(
+        node.asked().written,
+        [
+            ChannelWrite::Grant {
+                grants: ChannelGrants::down(call_id),
+                items: 1,
+                bytes: 10
+            },
+            ChannelWrite::Grant {
+                grants: ChannelGrants::up(call_id),
+                items: 1,
+                bytes: 10
+            }
+        ],
+        "the second grant is given what the first came back holding, not the grants the stream began with"
+    );
+}

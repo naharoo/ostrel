@@ -4270,3 +4270,32 @@ async fn passes_held_open_in_every_stream_slot_leave_results_and_heartbeats_thei
     assert_eq!(node.asked().read.len(), STREAM_STEPS_IN_FLIGHT);
     reads.open_one();
 }
+
+#[tokio::test(start_paused = true)]
+async fn each_grant_of_credits_of_a_responder_is_made_on_the_grants_the_last_one_kept() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_keep_grants(ChannelGrants::down(call_id));
+    let session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+
+    session.send(stream_credits(call_id, 1, 10)).await;
+    session.send(stream_credits(call_id, 1, 10)).await;
+    node.until_writes(2).await;
+
+    assert_eq!(
+        node.asked().written,
+        [
+            ChannelWrite::Grant {
+                grants: ChannelGrants::up(call_id),
+                items: 1,
+                bytes: 10
+            },
+            ChannelWrite::Grant {
+                grants: ChannelGrants::down(call_id),
+                items: 1,
+                bytes: 10
+            }
+        ],
+        "the second grant is given what the first came back holding, not the grants the stream began with"
+    );
+}

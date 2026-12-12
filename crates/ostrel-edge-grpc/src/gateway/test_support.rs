@@ -471,6 +471,9 @@ struct Programmed {
     write_answers: VecDeque<Result<(), WriteRefused>>,
     write_gate: Option<Arc<tokio::sync::Semaphore>>,
     read_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// The grants the next credit grants come back holding, as the total they kept; a grant past them gives back
+    /// the grants it was given.
+    grants_after: VecDeque<ChannelGrants>,
     /// What the next reads of a channel find, in order; a read past them finds nothing.
     reads: VecDeque<Result<Batch, ReadFailed>>,
     /// What the next reads of a grant find, in order; a read past them finds nothing to tell.
@@ -932,6 +935,12 @@ impl FakeNode {
     /// The next write into a channel is refused with `refused`, after the writes programmed before it.
     pub(crate) fn will_refuse_a_write(&self, refused: WriteRefused) -> &Self {
         self.programmed().write_answers.push_back(Err(refused));
+        self
+    }
+
+    /// The next grant of credits comes back holding `kept`, which the next grant of the same stream must be given.
+    pub(crate) fn will_keep_grants(&self, kept: ChannelGrants) -> &Self {
+        self.programmed().grants_after.push_back(kept);
         self
     }
 
@@ -1718,7 +1727,8 @@ impl FakeNode {
                         bytes,
                     })
                     .await;
-                (grants, answer)
+                let kept = node.programmed().grants_after.pop_front();
+                (kept.unwrap_or(grants), answer)
             })
         });
         (append_item, append_end, grant_credits)
