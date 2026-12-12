@@ -69,7 +69,7 @@ use crate::quotas::definition::applicable_quotas;
 use crate::quotas::local::{LocalAdmitError, LocalQuotas};
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
-use crate::stream_items::ItemJudge;
+use crate::stream_items::{ItemJudge, ItemRules, Sender};
 use crate::supported_semantics::check_supported_semantics;
 
 /// A call as the edge hands it to the core.
@@ -793,12 +793,26 @@ fn checked_payload(
 
 /// The judge of the items a caller sends after admission: none for a call that joined another or has no `up`
 /// channel; the first item the header carried is counted already.
-fn up_judge_of(
-    _op: &ResolvedOp,
-    _request: &AdmissionRequest,
-    _attached: bool,
-) -> Option<ItemJudge> {
-    None
+fn up_judge_of(op: &ResolvedOp, request: &AdmissionRequest, attached: bool) -> Option<ItemJudge> {
+    if attached
+        || !matches!(
+            op.exchange_pattern,
+            ExchangePattern::StreamRequest | ExchangePattern::Channel
+        )
+    {
+        return None;
+    }
+    let stream = &op.policy.stream;
+    Some(ItemJudge::new(
+        ItemRules {
+            max_item_bytes: stream.max_item_bytes.value.bytes(),
+            max_items: stream.max_items.value.filter(|limit| *limit > 0),
+            validate: stream.validate_items.value,
+            schema: op.request_schema.clone(),
+        },
+        Sender::Caller,
+        u64::from(carries_first_item(op.exchange_pattern, request)),
+    ))
 }
 
 /// Whether the header of the call carries item 1 of `up`, which only a caller that sends items has.
