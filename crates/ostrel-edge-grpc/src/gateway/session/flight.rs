@@ -232,12 +232,28 @@ impl Flight {
             .iter()
             .filter(|parked| parked.stream_attempt().is_none())
             .count();
-        self.plain_steps() + waiting < STEPS_IN_FLIGHT && !self.a_stream_is_full()
+        self.plain_steps() + waiting < STEPS_IN_FLIGHT
+            && !self.a_stream_is_full()
+            && self.parked_bytes() < PARKED_BYTES_PER_SESSION
     }
 
     /// The steps in flight that are not steps of a stream, which are what `STEPS_IN_FLIGHT` bounds.
     fn plain_steps(&self) -> usize {
         self.steps.len() - self.streaming.len() - self.passing.len()
+    }
+
+    /// The bytes of the items that wait at the Session for a step ahead of them to end.
+    fn parked_bytes(&self) -> usize {
+        self.parked
+            .iter()
+            .map(|parked| match parked {
+                Parked::StreamItem { payload, .. } => payload.len(),
+                Parked::Report(..)
+                | Parked::Heartbeat(_)
+                | Parked::StreamHalfClose { .. }
+                | Parked::StreamGrant { .. } => 0,
+            })
+            .sum()
     }
 
     /// Whether the frames of some stream that wait for a step ahead of them are as many as may wait.
