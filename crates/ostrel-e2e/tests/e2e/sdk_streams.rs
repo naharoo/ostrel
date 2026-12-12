@@ -46,10 +46,10 @@ async fn next<S: Stream + Unpin>(
     .await
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn each_pattern_completes_through_the_sdk_across_two_nodes() -> Test {
-    let cluster = cluster_serving_contracts(2).await?;
-    let responder = cluster.feed_responder(1, "feeders", 4)?;
+/// A caller on the first node and a Responder on the last of `nodes` nodes, with every pattern completed.
+async fn each_pattern_completes_through_the_sdk(nodes: usize) -> Test {
+    let cluster = cluster_serving_contracts(nodes).await?;
+    let responder = cluster.feed_responder(nodes - 1, "feeders", 4)?;
     let caller = cluster.client(0).await?;
     responder.until_ready(GRACE).await?;
     let feed = FeedClient::new(&caller);
@@ -70,10 +70,23 @@ async fn each_pattern_completes_through_the_sdk_across_two_nodes() -> Test {
 
     let (mut tx, mut answers) = feed.chat().open().await?;
     tx.send(event("one")).await?;
-    assert_eq!(next(&mut answers).await?.expect("an answer")?.status, "ONE");
+    let answer = next(&mut answers)
+        .await?
+        .ok_or("the channel ended before it answered")?;
+    assert_eq!(answer?.status, "ONE");
     tx.close()?;
     assert!(next(&mut answers).await?.is_none());
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_pattern_completes_through_the_sdk_across_two_nodes() -> Test {
+    Box::pin(each_pattern_completes_through_the_sdk(2)).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_pattern_completes_through_the_sdk_across_three_nodes() -> Test {
+    Box::pin(each_pattern_completes_through_the_sdk(3)).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

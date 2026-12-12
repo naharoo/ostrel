@@ -17,7 +17,9 @@ fn a_run_that_names_nothing_measures_every_benchmark_but_storm_in_order() {
             "waiters",
             "herd",
             "connections",
-            "decomposition"
+            "decomposition",
+            "streams",
+            "stream-window"
         ]
     );
 }
@@ -52,7 +54,7 @@ fn a_name_that_is_no_benchmark_is_refused_naming_it_and_the_ones_there_are() {
     );
     assert_eq!(
         refused.to_string(),
-        "`stormy` is not a benchmark: unary, storm, watch, retry, claim, branches, waiters, herd, connections, decomposition"
+        "`stormy` is not a benchmark: unary, storm, watch, retry, claim, branches, waiters, herd, connections, decomposition, streams, stream-window"
     );
 }
 
@@ -69,5 +71,5 @@ fn only_the_capacity_and_cost_benchmarks_run_once() {
         .filter(|name| runs_once(name))
         .collect();
 
-    assert_eq!(once, ["connections", "decomposition"]);
+    assert_eq!(once, ["connections", "decomposition", "stream-window"]);
 }

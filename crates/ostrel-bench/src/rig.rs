@@ -288,7 +288,26 @@ impl Rig {
         group: &str,
         capacity: u32,
     ) -> Result<ResponderProcess, BenchError> {
+        self.responder_serving(group, capacity, false).await
+    }
+
+    /// As [`Rig::responder`], serving the `Feed` ops of the streaming benchmarks too.
+    pub(crate) async fn feed_responder(
+        &self,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, BenchError> {
+        self.responder_serving(group, capacity, true).await
+    }
+
+    async fn responder_serving(
+        &self,
+        group: &str,
+        capacity: u32,
+        feed: bool,
+    ) -> Result<ResponderProcess, BenchError> {
         let responder = match &self.node {
+            Node::Cluster(cluster) if feed => cluster.feed_responder(0, group, capacity)?,
             Node::Cluster(cluster) => cluster.responder(0, group, capacity)?,
             Node::Dev(dev) => ResponderProcess::start(
                 &self.responder_binary,
@@ -302,7 +321,7 @@ impl Rig {
                     shipping: false,
                     broadcast: false,
                     notices: false,
-                    feed: false,
+                    feed,
                     token_endpoint: None,
                     clock_ahead_ms: 0,
                     second_group: None,
@@ -312,6 +331,40 @@ impl Rig {
         };
         responder.until_ready(GRACE * 3).await?;
         Ok(responder)
+    }
+
+    /// How many entries the channel `direction` of the call `call_id` holds in the Backend now, for a rig on Redis.
+    pub(crate) async fn stream_entries(
+        &self,
+        call_id: &str,
+        direction: &str,
+    ) -> Result<Option<u64>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(
+                cluster.redis.stream_entries(call_id, direction).await?,
+            )),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// A field of the hash of the call `call_id` in Redis, for a rig on Redis.
+    pub(crate) async fn call_field(
+        &self,
+        call_id: &str,
+        field: &str,
+    ) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(cluster.redis.call_field(call_id, field).await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// The resident memory of the node now.
+    pub(crate) fn node_resident_bytes(&self) -> Result<u64, BenchError> {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.node_pid()?))?;
+        Ok(ostrel_bench::connections::resident_bytes_of_status(
+            &status,
+        )?)
     }
 }
 

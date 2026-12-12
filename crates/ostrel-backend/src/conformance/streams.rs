@@ -2047,3 +2047,63 @@ pub async fn f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_c
     );
     Ok(())
 }
+
+/// How many items the reader of `f346` grants at a time.
+const SLOW_READER_WINDOW: u64 = 4;
+
+/// How many items the reader of `f346` consumes between two attempts of the writer to fill the window.
+const SLOW_READER_ROUNDS: u64 = 12;
+
+pub async fn f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+    let unbounded_bytes = 1_000_000;
+    backend
+        .grant(&up(&call), SLOW_READER_WINDOW, unbounded_bytes)
+        .await?;
+
+    let mut next = 1;
+    for round in 1..=SLOW_READER_ROUNDS {
+        let mut taken = 0;
+        loop {
+            let answered = backend.append(&up(&call), item(next, "x")).await?;
+            if answered == AppendResult::NoCredit {
+                break;
+            }
+            assert_eq!(
+                answered,
+                AppendResult::Ok,
+                "round {round}: an item within the grant is taken"
+            );
+            next += 1;
+            taken += 1;
+        }
+        assert_eq!(
+            taken,
+            if round == 1 { SLOW_READER_WINDOW } else { 1 },
+            "round {round}: a fast writer fills the room the reader left and no more"
+        );
+        assert_eq!(
+            u64::try_from(read_all(backend, &up(&call)).await?.len()).unwrap_or(u64::MAX),
+            SLOW_READER_WINDOW,
+            "round {round}: the channel holds exactly the window while its reader consumes one item at a time"
+        );
+
+        let consumed = round;
+        backend.read(&up(&call), consumed + 1, 1000).await?;
+        backend
+            .grant(&up(&call), consumed + SLOW_READER_WINDOW, unbounded_bytes)
+            .await?;
+    }
+    assert_eq!(
+        backend.stream_state(&up(&call)).await?.last_seq,
+        SLOW_READER_WINDOW + SLOW_READER_ROUNDS - 1,
+        "the writer sent as many items as the reader made room for"
+    );
+    Ok(())
+}

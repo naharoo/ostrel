@@ -723,3 +723,61 @@ async fn a_paused_call_goes_on_to_the_backend_once_its_pause_ended_and_the_call_
 
     assert!(matches!(answered, Ok(None)), "{answered:?}");
 }
+
+/// Fails every call of one method and passes the others.
+struct FailsOnly(&'static str);
+
+impl Interference for FailsOnly {
+    fn delivers(&self, _event: &Event) -> bool {
+        true
+    }
+
+    fn holds(&self, _method: &'static str) -> bool {
+        false
+    }
+
+    fn fails(&self, method: &'static str) -> bool {
+        method == self.0
+    }
+
+    fn holds_claims(&self, _kind: ExpiryKind) -> bool {
+        false
+    }
+
+    fn lost_claim(&self, _kind: ExpiryKind, _entries: usize) {}
+}
+
+fn node_info() -> NodeInfo {
+    NodeInfo {
+        node_id: NodeId::generate(),
+        version: "1.0.0".to_owned(),
+        started_at: Ts::try_from(1_700_000_000_000_000_i64).expect("a time"),
+    }
+}
+
+#[tokio::test]
+async fn a_call_the_interference_fails_answers_ambiguous_and_the_backend_applies_nothing() {
+    let backend = ChaosBackend::new(Box::new(memory()), Arc::new(FailsOnly("node_heartbeat")));
+
+    let failed = backend
+        .node_heartbeat(&node_info(), Duration::from_secs(15))
+        .await;
+    let known = backend.nodes().await.expect("the Backend answers");
+
+    assert!(
+        matches!(failed, Err(BackendError::Ambiguous { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(known, Vec::new(), "the failed heartbeat reached nothing");
+}
+
+#[tokio::test]
+async fn a_call_of_another_method_than_the_one_the_interference_fails_answers_as_the_backend_does()
+{
+    let backend = ChaosBackend::new(Box::new(memory()), Arc::new(FailsOnly("grant")));
+    let call_id = CallId::generate();
+
+    let answered = backend.call(&call_id).await;
+
+    assert!(matches!(answered, Ok(None)), "{answered:?}");
+}

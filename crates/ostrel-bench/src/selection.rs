@@ -1,7 +1,7 @@
 //! Which benchmarks a run measures.
 
 /// Every benchmark, in the order a run measures them.
-pub const BENCHMARKS: [&str; 10] = [
+pub const BENCHMARKS: [&str; 12] = [
     "unary",
     "storm",
     "watch",
@@ -12,6 +12,8 @@ pub const BENCHMARKS: [&str; 10] = [
     "herd",
     "connections",
     "decomposition",
+    "streams",
+    "stream-window",
 ];
 
 /// A name `--only` gave that is no benchmark.
@@ -60,7 +62,7 @@ pub fn to_run(only: &[String]) -> Vec<&'static str> {
 /// Whether a benchmark measures a capacity or a cost and not a latency, so that it runs once whatever `--runs` says.
 #[must_use]
 pub fn runs_once(name: &str) -> bool {
-    matches!(name, "connections" | "decomposition")
+    matches!(name, "connections" | "decomposition" | "stream-window")
 }
 
 #[cfg(test)]

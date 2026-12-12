@@ -72,9 +72,11 @@ mod rolling_restart;
 mod startup_abort;
 mod stop_grace;
 mod stream_capability;
+mod stream_credit_polls;
 mod stream_ends;
 mod stream_invocation;
 mod stream_items;
+mod stream_opening;
 mod stream_window;
 
 mod sdk_streams;
