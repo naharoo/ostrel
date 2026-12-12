@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use ostrel_backend::types::{StreamDirection, StreamItem, StreamRef};
+pub use ostrel_backend::types::StreamItem;
+use ostrel_backend::types::{StreamDirection, StreamRef};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 

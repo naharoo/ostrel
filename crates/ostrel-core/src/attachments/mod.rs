@@ -38,6 +38,7 @@ use crate::node_clock::{NodeClock, wait_on};
 /// What a watch is built from, for a node whose events do not come from a Backend.
 pub use ostrel_backend::types::{
     CallState as BackendCallState, Event as BackendEvent, EventStream,
+    StreamDirection as BackendStreamDirection, StreamRef as BackendStreamRef,
 };
 
 /// What a party that asked to wait on a call got.

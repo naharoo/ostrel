@@ -1,7 +1,11 @@
 use ostrel_core::admission::AdmittedCall;
-use ostrel_core::attachments::Waiting;
+use ostrel_core::admission::stream_opening::Window;
+use ostrel_core::attachments::{Finished, Waiting};
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::responders::BackendError;
+use ostrel_core::stream_reader::{
+    Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
+};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -13,10 +17,14 @@ use tonic::{Code, Status};
 
 use crate::gateway::accepted_call::{BranchFrames, ProgressFrames};
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
+use crate::gateway::frames::{credits_frame, final_outcome, item_frame};
+use crate::gateway::handed_waits::HandedWait;
 use crate::gateway::invoke::serve;
 use crate::gateway::test_support::{
-    ChannelWrite, FakeNode, admitted_call, authenticated_client, cancel_stopping, within_real_time,
+    CallChanges, ChannelWrite, FakeNode, admitted_call, authenticated_client, cancel_stopping,
+    ok_outcome, within_real_time,
 };
+use crate::gateway::waits::Waits;
 
 /// One streaming `Invoke` after its `Accepted` frame.
 struct Streaming {
@@ -422,4 +430,378 @@ async fn an_item_of_a_caller_does_not_make_the_conversation_read_its_call_again(
         2,
         "the call was read when the stream opened and once more as its loop began, and by no item after"
     );
+}
+
+fn entry(seq: u64, payload: &'static str) -> StreamItem {
+    StreamItem::Item {
+        seq,
+        payload: payload.into(),
+    }
+}
+
+fn batch(entries: Vec<StreamItem>, more: bool) -> Batch {
+    Batch {
+        entries,
+        more,
+        gap: false,
+    }
+}
+
+/// A streaming call whose node hands the poll of its streams to the test, with the handle that wakes it.
+struct Forwarding {
+    node: FakeNode,
+    polls: HandedWait,
+    changes: CallChanges,
+    call_id: CallId,
+    streaming: Streaming,
+}
+
+const WINDOW: Window = Window {
+    items: 4,
+    bytes: 100,
+};
+
+async fn forwarding(pattern: ExchangePattern) -> Forwarding {
+    let polls = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        stream_poll: polls.wait(),
+        ..Waits::on_runtime()
+    });
+    let call_id = CallId::generate();
+    let changes = node.will_watch(call_id);
+    let call = AdmittedCall {
+        up_window: Some(WINDOW),
+        ..call_of(pattern, call_id)
+    };
+    let streaming = streaming(&node, call).await;
+    Forwarding {
+        node,
+        polls,
+        changes,
+        call_id,
+        streaming,
+    }
+}
+
+impl Forwarding {
+    /// The frame after the ones read, which must be an item.
+    async fn next_item(&mut self) -> (u64, Vec<u8>) {
+        let frame = self
+            .streaming
+            .next()
+            .await
+            .expect("a frame")
+            .expect("not a status");
+        match frame.frame {
+            Some(Frame::Item(item)) => (item.seq, item.payload),
+            other => panic!("expected an item, got {other:?}"),
+        }
+    }
+
+    /// Resolves once the conversation has handled every frame the caller sent before it, as it reads them one at a
+    /// time: the caller sends an item, which every call that takes items writes.
+    async fn until_the_items_of_the_caller_are_read(&mut self) {
+        self.streaming.item(2, "marker").await;
+        self.node.until_writes(1).await;
+    }
+
+    /// The same, for a call that takes credits and no items.
+    async fn until_the_credits_of_the_caller_are_read(&mut self) {
+        self.streaming
+            .send(invoke_client_frame::Frame::Credits(Credits {
+                items: 1,
+                bytes: 1,
+            }))
+            .await;
+        self.node.until_writes(1).await;
+    }
+}
+
+#[tokio::test]
+async fn an_item_the_responder_wrote_is_sent_to_the_caller_when_the_stream_is_woken() {
+    let mut call = forwarding(ExchangePattern::RequestStream).await;
+    call.node.until_reads(1).await;
+    call.node
+        .will_read(batch(vec![entry(1, "a"), entry(2, "b")], false));
+
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(call.next_item().await, (1, b"a".to_vec()));
+    assert_eq!(call.next_item().await, (2, b"b".to_vec()));
+    assert_eq!(
+        call.node.asked().read[0],
+        ChannelReader::down(call.call_id),
+        "the reader starts at the first entry of down"
+    );
+}
+
+#[tokio::test]
+async fn an_item_the_responder_wrote_is_sent_to_the_caller_when_the_poll_comes_due() {
+    let mut call = forwarding(ExchangePattern::RequestStream).await;
+    call.node.until_reads(1).await;
+    call.polls.asked_at_least(1).await;
+    call.node.will_read(batch(vec![entry(1, "a")], false));
+
+    call.polls.end(0);
+
+    assert_eq!(call.next_item().await, (1, b"a".to_vec()));
+    assert_eq!(
+        call.polls.asked_at_least(2).await,
+        vec![Duration::from_millis(200), Duration::from_millis(200)],
+        "the poll is armed again after each read, for the interval of a stream poll"
+    );
+    assert_eq!(call.polls.instances(), vec![call.call_id.to_string(); 1]);
+}
+
+#[tokio::test]
+async fn a_read_that_filled_the_batch_is_followed_by_another_at_once() {
+    let mut call = forwarding(ExchangePattern::RequestStream).await;
+    call.node.until_reads(1).await;
+    call.node.will_read(batch(vec![entry(1, "a")], true));
+    call.node.will_read(batch(vec![entry(2, "b")], false));
+
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(call.next_item().await, (1, b"a".to_vec()));
+    assert_eq!(call.next_item().await, (2, b"b".to_vec()));
+    call.node.until_reads(3).await;
+}
+
+#[tokio::test]
+async fn a_read_the_backend_failed_leaves_the_stream_to_its_next_wake() {
+    let mut call = forwarding(ExchangePattern::RequestStream).await;
+    call.node.until_reads(1).await;
+    call.node.will_fail_a_read();
+    call.node.will_read(batch(vec![entry(1, "a")], false));
+
+    call.changes.stream_active(call.call_id);
+    call.node.until_reads(2).await;
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(call.next_item().await, (1, b"a".to_vec()));
+}
+
+#[tokio::test]
+async fn the_end_marker_is_not_a_frame_and_ends_the_polling_of_a_stream_that_waits_for_no_credit() {
+    let mut call = forwarding(ExchangePattern::RequestStream).await;
+    call.node.until_reads(1).await;
+    call.polls.asked_at_least(1).await;
+    call.node.will_read(batch(
+        vec![entry(1, "a"), StreamItem::End { seq: 2 }],
+        false,
+    ));
+
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(call.next_item().await, (1, b"a".to_vec()));
+    call.streaming
+        .send(invoke_client_frame::Frame::Credits(Credits {
+            items: 1,
+            bytes: 1,
+        }))
+        .await;
+    call.node.until_writes(1).await;
+    assert_eq!(
+        call.polls.durations().len(),
+        1,
+        "no poll was armed once the end marker was forwarded: the first sleep is the one before it"
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_read_past_a_gap() {
+    let mut call = forwarding(ExchangePattern::RequestStream).await;
+    call.node.until_reads(1).await;
+    call.node.will_read(Batch {
+        entries: vec![entry(1, "a")],
+        more: false,
+        gap: true,
+    });
+
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(call.next_item().await, (1, b"a".to_vec()));
+    call.streaming
+        .send(invoke_client_frame::Frame::Credits(Credits {
+            items: 1,
+            bytes: 1,
+        }))
+        .await;
+    call.node.until_writes(1).await;
+    call.changes.stream_active(call.call_id);
+    call.streaming
+        .send(invoke_client_frame::Frame::Credits(Credits {
+            items: 1,
+            bytes: 1,
+        }))
+        .await;
+    call.node.until_writes(2).await;
+    assert_eq!(
+        call.node.asked().read.len(),
+        2,
+        "the initial read and the read that found the gap"
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_has_no_down_channel_reads_nothing() {
+    let mut call = forwarding(ExchangePattern::StreamRequest).await;
+    call.node.until_tells(1).await;
+    call.changes.stream_active(call.call_id);
+    call.node.until_tells(2).await;
+
+    call.until_the_items_of_the_caller_are_read().await;
+
+    assert_eq!(
+        call.node.asked().read,
+        [],
+        "the wake was handled: it asked for the grant a second time"
+    );
+}
+
+#[tokio::test]
+async fn the_credits_the_responder_granted_are_told_to_the_caller_on_a_wake() {
+    for pattern in [ExchangePattern::StreamRequest, ExchangePattern::Channel] {
+        let mut call = forwarding(pattern).await;
+        call.node.until_tells(1).await;
+        call.node.will_tell(Forward {
+            credits: Some(ToldCredits {
+                items: 2,
+                bytes: 30,
+            }),
+            blocked: false,
+        });
+
+        call.changes.stream_active(call.call_id);
+
+        let frame = call
+            .streaming
+            .next()
+            .await
+            .expect("a frame")
+            .expect("not a status");
+        assert_eq!(frame, credits_frame(2, 30), "{pattern:?}");
+        assert_eq!(
+            call.node.asked().told[0],
+            CreditForwarder::up(call.call_id, 4, 100),
+            "{pattern:?}: the caller was told the window of up to begin with"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_has_no_up_channel_tells_no_credits() {
+    let mut call = forwarding(ExchangePattern::RequestStream).await;
+    call.node.until_reads(1).await;
+    call.changes.stream_active(call.call_id);
+    call.node.until_reads(2).await;
+
+    call.until_the_credits_of_the_caller_are_read().await;
+
+    assert_eq!(
+        call.node.asked().told,
+        [],
+        "the wake was handled: it read the channel a second time"
+    );
+}
+
+#[tokio::test]
+async fn a_caller_with_credit_left_is_told_nothing_on_a_poll() {
+    let call = forwarding(ExchangePattern::Channel).await;
+    call.node.until_tells(1).await;
+    call.polls.asked_at_least(1).await;
+
+    call.polls.end(0);
+    call.polls.asked_at_least(2).await;
+
+    assert_eq!(call.node.asked().read.len(), 2, "the poll read the channel");
+    assert_eq!(
+        call.node.asked().told.len(),
+        1,
+        "and asked nothing of the grant"
+    );
+}
+
+#[tokio::test]
+async fn a_caller_that_used_all_its_credit_has_its_grant_read_on_every_poll() {
+    let mut call = forwarding(ExchangePattern::Channel).await;
+    call.node.will_tell(Forward {
+        credits: None,
+        blocked: true,
+    });
+    call.node.until_tells(1).await;
+    call.polls.asked_at_least(1).await;
+    call.node.will_tell(Forward {
+        credits: Some(ToldCredits { items: 1, bytes: 0 }),
+        blocked: false,
+    });
+
+    call.polls.end(0);
+
+    let frame = call
+        .streaming
+        .next()
+        .await
+        .expect("a frame")
+        .expect("not a status");
+    assert_eq!(frame, credits_frame(1, 0));
+    assert_eq!(call.node.asked().told.len(), 2);
+}
+
+#[tokio::test]
+async fn the_items_the_responder_wrote_before_its_result_are_sent_before_the_final_frame() {
+    let polls = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        stream_poll: polls.wait(),
+        ..Waits::on_runtime()
+    });
+    let call_id = CallId::generate();
+    node.will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(3_600),
+    }));
+    node.will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "done".into(),
+        branches: Vec::new(),
+    })));
+    let changes = node.will_watch(call_id);
+    node.will_read(batch(vec![], false));
+    node.will_read(batch(vec![entry(1, "last")], false));
+    node.will_admit(Ok(call_of(ExchangePattern::RequestStream, call_id)));
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    client
+        .send(frame(invoke_client_frame::Frame::Header(CallHeader {
+            op: "acme.orders.v1.Orders/Create".to_owned(),
+            ..CallHeader::default()
+        })))
+        .await
+        .expect("the conversation reads");
+    let mut server = serve(
+        &node.service(),
+        authenticated_client().await,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
+        StreamsCapability::Listed,
+        Box::pin(frames),
+    )
+    .await
+    .expect("the invoke was accepted");
+    let _accepted = within_real_time("accepted", next_frame(&mut server)).await;
+    node.until_reads(1).await;
+
+    changes.changed(call_id);
+
+    let item = within_real_time("the item", next_frame(&mut server)).await;
+    let last = within_real_time("the final", next_frame(&mut server)).await;
+    assert_eq!(
+        (
+            item.map(|frame| frame.expect("not a status")),
+            last.map(|frame| frame.expect("not a status"))
+        ),
+        (
+            Some(item_frame(1, b"last".to_vec())),
+            Some(final_outcome(ok_outcome(), b"done"))
+        )
+    );
+    drop(client);
 }

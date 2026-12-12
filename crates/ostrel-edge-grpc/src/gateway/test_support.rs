@@ -2338,6 +2338,18 @@ pub(crate) struct CallChanges(
 );
 
 impl CallChanges {
+    /// An entry was taken into a stream channel of the call.
+    pub(crate) fn stream_active(&self, call_id: CallId) {
+        self.0
+            .send(ostrel_core::attachments::BackendEvent::StreamActivity {
+                stream: ostrel_core::attachments::BackendStreamRef {
+                    call_id,
+                    direction: ostrel_core::attachments::BackendStreamDirection::Down,
+                },
+            })
+            .expect("the party is still watching");
+    }
+
     pub(crate) fn changed(&self, call_id: CallId) {
         self.0
             .send(ostrel_core::attachments::BackendEvent::CallChanged {
