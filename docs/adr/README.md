@@ -259,3 +259,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0241](0241-the-backend-names-the-streaming-calls-of-a-node-and-a-call-leaves-every-node-in-the-step-that-ends-it.md) | The Backend names the streaming calls of a node, and a call leaves every node in the step that ends it | Accepted |
 | [0242](0242-the-backend-ends-a-stream-idle-or-interrupted-as-a-call-ending-with-a-reason-and-the-idle-end-is-stale-once-an-item-moved-its-entry.md) | The Backend ends a stream idle or interrupted as a call ending with a reason, and the idle end is stale once an item moved its entry | Accepted |
 | [0243](0243-the-claim-of-a-streaming-call-arms-its-idle-entry.md) | The claim of a streaming call arms its idle entry | Accepted |
+| [0245](0245-a-streaming-call-is-admitted-with-its-channels-open-and-its-invocation-is-told-from-them.md) | A streaming call is admitted with its channels open, and its invocation is told from them | Accepted |

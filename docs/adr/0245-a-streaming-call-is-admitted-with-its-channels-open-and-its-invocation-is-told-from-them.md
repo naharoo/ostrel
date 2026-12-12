@@ -1,0 +1,32 @@
+# 0245. A streaming call is admitted with its channels open, and its invocation is told from them
+
+- Status: Accepted
+- Date: 2026-12-12
+
+## Context
+
+[§16](../spec/16-streaming.md) and [§23](../spec/23-edge-grpc.md) say what a streaming call's channels hold and what its `Invocation` carries, and [ADR 0234](0234-the-call-header-payload-is-item-1-of-up-and-counts-against-its-grant-and-a-streaming-op-needs-a-window.md) and [ADR 0235](0235-the-initial-grant-has-a-byte-side-and-bytes-are-always-part-of-a-grant.md) settle the first item and the initial grant. The Backend of [ADR 0240](0240-a-stream-channel-keeps-its-accounting-with-its-call-and-an-append-is-judged-in-one-order.md) starts every channel with a grant of nothing, so something must grant `up` and `down` and take the first item before a Responder can use them, and the specs leave open who, in which order, what a header payload is for each pattern, how a Responder reads the first item, and what happens when a step fails or the node that admitted the call dies between steps.
+
+## Decision
+
+1. **The admitting node opens the channels, after the Backend admitted the call and before it dispatches it.** It grants `up` the policy's window (`window_items` items, `window_bytes` bytes) for a stream-request and a channel, grants `down` the window lowered by what the caller states (ADR 0235) for a request-stream and a channel, in that order, and then appends the header payload as item 1 of `up` where there is one. A call that has no channel is not touched. Opening happens in the admission path, so a retried admission never repeats it: a call exists once.
+2. **The header payload is read by the pattern.** For a request-stream it is the request: it must be there (`REJECTED/INVALID_ARGUMENT` otherwise), is limited by `max_request_bytes` like any request, and the call record keeps it. For a stream-request and a channel it is item 1 or nothing: it may be absent; it is limited by the smaller of `max_item_bytes` and `window_bytes` (an item larger than the window can never be granted, so it is refused at admission as `REJECTED/PAYLOAD_TOO_LARGE`, as an item over `max_item_bytes` is), it is always decoded against the op's request type whatever `validate_items` says, because the admission rules of the op read it (the rules of its message are checked only where the op validates its items), and the call record does not keep it: the channel does. An absent payload leaves an empty message of the request type for the rules that read the request.
+3. **A failed opening ends the admission, and the call is never delivered half open.** A step the Backend fails or does not confirm ends the admission with the outcome of an admission the Backend did not confirm, and the node dispatches nothing; a step that answers other than taken (which the limits above make impossible for the first item) is the Backend contradicting itself. The call stays admitted, and the reaper of its `Dispatch` watchdog may dispatch it: its invocation is then not delivered, because a Responder is told of a streaming call only when each channel it has was granted (item 5), so the attempt ends with its lease like any attempt whose invocation a node cannot read.
+4. **`Invocation.initial_credits` and `initial_credit_bytes` are the grant of `down` as the Backend holds it** when the invocation is claimed (nothing has been written to `down` yet, so the grant is the initial grant), and zero for a stream-request, which has no `down`. `Invocation.stream` is the stream block of the policy snapshot the call was admitted under, with no limit on the number of items written as 0.
+5. **`Invocation.payload` is the request of a request-stream, and item 1 of `up` for a stream-request and a channel** where the caller took one: the node reads it from the channel when it delivers the invocation, from the first entry of `up` when that entry is an item, and leaves the payload unset otherwise, so a header without a payload leaves item 1 to the first `Item` frame, and an empty first item is a payload of no bytes. A Responder that reads item 1 from the invocation reads `up` from item 2. Reading the channel and not the record gives a payload one source and no flag to say whether it exists.
+6. **A node tells a Responder of a streaming call only when it can read the call.** The invocation is not sent, and logged, when the record is missing or holds no stream policy, a channel the pattern has was never granted, or a read of the Backend failed; the attempt ends with its lease.
+7. **The gate is lifted, not the advertisement.** A caller or a Responder that lists `streams` is served the streaming ops; one that does not lists them keeps the refusal of ADR 0237 unchanged. `Welcome.capabilities` does not list `streams` until the stages that follow (items both ways, credits, half-close and every end) serve a stream to its end, because a client that sees the capability expects the stream to complete.
+
+## Consequences
+
+- A streaming call now reaches a Responder with everything its SDK needs to start; nothing yet carries an item after the first, a credit, a half-close or an end, so the call waits for its idle timeout or its deadline.
+- Item 1 is paid for out of the grant of `up` by the same `append` every later item uses, so the writer of the following stage starts at seq 2 (or 1 where the header had no payload) with no special case.
+- A node that dies between the admission and the end of the opening leaves a call no Responder is told of; the reaper of the dead caller's node interrupts it with the `NodeLease` handler of the stage that follows.
+- `stream.max_items` of 0 is carried as 0, which the wire reads as no limit: [DEFERRED.md](../DEFERRED.md) records it.
+
+## Alternatives considered
+
+- *Granting at `claim` time, by the node that claims.* Rejected: the claim path is the hot path of unary calls, the node that claims does not know what the caller stated, and the first item would have to wait in the record.
+- *Granting inside `admit` in the Backend.* Rejected: it would make the adapters read the policy and the caller's credits, which are the node's rules ([§19.1](../spec/19-backend-abstraction.md)).
+- *Keeping the header payload in the call record and in `up`.* Rejected: two copies, and a record that cannot tell an absent item from an empty one.
+- *Validating the first item only where `validate_items` is true.* Rejected: the call authorisation reads the request, and an item the node cannot decode would be judged as an empty message.
