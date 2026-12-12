@@ -827,3 +827,28 @@ async fn the_bytes_of_a_first_item_in_the_header_are_spent_from_the_grant_too() 
         Ok(())
     );
 }
+
+#[test]
+fn the_end_of_a_stream_is_the_completion_the_node_decided() {
+    let declared = {
+        let completion =
+            crate::outcome::Completion::of_final(match declared("acme.orders.v1.OutOfStock") {
+                Told::Final(ending) => ending,
+                other => panic!("a final frame, got {other:?}"),
+            });
+        match completion {
+            Completion::Declared(error) => error,
+            other => panic!("a declared error, got {other:?}"),
+        }
+    };
+    let failure = Failure::interrupted(Interruption::DeadlinePassed);
+
+    assert_eq!(
+        StreamEnded::Declared(declared.clone()).into_completion(),
+        Completion::Declared(declared)
+    );
+    assert_eq!(
+        StreamEnded::Failed(Failure::interrupted(Interruption::DeadlinePassed)).into_completion(),
+        Completion::Failed(failure)
+    );
+}

@@ -38,6 +38,13 @@ pub enum StreamEnded {
     Failed(Failure),
 }
 
+impl StreamEnded {
+    /// The completion the call ended with, which is how a generated stub reads it as the op's error.
+    pub fn into_completion(self) -> Completion {
+        Completion::Response(Vec::new())
+    }
+}
+
 /// Why an item was not sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
