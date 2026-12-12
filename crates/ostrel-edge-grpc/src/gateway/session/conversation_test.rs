@@ -4905,6 +4905,29 @@ async fn an_item_of_a_responder_that_does_not_decode_ends_the_call_invalid_respo
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_grant_the_backend_failed_does_not_close_the_session_and_its_streams_go_on() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+    node.will_refuse_a_write(WriteRefused::Backend(BackendError::Internal {
+        source: "the Backend is down".into(),
+    }));
+
+    session.send(stream_credits(call_id, 1, 10)).await;
+    session.send(stream_credits(call_id, 2, 10)).await;
+    session
+        .send(stream_item(call_id, 1, "after the failed grant"))
+        .await;
+    node.until_writes(3).await;
+
+    assert_eq!(
+        node.asked().written[2],
+        down_item(call_id, 1, "after the failed grant"),
+        "the Session went on reading frames after the grant failed"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn what_a_responder_sends_for_a_stream_after_it_broke_the_policy_is_dropped() {
     let node = FakeNode::new();
     let call_id = CallId::generate();
@@ -5059,5 +5082,48 @@ async fn one_item_larger_than_the_bound_does_not_wedge_the_session() {
             expires_at: Some(Timestamp::from(session_token().expires_at())),
         })),
         "the oversized item is in flight, not parked, so the marker is read"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_steps_in_every_stream_slot_leave_all_the_slots_of_results_to_results() {
+    let node = FakeNode::new();
+    for _ in 0..STEPS_IN_FLIGHT {
+        node.will_complete(Ok(()));
+    }
+    let streams: Vec<CallId> = (0..STREAM_STEPS_IN_FLIGHT)
+        .map(|_| CallId::generate())
+        .collect();
+    let calls: Vec<(CallId, ExchangePattern)> = streams
+        .iter()
+        .map(|call_id| (*call_id, ExchangePattern::Channel))
+        .collect();
+    let session = streaming_session(&node, &calls).await;
+    let _writes = node.will_hold_the_writes();
+    let _completions = node.will_hold_the_completions();
+    for call_id in &streams {
+        session.send(stream_item(*call_id, 1, "held")).await;
+    }
+    node.until_writes(STREAM_STEPS_IN_FLIGHT).await;
+
+    for _ in 0..STEPS_IN_FLIGHT {
+        session
+            .send(session_frame_of_result(
+                &attempt_of(CallId::generate()),
+                b"done".to_vec(),
+            ))
+            .await;
+    }
+
+    until_results_are_being_recorded(&node, STEPS_IN_FLIGHT).await;
+    until_the_session_waits().await;
+    let (completed, written) = {
+        let asked = node.asked();
+        (asked.completed.len(), asked.written.len())
+    };
+    assert_eq!(
+        (completed, written),
+        (STEPS_IN_FLIGHT, STREAM_STEPS_IN_FLIGHT),
+        "every slot of the results is taken beside every slot of the streams: neither counts against the other"
     );
 }

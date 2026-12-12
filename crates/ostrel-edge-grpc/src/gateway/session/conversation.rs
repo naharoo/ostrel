@@ -675,7 +675,13 @@ async fn book_done(
             booked_write(service, written, &attempt, sink).await
         }
         Done::StreamGrant(attempt, _grants, granted) => {
-            booked_write(service, granted, &attempt, sink).await
+            if let Err(failed) = granted {
+                CallLogContext::of(attempt.call_id)
+                    .attempt(attempt.attempt)
+                    .span()
+                    .in_scope(|| tracing::warn!(reason = %failed, "credits a responder granted could not be granted; the next credits carry them"));
+            }
+            Booked::Go
         }
         Done::StreamPass(attempt, _forward, passed) => {
             for entry in passed.entries {

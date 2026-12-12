@@ -355,7 +355,12 @@ async fn a_half_close_the_channel_refuses_fails_the_stream_too() {
     );
 }
 
-#[tokio::test]
+/// Resolves once every task of the runtime is idle: on a paused clock the next instant is reached only then.
+async fn until_the_conversation_waits() {
+    tokio::time::sleep(Duration::from_nanos(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_writes_of_a_caller_are_one_at_a_time_and_in_the_order_it_sent_them() {
     let node = FakeNode::new();
     let call_id = CallId::generate();
@@ -368,8 +373,20 @@ async fn the_writes_of_a_caller_are_one_at_a_time_and_in_the_order_it_sent_them(
         .send(invoke_client_frame::Frame::HalfClose(HalfClose { seq: 4 }))
         .await;
     node.until_writes(1).await;
+    until_the_conversation_waits().await;
+    assert_eq!(
+        node.asked().written,
+        [item_write(call_id, 2, "first")],
+        "the second item waits for the answer of the first"
+    );
     gate.open_one();
     node.until_writes(2).await;
+    until_the_conversation_waits().await;
+    assert_eq!(
+        node.asked().written.len(),
+        2,
+        "the half-close waits for the second item"
+    );
     gate.open_one();
     node.until_writes(3).await;
     gate.open_one();
@@ -388,7 +405,7 @@ async fn the_writes_of_a_caller_are_one_at_a_time_and_in_the_order_it_sent_them(
     assert_eq!(node.asked().overlapped_writes, 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cancel_after_an_item_is_asked_after_the_item_was_written() {
     let node = FakeNode::new();
     let call_id = CallId::generate();
@@ -403,6 +420,7 @@ async fn a_cancel_after_an_item_is_asked_after_the_item_was_written() {
         }))
         .await;
     node.until_writes(1).await;
+    until_the_conversation_waits().await;
     assert!(
         node.asked().cancelled.is_empty(),
         "the conversation reads no frame while the item it read is being written"
@@ -1181,4 +1199,193 @@ async fn the_items_of_a_caller_that_the_policy_allows_are_written_and_counted() 
         1,
         "a 7 byte item is at the limit"
     );
+}
+
+fn backend_down() -> WriteRefused {
+    WriteRefused::Backend(BackendError::Internal {
+        source: "the Backend is down".into(),
+    })
+}
+
+#[tokio::test]
+async fn a_grant_the_backend_failed_does_not_end_the_stream_and_the_next_credits_are_granted() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let streaming = streaming(&node, call_of(ExchangePattern::Channel, call_id)).await;
+    node.will_refuse_a_write(backend_down());
+    let credits = |items| invoke_client_frame::Frame::Credits(Credits { items, bytes: 10 });
+
+    streaming.send(credits(1)).await;
+    node.until_writes(1).await;
+    streaming.send(credits(2)).await;
+    streaming.item(2, "after the failed grant").await;
+    node.until_writes(3).await;
+
+    assert_eq!(node.asked().written.len(), 3);
+    assert_eq!(
+        node.asked().written[2],
+        item_write(call_id, 2, "after the failed grant"),
+        "the stream went on reading frames after the grant failed"
+    );
+}
+
+/// A request-stream call whose first read finds nothing and whose second read, the drain before its `Final`, is
+/// `drain`, after the watch announced a change. What the stream sent after `Accepted`, up to its end.
+async fn frames_of_a_call_answered_with_a_drain(
+    drain: impl FnOnce(&FakeNode),
+) -> Vec<Result<InvokeServerFrame, Status>> {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    for _ in 0..2 {
+        node.will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(3_600),
+        }));
+    }
+    node.will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "done".into(),
+        branches: Vec::new(),
+    })));
+    let changes = node.will_watch(call_id);
+    node.will_read(batch(vec![], false));
+    drain(&node);
+    node.will_admit(Ok(call_of(ExchangePattern::RequestStream, call_id)));
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    client
+        .send(frame(invoke_client_frame::Frame::Header(CallHeader {
+            op: "acme.orders.v1.Orders/Create".to_owned(),
+            ..CallHeader::default()
+        })))
+        .await
+        .expect("the conversation reads");
+    let mut server = serve(
+        &node.service(),
+        authenticated_client().await,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
+        StreamsCapability::Listed,
+        Box::pin(frames),
+    )
+    .await
+    .expect("the invoke was accepted");
+    let _accepted = within_real_time("accepted", next_frame(&mut server)).await;
+    node.until_reads(1).await;
+    changes.changed(call_id);
+    let mut seen = Vec::new();
+    while let Some(next) = within_real_time("the end of the stream", next_frame(&mut server)).await
+    {
+        seen.push(next);
+    }
+    drop(client);
+    seen
+}
+
+#[tokio::test]
+async fn a_drain_whose_read_failed_is_never_followed_by_a_final_frame() {
+    let seen = frames_of_a_call_answered_with_a_drain(|node| {
+        node.will_fail_a_read();
+    })
+    .await;
+
+    let [Err(status)] = seen.as_slice() else {
+        panic!("expected the status alone, got {seen:?}");
+    };
+    assert_eq!(status.code(), Code::Unavailable);
+    assert_eq!(
+        status.message(),
+        "not every item the Responder sent could be forwarded"
+    );
+}
+
+#[tokio::test]
+async fn a_drain_that_found_a_gap_is_never_followed_by_a_final_frame() {
+    let seen = frames_of_a_call_answered_with_a_drain(|node| {
+        node.will_read(Batch {
+            entries: vec![entry(1, "before the gap")],
+            more: false,
+            gap: true,
+        });
+    })
+    .await;
+
+    let [Ok(item), Err(status)] = seen.as_slice() else {
+        panic!("expected the item and a status, got {seen:?}");
+    };
+    assert_eq!(item, &item_frame(1, b"before the gap".to_vec()));
+    assert_eq!(status.code(), Code::Unavailable);
+}
+
+#[tokio::test]
+async fn a_drain_that_read_to_the_end_of_the_channel_is_followed_by_the_final_frame() {
+    let seen = frames_of_a_call_answered_with_a_drain(|node| {
+        node.will_read(batch(vec![], false));
+    })
+    .await;
+
+    assert_eq!(
+        seen.into_iter()
+            .map(|frame| frame.expect("not a status"))
+            .collect::<Vec<_>>(),
+        [final_outcome(ok_outcome(), b"done")]
+    );
+}
+
+#[tokio::test]
+async fn a_gap_found_before_the_call_was_answered_is_never_followed_by_a_final_frame() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(3_600),
+    }));
+    node.will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(3_600),
+    }));
+    node.will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "done".into(),
+        branches: Vec::new(),
+    })));
+    let changes = node.will_watch(call_id);
+    node.will_read(batch(vec![], false));
+    node.will_read(Batch {
+        entries: vec![entry(1, "before the gap")],
+        more: false,
+        gap: true,
+    });
+    node.will_admit(Ok(call_of(ExchangePattern::RequestStream, call_id)));
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    client
+        .send(frame(invoke_client_frame::Frame::Header(CallHeader {
+            op: "acme.orders.v1.Orders/Create".to_owned(),
+            ..CallHeader::default()
+        })))
+        .await
+        .expect("the conversation reads");
+    let mut server = serve(
+        &node.service(),
+        authenticated_client().await,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
+        StreamsCapability::Listed,
+        Box::pin(frames),
+    )
+    .await
+    .expect("the invoke was accepted");
+    let _accepted = within_real_time("accepted", next_frame(&mut server)).await;
+    node.until_reads(1).await;
+    changes.stream_active(call_id);
+    let item = within_real_time("the item", next_frame(&mut server)).await;
+    node.until_reads(2).await;
+    changes.changed(call_id);
+    let end = within_real_time("the end", next_frame(&mut server)).await;
+    let after = within_real_time("nothing more", next_frame(&mut server)).await;
+
+    assert_eq!(
+        item.expect("a frame").expect("not a status"),
+        item_frame(1, b"before the gap".to_vec())
+    );
+    let status = end.expect("a status").expect_err("the stream failed");
+    assert_eq!(status.code(), Code::Unavailable);
+    assert!(after.is_none());
+    drop(client);
 }

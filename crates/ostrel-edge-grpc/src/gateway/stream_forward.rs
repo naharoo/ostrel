@@ -32,6 +32,9 @@ pub(crate) struct Passed {
     pub(crate) entries: Vec<StreamItem>,
     /// What the grant grew by since the client was told.
     pub(crate) credits: Option<Credits>,
+    /// Whether the pass could not read to the end of what the channel holds: a read failed, or the channel holds a
+    /// gap. Entries after that point were not forwarded.
+    pub(crate) incomplete: bool,
 }
 
 /// The reading of the channel a client receives on and the credits of the channel it sends on, kept between
@@ -40,6 +43,8 @@ pub(crate) struct Passed {
 pub(crate) struct StreamForward {
     /// Reads until the end marker was found or the channel was found with a gap.
     reader: Option<ChannelReader>,
+    /// Whether the channel was found with a gap, so that what follows it is never forwarded.
+    broken: bool,
     told: Option<CreditForwarder>,
     /// Whether the client has used all the credit it was told, which is when the grant is read at each poll.
     blocked: bool,
@@ -49,6 +54,7 @@ impl StreamForward {
     pub(crate) fn new(reader: Option<ChannelReader>, told: Option<CreditForwarder>) -> Self {
         Self {
             reader,
+            broken: false,
             told,
             blocked: false,
         }
@@ -70,12 +76,16 @@ impl StreamForward {
         cause: Cause,
     ) -> (Self, Passed) {
         let mut passed = Passed::default();
-        self.read_entries(&read, &mut passed).await;
+        passed.incomplete = !self.read_entries(&read, &mut passed).await;
         self.read_credits(&tell, cause, &mut passed).await;
         (self, passed)
     }
 
-    async fn read_entries(&mut self, read: &ReadStream, passed: &mut Passed) {
+    /// Whether the reading went as far as the channel holds, which is also true of a stream with no reader.
+    async fn read_entries(&mut self, read: &ReadStream, passed: &mut Passed) -> bool {
+        if self.broken {
+            return false;
+        }
         while let Some(reader) = self.reader.take() {
             let (reader, found) = read(reader).await;
             let batch = match found {
@@ -83,7 +93,7 @@ impl StreamForward {
                 Err(failed) => {
                     tracing::warn!(reason = %failed, "the entries a client wrote could not be read; the next wake reads them");
                     self.reader = Some(reader);
-                    return;
+                    return false;
                 }
             };
             let ended = batch
@@ -95,15 +105,17 @@ impl StreamForward {
                 tracing::error!(
                     "a channel holds a gap; nothing past it is forwarded to the client that receives it"
                 );
-                return;
+                self.broken = true;
+                return false;
             }
             if !ended {
                 self.reader = Some(reader);
             }
             if !batch.more {
-                return;
+                return true;
             }
         }
+        true
     }
 
     async fn read_credits(&mut self, tell: &TellCredits, cause: Cause, passed: &mut Passed) {

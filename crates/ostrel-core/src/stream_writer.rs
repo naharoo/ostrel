@@ -80,6 +80,8 @@ struct GrantTotal {
 pub struct ChannelGrants {
     stream: StreamRef,
     total: Option<GrantTotal>,
+    /// Credits asked for that no grant carries yet, because the Backend's total could not be read.
+    pending: GrantTotal,
 }
 
 impl ChannelGrants {
@@ -87,6 +89,7 @@ impl ChannelGrants {
         Self {
             stream: StreamRef { call_id, direction },
             total: None,
+            pending: GrantTotal { items: 0, bytes: 0 },
         }
     }
 
@@ -102,14 +105,19 @@ impl ChannelGrants {
 
     /// Adds `items` and `bytes` to the total and grants the whole total. The total is the Backend's grant at the
     /// first frame that adds something, and the node's own after, so a grant that failed is part of the total
-    /// the next one grants.
+    /// the next one grants. Credits whose total could not be read stay pending and are in the next grant, which
+    /// a frame of nothing makes too.
     pub async fn add(
         &mut self,
         backend: &dyn Backend,
         items: u32,
         bytes: u64,
     ) -> Result<(), BackendError> {
-        if items == 0 && bytes == 0 {
+        self.pending = GrantTotal {
+            items: self.pending.items.saturating_add(u64::from(items)),
+            bytes: self.pending.bytes.saturating_add(bytes),
+        };
+        if self.pending.items == 0 && self.pending.bytes == 0 {
             return Ok(());
         }
         let held = if let Some(total) = self.total {
@@ -122,10 +130,11 @@ impl ChannelGrants {
             }
         };
         let total = GrantTotal {
-            items: held.items.saturating_add(u64::from(items)),
-            bytes: held.bytes.saturating_add(bytes),
+            items: held.items.saturating_add(self.pending.items),
+            bytes: held.bytes.saturating_add(self.pending.bytes),
         };
         self.total = Some(total);
+        self.pending = GrantTotal { items: 0, bytes: 0 };
         backend.grant(&self.stream, total.items, total.bytes).await
     }
 }

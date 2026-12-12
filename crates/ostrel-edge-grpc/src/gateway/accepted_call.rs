@@ -13,13 +13,16 @@ use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
 use tonic::Status;
 
 use crate::gateway::GatewayService;
-use crate::gateway::caller_stream::{CallerStream, StreamFrame, Takes};
+use crate::gateway::caller_stream::{CallerStream, Drained, StreamFrame, Takes};
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::frames::{
     branch_frame, final_outcome, finished_frame, keepalive, moved, progress_frame,
 };
 use crate::gateway::status::{ProtocolViolation, refused_write};
 use crate::gateway::stream_forward::Cause;
+
+/// What a caller is told when the items its Responder wrote could not all be read before the call ended.
+const ITEMS_NOT_FORWARDED: &str = "not every item the Responder sent could be forwarded";
 
 /// What a client frame of an accepted call asks for. A request-response call takes no others.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,7 +359,14 @@ async fn read(
     match waiting {
         Waiting::Answered(finished) => {
             if let Some(stream) = stream {
-                let _open = stream.drain(service, sink).await;
+                match stream.drain(service, sink).await {
+                    Drained::Complete => {}
+                    Drained::Incomplete => {
+                        sink.fail(Status::unavailable(ITEMS_NOT_FORWARDED)).await;
+                        return Read::Answered;
+                    }
+                    Drained::Gone => return Read::Answered,
+                }
             }
             sink.end_with(finished_frame(finished)).await;
             Read::Answered
