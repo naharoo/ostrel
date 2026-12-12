@@ -1,6 +1,6 @@
 //! A claimed invocation as its responder reads it.
 
-use ostrel_core::responders::{Invocation, InvocationTypes};
+use ostrel_core::responders::{Invocation, InvocationStream, InvocationTypes};
 use ostrel_proto::identifiers::RegId;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
@@ -24,12 +24,13 @@ pub enum UnreadableInvocation {
 /// The invocation of one claimed attempt, as its responder reads it, naming the registration it was claimed
 /// through.
 ///
-/// The message types come from the node, which holds the revision the call was admitted under; `initial_credits`
-/// and `stream` belong to streams, which the core loop does not serve, and are left unset.
+/// The message types come from the node, which holds the revision the call was admitted under; `stream` is
+/// what the node read of the call's streams, and is none for a call that does not stream.
 pub fn invocation(
     claimed: &Invocation,
     reg_id: RegId,
     types: &InvocationTypes,
+    _stream: Option<&InvocationStream>,
     time_left: Option<std::time::Duration>,
 ) -> Result<wire::SessionServerFrame, UnreadableInvocation> {
     let metadata = CallMetadata::decode(claimed.metadata.clone())

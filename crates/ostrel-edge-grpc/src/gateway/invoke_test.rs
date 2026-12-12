@@ -250,6 +250,8 @@ async fn the_call_header_becomes_the_admission_the_core_decides_on() {
             ]),
             trace: Some(trace.clone()),
             type_name: "acme.orders.v1.CreateRequest".to_owned(),
+            initial_credits: 7,
+            initial_credit_bytes: 4096,
             ..CallHeader::default()
         }),
     )
@@ -293,6 +295,8 @@ async fn the_call_header_becomes_the_admission_the_core_decides_on() {
     assert_eq!(request.options.max_attempts, Some(3));
     assert_eq!(request.options.target_group.as_deref(), Some("eu"));
     assert_eq!(request.options.idempotency_key.as_deref(), Some("order-17"));
+    assert_eq!(request.options.initial_credits, 7);
+    assert_eq!(request.options.initial_credit_bytes, 4096);
 }
 
 #[tokio::test]
@@ -316,6 +320,8 @@ async fn a_header_that_sets_no_option_leaves_the_ops_policy() {
     assert_eq!(request.options.max_attempts, Some(0));
     assert_eq!(request.options.target_group, None);
     assert_eq!(request.options.idempotency_key, None);
+    assert_eq!(request.options.initial_credits, 0);
+    assert_eq!(request.options.initial_credit_bytes, 0);
     assert_eq!(request.type_name, None);
     assert_eq!(request.metadata, BTreeMap::new());
 }

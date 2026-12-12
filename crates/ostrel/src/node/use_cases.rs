@@ -13,9 +13,9 @@ use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
 use ostrel_edge_grpc::gateway::session::use_cases::{
-    AskForClaim, AskForHeartbeat, BeginClaim, BeginHeartbeat, BookResult, DeclareInvocationTypes,
-    FinishClaim, FinishHeartbeat, NameInstance, RecordResult, ReopenQueueWatch, ResponderUseCases,
-    Session,
+    AskForClaim, AskForHeartbeat, BeginClaim, BeginHeartbeat, BookResult, DeclareInvocationStream,
+    DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance, RecordResult,
+    ReopenQueueWatch, ResponderUseCases, Session,
 };
 use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
 
@@ -101,6 +101,11 @@ fn declaring_types(sessions: &'static ResponderSessions<'static>) -> DeclareInvo
     Arc::new(move |op, revision| {
         Box::pin(async move { sessions.invocation_types(&op, revision).await })
     })
+}
+
+/// The streaming part of the invocations a Session claimed, as the Backend's channels hold it.
+fn declaring_streams(sessions: &'static ResponderSessions<'static>) -> DeclareInvocationStream {
+    Arc::new(move |claimed| Box::pin(async move { sessions.invocation_stream(&claimed).await }))
 }
 
 /// The subscriptions a Session asks for again when a registration's queue watch is closed.
@@ -228,6 +233,7 @@ pub fn responder_use_cases(
             })
         }),
         types: declaring_types(sessions),
+        streams: declaring_streams(sessions),
         time_left: Arc::new(move |claimed| sessions.time_left(claimed)),
         reopen: reopening_queue_watches(sessions),
         draw_report_id: Arc::new(move || sessions.draw_report_id()),

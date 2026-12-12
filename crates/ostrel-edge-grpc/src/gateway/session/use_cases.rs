@@ -7,10 +7,11 @@ use std::sync::Arc;
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendChannel, BackendError, BegunClaim,
-    BegunHeartbeat, Claimed, FeedTicket, Heartbeated, Invocation, InvocationTypes, RegisterError,
-    Registered, RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult,
-    ResponderInstance, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
-    SessionRegistrations, SessionTerms, SessionToken, Unauthenticated,
+    BegunHeartbeat, Claimed, FeedTicket, Heartbeated, Invocation, InvocationStream,
+    InvocationTypes, RegisterError, Registered, RegistrationError, RegistrationRequest, Reopened,
+    ReportId, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
+    RevisionNumber, SessionId, SessionRegistrations, SessionTerms, SessionToken, StreamUnreadable,
+    Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 
@@ -92,6 +93,11 @@ pub type FinishHeartbeat = Arc<
 /// node cannot read them.
 pub type DeclareInvocationTypes =
     Arc<dyn Fn(OpId, RevisionNumber) -> Answer<InvocationTypes> + Send + Sync>;
+/// The streaming part of a claimed invocation, read from the Backend: none for a call that does not stream,
+/// and an error for a streaming call whose streams the node cannot read, which is not delivered.
+pub type DeclareInvocationStream = Arc<
+    dyn Fn(Invocation) -> Answer<Result<Option<InvocationStream>, StreamUnreadable>> + Send + Sync,
+>;
 /// What an attempt has left at the instant the node reads this, or nothing where the node cannot tell.
 pub type TimeLeftOfInvocation =
     Arc<dyn Fn(&Invocation) -> Option<std::time::Duration> + Send + Sync>;
@@ -132,6 +138,7 @@ pub struct ResponderUseCases {
     pub ask_claim: AskForClaim,
     pub finish_claim: FinishClaim,
     pub types: DeclareInvocationTypes,
+    pub streams: DeclareInvocationStream,
     pub time_left: TimeLeftOfInvocation,
     pub record_result: RecordResult,
     pub book_result: BookResult,
