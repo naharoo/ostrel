@@ -3569,9 +3569,18 @@ async fn streaming_session(
     node: &FakeNode,
     calls: &[(CallId, ExchangePattern)],
 ) -> ResponderSession {
+    streaming_session_of(node, calls, read_stream(None)).await
+}
+
+/// As [`streaming_session`], each streaming call read as `stream`.
+async fn streaming_session_of(
+    node: &FakeNode,
+    calls: &[(CallId, ExchangePattern)],
+    stream: InvocationStream,
+) -> ResponderSession {
     for (call_id, pattern) in calls {
         if *pattern != ExchangePattern::RequestResponse {
-            node.will_declare_stream(*call_id, read_stream(None));
+            node.will_declare_stream(*call_id, stream.clone());
         }
     }
     node.will_claim(Ok(calls
@@ -4767,4 +4776,188 @@ async fn an_item_the_backend_failed_to_take_is_not_counted_for_a_responder() {
     node.until_interrupts(1).await;
 
     assert_eq!(node.asked().counted, Vec::new());
+}
+
+/// A Channel whose Responder sends items of at most 7 bytes (an `id` of 5), at most 2 in all.
+async fn judging_session(node: &FakeNode, call_id: CallId) -> ResponderSession {
+    streaming_session_of(
+        node,
+        &[(call_id, ExchangePattern::Channel)],
+        InvocationStream {
+            down_judge: Some(crate::gateway::test_support::item_judge(
+                ostrel_core::stream_items::Sender::Responder,
+                7,
+                Some(2),
+                0,
+            )),
+            ..read_stream(None)
+        },
+    )
+    .await
+}
+
+fn encoded_item(id: &str) -> Vec<u8> {
+    crate::gateway::test_support::encoded_item(id)
+}
+
+fn item_frame_of(call_id: CallId, seq: u64, payload: Vec<u8>) -> wire::SessionClientFrame {
+    session_frame(Client::Item(SessionItem {
+        r#ref: Some(wire_attempt(&attempt_of(call_id))),
+        seq,
+        payload,
+    }))
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_item_of_a_responder_over_the_size_limit_ends_the_call_responder_failed_and_is_not_written()
+ {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let mut session = judging_session(&node, call_id).await;
+
+    session
+        .send(item_frame_of(call_id, 1, encoded_item("abcdef")))
+        .await;
+    node.until_violations(1).await;
+    session.send(heartbeat_of_nothing()).await;
+
+    assert!(
+        matches!(
+            session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "the session lives"
+    );
+    assert_eq!(
+        node.asked().ended_violating,
+        vec![(
+            call_id,
+            wire::Outcome {
+                code: wire::OutcomeCode::ResponderFailed.into(),
+                detail: "an item of 8 bytes is over the limit of 7 bytes".to_owned(),
+                detail_code: "PAYLOAD_TOO_LARGE".to_owned(),
+                ..wire::Outcome::default()
+            }
+        )]
+    );
+    assert_eq!(node.asked().written, Vec::new(), "nothing was appended");
+    assert_eq!(node.asked().counted, Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_third_item_of_two_from_a_responder_ends_the_call_with_max_items() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let session = judging_session(&node, call_id).await;
+
+    session
+        .send(item_frame_of(call_id, 1, encoded_item("ab")))
+        .await;
+    session
+        .send(item_frame_of(call_id, 2, encoded_item("ab")))
+        .await;
+    session
+        .send(item_frame_of(call_id, 3, encoded_item("ab")))
+        .await;
+    node.until_violations(1).await;
+
+    assert_eq!(node.asked().written.len(), 2, "the two the policy allows");
+    assert_eq!(
+        node.asked()
+            .ended_violating
+            .iter()
+            .map(|(call, outcome)| (*call, outcome.code(), outcome.detail_code.clone()))
+            .collect::<Vec<_>>(),
+        vec![(
+            call_id,
+            wire::OutcomeCode::ResponderFailed,
+            "MAX_ITEMS".to_owned()
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_item_of_a_responder_that_does_not_decode_ends_the_call_invalid_response() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let session = judging_session(&node, call_id).await;
+
+    session
+        .send(item_frame_of(call_id, 1, vec![0xff, 0xff, 0xff]))
+        .await;
+    node.until_violations(1).await;
+
+    assert_eq!(
+        node.asked()
+            .ended_violating
+            .iter()
+            .map(|(_call, outcome)| outcome.detail_code.clone())
+            .collect::<Vec<_>>(),
+        vec!["INVALID_RESPONSE".to_owned()]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_responder_sends_for_a_stream_after_it_broke_the_policy_is_dropped() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let mut session = judging_session(&node, call_id).await;
+    session
+        .send(item_frame_of(call_id, 1, encoded_item("abcdef")))
+        .await;
+    node.until_violations(1).await;
+
+    session
+        .send(item_frame_of(call_id, 1, encoded_item("ab")))
+        .await;
+    session
+        .send(item_frame_of(call_id, 2, encoded_item("abcdef")))
+        .await;
+    session.send(stream_half_close(call_id, 2)).await;
+    session.send(stream_credits(call_id, 1, 1)).await;
+    session.send(heartbeat_of_nothing()).await;
+
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::HeartbeatAck(_))
+    ));
+    assert_eq!(
+        node.asked().ended_violating.len(),
+        1,
+        "the call was ended once"
+    );
+    assert_eq!(node.asked().written, Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_items_of_one_stream_do_not_count_against_another() {
+    let node = FakeNode::new();
+    let (first, second) = (CallId::generate(), CallId::generate());
+    let session = streaming_session_of(
+        &node,
+        &[
+            (first, ExchangePattern::Channel),
+            (second, ExchangePattern::Channel),
+        ],
+        InvocationStream {
+            down_judge: Some(crate::gateway::test_support::item_judge(
+                ostrel_core::stream_items::Sender::Responder,
+                7,
+                Some(1),
+                0,
+            )),
+            ..read_stream(None)
+        },
+    )
+    .await;
+
+    session
+        .send(item_frame_of(first, 1, encoded_item("ab")))
+        .await;
+    session
+        .send(item_frame_of(second, 1, encoded_item("ab")))
+        .await;
+    node.until_writes(2).await;
+
+    assert_eq!(node.asked().ended_violating, Vec::new());
 }
