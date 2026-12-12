@@ -5,6 +5,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::{CallId, NodeId};
+use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 use crate::armed_waits::{STREAM_DRAIN_GRACE_LABEL, announced};
 
@@ -91,6 +92,16 @@ pub async fn interrupt_stream(
     call_id: CallId,
 ) -> Result<StreamEnded, BackendError> {
     end_stream(backend, ResolveReason::StreamInterrupted, call_id).await
+}
+
+/// Ends one streaming call with the outcome the core decided for an item that broke its stream's policy. Stale
+/// when the call has ended or is ending already, which is no failure: the first end decided wins.
+pub async fn end_stream_violating(
+    _backend: &dyn Backend,
+    _call_id: CallId,
+    _outcome: Outcome,
+) -> Result<StreamEnded, BackendError> {
+    Ok(StreamEnded::Stale)
 }
 
 async fn end_stream(

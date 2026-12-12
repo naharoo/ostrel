@@ -260,6 +260,8 @@ pub(super) type FakeChannels = HashMap<StreamRef, FakeChannel>;
 pub(super) enum End {
     Idle,
     Interrupted,
+    /// An item broke the policy: the outcome is the core's, and the attempts stop for the name of its code.
+    Violated,
 }
 
 impl End {
@@ -267,6 +269,7 @@ impl End {
         match self {
             Self::Idle => "IDLE_TIMEOUT",
             Self::Interrupted => "STREAM_INTERRUPTED",
+            Self::Violated => "VIOLATED",
         }
     }
 
@@ -281,6 +284,7 @@ impl End {
                 code: OutcomeCode::StreamInterrupted.into(),
                 ..Outcome::default()
             },
+            Self::Violated => Outcome::default(),
         }
     }
 }
@@ -295,13 +299,22 @@ pub(super) fn resolve_end_of(
         End::Idle
     } else if matches!(resolve.reason, ResolveReason::StreamInterrupted) {
         End::Interrupted
+    } else if matches!(resolve.reason, ResolveReason::StreamViolated { .. }) {
+        End::Violated
     } else {
         return None;
     };
     let (ResolveTarget::Call(call_id), Next::Final) = (&resolve.target, &resolve.next) else {
         return None;
     };
-    Some(resolve_end(state, *call_id, end, now).map_err(|detail| BackendError::Invalid { detail }))
+    let violation = match &resolve.reason {
+        ResolveReason::StreamViolated { outcome } => Some(outcome),
+        _ => None,
+    };
+    Some(
+        resolve_end(state, *call_id, end, violation, now)
+            .map_err(|detail| BackendError::Invalid { detail }),
+    )
 }
 
 /// `resolve(StreamIdle)` and `resolve(StreamInterrupted)` of a streaming call as the memory adapter does: a call
@@ -312,6 +325,7 @@ pub(super) fn resolve_end(
     state: &mut FakeState,
     call_id: CallId,
     end: End,
+    violation: Option<&Outcome>,
     now: Ts,
 ) -> std::result::Result<Transition, String> {
     let key = (ExpiryKind::StreamIdle, ExpirySubject::Call(call_id));
@@ -338,7 +352,20 @@ pub(super) fn resolve_end(
     if end == End::Idle && !entry_is_due_or_held {
         return Ok(Transition::Stale);
     }
-    let decided = stored.decided_outcome(&end.outcome());
+    let (source, reason) = match violation {
+        Some(outcome) => {
+            let code = outcome.code();
+            if !matches!(code, OutcomeCode::Rejected | OutcomeCode::ResponderFailed) {
+                return Err(format!(
+                    "a violated stream ends REJECTED or RESPONDER_FAILED, not {}",
+                    code.as_str_name()
+                ));
+            }
+            (outcome.clone(), code.as_str_name())
+        }
+        None => (end.outcome(), end.reason()),
+    };
+    let decided = stored.decided_outcome(&source);
     if stored.state != CallState::Running && stored.live_attempt().is_none() {
         let attempt = super::attempt_ref(call_id, stored.current_attempt);
         let left = stored.state;
@@ -350,7 +377,7 @@ pub(super) fn resolve_end(
     stored.pending_outcome = Some(decided);
     stored.state = CallState::Running;
     state.expiry.remove(&key);
-    stop_live_attempt(state, call_id, end.reason(), now);
+    stop_live_attempt(state, call_id, reason, now);
     publish_call_changed(state, call_id, CallState::Running);
     Ok(Transition::Applied(moved(
         CallState::Running,

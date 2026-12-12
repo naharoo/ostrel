@@ -418,3 +418,100 @@ async fn a_node_with_no_streams_interrupts_none_when_its_grace_ends() {
         }
     );
 }
+
+fn too_large() -> Outcome {
+    Outcome {
+        code: OutcomeCode::Rejected.into(),
+        reject_reason: ostrel_proto::ostrel::gateway::v1::RejectReason::PayloadTooLarge.into(),
+        detail: "an item is over the limit".to_owned(),
+        ..Outcome::default()
+    }
+}
+
+#[tokio::test]
+async fn a_stream_nobody_claimed_that_broke_its_policy_completes_at_once_with_the_outcome_decided()
+{
+    let fixture = CallFixture::admitted_stream(CallSettings::default()).await;
+    fixture.backend.take_calls();
+
+    let ended = end_stream_violating(&fixture.backend, fixture.call_id, too_large())
+        .await
+        .expect("the violation ends the call");
+
+    assert_eq!(ended, StreamEnded::Applied);
+    assert_eq!(
+        fixture.backend.take_calls(),
+        vec![FakeCall::Resolve(end_of_with(too_large(), fixture.call_id))]
+    );
+    assert_eq!(
+        fixture.backend.outcome_of(&fixture.call_id),
+        Some(Outcome {
+            executed: Executed::No.into(),
+            call_id: fixture.call_id.to_string(),
+            ..too_large()
+        })
+    );
+}
+
+fn end_of_with(outcome: Outcome, call_id: CallId) -> Resolve {
+    end_of(ResolveReason::StreamViolated { outcome }, call_id)
+}
+
+#[tokio::test]
+async fn a_running_stream_that_broke_its_policy_stops_its_attempt_for_the_name_of_the_outcome() {
+    let fixture = CallFixture::running_stream(CallSettings::default()).await;
+    let mut node_events = fixture
+        .backend
+        .subscribe(&[Channel::Node(fixture.node_id)])
+        .await
+        .expect("the fake subscribes");
+
+    let ended = end_stream_violating(&fixture.backend, fixture.call_id, too_large())
+        .await
+        .expect("the violation ends the call");
+
+    assert_eq!(ended, StreamEnded::Applied);
+    assert_eq!(
+        fixture.backend.pending_outcome_of(&fixture.call_id),
+        Some(Outcome {
+            executed: Executed::Unknown.into(),
+            attempts: 1,
+            call_id: fixture.call_id.to_string(),
+            ..too_large()
+        })
+    );
+    assert_eq!(
+        crate::test_support::next_event(&mut node_events).await,
+        Some(Event::CancelAttempt {
+            attempt: fixture.attempt.clone(),
+            reason: "REJECTED".to_owned(),
+        })
+    );
+    assert_eq!(
+        end_stream_violating(&fixture.backend, fixture.call_id, too_large())
+            .await
+            .expect("a second violation is stale"),
+        StreamEnded::Stale
+    );
+}
+
+#[tokio::test]
+async fn an_outcome_that_is_not_a_violation_is_refused_by_the_backend() {
+    let fixture = CallFixture::running_stream(CallSettings::default()).await;
+
+    let refused = end_stream_violating(
+        &fixture.backend,
+        fixture.call_id,
+        Outcome {
+            code: OutcomeCode::Cancelled.into(),
+            ..Outcome::default()
+        },
+    )
+    .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(fixture.backend.pending_outcome_of(&fixture.call_id), None);
+}
