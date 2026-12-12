@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallStatus, CancelResponse, InvokeServerFrame, Outcome, SessionClientFrame, SessionServerFrame,
-    Welcome, cancel_request, invoke_server_frame, session_client_frame, session_server_frame,
+    CallStatus, CancelResponse, InvokeServerFrame, Item, Outcome, SessionClientFrame,
+    SessionServerFrame, Welcome, cancel_request, invoke_server_frame, session_client_frame,
+    session_server_frame,
 };
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -66,6 +67,8 @@ struct FakeNode {
     detached: Sender<()>,
     cancels: Cancels,
     refusing_invoke: Option<tonic::Code>,
+    written_after_the_header:
+        Option<tokio::sync::mpsc::UnboundedSender<invoke_client_frame::Frame>>,
     ending_session_with: Option<(Status, Mutex<Option<tokio::sync::oneshot::Receiver<()>>>)>,
 }
 
@@ -83,6 +86,7 @@ impl FakeNode {
                 detached: reports,
                 cancels,
                 refusing_invoke: None,
+                written_after_the_header: None,
                 ending_session_with: None,
             },
             reported,
@@ -172,8 +176,9 @@ impl Gateway for FakeNode {
             return Err(Status::new(code, "the node answered this status"));
         }
         let detached = self.detached.clone();
+        let written = self.written_after_the_header.clone();
         let (closed, open_until_detached) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move { watch_for_a_detach(frames, detached, closed).await });
+        tokio::spawn(async move { watch_for_a_detach(frames, detached, written, closed).await });
         Ok(Response::new(Box::pin(
             answering(vec![accepted_frame(), responded(b"the response")])
                 .open_until(open_until_detached),
@@ -339,9 +344,13 @@ impl Stream for Answering {
 async fn watch_for_a_detach(
     mut frames: Streaming<InvokeClientFrame>,
     detached: Sender<()>,
+    written: Option<tokio::sync::mpsc::UnboundedSender<invoke_client_frame::Frame>>,
     closed: tokio::sync::oneshot::Sender<()>,
 ) {
     while let Ok(Some(frame)) = frames.message().await {
+        if let (Some(written), Some(frame)) = (&written, frame.frame.clone()) {
+            let _reported = written.send(frame);
+        }
         if matches!(frame.frame, Some(invoke_client_frame::Frame::Detach(_))) {
             let _reported = detached.send(()).await;
             break;
@@ -715,6 +724,48 @@ async fn an_invoke_that_could_not_connect_proves_the_request_was_never_written_o
             "{link:?}: a refused connection is one no byte of the request reached: {refused:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_invoke_of_a_streaming_call_lists_only_streams_and_carries_the_frames_the_caller_writes_after_its_header()
+ {
+    let (mut node, _detaches) = FakeNode::new();
+    let (written, mut after_the_header) = tokio::sync::mpsc::unbounded_channel();
+    node.written_after_the_header = Some(written);
+    let (received, address) = served(node).await;
+    let rpcs = connected(address).await;
+
+    let link = (rpcs.stream)(
+        Call::opening(OP.parse().expect("an op id"))
+            .first_item(b"first".to_vec())
+            .header(),
+        token(),
+    )
+    .await
+    .expect("the node answers");
+    link.up
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Item(Item {
+                seq: 2,
+                payload: b"second".to_vec(),
+            })),
+        })
+        .expect("the stream is open");
+
+    let asked = one(&received);
+    assert_eq!(asked.method, "Invoke");
+    assert_eq!(asked.capabilities, "streams");
+    assert_eq!(asked.authorization, format!("Bearer {TOKEN}"));
+    assert_eq!(asked.sdk, format!("ostrel-rust/{SDK_VERSION}"));
+    assert_eq!(asked.payload, b"first".to_vec());
+    let next = tokio::time::timeout(NODE_PATIENCE, after_the_header.recv()).await;
+    assert_eq!(
+        next,
+        Ok(Some(invoke_client_frame::Frame::Item(Item {
+            seq: 2,
+            payload: b"second".to_vec()
+        })))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

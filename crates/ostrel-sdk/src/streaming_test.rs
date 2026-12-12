@@ -812,7 +812,9 @@ async fn a_channel_reads_while_it_writes_and_closing_the_sender_does_not_end_the
 #[tokio::test(start_paused = true)]
 async fn the_bytes_of_a_first_item_in_the_header_are_spent_from_the_grant_too() {
     let (server, _fake, client) = gateway();
-    server.writes(accepted_granting(call_id(), at(NOW + 30), 5, 10)).await;
+    server
+        .writes(accepted_granting(call_id(), at(NOW + 30), 5, 10))
+        .await;
     let call = upload().first_item(b"123456".to_vec());
     let (mut sender, _response) = client.stream_request(call).await.expect("accepted");
 
@@ -824,5 +826,8 @@ async fn the_bytes_of_a_first_item_in_the_header_are_spent_from_the_grant_too() 
         "4 bytes are left of 10"
     );
     server.writes(credits(0, 1)).await;
-    assert_eq!(within_real_time("the send completed", waiting).await, Ok(()));
+    assert_eq!(
+        within_real_time("the send completed", waiting).await,
+        Ok(())
+    );
 }
