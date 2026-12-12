@@ -152,7 +152,7 @@ impl Stream {
         Ok(())
     }
 
-    async fn caller_sends(&self, frame: invoke_client_frame::Frame) -> Test {
+    pub(crate) async fn caller_sends(&self, frame: invoke_client_frame::Frame) -> Test {
         self.call
             .send(InvokeClientFrame { frame: Some(frame) })
             .await?;

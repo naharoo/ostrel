@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
 use ostrel_proto::ostrel::gateway::v1::{
-    CancelAck, Executed, Outcome, OutcomeCode, Result as WireResult, SessionClientFrame,
-    invoke_server_frame, result as wire_result, session_client_frame, session_server_frame,
+    CancelAck, CancelCall, Detach, Executed, Outcome, OutcomeCode, Result as WireResult,
+    SessionClientFrame, invoke_client_frame, invoke_server_frame, result as wire_result,
+    session_client_frame, session_server_frame,
 };
 
 use crate::session::{frame, next_frame};
@@ -125,4 +126,66 @@ async fn a_stream_whose_caller_node_is_lost_ends_interrupted_for_its_responder()
         (OutcomeCode::StreamInterrupted, "")
     );
     Ok(())
+}
+
+async fn a_caller_that_cancels_ends_the_stream_for_both_sides(placement: Placement) -> Test {
+    let mut stream = open_stream_idling(CHAT, placement, (0, 0), None).await?;
+    stream.until_both_watch().await?;
+
+    stream
+        .caller_sends(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer wanted".to_owned(),
+        }))
+        .await?;
+    let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+    stream.session.send(cancel_ack(&stream)).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(reason, "no longer wanted");
+    assert_eq!(
+        (end.code(), end.detail_code.as_str()),
+        (OutcomeCode::Cancelled, "")
+    );
+    assert_eq!(
+        triple(&outcome),
+        (OutcomeCode::Cancelled, Executed::Unknown, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_cancels_ends_the_stream_for_both_sides_on_one_node() -> Test {
+    a_caller_that_cancels_ends_the_stream_for_both_sides(Placement::OneNode).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_cancels_ends_the_stream_for_both_sides_across_two_nodes() -> Test {
+    a_caller_that_cancels_ends_the_stream_for_both_sides(Placement::TwoNodes).await
+}
+
+async fn a_caller_that_detaches_ends_the_stream_for_its_responder(placement: Placement) -> Test {
+    let mut stream = open_stream_idling(CHAT, placement, (0, 0), None).await?;
+    stream.until_both_watch().await?;
+
+    stream
+        .caller_sends(invoke_client_frame::Frame::Detach(Detach {}))
+        .await?;
+    let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+
+    assert_eq!(reason, "CALLER_DETACHED");
+    assert_eq!(
+        (end.code(), end.detail_code.as_str()),
+        (OutcomeCode::Cancelled, "CALLER_DETACHED")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_detaches_ends_the_stream_for_its_responder_on_one_node() -> Test {
+    a_caller_that_detaches_ends_the_stream_for_its_responder(Placement::OneNode).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_detaches_ends_the_stream_for_its_responder_across_two_nodes() -> Test {
+    a_caller_that_detaches_ends_the_stream_for_its_responder(Placement::TwoNodes).await
 }
