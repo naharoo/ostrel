@@ -19,8 +19,8 @@ use crate::stream_capability::{
 };
 use crate::support::{BILLING_PACKAGE, Test, accepted_call_id, cluster_serving_contracts};
 
-const WINDOW_ITEMS: u32 = 4;
-const WINDOW_BYTES: u64 = 1024;
+pub(crate) const WINDOW_ITEMS: u32 = 4;
+pub(crate) const WINDOW_BYTES: u64 = 1024;
 const MAX_ITEM_BYTES: u64 = 64;
 const MAX_ITEMS: u64 = 9;
 
@@ -36,7 +36,7 @@ fn limits() -> StreamLimits {
     }
 }
 
-fn windowed(options: &mut ostrel_proto::ostrel::OpOptions) {
+pub(crate) fn windowed(options: &mut ostrel_proto::ostrel::OpOptions) {
     options.stream = Some(StreamOptions {
         window_items: Some(WINDOW_ITEMS),
         window_bytes: Some(WINDOW_BYTES),
@@ -63,14 +63,14 @@ async fn cluster_with_windowed_streaming_ops()
 }
 
 /// An encoded request, which is also an item of the streaming ops: they take the types `Issue` takes.
-fn item(order_id: &str) -> Vec<u8> {
+pub(crate) fn item(order_id: &str) -> Vec<u8> {
     billing_contract::pb::IssueRequest {
         order_id: order_id.to_owned(),
     }
     .encode_to_vec()
 }
 
-fn header_frame(header: CallHeader) -> InvokeClientFrame {
+pub(crate) fn header_frame(header: CallHeader) -> InvokeClientFrame {
     InvokeClientFrame {
         frame: Some(invoke_client_frame::Frame::Header(header)),
     }
@@ -78,7 +78,7 @@ fn header_frame(header: CallHeader) -> InvokeClientFrame {
 
 /// A Session that lists `streams` and holds a registration of `op` with room for `CAPACITY` invocations,
 /// every one of them granted.
-async fn serving(
+pub(crate) async fn serving(
     raw: &RawClient,
     contract: &Contract,
     op: &str,
@@ -101,7 +101,9 @@ async fn serving(
 }
 
 /// The invocation the Session is sent next.
-async fn invocation_of(session: &mut Session) -> Result<Invocation, Box<dyn std::error::Error>> {
+pub(crate) async fn invocation_of(
+    session: &mut Session,
+) -> Result<Invocation, Box<dyn std::error::Error>> {
     let frame = next_frame(session).await?;
     let session_server_frame::Frame::Invocation(invocation) = frame else {
         return Err(format!("the session was sent {frame:?}, not an invocation").into());
