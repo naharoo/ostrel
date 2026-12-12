@@ -27,7 +27,6 @@ use crate::gateway::session::frames::{
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
 use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, refused_write};
-use crate::gateway::stream_forward::Cause;
 
 /// What a responder is told when its Session is no longer authenticated. Which way it failed reaches the
 /// node's log alone: a refusal describes no credential.
@@ -129,10 +128,9 @@ enum Woke {
     /// is the failure.
     Reopened(Option<(RegId, Reopened)>),
     Stopped(AttemptRef),
-    /// A step in flight ended.
-    Ended(Ended),
-    /// The channels of an attempt's stream need a pass: they had activity, or their poll came due.
-    Streamed(AttemptRef, Cause),
+    /// A step in flight ended, or the channels of an attempt's stream need a pass: they had activity, or their poll
+    /// came due.
+    Flight(Event),
     Asked(Option<Result<Box<wire::SessionClientFrame>, Status>>),
 }
 
@@ -183,10 +181,7 @@ async fn exchange(
         let continuing = continuing_of(&session, &flight, stance.claims() == Claims::Any);
         let woke = tokio::select! {
             biased;
-            Some(event) = flight.next_event() => match event {
-                Event::Ended(ended) => Woke::Ended(ended),
-                Event::StreamWoke(attempt, cause) => Woke::Streamed(attempt, cause),
-            },
+            Some(event) = flight.next_event() => Woke::Flight(event),
             () = drain.drained(), if stance.ending.is_none() => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick, if stance.ending.is_none() => {
@@ -203,11 +198,7 @@ async fn exchange(
                 stance.ending.get_or_insert(Ending::GoAway);
                 Step::Go(session)
             }
-            Woke::Ended(ended) => book(service, session, &mut flight, ended, sink).await,
-            Woke::Streamed(attempt, cause) => {
-                flight.note_wake(&attempt, cause);
-                Step::Go(session)
-            }
+            Woke::Flight(event) => flight_event(service, session, &mut flight, event, sink).await,
             Woke::Stopped(attempt) => {
                 stopped(service, session, attempt, &mut flight, true, sink).await
             }
@@ -492,6 +483,23 @@ async fn settle_claim_of(
         }
     }
     Step::Go(session)
+}
+
+/// What the Session does when a step ended or a stream was woken.
+async fn flight_event(
+    service: &GatewayService,
+    session: Session,
+    flight: &mut Flight,
+    event: Event,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    match event {
+        Event::Ended(ended) => book(service, session, flight, ended, sink).await,
+        Event::StreamWoke(attempt, cause) => {
+            flight.note_wake(&attempt, cause);
+            Step::Go(session)
+        }
+    }
 }
 
 /// Books what a step that ended did in the Session, then writes the frames it produced, and after a claim the

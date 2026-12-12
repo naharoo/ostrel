@@ -65,16 +65,13 @@ pub(crate) async fn serve<F>(
     (branches, progress): (BranchFrames, ProgressFrames),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
-    let takes = client
-        .stream
-        .as_ref()
-        .map_or(Takes::Nothing, CallerStream::takes);
+    let takes = Takes::of_stream(client.stream.as_ref());
     let keepalive_wait = service.waits.keepalive.for_instance(attachment.call_id());
     let poll_wait = service
         .waits
         .attachment_poll
         .for_instance(attachment.call_id());
-    let stream_wait = service.waits.stream_poll.for_instance(attachment.call_id());
+    let mut stream_poll = StreamPoll::of(service, attachment.call_id());
     let mut keepalive_due = keepalive_wait.sleep(service.keepalive_interval);
     let mut drain = service.drain.clone();
     let mut sent = Sent {
@@ -99,14 +96,9 @@ pub(crate) async fn serve<F>(
         None => watch,
     };
     let mut poll_due = None;
-    let mut stream_due = None;
-    if let Some(stream) = client.stream.as_mut() {
-        if let Open::No = stream.forward(service, Cause::Woken, sink).await {
-            return;
-        }
-        stream_due = stream
-            .polls()
-            .then(|| stream_wait.sleep(STREAM_POLL_INTERVAL));
+    let initial = stream_poll.forward(service, client.stream.as_mut(), Cause::Woken, sink);
+    if let Open::No = initial.await {
+        return;
     }
     loop {
         if poll_due.is_none() {
@@ -130,21 +122,17 @@ pub(crate) async fn serve<F>(
                     None => std::future::pending().await,
                 }
             } => poll_due = None,
-            () = async {
-                match stream_due.as_mut() {
-                    Some(due) => due.await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                stream_due = None;
-                if let Open::No = forward_stream(service, client.stream.as_mut(), Cause::Due, &stream_wait, &mut stream_due, sink).await {
+            () = stream_poll.due() => {
+                let due = stream_poll.forward(service, client.stream.as_mut(), Cause::Due, sink);
+                if let Open::No = due.await {
                     return;
                 }
             }
             woken = watch.woken() => match woken {
                 Woken::Call => poll_due = None,
                 Woken::Stream => {
-                    if let Open::No = forward_stream(service, client.stream.as_mut(), Cause::Woken, &stream_wait, &mut stream_due, sink).await {
+                    let woken = stream_poll.forward(service, client.stream.as_mut(), Cause::Woken, sink);
+                    if let Open::No = woken.await {
                         return;
                     }
                 }
@@ -305,22 +293,50 @@ async fn read(
     }
 }
 
-/// Forwards the stream of the call, if it has one, and arms the poll that follows. Whether the stream is still
-/// open to the caller.
-async fn forward_stream(
-    service: &GatewayService,
-    stream: Option<&mut CallerStream>,
-    cause: Cause,
-    wait: &crate::gateway::waits::Wait,
-    due: &mut Option<crate::gateway::waits::Sleeping>,
-    sink: &FrameSink<InvokeServerFrame>,
-) -> Open {
-    let Some(stream) = stream else {
-        return Open::Yes;
-    };
-    let open = stream.forward(service, cause, sink).await;
-    *due = stream.polls().then(|| wait.sleep(STREAM_POLL_INTERVAL));
-    open
+/// The poll of the stream of a call, which makes a pass over its channels due when the notifications that wake it
+/// were lost.
+struct StreamPoll {
+    wait: crate::gateway::waits::Wait,
+    due: Option<crate::gateway::waits::Sleeping>,
+}
+
+impl StreamPoll {
+    fn of(service: &GatewayService, call_id: CallId) -> Self {
+        Self {
+            wait: service.waits.stream_poll.for_instance(call_id),
+            due: None,
+        }
+    }
+
+    /// Ready once the poll is due, and then no more until a pass armed it again.
+    async fn due(&mut self) {
+        match self.due.as_mut() {
+            Some(due) => {
+                due.await;
+                self.due = None;
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Forwards the stream of the call, if it has one, and arms the poll that follows. Whether the stream is still
+    /// open to the caller.
+    async fn forward(
+        &mut self,
+        service: &GatewayService,
+        stream: Option<&mut CallerStream>,
+        cause: Cause,
+        sink: &FrameSink<InvokeServerFrame>,
+    ) -> Open {
+        let Some(stream) = stream else {
+            return Open::Yes;
+        };
+        let open = stream.forward(service, cause, sink).await;
+        self.due = stream
+            .polls()
+            .then(|| self.wait.sleep(STREAM_POLL_INTERVAL));
+        open
+    }
 }
 
 /// The stream is closed to the party.

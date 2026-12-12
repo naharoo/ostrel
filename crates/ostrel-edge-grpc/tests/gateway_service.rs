@@ -44,7 +44,7 @@ use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::{Drain, DrainSignal};
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
 use ostrel_edge_grpc::gateway::use_cases::{
-    AppendEnd, AppendItem, CallUseCases, GrantCredits, LookUpAfterCancel,
+    AppendEnd, AppendItem, CallUseCases, GrantCredits, LookUpAfterCancel, ReadStream, TellCredits,
 };
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
@@ -235,7 +235,40 @@ fn taking_every_write() -> (AppendItem, AppendEnd, GrantCredits) {
     )
 }
 
+/// The reads of the channels of a call, which these tests never reach: each finds nothing.
+fn finding_nothing_in_any_channel() -> (ReadStream, TellCredits) {
+    (
+        Arc::new(|reader| {
+            Box::pin(async move {
+                (
+                    reader,
+                    Ok(Batch {
+                        entries: Vec::new(),
+                        more: false,
+                        gap: false,
+                    }),
+                )
+            })
+        }),
+        Arc::new(|forwarder| {
+            Box::pin(async move {
+                (
+                    forwarder,
+                    Ok(Forward {
+                        credits: None,
+                        blocked: false,
+                    }),
+                )
+            })
+        }),
+    )
+}
+
 impl Node {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fixture is one struct literal of every use case the Gateway service holds"
+    )]
     fn service(self) -> Fixture<GatewayService> {
         let admit = self.admit;
         let poll = self.poll;
@@ -248,6 +281,7 @@ impl Node {
             .map(|report| (report, Arc::new(AtomicBool::new(false))));
         let branch_report = report.clone();
         let (append_item, append_end, grant_credits) = taking_every_write();
+        let (read_stream, tell_credits) = finding_nothing_in_any_channel();
         Ok(GatewayService {
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
@@ -325,29 +359,8 @@ impl Node {
                 append_item,
                 append_end,
                 grant_credits,
-                read_stream: Arc::new(|reader| {
-                    Box::pin(async move {
-                        (
-                            reader,
-                            Ok(Batch {
-                                entries: Vec::new(),
-                                more: false,
-                                gap: false,
-                            }),
-                        )
-                    })
-                }),
-                tell_credits: Arc::new(|forwarder| {
-                    Box::pin(async move {
-                        (
-                            forwarder,
-                            Ok(Forward {
-                                credits: None,
-                                blocked: false,
-                            }),
-                        )
-                    })
-                }),
+                read_stream,
+                tell_credits,
             },
             responders: responder_use_cases()?,
             authentication: fixture_authentication()?,

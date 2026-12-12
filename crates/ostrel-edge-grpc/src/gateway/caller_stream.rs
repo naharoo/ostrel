@@ -35,6 +35,11 @@ impl Takes {
         }
     }
 
+    /// What a call takes of its caller, nothing for one that has no stream.
+    pub(crate) fn of_stream(stream: Option<&CallerStream>) -> Self {
+        stream.map_or(Self::Nothing, CallerStream::takes)
+    }
+
     pub(crate) fn items(self) -> bool {
         matches!(self, Self::Items | Self::Both)
     }

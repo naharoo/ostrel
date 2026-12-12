@@ -181,18 +181,22 @@ impl Stream {
     }
 
     async fn caller_reads_an_item(&mut self) -> Result<(u64, Vec<u8>), Box<dyn std::error::Error>> {
-        match self.caller_reads().await? {
-            invoke_server_frame::Frame::Item(item) => Ok((item.seq, item.payload)),
-            other => Err(format!("the caller was sent {other:?}, not an item").into()),
+        let read = self.caller_reads().await?;
+        if let invoke_server_frame::Frame::Item(item) = read {
+            Ok((item.seq, item.payload))
+        } else {
+            Err(format!("the caller was sent {read:?}, not an item").into())
         }
     }
 
     async fn responder_reads_an_item(
         &mut self,
     ) -> Result<(u64, Vec<u8>), Box<dyn std::error::Error>> {
-        match next_frame(&mut self.session).await? {
-            session_server_frame::Frame::Item(item) => Ok((item.seq, item.payload)),
-            other => Err(format!("the Responder was sent {other:?}, not an item").into()),
+        let read = next_frame(&mut self.session).await?;
+        if let session_server_frame::Frame::Item(item) = read {
+            Ok((item.seq, item.payload))
+        } else {
+            Err(format!("the Responder was sent {read:?}, not an item").into())
         }
     }
 
@@ -208,16 +212,15 @@ impl Stream {
     async fn caller_reads_the_final(
         &mut self,
     ) -> Result<(OutcomeCode, Vec<u8>), Box<dyn std::error::Error>> {
-        match self.caller_reads().await? {
-            invoke_server_frame::Frame::Final(done) => Ok((
-                done.outcome
-                    .as_ref()
-                    .map(|outcome| triple(outcome).0)
-                    .ok_or("the final frame has no outcome")?,
-                done.payload,
-            )),
-            other => Err(format!("the caller was sent {other:?}, not the final frame").into()),
-        }
+        let read = self.caller_reads().await?;
+        let invoke_server_frame::Frame::Final(done) = read else {
+            return Err(format!("the caller was sent {read:?}, not the final frame").into());
+        };
+        let outcome = done
+            .outcome
+            .as_ref()
+            .ok_or("the final frame has no outcome")?;
+        Ok((triple(outcome).0, done.payload))
     }
 }
 
@@ -278,12 +281,18 @@ async fn a_stream_request_moves_items_credits_and_the_half_close(placement: Plac
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_request_moves_items_credits_and_the_half_close_on_one_node() -> Test {
-    a_stream_request_moves_items_credits_and_the_half_close(Placement::OneNode).await
+    Box::pin(a_stream_request_moves_items_credits_and_the_half_close(
+        Placement::OneNode,
+    ))
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_request_moves_items_credits_and_the_half_close_across_two_nodes() -> Test {
-    a_stream_request_moves_items_credits_and_the_half_close(Placement::TwoNodes).await
+    Box::pin(a_stream_request_moves_items_credits_and_the_half_close(
+        Placement::TwoNodes,
+    ))
+    .await
 }
 
 async fn a_request_stream_moves_items_both_ways_and_credits_as_granted(
@@ -348,12 +357,14 @@ async fn a_request_stream_moves_items_both_ways_and_credits_as_granted(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_stream_moves_items_both_ways_and_credits_as_granted_on_one_node() -> Test {
-    a_request_stream_moves_items_both_ways_and_credits_as_granted(Placement::OneNode).await
+    Box::pin(a_request_stream_moves_items_both_ways_and_credits_as_granted(Placement::OneNode))
+        .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_stream_moves_items_both_ways_and_credits_as_granted_across_two_nodes() -> Test {
-    a_request_stream_moves_items_both_ways_and_credits_as_granted(Placement::TwoNodes).await
+    Box::pin(a_request_stream_moves_items_both_ways_and_credits_as_granted(Placement::TwoNodes))
+        .await
 }
 
 async fn a_channel_moves_items_in_both_directions_and_closes_each_independently(
@@ -409,14 +420,19 @@ async fn a_channel_moves_items_in_both_directions_and_closes_each_independently(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_channel_moves_items_in_both_directions_and_closes_each_independently_on_one_node() -> Test
 {
-    a_channel_moves_items_in_both_directions_and_closes_each_independently(Placement::OneNode).await
+    Box::pin(
+        a_channel_moves_items_in_both_directions_and_closes_each_independently(Placement::OneNode),
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_channel_moves_items_in_both_directions_and_closes_each_independently_across_two_nodes()
 -> Test {
-    a_channel_moves_items_in_both_directions_and_closes_each_independently(Placement::TwoNodes)
-        .await
+    Box::pin(
+        a_channel_moves_items_in_both_directions_and_closes_each_independently(Placement::TwoNodes),
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]

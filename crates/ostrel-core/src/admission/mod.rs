@@ -409,8 +409,7 @@ impl<'a> AdmissionPipeline<'a> {
             request.payload.as_deref(),
         );
         let call_id = CallId::generate();
-        let plan = DispatchPlan::of_snapshot(call_id, &snapshot)
-            .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
+        let plan = plan_of(call_id, &snapshot)?;
         let mut new_call = self.new_call(
             request,
             &op,
@@ -794,6 +793,12 @@ fn carries_first_item(exchange_pattern: ExchangePattern, request: &AdmissionRequ
 }
 
 /// How much of its rules the first item of a call is checked for: what its op says of validating items.
+/// How the call dispatches, as its policy snapshot says.
+fn plan_of(call_id: CallId, snapshot: &PolicySnapshot) -> Result<DispatchPlan, Rejection> {
+    DispatchPlan::of_snapshot(call_id, snapshot)
+        .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))
+}
+
 fn item_checks(stream: &EffectiveStream) -> ItemChecks {
     if stream.validate_items.value {
         ItemChecks::Validated

@@ -335,8 +335,8 @@ async fn a_channel_the_call_does_not_have_is_an_error() {
     assert!(failed.is_err(), "{failed:?}");
 }
 
-fn credits(items: u32, bytes: u64) -> Option<Credits> {
-    Some(Credits { items, bytes })
+fn credits(items: u32, bytes: u64) -> Credits {
+    Credits { items, bytes }
 }
 
 #[tokio::test]
@@ -344,12 +344,12 @@ async fn nothing_is_told_while_the_grant_is_what_the_client_was_told() {
     let (backend, call_id) = channel_call((4, 100)).await;
     let mut forwarder = CreditForwarder::up(call_id, 4, 100);
 
-    let forwarded = forwarder
+    let grant = forwarder
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert_eq!(forwarded.credits, None);
+    assert_eq!(grant.credits, None);
     assert_eq!(
         backend.take_calls(),
         [state_call(call_id, StreamDirection::Up)]
@@ -365,12 +365,12 @@ async fn the_credits_told_are_what_the_grant_grew_by_in_items_and_in_bytes() {
         .await
         .expect("the grant is raised");
 
-    let forwarded = forwarder
+    let grant = forwarder
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert_eq!(forwarded.credits, credits(3, 30));
+    assert_eq!(grant.credits, Some(credits(3, 30)));
 }
 
 #[tokio::test]
@@ -385,7 +385,7 @@ async fn credits_are_told_once() {
     let first = forwarder.forward(&backend).await.expect("the first read");
     let second = forwarder.forward(&backend).await.expect("the second read");
 
-    assert_eq!(first.credits, credits(2, 0));
+    assert_eq!(first.credits, Some(credits(2, 0)));
     assert_eq!(second.credits, None);
 }
 
@@ -398,12 +398,12 @@ async fn a_grant_in_bytes_alone_is_told() {
         .await
         .expect("the grant is raised");
 
-    let forwarded = forwarder
+    let grant = forwarder
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert_eq!(forwarded.credits, credits(0, 64));
+    assert_eq!(grant.credits, Some(credits(0, 64)));
 }
 
 #[tokio::test]
@@ -415,12 +415,12 @@ async fn a_grant_the_client_was_told_of_before_it_began_is_not_told_again() {
         .expect("the grant is raised");
     let mut forwarder = CreditForwarder::up(call_id, 9, 100);
 
-    let forwarded = forwarder
+    let grant = forwarder
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert_eq!(forwarded.credits, None);
+    assert_eq!(grant.credits, None);
 }
 
 #[tokio::test]
@@ -436,8 +436,8 @@ async fn a_grant_more_than_a_frame_can_say_is_told_in_two_frames() {
     let first = forwarder.forward(&backend).await.expect("the first read");
     let second = forwarder.forward(&backend).await.expect("the second read");
 
-    assert_eq!(first.credits, credits(u32::MAX, 0));
-    assert_eq!(second.credits, credits(10, 0));
+    assert_eq!(first.credits, Some(credits(u32::MAX, 0)));
+    assert_eq!(second.credits, Some(credits(10, 0)));
 }
 
 #[tokio::test]
@@ -446,12 +446,12 @@ async fn a_client_that_used_every_item_it_was_told_is_blocked() {
     append_items(&backend, &stream(call_id, StreamDirection::Up), 1..=2).await;
     let mut forwarder = CreditForwarder::up(call_id, 2, 1000);
 
-    let forwarded = forwarder
+    let grant = forwarder
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert!(forwarded.blocked);
+    assert!(grant.blocked);
 }
 
 #[tokio::test]
@@ -460,12 +460,12 @@ async fn a_client_with_an_item_left_is_not_blocked() {
     append_items(&backend, &stream(call_id, StreamDirection::Up), 1..=1).await;
     let mut forwarder = CreditForwarder::up(call_id, 2, 1000);
 
-    let forwarded = forwarder
+    let grant = forwarder
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert!(!forwarded.blocked);
+    assert!(!grant.blocked);
 }
 
 #[tokio::test]
@@ -483,12 +483,12 @@ async fn a_client_that_used_every_byte_it_was_told_is_blocked() {
         .expect("the item is appended");
     let mut forwarder = CreditForwarder::up(call_id, 9, 6);
 
-    let forwarded = forwarder
+    let grant = forwarder
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert!(forwarded.blocked);
+    assert!(grant.blocked);
 }
 
 #[tokio::test]
@@ -497,13 +497,13 @@ async fn credits_told_in_the_same_read_leave_the_client_unblocked() {
     append_items(&backend, &stream(call_id, StreamDirection::Up), 1..=2).await;
     let mut forwarder = CreditForwarder::up(call_id, 2, 1000);
 
-    let forwarded = forwarder
+    let grant = forwarder
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert_eq!(forwarded.credits, credits(2, 0));
-    assert!(!forwarded.blocked);
+    assert_eq!(grant.credits, Some(credits(2, 0)));
+    assert!(!grant.blocked);
 }
 
 #[tokio::test]
@@ -518,12 +518,12 @@ async fn a_client_that_closed_its_channel_is_not_blocked() {
     assert!(state_of(&backend, &up).await.closed);
     let mut forwarder = CreditForwarder::up(call_id, 1, 1000);
 
-    let forwarded = forwarder
+    let grant = forwarder
         .forward(&backend)
         .await
         .expect("the grant is read");
 
-    assert!(!forwarded.blocked);
+    assert!(!grant.blocked);
 }
 
 #[tokio::test]
@@ -540,5 +540,5 @@ async fn a_grant_the_backend_failed_to_read_is_read_again_and_told_then() {
     let again = forwarder.forward(&backend).await.expect("the second read");
 
     assert!(failed.is_err(), "{failed:?}");
-    assert_eq!(again.credits, credits(2, 0));
+    assert_eq!(again.credits, Some(credits(2, 0)));
 }
