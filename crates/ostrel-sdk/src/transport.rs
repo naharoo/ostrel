@@ -25,7 +25,7 @@ use crate::client::{
 };
 use crate::config::Endpoint;
 use crate::conversation::Conversation;
-use crate::gateway::{Following, GatewayRpcs, Link, SessionStream, StreamLink};
+use crate::gateway::{Following, GatewayRpcs, Link, SessionStream, StreamLink, Streaming};
 use crate::time::{Time, waits};
 use crate::token::{
     AccessToken, AskForToken, EndpointAnswer, ReadFile, TokenError, TokenForm, TokenSource,
@@ -128,28 +128,7 @@ impl Connection {
                     ))
                 })
             }),
-            stream: Arc::new(move |header, token| {
-                let mut client = GatewayClient::new(streaming.clone());
-                Box::pin(async move {
-                    let (up, frames) = unbounded_channel();
-                    let answer = client
-                        .invoke(identified(
-                            UpFrames {
-                                opening: Some(invoke_frame(invoke_client_frame::Frame::Header(
-                                    header,
-                                ))),
-                                frames,
-                            },
-                            &token,
-                            STREAM_CAPABILITIES,
-                        )?)
-                        .await?;
-                    Ok(StreamLink {
-                        frames: Box::pin(answer.into_inner()),
-                        up,
-                    })
-                })
-            }),
+            stream: streaming_rpc(streaming),
             attach: Arc::new(move |header: AttachHeader, token, following| {
                 let time = attach_time.clone();
                 let mut client = GatewayClient::new(attaching.clone());
@@ -211,6 +190,27 @@ impl Connection {
             }),
         }
     }
+}
+
+/// The rpc that opens the `Invoke` stream of a streaming call, over `channel`.
+fn streaming_rpc(channel: Channel) -> Streaming {
+    Arc::new(move |header, token| {
+        let mut client = GatewayClient::new(channel.clone());
+        Box::pin(async move {
+            let (up, frames) = unbounded_channel();
+            let request = UpFrames {
+                opening: Some(invoke_frame(invoke_client_frame::Frame::Header(header))),
+                frames,
+            };
+            let answer = client
+                .invoke(identified(request, &token, STREAM_CAPABILITIES)?)
+                .await?;
+            Ok(StreamLink {
+                frames: Box::pin(answer.into_inner()),
+                up,
+            })
+        })
+    })
 }
 
 /// What an rpc that opens a call's stream lists as the features the caller uses.

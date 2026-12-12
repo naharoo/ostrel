@@ -234,13 +234,6 @@ impl UpFrames {
         }
         written
     }
-
-    /// Whether the caller dropped everything that writes to the stream, so that the stream ends.
-    pub(crate) async fn is_closed(&mut self) -> bool {
-        within_real_time("the stream of the caller ended", self.0.recv())
-            .await
-            .is_none()
-    }
 }
 
 impl FakeGateway {

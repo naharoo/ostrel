@@ -12,7 +12,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_server_frame,
 };
 use tokio::net::TcpListener;
-use tokio::sync::mpsc::{Receiver, Sender};
+use tokio::sync::mpsc::{Receiver, Sender, unbounded_channel};
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status, Streaming};
@@ -730,7 +730,7 @@ async fn an_invoke_that_could_not_connect_proves_the_request_was_never_written_o
 async fn the_invoke_of_a_streaming_call_lists_only_streams_and_carries_the_frames_the_caller_writes_after_its_header()
  {
     let (mut node, _detaches) = FakeNode::new();
-    let (written, mut after_the_header) = tokio::sync::mpsc::unbounded_channel();
+    let (written, mut after_the_header) = unbounded_channel();
     node.written_after_the_header = Some(written);
     let (received, address) = served(node).await;
     let rpcs = connected(address).await;

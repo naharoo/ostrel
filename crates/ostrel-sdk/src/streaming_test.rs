@@ -31,10 +31,6 @@ fn upload() -> Call {
     Call::opening(OP.parse().expect("an op id"))
 }
 
-fn grant_of_up(items: u32, bytes: u64) -> Told {
-    accepted_granting(call_id(), at(NOW + 30), items, bytes)
-}
-
 fn item(seq: u64, payload: &[u8]) -> Told {
     Told::Item(Item {
         seq,
@@ -209,7 +205,7 @@ async fn a_stream_that_breaks_ends_interrupted_once_and_is_never_recovered() {
             "failed" => {
                 server
                     .fails(Status::unavailable("the node went away"))
-                    .await
+                    .await;
             }
             _moved => server.writes(moved("DRAINING")).await,
         }
@@ -783,7 +779,7 @@ async fn a_stream_request_whose_stream_breaks_ends_interrupted_and_is_never_reco
         })
     );
     assert_eq!(fake.stream_headers().len(), 1);
-    assert!(fake.attachments().is_empty());
+    assert!(fake.attachments().is_empty(), "never re-attached");
 }
 
 // ---- a channel
