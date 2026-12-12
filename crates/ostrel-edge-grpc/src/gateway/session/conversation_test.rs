@@ -7,6 +7,9 @@ use ostrel_core::responders::{
     RegistrationError, ReportId, ReportedResult, ResultRefused, RevisionNumber, Unauthenticated,
     UnknownRegistration,
 };
+use ostrel_core::stream_reader::{
+    Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
+};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -27,11 +30,11 @@ use crate::gateway::session::flight::{
 };
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
-    ChannelWrite, FakeNode, QueuedCalls, Quiet, ResponderSession, attempt_of, capturing_logs,
-    deadline, hello, hello_listing, hello_resuming, invocation as claimed, open_session, refused,
-    reg_id, register, registered as registration, registered_with_room_for, responder_instance,
-    session_frame, session_frame_of_result, session_token, spent_token,
-    within_real_time_on_a_thread_of_its_own,
+    CallChanges, ChannelWrite, FakeNode, QueuedCalls, Quiet, ReadGate, ResponderSession,
+    attempt_of, capturing_logs, deadline, hello, hello_listing, hello_resuming,
+    invocation as claimed, open_session, refused, reg_id, register, registered as registration,
+    registered_with_room_for, responder_instance, session_frame, session_frame_of_result,
+    session_token, spent_token, within_real_time_on_a_thread_of_its_own,
 };
 use crate::gateway::waits::Waits;
 
@@ -3965,4 +3968,305 @@ async fn no_frame_is_read_while_the_parked_frames_of_one_stream_are_at_their_bou
         })),
         "the marker is read once one parked frame began"
     );
+}
+
+fn entry(seq: u64, payload: &'static str) -> StreamItem {
+    StreamItem::Item {
+        seq,
+        payload: payload.into(),
+    }
+}
+
+fn batch(entries: Vec<StreamItem>, more: bool) -> Batch {
+    Batch {
+        entries,
+        more,
+        gap: false,
+    }
+}
+
+/// A Session holding one streaming attempt, whose node hands the poll of its streams to the test, with the handle
+/// that wakes the stream of the call.
+struct Forwarding {
+    node: FakeNode,
+    polls: HandedWait,
+    changes: CallChanges,
+    call_id: CallId,
+    session: ResponderSession,
+}
+
+async fn forwarding(pattern: ExchangePattern, first_item: Option<&'static [u8]>) -> Forwarding {
+    forwarding_on(handing_the_poll(), pattern, first_item).await
+}
+
+/// A node whose reads are held until the gate lets them through, which is installed before any read is asked.
+async fn forwarding_holding_reads(pattern: ExchangePattern) -> (Forwarding, ReadGate) {
+    let (node, polls) = handing_the_poll();
+    let gate = node.will_hold_the_reads();
+    (forwarding_on((node, polls), pattern, None).await, gate)
+}
+
+fn handing_the_poll() -> (FakeNode, HandedWait) {
+    let polls = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        stream_poll: polls.wait(),
+        ..Waits::on_runtime()
+    });
+    (node, polls)
+}
+
+async fn forwarding_on(
+    (node, polls): (FakeNode, HandedWait),
+    pattern: ExchangePattern,
+    first_item: Option<&'static [u8]>,
+) -> Forwarding {
+    node.will_complete(Ok(()));
+    let call_id = CallId::generate();
+    let changes = node.will_watch(call_id);
+    node.will_declare_stream(call_id, read_stream(first_item));
+    node.will_claim(Ok(vec![streaming_claim(call_id, pattern)]));
+    node.will_register(Ok(registered_with_room_for(8)));
+    let mut session = open_session(&node, hello_listing(&["streams"]), &[]).await;
+    session.welcome().await;
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    session.send(grant(1)).await;
+    next_invocation(&mut session).await;
+    Forwarding {
+        node,
+        polls,
+        changes,
+        call_id,
+        session,
+    }
+}
+
+impl Forwarding {
+    fn item_frame(&self, seq: u64, payload: &str) -> Server {
+        Server::Item(SessionItem {
+            r#ref: Some(wire_attempt(&attempt_of(self.call_id))),
+            seq,
+            payload: payload.as_bytes().to_vec(),
+        })
+    }
+
+    fn credits_frame(&self, items: u32, bytes: u64) -> Server {
+        Server::StreamCredits(SessionCredits {
+            r#ref: Some(wire_attempt(&attempt_of(self.call_id))),
+            items,
+            bytes,
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_reader_of_up_starts_where_the_invocation_left_item_one() {
+    for (first_item, from_seq) in [(None, 1), (Some(&b"one"[..]), 2)] {
+        let call = forwarding(ExchangePattern::Channel, first_item).await;
+
+        call.node.until_reads(1).await;
+
+        assert_eq!(
+            call.node.asked().read[0],
+            ChannelReader::up(call.call_id, from_seq),
+            "{first_item:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_item_the_caller_wrote_is_sent_to_the_responder_when_the_stream_is_woken() {
+    for pattern in [ExchangePattern::StreamRequest, ExchangePattern::Channel] {
+        let mut call = forwarding(pattern, None).await;
+        call.node.until_reads(1).await;
+        call.node
+            .will_read(batch(vec![entry(1, "a"), entry(2, "b")], false));
+
+        call.changes.stream_active(call.call_id);
+
+        assert_eq!(
+            call.session.next_frame().await.frame,
+            Some(call.item_frame(1, "a")),
+            "{pattern:?}"
+        );
+        assert_eq!(
+            call.session.next_frame().await.frame,
+            Some(call.item_frame(2, "b")),
+            "{pattern:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_item_the_caller_wrote_is_sent_to_the_responder_when_the_poll_comes_due() {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    call.polls.asked_at_least(1).await;
+    call.node.will_read(batch(vec![entry(1, "a")], false));
+
+    call.polls.end(0);
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(call.item_frame(1, "a"))
+    );
+    assert_eq!(
+        call.polls.asked_at_least(2).await,
+        vec![Duration::from_millis(200), Duration::from_millis(200)]
+    );
+    assert_eq!(
+        call.polls.instances(),
+        vec![format!("{}/responder", call.call_id)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_marker_of_the_caller_is_sent_as_a_half_close_after_its_items() {
+    let mut call = forwarding(ExchangePattern::StreamRequest, None).await;
+    call.node.until_reads(1).await;
+    call.node.will_read(batch(
+        vec![entry(1, "a"), StreamItem::End { seq: 2 }],
+        false,
+    ));
+
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(call.item_frame(1, "a"))
+    );
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(Server::HalfClose(SessionHalfClose {
+            r#ref: Some(wire_attempt(&attempt_of(call.call_id))),
+            seq: 2
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_credits_the_caller_granted_are_told_to_the_responder() {
+    for pattern in [ExchangePattern::RequestStream, ExchangePattern::Channel] {
+        let mut call = forwarding(pattern, None).await;
+        call.node.until_tells(1).await;
+        call.node.will_tell(Forward {
+            credits: Some(ToldCredits {
+                items: 3,
+                bytes: 40,
+            }),
+            blocked: false,
+        });
+
+        call.changes.stream_active(call.call_id);
+
+        assert_eq!(
+            call.session.next_frame().await.frame,
+            Some(call.credits_frame(3, 40)),
+            "{pattern:?}"
+        );
+        assert_eq!(
+            call.node.asked().told[0],
+            CreditForwarder::down(call.call_id, 2, 30),
+            "{pattern:?}: the Responder was told the grant of down that its invocation carried"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_reads_the_channels_its_pattern_has() {
+    let call = forwarding(ExchangePattern::RequestStream, None).await;
+    call.node.until_tells(1).await;
+    assert_eq!(call.node.asked().read, [], "a request-stream has no up");
+
+    let call = forwarding(ExchangePattern::StreamRequest, None).await;
+    call.node.until_reads(1).await;
+    assert_eq!(call.node.asked().told, [], "a stream-request has no down");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_stream_of_an_attempt_is_not_read_after_its_result_was_read() {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    assert!(call.changes.is_watching());
+
+    call.session
+        .send(session_frame_of_result(
+            &attempt_of(call.call_id),
+            b"done".to_vec(),
+        ))
+        .await;
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(accepted(&attempt_of(call.call_id)))
+    );
+
+    assert!(
+        !call.changes.is_watching(),
+        "the watch of the stream ends with the stream"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wake_that_came_while_a_pass_was_in_flight_is_followed_by_another_pass() {
+    let (mut call, reads) = forwarding_holding_reads(ExchangePattern::Channel).await;
+    call.node.until_reads(1).await;
+    call.node.will_read(batch(vec![entry(1, "a")], false));
+
+    call.changes.stream_active(call.call_id);
+    until_the_session_waits().await;
+    assert_eq!(call.node.asked().read.len(), 1, "one pass at a time");
+    reads.open_one();
+    reads.open_one();
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(call.item_frame(1, "a"))
+    );
+    call.node.until_reads(2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn passes_held_open_in_every_stream_slot_leave_results_and_heartbeats_their_own() {
+    let node = FakeNode::new();
+    node.will_complete(Ok(()));
+    let streams: Vec<CallId> = (0..=STREAM_STEPS_IN_FLIGHT)
+        .map(|_| CallId::generate())
+        .collect();
+    let unary = CallId::generate();
+    let mut calls: Vec<(CallId, ExchangePattern)> = streams
+        .iter()
+        .map(|call_id| (*call_id, ExchangePattern::StreamRequest))
+        .collect();
+    calls.push((unary, ExchangePattern::RequestResponse));
+    let reads = node.will_hold_the_reads();
+    let mut session = streaming_session(&node, &calls).await;
+
+    node.until_reads(STREAM_STEPS_IN_FLIGHT).await;
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().read.len(),
+        STREAM_STEPS_IN_FLIGHT,
+        "the stream beyond the bound waits for a slot of the streams"
+    );
+    session.send(heartbeat()).await;
+    a_heartbeat_ack(&session.next_frame().await);
+    session
+        .send(session_frame_of_result(
+            &attempt_of(unary),
+            b"done".to_vec(),
+        ))
+        .await;
+
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(accepted(&attempt_of(unary))),
+        "a result is recorded and acknowledged while every stream slot is held"
+    );
+    assert_eq!(node.asked().read.len(), STREAM_STEPS_IN_FLIGHT);
+    reads.open_one();
 }

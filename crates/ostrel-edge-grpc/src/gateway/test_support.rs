@@ -470,6 +470,7 @@ struct Programmed {
     /// What the next writes into a channel answer, in order; a write past them is taken.
     write_answers: VecDeque<Result<(), WriteRefused>>,
     write_gate: Option<Arc<tokio::sync::Semaphore>>,
+    read_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// What the next reads of a channel find, in order; a read past them finds nothing.
     reads: VecDeque<Result<Batch, ReadFailed>>,
     /// What the next reads of a grant find, in order; a read past them finds nothing to tell.
@@ -932,6 +933,13 @@ impl FakeNode {
     pub(crate) fn will_refuse_a_write(&self, refused: WriteRefused) -> &Self {
         self.programmed().write_answers.push_back(Err(refused));
         self
+    }
+
+    /// Every read of a channel is held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_reads(&self) -> ReadGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().read_gate = Some(Arc::clone(&gate));
+        ReadGate(gate)
     }
 
     /// Every write into a channel is held, once asked, until the returned gate lets one through.
@@ -1725,6 +1733,10 @@ impl FakeNode {
             Box::pin(async move {
                 node.asked().read.push(reader.clone());
                 node.asked_something.notify_waiters();
+                let gate = node.programmed().read_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
                 let found = node.programmed().reads.pop_front().unwrap_or_else(|| {
                     Ok(Batch {
                         entries: Vec::new(),
@@ -2285,6 +2297,15 @@ impl CompletionGate {
     }
 }
 
+/// Lets the reads of a channel a test held open through, one at a time.
+pub(crate) struct ReadGate(Arc<tokio::sync::Semaphore>);
+
+impl ReadGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
 /// Lets the writes into a channel a test held open, one at a time.
 pub(crate) struct WriteGate(Arc<tokio::sync::Semaphore>);
 
@@ -2348,6 +2369,11 @@ impl CallChanges {
                 },
             })
             .expect("the party is still watching");
+    }
+
+    /// Whether the party still holds the watch these changes are announced to.
+    pub(crate) fn is_watching(&self) -> bool {
+        !self.0.is_closed()
     }
 
     pub(crate) fn changed(&self, call_id: CallId) {
