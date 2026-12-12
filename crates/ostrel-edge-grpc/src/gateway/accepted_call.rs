@@ -13,12 +13,13 @@ use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
 use tonic::Status;
 
 use crate::gateway::GatewayService;
-use crate::gateway::caller_stream::{CallerStream, Cause, StreamFrame, Takes};
+use crate::gateway::caller_stream::{CallerStream, StreamFrame, Takes};
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::frames::{
     branch_frame, final_outcome, finished_frame, keepalive, moved, progress_frame,
 };
 use crate::gateway::status::{ProtocolViolation, refused_write};
+use crate::gateway::stream_forward::Cause;
 
 /// What a client frame of an accepted call asks for. A request-response call takes no others.
 #[derive(Debug, Clone, PartialEq, Eq)]

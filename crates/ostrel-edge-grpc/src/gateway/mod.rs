@@ -5,6 +5,7 @@ mod attach;
 mod caller_stream;
 mod cancel_by_key;
 mod invoke;
+mod stream_forward;
 
 pub mod authentication;
 pub mod call_status;
