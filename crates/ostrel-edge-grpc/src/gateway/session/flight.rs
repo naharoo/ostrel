@@ -106,6 +106,16 @@ struct StreamOfAttempt {
     /// The grants of the `up` channel, none while a grant step holds them.
     up: Option<ChannelGrants>,
     forwarding: Forwarding,
+    /// Set once the attempt was told to stop: the stream takes and forwards nothing more.
+    ended: Option<StreamEnding>,
+}
+
+/// How far the end of a stream has come.
+enum StreamEnding {
+    /// It ended for this reason and its `StreamEnd` waits for the steps of the stream that are in flight.
+    Waiting(String),
+    /// Its `StreamEnd` was handed to the loop.
+    Told,
 }
 
 /// What the Session needs to forward the channels of a stream to its Responder between its passes.
@@ -305,6 +315,7 @@ impl Flight {
                     poll: None,
                     due: Some(Cause::Woken),
                 },
+                ended: None,
             },
         );
     }
@@ -318,6 +329,9 @@ impl Flight {
         payload: Vec<u8>,
     ) -> Result<(), ProtocolViolation> {
         self.served(&attempt, |stream| stream.writes_down)?;
+        if self.is_ended(&attempt) {
+            return Ok(());
+        }
         self.parked.push_back(Parked::StreamItem {
             attempt,
             seq,
@@ -332,6 +346,9 @@ impl Flight {
         seq: u64,
     ) -> Result<(), ProtocolViolation> {
         self.served(&attempt, |stream| stream.writes_down)?;
+        if self.is_ended(&attempt) {
+            return Ok(());
+        }
         self.parked
             .push_back(Parked::StreamHalfClose { attempt, seq });
         Ok(())
@@ -344,12 +361,23 @@ impl Flight {
         bytes: u64,
     ) -> Result<(), ProtocolViolation> {
         self.served(&attempt, |stream| stream.reads_up)?;
+        if self.is_ended(&attempt) {
+            return Ok(());
+        }
         self.parked.push_back(Parked::StreamGrant {
             attempt,
             items,
             bytes,
         });
         Ok(())
+    }
+
+    /// Whether the attempt's stream ended: what its Responder still sends is of no use and is dropped, as no
+    /// channel takes an entry once its call has ended.
+    fn is_ended(&self, attempt: &AttemptRef) -> bool {
+        self.streams
+            .get(attempt)
+            .is_some_and(|stream| stream.ended.is_some())
     }
 
     /// Whether the Session holds a stream of the attempt and the direction a frame is for is one of it.
@@ -423,6 +451,9 @@ impl Flight {
                 return Poll::Ready(Some(Event::Ended(ended)));
             }
             for (attempt, stream) in &mut self.streams {
+                if stream.ended.is_some() {
+                    continue;
+                }
                 if let Poll::Ready(cause) = stream.forwarding.poll_wake(context) {
                     return Poll::Ready(Some(Event::StreamWoke(attempt.clone(), cause)));
                 }
@@ -434,11 +465,33 @@ impl Flight {
 
     /// The stream of the attempt, if the Session holds one, ends for `reason`: it begins no further pass or
     /// write, and its parked frames are dropped.
-    pub(crate) fn end_stream(&mut self, _attempt: &AttemptRef, _reason: &str) {}
+    pub(crate) fn end_stream(&mut self, attempt: &AttemptRef, reason: &str) {
+        let Some(stream) = self.streams.get_mut(attempt) else {
+            return;
+        };
+        if stream.ended.is_some() {
+            return;
+        }
+        stream.ended = Some(StreamEnding::Waiting(reason.to_owned()));
+        stream.forwarding.due = None;
+        self.parked
+            .retain(|parked| parked.stream_attempt() != Some(attempt));
+    }
 
     /// The streams that ended and have no step in flight, each with the reason it ended for, once.
     pub(crate) fn take_ended_streams(&mut self) -> Vec<(AttemptRef, String)> {
-        Vec::new()
+        let mut ended = Vec::new();
+        for (attempt, stream) in &mut self.streams {
+            let in_flight = self.streaming.contains(attempt) || self.passing.contains(attempt);
+            if in_flight {
+                continue;
+            }
+            if let Some(StreamEnding::Waiting(reason)) = &stream.ended {
+                ended.push((attempt.clone(), reason.clone()));
+                stream.ended = Some(StreamEnding::Told);
+            }
+        }
+        ended
     }
 
     /// A pass over the channels of the attempt's stream is wanted, as the cause says.
@@ -505,7 +558,7 @@ impl Flight {
         let due: Vec<AttemptRef> = self
             .streams
             .iter()
-            .filter(|(_attempt, stream)| stream.forwarding.is_due())
+            .filter(|(_attempt, stream)| stream.ended.is_none() && stream.forwarding.is_due())
             .map(|(attempt, _stream)| attempt.clone())
             .collect();
         for attempt in due {

@@ -89,10 +89,22 @@ pub fn cancel_invocation(attempt: &AttemptRef, reason: &str) -> wire::SessionSer
 
 /// The end of an attempt's stream, which the responder's handler stops sending on: the outcome the call ends
 /// with, read from the reason the attempt was stopped for.
-pub fn stream_end(attempt: &AttemptRef, _reason: &str) -> wire::SessionServerFrame {
+pub fn stream_end(attempt: &AttemptRef, reason: &str) -> wire::SessionServerFrame {
+    let (code, detail_code) = match reason {
+        "IDLE_TIMEOUT" => (wire::OutcomeCode::DeadlineExceeded, "IDLE_TIMEOUT"),
+        "STREAM_INTERRUPTED" => (wire::OutcomeCode::StreamInterrupted, ""),
+        "DEADLINE" => (wire::OutcomeCode::DeadlineExceeded, ""),
+        "CALLER_DETACHED" => (wire::OutcomeCode::Cancelled, "CALLER_DETACHED"),
+        _caller_cancel => (wire::OutcomeCode::Cancelled, ""),
+    };
     frame(Frame::StreamEnd(wire::StreamEnd {
         r#ref: Some(wire_attempt(attempt)),
-        outcome: None,
+        outcome: Some(wire::Outcome {
+            code: code.into(),
+            detail_code: detail_code.to_owned(),
+            call_id: attempt.call_id.to_string(),
+            ..wire::Outcome::default()
+        }),
     }))
 }
 
