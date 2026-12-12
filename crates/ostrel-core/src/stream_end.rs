@@ -1,6 +1,8 @@
 //! What the reapers do about a stream that must end: idle, or held by a node that is lost.
 
-use ostrel_backend::types::{ClaimId, ExpiryId};
+use ostrel_backend::types::{
+    ClaimId, ExpiryId, ExpiryKind, Next, Resolve, ResolveReason, ResolveTarget, Transition,
+};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::{CallId, NodeId};
 
@@ -20,24 +22,61 @@ pub struct Interrupted {
     pub stale: usize,
 }
 
-/// The `StreamIdle` reaper's handler.
+/// The `StreamIdle` reaper's handler. The transition out of a non-terminal state removes the entry itself, so
+/// the entry is only acknowledged when the stream had already ended, is ending, or an item moved the entry after
+/// the claim: the Backend answers stale for each of them.
 pub async fn stream_idle_due(
-    _backend: &dyn Backend,
-    _entry: &ExpiryId,
-    _claim_id: &ClaimId,
-    _call_id: CallId,
+    backend: &dyn Backend,
+    entry: &ExpiryId,
+    claim_id: &ClaimId,
+    call_id: CallId,
 ) -> Result<StreamEnded, BackendError> {
-    Ok(StreamEnded::Stale)
+    let ended = end_stream(backend, ResolveReason::StreamIdle, call_id).await?;
+    if ended == StreamEnded::Stale {
+        backend
+            .ack_expired(
+                ExpiryKind::StreamIdle,
+                claim_id,
+                std::slice::from_ref(entry),
+            )
+            .await?;
+    }
+    Ok(ended)
 }
 
-/// Ends every streaming call a lost node held.
+/// Ends every streaming call a lost node held, one after the other. A resolve that fails ends the pass with
+/// its failure: the calls left are resolved by the next pass, which the failure brings about, and a call that
+/// was resolved is stale for it.
 pub async fn interrupt_streams_of(
-    _backend: &dyn Backend,
-    _node_id: &NodeId,
+    backend: &dyn Backend,
+    node_id: &NodeId,
 ) -> Result<Interrupted, BackendError> {
-    Ok(Interrupted {
+    let mut interrupted = Interrupted {
         applied: 0,
         stale: 0,
+    };
+    for call_id in backend.streaming_calls_of(node_id).await? {
+        match end_stream(backend, ResolveReason::StreamInterrupted, call_id).await? {
+            StreamEnded::Applied => interrupted.applied += 1,
+            StreamEnded::Stale => interrupted.stale += 1,
+        }
+    }
+    Ok(interrupted)
+}
+
+async fn end_stream(
+    backend: &dyn Backend,
+    reason: ResolveReason,
+    call_id: CallId,
+) -> Result<StreamEnded, BackendError> {
+    let ended = Resolve {
+        reason,
+        target: ResolveTarget::Call(call_id),
+        next: Next::Final,
+    };
+    Ok(match backend.resolve(ended).await? {
+        Transition::Applied(_) => StreamEnded::Applied,
+        Transition::Stale => StreamEnded::Stale,
     })
 }
 

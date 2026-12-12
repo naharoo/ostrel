@@ -242,6 +242,7 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
             ExpiryKind::Queue,
             ExpiryKind::CallDeadline,
             ExpiryKind::RetryDue,
+            ExpiryKind::StreamIdle,
         ]
     );
     assert_eq!(
@@ -249,8 +250,8 @@ fn the_core_loop_runs_one_reaper_for_every_expiry_kind_its_calls_create() {
             .into_iter()
             .filter(|kind| !Reapers::KINDS.contains(kind))
             .collect::<Vec<_>>(),
-        vec![ExpiryKind::StreamIdle],
-        "a stream's idle time needs streams, which the core loop does not serve"
+        Vec::<ExpiryKind>::new(),
+        "every kind of expiry entry has a reaper"
     );
 }
 
@@ -1165,21 +1166,26 @@ fn two_reapers_racing_over_one_entry_make_one_transition() {
 }
 
 #[tokio::test]
-async fn every_expiry_kind_outside_the_core_loop_is_refused() {
+async fn an_idle_entry_of_a_call_that_is_not_a_stream_is_refused_by_the_backend_and_touches_nothing()
+ {
     let node = Node::running(OUTLIVES_THE_LEASE).await;
     let id = ExpiryId::try_from("entry-1").expect("the test entry id is not empty");
-    let call = ExpirySubject::Call(node.call_id());
+    let entry = Expired::new(
+        id,
+        ExpiryKind::StreamIdle,
+        ExpirySubject::Call(node.call_id()),
+    )
+    .expect("the subject matches the kind");
 
-    for (kind, subject) in [(ExpiryKind::StreamIdle, call)] {
-        let entry = Expired::new(id.clone(), kind, subject).expect("the subject matches the kind");
+    let refused = node.reapers().handle(&unclaimed(), &entry).await;
 
-        let refused = node.reapers().handle(&unclaimed(), &entry).await;
-
-        assert!(
-            matches!(refused, Err(ReaperError::OutsideTheCoreLoop { kind: refused }) if refused == kind),
-            "{kind}: {refused:?}"
-        );
-    }
+    assert!(
+        matches!(
+            refused,
+            Err(ReaperError::Backend(BackendError::Invalid { .. }))
+        ),
+        "{refused:?}"
+    );
     assert_eq!(
         node.state(),
         Some(CallState::Running),
