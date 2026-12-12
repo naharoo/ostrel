@@ -14,11 +14,11 @@ use ostrel_sdk::{
 use tokio::sync::{Semaphore, watch};
 
 use crate::example_contract::{
-    DESCRIPTOR_SET, Feed, FeedChatError, FeedClient, FeedHandler, FeedSyncError, FeedWatchError,
+    DESCRIPTOR_SET, FeedChatError, FeedClient, FeedHandler, FeedSyncError, FeedWatchError,
     PACKAGE, pb,
 };
 use crate::node::{Node, Responder};
-use crate::stall::{PATIENCE, within};
+use crate::stall::{PATIENCE, Stalled, within};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -173,14 +173,13 @@ impl Rig {
     }
 }
 
-async fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+async fn next<S: Stream + Unpin>(stream: &mut S) -> Result<Option<S::Item>, Stalled> {
     within(
         "the next item",
         PATIENCE,
         poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)),
     )
     .await
-    .unwrap_or_else(|stalled| panic!("{stalled}"))
 }
 
 fn watch_of(items: &str) -> pb::CancelOrderRequest {
@@ -195,7 +194,7 @@ async fn a_request_stream_delivers_its_items_in_order_and_ends_with_the_call() -
     let mut events = FeedClient::new(&rig.client).watch(watch_of("3")).await?;
 
     let mut statuses = Vec::new();
-    while let Some(item) = next(&mut events).await {
+    while let Some(item) = next(&mut events).await? {
         statuses.push(item?.status);
     }
 
@@ -211,7 +210,7 @@ async fn a_consumer_that_has_not_polled_leaves_the_responders_send_waiting_and_t
 
     let filled = rig.watched.until_sent(WINDOW).await?;
     assert_eq!(filled, WINDOW, "the window and no item more was written");
-    let first = next(&mut events).await.expect("an item")?;
+    let first = next(&mut events).await?.expect("an item")?;
     assert_eq!(first.status, "0");
     let released = rig.watched.until_sent(WINDOW + 1).await?;
     assert_eq!(
@@ -221,7 +220,7 @@ async fn a_consumer_that_has_not_polled_leaves_the_responders_send_waiting_and_t
     );
 
     let mut taken = 1;
-    while let Some(item) = next(&mut events).await {
+    while let Some(item) = next(&mut events).await? {
         item?;
         taken += 1;
     }
@@ -276,12 +275,12 @@ async fn a_channel_answers_each_item_and_ends_after_the_caller_half_closes() -> 
     let (mut tx, mut answers) = FeedClient::new(&rig.client).chat().open().await?;
 
     tx.send(event("one")).await?;
-    assert_eq!(next(&mut answers).await.expect("an answer")?.status, "ONE");
+    assert_eq!(next(&mut answers).await?.expect("an answer")?.status, "ONE");
     tx.send(event("two")).await?;
-    assert_eq!(next(&mut answers).await.expect("an answer")?.status, "TWO");
+    assert_eq!(next(&mut answers).await?.expect("an answer")?.status, "TWO");
     tx.close()?;
 
-    assert!(next(&mut answers).await.is_none());
+    assert!(next(&mut answers).await?.is_none());
     rig.finish().await
 }
 
@@ -295,7 +294,7 @@ async fn cancelling_a_stream_stops_the_handler_with_the_reason_and_ends_the_stre
 
     let answered = events.cancel("enough").await;
     assert!(answered.is_ok(), "{answered:?}");
-    let ended = next(&mut events).await.expect("the end of the call");
+    let ended = next(&mut events).await?.expect("the end of the call");
 
     let Err(CallError::Ostrel(failure)) = ended else {
         panic!("the stream ends with the outcome of a cancel, got {ended:?}");

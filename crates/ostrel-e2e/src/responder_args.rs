@@ -16,6 +16,10 @@ pub enum ArgsError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag names one contract the responder process also serves, read from its own command-line flag"
+)]
 pub struct ResponderArgs {
     pub endpoint: String,
     pub client_id: String,
