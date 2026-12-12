@@ -30,6 +30,9 @@ use crate::gateway::session::use_cases::Session;
 use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, refused_write};
 use crate::gateway::use_cases::ItemDirection;
 
+/// The reason a stream the Session itself ended is told ended for: the outcome the call ends with.
+const STREAM_INTERRUPTED: &str = "STREAM_INTERRUPTED";
+
 /// What a responder is told when its Session is no longer authenticated. Which way it failed reaches the
 /// node's log alone: a refusal describes no credential.
 const UNAUTHENTICATED: &str = "the session is no longer authenticated";
@@ -672,7 +675,7 @@ async fn book_done(
             if let (Some(op), Ok(())) = (&counted, &written) {
                 (service.calls.count_stream_item)(op, ItemDirection::Down);
             }
-            booked_write(service, written, &attempt, sink).await
+            booked_write(service, flight, written, &attempt, sink).await
         }
         Done::StreamGrant(attempt, _grants, granted) => {
             if let Err(failed) = granted {
@@ -725,6 +728,7 @@ async fn book_done(
 /// the channel refused is a violation of the Responder, and fails the Session with what it did.
 async fn booked_write(
     service: &GatewayService,
+    flight: &mut Flight,
     written: Result<(), WriteRefused>,
     attempt: &AttemptRef,
     sink: &FrameSink<wire::SessionServerFrame>,
@@ -739,6 +743,7 @@ async fn booked_write(
         span.in_scope(
             || tracing::warn!(reason = %refused, "a stream frame of a responder could not be stored; its stream is interrupted"),
         );
+        flight.end_stream(attempt, STREAM_INTERRUPTED);
         if let Err(error) = (service.calls.interrupt_stream)(attempt.call_id).await {
             span.in_scope(
                 || tracing::warn!(%error, "the stream could not be interrupted; its deadline or idle timeout ends it"),
