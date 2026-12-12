@@ -49,9 +49,16 @@ impl Stream {
                 return Err(format!("the Responder was sent {frame:?}, not a stop").into());
             }
         };
-        let session_server_frame::Frame::StreamEnd(end) = next_frame(&mut self.session).await?
-        else {
-            return Err("the Responder was not told its stream ended after the stop".into());
+        let end = loop {
+            let frame = next_frame(&mut self.session).await?;
+            if let session_server_frame::Frame::StreamEnd(end) = frame {
+                break end;
+            }
+            if !matches!(frame, session_server_frame::Frame::StreamCredits(_)) {
+                return Err(
+                    format!("the Responder was sent {frame:?}, not the end of its stream").into(),
+                );
+            }
         };
         assert_eq!(end.r#ref, Some(self.attempt.clone()));
         Ok((
