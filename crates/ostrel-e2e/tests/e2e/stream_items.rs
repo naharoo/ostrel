@@ -87,6 +87,18 @@ pub(crate) async fn open_stream_idling(
     initial: (u32, u64),
     idle_timeout: Option<&'static str>,
 ) -> Result<Stream, Box<dyn std::error::Error>> {
+    open_stream_stopping(op, placement, initial, idle_timeout, None).await
+}
+
+/// As [`open_stream_idling`] for nodes that give up an attempt that was told to stop and never ended after
+/// `stop_grace`.
+pub(crate) async fn open_stream_stopping(
+    op: &str,
+    placement: Placement,
+    initial: (u32, u64),
+    idle_timeout: Option<&'static str>,
+    stop_grace: Option<Duration>,
+) -> Result<Stream, Box<dyn std::error::Error>> {
     let windowed = move |options: &mut ostrel_proto::ostrel::OpOptions| {
         windowed(options);
         if let Some(stream) = options.stream.as_mut() {
@@ -94,6 +106,7 @@ pub(crate) async fn open_stream_idling(
         }
     };
     let mut options = on_a_manual_clock(placement.nodes());
+    options.timing.stop_grace = stop_grace;
     options.extra.interference = true;
     let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
     let contract: Contract = streaming_billing()?

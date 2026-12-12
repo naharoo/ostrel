@@ -16,7 +16,7 @@ use ostrel_core::armed_waits::STREAM_DRAIN_GRACE_LABEL;
 use crate::session::{frame, next_frame};
 use crate::stream_capability::CHAT;
 use crate::stream_invocation::item;
-use crate::stream_items::{Placement, Stream, open_stream_idling};
+use crate::stream_items::{Placement, Stream, open_stream_idling, open_stream_stopping};
 use crate::support::{Test, triple};
 
 /// How long the ops of these scenarios may take no item before their stream ends.
@@ -256,4 +256,85 @@ async fn a_draining_callers_node_ends_its_streams_after_the_grace_for_both_sides
 async fn a_draining_responders_node_ends_its_streams_after_the_grace_for_both_sides() -> Test {
     a_draining_node_ends_its_streams_after_the_grace_for_both_sides(Draining::TheRespondersNode)
         .await
+}
+
+/// How long a node lets an attempt that was told to stop run on before it counts as gone.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// A move of the clock past `STOP_GRACE` that stays inside the lease of a node (fifteen seconds).
+const PAST_THE_STOP_GRACE: Duration = Duration::from_secs(11);
+
+async fn until_the_stop_grace_ends_the_call(stream: &Stream) -> Test {
+    stream
+        .cluster
+        .advance_clock_past_a_node_lease(PAST_THE_STOP_GRACE)
+        .await?;
+    stream
+        .cluster
+        .until_reapers_passed(ExpiryKind::StopGrace)
+        .await?;
+    Ok(())
+}
+
+async fn a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller(
+    placement: Placement,
+) -> Test {
+    let mut stream = open_stream_stopping(CHAT, placement, (0, 0), None, Some(STOP_GRACE)).await?;
+    stream.until_both_watch().await?;
+
+    stream.session.close();
+    while stream
+        .session
+        .next(ostrel_e2e::wait::GRACE)
+        .await?
+        .is_some()
+    {}
+    until_the_stop_grace_ends_the_call(&stream).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(
+        triple(&outcome),
+        (OutcomeCode::StreamInterrupted, Executed::Unknown, ""),
+        "the stream was interrupted when its Session dropped, and the attempt nobody ends is given up at its stop grace, a lease away"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller_on_one_node()
+-> Test {
+    a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller(Placement::OneNode)
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller_across_two_nodes()
+-> Test {
+    a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller(Placement::TwoNodes)
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_whose_responder_node_is_lost_ends_interrupted_for_its_caller() -> Test {
+    let mut stream =
+        open_stream_stopping(CHAT, Placement::TwoNodes, (0, 0), None, Some(STOP_GRACE)).await?;
+    stream.until_both_watch().await?;
+
+    stream.cluster.nodes[stream.responder_node].kill().await?;
+    stream
+        .cluster
+        .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
+        .await?;
+    stream
+        .cluster
+        .until_reapers_passed(ExpiryKind::NodeLease)
+        .await?;
+    until_the_stop_grace_ends_the_call(&stream).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(
+        triple(&outcome),
+        (OutcomeCode::StreamInterrupted, Executed::Unknown, "")
+    );
+    Ok(())
 }
