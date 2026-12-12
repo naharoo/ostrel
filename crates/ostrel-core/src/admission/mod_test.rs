@@ -4941,3 +4941,37 @@ async fn a_refused_first_item_of_the_opening_is_the_backend_contradicting_itself
         "{conflicting:?}"
     );
 }
+
+#[tokio::test]
+async fn the_first_item_a_header_carried_is_counted_as_an_item_appended_to_up() {
+    for (op, payload, counted) in [
+        ("Upload", Some(item_of(5)), Some(1.0)),
+        ("Chat", Some(item_of(5)), Some(1.0)),
+        ("Upload", None, None),
+        ("Watch", Some(item_of(5)), None),
+    ] {
+        let fixture = limits_fixture(op, payload).await;
+        let metrics = metrics_of(&fixture);
+
+        let admitted = pipeline(&fixture)
+            .measured_by(Arc::clone(&metrics))
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+
+        let exposition = metrics.render();
+        let series = exposition
+            .lines()
+            .find(|line| {
+                line.starts_with("ostrel_stream_items_total{")
+                    && line.contains(&format!("op=\"{}\"", admitted.op))
+                    && line.contains("direction=\"up\"")
+            })
+            .map(|line| line.rsplit_once(' ').expect("a value").1.parse::<f64>());
+        assert_eq!(
+            series.map(|value| value.expect("a number")),
+            counted,
+            "op {op}"
+        );
+    }
+}
