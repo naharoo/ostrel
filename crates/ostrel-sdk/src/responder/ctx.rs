@@ -121,7 +121,17 @@ impl fmt::Display for Cancelled {
             Self::DeadlinePassed => f.write_str("the attempt's deadline passed"),
             Self::Gone => f.write_str("the attempt has ended on the node"),
             Self::DrainTimeout => f.write_str("the responder's drain timeout passed"),
-            Self::StreamEnded { .. } | Self::SessionLost => Ok(()),
+            Self::StreamEnded { code, detail_code } if detail_code.is_empty() => {
+                write!(f, "the node ended the stream: {}", code.as_str_name())
+            }
+            Self::StreamEnded { code, detail_code } => {
+                write!(
+                    f,
+                    "the node ended the stream: {} ({detail_code})",
+                    code.as_str_name()
+                )
+            }
+            Self::SessionLost => f.write_str("the session that carried the stream was lost"),
         }
     }
 }

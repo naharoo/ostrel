@@ -51,7 +51,7 @@ pub(crate) const STREAM_CAPABILITIES: &str = "streams";
 pub(crate) const BROADCAST_CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 /// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
 /// in the `ostrel-capabilities` metadata of its rpc.
-pub const RESPONDER_CAPABILITIES: [&str; 3] = ["drain_ack", "progress", "resume"];
+pub const RESPONDER_CAPABILITIES: [&str; 4] = ["drain_ack", "progress", "resume", "streams"];
 
 /// The client a caller reaches Ostrel through. Cloning it shares the connection and the access token.
 #[derive(Clone)]

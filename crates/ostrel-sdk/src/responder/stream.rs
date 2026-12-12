@@ -14,8 +14,12 @@ pub enum StreamKind {
 impl StreamKind {
     /// The kind a node names with `pattern`, and none for a pattern that is no stream.
     pub(crate) fn of(pattern: ExchangePattern) -> Option<Self> {
-        let _ = pattern;
-        None
+        match pattern {
+            ExchangePattern::RequestStream => Some(Self::RequestStream),
+            ExchangePattern::StreamRequest => Some(Self::StreamRequest),
+            ExchangePattern::Channel => Some(Self::Channel),
+            ExchangePattern::Unspecified | ExchangePattern::RequestResponse => None,
+        }
     }
 }
 
