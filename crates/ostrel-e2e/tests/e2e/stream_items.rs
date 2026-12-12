@@ -196,7 +196,9 @@ impl Stream {
         }
     }
 
-    async fn caller_reads_an_item(&mut self) -> Result<(u64, Vec<u8>), Box<dyn std::error::Error>> {
+    pub(crate) async fn caller_reads_an_item(
+        &mut self,
+    ) -> Result<(u64, Vec<u8>), Box<dyn std::error::Error>> {
         let read = self.caller_reads().await?;
         if let invoke_server_frame::Frame::Item(item) = read {
             Ok((item.seq, item.payload))
@@ -205,7 +207,7 @@ impl Stream {
         }
     }
 
-    async fn responder_reads_an_item(
+    pub(crate) async fn responder_reads_an_item(
         &mut self,
     ) -> Result<(u64, Vec<u8>), Box<dyn std::error::Error>> {
         let read = next_frame(&mut self.session).await?;

@@ -308,6 +308,7 @@ async fn starting(
     let warming = warmup.start(warmup_clock(clock));
 
     let switch = Switch::new();
+    let stops = StopNotices::new();
     let loops = housekeeping_loops(Loops {
         backend,
         clock,
@@ -322,6 +323,7 @@ async fn starting(
         retry_queue,
         retry_timers: timers,
         draws,
+        stops: stops.clone(),
     });
     tokio::pin!(loops);
     let mut housekeeping = Housekeeping::new(switch, loops);
@@ -451,18 +453,6 @@ async fn starting(
                 () = waking => {}
             }
         });
-        let stops = StopNotices::new();
-        if backend.capabilities().notifications {
-            let following = stops.clone();
-            let retry_after = config.housekeeping.poll_interval.as_duration();
-            let stop = ports.signal();
-            ports.run("the stop notice follower", async move {
-                tokio::select! {
-                    () = follow_stops(backend, clock.local(), node_id, &following, retry_after) => {}
-                    () = stop => {}
-                }
-            });
-        }
         let calls = use_cases::call_use_cases(use_cases::CallParts {
             admission,
             attachments,
@@ -600,6 +590,8 @@ struct Loops<'a> {
     retry_queue: RetryTimerQueue,
     retry_timers: RetryTimers,
     draws: Draws,
+    /// Where the stops the Backend announces to this node are handed to the Sessions it serves.
+    stops: StopNotices,
 }
 
 /// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
@@ -623,6 +615,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         retry_queue,
         retry_timers,
         draws,
+        stops,
     } = loops;
     let reapers = Reapers::new(
         backend,
@@ -694,6 +687,16 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             timing_retries.serve_retry_timers(retry_queue),
             stop.clone().signal()
         ),
+        async {
+            if backend.capabilities().notifications {
+                let retry_after = config.housekeeping.poll_interval.as_duration();
+                stopped(
+                    follow_stops(backend, clock.local(), node_id, &stops, retry_after),
+                    stop.clone().signal(),
+                )
+                .await;
+            }
+        },
         housekeeping::probe_backend(backend, &readiness, stop.clone().signal()),
         single_replica_warning(kind, clock.local(), node_id, stop.clone().signal()),
     );

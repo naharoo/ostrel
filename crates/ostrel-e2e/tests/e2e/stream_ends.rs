@@ -11,8 +11,11 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_client_frame, session_server_frame,
 };
 
+use ostrel_core::armed_waits::STREAM_DRAIN_GRACE_LABEL;
+
 use crate::session::{frame, next_frame};
 use crate::stream_capability::CHAT;
+use crate::stream_invocation::item;
 use crate::stream_items::{Placement, Stream, open_stream_idling};
 use crate::support::{Test, triple};
 
@@ -188,4 +191,69 @@ async fn a_caller_that_detaches_ends_the_stream_for_its_responder_on_one_node() 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_detaches_ends_the_stream_for_its_responder_across_two_nodes() -> Test {
     a_caller_that_detaches_ends_the_stream_for_its_responder(Placement::TwoNodes).await
+}
+
+/// How long the nodes of a scenario give the streams of a draining node (`node.stream_drain_grace`).
+const STREAM_DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+/// Which node of a stream drains.
+#[derive(Clone, Copy)]
+enum Draining {
+    TheCallersNode,
+    TheRespondersNode,
+}
+
+async fn a_draining_node_ends_its_streams_after_the_grace_for_both_sides(
+    draining: Draining,
+) -> Test {
+    let mut stream = open_stream_idling(CHAT, Placement::TwoNodes, (0, 0), None).await?;
+    stream.until_both_watch().await?;
+    let node = match draining {
+        Draining::TheCallersNode => stream.caller_node,
+        Draining::TheRespondersNode => stream.responder_node,
+    };
+
+    stream.cluster.nodes[node].terminate()?;
+    stream
+        .cluster
+        .until_asleep(node, STREAM_DRAIN_GRACE_LABEL)
+        .await?;
+    stream.responder_item(1, "in flight").await?;
+    let flushed = stream.caller_reads_an_item().await?;
+    stream.cluster.advance_clock(STREAM_DRAIN_GRACE).await?;
+    let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+    stream.session.send(cancel_ack(&stream)).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(
+        flushed,
+        (1, item("in flight")),
+        "an item in flight is delivered during the grace"
+    );
+    assert_eq!(reason, "STREAM_INTERRUPTED");
+    assert_eq!(
+        (end.code(), end.detail_code.as_str()),
+        (OutcomeCode::StreamInterrupted, "")
+    );
+    assert_eq!(
+        triple(&outcome),
+        (OutcomeCode::StreamInterrupted, Executed::Unknown, "")
+    );
+    let drain_timeout = stream.cluster.timing().drain_timeout;
+    let exit = stream.cluster.nodes[node]
+        .exited_within(drain_timeout + ostrel_e2e::wait::GRACE)
+        .await?;
+    assert_eq!(exit.code(), Some(0));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_callers_node_ends_its_streams_after_the_grace_for_both_sides() -> Test {
+    a_draining_node_ends_its_streams_after_the_grace_for_both_sides(Draining::TheCallersNode).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_responders_node_ends_its_streams_after_the_grace_for_both_sides() -> Test {
+    a_draining_node_ends_its_streams_after_the_grace_for_both_sides(Draining::TheRespondersNode)
+        .await
 }
