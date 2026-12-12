@@ -4,9 +4,10 @@
 use ostrel_core::admission::AdmittedCall;
 use std::sync::Arc;
 
+use ostrel_core::stream_items::ItemJudge;
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, StreamItem};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
-use ostrel_proto::identifiers::OpId;
+use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, InvokeServerFrame};
 
 use crate::gateway::GatewayService;
@@ -61,7 +62,11 @@ pub(crate) enum StreamFrame {
 
 /// The channels of one streaming call as its caller's conversation writes them and forwards them.
 pub(crate) struct CallerStream {
+    call_id: CallId,
     op: OpId,
+    judge: Option<ItemJudge>,
+    /// The call was ended for what an item did: what the caller sends from then on is dropped.
+    ended: bool,
     takes: Takes,
     items: ChannelWriter,
     credits: ChannelGrants,
@@ -77,7 +82,10 @@ impl CallerStream {
             return None;
         }
         Some(Self {
+            call_id: admitted.call_id,
             op: admitted.op.clone(),
+            judge: admitted.up_judge.clone(),
+            ended: false,
             takes,
             items: ChannelWriter::up(admitted.call_id),
             credits: ChannelGrants::down(admitted.call_id),
@@ -157,8 +165,20 @@ impl CallerStream {
         service: &GatewayService,
         frame: StreamFrame,
     ) -> Result<(), WriteRefused> {
+        if self.ended {
+            return Ok(());
+        }
         match frame {
             StreamFrame::Item { seq, payload } => {
+                if let Some(judge) = &mut self.judge
+                    && let Err(violation) = judge.judge(&payload)
+                {
+                    let outcome = judge.outcome(&violation);
+                    self.ended = true;
+                    return (service.calls.end_stream_violating)(self.call_id, outcome)
+                        .await
+                        .map_err(WriteRefused::Backend);
+                }
                 (service.calls.append_item)(self.items.clone(), seq, payload).await?;
                 (service.calls.count_stream_item)(&self.op, ItemDirection::Up);
                 Ok(())
