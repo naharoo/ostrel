@@ -7,6 +7,7 @@ use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::cancellation::{CancelReason, CancelReasonError};
 use ostrel_core::responders::InvalidProgressReport;
 use ostrel_core::sdk_support::SdkError;
+use ostrel_core::stream_writer::WriteRefused;
 use ostrel_proto::identifiers::{
     AttemptNumberError, CallId, GroupNameError, IdError, OpId, OpIdError,
 };
@@ -24,6 +25,8 @@ pub enum ProtocolViolation {
     FirstFrameNotHeader,
     NoHeader,
     FrameAfterAccepted,
+    /// An item, a credit grant or a half-close for a direction the call's exchange pattern does not have.
+    StreamFrameNotTaken,
     NotACallId(IdError),
     ReasonNotAReason(CancelReasonError),
     NoSelector,
@@ -56,6 +59,17 @@ pub enum ProtocolViolation {
     NotAProgressReport(InvalidProgressReport),
 }
 
+/// The status a stream ends with when the entry its client sent was not taken into its channel. Only the
+/// client's own mistakes say what they were: a Backend that failed is not the client's to know.
+pub fn refused_write(refused: &WriteRefused) -> Status {
+    match refused {
+        WriteRefused::NoCredit => Status::resource_exhausted(refused.to_string()),
+        WriteRefused::OutOfOrder => Status::invalid_argument(refused.to_string()),
+        WriteRefused::Closed => Status::failed_precondition(refused.to_string()),
+        WriteRefused::Backend(_) => Status::unavailable("the entry could not be stored"),
+    }
+}
+
 /// Why the attempt a Session frame names is not one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AttemptRefError {
@@ -82,6 +96,9 @@ impl fmt::Display for ProtocolViolation {
             Self::NoHeader => f.write_str("the call stream ended before its header frame"),
             Self::FrameAfterAccepted => f.write_str(
                 "an accepted request-response call takes only a cancel or a detach frame",
+            ),
+            Self::StreamFrameNotTaken => f.write_str(
+                "the exchange pattern of the call takes no such item, credit or half-close frame from its caller",
             ),
             Self::NotACallId(error) => write!(f, "the frame names no call: {error}"),
             Self::NoSelector => f.write_str("the cancel request names no call"),

@@ -6,12 +6,15 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use bytes::Bytes;
 use ostrel_auth::client::ClientAuth;
+use ostrel_backend::Backend;
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::attachments::Attachments;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
+use ostrel_core::stream_writer::WriteRefused;
 use ostrel_edge_grpc::gateway::session::use_cases::{
     AskForClaim, AskForHeartbeat, BeginClaim, BeginHeartbeat, BookResult, DeclareInvocationStream,
     DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance, RecordResult,
@@ -25,6 +28,7 @@ pub struct CallParts {
     pub admission: &'static AdmissionPipeline<'static>,
     pub attachments: &'static Attachments<'static>,
     pub cancellations: &'static Cancellations<'static>,
+    pub backend: &'static dyn Backend,
 }
 
 /// Binds every use case of the call lifecycle to the node's admission, attachments and cancellations.
@@ -33,6 +37,7 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         admission,
         attachments,
         cancellations,
+        backend,
     } = parts;
     CallUseCases {
         admit: Arc::new(move |request| Box::pin(admission.admit(request))),
@@ -78,6 +83,21 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
                 cancellations
                     .cancel_by_key(&party, &op, &key, &reason, &listener)
                     .await
+            })
+        }),
+        append_item: Arc::new(move |channel, seq, payload| {
+            Box::pin(async move { channel.item(backend, seq, Bytes::from(payload)).await })
+        }),
+        append_end: Arc::new(move |channel, seq| {
+            Box::pin(async move { channel.half_close(backend, seq).await })
+        }),
+        grant_credits: Arc::new(move |mut grants, items, bytes| {
+            Box::pin(async move {
+                let granted = grants
+                    .add(backend, items, bytes)
+                    .await
+                    .map_err(WriteRefused::from);
+                (grants, granted)
             })
         }),
     }

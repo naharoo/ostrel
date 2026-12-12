@@ -467,6 +467,7 @@ async fn starting(
             admission,
             attachments,
             cancellations,
+            backend,
         });
         let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock(clock));
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);

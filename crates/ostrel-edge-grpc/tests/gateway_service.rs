@@ -311,6 +311,11 @@ impl Node {
                 cancel_by_key: Arc::new(|_party, _op, _key, _reason, _listener| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
+                append_item: Arc::new(|_channel, _seq, _payload| Box::pin(async move { Ok(()) })),
+                append_end: Arc::new(|_channel, _seq| Box::pin(async move { Ok(()) })),
+                grant_credits: Arc::new(|grants, _items, _bytes| {
+                    Box::pin(async move { (grants, Ok(())) })
+                }),
             },
             responders: responder_use_cases()?,
             authentication: fixture_authentication()?,

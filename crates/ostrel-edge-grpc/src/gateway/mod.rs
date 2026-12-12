@@ -2,6 +2,7 @@
 
 mod accepted_call;
 mod attach;
+mod caller_stream;
 mod cancel_by_key;
 mod invoke;
 

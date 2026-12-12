@@ -137,7 +137,7 @@ async fn node_with(client: Arc<ClientAuth>) -> Node {
 /// A node whose Backend and local time are both read from `time`.
 async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
     let config = config();
-    let backend: &'static dyn ostrel_backend::Backend =
+    let backend: &'static dyn Backend =
         Box::leak(Box::new(MemoryBackend::new(Arc::clone(&time))));
     let clock: &'static NodeClock = Box::leak(Box::new(
         NodeClock::sync(time, backend)
@@ -202,6 +202,7 @@ async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
             admission,
             attachments,
             cancellations,
+            backend,
         }),
         responders: responder_use_cases(sessions, &client, Arc::new(SystemTime::now)),
     }
@@ -404,9 +405,9 @@ fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
         exchange_pattern: ExchangePattern::RequestResponse,
         deadline,
         idempotency_key: None,
-        payload: bytes::Bytes::new(),
-        metadata: bytes::Bytes::new(),
-        forward: bytes::Bytes::new(),
+        payload: Bytes::new(),
+        metadata: Bytes::new(),
+        forward: Bytes::new(),
         trace: TraceContext::default(),
         lease_expires_at: deadline,
         tenant: String::new(),

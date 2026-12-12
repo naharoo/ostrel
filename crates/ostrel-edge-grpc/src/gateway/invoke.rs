@@ -12,8 +12,9 @@ use tonic::Status;
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
-use crate::gateway::accepted_call::{self, BranchFrames, ProgressFrames, Request};
+use crate::gateway::accepted_call::{self, BranchFrames, Client, ProgressFrames, Request};
 use crate::gateway::authentication::AuthenticatedCaller;
+use crate::gateway::caller_stream::{CallerStream, StreamFrame, Takes};
 use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
 };
@@ -49,14 +50,39 @@ pub(crate) async fn serve(
     Ok(stream)
 }
 
-/// What a client frame of an accepted `Invoke` asks for: a request-response call takes a cancel or a detach
-/// and nothing else, so every other frame of the pattern is refused by name.
-pub(crate) fn asked_of_invoke(frame: InvokeClientFrame) -> Result<Request, ProtocolViolation> {
+/// What a client frame of an accepted `Invoke` asks for. A call takes the frames of its pattern besides a cancel
+/// and a detach, and refuses every other frame by name.
+pub(crate) fn asked_of_invoke(
+    frame: InvokeClientFrame,
+    takes: Takes,
+) -> Result<Request, ProtocolViolation> {
     match frame.frame {
         Some(invoke_client_frame::Frame::Cancel(cancel)) => {
             Ok(Request::Cancel(parse_cancel_reason(&cancel.reason)?))
         }
         Some(invoke_client_frame::Frame::Detach(_)) => Ok(Request::Detach),
+        Some(invoke_client_frame::Frame::Item(item)) if takes.items() => {
+            Ok(Request::Stream(StreamFrame::Item {
+                seq: item.seq,
+                payload: item.payload,
+            }))
+        }
+        Some(invoke_client_frame::Frame::HalfClose(half_close)) if takes.items() => {
+            Ok(Request::Stream(StreamFrame::HalfClose {
+                seq: half_close.seq,
+            }))
+        }
+        Some(invoke_client_frame::Frame::Credits(credits)) if takes.credits() => {
+            Ok(Request::Stream(StreamFrame::Credits {
+                items: credits.items,
+                bytes: credits.bytes,
+            }))
+        }
+        Some(
+            invoke_client_frame::Frame::Item(_)
+            | invoke_client_frame::Frame::Credits(_)
+            | invoke_client_frame::Frame::HalfClose(_),
+        ) if takes != Takes::Nothing => Err(ProtocolViolation::StreamFrameNotTaken),
         Some(
             invoke_client_frame::Frame::Header(_)
             | invoke_client_frame::Frame::Item(_)
@@ -116,8 +142,11 @@ async fn converse(
         service,
         party,
         Attachment::of_caller(&admitted),
-        frames,
-        asked_of_invoke,
+        Client {
+            frames,
+            asked: asked_of_invoke,
+            stream: CallerStream::of(&admitted),
+        },
         (branches, progress),
         sink,
     )

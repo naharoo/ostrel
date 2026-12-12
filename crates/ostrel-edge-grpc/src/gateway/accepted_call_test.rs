@@ -73,8 +73,11 @@ fn start_call_listing(
                 BranchFrames::Wanted => Attachment::of_broadcast(call_id, deadline()),
                 BranchFrames::Declined => Attachment::new(call_id, deadline()),
             },
-            Box::pin(frames),
-            asked_of_invoke,
+            Client {
+                frames: Box::pin(frames),
+                asked: asked_of_invoke,
+                stream: None,
+            },
             (branches, progress),
             &sink,
         )

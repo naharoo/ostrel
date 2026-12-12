@@ -14,6 +14,7 @@ use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
 use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
+use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{CallId, OpId};
 
 /// What a use case answers once it has read the Backend.
@@ -85,6 +86,20 @@ pub type RequestCancelByKey = Arc<
         + Sync,
 >;
 
+/// The item a caller sent, appended to its channel as the caller numbered it.
+pub type AppendItem =
+    Arc<dyn Fn(ChannelWriter, u64, Vec<u8>) -> Answer<Result<(), WriteRefused>> + Send + Sync>;
+/// The end marker a caller sent, appended to its channel as the caller numbered it.
+pub type AppendEnd =
+    Arc<dyn Fn(ChannelWriter, u64) -> Answer<Result<(), WriteRefused>> + Send + Sync>;
+/// The credits a caller granted, added to the grants of the channel it receives on. The grants come back with
+/// the total they now keep.
+pub type GrantCredits = Arc<
+    dyn Fn(ChannelGrants, u32, u64) -> Answer<(ChannelGrants, Result<(), WriteRefused>)>
+        + Send
+        + Sync,
+>;
+
 /// The call lifecycle as the gRPC listener drives it: one function per use case, so the listener holds
 /// neither the Backend nor the node's own configuration. The composition root binds each of them to
 /// `ostrel-core`, which owns every rule they apply.
@@ -101,4 +116,7 @@ pub struct CallUseCases {
     pub cancel: RequestCancel,
     pub cancel_on: RequestCancelOnListener,
     pub cancel_by_key: RequestCancelByKey,
+    pub append_item: AppendItem,
+    pub append_end: AppendEnd,
+    pub grant_credits: GrantCredits,
 }

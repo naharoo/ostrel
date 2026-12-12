@@ -12,17 +12,27 @@ use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
 use tonic::Status;
 
 use crate::gateway::GatewayService;
+use crate::gateway::caller_stream::{CallerStream, StreamFrame, Takes};
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::frames::{
     branch_frame, final_outcome, finished_frame, keepalive, moved, progress_frame,
 };
-use crate::gateway::status::ProtocolViolation;
+use crate::gateway::status::{ProtocolViolation, refused_write};
 
 /// What a client frame of an accepted call asks for. A request-response call takes no others.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Request {
     Cancel(CancelReason),
     Detach,
+    Stream(StreamFrame),
+}
+
+/// What the client of an accepted call sends: the frames of its stream, how each one is read given what the
+/// call takes of its caller, and the channels of a streaming call.
+pub(crate) struct Client<F> {
+    pub(crate) frames: ClientFrames<F>,
+    pub(crate) asked: fn(F, Takes) -> Result<Request, ProtocolViolation>,
+    pub(crate) stream: Option<CallerStream>,
 }
 
 /// Whether the caller lists the `broadcast` capability, which is what it takes to be sent a frame per branch of
@@ -49,11 +59,14 @@ pub(crate) async fn serve<F>(
     service: &GatewayService,
     party: &Caller,
     attachment: Attachment,
-    mut frames: ClientFrames<F>,
-    asked: fn(F) -> Result<Request, ProtocolViolation>,
+    mut client: Client<F>,
     (branches, progress): (BranchFrames, ProgressFrames),
     sink: &FrameSink<InvokeServerFrame>,
 ) {
+    let takes = client
+        .stream
+        .as_ref()
+        .map_or(Takes::Nothing, CallerStream::takes);
     let keepalive_wait = service.waits.keepalive.for_instance(attachment.call_id());
     let poll_wait = service
         .waits
@@ -89,9 +102,16 @@ pub(crate) async fn serve<F>(
                     return;
                 }
             }
-            frame = next_frame(&mut frames) => match client_asked(frame, asked) {
+            frame = next_frame(&mut client.frames) => match client_asked(frame, client.asked, takes) {
                 ClientAsked::Cancel(reason) => {
                     request_cancel(service, party, attachment.call_id(), reason).await;
+                }
+                ClientAsked::Stream(frame) => {
+                    if let Some(stream) = client.stream.as_mut()
+                        && let Err(refused) = stream.take(service, frame).await
+                    {
+                        return sink.fail(refused_write(&refused)).await;
+                    }
                 }
                 ClientAsked::Gone => return,
                 ClientAsked::Violated(violation) => return sink.fail(violation.status()).await,
@@ -282,12 +302,14 @@ enum ClientAsked {
     /// The party stopped waiting: it detached, closed its stream, or its connection broke. The call itself
     /// is not affected.
     Gone,
+    Stream(StreamFrame),
     Violated(ProtocolViolation),
 }
 
 fn client_asked<F>(
     frame: Option<Result<F, Status>>,
-    asked: fn(F) -> Result<Request, ProtocolViolation>,
+    asked: fn(F, Takes) -> Result<Request, ProtocolViolation>,
+    takes: Takes,
 ) -> ClientAsked {
     match frame {
         None => ClientAsked::Gone,
@@ -295,9 +317,10 @@ fn client_asked<F>(
             tracing::debug!(%status, "the stream of a party waiting on a call broke");
             ClientAsked::Gone
         }
-        Some(Ok(frame)) => match asked(frame) {
+        Some(Ok(frame)) => match asked(frame, takes) {
             Ok(Request::Cancel(reason)) => ClientAsked::Cancel(reason),
             Ok(Request::Detach) => ClientAsked::Gone,
+            Ok(Request::Stream(frame)) => ClientAsked::Stream(frame),
             Err(violation) => ClientAsked::Violated(violation),
         },
     }
