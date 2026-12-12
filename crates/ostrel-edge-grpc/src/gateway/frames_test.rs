@@ -73,6 +73,8 @@ fn accepted_carries_what_the_admission_decided() {
                     seconds: 2,
                     nanos: 500_000_000
                 }),
+                up_credits: 0,
+                up_credit_bytes: 0,
             }))
         }
     );
@@ -112,6 +114,8 @@ fn accepted_says_when_a_call_joined_an_existing_one() {
                 seconds: 2,
                 nanos: 500_000_000
             }),
+            up_credits: 0,
+            up_credit_bytes: 0,
         }))
     );
 }
@@ -145,6 +149,8 @@ fn an_attachment_joins_an_existing_call_with_its_own_deadline() {
                     seconds: 2,
                     nanos: 500_000_000
                 }),
+                up_credits: 0,
+                up_credit_bytes: 0,
             }))
         }
     );

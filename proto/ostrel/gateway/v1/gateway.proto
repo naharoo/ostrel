@@ -101,6 +101,8 @@ message Accepted {
   google.protobuf.Duration effective_wait_for_responder = 8;
   google.protobuf.Duration keepalive_interval = 9;    // the invoke_keepalive_interval of the node: the caller reads a stream as broken after
                                                       // 3 consecutive missed keepalives; unset = the SDK default
+  uint32 up_credits = 10;                             // the initial grant of `up` in items the caller counts its items against; 0 where the call has no `up`, and in the Accepted of an attach
+  uint64 up_credit_bytes = 11;                        // the same grant in bytes
 }
 message Final { Outcome outcome = 1; bytes payload = 2; repeated BranchResult branches = 3; }
 message Moved { string reason = 1; }

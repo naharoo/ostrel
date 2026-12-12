@@ -35,6 +35,8 @@ pub fn accepted(admitted: &AdmittedCall, keepalive_interval: Duration) -> Invoke
         effective_max_attempts: admitted.effective_max_attempts,
         effective_wait_for_responder: Some(wire_duration(admitted.effective_wait_for_responder)),
         keepalive_interval: Some(wire_duration(keepalive_interval)),
+        up_credits: 0,
+        up_credit_bytes: 0,
     }))
 }
 
