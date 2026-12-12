@@ -113,6 +113,13 @@ impl Conversation {
         }
     }
 
+    /// A conversation over the stream of a streaming call, which is never detached from: its caller ends it by
+    /// dropping it.
+    pub(crate) fn streaming(frames: ServerFrames, time: Time) -> Self {
+        let (detach, _unused) = tokio::sync::mpsc::channel(1);
+        Self::new(frames, detach, time)
+    }
+
     /// The next frame of the stream that is not a keepalive: a keepalive says only that the gateway is alive,
     /// which every other frame says too, so it is read and dropped. A stream that stays silent for
     /// `MISSED_KEEPALIVES` intervals is broken.

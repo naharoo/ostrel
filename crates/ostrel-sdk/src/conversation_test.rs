@@ -733,7 +733,9 @@ async fn a_streaming_call_stream_that_closes_or_fails_or_moves_is_broken_as_it_e
 
     let (gateway, frames) = call_stream();
     let mut failing = reading(frames);
-    gateway.fails(Status::unavailable("the node went away")).await;
+    gateway
+        .fails(Status::unavailable("the node went away"))
+        .await;
     assert_eq!(
         failing.read_streaming().await,
         Err(Ended::Broken(StreamBroken::Rpc {

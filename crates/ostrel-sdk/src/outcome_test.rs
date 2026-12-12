@@ -908,7 +908,8 @@ fn a_call_error_of_an_outcome_prints_the_failure_chain_once() {
 }
 
 #[test]
-fn a_stream_that_broke_after_the_call_was_accepted_ends_it_interrupted_and_never_says_it_did_not_run() {
+fn a_stream_that_broke_after_the_call_was_accepted_ends_it_interrupted_and_never_says_it_did_not_run()
+ {
     let failure = Failure::interrupted(Interruption::StreamLost {
         cause: StreamBroken::Closed,
     });

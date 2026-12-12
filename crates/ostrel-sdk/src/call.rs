@@ -20,7 +20,7 @@ const RESERVED_PREFIXES: [&str; 2] = ["ostrel-", "grpc-"];
 #[derive(Debug, Clone)]
 pub struct Call {
     op: OpId,
-    request: Vec<u8>,
+    request: Option<Vec<u8>>,
     request_type: String,
     descriptor_hash: Option<ContentHash>,
     on_behalf_of: Option<UserToken>,
@@ -38,7 +38,7 @@ impl Call {
     pub fn of(op: OpId, request: Vec<u8>) -> Self {
         Self {
             op,
-            request,
+            request: Some(request),
             request_type: String::new(),
             descriptor_hash: None,
             on_behalf_of: None,
@@ -50,6 +50,22 @@ impl Call {
             deduplicates_on_header_key: false,
             client_request_id: ClientRequestId::generate(),
         }
+    }
+
+    /// A call of `op` that carries no payload in its header: the opening of a stream-request or a channel,
+    /// whose first item the caller sends as an item unless it names one with [`Call::first_item`].
+    pub fn opening(op: OpId) -> Self {
+        let mut call = Self::of(op, Vec::new());
+        call.request = None;
+        call
+    }
+
+    /// The first item of a stream-request or a channel, carried in the call's header. An op whose call rules
+    /// read the request needs it there, so that they judge the caller's real first item.
+    #[must_use]
+    pub fn first_item(mut self, item: Vec<u8>) -> Self {
+        self.request = Some(item);
+        self
     }
 
     pub fn op(&self) -> &OpId {
@@ -181,7 +197,7 @@ impl Call {
     pub(crate) fn header(self) -> CallHeader {
         CallHeader {
             op: self.op.to_string(),
-            payload: Some(self.request),
+            payload: self.request,
             on_behalf_of: self.on_behalf_of.map_or_default(|user| user.0),
             idempotency_key: self.idempotency_key.unwrap_or_default(),
             timeout: self.timeout.map(CallTimeout::into_wire),

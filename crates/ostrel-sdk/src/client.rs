@@ -15,7 +15,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
-use crate::conversation::{Conversation, Ended, ProgressReport, Read};
+use crate::conversation::{AcceptedCall, Conversation, Ended, ProgressReport, Read, StreamRead};
 use crate::gateway::{Following, Gateway, RpcFailed};
 use crate::handle::whole_microseconds;
 use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
@@ -45,6 +45,8 @@ pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The optional features of the Gateway protocol this caller runtime uses, in the `ostrel-capabilities`
 /// metadata of every rpc whose stream is read for one result.
 pub const CAPABILITIES: &str = "attach,cancel_by_key,moved,progress";
+/// The features an rpc lists when it opens the stream of a streaming call.
+pub(crate) const STREAM_CAPABILITIES: &str = "streams";
 /// The features an rpc lists when the handle that reads its stream follows a Broadcast's branches.
 pub(crate) const BROADCAST_CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 /// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
@@ -128,6 +130,24 @@ impl Joined {
                 .map(BroadcastAttachment::Ended)
                 .map_err(|violation| Failure::interrupted(Interruption::Protocol(violation))),
         }
+    }
+}
+
+/// A streaming call Ostrel accepted, with the stream it is read on and the channel its caller writes to.
+pub(crate) struct Opened {
+    pub(crate) gateway: Arc<Gateway>,
+    pub(crate) conversation: Conversation,
+    pub(crate) up:
+        tokio::sync::mpsc::UnboundedSender<ostrel_proto::ostrel::gateway::v1::InvokeClientFrame>,
+    pub(crate) call: AcceptedCall,
+    /// The length of the first item the header carried, if it carried one.
+    pub(crate) first_item: Option<u64>,
+}
+
+impl Opened {
+    /// The `seq` of the next item the caller sends: the first item of the header is item 1.
+    pub(crate) fn next_seq(&self) -> u64 {
+        if self.first_item.is_some() { 2 } else { 1 }
     }
 }
 
@@ -385,6 +405,43 @@ impl Client {
             Attachment::Ended(_decided) => Err(Failure::interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
+        }
+    }
+
+    /// Opens a streaming call and waits for Ostrel to accept it, or answers how it ended before that. A
+    /// streaming call is sent once: it is never submitted again and never re-attached.
+    pub(crate) async fn open_streaming(&self, call: Call) -> Result<Opened, Failure> {
+        let header = call.header();
+        let first_item = header
+            .payload
+            .as_ref()
+            .map(|payload| u64::try_from(payload.len()).unwrap_or(u64::MAX));
+        let link = self
+            .gateway
+            .invoke_streaming(header)
+            .await
+            .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
+        let mut conversation = Conversation::streaming(link.frames, self.gateway.time().clone());
+        match conversation.read_streaming().await {
+            Ok(StreamRead::Accepted(call)) => Ok(Opened {
+                gateway: Arc::clone(&self.gateway),
+                conversation,
+                up: link.up,
+                call,
+                first_item,
+            }),
+            Ok(StreamRead::Final(Completion::Failed(failure))) => Err(failure),
+            Ok(StreamRead::Final(_ended)) => Err(Failure::interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Ok(StreamRead::Item(_item)) => Err(before_accepted(ServerFrameKind::Item)),
+            Ok(StreamRead::Credits(_credits)) => Err(before_accepted(ServerFrameKind::Credits)),
+            Err(Ended::Broken(cause)) => {
+                Err(Failure::interrupted(Interruption::BeforeAccepted { cause }))
+            }
+            Err(Ended::Violated(violation)) => {
+                Err(Failure::interrupted(Interruption::Protocol(violation)))
+            }
         }
     }
 
