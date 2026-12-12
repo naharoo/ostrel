@@ -27,6 +27,7 @@ pub mod sdk_support;
 pub mod span_id_draw;
 pub mod stop_grace;
 pub mod stop_notices;
+pub mod stream_reader;
 pub mod stream_writer;
 pub mod subscriptions;
 pub mod supported_semantics;
