@@ -9,7 +9,7 @@ use ostrel_core::stream_reader::{
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallHeader, CancelCall, Credits, ExchangePattern, HalfClose, InvokeClientFrame,
+    CallHeader, CancelCall, Credits, Detach, ExchangePattern, HalfClose, InvokeClientFrame,
     InvokeServerFrame, Item, invoke_client_frame, invoke_server_frame::Frame,
 };
 use std::time::Duration;
@@ -842,5 +842,92 @@ async fn each_grant_of_credits_of_a_caller_is_made_on_the_grants_the_last_one_ke
             }
         ],
         "the second grant is given what the first came back holding, not the grants the stream began with"
+    );
+}
+
+const STREAMING_PATTERNS: [ExchangePattern; 3] = [
+    ExchangePattern::RequestStream,
+    ExchangePattern::StreamRequest,
+    ExchangePattern::Channel,
+];
+
+/// What the node was asked to cancel: the call and the reason it was given.
+fn cancelled_calls(node: &FakeNode) -> Vec<(CallId, String)> {
+    node.asked()
+        .cancelled
+        .iter()
+        .map(|(_client, call_id, reason)| (*call_id, reason.as_str().to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_streaming_caller_that_detaches_cancels_its_call_as_detached() {
+    for pattern in STREAMING_PATTERNS {
+        let node = FakeNode::new();
+        let call_id = CallId::generate();
+        let mut streaming = streaming(&node, call_of(pattern, call_id)).await;
+        node.will_cancel(Ok(cancel_stopping(call_id)));
+
+        streaming
+            .send(invoke_client_frame::Frame::Detach(Detach {}))
+            .await;
+        node.until_cancels(1).await;
+
+        assert_eq!(
+            cancelled_calls(&node),
+            vec![(call_id, "CALLER_DETACHED".to_owned())],
+            "{pattern:?}"
+        );
+        assert!(
+            streaming.next().await.is_none(),
+            "{pattern:?}: the stream closes with no final frame"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_streaming_caller_that_closes_its_stream_cancels_its_call_as_detached() {
+    for pattern in STREAMING_PATTERNS {
+        let node = FakeNode::new();
+        let call_id = CallId::generate();
+        let streaming = streaming(&node, call_of(pattern, call_id)).await;
+        node.will_cancel(Ok(cancel_stopping(call_id)));
+
+        drop(streaming.client);
+        node.until_cancels(1).await;
+
+        assert_eq!(
+            cancelled_calls(&node),
+            vec![(call_id, "CALLER_DETACHED".to_owned())],
+            "{pattern:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_streaming_caller_that_cancels_is_not_also_cancelled_as_detached() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let streaming = streaming(&node, call_of(ExchangePattern::Channel, call_id)).await;
+    node.will_cancel(Ok(cancel_stopping(call_id)));
+
+    streaming
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer wanted".to_owned(),
+        }))
+        .await;
+    node.until_cancels(1).await;
+    streaming
+        .send(invoke_client_frame::Frame::Item(Item {
+            seq: 2,
+            payload: b"marker".to_vec(),
+        }))
+        .await;
+    node.until_writes(1).await;
+
+    assert_eq!(
+        cancelled_calls(&node),
+        vec![(call_id, "no longer wanted".to_owned())],
+        "the caller is still waiting for the outcome, so it has not left"
     );
 }
