@@ -708,7 +708,7 @@ async fn a_draining_node_ends_its_streams_at_the_grace_and_not_before(draining: 
     };
 
     stream.cluster.node(node).terminate()?;
-    stream
+    let asleep_at = stream
         .cluster
         .until_asleep(node, STREAM_DRAIN_GRACE_LABEL)
         .await?;
@@ -722,6 +722,10 @@ async fn a_draining_node_ends_its_streams_at_the_grace_and_not_before(draining: 
         .responder_item(2, "a millisecond short of the end")
         .await?;
     let second = stream.caller_reads_an_item().await?;
+    let asleep_after_the_short_move = stream
+        .cluster
+        .until_asleep(node, STREAM_DRAIN_GRACE_LABEL)
+        .await?;
     let pending_before = pending_outcome(&stream).await?;
     stream
         .cluster
@@ -738,6 +742,10 @@ async fn a_draining_node_ends_its_streams_at_the_grace_and_not_before(draining: 
             (2, item("a millisecond short of the end"))
         ),
         "the items written until the grace ends are delivered, so the stream had not ended"
+    );
+    assert_eq!(
+        asleep_after_the_short_move, asleep_at,
+        "the grace of the draining node was still asleep at the same generation a millisecond short of its end"
     );
     assert_eq!(
         pending_before, "",
@@ -817,7 +825,13 @@ async fn a_stream_whose_node_is_lost_is_interrupted_when_its_lease_ends_and_not_
         "a second before its lease ends the lost node still holds its streams"
     );
     assert!(
-        pending_after.contains("STREAM_INTERRUPTED"),
+        serde_json::from_str::<serde_json::Value>(&pending_after).ok()
+            == Some(serde_json::json!({
+                "code": "STREAM_INTERRUPTED",
+                "executed": "UNKNOWN",
+                "attempts": "1",
+                "ends_another_attempt": "1"
+            })),
         "a lease and a reaper interval after the loss the stream is interrupted: {pending_after:?}"
     );
     match lost {

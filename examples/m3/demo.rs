@@ -34,7 +34,7 @@ const STOP_GRACE: Duration = Duration::from_secs(3);
 const CONSUMER_PACE: Duration = Duration::from_millis(100);
 
 /// How many events a Responder may write ahead of the consumer: the window of an op.
-const WINDOW: usize = 64;
+const WINDOW: usize = 4;
 
 const EVENTS: usize = 200;
 

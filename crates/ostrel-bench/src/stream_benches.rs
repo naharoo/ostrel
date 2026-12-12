@@ -20,8 +20,8 @@ const ROUND_TRIPS: usize = 500;
 const SLOW_ITEMS: usize = 400;
 const SLOW_PACE: Duration = Duration::from_millis(5);
 
-/// The window of items of an op that sets none.
-const WINDOW_ITEMS: usize = 64;
+/// The window of items the `Feed` ops of the example contract set.
+const WINDOW_ITEMS: usize = 4;
 
 fn event(text: &str) -> pb::OrderEvent {
     pb::OrderEvent {
