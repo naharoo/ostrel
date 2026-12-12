@@ -891,6 +891,21 @@ fn accepted_carries_the_keepalive_interval_in_field_9() {
 }
 
 #[test]
+fn accepted_carries_the_initial_grant_of_up_in_fields_10_and_11() {
+    let fields: Vec<_> = gateway_field_names("Accepted")
+        .into_iter()
+        .filter(|(number, _name)| *number >= 10)
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            (10, "up_credits".to_owned()),
+            (11, "up_credit_bytes".to_owned())
+        ]
+    );
+}
+
+#[test]
 fn a_heartbeat_carries_only_its_in_flight_attempts() {
     let heartbeat = gateway_message("Heartbeat").expect("Heartbeat is declared");
 
