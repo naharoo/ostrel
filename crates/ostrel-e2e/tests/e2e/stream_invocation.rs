@@ -102,10 +102,11 @@ async fn serving(
 
 /// The invocation the Session is sent next.
 async fn invocation_of(session: &mut Session) -> Result<Invocation, Box<dyn std::error::Error>> {
-    match next_frame(session).await? {
-        session_server_frame::Frame::Invocation(invocation) => Ok(invocation),
-        other => Err(format!("the session was sent {other:?}, not an invocation").into()),
-    }
+    let frame = next_frame(session).await?;
+    let session_server_frame::Frame::Invocation(invocation) = frame else {
+        return Err(format!("the session was sent {frame:?}, not an invocation").into());
+    };
+    Ok(invocation)
 }
 
 /// What a Responder reads of a streaming invocation that the scenarios pin.
