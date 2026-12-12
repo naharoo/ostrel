@@ -454,6 +454,7 @@ pub use streams::{
     f343_a_stream_violated_resolve_completes_a_call_nobody_claimed_and_is_stale_for_a_call_that_ended_or_is_not_there,
     f344_the_stream_violated_resolve_refuses_a_target_a_continuation_an_outcome_and_a_call_it_does_not_end,
     f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_claim_arms_it_from_the_claim,
+    f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted,
 };
 pub use superseding::{
     f35_a_late_completion_of_an_older_attempt_wins_if_it_is_first,
@@ -856,6 +857,7 @@ macro_rules! run_conformance {
             f343_a_stream_violated_resolve_completes_a_call_nobody_claimed_and_is_stale_for_a_call_that_ended_or_is_not_there,
             f344_the_stream_violated_resolve_refuses_a_target_a_continuation_an_outcome_and_a_call_it_does_not_end,
             f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_claim_arms_it_from_the_claim,
+            f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted,
             f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt_it_holds_until_they_end,
             f62_sweep_of_streams_removes_only_the_channels_of_calls_that_ended_a_minute_ago,
             f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call,
