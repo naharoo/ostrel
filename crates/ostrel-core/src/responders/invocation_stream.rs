@@ -6,7 +6,8 @@ use ostrel_backend::types::{Invocation, StreamDirection, StreamItem, StreamRef, 
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_registry::latest_revisions::LatestRevisions;
+use ostrel_proto::ostrel::internal::v1::policy_snapshot::Stream;
+use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, OpValidity};
 
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
 
@@ -108,18 +109,45 @@ pub async fn invocation_stream(
         initial_credits,
         initial_credit_bytes,
         first_item,
-        down_judge: down_judge_of(backend, latest, claimed, writes_down).await?,
+        down_judge: down_judge_of(backend, latest, claimed, &policy, writes_down).await?,
     }))
 }
 
-/// The judge of the Responder's items, which the stream's policy and the op's response type set up.
+/// The judge of the Responder's items, which the stream's policy and the op's response type set up. Where the
+/// node cannot read the response type the call is not delivered: the Responder is promised items that were judged.
 async fn down_judge_of(
-    _backend: &dyn Backend,
-    _latest: &LatestRevisions,
-    _claimed: &Invocation,
-    _writes_down: bool,
+    backend: &dyn Backend,
+    latest: &LatestRevisions,
+    claimed: &Invocation,
+    policy: &Stream,
+    writes_down: bool,
 ) -> Result<Option<ItemJudge>, StreamUnreadable> {
-    Ok(None)
+    if !writes_down {
+        return Ok(None);
+    }
+    let call_id = claimed.attempt_ref.call_id;
+    let missing = StreamUnreadable::SchemaMissing { call_id };
+    let revision = latest
+        .admitted_revision(backend, claimed.op.package(), claimed.revision)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, %call_id, "the revision of a streaming call could not be read");
+            StreamUnreadable::SchemaMissing { call_id }
+        })?
+        .ok_or_else(|| StreamUnreadable::SchemaMissing { call_id })?;
+    let Some(OpValidity::Valid(valid)) = revision.op(&claimed.op).map(LoadedOp::validity) else {
+        return Err(missing);
+    };
+    Ok(Some(ItemJudge::new(
+        ItemRules {
+            max_item_bytes: policy.max_item_bytes,
+            max_items: policy.max_items.filter(|limit| *limit > 0),
+            validate: policy.validate_items,
+            schema: valid.response_schema().clone(),
+        },
+        Sender::Responder,
+        0,
+    )))
 }
 
 /// The state of a channel of the call, which must have been granted.
