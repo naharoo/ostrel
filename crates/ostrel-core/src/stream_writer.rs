@@ -32,6 +32,16 @@ impl ChannelWriter {
         }
     }
 
+    /// The items and the end marker the caller sends to the Responder.
+    pub fn up(call_id: CallId) -> Self {
+        Self::new(call_id, StreamDirection::Up)
+    }
+
+    /// The items and the end marker the Responder sends to the caller.
+    pub fn down(call_id: CallId) -> Self {
+        Self::new(call_id, StreamDirection::Down)
+    }
+
     /// Appends the item the client numbered `seq`.
     pub async fn item(
         &self,
@@ -78,6 +88,16 @@ impl ChannelGrants {
             stream: StreamRef { call_id, direction },
             total: None,
         }
+    }
+
+    /// The grant of what the caller sends to the Responder, which the Responder's Session keeps.
+    pub fn up(call_id: CallId) -> Self {
+        Self::new(call_id, StreamDirection::Up)
+    }
+
+    /// The grant of what the Responder sends to the caller, which the caller's conversation keeps.
+    pub fn down(call_id: CallId) -> Self {
+        Self::new(call_id, StreamDirection::Down)
     }
 
     /// Adds `items` and `bytes` to the total and grants the whole total. The total is the Backend's grant at the

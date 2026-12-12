@@ -449,3 +449,27 @@ async fn a_state_the_backend_failed_to_read_is_read_again_by_the_next_credits() 
         ]
     );
 }
+
+#[test]
+fn the_directions_are_named_from_the_side_that_sends() {
+    let call_id = CallId::generate();
+
+    assert_eq!(
+        ChannelWriter::up(call_id),
+        ChannelWriter::new(call_id, StreamDirection::Up)
+    );
+    assert_eq!(
+        ChannelWriter::down(call_id),
+        ChannelWriter::new(call_id, StreamDirection::Down)
+    );
+    assert_eq!(
+        ChannelGrants::up(call_id),
+        ChannelGrants::new(call_id, StreamDirection::Up)
+    );
+    assert_eq!(
+        ChannelGrants::down(call_id),
+        ChannelGrants::new(call_id, StreamDirection::Down)
+    );
+    assert_ne!(ChannelWriter::up(call_id), ChannelWriter::down(call_id));
+    assert_ne!(ChannelGrants::up(call_id), ChannelGrants::down(call_id));
+}
