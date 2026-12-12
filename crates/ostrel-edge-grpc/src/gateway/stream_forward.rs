@@ -36,6 +36,7 @@ pub(crate) struct Passed {
 
 /// The reading of the channel a client receives on and the credits of the channel it sends on, kept between
 /// passes.
+#[derive(Clone)]
 pub(crate) struct StreamForward {
     /// Reads until the end marker was found or the channel was found with a gap.
     reader: Option<ChannelReader>,

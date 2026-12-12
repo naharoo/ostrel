@@ -8,6 +8,7 @@ use ostrel_core::responders::{
     RegistrationRequest, Reopened, ResultAck, Unauthenticated,
 };
 use ostrel_core::stop_notices::StopInbox;
+use ostrel_core::stream_reader::StreamItem;
 use ostrel_core::stream_writer::WriteRefused;
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
@@ -18,14 +19,15 @@ use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::session::Opened;
 use crate::gateway::session::asked::{Asked, asked_of};
-use crate::gateway::session::flight::{Claims, Done, Ended, Flight};
+use crate::gateway::session::flight::{Claims, Done, Ended, Event, Flight, StreamStart};
 use crate::gateway::session::frames::{
     cancel_invocation, drained, go_away, heartbeat_ack, reauth_ok, register_failed, registered,
-    result_ack, welcome,
+    result_ack, stream_credits, stream_half_close, stream_item, welcome,
 };
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
 use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, refused_write};
+use crate::gateway::stream_forward::Cause;
 
 /// What a responder is told when its Session is no longer authenticated. Which way it failed reaches the
 /// node's log alone: a refusal describes no credential.
@@ -129,6 +131,8 @@ enum Woke {
     Stopped(AttemptRef),
     /// A step in flight ended.
     Ended(Ended),
+    /// The channels of an attempt's stream need a pass: they had activity, or their poll came due.
+    Streamed(AttemptRef, Cause),
     Asked(Option<Result<Box<wire::SessionClientFrame>, Status>>),
 }
 
@@ -179,7 +183,10 @@ async fn exchange(
         let continuing = continuing_of(&session, &flight, stance.claims() == Claims::Any);
         let woke = tokio::select! {
             biased;
-            Some(ended) = flight.next_ended() => Woke::Ended(ended),
+            Some(event) = flight.next_event() => match event {
+                Event::Ended(ended) => Woke::Ended(ended),
+                Event::StreamWoke(attempt, cause) => Woke::Streamed(attempt, cause),
+            },
             () = drain.drained(), if stance.ending.is_none() => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick, if stance.ending.is_none() => {
@@ -197,6 +204,10 @@ async fn exchange(
                 Step::Go(session)
             }
             Woke::Ended(ended) => book(service, session, &mut flight, ended, sink).await,
+            Woke::Streamed(attempt, cause) => {
+                flight.note_wake(&attempt, cause);
+                Step::Go(session)
+            }
             Woke::Stopped(attempt) => {
                 stopped(service, session, attempt, &mut flight, true, sink).await
             }
@@ -503,9 +514,11 @@ async fn book(
     };
     let claimed_for = match &done {
         Done::Claim(begun, _answered) => Some(begun.reg_id),
-        Done::Report(..) | Done::Heartbeat(..) | Done::StreamAppend(..) | Done::StreamGrant(..) => {
-            None
-        }
+        Done::Report(..)
+        | Done::Heartbeat(..)
+        | Done::StreamAppend(..)
+        | Done::StreamGrant(..)
+        | Done::StreamPass(..) => None,
     };
     if let Booked::Over = book_done(service, &mut session, flight, done, sink).await {
         return Step::Over;
@@ -557,6 +570,25 @@ async fn book_done(
         }
         Done::StreamAppend(attempt, written) => booked_write(written, &attempt, sink).await,
         Done::StreamGrant(attempt, _grants, granted) => booked_write(granted, &attempt, sink).await,
+        Done::StreamPass(attempt, _forward, passed) => {
+            for entry in passed.entries {
+                let frame = match entry {
+                    StreamItem::Item { seq, payload } => {
+                        stream_item(&attempt, seq, payload.to_vec())
+                    }
+                    StreamItem::End { seq } => stream_half_close(&attempt, seq),
+                };
+                if let Booked::Over = written(sink, frame).await {
+                    return Booked::Over;
+                }
+            }
+            match passed.credits {
+                Some(credits) => {
+                    written(sink, stream_credits(&attempt, credits.items, credits.bytes)).await
+                }
+                None => Booked::Go,
+            }
+        }
         Done::Heartbeat(begun, asked) => {
             match (service.responders.finish_heartbeat)(session, &begun, asked) {
                 Ok(heartbeated) => {
@@ -782,14 +814,19 @@ async fn deliver(
                 continue;
             }
         };
-        if stream.is_some() {
-            flight.open_stream(claimed.attempt_ref.clone(), claimed.exchange_pattern);
-        }
+        let start = match &stream {
+            Some(stream) => Some(stream_start(service, claimed, stream).await),
+            None => None,
+        };
+        let mut sent = false;
         let written = sink
             .send_with(|| {
                 let time_left = (service.responders.time_left)(claimed);
                 match invocation(claimed, reg_id, &types, stream.as_ref(), time_left) {
-                    Ok(frame) => Some(frame),
+                    Ok(frame) => {
+                        sent = true;
+                        Some(frame)
+                    }
                     Err(unreadable) => {
                         tracing::warn!(
                             reason = %unreadable,
@@ -804,8 +841,36 @@ async fn deliver(
         if written.is_err() {
             return Booked::Over;
         }
+        if sent && let Some(start) = start {
+            flight.open_stream(claimed.attempt_ref.clone(), claimed.exchange_pattern, start);
+        }
     }
     Booked::Go
+}
+
+/// What forwarding the channels of a stream needs, with the watch of its call open before the invocation is sent so
+/// that no activity after it is missed.
+async fn stream_start(
+    service: &GatewayService,
+    claimed: &ostrel_core::responders::Invocation,
+    stream: &ostrel_core::responders::InvocationStream,
+) -> StreamStart {
+    let call_id = claimed.attempt_ref.call_id;
+    let instance = format!("{call_id}/responder");
+    let watch = (service.calls.watch)(call_id).await;
+    let watch = match &service.waits.call_watch {
+        Some(call_watch) => watch.marked_while_subscribed(|| call_watch.for_instance(&instance)),
+        None => watch,
+    };
+    StreamStart {
+        up_from: if stream.first_item.is_some() { 2 } else { 1 },
+        down_told: (
+            u64::from(stream.initial_credits),
+            stream.initial_credit_bytes,
+        ),
+        watch,
+        wait: service.waits.stream_poll.for_instance(&instance),
+    }
 }
 
 /// Renews the Session's access token. The attempts it claimed keep their leases whichever way this ends, so

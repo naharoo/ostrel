@@ -164,6 +164,32 @@ fn attempt_state(attempt: &AttemptRef, state: &AttemptState) -> wire::AttemptSta
     }
 }
 
+/// An item the caller sent the Responder of `attempt`.
+pub fn stream_item(attempt: &AttemptRef, seq: u64, payload: Vec<u8>) -> wire::SessionServerFrame {
+    frame(Frame::Item(wire::SessionItem {
+        r#ref: Some(wire_attempt(attempt)),
+        seq,
+        payload,
+    }))
+}
+
+/// The caller of `attempt` closed what it sends, which ended at `seq`.
+pub fn stream_half_close(attempt: &AttemptRef, seq: u64) -> wire::SessionServerFrame {
+    frame(Frame::HalfClose(wire::SessionHalfClose {
+        r#ref: Some(wire_attempt(attempt)),
+        seq,
+    }))
+}
+
+/// The credits the caller of `attempt` granted on the items its Responder sends.
+pub fn stream_credits(attempt: &AttemptRef, items: u32, bytes: u64) -> wire::SessionServerFrame {
+    frame(Frame::StreamCredits(wire::SessionCredits {
+        r#ref: Some(wire_attempt(attempt)),
+        items,
+        bytes,
+    }))
+}
+
 fn frame(frame: Frame) -> wire::SessionServerFrame {
     wire::SessionServerFrame { frame: Some(frame) }
 }
