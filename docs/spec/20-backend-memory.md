@@ -9,3 +9,4 @@
 - `sweep` deletes expired records (no native expiry) — capability `native_expiry = false`. It is never given the registry's revision retention, so it refuses to sweep `Revisions` ([ADR 0066](../adr/0066-expiry-sweeping-results-and-notifications-in-the-backend.md)).
 - Capabilities: `notifications: true, durable: false, multi_node: false`.
 - Used by `ostrel dev`, unit/integration tests, and SDK test kits.
+- Stream channels: one ordered log per `(call, direction)` with its grant and counts, kept in the same state; a `read` drops the entries before its seq; `sweep(Streams)` deletes the channels of calls that ended a minute ago and of calls no longer held ([ADR 0240](../adr/0240-a-stream-channel-keeps-its-accounting-with-its-call-and-an-append-is-judged-in-one-order.md)) [SD].

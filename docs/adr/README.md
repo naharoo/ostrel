@@ -255,3 +255,4 @@ File names are `NNNN-kebab-case-title.md`.
 | [0235](0235-the-initial-grant-has-a-byte-side-and-bytes-are-always-part-of-a-grant.md) | The initial grant has a byte side, and bytes are always part of a grant | Accepted. Amends [0079](0079-grpc-edge-for-responders.md) |
 | [0236](0236-the-sdk-numbers-a-half-close-and-the-writer-node-appends-the-seq-it-was-given.md) | The SDK numbers a half-close, and the writer node appends the seq it was given | Accepted |
 | [0237](0237-a-node-reads-the-protocol-and-the-capabilities-of-its-clients-and-gates-only-streams.md) | A node reads the protocol and the capabilities of its clients, and gates only `streams` | Accepted. Amends [0079](0079-grpc-edge-for-responders.md) |
+| [0240](0240-a-stream-channel-keeps-its-accounting-with-its-call-and-an-append-is-judged-in-one-order.md) | A stream channel keeps its accounting with its call, and an append is judged in one order | Accepted |
