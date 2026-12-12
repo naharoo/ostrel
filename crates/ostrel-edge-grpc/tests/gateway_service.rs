@@ -400,6 +400,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         ask_claim: Arc::new(|begun| Box::pin(async move { (begun, Ok(Claimed::default())) })),
         finish_claim: Arc::new(|_session, _begun, _answered| Ok(Vec::new())),
         types: Arc::new(|_op, _revision| Box::pin(async { InvocationTypes::default() })),
+        streams: Arc::new(|_claimed| Box::pin(async { Ok(None) })),
         time_left: Arc::new(|_invocation| None),
         record_result: Arc::new(|_session_id, _attempt, _reported| Box::pin(async { Ok(()) })),
         book_result: Arc::new(|_session, _attempt, _recorded| {}),

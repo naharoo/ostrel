@@ -44,6 +44,7 @@ fn a_canonical_descriptor_set_reads_as_the_contract_it_hashes_to() {
         ops,
         vec![
             &op("acme.orders.v1.Orders/Create"),
+            &op("acme.orders.v1.Orders/Encrypted"),
             &op("acme.orders.v1.Orders/Guarded"),
             &op("acme.orders.v1.Orders/Lookup"),
             &op("acme.orders.v1.Orders/Patient"),

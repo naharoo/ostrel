@@ -3,14 +3,16 @@ use std::time::Duration;
 
 use ostrel_core::responders::{
     AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, ClaimContinuation, Invocation,
-    LeaseState, ProgressReport, RegisterError, RegisterRefused, RegistrationError, ReportId,
-    ReportedResult, ResultRefused, RevisionNumber, Unauthenticated, UnknownRegistration,
+    InvocationStream, LeaseState, ProgressReport, RegisterError, RegisterRefused,
+    RegistrationError, ReportId, ReportedResult, ResultRefused, RevisionNumber, Unauthenticated,
+    UnknownRegistration,
 };
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptHeartbeat, CancelAck, Deregister, GrantInvocations, Heartbeat, HeartbeatAck, Progress,
-    ReAuth, ReAuthOk, RegState, RegisterFailed, Registered, RejectReason, ResultAck, SessionItem,
-    session_client_frame::Frame as Client, session_server_frame::Frame as Server,
+    AttemptHeartbeat, CancelAck, Deregister, ExchangePattern, GrantInvocations, Heartbeat,
+    HeartbeatAck, Progress, ReAuth, ReAuthOk, RegState, RegisterFailed, Registered, RejectReason,
+    ResultAck, SessionItem, session_client_frame::Frame as Client,
+    session_server_frame::Frame as Server,
 };
 use prost_types::Timestamp;
 use tokio::time::Instant;
@@ -3475,4 +3477,102 @@ async fn a_stop_kept_for_the_claims_in_flight_is_told_once_after_they_are_booked
         "a later claim replays nothing"
     );
     session.hang_up();
+}
+
+fn streaming_claim(call_id: CallId, pattern: ExchangePattern) -> Invocation {
+    Invocation {
+        exchange_pattern: pattern,
+        ..claimed(attempt_of(call_id))
+    }
+}
+
+fn read_stream(first_item: Option<&'static [u8]>) -> InvocationStream {
+    InvocationStream {
+        window_items: 4,
+        window_bytes: 100,
+        max_item_bytes: 20,
+        max_items: Some(9),
+        initial_credits: 2,
+        initial_credit_bytes: 30,
+        first_item: first_item.map(|item| item.to_vec().into()),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_of_a_streaming_call_is_sent_with_what_the_node_read_of_its_streams() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_claim(Ok(vec![streaming_claim(call_id, ExchangePattern::Channel)]));
+    node.will_declare_stream(call_id, read_stream(Some(b"item one")));
+    let mut session = session_listing(&node, &["streams"]).await;
+
+    session.send(grant(1)).await;
+
+    let invocation = next_invocation(&mut session).await;
+    assert_eq!(
+        (
+            invocation.exchange_pattern(),
+            invocation.payload,
+            invocation.initial_credits,
+            invocation.initial_credit_bytes,
+            invocation.stream,
+        ),
+        (
+            ExchangePattern::Channel,
+            Some(b"item one".to_vec()),
+            2,
+            30,
+            Some(wire::StreamLimits {
+                window_items: 4,
+                window_bytes: 100,
+                max_item_bytes: 20,
+                max_items: 9,
+            }),
+        )
+    );
+    assert_eq!(node.asked().streamed, vec![call_id]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_call_whose_streams_the_node_cannot_read_is_not_sent_and_the_next_invocation_is()
+ {
+    let node = FakeNode::new();
+    let unreadable = CallId::generate();
+    let readable = CallId::generate();
+    node.will_claim(Ok(vec![
+        streaming_claim(unreadable, ExchangePattern::RequestStream),
+        streaming_claim(readable, ExchangePattern::RequestStream),
+    ]));
+    node.will_not_read_the_streams_of(unreadable);
+    node.will_declare_stream(readable, read_stream(None));
+    let mut session = session_listing(&node, &["streams"]).await;
+
+    session.send(grant(2)).await;
+
+    let invocation = next_invocation(&mut session).await;
+    assert_eq!(
+        invocation.r#ref,
+        Some(wire_attempt(&attempt_of(readable))),
+        "the invocation the node could not read is skipped, the next one is sent"
+    );
+    assert_eq!(node.asked().streamed, vec![unreadable, readable]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_of_a_unary_call_is_sent_with_no_stream() {
+    let node = FakeNode::new();
+    node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+
+    let invocation = next_invocation(&mut session).await;
+    assert_eq!(
+        (
+            invocation.initial_credits,
+            invocation.initial_credit_bytes,
+            invocation.stream
+        ),
+        (0, 0, None)
+    );
 }

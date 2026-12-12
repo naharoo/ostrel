@@ -5,8 +5,9 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
-    Admission, CallRecord, CallState, DedupRecordState, DedupSpec, DispatchSpec, ExpiryId,
-    ExpiryKind, ExpirySubject, GroupInfo, Made, NewCall, RevisionNumber, Target,
+    Admission, AppendResult, CallRecord, CallState, DedupRecordState, DedupSpec, DispatchSpec,
+    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Made, NewCall, RevisionNumber, StreamDirection,
+    StreamItem, StreamRef, Target,
 };
 use ostrel_config::CelExpression;
 use ostrel_config::{QuotaConfig, QuotaKind, QuotaMode};
@@ -333,19 +334,6 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
                 OutcomeCode::Rejected,
                 RejectReason::Unsupported,
                 "the REQUEST_STREAM exchange pattern needs the caller to list the streams capability",
-            ),
-            Vec::new(),
-        ),
-        (
-            "an exchange pattern the core does not support yet",
-            Box::new(|fixture: &mut Fixture| {
-                fixture.request.op = "acme.orders.v1.Orders/Watch".to_owned();
-                fixture.request.streams = StreamsCapability::Listed;
-            }),
-            rejected(
-                OutcomeCode::Rejected,
-                RejectReason::Unsupported,
-                "the REQUEST_STREAM exchange pattern is not supported yet",
             ),
             Vec::new(),
         ),
@@ -3277,7 +3265,7 @@ async fn a_throttled_call_ends_throttled_naming_the_quota_the_backend_named_and_
             .backend
             .take_calls()
             .iter()
-            .any(|call| matches!(call, FakeCall::Dispatch { .. })),
+            .any(|call| matches!(call, FakeCall::Members { .. } | FakeCall::Dispatch { .. })),
         "a throttled call is dispatched nowhere"
     );
 }
@@ -4248,29 +4236,6 @@ async fn a_caller_that_does_not_list_streams_is_refused_every_streaming_exchange
 }
 
 #[tokio::test]
-async fn a_caller_that_lists_streams_is_refused_every_streaming_exchange_pattern_as_not_supported_yet()
- {
-    for (name, pattern) in [
-        ("Watch", "REQUEST_STREAM"),
-        ("Upload", "STREAM_REQUEST"),
-        ("Chat", "CHANNEL"),
-    ] {
-        let fixture = streaming_fixture(name, StreamsCapability::Listed).await;
-
-        assert_eq!(
-            refusal_of(&fixture).await,
-            rejected(
-                OutcomeCode::Rejected,
-                RejectReason::Unsupported,
-                &format!("the {pattern} exchange pattern is not supported yet"),
-            ),
-            "op {name}"
-        );
-        assert_eq!(fixture.backend.admitted(), Vec::new(), "op {name}");
-    }
-}
-
-#[tokio::test]
 async fn a_caller_that_does_not_list_streams_is_told_an_unknown_op_before_anything_of_streams() {
     let mut fixture = streaming_fixture("Watch", StreamsCapability::NotListed).await;
     fixture.request.op = "acme.orders.v1.Streams/Missing".to_owned();
@@ -4292,4 +4257,652 @@ async fn a_unary_call_is_admitted_whatever_the_caller_lists() {
         assert!(admitted.is_ok(), "{streams:?}: {admitted:?}");
         assert_eq!(fixture.backend.admitted().len(), 1, "{streams:?}");
     }
+}
+
+const LIMITS_CONTRACT: &str = r#"
+import "buf/validate/validate.proto";
+message Req { string id = 1; }
+message Named { string id = 1 [(buf.validate.field).string.min_len = 3]; }
+message Res { string id = 1; }
+service Limits {
+  rpc Watch(Req) returns (stream Res) {
+    option (ostrel.op) = { stream: { window_items: 4, window_bytes: 100, max_item_bytes: 20 } };
+  }
+  rpc Tiny(Req) returns (stream Res) {
+    option (ostrel.op) = { max_request_bytes: 4, stream: { window_items: 4, window_bytes: 100, max_item_bytes: 20 } };
+  }
+  rpc Upload(stream Req) returns (Res) {
+    option (ostrel.op) = { stream: { window_items: 4, window_bytes: 100, max_item_bytes: 20 } };
+  }
+  rpc Chat(stream Req) returns (stream Res) {
+    option (ostrel.op) = { stream: { window_items: 4, window_bytes: 100, max_item_bytes: 20 } };
+  }
+  rpc Narrow(stream Req) returns (Res) {
+    option (ostrel.op) = { stream: { window_items: 4, window_bytes: 8, max_item_bytes: 20 } };
+  }
+  rpc Strict(stream Named) returns (Res) {
+    option (ostrel.op) = { stream: { window_items: 4, window_bytes: 100, max_item_bytes: 20 } };
+  }
+  rpc Loose(stream Named) returns (Res) {
+    option (ostrel.op) = { stream: { window_items: 4, window_bytes: 100, max_item_bytes: 20, validate_items: false } };
+  }
+  rpc Defaults(stream Req) returns (stream Res);
+  rpc JudgedByRule(stream Req) returns (Res) {
+    option (ostrel.op) = { authz: { call: "client.id == 'orders-app' && request.id != 'blocked'" } };
+  }
+  rpc JudgedByTarget(stream Req) returns (stream Res) {
+    option (ostrel.op) = { group_selection: { mode: TARGETED, target: "'g-' + request.id" } };
+  }
+  rpc JudgedByQuota(stream Req) returns (stream Res) {
+    option (ostrel.op) = { quotas: [{ name: "per-id", kind: RATE, key: "request.id", rate_per_second: 50.0, burst: 5 }] };
+  }
+  rpc JudgedByCaller(stream Req) returns (Res) {
+    option (ostrel.op) = { authz: { call: "client.id == 'orders-app'" }, quotas: [{ name: "per-client", kind: RATE, key: "client.id", rate_per_second: 50.0, burst: 5 }] };
+  }
+  rpc Create(Req) returns (Res);
+}
+"#;
+
+/// A request of the limits contract for `op` that carries `payload`, from a caller that lists `streams`.
+async fn limits_fixture(op: &str, payload: Option<Vec<u8>>) -> Fixture {
+    let mut fixture = keyed_fixture_of(LIMITS_CONTRACT, "Create", Vec::new()).await;
+    fixture.request.op = format!("acme.orders.v1.Limits/{op}");
+    fixture.request.streams = StreamsCapability::Listed;
+    fixture.request.payload = payload;
+    fixture
+}
+
+/// An encoded `Req` of exactly `total` bytes.
+fn item_of(total: usize) -> Vec<u8> {
+    let Some(id) = total.checked_sub(2).filter(|id| *id > 0) else {
+        return Vec::new();
+    };
+    let mut encoded = vec![
+        0x0a,
+        u8::try_from(id).expect("an item of the tests is short"),
+    ];
+    encoded.extend(std::iter::repeat_n(b'x', id));
+    encoded
+}
+
+fn stream_of(call_id: CallId, direction: StreamDirection) -> StreamRef {
+    StreamRef { call_id, direction }
+}
+
+/// What the Backend was asked of the channels, in order.
+fn stream_calls(backend: &FakeBackend) -> Vec<FakeCall> {
+    backend
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Grant { .. } | FakeCall::Append { .. }))
+        .collect()
+}
+
+fn grant_of(call_id: CallId, direction: StreamDirection, items: u64, bytes: u64) -> FakeCall {
+    FakeCall::Grant {
+        stream: stream_of(call_id, direction),
+        granted_seq: items,
+        granted_bytes: bytes,
+    }
+}
+
+fn first_item_of(call_id: CallId, payload: Vec<u8>) -> FakeCall {
+    FakeCall::Append {
+        stream: stream_of(call_id, StreamDirection::Up),
+        item: StreamItem::Item {
+            seq: 1,
+            payload: payload.into(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_caller_that_lists_streams_is_admitted_every_streaming_exchange_pattern() {
+    for (op, pattern) in [
+        ("Watch", ExchangePattern::RequestStream),
+        ("Upload", ExchangePattern::StreamRequest),
+        ("Chat", ExchangePattern::Channel),
+    ] {
+        let fixture = limits_fixture(op, Some(item_of(5))).await;
+
+        let admitted = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+        let admitted = admitted.unwrap_or_else(|refused| panic!("{op}: {refused:?}"));
+        let stored = fixture.backend.admitted();
+        assert_eq!(stored.len(), 1, "op {op}");
+        assert_eq!(stored[0].0.call_id, admitted.call_id, "op {op}");
+        assert_eq!(
+            stored[0].0.record.exchange_pattern,
+            i32::from(pattern),
+            "op {op}"
+        );
+        assert!(!admitted.attached, "op {op}");
+    }
+}
+
+#[tokio::test]
+async fn a_streaming_call_is_dispatched_once_its_channels_are_open() {
+    let fixture = limits_fixture("Chat", Some(item_of(5))).await;
+    fixture
+        .backend
+        .set_members(&op("acme.orders.v1.Limits/Chat"), vec![group("eu", 2, 4)]);
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let kinds: Vec<&str> = fixture
+        .backend
+        .take_calls()
+        .iter()
+        .filter_map(|call| {
+            if matches!(call, FakeCall::Admit(_)) {
+                Some("admit")
+            } else if matches!(call, FakeCall::Grant { .. }) {
+                Some("grant")
+            } else if matches!(call, FakeCall::Append { .. }) {
+                Some("append")
+            } else if matches!(call, FakeCall::Dispatch { call_id, .. } if *call_id == admitted.call_id)
+            {
+                Some("dispatch")
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(kinds, ["admit", "grant", "grant", "append", "dispatch"]);
+}
+
+#[tokio::test]
+async fn a_request_stream_grants_the_window_of_down_and_opens_no_up_channel() {
+    let fixture = limits_fixture("Watch", Some(item_of(5))).await;
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(
+        stream_calls(&fixture.backend),
+        [grant_of(admitted.call_id, StreamDirection::Down, 4, 100)]
+    );
+}
+
+#[tokio::test]
+async fn a_stream_request_grants_the_window_of_up_and_takes_the_header_payload_as_item_one() {
+    let fixture = limits_fixture("Upload", Some(item_of(5))).await;
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(
+        stream_calls(&fixture.backend),
+        [
+            grant_of(admitted.call_id, StreamDirection::Up, 4, 100),
+            first_item_of(admitted.call_id, item_of(5)),
+        ]
+    );
+    let state = fixture
+        .backend
+        .stream_state(&stream_of(admitted.call_id, StreamDirection::Up))
+        .await
+        .expect("up is readable");
+    assert_eq!(
+        (
+            state.granted_seq,
+            state.granted_bytes,
+            state.last_seq,
+            state.cum_bytes
+        ),
+        (4, 100, 1, 5)
+    );
+}
+
+#[tokio::test]
+async fn a_channel_grants_both_directions_and_takes_the_header_payload_as_item_one() {
+    let fixture = limits_fixture("Chat", Some(item_of(5))).await;
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(
+        stream_calls(&fixture.backend),
+        [
+            grant_of(admitted.call_id, StreamDirection::Up, 4, 100),
+            grant_of(admitted.call_id, StreamDirection::Down, 4, 100),
+            first_item_of(admitted.call_id, item_of(5)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_header_without_a_payload_leaves_item_one_to_the_first_item_frame() {
+    for (op, expected) in [("Upload", 1_usize), ("Chat", 2)] {
+        let fixture = limits_fixture(op, None).await;
+
+        let admitted = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+
+        let calls = stream_calls(&fixture.backend);
+        assert_eq!(calls.len(), expected, "op {op}: {calls:?}");
+        assert!(
+            calls
+                .iter()
+                .all(|call| matches!(call, FakeCall::Grant { .. })),
+            "op {op}: {calls:?}"
+        );
+        let state = fixture
+            .backend
+            .stream_state(&stream_of(admitted.call_id, StreamDirection::Up))
+            .await
+            .expect("up is readable");
+        assert_eq!((state.last_seq, state.cum_bytes), (0, 0), "op {op}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_stream_without_a_payload_is_refused_for_the_missing_request() {
+    let fixture = limits_fixture("Watch", None).await;
+
+    assert_eq!(
+        refusal_of(&fixture).await,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the call has no request payload"
+        )
+    );
+    assert_eq!(fixture.backend.admitted(), Vec::new());
+    assert_eq!(stream_calls(&fixture.backend), Vec::new());
+}
+
+#[tokio::test]
+async fn the_grant_of_down_is_what_the_caller_can_hold_lowered_to_the_window() {
+    let cases: [(&str, u32, u64, u64, u64); 7] = [
+        ("none stated", 0, 0, 4, 100),
+        ("below the window", 2, 30, 2, 30),
+        ("at the window", 4, 100, 4, 100),
+        ("above the window", 9, 500, 4, 100),
+        ("items below, bytes unstated", 2, 0, 2, 100),
+        ("items unstated, bytes below", 0, 30, 4, 30),
+        ("items above, bytes below", 9, 30, 4, 30),
+    ];
+    for op in ["Watch", "Chat"] {
+        for (name, items, bytes, granted_items, granted_bytes) in cases {
+            let mut fixture = limits_fixture(op, Some(item_of(5))).await;
+            fixture.request.options.initial_credits = items;
+            fixture.request.options.initial_credit_bytes = bytes;
+
+            let admitted = pipeline(&fixture)
+                .admit(fixture.request.clone())
+                .await
+                .expect("the call is admitted");
+
+            let down = grant_of(
+                admitted.call_id,
+                StreamDirection::Down,
+                granted_items,
+                granted_bytes,
+            );
+            let calls = stream_calls(&fixture.backend);
+            assert!(calls.contains(&down), "{op}, {name}: {calls:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_credits_of_a_caller_do_not_touch_the_grant_of_up() {
+    let mut fixture = limits_fixture("Chat", Some(item_of(5))).await;
+    fixture.request.options.initial_credits = 1;
+    fixture.request.options.initial_credit_bytes = 1;
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let calls = stream_calls(&fixture.backend);
+    assert!(
+        calls.contains(&grant_of(admitted.call_id, StreamDirection::Up, 4, 100)),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_op_that_sets_no_window_grants_the_default_window() {
+    let fixture = limits_fixture("Defaults", None).await;
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(
+        stream_calls(&fixture.backend),
+        [
+            grant_of(admitted.call_id, StreamDirection::Up, 64, 1_048_576),
+            grant_of(admitted.call_id, StreamDirection::Down, 64, 1_048_576),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_first_item_is_limited_by_the_item_limit_and_by_the_window_of_bytes() {
+    let cases: [(&str, &str, usize, Option<&str>); 6] = [
+        ("Upload", "at the item limit", 20, None),
+        (
+            "Upload",
+            "over the item limit",
+            21,
+            Some("payload is 21 bytes, over the limit of 20 bytes"),
+        ),
+        ("Narrow", "at the window of bytes", 8, None),
+        (
+            "Narrow",
+            "over the window of bytes",
+            9,
+            Some("payload is 9 bytes, over the limit of 8 bytes"),
+        ),
+        ("Watch", "a request over the item limit", 21, None),
+        ("Chat", "an empty item", 0, None),
+    ];
+    for (op, name, size, refusal) in cases {
+        let fixture = limits_fixture(op, Some(item_of(size))).await;
+
+        let answered = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+        match refusal {
+            None => {
+                assert!(answered.is_ok(), "{op}, {name}: {answered:?}");
+            }
+            Some(detail) => {
+                assert_eq!(
+                    answered.expect_err("the call is refused").outcome(),
+                    rejected(OutcomeCode::Rejected, RejectReason::PayloadTooLarge, detail),
+                    "{op}, {name}"
+                );
+                assert_eq!(fixture.backend.admitted(), Vec::new(), "{op}, {name}");
+                assert_eq!(stream_calls(&fixture.backend), Vec::new(), "{op}, {name}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_request_of_a_request_stream_is_limited_by_the_request_limit() {
+    let fixture = limits_fixture("Tiny", Some(item_of(7))).await;
+
+    assert_eq!(
+        refusal_of(&fixture).await,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::PayloadTooLarge,
+            "payload is 7 bytes, over the limit of 4 bytes"
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_rules_of_the_first_item_are_checked_only_where_the_op_validates_its_items() {
+    let breaking = vec![0x0a, 0x01, b'a'];
+    let strict = limits_fixture("Strict", Some(breaking.clone())).await;
+
+    assert_eq!(
+        refusal_of(&strict).await,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "payload breaks its validation rules: id: value length must be at least 3 characters (string.min_len)"
+        )
+    );
+    assert_eq!(strict.backend.admitted(), Vec::new());
+
+    let loose = limits_fixture("Loose", Some(breaking.clone())).await;
+    let admitted = pipeline(&loose)
+        .admit(loose.request.clone())
+        .await
+        .expect("the call is admitted");
+    assert_eq!(
+        stream_calls(&loose.backend),
+        [
+            grant_of(admitted.call_id, StreamDirection::Up, 4, 100),
+            first_item_of(admitted.call_id, breaking),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_first_item_is_refused_when_it_does_not_decode_whatever_the_op_says_of_validation() {
+    for op in ["Upload", "Strict", "Loose"] {
+        let fixture = limits_fixture(op, Some(vec![0xff, 0xff, 0xff])).await;
+
+        assert_eq!(
+            refusal_of(&fixture).await,
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                "payload does not decode: failed to decode Protobuf message: invalid varint"
+            ),
+            "op {op}"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "op {op}");
+    }
+}
+
+#[tokio::test]
+async fn a_grant_the_backend_fails_ends_the_admission_before_the_call_is_dispatched() {
+    let fixture = limits_fixture("Chat", Some(item_of(5))).await;
+    fixture
+        .backend
+        .set_members(&op("acme.orders.v1.Limits/Chat"), vec![group("eu", 2, 4)]);
+    fixture.backend.fail(FailingMethod::Grant, 1);
+
+    let refused = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect_err("the admission ends");
+
+    let stored = fixture.backend.admitted();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        refused,
+        AdmissionError::BackendAmbiguous {
+            call_id: stored[0].0.call_id
+        }
+    );
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Members { .. } | FakeCall::Dispatch { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_first_item_the_backend_fails_to_take_ends_the_admission_before_the_call_is_dispatched() {
+    let fixture = limits_fixture("Chat", Some(item_of(5))).await;
+    fixture
+        .backend
+        .set_members(&op("acme.orders.v1.Limits/Chat"), vec![group("eu", 2, 4)]);
+    fixture.backend.fail(FailingMethod::Append, 1);
+
+    let refused = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect_err("the admission ends");
+
+    let stored = fixture.backend.admitted();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        refused,
+        AdmissionError::BackendAmbiguous {
+            call_id: stored[0].0.call_id
+        }
+    );
+    assert!(
+        !fixture
+            .backend
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Members { .. } | FakeCall::Dispatch { .. }))
+    );
+}
+
+#[tokio::test]
+async fn a_unary_call_opens_no_channel() {
+    let mut fixture = limits_fixture("Create", Some(item_of(5))).await;
+    fixture.request.options.initial_credits = 3;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(stream_calls(&fixture.backend), Vec::new());
+}
+
+#[test]
+fn the_first_item_is_validated_when_the_op_validates_its_items_and_only_decoded_when_it_does_not() {
+    let mut stream = ostrel_registry::op_policy::builtin_policy().stream;
+
+    assert_eq!(item_checks(&stream), ItemChecks::Validated);
+
+    stream.validate_items.value = false;
+    assert_eq!(item_checks(&stream), ItemChecks::Decodes);
+}
+
+#[tokio::test]
+async fn the_header_of_a_stream_request_or_channel_whose_call_rules_read_the_request_must_carry_the_first_item()
+ {
+    let cases = [
+        ("JudgedByRule", "authz.call"),
+        ("JudgedByTarget", "group_selection.target"),
+        ("JudgedByQuota", "quota `per-id`"),
+    ];
+    for (op, read_by) in cases {
+        let fixture = limits_fixture(op, None).await;
+
+        assert_eq!(
+            refusal_of(&fixture).await,
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                &format!(
+                    "the header carries no first item, which the op's {read_by} reads: send the first item as the header payload"
+                )
+            ),
+            "op {op}"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "op {op}");
+    }
+}
+
+#[tokio::test]
+async fn an_op_whose_call_rules_read_the_request_is_admitted_with_the_first_item_in_the_header() {
+    for op in ["JudgedByRule", "JudgedByQuota"] {
+        let fixture = limits_fixture(op, Some(item_of(5))).await;
+
+        let admitted = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+        assert!(admitted.is_ok(), "{op}: {admitted:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_op_whose_call_rules_read_only_the_caller_may_leave_the_header_without_a_first_item() {
+    let fixture = limits_fixture("JudgedByCaller", None).await;
+
+    let admitted = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+    assert!(admitted.is_ok(), "{admitted:?}");
+}
+
+#[tokio::test]
+async fn the_call_rules_read_the_first_item_the_header_carries() {
+    let blocked = vec![0x0a, 0x07, b'b', b'l', b'o', b'c', b'k', b'e', b'd'];
+    let fixture = limits_fixture("JudgedByRule", Some(blocked)).await;
+
+    let refusal = refusal_of(&fixture).await;
+
+    assert_eq!(
+        (refusal.code(), refusal.reject_reason()),
+        (OutcomeCode::Rejected, RejectReason::PermissionDenied)
+    );
+}
+
+#[tokio::test]
+async fn the_record_of_a_call_says_whether_its_header_carried_the_first_item_of_up() {
+    let cases: [(&str, Option<Vec<u8>>, bool); 6] = [
+        ("Upload", Some(item_of(5)), true),
+        ("Chat", Some(item_of(5)), true),
+        ("Chat", Some(Vec::new()), true),
+        ("Upload", None, false),
+        ("Watch", Some(item_of(5)), false),
+        ("Create", Some(item_of(5)), false),
+    ];
+    for (op, payload, carried) in cases {
+        let fixture = limits_fixture(op, payload.clone()).await;
+
+        pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+
+        let stored = fixture.backend.admitted();
+        assert_eq!(
+            stored[0].0.record.first_item_carried, carried,
+            "op {op} with {payload:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_first_item_of_the_opening_is_the_backend_contradicting_itself_and_a_repeat_is_taken()
+ {
+    let fixture = limits_fixture("Upload", Some(item_of(5))).await;
+    fixture
+        .backend
+        .set_members(&op("acme.orders.v1.Limits/Upload"), vec![group("eu", 2, 4)]);
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+    let stream = StreamOpening::of(
+        ExchangePattern::StreamRequest,
+        &ostrel_registry::op_policy::builtin_policy().stream,
+        &CallOptions::default(),
+        Some(&item_of(5)),
+    )
+    .expect("a streaming call has an opening");
+
+    let repeated = stream.open(&fixture.backend, admitted.call_id).await;
+    let conflicting = StreamOpening::of(
+        ExchangePattern::StreamRequest,
+        &ostrel_registry::op_policy::builtin_policy().stream,
+        &CallOptions::default(),
+        Some(&item_of(6)),
+    )
+    .expect("a streaming call has an opening")
+    .open(&fixture.backend, admitted.call_id)
+    .await;
+
+    assert!(
+        repeated.is_ok(),
+        "an identical item 1 is a duplicate: {repeated:?}"
+    );
+    assert!(
+        matches!(
+            conflicting,
+            Err(OpeningFailed::FirstItemRefused(AppendResult::SeqConflict))
+        ),
+        "{conflicting:?}"
+    );
 }

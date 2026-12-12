@@ -4,7 +4,7 @@ use ostrel_auth::authz::{Denial, ServeRule};
 use ostrel_auth::cel::ClientIdentity;
 use ostrel_config::CelExpression;
 use ostrel_config::{CapsConfig, RespondersConfig};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, RejectReason};
+use ostrel_proto::ostrel::gateway::v1::RejectReason;
 use ostrel_registry::breaking_changes::{BreakingRule, ResponderViolation};
 
 use super::*;
@@ -21,6 +21,7 @@ const CREATE: &str = "acme.orders.v1.Orders/Create";
 const LOOKUP: &str = "acme.orders.v1.Orders/Lookup";
 const WATCH: &str = "acme.orders.v1.Orders/Watch";
 const SLOW: &str = "acme.orders.v1.Orders/Slow";
+const ENCRYPTED: &str = "acme.orders.v1.Orders/Encrypted";
 const PATIENT: &str = "acme.orders.v1.Orders/Patient";
 const REPORTING: &str = "acme.orders.v1.Orders/Reporting";
 const GUARDED: &str = "acme.orders.v1.Orders/Guarded";
@@ -461,26 +462,42 @@ async fn an_invalid_op_is_refused_as_policy_invalid() {
 }
 
 #[tokio::test]
-async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
+async fn an_op_that_encrypts_its_payloads_is_refused_by_name_as_not_supported_yet() {
+    let fixture = fixture().await;
+    let held = SessionRegistrations::default();
+
+    let refused = accept(
+        &fixture,
+        &request(&[ENCRYPTED]),
+        &responder("orders-app"),
+        &held,
+    )
+    .expect_err("payload encryption is not served yet");
+
+    assert_eq!(
+        refused,
+        RegisterRefused::NotYetSupported {
+            op: op(ENCRYPTED),
+            feature: UnsupportedFeature::PayloadEncryption,
+        }
+    );
+    assert_eq!(refused.reason(), RejectReason::Unsupported);
+}
+
+#[tokio::test]
+async fn a_server_stream_op_is_served_to_a_responder_that_lists_streams() {
     let fixture = fixture().await;
     let held = SessionRegistrations::listing(StreamsCapability::Listed);
 
-    let streaming = accept(
+    let accepted = accept(
         &fixture,
         &request(&[WATCH]),
         &responder("orders-app"),
         &held,
     )
-    .expect_err("a server-stream op is not served yet");
+    .expect("a responder that lists streams serves a server-stream op");
 
-    assert_eq!(
-        streaming,
-        RegisterRefused::NotYetSupported {
-            op: op(WATCH),
-            feature: UnsupportedFeature::ExchangePattern(ExchangePattern::RequestStream),
-        }
-    );
-    assert_eq!(streaming.reason(), RejectReason::Unsupported);
+    assert_eq!(accepted.ops, vec![op(WATCH)]);
 }
 
 #[tokio::test]
@@ -813,7 +830,7 @@ async fn every_refusal_tells_the_responder_what_it_broke() {
         RegisterRefused::OpInvalid { op: op(SLOW) },
         RegisterRefused::NotYetSupported {
             op: op(WATCH),
-            feature: UnsupportedFeature::ExchangePattern(ExchangePattern::RequestStream),
+            feature: UnsupportedFeature::PayloadEncryption,
         },
         RegisterRefused::ServeDenied {
             op: op(GUARDED),
@@ -839,7 +856,7 @@ async fn every_refusal_tells_the_responder_what_it_broke() {
             "this node serves no revision of acme.billing.v1".to_owned(),
             format!("{CREATE} is not in the latest revision"),
             format!("{SLOW} is invalid under the current configuration"),
-            format!("{WATCH}: the REQUEST_STREAM exchange pattern is not supported yet"),
+            format!("{WATCH}: payload encryption is not supported yet"),
             format!("{GUARDED}: permission denied"),
         ]
     );
@@ -911,22 +928,14 @@ async fn a_responder_that_does_not_list_streams_is_refused_every_streaming_excha
 }
 
 #[tokio::test]
-async fn a_responder_that_lists_streams_is_refused_every_streaming_exchange_pattern_as_not_supported_yet()
- {
+async fn a_responder_that_lists_streams_is_registered_every_streaming_exchange_pattern() {
     let fixture = fixture_of(STREAMING_CONTRACT).await;
 
-    for (name, pattern) in STREAMING_OPS {
-        let refused = refused_with(&fixture, &[name], StreamsCapability::Listed)
-            .expect_err("streams are not served yet");
+    for (name, _pattern) in STREAMING_OPS {
+        let accepted = refused_with(&fixture, &[name], StreamsCapability::Listed)
+            .unwrap_or_else(|refused| panic!("op {name}: {refused:?}"));
 
-        assert_eq!(refused.reason(), RejectReason::Unsupported, "op {name}");
-        assert_eq!(
-            refused.violations(),
-            [format!(
-                "{name}: the {pattern} exchange pattern is not supported yet"
-            )],
-            "op {name}"
-        );
+        assert_eq!(accepted.ops, vec![op(name)], "op {name}");
     }
 }
 

@@ -53,6 +53,10 @@ pub enum Rejection {
     /// A streaming op asked of a caller that does not list the `streams` capability.
     StreamsNotListed(StreamsNotListed),
     PayloadMissing,
+    /// A stream-request or channel whose header carries no first item, though its call rules read the request.
+    FirstItemRequired {
+        read_by: String,
+    },
     Payload(PayloadError),
     Metadata(MetadataViolation),
     PermissionDenied(Denial),
@@ -102,6 +106,7 @@ impl Rejection {
             Self::Payload(PayloadError::TooLarge { .. }) => RejectReason::PayloadTooLarge,
             Self::TenantUnresolved(_)
             | Self::PayloadMissing
+            | Self::FirstItemRequired { .. }
             | Self::Payload(_)
             | Self::Metadata(_)
             | Self::TimeoutNotPositive
@@ -139,6 +144,7 @@ impl Rejection {
             }
             Self::NotYetSupported(feature) => feature.to_string(),
             Self::StreamsNotListed(missing) => missing.to_string(),
+            Self::FirstItemRequired { read_by } => first_item_required(read_by),
             Self::ListenerUnsupported {
                 exchange_pattern,
                 dispatch,
@@ -211,6 +217,7 @@ impl fmt::Display for Rejection {
             Self::NotYetSupported(feature) => write!(f, "{feature}"),
             Self::StreamsNotListed(missing) => write!(f, "{missing}"),
             Self::PayloadMissing => f.write_str("the call has no request payload"),
+            Self::FirstItemRequired { read_by } => f.write_str(&first_item_required(read_by)),
             Self::Payload(error) => write!(f, "{error}"),
             Self::Metadata(violation) => write!(f, "{violation}"),
             Self::PermissionDenied(_) => f.write_str("permission denied"),
@@ -247,6 +254,12 @@ impl fmt::Display for Rejection {
             Self::DeadlineUnrepresentable => f.write_str("the call's deadline is out of range"),
         }
     }
+}
+
+fn first_item_required(read_by: &str) -> String {
+    format!(
+        "the header carries no first item, which the op's {read_by} reads: send the first item as the header payload"
+    )
 }
 
 /// How a call ended before or at its admission.

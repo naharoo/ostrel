@@ -18,6 +18,11 @@ pub struct CallOptions {
     pub max_attempts: Option<u32>,
     pub target_group: Option<String>,
     pub idempotency_key: Option<String>,
+    /// What the caller can hold of the items a streaming call's Responder sends, in items; zero leaves the
+    /// policy's window, and a value above the window is lowered to it.
+    pub initial_credits: u32,
+    /// The same, in bytes.
+    pub initial_credit_bytes: u64,
 }
 
 /// The op's policy after the caller's options tightened it.

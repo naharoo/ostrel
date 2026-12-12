@@ -103,6 +103,7 @@ Stored in the backend; key fields (protobuf `ostrel.internal.v1.CallRecord` [SD]
 | `policy` | `PolicySnapshot` ([§10.2](10-op-policy.md)) |
 | `tenant`, `scope` | tenant and dedup scope (scope always computed, used for attach/cancel authz) |
 | `pinned_group` | the group a `TARGETED` call was pinned to at admission ([§11.4](11-call-lifecycle.md)), so that a reaper can dispatch it from the record; absent for the other modes |
+| `first_item_carried` | whether the `CallHeader` of a `STREAM_REQUEST` or `CHANNEL` call carried item 1 of `up`, which the invocation of the call is told from and which the channel's own content never decides ([ADR 0245](../adr/0245-a-streaming-call-is-admitted-with-its-channels-open-and-its-invocation-is-told-from-them.md)) |
 | `client_id`, `user_subject` | identities (attributes copied as needed for forwarding) |
 | `forward` | attributes + optional raw token (encrypted if `encrypt_payloads`; dropped at terminal) to deliver to responders |
 | `dedup_ref` | `(op, scope_hash, key_hash)` or none |

@@ -1,5 +1,4 @@
 use ostrel_config::ConfigDuration;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::{Delivery, Dispatch, Quota, collect, quota};
 use ostrel_registry::op_policy::{
     EffectiveOpPolicy, IdempotencyKeySource, SourceLayer, Sourced, builtin_policy,
@@ -11,44 +10,13 @@ fn op_layer<T>(value: T) -> Sourced<T> {
     Sourced::new(value, SourceLayer::Op)
 }
 
-fn check(
-    policy: &EffectiveOpPolicy,
-    exchange_pattern: ExchangePattern,
-) -> Result<(), UnsupportedFeature> {
-    check_supported_semantics(policy, exchange_pattern)
+fn check(policy: &EffectiveOpPolicy) -> Result<(), UnsupportedFeature> {
+    check_supported_semantics(policy)
 }
 
 #[test]
 fn an_at_most_once_unicast_request_response_without_waiting_or_retries_is_supported() {
-    assert_eq!(
-        check(&builtin_policy(), ExchangePattern::RequestResponse),
-        Ok(())
-    );
-}
-
-#[test]
-fn streaming_exchange_patterns_are_not_supported_yet() {
-    let checked = [
-        ExchangePattern::RequestStream,
-        ExchangePattern::StreamRequest,
-        ExchangePattern::Channel,
-    ]
-    .map(|pattern| check(&builtin_policy(), pattern));
-
-    assert_eq!(
-        checked,
-        [
-            Err(UnsupportedFeature::ExchangePattern(
-                ExchangePattern::RequestStream
-            )),
-            Err(UnsupportedFeature::ExchangePattern(
-                ExchangePattern::StreamRequest
-            )),
-            Err(UnsupportedFeature::ExchangePattern(
-                ExchangePattern::Channel
-            )),
-        ]
-    );
+    assert_eq!(check(&builtin_policy()), Ok(()));
 }
 
 #[test]
@@ -56,10 +24,7 @@ fn payload_encryption_is_not_supported_yet() {
     let mut policy = builtin_policy();
     policy.encrypt_payloads = op_layer(true);
 
-    assert_eq!(
-        check(&policy, ExchangePattern::RequestResponse),
-        Err(UnsupportedFeature::PayloadEncryption)
-    );
+    assert_eq!(check(&policy), Err(UnsupportedFeature::PayloadEncryption));
 }
 
 #[test]
@@ -67,7 +32,7 @@ fn an_op_that_asks_for_progress_is_supported() {
     let mut policy = builtin_policy();
     policy.progress_interval = op_layer(Some(ConfigDuration::from_secs(5)));
 
-    assert_eq!(check(&policy, ExchangePattern::RequestResponse), Ok(()));
+    assert_eq!(check(&policy), Ok(()));
 }
 
 #[test]
@@ -76,7 +41,7 @@ fn an_op_that_broadcasts_is_supported_under_each_collect_policy() {
         let mut op = builtin_policy();
         op.dispatch = op_layer(Dispatch::Broadcast);
         op.collect.policy = op_layer(policy);
-        check(&op, ExchangePattern::RequestResponse)
+        check(&op)
     };
 
     assert_eq!(
@@ -94,37 +59,14 @@ fn an_op_that_waits_for_a_responder_is_supported() {
     let mut policy = builtin_policy();
     policy.wait_for_responder = op_layer(ConfigDuration::from_millis(1));
 
-    assert_eq!(check(&policy, ExchangePattern::RequestResponse), Ok(()));
-}
-
-#[test]
-fn the_exchange_pattern_is_checked_before_the_policy() {
-    let mut policy = builtin_policy();
-    policy.encrypt_payloads = op_layer(true);
-
-    assert_eq!(
-        check(&policy, ExchangePattern::Channel),
-        Err(UnsupportedFeature::ExchangePattern(
-            ExchangePattern::Channel
-        ))
-    );
+    assert_eq!(check(&policy), Ok(()));
 }
 
 #[test]
 fn each_unsupported_feature_is_named_for_the_caller() {
-    let names = [
-        UnsupportedFeature::ExchangePattern(ExchangePattern::Channel),
-        UnsupportedFeature::PayloadEncryption,
-    ]
-    .map(|feature| feature.to_string());
-
     assert_eq!(
-        names,
-        [
-            "the CHANNEL exchange pattern is not supported yet",
-            "payload encryption is not supported yet",
-        ]
-        .map(str::to_owned)
+        UnsupportedFeature::PayloadEncryption.to_string(),
+        "payload encryption is not supported yet"
     );
 }
 
@@ -133,7 +75,7 @@ fn an_op_with_an_idempotency_key_from_a_field_or_from_the_header_is_supported() 
     let with = |source: IdempotencyKeySource| {
         let mut policy = builtin_policy();
         policy.idempotency.key_source = op_layer(Some(source));
-        check(&policy, ExchangePattern::RequestResponse)
+        check(&policy)
     };
 
     assert_eq!(
@@ -150,7 +92,7 @@ fn an_at_least_once_op_is_supported() {
     let mut policy = builtin_policy();
     policy.delivery = op_layer(Delivery::AtLeastOnce);
 
-    assert_eq!(check(&policy, ExchangePattern::RequestResponse), Ok(()));
+    assert_eq!(check(&policy), Ok(()));
 }
 
 #[test]
@@ -158,7 +100,7 @@ fn an_op_that_allows_retries_is_supported() {
     let mut policy = builtin_policy();
     policy.retry.max_attempts = op_layer(3);
 
-    assert_eq!(check(&policy, ExchangePattern::RequestResponse), Ok(()));
+    assert_eq!(check(&policy), Ok(()));
 }
 
 #[test]
@@ -173,8 +115,5 @@ fn an_op_with_quotas_of_its_own_or_of_the_cluster_is_supported() {
         ..Quota::default()
     }]);
 
-    assert_eq!(
-        check_supported_semantics(&policy, ExchangePattern::RequestResponse),
-        Ok(())
-    );
+    assert_eq!(check_supported_semantics(&policy), Ok(()));
 }

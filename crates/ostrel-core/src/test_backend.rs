@@ -228,6 +228,10 @@ pub(crate) enum FailingMethod {
     Now,
     DedupRecord,
     Nodes,
+    Grant,
+    Append,
+    StreamState,
+    Read,
 }
 
 /// How the fake answers one `admit`.
@@ -4501,11 +4505,17 @@ impl Backend for FakeBackend {
             granted_seq,
             granted_bytes,
         });
+        if failing(&mut self.state(), FailingMethod::Grant) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         streams::grant(&mut self.state(), s, granted_seq, granted_bytes)
     }
 
     async fn stream_state(&self, s: &StreamRef) -> Result<StreamState> {
         self.record(FakeCall::StreamState { stream: s.clone() });
+        if failing(&mut self.state(), FailingMethod::StreamState) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         streams::stream_state(&self.state(), s)
     }
 
@@ -4514,6 +4524,9 @@ impl Backend for FakeBackend {
             stream: s.clone(),
             item: item.clone(),
         });
+        if failing(&mut self.state(), FailingMethod::Append) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         let now = self.clock.now();
         streams::append(&mut self.state(), s, item, now)
     }
@@ -4524,6 +4537,9 @@ impl Backend for FakeBackend {
             from_seq,
             max,
         });
+        if failing(&mut self.state(), FailingMethod::Read) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         streams::read(&mut self.state(), s, from_seq, max)
     }
 

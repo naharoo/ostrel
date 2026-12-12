@@ -31,10 +31,10 @@ use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity,
     ClaimContinuation, ClaimOutcome, Claimed, GivenUpClaim, HandFedWakes, Invocation,
-    InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
-    RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions,
-    ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    SpanId, Unauthenticated, UnknownRegistration,
+    InvocationStream, InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered,
+    RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance,
+    ResponderSessions, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
+    SessionTerms, SessionToken, SpanId, StreamUnreadable, Unauthenticated, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -61,9 +61,10 @@ use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
     AskForClaim, AskForHeartbeat, AuthenticateSession, BeginClaim, BeginHeartbeat, BookResult,
-    DeclareInvocationTypes, Deregister as DeregisterUseCase, DrawReportId, FinishClaim,
-    NameInstance, RecordResult, Register as RegisterUseCase, RenewSessionToken, ReopenQueueWatch,
-    ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
+    DeclareInvocationStream, DeclareInvocationTypes, Deregister as DeregisterUseCase, DrawReportId,
+    FinishClaim, NameInstance, RecordResult, Register as RegisterUseCase, RenewSessionToken,
+    ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
+    TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
     AttachToCall, CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress,
@@ -420,6 +421,10 @@ pub(crate) fn ok_outcome() -> Outcome {
     }
 }
 
+/// A call whose streams the fake node cannot read.
+#[derive(Debug, Clone, Copy)]
+struct StreamRefusal;
+
 /// What the fake use cases answer, in the order they are asked.
 #[derive(Default)]
 struct Programmed {
@@ -448,6 +453,8 @@ struct Programmed {
     claims_stopped_at: VecDeque<Option<ClaimContinuation>>,
     completions: VecDeque<Result<(), ResultRefused>>,
     type_names: BTreeMap<OpId, InvocationTypes>,
+    /// What the node tells of the streams of a claimed call; a call it was told nothing of has none.
+    streams: BTreeMap<CallId, Result<InvocationStream, StreamRefusal>>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -512,6 +519,8 @@ pub(crate) struct Asked {
     pub(crate) claims: Vec<(RegId, Option<PendingClaim>)>,
     /// The op and revision of each invocation the node was asked the types of, in order.
     pub(crate) typed: Vec<(OpId, RevisionNumber)>,
+    /// The call of each invocation the node was asked the streams of, in order.
+    pub(crate) streamed: Vec<CallId>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
     /// The attempts whose recorded result was booked in the Session, in order.
     pub(crate) booked_results: Vec<AttemptRef>,
@@ -973,6 +982,20 @@ impl FakeNode {
         self
     }
 
+    /// The node tells `stream` of the call `call_id`.
+    pub(crate) fn will_declare_stream(&self, call_id: CallId, stream: InvocationStream) -> &Self {
+        self.programmed().streams.insert(call_id, Ok(stream));
+        self
+    }
+
+    /// The node cannot read the streams of the call `call_id`.
+    pub(crate) fn will_not_read_the_streams_of(&self, call_id: CallId) -> &Self {
+        self.programmed()
+            .streams
+            .insert(call_id, Err(StreamRefusal));
+        self
+    }
+
     pub(crate) fn will_complete(&self, answer: Result<(), ResultRefused>) -> &Self {
         self.programmed().completions.push_back(answer);
         self
@@ -1035,6 +1058,7 @@ impl FakeNode {
             ask_claim: self.asking_for_claims(),
             finish_claim: self.finishing_claims(),
             types: self.declaring_types(),
+            streams: self.declaring_streams(),
             time_left: self.telling_time_left(),
             record_result: self.recording_results(),
             book_result: self.booking_results(),
@@ -1444,6 +1468,22 @@ impl FakeNode {
                     .get(&op)
                     .cloned()
                     .unwrap_or_default()
+            })
+        })
+    }
+
+    fn declaring_streams(&self) -> DeclareInvocationStream {
+        let node = self.clone();
+        Arc::new(move |claimed| {
+            let node = node.clone();
+            Box::pin(async move {
+                let call_id = claimed.attempt_ref.call_id;
+                node.asked().streamed.push(call_id);
+                match node.programmed().streams.get(&call_id) {
+                    None => Ok(None),
+                    Some(Ok(stream)) => Ok(Some(stream.clone())),
+                    Some(Err(StreamRefusal)) => Err(StreamUnreadable::CallMissing { call_id }),
+                }
             })
         })
     }
