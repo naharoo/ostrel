@@ -1,8 +1,8 @@
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    CallState, Channel, Event, ExpiryKind, ExpirySubject, Next, Resolve, ResolveReason,
-    ResolveTarget, StreamDirection, StreamItem, StreamRef,
+    CallState, Channel, ClaimId, Event, ExpiryId, ExpiryKind, ExpirySubject, Next, Resolve,
+    ResolveReason, ResolveTarget, StreamDirection, StreamItem, StreamRef,
 };
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -69,12 +69,7 @@ fn idle_subject(fixture: &CallFixture) -> ExpirySubject {
 }
 
 /// The idle entry of the call, claimed by a reaper once `IDLE_TIMEOUT` has passed since its item.
-fn claim_the_idle_entry(
-    fixture: &CallFixture,
-) -> (
-    ostrel_backend::types::ExpiryId,
-    ostrel_backend::types::ClaimId,
-) {
+fn claim_the_idle_entry(fixture: &CallFixture) -> (ExpiryId, ClaimId) {
     fixture
         .clock
         .advance(IDLE_TIMEOUT)

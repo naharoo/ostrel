@@ -169,9 +169,6 @@ async fn exchange(
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
         flight.start_due(service, &mut session, stance.claims());
-        if !tell_ended_streams(&mut flight, sink).await {
-            return;
-        }
         if stance.drained_owed
             && is_settled(&session, &flight)
             && !tell_drained(&mut stance, sink).await
@@ -520,9 +517,37 @@ async fn flight_event(
 }
 
 /// Books what a step that ended did in the Session, then writes the frames it produced, and after a claim the
-/// cancels kept for the attempts it may have taken. A step whose task failed ends the Session, and the steps
-/// still in flight are dropped with it.
+/// cancels kept for the attempts it may have taken, and the end of every stream that has nothing more in flight.
 async fn book(
+    service: &GatewayService,
+    session: Session,
+    flight: &mut Flight,
+    ended: Ended,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    let step = book_step(service, session, flight, ended, sink).await;
+    then_tell_ended_streams(step, flight, sink).await
+}
+
+/// Goes on with the Session after the end of every stream that has nothing more in flight was written.
+async fn then_tell_ended_streams(
+    step: Step,
+    flight: &mut Flight,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    let Step::Go(session) = step else {
+        return Step::Over;
+    };
+    if tell_ended_streams(flight, sink).await {
+        Step::Go(session)
+    } else {
+        Step::Over
+    }
+}
+
+/// Books what a step that ended did in the Session, then writes the frames it produced. A step whose task failed
+/// ends the Session, and the steps still in flight are dropped with it.
+async fn book_step(
     service: &GatewayService,
     mut session: Session,
     flight: &mut Flight,
@@ -726,7 +751,8 @@ async fn stopped(
     match told {
         Ok(Some((attempt, AttemptState::CancelRequested { reason }))) => {
             flight.end_stream(&attempt, &reason);
-            write(sink, vec![cancel_invocation(&attempt, &reason)], session).await
+            let step = write(sink, vec![cancel_invocation(&attempt, &reason)], session).await;
+            then_tell_ended_streams(step, flight, sink).await
         }
         Ok(Some(ended)) => write(sink, vec![heartbeat_ack(&[], &[ended])], session).await,
         Ok(None) => {

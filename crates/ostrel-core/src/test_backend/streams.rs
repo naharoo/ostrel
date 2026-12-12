@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AppendResult, CallState, Channel, Event, ExpiryKind, ExpirySubject, StreamDirection,
-    StreamItem, StreamRef, StreamState, Transition, expires_at,
+    AppendResult, CallState, Channel, Event, ExpiryKind, ExpirySubject, Next, Resolve,
+    ResolveReason, ResolveTarget, StreamDirection, StreamItem, StreamRef, StreamState, Transition,
+    expires_at,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{CallId, Ts};
@@ -282,6 +283,23 @@ impl End {
             },
         }
     }
+}
+
+/// The answer to a `resolve` that ends a stream, none for any other.
+pub(super) fn resolve_end_of(
+    state: &mut FakeState,
+    resolve: &Resolve,
+    now: Ts,
+) -> Option<Result<Transition>> {
+    let end = match resolve.reason {
+        ResolveReason::StreamIdle => End::Idle,
+        ResolveReason::StreamInterrupted => End::Interrupted,
+        _ => return None,
+    };
+    let (ResolveTarget::Call(call_id), Next::Final) = (&resolve.target, &resolve.next) else {
+        return None;
+    };
+    Some(resolve_end(state, *call_id, end, now).map_err(|detail| BackendError::Invalid { detail }))
 }
 
 /// `resolve(StreamIdle)` and `resolve(StreamInterrupted)` of a streaming call as the memory adapter does: a call
