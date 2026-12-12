@@ -14,8 +14,8 @@ use ostrel_sdk::{
 use tokio::sync::{Semaphore, watch};
 
 use crate::example_contract::{
-    DESCRIPTOR_SET, FeedChatError, FeedClient, FeedHandler, FeedSyncError, FeedWatchError,
-    PACKAGE, pb,
+    DESCRIPTOR_SET, FeedChatError, FeedClient, FeedHandler, FeedSyncError, FeedWatchError, PACKAGE,
+    pb,
 };
 use crate::node::{Node, Responder};
 use crate::stall::{PATIENCE, Stalled, within};
