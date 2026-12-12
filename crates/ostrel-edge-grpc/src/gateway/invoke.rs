@@ -147,6 +147,7 @@ fn admission(
             max_attempts: Some(header.max_attempts),
             target_group: named(header.target_group),
             idempotency_key: named(header.idempotency_key),
+            ..CallOptions::default()
         },
         node_id: service.node_id,
         trace: header.trace.unwrap_or_default(),
