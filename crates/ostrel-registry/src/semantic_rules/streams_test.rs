@@ -85,3 +85,91 @@ fn stream_options_inherited_by_a_request_response_op_are_not_a_warning() {
         assert_eq!(op_violations("Create", &policy), [], "source {source}");
     }
 }
+
+/// Each violation as the code of its rule, its path and its message.
+fn coded(violations: &[SemanticViolation]) -> Vec<(&'static str, &str, &str)> {
+    violations
+        .iter()
+        .map(|violation| {
+            (
+                violation.rule.code(),
+                violation.path.as_str(),
+                violation.message.as_str(),
+            )
+        })
+        .collect()
+}
+
+fn window_of(items: u32, source: SourceLayer) -> EffectiveOpPolicy {
+    let mut policy = builtin_policy();
+    policy.stream.window_items = Sourced::new(items, source);
+    policy
+}
+
+#[test]
+fn a_streaming_op_with_no_window_of_items_breaks_stream_window_items() {
+    let policy = window_of(0, SourceLayer::Op);
+
+    for (name, pattern) in [
+        ("Watch", "REQUEST_STREAM"),
+        ("Upload", "STREAM_REQUEST"),
+        ("Chat", "CHANNEL"),
+    ] {
+        assert_eq!(
+            coded(&op_violations(name, &policy)),
+            [(
+                "STREAM_WINDOW_ITEMS",
+                format!("acme.orders.v1.Orders/{name}#ostrel.op.stream.window_items").as_str(),
+                format!(
+                    "the `{pattern}` exchange pattern needs `stream.window_items` of at least 1, not 0"
+                )
+                .as_str()
+            )],
+            "rpc {name}"
+        );
+    }
+}
+
+#[test]
+fn a_streaming_op_with_a_window_of_one_item_passes() {
+    let policy = window_of(1, SourceLayer::Op);
+
+    for name in ["Watch", "Upload", "Chat"] {
+        assert_eq!(coded(&op_violations(name, &policy)), [], "rpc {name}");
+    }
+}
+
+#[test]
+fn a_request_response_op_with_no_window_of_items_is_not_judged_by_it() {
+    for source in [
+        SourceLayer::Builtin,
+        SourceLayer::Cluster,
+        SourceLayer::Service,
+    ] {
+        assert_eq!(
+            coded(&op_violations("Create", &window_of(0, source))),
+            [],
+            "source {source}"
+        );
+    }
+}
+
+#[test]
+fn a_window_of_no_items_points_at_the_layer_that_set_it() {
+    assert_eq!(
+        coded(&op_violations("Watch", &window_of(0, SourceLayer::Service))),
+        [(
+            "STREAM_WINDOW_ITEMS",
+            "acme.orders.v1.Orders#ostrel.service_defaults.stream.window_items",
+            "the `REQUEST_STREAM` exchange pattern needs `stream.window_items` of at least 1, not 0"
+        )]
+    );
+    assert_eq!(
+        coded(&op_violations("Watch", &window_of(0, SourceLayer::Cluster))),
+        [(
+            "STREAM_WINDOW_ITEMS",
+            "acme.orders.v1.Orders/Watch#ostrel.op.stream.window_items",
+            "the `REQUEST_STREAM` exchange pattern needs `stream.window_items` of at least 1, not 0"
+        )]
+    );
+}
