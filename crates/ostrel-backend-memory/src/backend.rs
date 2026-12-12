@@ -291,8 +291,9 @@ impl Backend for MemoryBackend {
         Ok(state.read_stream(s, from_seq, max, now)?)
     }
 
-    async fn streaming_calls_of(&self, _node_id: &NodeId) -> Result<Vec<CallId>> {
-        Ok(Vec::new())
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.calls.streaming_calls_of(&node_id.to_string(), now))
     }
 
     async fn claim_expired(

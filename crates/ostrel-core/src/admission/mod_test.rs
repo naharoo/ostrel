@@ -540,6 +540,7 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::StreamState { .. }
             | FakeCall::Append { .. }
             | FakeCall::Read { .. }
+            | FakeCall::StreamingCallsOf { .. }
             | FakeCall::Refused(_) => None,
         })
         .collect::<Vec<_>>();

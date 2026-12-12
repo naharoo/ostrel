@@ -97,6 +97,7 @@ fn admit_sends_the_call_its_encoded_record_its_deadline_and_its_grace_in_microse
             .text(1)
             .text("0101010101010101")
             .text("")
+            .text("")
             .text(0)
     );
 }
@@ -136,6 +137,7 @@ fn admit_sends_the_exchange_pattern_of_the_call_as_its_number() {
                 .text("")
                 .text(sent)
                 .text("0101010101010101")
+                .text("")
                 .text("")
                 .text(0),
             "{pattern:?}"
@@ -181,6 +183,7 @@ fn admit_sends_the_idle_timeout_of_a_streaming_policy_in_microseconds_and_none_f
             .text(1)
             .text("0101010101010101")
             .text(30_000_000)
+            .text("")
             .text(0)
     );
     assert_eq!(
@@ -207,8 +210,44 @@ fn admit_sends_the_idle_timeout_of_a_streaming_policy_in_microseconds_and_none_f
             .text(1)
             .text("0101010101010101")
             .text("")
+            .text("")
             .text(0),
         "an idle timeout of zero is no timeout"
+    );
+}
+
+#[test]
+fn admit_sends_the_node_of_the_callers_stream_before_the_quotas() {
+    let call = with_record(|record| record.caller_node = "n_node".to_owned());
+
+    let args = Admitting::new(&call).unwrap().args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text(call.call_id)
+            .text(crate::test_support::CREATE)
+            .bytes(&call.record.encode_to_vec())
+            .text(61_000_000)
+            .text(5_000_000)
+            .text("")
+            .text("")
+            .text("")
+            .text(0)
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text("")
+            .text(1)
+            .text("0101010101010101")
+            .text("")
+            .text("n_node")
+            .text(0)
     );
 }
 
@@ -245,6 +284,7 @@ fn admit_sends_the_attempt_timers_in_microseconds() {
             .text(1)
             .text("0101010101010101")
             .text("")
+            .text("")
             .text(0)
     );
 }
@@ -279,6 +319,7 @@ fn admit_sends_the_stop_grace_in_microseconds() {
             .text("")
             .text(1)
             .text("0101010101010101")
+            .text("")
             .text("")
             .text(0)
     );
@@ -402,6 +443,7 @@ fn an_attempt_timer_of_any_length_is_accepted_as_it_merely_never_comes_due() {
             .text(1)
             .text("0101010101010101")
             .text("")
+            .text("")
             .text(0)
     );
 }
@@ -437,6 +479,7 @@ fn a_stop_grace_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text(1)
             .text("0101010101010101")
             .text("")
+            .text("")
             .text(0)
     );
 }
@@ -470,6 +513,7 @@ fn a_broadcast_call_is_sent_with_its_dispatch() {
             .text("BROADCAST")
             .text(1)
             .text("0101010101010101")
+            .text("")
             .text("")
             .text(0)
     );
@@ -509,6 +553,7 @@ fn the_group_limits_of_a_call_are_sent_for_the_claims_that_look_them_up() {
             .text("")
             .text(1)
             .text("0101010101010101")
+            .text("")
             .text("")
             .text(0)
     );
@@ -555,6 +600,7 @@ fn group_limits_without_a_limit_are_no_limit() {
             .text("")
             .text(1)
             .text("0101010101010101")
+            .text("")
             .text("")
             .text(0))
     );
@@ -615,6 +661,7 @@ fn a_deadline_beyond_the_backend_time_range_is_rejected() {
             .text("")
             .text(1)
             .text("0101010101010101")
+            .text("")
             .text("")
             .text(0))
     );
@@ -861,6 +908,7 @@ fn admit_sends_the_result_retention_in_microseconds() {
             .text(1)
             .text("0101010101010101")
             .text("")
+            .text("")
             .text(0)
     );
 }
@@ -894,6 +942,7 @@ fn a_result_retention_of_any_length_is_accepted_as_it_merely_never_ends() {
             .text("")
             .text(1)
             .text("0101010101010101")
+            .text("")
             .text("")
             .text(0)
     );
@@ -931,6 +980,7 @@ fn admit_sends_the_tenant_scope_and_client_the_calls_listing_filters_on() {
             .text("")
             .text(1)
             .text("0101010101010101")
+            .text("")
             .text("")
             .text(0)
     );
@@ -991,6 +1041,7 @@ fn admit_sends_the_key_the_request_hash_the_window_and_the_cache_limit_of_a_dedu
             .text("")
             .text(1)
             .text("0101010101010101")
+            .text("")
             .text("")
             .text(0)
     );
@@ -1273,6 +1324,7 @@ fn admit_sends_each_quota_of_the_call_after_the_dedup_claim() {
             .text(1)
             .text("0101010101010101")
             .text("")
+            .text("")
             .text(2)
             .text("rate")
             .text("tenant-rate")
@@ -1369,6 +1421,7 @@ fn admit_sends_the_span_id_of_the_call_as_sixteen_hex_digits_before_the_quotas()
             .text("")
             .text(1)
             .text("00f067aa0ba902b7")
+            .text("")
             .text("")
             .text(0)
     );

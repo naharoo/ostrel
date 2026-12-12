@@ -198,6 +198,31 @@ pub(super) fn read(
         .collect())
 }
 
+/// The streaming calls that have not ended with a party on `node`, by call id: the caller's node, or the node a
+/// live attempt is leased to.
+pub(super) fn streaming_calls_of(state: &FakeState, node: &str) -> Vec<CallId> {
+    state
+        .admitted
+        .iter()
+        .filter(|(_, stored)| !stored.state.is_terminal())
+        .filter(|(_, stored)| {
+            matches!(
+                ExchangePattern::try_from(stored.call.record.exchange_pattern),
+                Ok(ExchangePattern::RequestStream
+                    | ExchangePattern::StreamRequest
+                    | ExchangePattern::Channel)
+            )
+        })
+        .filter(|(_, stored)| {
+            stored.call.record.caller_node == node
+                || stored.attempt.as_ref().is_some_and(|attempt| {
+                    attempt.record.ended_at.is_none() && attempt.record.node_id.to_string() == node
+                })
+        })
+        .map(|(call_id, _)| *call_id)
+        .collect()
+}
+
 /// Deletes the channels of up to `limit` calls that ended a retention ago, or that the fake no longer holds;
 /// how many channels it deleted.
 pub(super) fn sweep(state: &mut FakeState, now: Ts, limit: usize) -> usize {

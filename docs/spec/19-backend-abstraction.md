@@ -203,6 +203,8 @@ pub trait Backend: Send + Sync + 'static {
     async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult>;
         // AppendResult::Ok | Duplicate | NoCredit | SeqConflict | Closed ; refreshes STREAM_IDLE expiry
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>>;  // MAY trim < from_seq
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>>;
+        // the streaming calls not terminal with a party on the node (caller's node or a live attempt's), by call id; ADR 0241
 
     // ── expiry (§22) ──────────────────────────────────────────────────────
     async fn claim_expired(&self, claim_id: ClaimId, kind: ExpiryKind, batch: u32, claim_ttl: Duration) -> Result<Vec<Expired>>;

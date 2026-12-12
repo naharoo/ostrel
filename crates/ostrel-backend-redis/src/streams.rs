@@ -4,6 +4,7 @@ use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::CallId;
 use redis::Value;
 
+use crate::error::RedisBackendError;
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
 use crate::ttl::MAX_EXACT_INTEGER;
@@ -84,6 +85,25 @@ fn tag_or_refusal(reply: &mut Fields, stream: &StreamRef) -> Result<String> {
         Some(refused) => Err(refused.into()),
         None => Ok(tag),
     }
+}
+
+/// The call ids a `calls:node` set holds, by call id; one that is no call id is a reply the adapter does not
+/// understand.
+pub(crate) fn node_calls(members: &[String]) -> Result<Vec<CallId>> {
+    let mut calls = members
+        .iter()
+        .map(|member| {
+            member.parse::<CallId>().map_err(|_unparsable| {
+                BackendError::from(RedisBackendError::UnexpectedReply {
+                    script: "calls:node",
+                    expected: "a call id",
+                    found: format!("{member:?}"),
+                })
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    calls.sort();
+    Ok(calls)
 }
 
 /// The arguments of a grant: the channel and the cumulative values to raise it to.

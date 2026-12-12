@@ -395,8 +395,13 @@ impl Backend for RedisBackend {
         streams::read(s, self.run(ScriptName::StreamRead, &args).await?)
     }
 
-    async fn streaming_calls_of(&self, _node_id: &NodeId) -> Result<Vec<CallId>> {
-        Ok(Vec::new())
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
+        let mut connection = self.pool.connection().await?;
+        let members: Vec<String> = connection
+            .query(redis::cmd("SMEMBERS").arg(self.keys.node_calls(node_id)))
+            .await
+            .map_err(command_failed)?;
+        streams::node_calls(&members)
     }
 
     async fn claim_expired(

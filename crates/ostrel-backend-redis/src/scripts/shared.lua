@@ -35,6 +35,7 @@ local keys = {
   calls_waiting = function(op) return key('calls:waiting:' .. op) end,
   calls_done = function() return key('calls:done') end,
   calls_expiry = function() return key('calls:expiry') end,
+  calls_node = function(node_id) return key('calls:node:' .. node_id) end,
   streams_expiry = function() return key('streams:expiry') end,
   stream = function(call_id, direction) return key('call:' .. call_id .. ':s:' .. direction) end,
   results_expiry = function() return key('results:expiry') end,
@@ -634,6 +635,56 @@ local function stream_field(direction, name)
   return 's:' .. direction .. ':' .. name
 end
 
+-- Keeps `calls:node:{node}` right for a streaming call: the call is in the set of the node of the caller's stream
+-- and of each node an attempt is leased to, and in none once it has ended. The nodes the call is in are a JSON list in
+-- its `stream_nodes` field, so a node an attempt left is found without reading the sets.
+local function reconcile_parties(call_id)
+  local key = keys.call(call_id)
+  local f = redis.call('HMGET', key, 'pattern', 'dispatch', 'state', 'caller_node', 'stream_nodes',
+    branch_field(UNICAST, 'current_attempt'))
+  if not streams(f[1]) or f[2] then
+    return
+  end
+  local wanted, order = {}, {}
+  local function want(node)
+    if node and node ~= '' and not wanted[node] then
+      wanted[node] = true
+      table.insert(order, node)
+    end
+  end
+  if f[3] ~= 'COMPLETED' then
+    want(f[4])
+    for number = 1, tonumber(f[6]) or 0 do
+      local json = redis.call('HGET', key, attempt_field(UNICAST, number))
+      if json then
+        local attempt = cjson.decode(json)
+        if not attempt.ended_at then
+          want(attempt.node)
+        end
+      end
+    end
+  end
+  local held = decoded(f[5]) or {}
+  local kept = {}
+  for _, node in ipairs(held) do
+    if wanted[node] then
+      kept[node] = true
+    else
+      redis.call('SREM', keys.calls_node(node), call_id)
+    end
+  end
+  for _, node in ipairs(order) do
+    if not kept[node] then
+      redis.call('SADD', keys.calls_node(node), call_id)
+    end
+  end
+  if #order == 0 then
+    redis.call('HDEL', key, 'stream_nodes')
+  else
+    redis.call('HSET', key, 'stream_nodes', cjson.encode(order))
+  end
+end
+
 -- The channels of a call that ended are kept for a retention, indexed for the sweep that deletes them, and expire by
 -- themselves at the same time.
 local function retain_streams(call, now)
@@ -690,6 +741,7 @@ local function finish_call(call, outcome, completes_record, now, payload, result
   end
   remove_entries(CALL_ENTRIES, call.id)
   retain_streams(call, now)
+  reconcile_parties(call.id)
   redis.call('ZREM', keys.calls_waiting(call.op), call.id)
   redis.call('ZREM', keys.calls_active(), call.id)
   redis.call('ZADD', keys.calls_done(), now, call.id)

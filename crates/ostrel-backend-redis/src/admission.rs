@@ -138,7 +138,8 @@ impl<'c> Admitting<'c> {
                 .text(dispatch)
                 .text(i32::from(self.exchange_pattern))
                 .text(self.call.span_id)
-                .text(micros(self.stream_idle_timeout)),
+                .text(micros(self.stream_idle_timeout))
+                .text(&self.call.record.caller_node),
         )
     }
 

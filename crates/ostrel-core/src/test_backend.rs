@@ -184,6 +184,9 @@ pub(crate) enum FakeCall {
         from_seq: u64,
         max: u32,
     },
+    StreamingCallsOf {
+        node_id: NodeId,
+    },
     Subscribe(Vec<Channel>),
     Unsubscribe(Vec<Channel>),
     Notify {
@@ -4524,8 +4527,12 @@ impl Backend for FakeBackend {
         streams::read(&mut self.state(), s, from_seq, max)
     }
 
-    async fn streaming_calls_of(&self, _node_id: &NodeId) -> Result<Vec<CallId>> {
-        Ok(Vec::new())
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
+        self.record(FakeCall::StreamingCallsOf { node_id: *node_id });
+        Ok(streams::streaming_calls_of(
+            &self.state(),
+            &node_id.to_string(),
+        ))
     }
 
     async fn claim_expired(

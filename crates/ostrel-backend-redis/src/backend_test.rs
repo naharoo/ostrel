@@ -367,6 +367,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "stream_state",
         "append",
         "read",
+        "streaming_calls_of",
         "claim_expired",
         "release_expired",
         "ack_expired",

@@ -262,3 +262,25 @@ fn a_read_reply_holds_each_entry_as_an_item_with_its_payload_or_an_end_marker() 
     );
     assert_eq!(read(&up, reply(vec![text("items")])).unwrap(), Vec::new());
 }
+
+#[test]
+fn the_calls_of_a_node_are_read_by_call_id_and_a_member_that_is_no_call_id_is_refused() {
+    let first = CallId::generate();
+    let second = CallId::generate();
+    let (low, high) = if first < second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+
+    assert_eq!(
+        node_calls(&[high.to_string(), low.to_string()]).unwrap(),
+        vec![low, high]
+    );
+    assert_eq!(node_calls(&[]).unwrap(), Vec::new());
+    let refused = node_calls(&["not a call".to_owned()]).unwrap_err();
+    assert!(
+        matches!(&refused, BackendError::Internal { .. }),
+        "{refused:?}"
+    );
+}

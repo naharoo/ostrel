@@ -275,6 +275,7 @@ local function start_attempt(head, group, labels)
   running[head.op] = before + 1
   schedule_timer('AttemptTimeout', timers[1], id)
   schedule_timer('Progress', timers[2], id)
+  reconcile_parties(head.call_id)
   publish_call_changed(head.call_id, 'RUNNING')
   table.insert(rows, invocation_row(head.call_id, head.branch, head.attempt))
   table.insert(claimed, {head.call_id, head.branch, digits(head.attempt)})
