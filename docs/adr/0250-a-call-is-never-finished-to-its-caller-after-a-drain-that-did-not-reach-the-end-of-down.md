@@ -1,6 +1,6 @@
 # 0250. A call is never finished to its caller after a drain that did not reach the end of `down`
 
-- Status: Accepted
+- Status: Accepted. Amends [0249](0249-what-a-node-forwards-of-a-stream-is-one-pass-over-its-channels-and-a-caller-is-told-the-end-of-down-by-the-final-frame.md)
 - Date: 2026-12-12
 
 ## Context

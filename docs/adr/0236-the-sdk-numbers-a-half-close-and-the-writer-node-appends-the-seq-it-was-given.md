@@ -1,6 +1,6 @@
 # 0236. The SDK numbers a half-close, and the writer node appends the seq it was given
 
-- Status: Accepted
+- Status: Accepted; the end of a half-close numbered out of order (decision 9, `SEQ_GAP`) is not built: it is refused as a violation of its client ([0246](0246-the-wire-credits-are-additive-the-grant-is-cumulative-and-the-node-that-grants-a-channel-keeps-the-total.md) decision 4), and `SEQ_GAP` is a row of DEFERRED.md (*A gap in a stream's channel is not an end*)
 - Date: 2026-12-12
 
 ## Context

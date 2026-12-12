@@ -1,6 +1,6 @@
 # 0233. A use case that awaits the Backend is three steps, and only the first and last touch the Session's state
 
-- Status: Accepted
+- Status: Accepted. Amends [0199](0199-a-claim-chain-is-at-most-four-claims-a-turn-and-the-continuation-is-the-registrations-next-claim.md)
 - Date: 2026-12-11
 
 Amends [0199](0199-a-claim-chain-is-at-most-four-claims-a-turn-and-the-continuation-is-the-registrations-next-claim.md).

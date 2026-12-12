@@ -1,6 +1,6 @@
 # 0254. `Accepted` carries the initial grant of `up`, so a caller can count its items against it
 
-- Status: Accepted
+- Status: Accepted. Amends [0248](0248-a-node-reads-the-channel-it-forwards-from-its-own-position-and-learns-of-credits-by-notification-and-by-poll.md) (decision 5)
 - Date: 2026-12-12
 
 ## Context

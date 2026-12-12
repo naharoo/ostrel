@@ -1,6 +1,6 @@
 # 0252. A stream that breaks its policy is ended by a resolve that carries the outcome, and its items are judged where they are taken
 
-- Status: Accepted
+- Status: Accepted. Amends [0245](0245-a-streaming-call-is-admitted-with-its-channels-open-and-its-invocation-is-told-from-them.md) (decision 7)
 - Date: 2026-12-12
 
 ## Context

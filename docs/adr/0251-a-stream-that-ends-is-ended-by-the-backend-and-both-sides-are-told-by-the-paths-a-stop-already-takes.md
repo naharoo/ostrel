@@ -1,6 +1,6 @@
 # 0251. A stream that ends is ended by the Backend, and both sides are told by the paths a stop already takes
 
-- Status: Accepted; decision 8 amended by the grant rule of [0246](0246-the-wire-credits-are-additive-the-grant-is-cumulative-and-the-node-that-grants-a-channel-keeps-the-total.md) and by the order above (this text is the amended one)
+- Status: Accepted. Amends [0232](0232-the-session-conversation-runs-its-backend-steps-concurrently-and-the-loop-alone-books-them.md) and [0247](0247-the-stream-frames-of-a-session-are-steps-keyed-by-the-attempt-with-slots-of-their-own.md) (decisions 5 and 8(b) of 0247); decision 8 follows the grant rule of [0246](0246-the-wire-credits-are-additive-the-grant-is-cumulative-and-the-node-that-grants-a-channel-keeps-the-total.md)
 - Date: 2026-12-12
 
 ## Context

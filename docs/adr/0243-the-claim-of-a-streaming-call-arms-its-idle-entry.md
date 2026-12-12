@@ -1,6 +1,6 @@
 # 0243. The claim of a streaming call arms its idle entry
 
-- Status: Accepted
+- Status: Accepted; decision 3 amended: an item taken before the claim arms no entry (F345, M3e), so the claim has nothing to move for it
 - Date: 2026-12-12
 
 ## Context
