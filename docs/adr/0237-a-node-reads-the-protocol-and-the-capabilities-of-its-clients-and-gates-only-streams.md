@@ -11,7 +11,7 @@
 
 **A `Hello` whose `protocol` is not exactly `ostrel.gateway.v1` is refused** with `INVALID_ARGUMENT` before the Session is opened, with a detail naming the protocol it read and the one the node serves. An empty `protocol` is another. This amends the sentence of ADR 0079 that left it unchecked: the path names the service, not what the peer believes it is speaking, and a `v2` peer that reached a `v1` node by its path would be served with frames it reads differently. The refusal is the shape of the other refusals of a `Hello` (a protocol violation).
 
-**A node reads the capabilities of a caller from `ostrel-capabilities` on `Invoke`, and of a Responder from `Hello.capabilities`.** A caller lists a capability when a comma-separated entry of any such header equals it exactly. The Session keeps whether its Responder lists `streams` for as long as it lives, and re-binding a registration on a resume is judged by it as a new `Register` is.
+**A node reads the capabilities of a caller from `ostrel-capabilities` on `Invoke`, and of a Responder from `Hello.capabilities`.** A caller lists a capability when a comma-separated entry of any such header equals it exactly after the whitespace around the entry is trimmed; a Responder lists it when an element of `Hello.capabilities` equals it exactly, with no trimming. The Session keeps whether its Responder lists `streams` for as long as it lives, and re-binding a registration on a resume is judged by it as a new `Register` is.
 
 **Only `streams` gates anything that exists today.** The refusals, in the order they are made:
 
