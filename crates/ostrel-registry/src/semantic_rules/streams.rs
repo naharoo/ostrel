@@ -1,12 +1,19 @@
 use super::{ResolvedOp, SemanticRule, SemanticViolation};
-use crate::op_policy::{EffectiveStream, SourceLayer};
+use crate::op_policy::{EffectiveStream, PolicyField, SourceLayer};
 
 /// The `OpOptions` field holding the stream options.
 const STREAM_OPTIONS: &str = "stream";
 
+/// `STREAM_OPTIONS_STREAMING_ONLY` and `STREAM_WINDOW_ITEMS`.
+pub(super) fn violations(op: &ResolvedOp<'_>) -> Vec<SemanticViolation> {
+    let mut found = ignored_options(op);
+    found.extend(window_items(op));
+    found
+}
+
 /// `STREAM_OPTIONS_STREAMING_ONLY`: a warning for stream options the rpc's own `(ostrel.op)` sets on a
 /// request-response op. Inherited stream options are defaults for the streaming ops of their service or cluster.
-pub(super) fn violations(op: &ResolvedOp<'_>) -> Vec<SemanticViolation> {
+fn ignored_options(op: &ResolvedOp<'_>) -> Vec<SemanticViolation> {
     let EffectiveStream {
         window_items,
         window_bytes,
@@ -32,6 +39,22 @@ pub(super) fn violations(op: &ResolvedOp<'_>) -> Vec<SemanticViolation> {
         SourceLayer::Op,
         "`stream` options are ignored on a `REQUEST_RESPONSE` op".to_owned(),
     )]
+}
+
+/// `STREAM_WINDOW_ITEMS`: a stream whose window holds no item can never send its first one.
+fn window_items(op: &ResolvedOp<'_>) -> Option<SemanticViolation> {
+    let window_items = &op.policy().stream.window_items;
+    (op.is_streaming() && window_items.value == 0).then(|| {
+        op.violation(
+            SemanticRule::StreamWindowItems,
+            PolicyField::StreamWindowItems.path(),
+            window_items.source,
+            format!(
+                "the `{}` exchange pattern needs `stream.window_items` of at least 1, not 0",
+                op.exchange_pattern_name()
+            ),
+        )
+    })
 }
 
 #[cfg(test)]

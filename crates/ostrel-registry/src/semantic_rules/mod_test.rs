@@ -398,6 +398,16 @@ fn rule_cases() -> Vec<RuleCase> {
             ],
         ),
         error_case(
+            R::StreamWindowItems,
+            streaming("stream: { window_items: 1 }"),
+            streaming("stream: { window_items: 0 }"),
+            vec![at_watch(
+                R::StreamWindowItems,
+                "stream.window_items",
+                "the `REQUEST_STREAM` exchange pattern needs `stream.window_items` of at least 1, not 0",
+            )],
+        ),
+        error_case(
             R::ErrorsResolve,
             unary("errors: [\"Failure\"]"),
             unary("errors: [\"Missing\"]"),
