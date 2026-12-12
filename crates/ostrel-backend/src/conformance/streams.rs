@@ -1717,3 +1717,58 @@ pub async fn f9_a_node_whose_lease_ended_has_its_streaming_calls_interrupted_thr
     );
     Ok(())
 }
+
+pub async fn f341_a_claimed_streaming_call_that_takes_no_item_has_its_stream_idle_entry_due_an_idle_timeout_after_the_claim<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut without_timeout = streaming_call(ExchangePattern::Channel, backend.now().await?);
+    without_timeout
+        .record
+        .policy
+        .as_mut()
+        .and_then(|policy| policy.stream.as_mut())
+        .map(|stream| stream.idle_timeout_ms = 0)
+        .ok_or(ConformanceError::Setup {
+            what: "a streaming sample call has a stream policy",
+        })?;
+    let plain = new_call(&chat(), backend.now().await?);
+    let streaming = streaming_call(ExchangePattern::RequestStream, backend.now().await?);
+    let streaming = run(&fixture, streaming).await?;
+    let claimed_at = backend.now().await?;
+    run(&fixture, without_timeout).await?;
+    run(&fixture, plain).await?;
+
+    fixture
+        .clock()
+        .set(earlier(later(claimed_at, IDLE_TIMEOUT), ONE_MICROSECOND))?;
+    assert_eq!(
+        claim_idle(backend).await?.1,
+        Vec::new(),
+        "one microsecond before the idle timeout nothing is idle"
+    );
+    fixture.clock().set(later(claimed_at, IDLE_TIMEOUT))?;
+    let (_claim, due) = claim_idle(backend).await?;
+    assert_eq!(
+        subjects(&due),
+        vec![(
+            ExpiryKind::StreamIdle,
+            ExpirySubject::Call(streaming.call_id())
+        )],
+        "the claim armed the idle entry of the streaming call that took no item, and of no other call: the \
+         streaming call whose policy has no idle timeout and the request-response call have none"
+    );
+    assert!(
+        matches!(
+            backend
+                .resolve(stream_end(ResolveReason::StreamIdle, streaming.call_id()))
+                .await?,
+            Transition::Applied(_)
+        ),
+        "a stream with no traffic ends at its idle timeout"
+    );
+    Ok(())
+}
