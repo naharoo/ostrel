@@ -113,9 +113,10 @@ impl Conversation {
         }
     }
 
-    /// The next frame a request-response caller acts on. A keepalive is read and dropped: it says only that
-    /// the gateway is alive, which every other frame says too.
-    pub(crate) async fn read(&mut self) -> Result<Read, Ended> {
+    /// The next frame of the stream that is not a keepalive: a keepalive says only that the gateway is alive,
+    /// which every other frame says too, so it is read and dropped. A stream that stays silent for
+    /// `MISSED_KEEPALIVES` intervals is broken.
+    async fn next_frame(&mut self) -> Result<Frame, Ended> {
         loop {
             let silence = self.keepalive_interval * MISSED_KEEPALIVES;
             let next = poll_fn(|context| self.frames.as_mut().poll_next(context));
@@ -136,40 +137,59 @@ impl Conversation {
             match frame.frame {
                 None => return Err(Ended::Violated(ProtocolViolation::EmptyFrame)),
                 Some(Frame::Keepalive(_alive)) => {}
-                Some(Frame::Accepted(accepted)) => {
-                    let call = AcceptedCall::of(&accepted).map_err(Ended::Violated)?;
-                    self.keepalive_interval = call.keepalive_interval();
-                    return Ok(Read::Accepted(call));
-                }
-                Some(Frame::Progress(progress)) => {
-                    return ProgressReport::of(progress)
-                        .map(Read::Progress)
-                        .map_err(Ended::Violated);
-                }
-                Some(Frame::Final(mut ending)) => {
-                    let branches = std::mem::take(&mut ending.branches);
-                    let completion = Completion::of_final(ending);
-                    return Ok(if branches.is_empty() {
-                        Read::Completed(completion)
-                    } else {
-                        Read::Decided(completion, branches)
-                    });
-                }
-                Some(Frame::Moved(moved)) => {
-                    return Err(Ended::Broken(StreamBroken::Moved {
-                        reason: moved.reason,
-                    }));
-                }
-                Some(Frame::Item(_item)) => return Err(unexpected(ServerFrameKind::Item)),
-                Some(Frame::Credits(_credits)) => return Err(unexpected(ServerFrameKind::Credits)),
-                Some(Frame::Branch(branch)) => return Ok(Read::Branch(branch)),
+                Some(frame) => return Ok(frame),
             }
+        }
+    }
+
+    /// The next frame a request-response caller acts on.
+    pub(crate) async fn read(&mut self) -> Result<Read, Ended> {
+        match self.next_frame().await? {
+            Frame::Accepted(accepted) => {
+                let call = AcceptedCall::of(&accepted).map_err(Ended::Violated)?;
+                self.keepalive_interval = call.keepalive_interval();
+                Ok(Read::Accepted(call))
+            }
+            Frame::Progress(progress) => ProgressReport::of(progress)
+                .map(Read::Progress)
+                .map_err(Ended::Violated),
+            Frame::Final(mut ending) => {
+                let branches = std::mem::take(&mut ending.branches);
+                let completion = Completion::of_final(ending);
+                Ok(if branches.is_empty() {
+                    Read::Completed(completion)
+                } else {
+                    Read::Decided(completion, branches)
+                })
+            }
+            Frame::Moved(moved) => Err(Ended::Broken(StreamBroken::Moved {
+                reason: moved.reason,
+            })),
+            Frame::Item(_item) => Err(unexpected(ServerFrameKind::Item)),
+            Frame::Credits(_credits) => Err(unexpected(ServerFrameKind::Credits)),
+            Frame::Branch(branch) => Ok(Read::Branch(branch)),
+            Frame::Keepalive(_alive) => Err(unexpected(ServerFrameKind::Keepalive)),
         }
     }
 
     /// The next frame a streaming caller acts on, with the keepalives read and dropped as `read` does.
     pub(crate) async fn read_streaming(&mut self) -> Result<StreamRead, Ended> {
-        Err(Ended::Broken(StreamBroken::Closed))
+        match self.next_frame().await? {
+            Frame::Accepted(accepted) => {
+                let call = AcceptedCall::of(&accepted).map_err(Ended::Violated)?;
+                self.keepalive_interval = call.keepalive_interval();
+                Ok(StreamRead::Accepted(call))
+            }
+            Frame::Item(item) => Ok(StreamRead::Item(item)),
+            Frame::Credits(credits) => Ok(StreamRead::Credits(credits)),
+            Frame::Final(ending) => Ok(StreamRead::Final(Completion::of_final(ending))),
+            Frame::Moved(moved) => Err(Ended::Broken(StreamBroken::Moved {
+                reason: moved.reason,
+            })),
+            Frame::Progress(_progress) => Err(unexpected(ServerFrameKind::Progress)),
+            Frame::Branch(_branch) => Err(unexpected(ServerFrameKind::Branch)),
+            Frame::Keepalive(_alive) => Err(unexpected(ServerFrameKind::Keepalive)),
+        }
     }
 
     /// Tells the gateway this caller stops waiting and closes the stream, which leaves the call running.
@@ -327,8 +347,8 @@ impl AcceptedCall {
                 .map_or(KEEPALIVE_INTERVAL, |named| {
                     named.clamp(SHORTEST_KEEPALIVE_INTERVAL, LONGEST_KEEPALIVE_INTERVAL)
                 }),
-            up_credits: 0,
-            up_credit_bytes: 0,
+            up_credits: frame.up_credits,
+            up_credit_bytes: frame.up_credit_bytes,
         })
     }
 }
