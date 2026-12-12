@@ -41,7 +41,10 @@ pub enum StreamEnded {
 impl StreamEnded {
     /// The completion the call ended with, which is how a generated stub reads it as the op's error.
     pub fn into_completion(self) -> Completion {
-        Completion::Response(Vec::new())
+        match self {
+            Self::Declared(error) => Completion::Declared(error),
+            Self::Failed(failure) => Completion::Failed(failure),
+        }
     }
 }
 
