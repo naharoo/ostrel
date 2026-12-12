@@ -344,7 +344,7 @@ async fn a_backend_that_fails_a_read_of_the_streams_leaves_the_invocation_untold
         FailingMethod::Read,
     ] {
         let (backend, claimed) =
-            claimed_call(ExchangePattern::Channel, Some(stream_policy())).await;
+            claimed_call_carrying(ExchangePattern::Channel, Some(stream_policy()), true).await;
         grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
         grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
         backend.fail(failing, 1);
