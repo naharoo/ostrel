@@ -86,14 +86,27 @@ let res = orders
     .on_progress(|report| tracing::info!("{:?}", report.percent()))
     .await;
 tracing::info!("{}", res.is_ok());
-```
 
-The streaming calls of the caller API [SD]: the Rust SDK implements them with streaming (the next milestone), and the block is not compiled until then.
-```rust
-// request-stream
-let mut s = orders.watch(req).await?;              // impl Stream<Item = Result<OrderEvent, _>>; credits granted as consumed
-// stream-request / channel
-let (tx, rx) = orders.sync().open().await?;        // tx: Sink<Item>; rx: Stream / final response future
+// request-stream: items arrive as the caller takes them, which is what grants the responder credit
+let feed = FeedClient::new(&ostrel);
+let mut events = feed.watch(watched).await?; // a Stream of Result<OrderEvent, CallError<_>>
+while let Some(event) = std::future::poll_fn(|cx| Pin::new(&mut events).poll_next(cx)).await {
+    tracing::info!("{}", event?.status);
+}
+
+// stream-request: send awaits credit; close half-closes; the response comes once the responder completes
+let (mut tx, response) = feed.sync().open().await?;
+tx.send(pb::OrderEvent::default()).await?;
+tx.close()?;
+tracing::info!("{} events", response.await?.events);
+
+// channel: items both ways, the call ends when the responder completes
+let (mut tx, mut rx) = feed.chat().open().await?;
+tx.send(pb::OrderEvent::default()).await?;
+tx.close()?;
+while let Some(event) = std::future::poll_fn(|cx| Pin::new(&mut rx).poll_next(cx)).await {
+    tracing::info!("{}", event?.status);
+}
 ```
 
 Java 21+: blocking API on virtual threads plus `CompletableFuture` variants (`createAsync`); streams as `Iterator`/`Stream` with blocking pulls; typed errors as sealed interfaces with records; `CallException` carrying the `Outcome`. No reactive framework dependency.
@@ -157,6 +170,51 @@ impl QuotesHandler for MyQuotes {
     }
 }
 
+// streaming handlers: each pattern has the signature of its shape
+struct MyFeed {
+    feed: Feed,
+}
+
+impl FeedHandler for MyFeed {
+    async fn watch(
+        &self,
+        ctx: Ctx,
+        request: pb::CancelOrderRequest,
+        out: Sender<pb::OrderEvent>,
+    ) -> Result<(), HandlerError<FeedWatchError>> {
+        tracing::info!("watching {} for {}", request.order_id, ctx.call_id());
+        while let Some(event) = self.feed.next().await {
+            out.send(event).await?; // send awaits credits
+        }
+        Ok(())
+    }
+
+    async fn sync(
+        &self,
+        _ctx: Ctx,
+        mut items: Incoming<pb::OrderEvent>,
+    ) -> Result<pb::Digest, HandlerError<FeedSyncError>> {
+        let mut events = 0;
+        while let Some(item) = items.next().await {
+            item?; // taking an item grants the caller credit for the next
+            events += 1;
+        }
+        Ok(pb::Digest { events }) // the stream ends when the caller half-closes
+    }
+
+    async fn chat(
+        &self,
+        _ctx: Ctx,
+        mut items: Incoming<pb::OrderEvent>,
+        out: Sender<pb::OrderEvent>,
+    ) -> Result<(), HandlerError<FeedChatError>> {
+        while let Some(item) = items.next().await {
+            out.send(item?).await?;
+        }
+        Ok(())
+    }
+}
+
 ostrel
     .serve(
         MyQuotes {
@@ -169,18 +227,13 @@ ostrel
     .capacity(8)
     .drain_timeout(Duration::from_secs(60))
     .label("zone", "eu-west-1a")
+    .and_serve(MyFeed { feed: Feed }.handlers())
+    .group("billing")
+    .capacity(8)
     .run()
     .await?;
 ```
 
-
-The streaming handler of the responder API [SD]: the Rust SDK implements it with streaming (the next milestone), and the block is not compiled until then.
-```rust
-async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), HandlerError<WatchError>> {
-    while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
-    Ok(())
-}
-```
 
 - Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable and `.with_message(..)` carries a message the caller reads; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
 - Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`. A handler that stops returns `ctx.cancelled_error()`: sent as a cancel ack when the node asked for the cancel (before or after the handler returned), held when only the runtime stopped the handler for the deadline (the attempt stays in flight, its lease renewed and its capacity slot kept, until the node asks it to stop, when the ack is sent, or says it is gone, when it is dropped; the node's own deadline ends the call `DEADLINE_EXCEEDED`), and sent as it is when nothing stopped the attempt (the node ends that call `RESPONDER_FAILED/UNREQUESTED_CANCEL`) [SD].
