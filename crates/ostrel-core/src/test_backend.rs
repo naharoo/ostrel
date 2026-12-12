@@ -2074,6 +2074,23 @@ impl FakeBackend {
             (ResolveReason::StopGraceExpired, ResolveTarget::Attempt(attempt)) => {
                 return Ok(resolve_stop_grace(&mut state, attempt, now));
             }
+            (
+                reason @ (ResolveReason::StreamIdle | ResolveReason::StreamInterrupted),
+                ResolveTarget::Call(call_id),
+            ) => {
+                let end = if matches!(reason, ResolveReason::StreamIdle) {
+                    streams::End::Idle
+                } else {
+                    streams::End::Interrupted
+                };
+                return match streams::resolve_end(&mut state, *call_id, end, now) {
+                    Ok(transition) => Ok(transition),
+                    Err(detail) => {
+                        drop(state);
+                        Err(BackendError::Invalid { detail })
+                    }
+                };
+            }
             _ => {
                 drop(state);
                 return self.refused(

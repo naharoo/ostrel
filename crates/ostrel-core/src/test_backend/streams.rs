@@ -5,14 +5,17 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AppendResult, Channel, Event, ExpiryKind, StreamDirection, StreamItem, StreamRef, StreamState,
-    expires_at,
+    AppendResult, CallState, Channel, Event, ExpiryKind, ExpirySubject, StreamDirection,
+    StreamItem, StreamRef, StreamState, Transition, expires_at,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 
-use super::{FakeState, schedule_call_entry};
+use super::{
+    FakeState, forget_completed, moved, publish_call_changed, schedule_call_entry,
+    stop_live_attempt,
+};
 
 /// How long the channels of a call that ended are kept.
 const RETENTION: Duration = Duration::from_secs(60);
@@ -250,3 +253,84 @@ pub(super) fn sweep(state: &mut FakeState, now: Ts, limit: usize) -> usize {
 
 /// The channels the fake holds, by stream.
 pub(super) type FakeChannels = HashMap<StreamRef, FakeChannel>;
+
+/// Which of the two ends the Backend gives a stream by itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum End {
+    Idle,
+    Interrupted,
+}
+
+impl End {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Idle => "IDLE_TIMEOUT",
+            Self::Interrupted => "STREAM_INTERRUPTED",
+        }
+    }
+
+    fn outcome(self) -> Outcome {
+        match self {
+            Self::Idle => Outcome {
+                code: OutcomeCode::DeadlineExceeded.into(),
+                detail_code: "IDLE_TIMEOUT".to_owned(),
+                ..Outcome::default()
+            },
+            Self::Interrupted => Outcome {
+                code: OutcomeCode::StreamInterrupted.into(),
+                ..Outcome::default()
+            },
+        }
+    }
+}
+
+/// `resolve(StreamIdle)` and `resolve(StreamInterrupted)` of a streaming call as the memory adapter does: a call
+/// with no live attempt completes, a running one keeps running with the outcome pending while its attempt is told
+/// to stop; stale for a call that ended or is ending, and, for an idle end, unless the call's idle entry is due or
+/// held by a claim. The error is the detail of an `Invalid` answer.
+pub(super) fn resolve_end(
+    state: &mut FakeState,
+    call_id: CallId,
+    end: End,
+    now: Ts,
+) -> std::result::Result<Transition, String> {
+    let key = (ExpiryKind::StreamIdle, ExpirySubject::Call(call_id));
+    let entry_is_due_or_held = state.holds.contains_key(&key)
+        || state.expiry.get(&key).is_some_and(|(_id, due)| *due <= now);
+    let Some(stored) = state.admitted.get_mut(&call_id) else {
+        return Ok(Transition::Stale);
+    };
+    if stored.state.is_terminal() || stored.pending_outcome.is_some() {
+        return Ok(Transition::Stale);
+    }
+    if !matches!(
+        ExchangePattern::try_from(stored.call.record.exchange_pattern),
+        Ok(ExchangePattern::RequestStream
+            | ExchangePattern::StreamRequest
+            | ExchangePattern::Channel)
+    ) {
+        return Err(format!("call {call_id} is not a streaming call"));
+    }
+    if end == End::Idle && !entry_is_due_or_held {
+        return Ok(Transition::Stale);
+    }
+    let decided = stored.decided_outcome(&end.outcome());
+    if stored.state != CallState::Running && stored.live_attempt().is_none() {
+        let attempt = super::attempt_ref(call_id, stored.current_attempt);
+        let left = stored.state;
+        stored.complete(decided, &bytes::Bytes::new(), now);
+        let ended = moved(left, CallState::Completed, stored.outcome.clone());
+        forget_completed(state, call_id, attempt);
+        return Ok(Transition::Applied(ended));
+    }
+    stored.pending_outcome = Some(decided);
+    stored.state = CallState::Running;
+    state.expiry.remove(&key);
+    stop_live_attempt(state, call_id, end.reason(), now);
+    publish_call_changed(state, call_id, CallState::Running);
+    Ok(Transition::Applied(moved(
+        CallState::Running,
+        CallState::Running,
+        None,
+    )))
+}
