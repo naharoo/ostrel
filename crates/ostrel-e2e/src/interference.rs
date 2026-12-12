@@ -360,6 +360,16 @@ impl Interventions {
         Ok(format!("paused {method} {number}"))
     }
 
+    /// Has the node of the launch `launch` fail the first call of the Backend method `method` that reaches it
+    /// after this, and no other, without the call reaching the Backend: a call that follows it passes. Returns
+    /// the line the node says when it fails the call, `failed <method> <n>`.
+    pub fn fail_next(&self, launch: &str, method: &str) -> std::io::Result<String> {
+        Self::refuse_an_unknown_method(method)?;
+        let number = self.armed_holds.fetch_add(1, Ordering::Relaxed) + 1;
+        self.arm(launch, &format!("fail-next {method} {number}"))?;
+        Ok(format!("failed {method} {number}"))
+    }
+
     /// Ends every pause of the node of the launch `launch` and no other directive.
     pub fn release_pauses(&self, launch: &str) -> std::io::Result<()> {
         self.without_directives(launch, |line| line.starts_with("pause-next "))

@@ -52,6 +52,13 @@ pub trait Interference: Send + Sync {
     /// killed by the scenario, as a node dies mid-step, or the scenario goes on with the calls that follow.
     fn holds(&self, method: &'static str) -> bool;
 
+    /// Whether the call of Backend method `method` fails without reaching the Backend: it answers an ambiguous
+    /// error, as a call whose answer was lost does, and the Backend applied nothing. Every method of the port is
+    /// asked about, once for each call, after the holds and pauses.
+    fn fails(&self, _method: &'static str) -> bool {
+        false
+    }
+
     /// The name of the pause that holds this call of `method`, if one does: a paused call goes on to the Backend
     /// once [`Self::still_paused`] says its pause ended, where a held call never does.
     fn pauses(&self, _method: &'static str) -> Option<String> {

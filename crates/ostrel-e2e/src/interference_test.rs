@@ -733,3 +733,61 @@ fn the_pauses_of_one_node_are_not_the_pauses_of_another() {
 
     assert_eq!(other.pauses("wait"), None);
 }
+
+#[test]
+fn a_failure_of_the_next_call_fails_the_first_call_of_the_method_and_lets_every_later_call_pass() {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    std::fs::write(arm_file(&dir.0, LAUNCH), "fail-next grant 1\n").expect("armed");
+
+    assert!(!node.fails("append"), "another method is not failed");
+    assert!(node.fails("grant"), "the first call is failed");
+    assert!(!node.fails("grant"), "the second call passes");
+    assert!(!node.fails("grant"), "the third call passes");
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("said"),
+        ["failed grant 1"]
+    );
+}
+
+#[test]
+fn a_scenario_arms_a_failure_of_the_next_call_once_for_each_call_and_is_refused_a_method_the_backend_does_not_have()
+ {
+    let dir = Dir::new();
+    let scenario = Interventions::in_dir(dir.0.clone());
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+
+    let first = scenario.fail_next(LAUNCH, "grant").expect("armed");
+    let second = scenario.fail_next(LAUNCH, "grant").expect("armed again");
+    let refused = scenario
+        .fail_next(LAUNCH, "frobnicate")
+        .expect_err("no such method");
+
+    assert_eq!((first.as_str(), second.as_str()), ("failed grant 1", "failed grant 2"));
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(node.fails("grant"));
+    assert!(node.fails("grant"));
+    assert!(!node.fails("grant"), "two armings fail two calls");
+    assert_eq!(
+        scenario.acknowledged(LAUNCH).expect("said"),
+        ["failed grant 1", "failed grant 2"]
+    );
+}
+
+#[test]
+fn a_failure_of_the_next_call_and_a_hold_of_the_next_call_of_one_method_each_take_a_call_of_their_own()
+ {
+    let dir = Dir::new();
+    let node = FileInterference::of_launch(dir.0.clone(), LAUNCH);
+    std::fs::write(
+        arm_file(&dir.0, LAUNCH),
+        "hold-next grant 1\nfail-next grant 2\n",
+    )
+    .expect("armed");
+
+    assert!(node.holds("grant"), "the hold takes the first call");
+    assert!(!node.holds("grant"), "the hold is spent");
+    assert!(node.fails("grant"), "the failure is not spent by the hold");
+    assert!(!node.fails("grant"), "the failure is spent");
+}
