@@ -1,6 +1,6 @@
 # 0248. A node reads the channel it forwards from its own position, and learns of credits by notification and by poll
 
-- Status: Accepted
+- Status: Accepted; the open question of decision 5 (how the SDK learns the initial grant of `up`) is answered by [0254](0254-accepted-carries-the-initial-grant-of-up-so-a-caller-can-count-its-items-against-it.md)
 - Date: 2026-12-12
 
 ## Context
