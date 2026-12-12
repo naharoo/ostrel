@@ -278,6 +278,7 @@ service Orders {
   rpc Create(CreateOrder) returns (Order) { option (ostrel.op) = { errors: ["acme.orders.v1.OutOfStock"] }; }
   rpc Lookup(CreateOrder) returns (Order);
   rpc Watch(CreateOrder) returns (stream Order);
+  rpc Encrypted(CreateOrder) returns (Order) { option (ostrel.op) = { encrypt_payloads: true }; }
   rpc Slow(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m" }; }
   rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
   rpc Reporting(CreateOrder) returns (Order) { option (ostrel.op) = { progress_interval: "5s" }; }
@@ -343,6 +344,22 @@ pub(crate) fn op(text: &str) -> OpId {
     text.parse().expect("test OpId is valid")
 }
 
+/// A trimmed copy of protovalidate's `buf/validate/validate.proto`, with only the string length rules, that
+/// keeps its names and numbers so that a test contract can state a rule.
+const VALIDATE_FILE: &str = "buf/validate/validate.proto";
+const VALIDATE_PROTO: &str = r#"
+syntax = "proto2";
+package buf.validate;
+import "google/protobuf/descriptor.proto";
+extend google.protobuf.FieldOptions { optional FieldRules field = 1159; }
+message FieldRules {
+  oneof type { StringRules string = 14; }
+}
+message StringRules {
+  optional uint64 min_len = 2;
+}
+"#;
+
 struct InlineFiles(Vec<(String, String)>);
 
 impl FileResolver for InlineFiles {
@@ -362,10 +379,10 @@ fn orders_descriptor_set(
     body: &str,
 ) -> ostrel_proto::canonical_descriptor_set::CanonicalDescriptorSet {
     let mut resolver = ChainFileResolver::new();
-    resolver.add(InlineFiles(vec![(
-        ORDERS_FILE.to_owned(),
-        format!("{ORDERS_HEADER}{body}"),
-    )]));
+    resolver.add(InlineFiles(vec![
+        (ORDERS_FILE.to_owned(), format!("{ORDERS_HEADER}{body}")),
+        (VALIDATE_FILE.to_owned(), VALIDATE_PROTO.to_owned()),
+    ]));
     resolver.add(
         DescriptorSetFileResolver::decode(FILE_DESCRIPTOR_SET)
             .expect("Ostrel's descriptor set decodes"),

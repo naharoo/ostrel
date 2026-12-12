@@ -3265,7 +3265,7 @@ async fn a_throttled_call_ends_throttled_naming_the_quota_the_backend_named_and_
             .backend
             .take_calls()
             .iter()
-            .any(|call| matches!(call, FakeCall::Dispatch { .. })),
+            .any(|call| matches!(call, FakeCall::Members { .. } | FakeCall::Dispatch { .. })),
         "a throttled call is dispatched nowhere"
     );
 }
@@ -4260,7 +4260,9 @@ async fn a_unary_call_is_admitted_whatever_the_caller_lists() {
 }
 
 const LIMITS_CONTRACT: &str = r#"
+import "buf/validate/validate.proto";
 message Req { string id = 1; }
+message Named { string id = 1 [(buf.validate.field).string.min_len = 3]; }
 message Res { string id = 1; }
 service Limits {
   rpc Watch(Req) returns (stream Res) {
@@ -4278,7 +4280,10 @@ service Limits {
   rpc Narrow(stream Req) returns (Res) {
     option (ostrel.op) = { stream: { window_items: 4, window_bytes: 8, max_item_bytes: 20 } };
   }
-  rpc Lax(stream Req) returns (Res) {
+  rpc Strict(stream Named) returns (Res) {
+    option (ostrel.op) = { stream: { window_items: 4, window_bytes: 100, max_item_bytes: 20 } };
+  }
+  rpc Loose(stream Named) returns (Res) {
     option (ostrel.op) = { stream: { window_items: 4, window_bytes: 100, max_item_bytes: 20, validate_items: false } };
   }
   rpc Defaults(stream Req) returns (stream Res);
@@ -4366,6 +4371,9 @@ async fn a_caller_that_lists_streams_is_admitted_every_streaming_exchange_patter
 #[tokio::test]
 async fn a_streaming_call_is_dispatched_once_its_channels_are_open() {
     let fixture = limits_fixture("Chat", Some(item_of(5))).await;
+    fixture
+        .backend
+        .set_members(&op("acme.orders.v1.Limits/Chat"), vec![group("eu", 2, 4)]);
 
     let admitted = pipeline(&fixture)
         .admit(fixture.request.clone())
@@ -4376,12 +4384,19 @@ async fn a_streaming_call_is_dispatched_once_its_channels_are_open() {
         .backend
         .take_calls()
         .iter()
-        .filter_map(|call| match call {
-            FakeCall::Admit(_) => Some("admit"),
-            FakeCall::Grant { .. } => Some("grant"),
-            FakeCall::Append { .. } => Some("append"),
-            FakeCall::Dispatch { call_id, .. } if *call_id == admitted.call_id => Some("dispatch"),
-            _ => None,
+        .filter_map(|call| {
+            if matches!(call, FakeCall::Admit(_)) {
+                Some("admit")
+            } else if matches!(call, FakeCall::Grant { .. }) {
+                Some("grant")
+            } else if matches!(call, FakeCall::Append { .. }) {
+                Some("append")
+            } else if matches!(call, FakeCall::Dispatch { call_id, .. } if *call_id == admitted.call_id)
+            {
+                Some("dispatch")
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(kinds, ["admit", "grant", "grant", "append", "dispatch"]);
@@ -4623,37 +4638,58 @@ async fn the_request_of_a_request_stream_is_limited_by_the_request_limit() {
 }
 
 #[tokio::test]
-async fn the_first_item_is_decoded_only_where_the_op_validates_its_items() {
-    let undecodable = vec![0xff, 0xff, 0xff];
-    let fixture = limits_fixture("Upload", Some(undecodable.clone())).await;
+async fn the_rules_of_the_first_item_are_checked_only_where_the_op_validates_its_items() {
+    let breaking = vec![0x0a, 0x01, b'a'];
+    let strict = limits_fixture("Strict", Some(breaking.clone())).await;
 
     assert_eq!(
-        refusal_of(&fixture).await,
+        refusal_of(&strict).await,
         rejected(
             OutcomeCode::Rejected,
             RejectReason::InvalidArgument,
-            "payload does not decode: failed to decode Protobuf message: invalid varint"
+            "payload breaks its validation rules: id: value length must be at least 3 characters (string.min_len)"
         )
     );
-    assert_eq!(fixture.backend.admitted(), Vec::new());
+    assert_eq!(strict.backend.admitted(), Vec::new());
 
-    let lax = limits_fixture("Lax", Some(undecodable.clone())).await;
-    let admitted = pipeline(&lax)
-        .admit(lax.request.clone())
+    let loose = limits_fixture("Loose", Some(breaking.clone())).await;
+    let admitted = pipeline(&loose)
+        .admit(loose.request.clone())
         .await
         .expect("the call is admitted");
     assert_eq!(
-        stream_calls(&lax.backend),
+        stream_calls(&loose.backend),
         [
             grant_of(admitted.call_id, StreamDirection::Up, 4, 100),
-            first_item_of(admitted.call_id, undecodable),
+            first_item_of(admitted.call_id, breaking),
         ]
     );
 }
 
 #[tokio::test]
+async fn the_first_item_is_refused_when_it_does_not_decode_whatever_the_op_says_of_validation() {
+    for op in ["Upload", "Strict", "Loose"] {
+        let fixture = limits_fixture(op, Some(vec![0xff, 0xff, 0xff])).await;
+
+        assert_eq!(
+            refusal_of(&fixture).await,
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                "payload does not decode: failed to decode Protobuf message: invalid varint"
+            ),
+            "op {op}"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "op {op}");
+    }
+}
+
+#[tokio::test]
 async fn a_grant_the_backend_fails_ends_the_admission_before_the_call_is_dispatched() {
     let fixture = limits_fixture("Chat", Some(item_of(5))).await;
+    fixture
+        .backend
+        .set_members(&op("acme.orders.v1.Limits/Chat"), vec![group("eu", 2, 4)]);
     fixture.backend.fail(FailingMethod::Grant, 1);
 
     let refused = pipeline(&fixture)
@@ -4674,13 +4710,16 @@ async fn a_grant_the_backend_fails_ends_the_admission_before_the_call_is_dispatc
             .backend
             .take_calls()
             .iter()
-            .any(|call| matches!(call, FakeCall::Dispatch { .. }))
+            .any(|call| matches!(call, FakeCall::Members { .. } | FakeCall::Dispatch { .. }))
     );
 }
 
 #[tokio::test]
 async fn a_first_item_the_backend_fails_to_take_ends_the_admission_before_the_call_is_dispatched() {
     let fixture = limits_fixture("Chat", Some(item_of(5))).await;
+    fixture
+        .backend
+        .set_members(&op("acme.orders.v1.Limits/Chat"), vec![group("eu", 2, 4)]);
     fixture.backend.fail(FailingMethod::Append, 1);
 
     let refused = pipeline(&fixture)
@@ -4701,7 +4740,7 @@ async fn a_first_item_the_backend_fails_to_take_ends_the_admission_before_the_ca
             .backend
             .take_calls()
             .iter()
-            .any(|call| matches!(call, FakeCall::Dispatch { .. }))
+            .any(|call| matches!(call, FakeCall::Members { .. } | FakeCall::Dispatch { .. }))
     );
 }
 
@@ -4716,4 +4755,14 @@ async fn a_unary_call_opens_no_channel() {
         .expect("the call is admitted");
 
     assert_eq!(stream_calls(&fixture.backend), Vec::new());
+}
+
+#[test]
+fn the_first_item_is_validated_when_the_op_validates_its_items_and_only_decoded_when_it_does_not() {
+    let mut stream = ostrel_registry::op_policy::builtin_policy().stream;
+
+    assert_eq!(item_checks(&stream), ItemChecks::Validated);
+
+    stream.validate_items.value = false;
+    assert_eq!(item_checks(&stream), ItemChecks::Decodes);
 }

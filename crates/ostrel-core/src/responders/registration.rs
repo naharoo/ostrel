@@ -345,7 +345,7 @@ fn servable_ops(
                 missing,
             }
         })?;
-        check_supported_semantics(valid.policy(), pattern).map_err(|feature| {
+        check_supported_semantics(valid.policy()).map_err(|feature| {
             RegisterRefused::NotYetSupported {
                 op: op.clone(),
                 feature,

@@ -132,3 +132,94 @@ fn a_payload_that_does_not_decode_is_rejected_with_the_decode_error() {
         Err(Rejection::Payload(reason))
     );
 }
+
+#[test]
+fn a_first_item_a_header_leaves_out_is_an_empty_message_of_the_item_type() {
+    let schema = create_order_schema();
+
+    for checks in [ItemChecks::Decodes, ItemChecks::Validated] {
+        let item = validate_first_item(&schema, None, None, ByteSize::from_kib(1), checks);
+
+        assert_eq!(
+            item,
+            Ok(DynamicMessage::new(schema.message().clone())),
+            "{checks:?}"
+        );
+    }
+}
+
+#[test]
+fn the_type_a_caller_names_is_checked_for_a_first_item_a_header_leaves_out() {
+    let schema = create_order_schema();
+
+    let item = validate_first_item(
+        &schema,
+        Some("acme.orders.v1.Order"),
+        None,
+        ByteSize::from_kib(1),
+        ItemChecks::Decodes,
+    );
+
+    assert_eq!(
+        item,
+        Err(Rejection::Payload(PayloadError::MessageTypeMismatch {
+            expected: CREATE_ORDER.to_owned(),
+            found: "acme.orders.v1.Order".to_owned(),
+        }))
+    );
+}
+
+#[test]
+fn a_first_item_is_decoded_at_its_limit_and_refused_one_byte_over_it_whatever_is_checked() {
+    let schema = create_order_schema();
+    let item = encoded(&create_order(&schema, "A-1"));
+    let size = u64::try_from(item.len()).unwrap();
+
+    for checks in [ItemChecks::Decodes, ItemChecks::Validated] {
+        assert_eq!(
+            validate_first_item(
+                &schema,
+                None,
+                Some(&item),
+                ByteSize::from_bytes(size),
+                checks
+            ),
+            Ok(create_order(&schema, "A-1")),
+            "{checks:?} at the limit"
+        );
+        assert_eq!(
+            validate_first_item(
+                &schema,
+                None,
+                Some(&item),
+                ByteSize::from_bytes(size - 1),
+                checks
+            ),
+            Err(Rejection::Payload(PayloadError::TooLarge {
+                size,
+                limit: ByteSize::from_bytes(size - 1),
+            })),
+            "{checks:?} one byte over"
+        );
+    }
+}
+
+#[test]
+fn a_first_item_that_does_not_decode_is_refused_whatever_is_checked() {
+    let schema = create_order_schema();
+
+    for checks in [ItemChecks::Decodes, ItemChecks::Validated] {
+        let item = validate_first_item(
+            &schema,
+            None,
+            Some(&[0xff, 0xff, 0xff]),
+            ByteSize::from_kib(1),
+            checks,
+        );
+
+        assert!(
+            matches!(item, Err(Rejection::Payload(PayloadError::Undecodable(_)))),
+            "{checks:?}: {item:?}"
+        );
+    }
+}
