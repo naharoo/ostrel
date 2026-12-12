@@ -56,6 +56,29 @@ impl Stored {
         }
     }
 
+    /// Whether the call is a unicast call of an exchange pattern that streams.
+    pub(crate) fn is_streaming(&self) -> bool {
+        match self {
+            Self::Unicast(stored) => stored.is_streaming(),
+            Self::Broadcast(_) => false,
+        }
+    }
+
+    /// Whether a pending outcome says the call is ending already.
+    pub(crate) fn is_ending(&self) -> bool {
+        match self {
+            Self::Unicast(stored) => stored.is_ending(),
+            Self::Broadcast(_) => false,
+        }
+    }
+
+    pub(crate) fn end_stream(&mut self, source: &Outcome, reason: &str, now: Ts) -> CallEffects {
+        match self {
+            Self::Unicast(stored) => stored.end_stream(source, reason, now),
+            Self::Broadcast(_) => CallEffects::default(),
+        }
+    }
+
     pub(crate) fn state(&self) -> CallState {
         match self {
             Self::Unicast(stored) => stored.state(),

@@ -12,8 +12,8 @@ use super::event_stream::heartbeat;
 use super::events::{await_event, next_event};
 use super::retrying::{by_id, cancel_request, of_attempt, of_call};
 use super::samples::{
-    claim_request, dispatch_to, earlier, group, later, new_call, node, op, registration, session,
-    subjects,
+    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, earlier, group, later, new_call, node, op,
+    registration, session, subjects,
 };
 use super::scenarios::{
     CLAIM_TTL, GROUP, call_outcome, ok_result, record_of, run, stopping_record, with_detail_code,
@@ -28,6 +28,9 @@ use crate::{Backend, BackendError};
 
 /// How long a streaming call may go without an item, as its policy says.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a streaming call may take from its admission: far beyond what any test here moves the clock.
+const CALL_DEADLINE: Duration = Duration::from_hours(1);
 
 /// How long the channels of a call that ended are kept.
 const STREAM_RETENTION: Duration = Duration::from_secs(60);
@@ -48,6 +51,7 @@ fn chat() -> OpId {
 )]
 fn streaming_call(pattern: ExchangePattern, admitted_at: ostrel_proto::identifiers::Ts) -> NewCall {
     let mut call = new_call(&chat(), admitted_at);
+    call.deadline = later(admitted_at, CALL_DEADLINE);
     call.record.exchange_pattern = pattern.into();
     call.record
         .policy
@@ -1013,6 +1017,87 @@ fn streaming_call_from(caller_node: NodeId, admitted_at: ostrel_proto::identifie
     call
 }
 
+/// The nodes of the calls of F94.
+#[derive(Clone, Copy)]
+struct Homes {
+    caller: NodeId,
+    first: NodeId,
+    second: NodeId,
+}
+
+async fn a_re_homed_attempt_names_its_new_node_alone_and_an_end_empties_every_node<B: Backend>(
+    backend: &FaultyBackend<B>,
+    homes: &Homes,
+    streaming: &NewCall,
+    second_streaming: &NewCall,
+) -> Result<(), ConformanceError> {
+    let Homes {
+        caller,
+        first: first_home,
+        second: second_home,
+    } = *homes;
+    let sorted = |mut calls: Vec<CallId>| {
+        calls.sort();
+        calls
+    };
+    let attempt = super::samples::unicast_attempt(streaming.call_id, 1);
+    backend
+        .progress(&[heartbeat(&attempt, "responder-session", second_home)])
+        .await?;
+    assert_eq!(
+        (
+            streams_of(backend, &first_home).await?,
+            streams_of(backend, &second_home).await?
+        ),
+        (Vec::new(), vec![streaming.call_id]),
+        "a re-homed attempt names its new node alone"
+    );
+
+    backend
+        .progress(&[heartbeat(&attempt, "responder-session", caller)])
+        .await?;
+    assert_eq!(
+        (
+            streams_of(backend, &second_home).await?,
+            streams_of(backend, &caller).await?
+        ),
+        (
+            Vec::new(),
+            sorted(vec![streaming.call_id, second_streaming.call_id])
+        ),
+        "an attempt re-homed to the caller's node adds the call there once"
+    );
+
+    backend
+        .progress(&[heartbeat(&attempt, "responder-session", second_home)])
+        .await?;
+    backend
+        .cancel(by_id(second_streaming.call_id), cancel_request())
+        .await?;
+    assert_eq!(
+        (
+            streams_of(backend, &caller).await?,
+            streams_of(backend, &second_home).await?
+        ),
+        (vec![streaming.call_id], vec![streaming.call_id]),
+        "a call that ended through a cancel leaves the node, and one still running stays"
+    );
+
+    backend
+        .complete(&attempt, ok_result("done"), Next::Final)
+        .await?;
+    assert_eq!(
+        (
+            streams_of(backend, &caller).await?,
+            streams_of(backend, &second_home).await?,
+            streams_of(backend, &first_home).await?
+        ),
+        (Vec::new(), Vec::new(), Vec::new()),
+        "a call that completed leaves every node in the step that ended it"
+    );
+    Ok(())
+}
+
 async fn streams_of<B: Backend>(
     backend: &FaultyBackend<B>,
     node_id: &NodeId,
@@ -1088,61 +1173,18 @@ pub async fn f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt
         "and leaves the caller's node as it was"
     );
 
-    let attempt = super::samples::unicast_attempt(streaming.call_id, 1);
-    backend
-        .progress(&[heartbeat(&attempt, "responder-session", second_home)])
-        .await?;
-    assert_eq!(
-        (
-            streams_of(backend, &first_home).await?,
-            streams_of(backend, &second_home).await?
-        ),
-        (Vec::new(), vec![streaming.call_id]),
-        "a re-homed attempt names its new node alone"
-    );
-
-    backend
-        .progress(&[heartbeat(&attempt, "responder-session", caller)])
-        .await?;
-    assert_eq!(
-        (
-            streams_of(backend, &second_home).await?,
-            streams_of(backend, &caller).await?
-        ),
-        (
-            Vec::new(),
-            sorted(vec![streaming.call_id, second_streaming.call_id])
-        ),
-        "an attempt re-homed to the caller's node adds the call there once"
-    );
-
-    backend
-        .progress(&[heartbeat(&attempt, "responder-session", second_home)])
-        .await?;
-    backend
-        .cancel(by_id(second_streaming.call_id), cancel_request())
-        .await?;
-    assert_eq!(
-        (
-            streams_of(backend, &caller).await?,
-            streams_of(backend, &second_home).await?
-        ),
-        (vec![streaming.call_id], vec![streaming.call_id]),
-        "a call that ended through a cancel leaves the node, and one still running stays"
-    );
-
-    backend
-        .complete(&attempt, ok_result("done"), Next::Final)
-        .await?;
-    assert_eq!(
-        (
-            streams_of(backend, &caller).await?,
-            streams_of(backend, &second_home).await?,
-            streams_of(backend, &first_home).await?
-        ),
-        (Vec::new(), Vec::new(), Vec::new()),
-        "a call that completed leaves every node in the step that ended it"
-    );
+    let homes = Homes {
+        caller,
+        first: first_home,
+        second: second_home,
+    };
+    a_re_homed_attempt_names_its_new_node_alone_and_an_end_empties_every_node(
+        backend,
+        &homes,
+        &streaming,
+        &second_streaming,
+    )
+    .await?;
     Ok(())
 }
 
@@ -1459,6 +1501,7 @@ pub async fn f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_ca
         vec![running.call_id()],
         "the call is held by its nodes until it ends"
     );
+    fixture.clock().advance(ATTEMPT_LEASE_TTL)?;
     assert!(matches!(
         backend
             .resolve(of_attempt(

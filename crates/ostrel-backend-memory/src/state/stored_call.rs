@@ -6,7 +6,9 @@ use ostrel_backend::types::{
     ReportedProgress, SessionId, SpanId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
+};
 
 use super::call_effects::{CallEffects, CancelNotice, Enqueue, StoppedAttempt};
 use super::call_snapshot::CallSnapshot;
@@ -712,12 +714,32 @@ impl StoredCall {
     /// Ends the call with `source`: at once if no attempt is live, else as its pending outcome while its live
     /// attempts stop.
     fn end_call_by(&mut self, source: &Outcome, now: Ts) -> CallEffects {
+        self.end_call_for(source, source.code().as_str_name(), now)
+    }
+
+    /// Ends the call with `source` as `end_call_by` does, telling the attempts it stops `reason`.
+    fn end_call_for(&mut self, source: &Outcome, reason: &str, now: Ts) -> CallEffects {
         if self.has_live_attempt() {
             self.offer_pending(source, PendingKind::of_end(source));
-            self.stop_live_attempts(source.code().as_str_name(), now)
+            self.stop_live_attempts(reason, now)
         } else {
             self.complete_unclaimed(source, now).1
         }
+    }
+
+    /// Ends the call's stream with `source`, telling the attempts it stops `reason`.
+    pub(crate) fn end_stream(&mut self, source: &Outcome, reason: &str, now: Ts) -> CallEffects {
+        self.end_call_for(source, reason, now)
+    }
+
+    /// Whether a pending outcome says the call is ending already: it ends when its live attempts do.
+    pub(crate) fn is_ending(&self) -> bool {
+        self.branch.pending_outcome.is_some()
+    }
+
+    /// Whether the call is of an exchange pattern that streams.
+    pub(crate) fn is_streaming(&self) -> bool {
+        self.snapshot.exchange_pattern != ExchangePattern::RequestResponse
     }
 
     /// The invocation the call has queued, which is no longer wanted.

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
-    DedupRecordState, QuotaCheck, ResolveReason, ResolveTarget, StreamDirection, Target,
+    DedupRecordState, QuotaCheck, ResolveReason, ResolveTarget, StreamDirection, Target, Transition,
 };
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
@@ -323,22 +323,18 @@ async fn a_completed_call_is_read_at_backend_time_and_absent_once_expired() {
 }
 
 #[tokio::test]
-async fn resolving_a_stream_beyond_the_core_loop_fails_naming_the_unsupported_feature() {
+async fn resolving_the_stream_of_a_call_nobody_admitted_is_stale() {
     let (backend, _clock) = manual_clock_backend();
 
-    let streamed = backend
+    let resolved = backend
         .resolve(Resolve {
             reason: ResolveReason::StreamIdle,
             target: ResolveTarget::Call(CallId::generate()),
             next: Next::Final,
         })
-        .await
-        .unwrap_err();
+        .await;
 
-    assert_eq!(
-        unsupported_feature(&streamed),
-        Some(UnsupportedFeature::Streams)
-    );
+    assert_eq!(resolved.unwrap(), Transition::Stale);
 }
 
 #[tokio::test]

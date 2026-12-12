@@ -253,25 +253,42 @@ fn a_deadline_applies_to_a_call_and_not_to_one_of_its_branches() {
 }
 
 #[test]
-fn resolutions_beyond_the_core_loop_are_unsupported() {
+fn a_stream_end_resolution_of_an_unknown_call_is_stale() {
+    let mut state = State::default();
+
+    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+        assert_eq!(
+            state.resolve(&of_call(reason, CallId::generate(), Next::Final), ts(0)),
+            Ok(Transition::Stale)
+        );
+    }
+}
+
+#[test]
+fn a_stream_end_resolution_takes_a_call_and_no_continuation_but_final() {
     let mut state = State::default();
     let call_id = CallId::generate();
-    let beyond = [
-        (
-            of_call(ResolveReason::StreamInterrupted, call_id, Next::Final),
-            UnsupportedFeature::Streams,
-        ),
-        (
-            of_call(ResolveReason::StreamIdle, call_id, Next::Final),
-            UnsupportedFeature::Streams,
-        ),
-    ];
 
-    for (resolve, feature) in beyond {
+    for (reason, name) in [
+        (ResolveReason::StreamInterrupted, "StreamInterrupted"),
+        (ResolveReason::StreamIdle, "StreamIdle"),
+    ] {
         assert_eq!(
-            state.resolve(&resolve, ts(0)),
-            Err(ResolveError::Unsupported { feature }),
-            "{resolve:?}"
+            state.resolve(
+                &of_attempt(reason.clone(), attempt(call_id, 1), Next::Final),
+                ts(0)
+            ),
+            Err(ResolveError::WrongTarget {
+                reason: name,
+                expected: "a call"
+            })
+        );
+        assert_eq!(
+            state.resolve(&of_call(reason, call_id, Next::RetryAt(ts(9))), ts(0)),
+            Err(ResolveError::WrongContinuation {
+                reason: name,
+                expected: "Next::Final"
+            })
         );
     }
 }
@@ -436,12 +453,6 @@ fn resolve_errors_say_what_is_wrong() {
 
 #[test]
 fn resolve_errors_keep_their_backend_error() {
-    let internal = |error: ResolveError| {
-        let BackendError::Internal { source } = BackendError::from(error) else {
-            panic!("expected an internal error");
-        };
-        source.downcast_ref::<MemoryBackendError>().copied()
-    };
     let invalid = |error: ResolveError| {
         let BackendError::Invalid { detail } = BackendError::from(error) else {
             panic!("expected an invalid request");
@@ -454,12 +465,13 @@ fn resolve_errors_keep_their_backend_error() {
         "a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not CANCELLED"
     );
     assert_eq!(
-        internal(ResolveError::Unsupported {
-            feature: UnsupportedFeature::Streams
-        }),
-        Some(MemoryBackendError::Unsupported {
-            feature: UnsupportedFeature::Streams
+        invalid(ResolveError::NotStreaming {
+            reason: "StreamIdle",
+            call_id: CallId::generate()
         })
+        .split(" is not a streaming call")
+        .nth(1),
+        Some(", which StreamIdle resolutions end")
     );
     assert_eq!(
         invalid(ResolveError::WrongTarget {
