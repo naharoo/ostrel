@@ -53,7 +53,7 @@ use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::{ItemChecks, validate_first_item, validate_request};
 use crate::admission::stream_opening::{
-    OpeningFailed, StreamOpening, first_item_limit, request_reader,
+    OpeningFailed, StreamOpening, Window, first_item_limit, request_reader,
 };
 use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
@@ -115,6 +115,9 @@ pub struct AdmittedCall {
     pub plan: DispatchPlan,
     /// What the op's exchange pattern is, which says the directions a caller may send items on.
     pub exchange_pattern: ExchangePattern,
+    /// What the channel the caller sends on was granted when the call was opened, which is what the caller
+    /// counts its credit from. None for a call whose pattern has no such channel and for one that joined a call.
+    pub up_window: Option<Window>,
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -454,6 +457,7 @@ impl<'a> AdmissionPipeline<'a> {
             group_limits,
             plan,
             exchange_pattern: op.exchange_pattern,
+            up_window: opening.as_ref().and_then(StreamOpening::up_window),
         };
         self.told_of_the_joined_call(admitted, waits_on, &op).await
     }

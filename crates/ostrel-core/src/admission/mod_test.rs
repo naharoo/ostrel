@@ -4462,6 +4462,41 @@ async fn a_stream_request_grants_the_window_of_up_and_takes_the_header_payload_a
 }
 
 #[tokio::test]
+async fn an_admitted_call_says_what_the_channel_the_caller_sends_on_was_granted() {
+    let mut told = Vec::new();
+    for op in ["Watch", "Upload", "Chat", "Create"] {
+        let fixture = limits_fixture(op, Some(item_of(5))).await;
+        let admitted = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+        told.push((op, admitted.up_window));
+    }
+
+    assert_eq!(
+        told,
+        [
+            ("Watch", None),
+            (
+                "Upload",
+                Some(Window {
+                    items: 4,
+                    bytes: 100
+                })
+            ),
+            (
+                "Chat",
+                Some(Window {
+                    items: 4,
+                    bytes: 100
+                })
+            ),
+            ("Create", None),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_channel_grants_both_directions_and_takes_the_header_payload_as_item_one() {
     let fixture = limits_fixture("Chat", Some(item_of(5))).await;
 

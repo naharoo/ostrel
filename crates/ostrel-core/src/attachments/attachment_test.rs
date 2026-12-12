@@ -81,6 +81,7 @@ fn the_attachment_of_the_caller_a_call_was_admitted_for_has_the_calls_own_deadli
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
         exchange_pattern: ExchangePattern::RequestResponse,
+        up_window: None,
     };
 
     let attachment = Attachment::of_caller(&admitted);
@@ -203,6 +204,7 @@ fn admitted_with(plan: DispatchPlan) -> AdmittedCall {
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
         exchange_pattern: ExchangePattern::RequestResponse,
+        up_window: None,
     }
 }
 

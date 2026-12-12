@@ -232,6 +232,7 @@ pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
         exchange_pattern: ExchangePattern::RequestResponse,
+        up_window: None,
     }
 }
 
