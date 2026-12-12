@@ -649,6 +649,10 @@ impl Responder {
             Served::GoAway { reconnect_after } => Err(Ended::GoAway {
                 wait: reconnect_after.unwrap_or_default(),
             }),
+            Served::StreamItem { .. }
+            | Served::StreamCredits { .. }
+            | Served::StreamHalfClose { .. }
+            | Served::StreamEnd { .. } => Ok(()),
             Served::Drained => match live.draining.as_mut() {
                 Some(draining) => {
                     draining.drained = true;

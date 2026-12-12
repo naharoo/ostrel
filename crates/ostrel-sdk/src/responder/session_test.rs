@@ -76,7 +76,8 @@ async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_carri
             capabilities: vec![
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
-                "resume".to_owned()
+                "resume".to_owned(),
+                "streams".to_owned()
             ],
             resume: None,
         }
@@ -1807,7 +1808,8 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                 capabilities: vec![
                     "drain_ack".to_owned(),
                     "progress".to_owned(),
-                    "resume".to_owned()
+                    "resume".to_owned(),
+                    "streams".to_owned()
                 ],
                 resume: None,
             }),

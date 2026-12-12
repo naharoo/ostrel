@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::*;
+use crate::codes::OutcomeCode;
 use crate::responder::attributes::AttributeValue;
 use crate::responder::test_support::{CALL, DEADLINE, attempt, built, captured, details, identity};
 use crate::test_support::at;
@@ -426,4 +427,28 @@ async fn a_context_whose_attempt_the_runtime_forgot_is_told_the_attempt_is_gone(
             panic!("the context of a forgotten attempt waits for a stop nothing will send")
         }
     }
+}
+
+#[test]
+fn the_reasons_a_stream_was_stopped_say_what_ended_it() {
+    assert_eq!(
+        Cancelled::StreamEnded {
+            code: OutcomeCode::DeadlineExceeded,
+            detail_code: "IDLE_TIMEOUT".to_owned()
+        }
+        .to_string(),
+        "the node ended the stream: DEADLINE_EXCEEDED (IDLE_TIMEOUT)"
+    );
+    assert_eq!(
+        Cancelled::StreamEnded {
+            code: OutcomeCode::StreamInterrupted,
+            detail_code: String::new()
+        }
+        .to_string(),
+        "the node ended the stream: STREAM_INTERRUPTED"
+    );
+    assert_eq!(
+        Cancelled::SessionLost.to_string(),
+        "the session that carried the stream was lost"
+    );
 }

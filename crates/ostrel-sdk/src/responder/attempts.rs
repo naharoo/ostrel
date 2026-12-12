@@ -179,6 +179,7 @@ impl Attempts {
             payload,
             details,
             time_left,
+            stream: _,
         } = invoked;
         let attempt = details.attempt.clone();
         if self.running.contains_key(&attempt) {
