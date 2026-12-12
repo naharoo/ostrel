@@ -37,6 +37,11 @@ pub(crate) const STREAM_STEPS_IN_FLIGHT: usize = 4;
 /// the Session reads no further frame.
 pub(crate) const STREAM_FRAMES_PARKED: usize = 32;
 
+/// The most bytes of the items of its Responder a Session holds parked, for a step ahead of them to end, before it
+/// reads no further frame. Once an item is judged it is no larger than the op's `max_item_bytes`, and this is
+/// 32 frames of a quarter of a MiB; chosen, not measured.
+pub(crate) const PARKED_BYTES_PER_SESSION: usize = 8 * 1024 * 1024;
+
 /// Which claims the Session may begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Claims {

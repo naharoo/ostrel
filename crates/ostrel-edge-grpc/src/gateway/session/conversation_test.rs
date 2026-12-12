@@ -26,7 +26,7 @@ use super::*;
 use crate::gateway::frame_stream::FRAME_BUFFER;
 use crate::gateway::handed_waits::HandedWait;
 use crate::gateway::session::flight::{
-    STEPS_IN_FLIGHT, STREAM_FRAMES_PARKED, STREAM_STEPS_IN_FLIGHT,
+    PARKED_BYTES_PER_SESSION, STEPS_IN_FLIGHT, STREAM_FRAMES_PARKED, STREAM_STEPS_IN_FLIGHT,
 };
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::test_support::{
@@ -4965,4 +4965,97 @@ async fn the_items_of_one_stream_do_not_count_against_another() {
     node.until_writes(2).await;
 
     assert_eq!(node.asked().ended_violating, Vec::new());
+}
+
+/// An item of the Responder of `bytes` bytes of payload.
+fn big_item(call_id: CallId, seq: u64, bytes: usize) -> wire::SessionClientFrame {
+    item_frame_of(call_id, seq, vec![0; bytes])
+}
+
+const THREE_MIB: usize = 3 * 1024 * 1024;
+
+#[tokio::test(start_paused = true)]
+async fn no_frame_is_read_while_the_bytes_the_session_holds_parked_are_at_their_bound() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_renew_token(Ok(session_token()));
+    let mut session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+    let writes = node.will_hold_the_writes();
+
+    for seq in 1..=4 {
+        session.send(big_item(call_id, seq, THREE_MIB)).await;
+    }
+    session
+        .send(session_frame(Client::Reauth(ReAuth {
+            access_token: "the-marker".to_owned(),
+        })))
+        .await;
+    node.until_writes(1).await;
+    until_the_session_waits().await;
+    assert!(
+        node.asked().token_renewals.is_empty(),
+        "one item is in flight and three wait, 9 MiB: the marker is not read"
+    );
+
+    writes.open_one();
+
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(Server::ReauthOk(ReAuthOk {
+            expires_at: Some(Timestamp::from(session_token().expires_at())),
+        })),
+        "the marker is read once a parked item began and the parked bytes fell under the bound"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn frames_are_read_while_the_bytes_held_parked_are_under_their_bound() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_renew_token(Ok(session_token()));
+    let mut session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+    let _writes = node.will_hold_the_writes();
+
+    for seq in 1..=3 {
+        session.send(big_item(call_id, seq, THREE_MIB)).await;
+    }
+    session
+        .send(session_frame(Client::Reauth(ReAuth {
+            access_token: "the-marker".to_owned(),
+        })))
+        .await;
+
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(Server::ReauthOk(ReAuthOk {
+            expires_at: Some(Timestamp::from(session_token().expires_at())),
+        })),
+        "one item in flight and two parked, 6 MiB: the marker is read"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_item_larger_than_the_bound_does_not_wedge_the_session() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_renew_token(Ok(session_token()));
+    let mut session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
+    let _writes = node.will_hold_the_writes();
+
+    session
+        .send(big_item(call_id, 1, PARKED_BYTES_PER_SESSION + 1))
+        .await;
+    session
+        .send(session_frame(Client::Reauth(ReAuth {
+            access_token: "the-marker".to_owned(),
+        })))
+        .await;
+
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(Server::ReauthOk(ReAuthOk {
+            expires_at: Some(Timestamp::from(session_token().expires_at())),
+        })),
+        "the oversized item is in flight, not parked, so the marker is read"
+    );
 }
