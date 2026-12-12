@@ -48,7 +48,7 @@ cluster:
 
 node:
   drain_timeout: duration            # [SD] 30s
-  stream_drain_grace: duration       # [SD] 5s
+  stream_drain_grace: duration       # [SD] 5s ; must be less than drain_timeout
   shutdown_grace: duration           # [SD] 5s ; after drain_timeout, how long the cut connections, the housekeeping's stop and the giving up of the node's lease are waited for; > 0
 
 backend:
