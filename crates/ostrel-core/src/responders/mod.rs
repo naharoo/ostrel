@@ -9,6 +9,7 @@ pub mod completion;
 pub mod credits;
 pub mod detail;
 pub mod heartbeat;
+pub mod invocation_stream;
 pub mod invocation_types;
 pub mod queue_wakes;
 pub mod queue_watch;
@@ -40,6 +41,7 @@ pub use self::credits::{
     ClaimRefused, GivenUpClaim, Granted, PendingClaim, SessionRegistrations, UnknownRegistration,
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
+pub use self::invocation_stream::{InvocationStream, StreamUnreadable};
 pub use self::invocation_types::InvocationTypes;
 pub use self::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket, HandFedWakes, QueueWakes};
 pub use self::queue_watch::{QueueWatch, Reopened};
@@ -901,6 +903,15 @@ impl<'a> ResponderSessions<'a> {
     /// node cannot read them, which never keeps an invocation from its responder.
     pub async fn invocation_types(&self, op: &OpId, revision: RevisionNumber) -> InvocationTypes {
         invocation_types::invocation_types(self.backend, self.latest, op, revision).await
+    }
+
+    /// The streaming part of an invocation this node claimed, read from the Backend; none for a call that does
+    /// not stream. A streaming call whose channels cannot be read is never delivered.
+    pub async fn invocation_stream(
+        &self,
+        claimed: &Invocation,
+    ) -> Result<Option<InvocationStream>, StreamUnreadable> {
+        invocation_stream::invocation_stream(self.backend, claimed).await
     }
 
     /// Records a result in the Backend, and reads nothing of the Session.
