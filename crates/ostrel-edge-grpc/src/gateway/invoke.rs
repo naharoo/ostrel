@@ -2,6 +2,7 @@
 
 use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller_options::CallOptions;
+use ostrel_core::admission::rejection::AdmissionError;
 use ostrel_core::attachments::Attachment;
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::capabilities::StreamsCapability;
@@ -121,11 +122,27 @@ async fn converse(
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let trace = header.trace.clone().unwrap_or_default();
+    let on_behalf_of = header.on_behalf_of.clone();
     let admitted =
         match (service.calls.admit)(admission(service, authenticated, header, streams)).await {
             Ok(admitted) => admitted,
             Err(refused) => return sink.end_with(final_outcome(refused.outcome(), &[])).await,
         };
+    let party = match service
+        .authentication
+        .party(authenticated, &on_behalf_of)
+        .await
+    {
+        Ok(party) => party,
+        Err(rejection) => {
+            return sink
+                .end_with(final_outcome(
+                    AdmissionError::Rejected(rejection).outcome(),
+                    &[],
+                ))
+                .await;
+        }
+    };
     if sink
         .send(accepted(&admitted, service.keepalive_interval))
         .await
@@ -133,14 +150,13 @@ async fn converse(
     {
         return;
     }
-    let party = authenticated.caller();
     let context = CallLogContext::of(admitted.call_id)
         .op(&admitted.op)
-        .caller(party)
+        .caller(&party)
         .trace(&trace);
     accepted_call::serve(
         service,
-        party,
+        &party,
         Attachment::of_caller(&admitted),
         Client {
             frames,

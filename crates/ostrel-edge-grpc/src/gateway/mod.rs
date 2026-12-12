@@ -297,7 +297,7 @@ impl Gateway for GatewayService {
         request: Request<Streaming<SessionClientFrame>>,
     ) -> Result<Response<Self::SessionStream>, Status> {
         let (metadata, _extensions, frames) = request.into_parts();
-        let authenticated = self.authentication.authenticate(&metadata)?;
+        let authenticated = self.authentication.authenticate_session(&metadata)?;
         let sdk = self.metadata_sdk(&metadata)?;
         let stream = session::serve(self, authenticated, sdk, Box::pin(frames)).await?;
         Ok(Response::new(stream))
