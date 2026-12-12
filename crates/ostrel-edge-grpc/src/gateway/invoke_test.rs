@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use ostrel_auth::cel::AttributeValue;
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{CallRefused, Finished, Polled, Waiting};
@@ -11,13 +12,14 @@ use ostrel_proto::ostrel::gateway::v1::{
     OutcomeCode, RejectReason, TraceContext, invoke_client_frame, invoke_server_frame::Frame,
 };
 use tonic::Code;
+use tonic::metadata::MetadataMap;
 
 use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::frames::{accepted, branch_frame, final_outcome};
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, access_token, admitted_call, authenticated_client, cancel_stopping,
-    capturing_logs, conversation_ended, listener, node_id, ok_outcome,
+    CLIENT, FakeNode, USER, access_token, admitted_call, authenticated_client, cancel_stopping,
+    capturing_logs, conversation_ended, listener, node_id, ok_outcome, public_authentication,
 };
 
 /// One `Invoke`: the client frames the test sends, and what the conversation answered.
@@ -356,6 +358,96 @@ async fn a_user_token_a_header_names_reaches_the_admission_that_refuses_it() {
         frame,
         final_outcome(
             AdmissionError::Rejected(Rejection::UserAuthNotAccepted).outcome(),
+            &[]
+        )
+    );
+}
+
+/// An `Invoke` on a listener that requires no client auth, whose RPC carried no `authorization` metadata.
+async fn invoke_without_a_client(node: &FakeNode, first: InvokeClientFrame) -> Invoke {
+    let authentication = public_authentication();
+    let authenticated = authentication
+        .authenticate(&MetadataMap::new())
+        .expect("the judgement of a caller with no token waits for its header");
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    client.send(first).await.expect("the conversation reads");
+    let server = serve(
+        &node.service_authenticating(authentication),
+        authenticated,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
+        StreamsCapability::NotListed,
+        Box::pin(frames),
+    )
+    .await;
+    Invoke { client, server }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_holding_a_user_token_alone_is_admitted_with_it_and_stays_that_user_for_its_cancel()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_cancel(Ok(cancel_stopping(call_id)))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+            branches: Vec::new(),
+        })));
+    let token = access_token().await;
+
+    let mut invoke = invoke_without_a_client(
+        &node,
+        header(CallHeader {
+            on_behalf_of: token.clone(),
+            ..create()
+        }),
+    )
+    .await;
+    invoke.next_frame().await;
+    invoke
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer needed".to_owned(),
+        }))
+        .await;
+    invoke.next_frame().await;
+
+    let asked = node.asked();
+    let request = asked.admitted.first().expect("one admission");
+    assert_eq!(request.client_token, None);
+    assert_eq!(request.user_token.as_deref(), Some(token.as_str()));
+    assert_eq!(asked.cancelled.first().expect("one cancel").0, "");
+    assert_eq!(
+        asked
+            .cancelling_users
+            .first()
+            .and_then(|user| user.get("subject")),
+        Some(&AttributeValue::String(USER.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_caller_holding_no_token_at_all_reaches_the_admission_that_refuses_it() {
+    let node = FakeNode::new();
+    node.will_admit(Err(AdmissionError::Rejected(Rejection::UserTokenRequired)));
+
+    let mut invoke = invoke_without_a_client(&node, header(create())).await;
+    let frame = invoke.next_frame().await;
+
+    let asked = node.asked();
+    let request = asked.admitted.first().expect("one admission");
+    assert_eq!((&request.client_token, &request.user_token), (&None, &None));
+    assert_eq!(
+        frame,
+        final_outcome(
+            AdmissionError::Rejected(Rejection::UserTokenRequired).outcome(),
             &[]
         )
     );

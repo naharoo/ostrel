@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderValue};
+use ostrel_auth::cel::{AttributeValue, ClientIdentity};
 use ostrel_auth::jwt::{JwsError, JwsMalformation};
 use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_core::admission::rejection::Rejection;
@@ -9,7 +10,10 @@ use tonic::Code;
 use tonic::metadata::MetadataMap;
 
 use super::*;
-use crate::gateway::test_support::{CLIENT, access_token, caller_auth, fixed_clock, listener, now};
+use crate::gateway::test_support::{
+    CLIENT, USER, access_token, authentication_trusting_users, caller_auth, fixed_clock, listener,
+    now, public_authentication,
+};
 
 fn authentication() -> CallerAuthentication {
     CallerAuthentication::new(listener(), caller_auth(), fixed_clock())
@@ -24,6 +28,12 @@ fn metadata(authorization: &str) -> MetadataMap {
     metadata
 }
 
+fn identified(authenticated: &AuthenticatedCaller) -> &Caller {
+    authenticated
+        .caller()
+        .expect("the client its token names identifies the caller")
+}
+
 async fn bearer() -> MetadataMap {
     metadata(&format!("Bearer {}", access_token().await))
 }
@@ -34,8 +44,8 @@ async fn the_client_an_rpc_authenticates_as_is_its_caller() {
         .authenticate(&bearer().await)
         .expect("a valid token authenticates");
 
-    assert_eq!(authenticated.caller().client.id, CLIENT);
-    assert_eq!(authenticated.caller().tenant, "");
+    assert_eq!(identified(&authenticated).client.id, CLIENT);
+    assert_eq!(identified(&authenticated).tenant, "");
 }
 
 #[tokio::test]
@@ -151,7 +161,7 @@ async fn the_bearer_scheme_matches_in_any_letter_case() {
         .authenticate(&metadata(&format!("bEaReR {token}")))
         .expect("the scheme is case insensitive");
 
-    assert_eq!(authenticated.caller().client.id, CLIENT);
+    assert_eq!(identified(&authenticated).client.id, CLIENT);
 }
 
 #[tokio::test]
@@ -172,22 +182,126 @@ async fn an_expired_access_token_is_unauthenticated() {
 }
 
 #[test]
-fn a_listener_that_requires_no_client_auth_needs_a_user_token() {
-    let anonymous = CallerAuthentication::new(
-        ListenerConfig {
-            require_client_auth: false,
-            ..listener()
-        },
-        caller_auth(),
-        fixed_clock(),
-    );
-
-    let refusal = anonymous
+fn an_rpc_without_a_token_on_a_listener_that_requires_no_client_auth_is_judged_by_its_party() {
+    let authenticated = public_authentication()
         .authenticate(&MetadataMap::new())
-        .expect_err("a listener without client auth needs a user token");
+        .expect("what the RPC names as its user is not known before its header is read");
+
+    assert_eq!(authenticated.caller(), None);
+    assert_eq!(authenticated.client_token(), None);
+}
+
+#[tokio::test]
+async fn a_deferred_rpc_that_names_no_user_is_refused_for_the_user_token_it_lacks() {
+    let authentication = public_authentication();
+    let authenticated = authentication
+        .authenticate(&MetadataMap::new())
+        .expect("the judgement is deferred");
+
+    let refusal = authentication
+        .party(&authenticated, "")
+        .await
+        .expect_err("neither a client nor a user identifies the caller");
+
+    assert_eq!(refusal, Rejection::UserTokenRequired);
+}
+
+#[tokio::test]
+async fn a_deferred_rpc_that_names_a_user_acts_as_that_user_alone() {
+    let authentication = public_authentication();
+    let authenticated = authentication
+        .authenticate(&MetadataMap::new())
+        .expect("the judgement is deferred");
+
+    let party = authentication
+        .party(&authenticated, &access_token().await)
+        .await
+        .expect("a user token identifies the caller");
+
+    assert_eq!(party.client, ClientIdentity::default());
+    assert_eq!(
+        party.user.get("subject"),
+        Some(&AttributeValue::String(USER.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_deferred_rpc_that_names_a_user_the_node_cannot_verify_is_refused() {
+    let authentication = public_authentication();
+    let authenticated = authentication
+        .authenticate(&MetadataMap::new())
+        .expect("the judgement is deferred");
+
+    let refusal = authentication
+        .party(&authenticated, "not-a-jwt")
+        .await
+        .expect_err("a forged user token identifies nobody");
+
+    assert_eq!(
+        refusal,
+        Rejection::UserTokenInvalid(IssuedTokenError::Jws(JwsError::Malformed(
+            JwsMalformation::PartCount { found: 1 }
+        )))
+    );
+}
+
+#[test]
+fn an_rpc_on_a_listener_that_requires_no_client_auth_still_refuses_a_client_token_that_does_not_verify()
+ {
+    let refusal = public_authentication()
+        .authenticate(&metadata("Bearer not.a.token"))
+        .expect_err("a token that is offered is judged whatever the listener requires");
 
     assert_eq!(refusal.code(), Code::Unauthenticated);
-    assert_eq!(refusal.message(), "a user token is required");
+    assert_eq!(refusal.message(), "the client access token is not valid");
+}
+
+#[tokio::test]
+async fn a_user_token_on_a_listener_that_requires_a_client_adds_its_user_to_the_client() {
+    let authentication = authentication_trusting_users();
+    let authenticated = authentication
+        .authenticate(&bearer().await)
+        .expect("a valid token authenticates");
+
+    let party = authentication
+        .party(&authenticated, &access_token().await)
+        .await
+        .expect("both identify the caller");
+
+    assert_eq!(party.client.id, CLIENT);
+    assert_eq!(
+        party.user.get("subject"),
+        Some(&AttributeValue::String(USER.to_owned()))
+    );
+}
+
+#[test]
+fn a_session_on_a_listener_that_requires_no_client_auth_needs_a_client_token() {
+    let refusal = public_authentication()
+        .authenticate_session(&MetadataMap::new())
+        .expect_err("a Session carries no call header, so no user can stand for it");
+
+    assert_eq!(refusal.code(), Code::Unauthenticated);
+    assert_eq!(refusal.message(), "the client access token is missing");
+}
+
+#[tokio::test]
+async fn a_session_on_a_listener_that_requires_no_client_auth_opens_with_a_client_token() {
+    let authenticated = public_authentication()
+        .authenticate_session(&bearer().await)
+        .expect("a valid client token authenticates a Session wherever it opens");
+
+    assert!(authenticated.client_token().is_some());
+}
+
+#[test]
+fn a_session_on_a_listener_that_requires_client_auth_is_refused_without_a_token_as_an_rpc_is() {
+    let refusal = authentication()
+        .authenticate_session(&MetadataMap::new())
+        .expect_err("a Session needs a client token");
+
+    assert_eq!(refusal.code(), Code::Unauthenticated);
+    assert_eq!(refusal.message(), "the client access token is missing");
 }
 
 #[tokio::test]
@@ -202,7 +316,7 @@ async fn a_request_that_names_no_user_acts_as_its_client_alone() {
         .await
         .expect("the Client is the party");
 
-    assert_eq!(&party, authenticated.caller());
+    assert_eq!(&party, identified(&authenticated));
 }
 
 #[tokio::test]

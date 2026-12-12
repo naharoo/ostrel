@@ -195,6 +195,68 @@ pub(crate) fn authentication() -> CallerAuthentication {
     CallerAuthentication::new(listener(), caller_auth(), fixed_clock())
 }
 
+/// The authentication of a listener that requires no client auth: its callers hold a user token, and the
+/// issuer of the fixtures' tokens is the one issuer it trusts, so [`access_token`] is also a user token.
+pub(crate) fn public_authentication() -> CallerAuthentication {
+    CallerAuthentication::new(
+        ListenerConfig {
+            require_client_auth: false,
+            ..listener()
+        },
+        caller_auth().with_user_auth(trusting_the_fixture_issuer()),
+        fixed_clock(),
+    )
+}
+
+/// The authentication of the fixtures' listener, which also trusts the issuer of the fixtures' tokens for users.
+pub(crate) fn authentication_trusting_users() -> CallerAuthentication {
+    CallerAuthentication::new(
+        listener(),
+        caller_auth().with_user_auth(trusting_the_fixture_issuer()),
+        fixed_clock(),
+    )
+}
+
+/// The subject of the user a fixture token names: the token is issued for [`CLIENT`], and the user issuer reads
+/// its `sub`.
+pub(crate) const USER: &str = CLIENT;
+
+fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
+    let issuer = ostrel_config::TokenIssuer {
+        name: "idp".to_owned(),
+        issuer: crate::oauth::test_support::ISSUER.to_owned(),
+        jwks_uri: None,
+        audiences: vec!["ostrel-prod".to_owned()],
+        algorithms: vec![ostrel_config::SigningAlgorithm::Es256],
+        clock_skew: ostrel_config::ConfigDuration::from_secs(30),
+        attributes: [(
+            "subject".to_owned(),
+            ostrel_config::CelExpression::new("claims.sub"),
+        )]
+        .into(),
+        required_attributes: vec!["subject".to_owned()],
+    };
+    let keys =
+        ostrel_auth::jwt::KeySet::from_jwks_document(client_auth().jwks().to_string().as_bytes())
+            .expect("the fixture's signing keys publish a key set");
+    let fetch: ostrel_auth::client::FetchKeySet = Arc::new(move || {
+        let keys = keys.clone();
+        Box::pin(async move { Ok(keys) })
+    });
+    Arc::new(ostrel_auth::user_auth::UserAuth::verified(Some(
+        ostrel_auth::token_issuers::TokenIssuers::new(
+            vec![(issuer, fetch)],
+            &cel_compiler(),
+            ostrel_auth::client::JwksRefreshPolicy::new(
+                Duration::from_mins(10),
+                Duration::from_secs(30),
+            )
+            .expect("the refresh policy is valid"),
+        )
+        .expect("the fixture's user issuers are valid"),
+    )))
+}
+
 /// [`CLIENT`] as the party of a call.
 pub(crate) fn calling_client() -> Caller {
     Caller {
@@ -508,6 +570,8 @@ pub(crate) struct Asked {
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) looked_up_after_cancel: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
+    /// The user attributes of the party of each standalone cancel by call id, in order.
+    pub(crate) cancelling_users: Vec<Attributes>,
     pub(crate) interrupted: Vec<CallId>,
     pub(crate) ended_violating: Vec<(CallId, Outcome)>,
     pub(crate) counted: Vec<(OpId, ItemDirection)>,
@@ -1203,10 +1267,18 @@ impl FakeNode {
 
     /// The Gateway service of this node, with a fake for every use case of the call lifecycle.
     pub(crate) fn service(&self) -> GatewayService {
+        self.service_authenticating(authentication())
+    }
+
+    /// The Gateway service of this node, authenticating the callers of its Listener with `authentication`.
+    pub(crate) fn service_authenticating(
+        &self,
+        authentication: CallerAuthentication,
+    ) -> GatewayService {
         GatewayService {
             calls: self.use_cases(),
             responders: self.responder_use_cases(),
-            authentication: CallerAuthentication::new(listener(), caller_auth(), fixed_clock()),
+            authentication,
             drain: self.drain.signal(),
             stops: self.stops.clone(),
             sdks: support_window(),
@@ -1884,6 +1956,7 @@ impl FakeNode {
                 node.asked()
                     .cancelled
                     .push((party.client.id.clone(), call_id, reason));
+                node.asked().cancelling_users.push(party.user.clone());
                 node.asked_something.notify_waiters();
                 node.programmed()
                     .cancels
@@ -1988,6 +2061,7 @@ impl FakeNode {
                     node.asked()
                         .cancelled
                         .push((party.client.id.clone(), call_id, reason));
+                    node.asked().cancelling_users.push(party.user.clone());
                     node.asked_something.notify_waiters();
                     node.programmed()
                         .cancels

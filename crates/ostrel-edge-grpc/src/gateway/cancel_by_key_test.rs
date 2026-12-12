@@ -331,7 +331,7 @@ async fn the_party_a_cancel_by_key_is_given_is_the_one_the_rpc_authenticated() {
     let asked = node.asked().cancelled_by_key.clone();
     let authenticated = authenticated_client().await;
     assert_eq!(asked.len(), 1);
-    assert_eq!(&asked[0].0, authenticated.caller());
+    assert_eq!(Some(&asked[0].0), authenticated.caller());
 }
 
 #[tokio::test]

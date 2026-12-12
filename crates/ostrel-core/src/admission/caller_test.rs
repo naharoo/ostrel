@@ -189,6 +189,67 @@ async fn a_listener_without_client_auth_still_requires_a_user_token_from_an_auth
     );
 }
 
+#[test]
+fn the_metadata_of_an_rpc_on_a_listener_without_client_auth_identifies_nobody_yet() {
+    assert_eq!(
+        identify_client_caller(&listener("anonymous"), None, &auth(), now()),
+        Ok(None)
+    );
+}
+
+#[test]
+fn a_client_token_on_a_listener_without_client_auth_is_judged_and_still_identifies_nobody_yet() {
+    assert_eq!(
+        identify_client_caller(
+            &listener("anonymous"),
+            Some(&token("orders-app")),
+            &auth(),
+            now()
+        ),
+        Ok(None)
+    );
+}
+
+#[test]
+fn the_metadata_of_an_rpc_on_a_listener_without_client_auth_judges_a_client_token_that_does_not_verify()
+ {
+    let auth = auth();
+    let reason = auth
+        .client_auth
+        .validate_access_token("not-a-token", now())
+        .unwrap_err();
+
+    assert_eq!(
+        identify_client_caller(&listener("anonymous"), Some("not-a-token"), &auth, now()),
+        Err(Rejection::ClientTokenInvalid(reason))
+    );
+}
+
+#[test]
+fn the_metadata_of_an_rpc_on_a_listener_that_requires_client_auth_identifies_its_client() {
+    assert_eq!(
+        identify_client_caller(
+            &listener("internal"),
+            Some(&token("orders-app")),
+            &auth(),
+            now()
+        ),
+        Ok(Some(Caller {
+            client: orders_app(),
+            user: Attributes::default(),
+            tenant: "acme".to_owned(),
+        }))
+    );
+}
+
+#[test]
+fn the_metadata_of_an_rpc_on_a_listener_that_requires_client_auth_needs_a_client_token() {
+    assert_eq!(
+        identify_client_caller(&listener("internal"), None, &auth(), now()),
+        Err(Rejection::ClientTokenMissing)
+    );
+}
+
 #[tokio::test]
 async fn a_listener_without_client_auth_still_rejects_a_client_token_that_does_not_verify() {
     let auth = auth();
