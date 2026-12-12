@@ -217,8 +217,9 @@ impl CelCompiler {
     /// Whether the expression `source` reads `request`. An expression that does not parse is taken to read it:
     /// whoever asks is deciding what to withhold, and a guess that withholds nothing would be the unsafe one.
     pub fn reads_request(&self, source: &str) -> bool {
-        let _ = source;
-        false
+        self.runtime
+            .compile(source)
+            .map_or(true, |program| program.references().has_variable("request"))
     }
 
     /// Compiles an expression from the cluster config, checking it against its environment.

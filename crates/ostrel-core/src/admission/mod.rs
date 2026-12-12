@@ -52,7 +52,9 @@ use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolv
 use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::{ItemChecks, validate_first_item, validate_request};
-use crate::admission::stream_opening::{OpeningFailed, StreamOpening, first_item_limit};
+use crate::admission::stream_opening::{
+    OpeningFailed, StreamOpening, first_item_limit, request_reader,
+};
 use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::retry_timers::RetryTimers;
@@ -372,7 +374,7 @@ impl<'a> AdmissionPipeline<'a> {
         require_streams(request.streams, Party::Caller, op.exchange_pattern)
             .map_err(Rejection::from)?;
         check_supported_semantics(&op.policy).map_err(Rejection::from)?;
-        let payload = checked_payload(&op, request)?;
+        let payload = checked_payload(&op, request, self.cel)?;
         let metadata =
             validate_metadata(&request.metadata, &self.metadata).map_err(Rejection::from)?;
         let context = CallContext {
@@ -672,7 +674,7 @@ impl<'a> AdmissionPipeline<'a> {
             pinned_group: selection
                 .pinned_group()
                 .map_or_else(String::new, GroupName::to_string),
-            first_item_carried: false,
+            first_item_carried: carries_first_item(op.exchange_pattern, request),
         };
         NewCall {
             call_id,
@@ -744,15 +746,23 @@ fn call_key(
 fn checked_payload(
     op: &ResolvedOp,
     request: &AdmissionRequest,
+    cel: &CelCompiler,
 ) -> Result<DynamicMessage, Rejection> {
     match op.exchange_pattern {
-        ExchangePattern::StreamRequest | ExchangePattern::Channel => validate_first_item(
-            &op.request_schema,
-            request.type_name.as_deref(),
-            request.payload.as_deref(),
-            first_item_limit(&op.policy.stream),
-            item_checks(&op.policy.stream),
-        ),
+        ExchangePattern::StreamRequest | ExchangePattern::Channel => {
+            if request.payload.is_none()
+                && let Some(read_by) = request_reader(&op.policy, cel)
+            {
+                return Err(Rejection::FirstItemRequired { read_by });
+            }
+            validate_first_item(
+                &op.request_schema,
+                request.type_name.as_deref(),
+                request.payload.as_deref(),
+                first_item_limit(&op.policy.stream),
+                item_checks(&op.policy.stream),
+            )
+        }
         ExchangePattern::Unspecified
         | ExchangePattern::RequestResponse
         | ExchangePattern::RequestStream => validate_request(
@@ -762,6 +772,14 @@ fn checked_payload(
             op.policy.max_request_bytes.value,
         ),
     }
+}
+
+/// Whether the header of the call carries item 1 of `up`, which only a caller that sends items has.
+fn carries_first_item(exchange_pattern: ExchangePattern, request: &AdmissionRequest) -> bool {
+    matches!(
+        exchange_pattern,
+        ExchangePattern::StreamRequest | ExchangePattern::Channel
+    ) && request.payload.is_some()
 }
 
 /// How much of its rules the first item of a call is checked for: what its op says of validating items.

@@ -66,6 +66,7 @@ pub async fn invocation_stream(
     let policy = record
         .init
         .policy
+        .clone()
         .and_then(|policy| policy.stream)
         .ok_or(StreamUnreadable::PolicyMissing { call_id })?;
     if reads_up {
@@ -80,8 +81,12 @@ pub async fn invocation_stream(
     } else {
         (0, 0)
     };
-    let first_item = if reads_up {
-        first_item_of_up(backend, call_id).await?
+    let first_item = if record.init.first_item_carried {
+        Some(
+            first_item_of_up(backend, call_id)
+                .await?
+                .ok_or(StreamUnreadable::FirstItemMissing { call_id })?,
+        )
     } else {
         None
     };

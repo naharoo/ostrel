@@ -8,7 +8,8 @@ use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_registry::op_policy::{EffectiveOpPolicy, EffectiveStream};
+use ostrel_proto::ostrel::group_selection;
+use ostrel_registry::op_policy::{EffectiveOpPolicy, EffectiveStream, PolicyField, SourceLayer};
 
 use crate::admission::caller_options::CallOptions;
 
@@ -138,8 +139,32 @@ pub fn first_item_limit(stream: &EffectiveStream) -> ByteSize {
 /// What of the op's call rules reads the request, which a stream-request or channel call must then carry as the
 /// header payload so that those rules judge the caller's real first item: none where no rule reads it.
 pub fn request_reader(policy: &EffectiveOpPolicy, cel: &CelCompiler) -> Option<String> {
-    let _ = (policy, cel);
-    None
+    // Only what a contract sets can name `request`: an expression of the cluster's configuration has no
+    // request type to name.
+    let from_contract =
+        |source: SourceLayer| matches!(source, SourceLayer::Op | SourceLayer::Service);
+    if from_contract(policy.authz.call.source)
+        && cel.reads_request(policy.authz.call.value.as_str())
+    {
+        return Some(PolicyField::AuthzCall.path().to_owned());
+    }
+    if from_contract(policy.group_selection.target.source)
+        && policy.group_selection.mode.value == group_selection::Mode::Targeted
+        && policy
+            .group_selection
+            .target
+            .value
+            .as_ref()
+            .is_some_and(|target| cel.reads_request(target.as_str()))
+    {
+        return Some(PolicyField::GroupSelectionTarget.path().to_owned());
+    }
+    policy
+        .quotas
+        .value
+        .iter()
+        .find(|quota| cel.reads_request(&quota.key))
+        .map(|quota| format!("quota `{}`", quota.name))
 }
 
 #[cfg(test)]
