@@ -72,6 +72,7 @@ mod rolling_restart;
 mod startup_abort;
 mod stop_grace;
 mod stream_capability;
+mod stream_invocation;
 mod stream_window;
 
 mod session;

@@ -1,6 +1,6 @@
 //! What a node reads of the capabilities a client lists, and the protocol its `Hello` names: only `streams` is
-//! gated, a streaming op is refused to a caller and a Responder that do not list it, and nothing that exists
-//! today needs a capability.
+//! gated, a streaming op is refused to a caller and a Responder that do not list it, served to those that do,
+//! and nothing that exists today needs a capability.
 
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::descriptors::Contract;
@@ -22,12 +22,12 @@ use crate::support::{
     issue_header_frame,
 };
 
-const WATCH: &str = "acme.billing.v1.Invoices/Watch";
-const UPLOAD: &str = "acme.billing.v1.Invoices/Upload";
-const CHAT: &str = "acme.billing.v1.Invoices/Chat";
+pub(crate) const WATCH: &str = "acme.billing.v1.Invoices/Watch";
+pub(crate) const UPLOAD: &str = "acme.billing.v1.Invoices/Upload";
+pub(crate) const CHAT: &str = "acme.billing.v1.Invoices/Chat";
 
 /// The streaming ops of the scenarios, each with the name of its exchange pattern.
-const STREAMING_OPS: [(&str, &str); 3] = [
+pub(crate) const STREAMING_OPS: [(&str, &str); 3] = [
     (WATCH, "REQUEST_STREAM"),
     (UPLOAD, "STREAM_REQUEST"),
     (CHAT, "CHANNEL"),
@@ -35,12 +35,12 @@ const STREAMING_OPS: [(&str, &str); 3] = [
 
 /// What a caller of this release lists with no `streams`, and with it.
 const CALLER_WITHOUT_STREAMS: &str = "attach,cancel_by_key,moved,progress";
-const CALLER_WITH_STREAMS: &str = "attach,cancel_by_key,moved,progress,streams";
+pub(crate) const CALLER_WITH_STREAMS: &str = "attach,cancel_by_key,moved,progress,streams";
 const RESPONDER_WITHOUT_STREAMS: &[&str] = &["drain_ack", "progress", "resume"];
-const RESPONDER_WITH_STREAMS: &[&str] = &["drain_ack", "progress", "resume", "streams"];
+pub(crate) const RESPONDER_WITH_STREAMS: &[&str] = &["drain_ack", "progress", "resume", "streams"];
 
 /// The billing contract with one op of each streaming exchange pattern beside `Issue`.
-fn streaming_billing() -> Result<Contract, Box<dyn std::error::Error>> {
+pub(crate) fn streaming_billing() -> Result<Contract, Box<dyn std::error::Error>> {
     Ok(Contract::of(billing_contract::DESCRIPTOR_SET)?
         .with_rpc_of_pattern("Invoices", "Watch", ExchangePattern::RequestStream)?
         .with_rpc_of_pattern("Invoices", "Upload", ExchangePattern::StreamRequest)?
@@ -69,57 +69,62 @@ fn call_of(op: &str) -> ostrel_proto::ostrel::gateway::v1::InvokeClientFrame {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_caller_that_does_not_list_streams_is_refused_a_streaming_op_and_one_that_lists_it_is_told_it_is_not_served_yet()
+async fn a_caller_that_does_not_list_streams_is_refused_a_streaming_op_and_one_that_lists_it_is_admitted()
 -> Test {
     let (cluster, _contract) = cluster_with_streaming_ops().await?;
     let raw = cluster.raw_client(0).await?;
 
     let mut refusals = Vec::new();
     for (op, _pattern) in STREAMING_OPS {
-        for listed in [CALLER_WITHOUT_STREAMS, CALLER_WITH_STREAMS] {
-            let mut call = raw.invoke_listing(listed);
-            call.send(call_of(op)).await?;
-            let outcome = final_of(&mut call)
-                .await?
-                .outcome
-                .ok_or("the refusal has no outcome")?;
-            refusals.push((
-                op,
-                listed,
-                outcome.code(),
-                outcome.executed(),
-                outcome.reject_reason(),
-                outcome.detail,
-            ));
-        }
+        let mut call = raw.invoke_listing(CALLER_WITHOUT_STREAMS);
+        call.send(call_of(op)).await?;
+        let outcome = final_of(&mut call)
+            .await?
+            .outcome
+            .ok_or("the refusal has no outcome")?;
+        refusals.push((
+            op,
+            outcome.code(),
+            outcome.executed(),
+            outcome.reject_reason(),
+            outcome.detail,
+        ));
+    }
+    let mut admitted = Vec::new();
+    for (op, _pattern) in STREAMING_OPS {
+        let mut call = raw.invoke_listing(CALLER_WITH_STREAMS);
+        call.send(call_of(op)).await?;
+        accepted_call_id(&mut call).await?;
+        let outcome = final_of(&mut call)
+            .await?
+            .outcome
+            .ok_or("the call has no outcome")?;
+        admitted.push((op, outcome.code(), outcome.executed(), outcome.detail));
     }
 
     let expected: Vec<_> = STREAMING_OPS
         .into_iter()
-        .flat_map(|(op, pattern)| {
-            [
-                (
-                    op,
-                    CALLER_WITHOUT_STREAMS,
-                    WireCode::Rejected,
-                    WireExecuted::No,
-                    WireReason::Unsupported,
-                    format!(
-                        "the {pattern} exchange pattern needs the caller to list the streams capability"
-                    ),
+        .map(|(op, pattern)| {
+            (
+                op,
+                WireCode::Rejected,
+                WireExecuted::No,
+                WireReason::Unsupported,
+                format!(
+                    "the {pattern} exchange pattern needs the caller to list the streams capability"
                 ),
-                (
-                    op,
-                    CALLER_WITH_STREAMS,
-                    WireCode::Rejected,
-                    WireExecuted::No,
-                    WireReason::Unsupported,
-                    format!("the {pattern} exchange pattern is not supported yet"),
-                ),
-            ]
+            )
         })
         .collect();
     assert_eq!(refusals, expected);
+    assert_eq!(
+        admitted,
+        STREAMING_OPS
+            .into_iter()
+            .map(|(op, _pattern)| (op, WireCode::NoResponders, WireExecuted::No, String::new()))
+            .collect::<Vec<_>>(),
+        "a call of a caller that lists streams is admitted, and ends for want of a Responder"
+    );
     Ok(())
 }
 
@@ -212,7 +217,7 @@ async fn a_hello_of_another_protocol_than_ostrel_gateway_v1_is_refused_before_th
     Ok(())
 }
 
-fn registration_of(contract: &Contract, reg_ref: &str, op: &str) -> Register {
+pub(crate) fn registration_of(contract: &Contract, reg_ref: &str, op: &str) -> Register {
     Register {
         reg_ref: reg_ref.to_owned(),
         group: "raw".to_owned(),
@@ -225,44 +230,45 @@ fn registration_of(contract: &Contract, reg_ref: &str, op: &str) -> Register {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_responder_that_does_not_list_streams_is_refused_the_registration_of_a_streaming_op_and_one_that_lists_it_is_told_it_is_not_served_yet()
+async fn a_responder_that_does_not_list_streams_is_refused_the_registration_of_a_streaming_op_and_one_that_lists_it_is_served()
 -> Test {
     let (cluster, contract) = cluster_with_streaming_ops().await?;
     let raw = cluster.raw_client(0).await?;
 
     let mut refusals = Vec::new();
+    let mut registered = Vec::new();
     let mut welcomed = Vec::new();
-    for listed in [RESPONDER_WITHOUT_STREAMS, RESPONDER_WITH_STREAMS] {
-        let (mut session, welcome) = open_listing(&raw, listed).await?;
-        welcomed.push(welcome.capabilities);
-        for (op, _pattern) in STREAMING_OPS {
-            let answer = register(&mut session, registration_of(&contract, op, op)).await?;
-            refusals.push((listed.len(), refusal(answer)?));
-        }
+    let (mut without, welcome) = open_listing(&raw, RESPONDER_WITHOUT_STREAMS).await?;
+    welcomed.push(welcome.capabilities);
+    for (op, _pattern) in STREAMING_OPS {
+        let answer = register(&mut without, registration_of(&contract, op, op)).await?;
+        refusals.push(refusal(answer)?);
+    }
+    let (mut with, welcome) = open_listing(&raw, RESPONDER_WITH_STREAMS).await?;
+    welcomed.push(welcome.capabilities);
+    for (op, _pattern) in STREAMING_OPS {
+        let answer = register(&mut with, registration_of(&contract, op, op)).await?;
+        registered.push((op, matches!(answer, Answer::Registered(_))));
     }
 
-    let expected: Vec<_> = [
-        (
-            RESPONDER_WITHOUT_STREAMS.len(),
-            "needs the responder to list the streams capability",
-        ),
-        (RESPONDER_WITH_STREAMS.len(), "is not supported yet"),
-    ]
-    .into_iter()
-    .flat_map(|(listed, told)| {
-        STREAMING_OPS.into_iter().map(move |(op, pattern)| {
+    let expected: Vec<_> = STREAMING_OPS
+        .into_iter()
+        .map(|(op, pattern)| {
             (
-                listed,
-                (
-                    op.to_owned(),
-                    WireReason::Unsupported,
-                    vec![format!("{op}: the {pattern} exchange pattern {told}")],
-                ),
+                op.to_owned(),
+                WireReason::Unsupported,
+                vec![format!(
+                    "{op}: the {pattern} exchange pattern needs the responder to list the streams capability"
+                )],
             )
         })
-    })
-    .collect();
+        .collect();
     assert_eq!(refusals, expected);
+    assert_eq!(
+        registered,
+        STREAMING_OPS.map(|(op, _pattern)| (op, true)),
+        "a responder that lists streams registers every streaming op"
+    );
     assert_eq!(
         welcomed,
         [
@@ -277,7 +283,7 @@ async fn a_responder_that_does_not_list_streams_is_refused_the_registration_of_a
                 "resume".to_owned()
             ],
         ],
-        "a node does not list streams in its Welcome while it serves none"
+        "a node does not list streams in its Welcome until it completes the streams it admits"
     );
     Ok(())
 }
