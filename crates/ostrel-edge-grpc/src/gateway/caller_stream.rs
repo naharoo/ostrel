@@ -164,7 +164,10 @@ impl CallerStream {
                 let (grants, granted) =
                     (service.calls.grant_credits)(self.credits.clone(), items, bytes).await;
                 self.credits = grants;
-                granted
+                if let Err(failed) = granted {
+                    tracing::warn!(reason = %failed, "credits a caller granted could not be granted; the next credits carry them");
+                }
+                Ok(())
             }
         }
     }
