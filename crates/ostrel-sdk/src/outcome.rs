@@ -243,6 +243,12 @@ impl Failure {
                 RejectReason::Unspecified,
                 "",
             ),
+            Interruption::StreamLost { .. } => (
+                OutcomeCode::Unavailable,
+                Executed::Unknown,
+                RejectReason::Unspecified,
+                "",
+            ),
             Interruption::DeadlinePassed => (
                 OutcomeCode::DeadlineExceeded,
                 Executed::Unknown,
@@ -361,6 +367,13 @@ pub enum Interruption {
     },
     #[error("the sdk refused the request before sending it: {detail}")]
     InvalidRequest { detail: String },
+    /// The stream of a streaming call broke after Ostrel accepted it. A stream is never re-attached or
+    /// resubmitted, so the call is over and what the handler did stays unknown.
+    #[error("the call's stream broke, and a streaming call is never recovered")]
+    StreamLost {
+        #[source]
+        cause: StreamBroken,
+    },
     /// The responder's handler returned a result, a response or an error the op declares, whose payload the
     /// caller's revision of the contract cannot decode. `reason` is the decoder's own message: the sdk
     /// carries payloads as bytes and has no codec to take an error from. `executed` is the execution the
@@ -413,6 +426,8 @@ pub enum ProtocolViolation {
     BranchNotInFinal { group: String },
     #[error("the call's final frame lists the branch `{group}` with another result than its frame")]
     BranchDiffersFromFinal { group: String },
+    #[error("")]
+    PayloadOnAStreamEnd,
     #[error("the gateway accepted the call twice")]
     AcceptedTwice,
     #[error("the gateway accepted the call after it sent a branch of it")]
