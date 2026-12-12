@@ -51,6 +51,7 @@ use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolv
 use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::validate_request;
+use crate::capabilities::StreamsCapability;
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
@@ -80,6 +81,8 @@ pub struct AdmissionRequest {
     /// The node that admits the call.
     pub node_id: NodeId,
     pub trace: TraceContext,
+    /// Whether the caller lists the `streams` capability.
+    pub streams: StreamsCapability,
 }
 
 /// A call the Backend admitted.

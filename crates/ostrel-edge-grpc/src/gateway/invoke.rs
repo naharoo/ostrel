@@ -4,6 +4,7 @@ use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::attachments::Attachment;
 use ostrel_core::call_log::CallLogContext;
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
 };
@@ -144,6 +145,7 @@ fn admission(
         },
         node_id: service.node_id,
         trace: header.trace.unwrap_or_default(),
+        streams: StreamsCapability::NotListed,
     }
 }
 

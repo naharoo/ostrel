@@ -17,6 +17,7 @@ use ostrel_config::{
     AuthzDefaults, ClientAuthConfig, ClusterConfig, ConfigDuration, SecretRef, SecretSource,
     TenancyConfig,
 };
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::caller_options::CallOptions;
@@ -266,6 +267,7 @@ async fn admitting_a_call_of_an_op_no_contract_declares_is_refused() {
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     })
     .await;
 

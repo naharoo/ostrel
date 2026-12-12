@@ -1,3 +1,4 @@
+use crate::capabilities::StreamsCapability;
 use crate::dispatch::retry_timers::RetryTimers;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -69,6 +70,7 @@ pub(super) async fn fixture_with_clocks(
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     };
     let node_id = request.node_id;
     let admitted = AdmissionPipeline::new(

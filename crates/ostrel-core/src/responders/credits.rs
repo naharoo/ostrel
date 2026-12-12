@@ -13,6 +13,7 @@ use super::heartbeat::{AttemptHeartbeat, ProgressReport};
 use super::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket};
 use super::queue_watch::{QueueWatch, Reopened};
 use super::settings::Capacity;
+use crate::capabilities::StreamsCapability;
 
 /// The registrations of one Session, each with the credits its responder granted and the attempts the node
 /// claimed for it. A node keeps one of these per Session: credits are node-local, and this is the only place
@@ -31,6 +32,8 @@ pub struct SessionRegistrations {
     /// The registration `next_wake` woke last, after which the next one is looked for, so that a registration
     /// that always has a call queued cannot starve the wakes of the others.
     last_woken: Option<RegId>,
+    /// Whether the responder's `Hello` listed the `streams` capability, which a registration of a streaming op needs.
+    streams: StreamsCapability,
 }
 
 #[derive(Debug)]
@@ -116,6 +119,18 @@ pub struct UnknownRegistration {
 }
 
 impl SessionRegistrations {
+    /// The registrations of a Session whose responder lists, or not, the `streams` capability.
+    pub fn listing(streams: StreamsCapability) -> Self {
+        Self {
+            streams,
+            ..Self::default()
+        }
+    }
+
+    pub fn streams(&self) -> StreamsCapability {
+        self.streams
+    }
+
     /// How many registrations the Session holds, which `responders.max_registrations_per_session` caps.
     pub fn count(&self) -> usize {
         self.held.values().filter(|held| !held.released).count()

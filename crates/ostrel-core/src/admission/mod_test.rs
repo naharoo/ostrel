@@ -18,6 +18,7 @@ use ostrel_registry::latest_revisions::LatestRevisions;
 use prost_reflect::{DynamicMessage, Value};
 
 use super::*;
+use crate::capabilities::StreamsCapability;
 use crate::admission::request_hash::request_hash;
 use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
@@ -73,6 +74,7 @@ async fn fixture() -> Fixture {
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     };
     Fixture {
         backend,
@@ -958,6 +960,7 @@ async fn a_backend_time_beyond_the_largest_time_is_rejected() {
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     };
     let cel = cel_compiler();
     let pipeline = AdmissionPipeline::new(
@@ -1016,6 +1019,7 @@ async fn a_deadline_beyond_the_largest_time_is_rejected() {
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     };
     let cel = cel_compiler();
     let pipeline = AdmissionPipeline::new(
@@ -1748,6 +1752,7 @@ async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixtu
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     };
     Fixture {
         backend,

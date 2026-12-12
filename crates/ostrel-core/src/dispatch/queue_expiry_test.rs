@@ -1,3 +1,4 @@
+use crate::capabilities::StreamsCapability;
 use crate::dispatch::retry_timers::RetryTimers;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -92,6 +93,7 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
         options: CallOptions::default(),
         node_id,
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     }))
     .await
     .expect("the test call is admitted");
