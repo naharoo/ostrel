@@ -22,6 +22,7 @@ use super::credits::SessionRegistrations;
 use super::responder_contract::{ResponderContract, ResponderContractError};
 use super::serve_rule::{ServeDenied, authorize_serve};
 use super::settings::{Capacity, CapacityError, InstanceLabelsError};
+use crate::capabilities::{Party, StreamsCapability, StreamsNotListed, require_streams};
 use crate::supported_semantics::{UnsupportedFeature, check_supported_semantics};
 
 /// A `Register` frame as the core takes it, with every value still as the responder wrote it.
@@ -99,6 +100,11 @@ pub enum RegisterRefused {
         op: OpId,
         feature: UnsupportedFeature,
     },
+    /// An op of a streaming exchange pattern, registered by a responder that does not list `streams`.
+    StreamsNotListed {
+        op: OpId,
+        missing: StreamsNotListed,
+    },
     /// The latest revision of the contract no longer reads, so the node can compare nothing against it.
     LatestUnreadable(ReadContractError),
     Contract(ResponderContractError),
@@ -132,7 +138,9 @@ impl RegisterRefused {
             | Self::TooManyRegistrations { .. } => RejectReason::InvalidArgument,
             Self::UnknownContract { .. } => RejectReason::NotFound,
             Self::OpInvalid { .. } | Self::LatestUnreadable(_) => RejectReason::PolicyInvalid,
-            Self::NotYetSupported { .. } => RejectReason::Unsupported,
+            Self::NotYetSupported { .. } | Self::StreamsNotListed { .. } => {
+                RejectReason::Unsupported
+            }
             Self::OpNotInLatest { .. } | Self::Contract(_) | Self::Incompatible(_) => {
                 RejectReason::IncompatibleContract
             }
@@ -150,6 +158,7 @@ impl RegisterRefused {
                 .collect(),
             Self::ServeDenied { op, denial } => vec![format!("{op}: {}", denied(denial))],
             Self::NotYetSupported { op, feature } => vec![format!("{op}: {feature}")],
+            Self::StreamsNotListed { op, missing } => vec![format!("{op}: {missing}")],
             Self::OpInvalid { op } => {
                 vec![format!("{op} is invalid under the current configuration")]
             }
@@ -223,7 +232,7 @@ pub fn accept_registration(
             .ok_or_else(|| RegisterRefused::UnknownContract {
                 package: package.clone(),
             })?;
-    let policies = servable_ops(&revision, &ops)?;
+    let policies = servable_ops(&revision, &ops, held.streams())?;
     for (op, policy) in &policies {
         authorize_serve(
             policy,
@@ -321,6 +330,7 @@ fn room_for(
 fn servable_ops(
     revision: &LoadedRevision,
     ops: &[OpId],
+    streams: StreamsCapability,
 ) -> Result<BTreeMap<OpId, EffectiveOpPolicy>, RegisterRefused> {
     let mut policies = BTreeMap::new();
     for op in ops {
@@ -329,6 +339,12 @@ fn servable_ops(
         let OpValidity::Valid(valid) = loaded.validity() else {
             return Err(RegisterRefused::OpInvalid { op: op.clone() });
         };
+        require_streams(streams, Party::Responder, pattern).map_err(|missing| {
+            RegisterRefused::StreamsNotListed {
+                op: op.clone(),
+                missing,
+            }
+        })?;
         check_supported_semantics(valid.policy(), pattern).map_err(|feature| {
             RegisterRefused::NotYetSupported {
                 op: op.clone(),

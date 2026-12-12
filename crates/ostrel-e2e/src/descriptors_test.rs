@@ -230,3 +230,67 @@ fn bytes_that_are_no_descriptor_set_are_refused() {
         "descriptor set does not decode as a google.protobuf.FileDescriptorSet"
     );
 }
+
+/// The rpcs of `service` in the contract as (name, client streaming, server streaming).
+fn rpcs_of(contract: &Contract, service: &str) -> Vec<(String, bool, bool)> {
+    let set = prost_types::FileDescriptorSet::decode(contract.descriptor_set.as_slice())
+        .expect("the contract decodes");
+    set.file
+        .iter()
+        .flat_map(|file| &file.service)
+        .filter(|declared| declared.name() == service)
+        .flat_map(|declared| &declared.method)
+        .map(|rpc| {
+            (
+                rpc.name().to_owned(),
+                rpc.client_streaming(),
+                rpc.server_streaming(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_contract_with_an_rpc_of_each_exchange_pattern_declares_each_with_its_streams_and_no_option() {
+    let changed = [
+        ("Watch", ExchangePattern::RequestStream),
+        ("Upload", ExchangePattern::StreamRequest),
+        ("Chat", ExchangePattern::Channel),
+        ("Fetch", ExchangePattern::RequestResponse),
+    ]
+    .into_iter()
+    .try_fold(
+        Contract::of(DESCRIPTOR_SET).expect("the billing contract canonicalises"),
+        |contract, (method, pattern)| contract.with_rpc_of_pattern("Invoices", method, pattern),
+    )
+    .expect("the billing contract has an Invoices service");
+
+    assert_eq!(
+        rpcs_of(&changed, "Invoices"),
+        [
+            ("Issue".to_owned(), false, false),
+            ("Watch".to_owned(), false, true),
+            ("Upload".to_owned(), true, false),
+            ("Chat".to_owned(), true, true),
+            ("Fetch".to_owned(), false, false),
+        ]
+    );
+    assert_eq!(
+        changed
+            .op_options("Invoices", "Watch")
+            .expect("Invoices/Watch exists"),
+        OpOptions::default()
+    );
+    assert_ne!(changed.content_hash, CONTENT_HASH);
+}
+
+#[test]
+fn an_rpc_of_a_pattern_in_a_service_the_contract_lacks_is_refused() {
+    let refused = Contract::of(DESCRIPTOR_SET)
+        .and_then(|contract| {
+            contract.with_rpc_of_pattern("Missing", "Watch", ExchangePattern::RequestStream)
+        })
+        .expect_err("the billing contract has no Missing service");
+
+    assert!(matches!(refused, ContractError::NoService(service) if service == "Missing"));
+}

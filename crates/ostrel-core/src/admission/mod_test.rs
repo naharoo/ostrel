@@ -19,6 +19,7 @@ use prost_reflect::{DynamicMessage, Value};
 
 use super::*;
 use crate::admission::request_hash::request_hash;
+use crate::capabilities::StreamsCapability;
 use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
 use crate::node_clock::NodeClock;
@@ -73,6 +74,7 @@ async fn fixture() -> Fixture {
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     };
     Fixture {
         backend,
@@ -323,9 +325,22 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             Vec::new(),
         ),
         (
+            "an exchange pattern the caller cannot be served without listing streams",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Watch".to_owned();
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::Unsupported,
+                "the REQUEST_STREAM exchange pattern needs the caller to list the streams capability",
+            ),
+            Vec::new(),
+        ),
+        (
             "an exchange pattern the core does not support yet",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.op = "acme.orders.v1.Orders/Watch".to_owned();
+                fixture.request.streams = StreamsCapability::Listed;
             }),
             rejected(
                 OutcomeCode::Rejected,
@@ -958,6 +973,7 @@ async fn a_backend_time_beyond_the_largest_time_is_rejected() {
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     };
     let cel = cel_compiler();
     let pipeline = AdmissionPipeline::new(
@@ -1016,6 +1032,7 @@ async fn a_deadline_beyond_the_largest_time_is_rejected() {
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     };
     let cel = cel_compiler();
     let pipeline = AdmissionPipeline::new(
@@ -1748,6 +1765,7 @@ async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixtu
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     };
     Fixture {
         backend,
@@ -4170,4 +4188,103 @@ async fn each_admission_gives_its_call_the_next_span_id_the_nodes_draw_answers()
         span_of(second.call_id),
         Some(ostrel_backend::types::SpanId::try_from(42_u64.to_be_bytes()).unwrap())
     );
+}
+
+const STREAMING_CONTRACT: &str = r"
+message Req { string id = 1; }
+message Res { string id = 1; }
+service Streams {
+  rpc Watch(Req) returns (stream Res);
+  rpc Upload(stream Req) returns (Res);
+  rpc Chat(stream Req) returns (stream Res);
+  rpc Create(Req) returns (Res);
+}
+";
+
+/// A request for the op `name` of the streaming contract, from a caller that lists, or not, the `streams`
+/// capability.
+async fn streaming_fixture(name: &str, streams: StreamsCapability) -> Fixture {
+    let mut fixture = keyed_fixture_of(STREAMING_CONTRACT, "Create", Vec::new()).await;
+    fixture.request.op = format!("acme.orders.v1.Streams/{name}");
+    fixture.request.streams = streams;
+    fixture
+}
+
+async fn refusal_of(fixture: &Fixture) -> Outcome {
+    pipeline(fixture)
+        .admit(fixture.request.clone())
+        .await
+        .map_err(|error| error.outcome())
+        .expect_err("the call is refused")
+}
+
+#[tokio::test]
+async fn a_caller_that_does_not_list_streams_is_refused_every_streaming_exchange_pattern() {
+    for (name, pattern) in [
+        ("Watch", "REQUEST_STREAM"),
+        ("Upload", "STREAM_REQUEST"),
+        ("Chat", "CHANNEL"),
+    ] {
+        let fixture = streaming_fixture(name, StreamsCapability::NotListed).await;
+
+        assert_eq!(
+            refusal_of(&fixture).await,
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::Unsupported,
+                &format!(
+                    "the {pattern} exchange pattern needs the caller to list the streams capability"
+                ),
+            ),
+            "op {name}"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "op {name}");
+    }
+}
+
+#[tokio::test]
+async fn a_caller_that_lists_streams_is_refused_every_streaming_exchange_pattern_as_not_supported_yet()
+ {
+    for (name, pattern) in [
+        ("Watch", "REQUEST_STREAM"),
+        ("Upload", "STREAM_REQUEST"),
+        ("Chat", "CHANNEL"),
+    ] {
+        let fixture = streaming_fixture(name, StreamsCapability::Listed).await;
+
+        assert_eq!(
+            refusal_of(&fixture).await,
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::Unsupported,
+                &format!("the {pattern} exchange pattern is not supported yet"),
+            ),
+            "op {name}"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "op {name}");
+    }
+}
+
+#[tokio::test]
+async fn a_caller_that_does_not_list_streams_is_told_an_unknown_op_before_anything_of_streams() {
+    let mut fixture = streaming_fixture("Watch", StreamsCapability::NotListed).await;
+    fixture.request.op = "acme.orders.v1.Streams/Missing".to_owned();
+
+    assert_eq!(
+        refusal_of(&fixture).await,
+        rejected(OutcomeCode::Rejected, RejectReason::NotFound, "unknown op")
+    );
+}
+
+#[tokio::test]
+async fn a_unary_call_is_admitted_whatever_the_caller_lists() {
+    for streams in [StreamsCapability::NotListed, StreamsCapability::Listed] {
+        let mut fixture = fixture().await;
+        fixture.request.streams = streams;
+
+        let admitted = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+        assert!(admitted.is_ok(), "{streams:?}: {admitted:?}");
+        assert_eq!(fixture.backend.admitted().len(), 1, "{streams:?}");
+    }
 }

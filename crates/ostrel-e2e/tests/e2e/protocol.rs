@@ -22,7 +22,7 @@ use crate::support::{
 };
 
 /// A status code and message, or what else the stream did.
-async fn status_of<Out, In: std::fmt::Debug>(
+pub(crate) async fn status_of<Out, In: std::fmt::Debug>(
     stream: &mut RawStream<Out, In>,
 ) -> Result<(Code, String), Box<dyn std::error::Error>> {
     read_within::<_, Box<dyn std::error::Error>>("the status of a stream", GRACE, async {

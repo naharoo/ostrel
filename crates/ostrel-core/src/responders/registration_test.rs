@@ -8,6 +8,7 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, RejectReason};
 use ostrel_registry::breaking_changes::{BreakingRule, ResponderViolation};
 
 use super::*;
+use crate::capabilities::StreamsCapability;
 use crate::responders::serve_rule::ServeDenied;
 use crate::responders::settings::{Capacity, CapacityError};
 use crate::supported_semantics::UnsupportedFeature;
@@ -462,7 +463,7 @@ async fn an_invalid_op_is_refused_as_policy_invalid() {
 #[tokio::test]
 async fn an_op_the_core_loop_does_not_serve_yet_is_refused_by_name() {
     let fixture = fixture().await;
-    let held = SessionRegistrations::default();
+    let held = SessionRegistrations::listing(StreamsCapability::Listed);
 
     let streaming = accept(
         &fixture,
@@ -856,4 +857,107 @@ async fn every_refusal_tells_the_responder_what_it_broke() {
         )
         .expect_err("the set hashes to another content hash");
     assert_ne!(contract.violations(), Vec::<String>::new());
+}
+
+const STREAMING_CONTRACT: &str = r"
+message Req { string id = 1; }
+message Res { string id = 1; }
+service Streams {
+  rpc Watch(Req) returns (stream Res);
+  rpc Upload(stream Req) returns (Res);
+  rpc Chat(stream Req) returns (stream Res);
+  rpc Create(Req) returns (Res);
+}
+";
+
+const STREAMING_OPS: [(&str, &str); 3] = [
+    ("acme.orders.v1.Streams/Watch", "REQUEST_STREAM"),
+    ("acme.orders.v1.Streams/Upload", "STREAM_REQUEST"),
+    ("acme.orders.v1.Streams/Chat", "CHANNEL"),
+];
+
+const STREAMS_CREATE: &str = "acme.orders.v1.Streams/Create";
+
+fn refused_with(
+    fixture: &Fixture,
+    ops: &[&str],
+    streams: StreamsCapability,
+) -> Result<AcceptedRegistration, RegisterRefused> {
+    accept(
+        fixture,
+        &request_of(STREAMING_CONTRACT, ops),
+        &responder("orders-app"),
+        &SessionRegistrations::listing(streams),
+    )
+}
+
+#[tokio::test]
+async fn a_responder_that_does_not_list_streams_is_refused_every_streaming_exchange_pattern() {
+    let fixture = fixture_of(STREAMING_CONTRACT).await;
+
+    for (name, pattern) in STREAMING_OPS {
+        let refused = refused_with(&fixture, &[name], StreamsCapability::NotListed)
+            .expect_err("the responder lists no streams");
+
+        assert_eq!(refused.reason(), RejectReason::Unsupported, "op {name}");
+        assert_eq!(
+            refused.violations(),
+            [format!(
+                "{name}: the {pattern} exchange pattern needs the responder to list the streams capability"
+            )],
+            "op {name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_responder_that_lists_streams_is_refused_every_streaming_exchange_pattern_as_not_supported_yet()
+ {
+    let fixture = fixture_of(STREAMING_CONTRACT).await;
+
+    for (name, pattern) in STREAMING_OPS {
+        let refused = refused_with(&fixture, &[name], StreamsCapability::Listed)
+            .expect_err("streams are not served yet");
+
+        assert_eq!(refused.reason(), RejectReason::Unsupported, "op {name}");
+        assert_eq!(
+            refused.violations(),
+            [format!(
+                "{name}: the {pattern} exchange pattern is not supported yet"
+            )],
+            "op {name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_registration_of_a_unary_op_and_a_streaming_one_is_refused_whole_by_the_streaming_one() {
+    let fixture = fixture_of(STREAMING_CONTRACT).await;
+
+    let refused = refused_with(
+        &fixture,
+        &[STREAMS_CREATE, STREAMING_OPS[0].0],
+        StreamsCapability::NotListed,
+    )
+    .expect_err("one op needs a capability the responder does not list");
+
+    assert_eq!(
+        refused.violations(),
+        [format!(
+            "{}: the REQUEST_STREAM exchange pattern needs the responder to list the streams capability",
+            STREAMING_OPS[0].0
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_unary_op_is_registered_whatever_the_responder_lists() {
+    let fixture = fixture_of(STREAMING_CONTRACT).await;
+
+    for streams in [StreamsCapability::NotListed, StreamsCapability::Listed] {
+        let accepted = refused_with(&fixture, &[STREAMS_CREATE], streams)
+            .expect("a unary op needs no capability");
+
+        assert_eq!(accepted.ops, vec![op(STREAMS_CREATE)], "{streams:?}");
+    }
 }

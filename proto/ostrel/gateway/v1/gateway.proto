@@ -64,13 +64,14 @@ message CallHeader {
   string target_group = 8;                           // TARGETED only
   map<string, string> metadata = 9;                  // allow-listed prefixes
   TraceContext trace = 10;
-  uint32 initial_credits = 11;                       // initial grant for responder → caller items (0 = policy window)
+  uint32 initial_credits = 11;                       // initial grant for responder → caller items, in items (0 = policy window_items; capped by it)
   string descriptor_hash = 12;                       // caller's compiled contract hash (diagnostics)
   string client_request_id = 13;                     // SDK-generated per logical call (logs)
   string type_name = 14;                             // fully-qualified request message type; if set, MUST match the op's
                                                      // request type (else REJECTED/INVALID_ARGUMENT)
+  uint64 initial_credit_bytes = 15;                  // initial grant for responder → caller items, in bytes (0 = policy window_bytes; capped by it)
 }
-message HalfClose {}
+message HalfClose { uint64 seq = 1; }                // seq of the END marker: one past the last item the caller sent on `up`
 message CancelCall { string reason = 1; }
 message Detach {}
 
@@ -193,7 +194,7 @@ message Failure { string detail = 1; string detail_code = 2; }
 message CancelAck {}
 message SessionItem { AttemptRef ref = 1; uint64 seq = 2; bytes payload = 3; }
 message SessionCredits { AttemptRef ref = 1; uint32 items = 2; uint64 bytes = 3; }
-message SessionHalfClose { AttemptRef ref = 1; }
+message SessionHalfClose { AttemptRef ref = 1; uint64 seq = 2; }   // seq of the END marker: one past the last item the sender sent on that channel
 message ReAuth { string access_token = 1; }
 // The responder grants no more credits and starts to close. The responder keeps running its handlers and reporting their results as
 // always. On a Session without drain_ack nothing answers Drain, and an invocation the node had claimed before it read Drain can still
@@ -250,7 +251,7 @@ message Invocation {
   Identity user = 12;                      // empty if no on-behalf-of identity
   string tenant = 13;
   string forwarded_token = 14;             // only if op has forward_token: true
-  uint32 initial_credits = 15;             // initial grant for responder → caller items
+  uint32 initial_credits = 15;             // initial grant for responder → caller items, in items
   google.protobuf.Timestamp lease_expires_at = 16;
   repeated string declared_errors = 17;
   google.protobuf.Duration progress_interval = 18;   // unset = no progress requirement
@@ -260,6 +261,7 @@ message Invocation {
   StreamLimits stream = 22;                          // streaming ops only
   string reg_id = 23;                                // the registration the attempt was claimed through
   google.protobuf.Duration time_left = 24;           // what the attempt has left when the node hands this frame to the connection; unset where the node could not read Backend time
+  uint64 initial_credit_bytes = 25;                  // initial grant for responder → caller items, in bytes
 }
 message StreamLimits { uint32 window_items = 1; uint64 window_bytes = 2; uint64 max_item_bytes = 3; uint64 max_items = 4; }
 message Identity { string id = 1; google.protobuf.Struct attributes = 2; map<string, string> labels = 3; }

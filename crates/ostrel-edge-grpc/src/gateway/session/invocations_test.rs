@@ -72,6 +72,7 @@ fn an_invocation_delivers_the_attempt_the_op_and_the_request_of_the_call_it_clai
             stream: None,
             reg_id: reg_id().to_string(),
             time_left: None,
+            initial_credit_bytes: 0,
         }
     );
 }

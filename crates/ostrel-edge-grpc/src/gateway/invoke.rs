@@ -4,6 +4,7 @@ use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::attachments::Attachment;
 use ostrel_core::call_log::CallLogContext;
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
 };
@@ -27,6 +28,7 @@ pub(crate) async fn serve(
     authenticated: AuthenticatedCaller,
     branches: BranchFrames,
     progress: ProgressFrames,
+    streams: StreamsCapability,
     mut frames: ClientFrames<InvokeClientFrame>,
 ) -> Result<FrameStream<InvokeServerFrame>, Status> {
     let header = first_header(&mut frames).await?;
@@ -38,6 +40,7 @@ pub(crate) async fn serve(
             &authenticated,
             header,
             (branches, progress),
+            streams,
             frames,
             &sink,
         )
@@ -87,14 +90,16 @@ async fn converse(
     authenticated: &AuthenticatedCaller,
     header: CallHeader,
     (branches, progress): (BranchFrames, ProgressFrames),
+    streams: StreamsCapability,
     frames: ClientFrames<InvokeClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
     let trace = header.trace.clone().unwrap_or_default();
-    let admitted = match (service.calls.admit)(admission(service, authenticated, header)).await {
-        Ok(admitted) => admitted,
-        Err(refused) => return sink.end_with(final_outcome(refused.outcome(), &[])).await,
-    };
+    let admitted =
+        match (service.calls.admit)(admission(service, authenticated, header, streams)).await {
+            Ok(admitted) => admitted,
+            Err(refused) => return sink.end_with(final_outcome(refused.outcome(), &[])).await,
+        };
     if sink
         .send(accepted(&admitted, service.keepalive_interval))
         .await
@@ -126,6 +131,7 @@ fn admission(
     service: &GatewayService,
     authenticated: &AuthenticatedCaller,
     header: CallHeader,
+    streams: StreamsCapability,
 ) -> AdmissionRequest {
     AdmissionRequest {
         op: header.op,
@@ -144,6 +150,7 @@ fn admission(
         },
         node_id: service.node_id,
         trace: header.trace.unwrap_or_default(),
+        streams,
     }
 }
 

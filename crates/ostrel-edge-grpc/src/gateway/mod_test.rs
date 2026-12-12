@@ -655,6 +655,43 @@ fn a_caller_is_sent_progress_only_if_a_capabilities_header_lists_it_whole() {
 }
 
 #[test]
+fn a_caller_lists_streams_only_if_a_capabilities_header_lists_it_whole() {
+    for (listed, expected) in [
+        (vec!["streams"], StreamsCapability::Listed),
+        (vec!["attach, streams"], StreamsCapability::Listed),
+        (vec!["attach", "streams"], StreamsCapability::Listed),
+        (vec!["attach,streams,progress"], StreamsCapability::Listed),
+        (vec!["stream"], StreamsCapability::NotListed),
+        (vec!["streamsx"], StreamsCapability::NotListed),
+        (vec!["Streams"], StreamsCapability::NotListed),
+        (vec!["progress", "broadcast"], StreamsCapability::NotListed),
+        (vec![""], StreamsCapability::NotListed),
+        (vec![], StreamsCapability::NotListed),
+    ] {
+        assert_eq!(
+            GatewayService::streams(&metadata_listing(&listed)),
+            expected,
+            "{listed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_header_whose_bytes_are_not_text_lists_no_streams() {
+    let mut headers = tonic::codegen::http::HeaderMap::new();
+    headers.append(
+        "ostrel-capabilities",
+        tonic::codegen::http::HeaderValue::from_bytes(&[0xff, 0xfe]).expect("a header value"),
+    );
+    let metadata = MetadataMap::from_headers(headers);
+
+    assert_eq!(
+        GatewayService::streams(&metadata),
+        StreamsCapability::NotListed
+    );
+}
+
+#[test]
 fn listing_progress_does_not_list_broadcast_and_the_other_way_round() {
     let progress = metadata_listing(&["progress"]);
     let broadcast = metadata_listing(&["broadcast"]);

@@ -10,6 +10,7 @@ pub mod call_authz;
 pub mod call_deadline;
 pub mod call_log;
 pub mod cancellation;
+pub mod capabilities;
 pub mod dispatch;
 pub mod jitter;
 pub mod metrics;

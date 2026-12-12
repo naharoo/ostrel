@@ -511,6 +511,7 @@ fn the_half_close_of_a_stream_needs_streaming_invocations() {
 
     let refusal = asked(Frame::HalfClose(SessionHalfClose {
         r#ref: Some(wire_attempt(&attempt)),
+        seq: 1,
     }))
     .expect_err("streams are not served yet");
 

@@ -51,6 +51,7 @@ use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolv
 use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::validate_request;
+use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
@@ -80,6 +81,8 @@ pub struct AdmissionRequest {
     /// The node that admits the call.
     pub node_id: NodeId,
     pub trace: TraceContext,
+    /// Whether the caller lists the `streams` capability.
+    pub streams: StreamsCapability,
 }
 
 /// A call the Backend admitted.
@@ -339,6 +342,8 @@ impl<'a> AdmissionPipeline<'a> {
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
         *resolved = Some(OpLabels::of(&op));
         check_listener_support(&op, &request.listener)?;
+        require_streams(request.streams, Party::Caller, op.exchange_pattern)
+            .map_err(Rejection::from)?;
         check_supported_semantics(&op.policy, op.exchange_pattern).map_err(Rejection::from)?;
         let payload = validate_request(
             &op.request_schema,

@@ -25,6 +25,7 @@ use ostrel_core::attachments::CallRefused;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::CancelReason;
 use ostrel_core::cancellation::CancelResult;
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::responders::{SessionRegistrations, SessionToken};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};
@@ -266,6 +267,7 @@ async fn admitting_a_call_of_an_op_no_contract_declares_is_refused() {
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     })
     .await;
 

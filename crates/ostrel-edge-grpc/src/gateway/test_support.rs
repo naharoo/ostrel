@@ -26,6 +26,7 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::{
     CallMove, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
 };
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity,
@@ -493,7 +494,11 @@ pub(crate) struct Asked {
     pub(crate) named: usize,
     pub(crate) token_renewals: Vec<String>,
     pub(crate) registered: Vec<RegistrationRequest>,
+    /// What the Session the node registered through listed of `streams`, at each registration, in order.
+    pub(crate) registered_streams: Vec<StreamsCapability>,
     pub(crate) resumed: Vec<ResumeRequest>,
+    /// What the Session the node resumed listed of `streams`, at each resume, in order.
+    pub(crate) resumed_streams: Vec<StreamsCapability>,
     pub(crate) deregistered: Vec<RegId>,
     pub(crate) renewed: usize,
     /// The credits each registration of the Session advertised at each renewal, in order.
@@ -1108,6 +1113,9 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().registered.push(request);
+                node.asked()
+                    .registered_streams
+                    .push(session.registrations.streams());
                 let answer = node
                     .programmed()
                     .registers
@@ -1128,6 +1136,9 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().resumed.push(request);
+                node.asked()
+                    .resumed_streams
+                    .push(session.registrations.streams());
                 let answer = node
                     .programmed()
                     .resumes
