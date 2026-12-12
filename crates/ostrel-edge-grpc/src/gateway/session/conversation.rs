@@ -409,6 +409,9 @@ async fn answer_frame(
             Step::Go(session)
         }
         Ok(Asked::ReAuth(token)) => reauth(service, session, token, stance, sink).await,
+        Ok(
+            Asked::StreamItem { .. } | Asked::StreamHalfClose { .. } | Asked::StreamCredits { .. },
+        ) => Step::Go(session),
     }
 }
 

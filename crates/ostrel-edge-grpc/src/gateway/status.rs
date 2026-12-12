@@ -27,6 +27,11 @@ pub enum ProtocolViolation {
     FrameAfterAccepted,
     /// An item, a credit grant or a half-close for a direction the call's exchange pattern does not have.
     StreamFrameNotTaken,
+    /// An item, a credit grant or a half-close of a Responder for an attempt that is no stream of its Session.
+    NotAStreamOfTheSession,
+    /// An item, a credit grant or a half-close of a Responder for a direction the call's exchange pattern does
+    /// not have.
+    StreamFrameNotServed,
     NotACallId(IdError),
     ReasonNotAReason(CancelReasonError),
     NoSelector,
@@ -99,6 +104,12 @@ impl fmt::Display for ProtocolViolation {
             ),
             Self::StreamFrameNotTaken => f.write_str(
                 "the exchange pattern of the call takes no such item, credit or half-close frame from its caller",
+            ),
+            Self::NotAStreamOfTheSession => {
+                f.write_str("a stream frame names an attempt that is not a stream this Session holds")
+            }
+            Self::StreamFrameNotServed => f.write_str(
+                "the exchange pattern of the call takes no such item, credit or half-close frame from its responder",
             ),
             Self::NotACallId(error) => write!(f, "the frame names no call: {error}"),
             Self::NoSelector => f.write_str("the cancel request names no call"),

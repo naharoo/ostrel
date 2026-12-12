@@ -20,6 +20,16 @@ use crate::gateway::session::use_cases::Session;
 /// the transport's flow control.
 pub(crate) const STEPS_IN_FLIGHT: usize = 16;
 
+/// The most steps of stream frames one Session has in flight at once, beside [`STEPS_IN_FLIGHT`]: a slow stream
+/// holds at most these, and never a slot a result, a claim or a heartbeat needs.
+#[expect(dead_code, reason = "the steps of stream frames use it next")]
+pub(crate) const STREAM_STEPS_IN_FLIGHT: usize = 4;
+
+/// The most frames of one attempt's stream that wait at the Session for a step ahead of them to end. At the bound
+/// the Session reads no further frame.
+#[expect(dead_code, reason = "the steps of stream frames use it next")]
+pub(crate) const STREAM_FRAMES_PARKED: usize = 32;
+
 /// Which claims the Session may begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Claims {

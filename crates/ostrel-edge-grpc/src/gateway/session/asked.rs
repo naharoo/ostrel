@@ -34,6 +34,23 @@ pub enum Asked {
         result: ReportedResult,
     },
     ReAuth(String),
+    /// An item the responder sends the caller of `attempt`, numbered `seq`.
+    StreamItem {
+        attempt: AttemptRef,
+        seq: u64,
+        payload: Vec<u8>,
+    },
+    /// The end of the items the responder sends the caller of `attempt`, numbered `seq`.
+    StreamHalfClose {
+        attempt: AttemptRef,
+        seq: u64,
+    },
+    /// The credits the responder grants the caller of `attempt` for the items it sends.
+    StreamCredits {
+        attempt: AttemptRef,
+        items: u32,
+        bytes: u64,
+    },
     /// The responder is shutting down and takes no further invocation.
     Drain,
 }
