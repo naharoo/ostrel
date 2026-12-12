@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
 use ostrel_proto::ostrel::gateway::v1::{
-    CancelAck, CancelCall, Detach, Executed, Outcome, OutcomeCode, Result as WireResult,
-    SessionClientFrame, invoke_client_frame, invoke_server_frame, result as wire_result,
-    session_client_frame, session_server_frame,
+    CancelAck, CancelCall, Credits, Detach, Executed, Outcome, OutcomeCode, Result as WireResult,
+    SessionClientFrame, SessionCredits, invoke_client_frame, invoke_server_frame,
+    result as wire_result, session_client_frame, session_server_frame,
 };
 
 use ostrel_core::armed_waits::STREAM_DRAIN_GRACE_LABEL;
@@ -19,7 +19,7 @@ use crate::stream_invocation::item;
 use crate::stream_items::{
     Placement, Stream, open_stream_idling, open_stream_stopping, open_stream_with,
 };
-use crate::support::{Test, triple};
+use crate::support::{Test, advance_clock_through_a_reaper_pass, triple};
 
 /// How long the ops of these scenarios may take no item before their stream ends.
 const IDLE_TIMEOUT: &str = "10s";
@@ -581,12 +581,10 @@ async fn a_responder_that_sends_more_items_than_the_op_allows_has_its_call_faile
         if seq < 10 {
             stream.caller_reads_an_item().await?;
             stream
-                .caller_sends(invoke_client_frame::Frame::Credits(
-                    ostrel_proto::ostrel::gateway::v1::Credits {
-                        items: 1,
-                        bytes: 64,
-                    },
-                ))
+                .caller_sends(invoke_client_frame::Frame::Credits(Credits {
+                    items: 1,
+                    bytes: 64,
+                }))
                 .await?;
         }
     }
@@ -600,4 +598,264 @@ async fn a_responder_that_sends_more_items_than_the_op_allows_has_its_call_faile
         (OutcomeCode::ResponderFailed, "MAX_ITEMS")
     );
     Ok(())
+}
+
+/// What the Backend holds of the outcome a call is about to end with, which stays empty until the end of a
+/// stream stops its attempt.
+async fn pending_outcome(stream: &Stream) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(stream
+        .cluster
+        .redis
+        .call_field(&stream.call_id.to_string(), "br::pending")
+        .await?)
+}
+
+const ONE_SECOND: Duration = Duration::from_secs(1);
+
+/// The move of the clock that leaves a stream one second short of its idle timeout.
+const A_SECOND_SHORT_OF_THE_IDLE_TIMEOUT: Duration = Duration::from_secs(9);
+
+async fn an_idle_stream_ends_at_its_idle_timeout_and_not_before(placement: Placement) -> Test {
+    let mut stream = open_stream_idling(CHAT, placement, (2, 100), Some(IDLE_TIMEOUT)).await?;
+    stream.until_both_watch().await?;
+    let nodes: Vec<usize> = (0..placement.nodes()).collect();
+
+    advance_clock_through_a_reaper_pass(
+        &stream.cluster,
+        ExpiryKind::StreamIdle,
+        &nodes,
+        A_SECOND_SHORT_OF_THE_IDLE_TIMEOUT,
+    )
+    .await?;
+    let pending_before = pending_outcome(&stream).await?;
+    stream
+        .caller_sends(invoke_client_frame::Frame::Credits(Credits {
+            items: 1,
+            bytes: 10,
+        }))
+        .await?;
+    let alive = next_frame(&mut stream.session).await?;
+    let reaper_interval = stream.cluster.timing().reaper_interval;
+    advance_clock_through_a_reaper_pass(
+        &stream.cluster,
+        ExpiryKind::StreamIdle,
+        &nodes,
+        ONE_SECOND + reaper_interval,
+    )
+    .await?;
+    let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+    stream.session.send(cancel_ack(&stream)).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(
+        pending_before, "",
+        "a second before its idle timeout nothing stopped the stream"
+    );
+    assert_eq!(
+        alive,
+        session_server_frame::Frame::StreamCredits(SessionCredits {
+            r#ref: Some(stream.attempt.clone()),
+            items: 1,
+            bytes: 10
+        }),
+        "the Responder was sent the credits the caller granted before the stop, so the stream had not ended"
+    );
+    assert_eq!(reason, "IDLE_TIMEOUT");
+    assert_eq!(
+        (end.code(), end.detail_code.as_str()),
+        (OutcomeCode::DeadlineExceeded, "IDLE_TIMEOUT")
+    );
+    assert_eq!(
+        triple(&outcome),
+        (
+            OutcomeCode::DeadlineExceeded,
+            Executed::Unknown,
+            "IDLE_TIMEOUT"
+        )
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_stream_ends_at_its_idle_timeout_and_not_before_on_one_node() -> Test {
+    Box::pin(an_idle_stream_ends_at_its_idle_timeout_and_not_before(
+        Placement::OneNode,
+    ))
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_stream_ends_at_its_idle_timeout_and_not_before_across_two_nodes() -> Test {
+    Box::pin(an_idle_stream_ends_at_its_idle_timeout_and_not_before(
+        Placement::TwoNodes,
+    ))
+    .await
+}
+
+/// The part of the grace of a draining node that a move of the clock leaves one millisecond short of it.
+const A_MILLISECOND_SHORT_OF_THE_GRACE: Duration =
+    STREAM_DRAIN_GRACE.saturating_sub(Duration::from_millis(1));
+
+async fn a_draining_node_ends_its_streams_at_the_grace_and_not_before(draining: Draining) -> Test {
+    let mut stream = open_stream_idling(CHAT, Placement::TwoNodes, (0, 0), None).await?;
+    stream.until_both_watch().await?;
+    let node = match draining {
+        Draining::TheCallersNode => stream.caller_node,
+        Draining::TheRespondersNode => stream.responder_node,
+    };
+
+    stream.cluster.node(node).terminate()?;
+    stream
+        .cluster
+        .until_asleep(node, STREAM_DRAIN_GRACE_LABEL)
+        .await?;
+    stream.responder_item(1, "in the grace").await?;
+    let first = stream.caller_reads_an_item().await?;
+    stream
+        .cluster
+        .advance_clock(A_MILLISECOND_SHORT_OF_THE_GRACE)
+        .await?;
+    stream
+        .responder_item(2, "a millisecond short of the end")
+        .await?;
+    let second = stream.caller_reads_an_item().await?;
+    let pending_before = pending_outcome(&stream).await?;
+    stream
+        .cluster
+        .advance_clock(STREAM_DRAIN_GRACE - A_MILLISECOND_SHORT_OF_THE_GRACE)
+        .await?;
+    let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+    stream.session.send(cancel_ack(&stream)).await?;
+    let outcome = stream.caller_is_told_the_call_ended().await?;
+
+    assert_eq!(
+        (first, second),
+        (
+            (1, item("in the grace")),
+            (2, item("a millisecond short of the end"))
+        ),
+        "the items written until the grace ends are delivered, so the stream had not ended"
+    );
+    assert_eq!(
+        pending_before, "",
+        "a millisecond before the end of the grace nothing stopped the stream"
+    );
+    assert_eq!(reason, "STREAM_INTERRUPTED");
+    assert_eq!(
+        (end.code(), end.detail_code.as_str()),
+        (OutcomeCode::StreamInterrupted, "")
+    );
+    assert_eq!(
+        triple(&outcome),
+        (OutcomeCode::StreamInterrupted, Executed::Unknown, "")
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_callers_node_ends_its_streams_at_the_grace_and_not_before() -> Test {
+    Box::pin(a_draining_node_ends_its_streams_at_the_grace_and_not_before(Draining::TheCallersNode))
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_responders_node_ends_its_streams_at_the_grace_and_not_before() -> Test {
+    Box::pin(
+        a_draining_node_ends_its_streams_at_the_grace_and_not_before(Draining::TheRespondersNode),
+    )
+    .await
+}
+
+/// Which node of a stream is killed.
+#[derive(Clone, Copy)]
+enum Lost {
+    TheCallersNode,
+    TheRespondersNode,
+}
+
+async fn a_stream_whose_node_is_lost_is_interrupted_when_its_lease_ends_and_not_before(
+    lost: Lost,
+) -> Test {
+    let mut stream =
+        open_stream_stopping(CHAT, Placement::TwoNodes, (0, 0), None, Some(STOP_GRACE)).await?;
+    stream.until_both_watch().await?;
+    let (dying, surviving) = match lost {
+        Lost::TheCallersNode => (stream.caller_node, stream.responder_node),
+        Lost::TheRespondersNode => (stream.responder_node, stream.caller_node),
+    };
+
+    stream
+        .cluster
+        .nodes
+        .get_mut(dying)
+        .ok_or("the lost node is no node")?
+        .kill()
+        .await?;
+    advance_clock_through_a_reaper_pass(
+        &stream.cluster,
+        ExpiryKind::NodeLease,
+        &[surviving],
+        ostrel_core::node_lease::LEASE_TTL - ONE_SECOND,
+    )
+    .await?;
+    let pending_before = pending_outcome(&stream).await?;
+    let reaper_interval = stream.cluster.timing().reaper_interval;
+    advance_clock_through_a_reaper_pass(
+        &stream.cluster,
+        ExpiryKind::NodeLease,
+        &[surviving],
+        ONE_SECOND + reaper_interval,
+    )
+    .await?;
+    let pending_after = pending_outcome(&stream).await?;
+
+    assert_eq!(
+        pending_before, "",
+        "a second before its lease ends the lost node still holds its streams"
+    );
+    assert!(
+        pending_after.contains("STREAM_INTERRUPTED"),
+        "a lease and a reaper interval after the loss the stream is interrupted: {pending_after:?}"
+    );
+    match lost {
+        Lost::TheCallersNode => {
+            let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
+            assert_eq!(reason, "STREAM_INTERRUPTED");
+            assert_eq!(
+                (end.code(), end.detail_code.as_str()),
+                (OutcomeCode::StreamInterrupted, "")
+            );
+        }
+        Lost::TheRespondersNode => {
+            until_the_stop_grace_ends_the_call(&stream).await?;
+            let outcome = stream.caller_is_told_the_call_ended().await?;
+            assert_eq!(
+                triple(&outcome),
+                (OutcomeCode::StreamInterrupted, Executed::Unknown, "")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_whose_callers_node_is_lost_is_interrupted_when_its_lease_ends_and_not_before()
+-> Test {
+    Box::pin(
+        a_stream_whose_node_is_lost_is_interrupted_when_its_lease_ends_and_not_before(
+            Lost::TheCallersNode,
+        ),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_whose_responders_node_is_lost_is_interrupted_when_its_lease_ends_and_not_before()
+-> Test {
+    Box::pin(
+        a_stream_whose_node_is_lost_is_interrupted_when_its_lease_ends_and_not_before(
+            Lost::TheRespondersNode,
+        ),
+    )
+    .await
 }

@@ -3,7 +3,8 @@
 use std::error::Error;
 use std::time::Duration;
 
-use ostrel_core::armed_waits::RETRY_TIMER_KIND;
+use ostrel_backend::types::ExpiryKind;
+use ostrel_core::armed_waits::{RETRY_TIMER_KIND, reaper_label};
 use ostrel_core::dispatch::retry_timers::RETRY_TIMER_GRACE;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ConfigOptions, RetrySpec};
@@ -707,10 +708,7 @@ pub(crate) const PAST_THE_FIRST_BACKOFF: Duration = FIRST_BACKOFF.saturating_add
 /// that finds it asleep. The reaper has no grace, so [`FIRST_BACKOFF`], the longest first backoff, reaches it.
 pub(crate) async fn until_the_retry_reapers_sleep(cluster: &Cluster) -> Result<(), Box<dyn Error>> {
     cluster
-        .until_every_node_asleep(
-            &ostrel_core::armed_waits::reaper_label(ostrel_backend::types::ExpiryKind::RetryDue)
-                .to_string(),
-        )
+        .until_every_node_asleep(&reaper_label(ExpiryKind::RetryDue).to_string())
         .await?;
     Ok(())
 }
@@ -724,6 +722,27 @@ pub(crate) async fn until_the_retry_timers_sleep(cluster: &Cluster) -> Result<()
         .await?;
     Ok(())
 }
+/// Moves the clock by `by`, with the heartbeats of the nodes it leaves alive renewing their leases, and answers
+/// once the reaper of `kind` of every node in `nodes` was woken by the move, passed and read the clock again: a
+/// scenario that then reads that nothing ended read it after the reaper had its chance to end it.
+pub(crate) async fn advance_clock_through_a_reaper_pass(
+    cluster: &Cluster,
+    kind: ExpiryKind,
+    nodes: &[usize],
+    by: Duration,
+) -> Test {
+    let label = reaper_label(kind).to_string();
+    let mut asleep = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        asleep.push(cluster.until_asleep(*node, &label).await?);
+    }
+    cluster.advance_clock_past_a_node_lease(by).await?;
+    for (node, after) in nodes.iter().zip(asleep) {
+        cluster.until_asleep_after(*node, &label, after).await?;
+    }
+    Ok(())
+}
+
 /// How long an attempt lease of a [`retrying`] cluster lasts on its manual clock.
 pub(crate) const LEASE_TTL: Duration = Duration::from_mins(15);
 /// `options` with tokens that no jump of the manual clock reaches, for a scenario that moves the clock by a lease.

@@ -584,3 +584,77 @@ async fn an_item_of_a_responder_reaches_its_caller_by_the_poll_when_the_notifica
     assert_eq!(polled, (1, item("polled")));
     Ok(())
 }
+
+/// A Responder whose node reads nothing of `up` is the slowest consumer there is: the items its caller sent stay
+/// in the Backend, and the Backend takes no more than the window the Responder granted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_consumer_that_reads_nothing_bounds_what_the_backend_holds_to_the_window() -> Test {
+    let mut options = on_a_manual_clock(2);
+    options.extra.interference = true;
+    let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
+    let contract: Contract = streaming_billing()?.with_op_options("Invoices", "Upload", windowed)?;
+    let pushed = cluster
+        .push_everywhere(0, BILLING_PACKAGE, &contract.descriptor_set)
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    let responder: RawClient = cluster.raw_client(1).await?;
+    let _session = serving(&responder, &contract, UPLOAD).await?;
+    let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+    let launch = cluster
+        .nodes
+        .get(1)
+        .ok_or("the node of the Responder is no node")?
+        .launch_token()
+        .to_owned();
+    interventions.hold(&launch, "read")?;
+    let caller: RawClient = cluster.raw_client(0).await?;
+    let mut call = caller.invoke_listing(CALLER_WITH_STREAMS);
+    call.send(header_frame(call_header(UPLOAD, item("one"))))
+        .await?;
+    let call_id = accepted_call_id(&mut call).await?;
+
+    for seq in 2..=u64::from(WINDOW_ITEMS) {
+        call.send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Item(Item {
+                seq,
+                payload: item("within the window"),
+            })),
+        })
+        .await?;
+    }
+    call.send(InvokeClientFrame {
+        frame: Some(invoke_client_frame::Frame::Item(Item {
+            seq: u64::from(WINDOW_ITEMS) + 1,
+            payload: item("beyond the window"),
+        })),
+    })
+    .await?;
+    let refused = loop {
+        match call.next(GRACE).await {
+            Err(RawError::Status(status)) => break (status.code(), status.message().to_owned()),
+            Err(other) => return Err(other.into()),
+            Ok(Some(_other_frame)) => {}
+            Ok(None) => return Err("the call ended without a status".into()),
+        }
+    };
+
+    let id = call_id.to_string();
+    assert_eq!(
+        refused,
+        (
+            tonic::Code::ResourceExhausted,
+            "an item was sent beyond the credit granted".to_owned()
+        )
+    );
+    assert_eq!(
+        cluster.redis.stream_entries(&id, "up").await?,
+        u64::from(WINDOW_ITEMS),
+        "the channel holds the window and not the item beyond it"
+    );
+    assert_eq!(
+        cluster.redis.call_field(&id, "s:up:last").await?,
+        WINDOW_ITEMS.to_string(),
+        "the last item the Backend took is the last of the window"
+    );
+    Ok(())
+}

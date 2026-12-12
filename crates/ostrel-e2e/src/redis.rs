@@ -341,6 +341,35 @@ impl Redis {
         Ok(branch_record(&state, &attempt))
     }
 
+    /// The text of `field` in the hash of the call `call_id` as the Backend holds it now: empty where the call or
+    /// the field is absent.
+    pub async fn call_field(&self, call_id: &str, field: &str) -> Result<String, RedisUnavailable> {
+        let keys = self.keys(&format!("*call:{call_id}")).await?;
+        let [call] = keys.as_slice() else {
+            return Ok(String::new());
+        };
+        Ok(self.hget_text(call, field).await?.trim().to_owned())
+    }
+
+    /// How many entries the channel `direction` (`up` or `down`) of the call `call_id` holds now: zero for a
+    /// channel that holds none.
+    pub async fn stream_entries(
+        &self,
+        call_id: &str,
+        direction: &str,
+    ) -> Result<u64, RedisUnavailable> {
+        let keys = self.keys(&format!("*call:{call_id}:s:{direction}")).await?;
+        let [channel] = keys.as_slice() else {
+            return Ok(0);
+        };
+        let mut counted = self
+            .container
+            .exec(ExecCommand::new([self.server.cli(), "XLEN", channel]))
+            .await?;
+        let stdout = counted.stdout_to_vec().await?;
+        Ok(parse_number(&String::from_utf8_lossy(&stdout)).unwrap_or(0))
+    }
+
     async fn hget_text(&self, key: &str, field: &str) -> Result<String, RedisUnavailable> {
         let mut read = self
             .container
