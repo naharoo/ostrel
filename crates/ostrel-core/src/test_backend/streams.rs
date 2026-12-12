@@ -291,10 +291,12 @@ pub(super) fn resolve_end_of(
     resolve: &Resolve,
     now: Ts,
 ) -> Option<Result<Transition>> {
-    let end = match resolve.reason {
-        ResolveReason::StreamIdle => End::Idle,
-        ResolveReason::StreamInterrupted => End::Interrupted,
-        _ => return None,
+    let end = if matches!(resolve.reason, ResolveReason::StreamIdle) {
+        End::Idle
+    } else if matches!(resolve.reason, ResolveReason::StreamInterrupted) {
+        End::Interrupted
+    } else {
+        return None;
     };
     let (ResolveTarget::Call(call_id), Next::Final) = (&resolve.target, &resolve.next) else {
         return None;
