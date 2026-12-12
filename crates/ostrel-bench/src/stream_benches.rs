@@ -124,7 +124,11 @@ pub(crate) async fn streams(rig: &Rig) -> Result<Vec<Row>, BenchError> {
     while let Some(answer) = next(&mut answers).await {
         answer?;
     }
-    let one_in_flight = summarize("channel: one item sent and answered, 1 in flight", &trips, None)?;
+    let one_in_flight = summarize(
+        "channel: one item sent and answered, 1 in flight",
+        &trips,
+        None,
+    )?;
 
     Ok(vec![request_stream, stream_request, channel, one_in_flight])
 }

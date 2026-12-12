@@ -252,7 +252,8 @@ async fn measure(
         )?;
     }
     let mut responder = if matches!(name, "streams" | "stream-window") {
-        rig.feed_responder("bench", benches::RESPONDER_CAPACITY).await?
+        rig.feed_responder("bench", benches::RESPONDER_CAPACITY)
+            .await?
     } else {
         rig.responder("bench", benches::RESPONDER_CAPACITY).await?
     };

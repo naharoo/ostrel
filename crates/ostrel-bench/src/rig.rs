@@ -362,7 +362,9 @@ impl Rig {
     /// The resident memory of the node now.
     pub(crate) fn node_resident_bytes(&self) -> Result<u64, BenchError> {
         let status = std::fs::read_to_string(format!("/proc/{}/status", self.node_pid()?))?;
-        Ok(ostrel_bench::connections::resident_bytes_of_status(&status)?)
+        Ok(ostrel_bench::connections::resident_bytes_of_status(
+            &status,
+        )?)
     }
 }
 
