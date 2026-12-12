@@ -141,7 +141,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
         // node/reaper-produced outcomes, each with core-computed Next:
         // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, QueueReselected{group, queue_expires_at}, WaitExpired, Deadline,
-        //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, Fail{outcome}}
+        //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, StreamViolated{outcome}, Fail{outcome}}
         //   Fail of an attempt no responder has claimed targets the call and the attempt number the failing party read
         //   (ResolveTarget::Unclaimed): applied only to the current attempt of an ADMITTED, WAITING or BACKOFF call while
         //   Backend time is before its deadline, and for a WAITING call once Backend time has reached its `wait_until`,
