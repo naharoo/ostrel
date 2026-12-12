@@ -349,3 +349,72 @@ async fn a_resolve_the_backend_failed_stops_the_interruption_with_the_failure() 
     );
     assert_eq!(fixture.backend.pending_outcome_of(&fixture.call_id), None);
 }
+
+const GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const A_MICROSECOND: std::time::Duration = std::time::Duration::from_micros(1);
+
+#[tokio::test(start_paused = true)]
+async fn the_streams_of_a_draining_node_are_interrupted_when_their_grace_ends_and_not_before() {
+    let fixture = CallFixture::running_stream(CallSettings::default()).await;
+    let local = crate::test_support::local_clock();
+    fixture.backend.take_calls();
+    let draining = interrupt_streams_after(&fixture.backend, &*local, &fixture.node_id, GRACE);
+    let scenario = async {
+        crate::test_support::until_waiting_on(&local, "the grace").await;
+        local
+            .advance(GRACE.checked_sub(A_MICROSECOND).expect("longer"))
+            .expect("in range");
+        assert_eq!(local.sleepers(), 1, "the grace is still waiting, unwoken");
+        let early = fixture.backend.take_calls();
+        let still_running = fixture.backend.pending_outcome_of(&fixture.call_id);
+        local.advance(A_MICROSECOND).expect("in range");
+        (early, still_running)
+    };
+
+    let (interrupted, (early, pending_early)) = tokio::join!(draining, scenario);
+
+    assert_eq!(
+        early,
+        Vec::<FakeCall>::new(),
+        "nothing asked a microsecond short of the grace"
+    );
+    assert_eq!(pending_early, None);
+    assert_eq!(
+        interrupted.expect("the streams are interrupted"),
+        Interrupted {
+            applied: 1,
+            stale: 0
+        }
+    );
+    assert_eq!(
+        fixture.backend.pending_outcome_of(&fixture.call_id),
+        Some(ended_with(
+            fixture.call_id,
+            OutcomeCode::StreamInterrupted,
+            "",
+            Executed::Unknown,
+            1
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_with_no_streams_interrupts_none_when_its_grace_ends() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let local = crate::test_support::local_clock();
+    let draining = interrupt_streams_after(&fixture.backend, &*local, &fixture.node_id, GRACE);
+    let scenario = async {
+        crate::test_support::until_waiting_on(&local, "the grace").await;
+        local.advance(GRACE).expect("in range");
+    };
+
+    let (interrupted, ()) = tokio::join!(draining, scenario);
+
+    assert_eq!(
+        interrupted.expect("nothing to interrupt"),
+        Interrupted {
+            applied: 0,
+            stale: 0
+        }
+    );
+}

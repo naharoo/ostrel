@@ -64,6 +64,22 @@ pub async fn interrupt_streams_of(
     Ok(interrupted)
 }
 
+/// What a draining node does about the streams it holds: it gives them `grace` on `clock`, which is what lets
+/// the items in flight flush, and then ends every one with `STREAM_INTERRUPTED`. A failure is the Backend's to
+/// repeat: the node's lease is given up when its drain ends, which makes the `NodeLease` entry due at once for
+/// the other nodes, and their handler interrupts what this one could not.
+pub async fn interrupt_streams_after(
+    _backend: &dyn Backend,
+    _clock: &dyn ostrel_backend::Clock,
+    _node_id: &NodeId,
+    _grace: std::time::Duration,
+) -> Result<Interrupted, BackendError> {
+    Ok(Interrupted {
+        applied: 0,
+        stale: 0,
+    })
+}
+
 async fn end_stream(
     backend: &dyn Backend,
     reason: ResolveReason,

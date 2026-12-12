@@ -196,7 +196,10 @@ fn drains(grace: ConfigDuration, drain_timeout: ConfigDuration) -> ClusterConfig
 
 #[test]
 fn a_stream_drain_grace_just_under_the_drain_timeout_passes() {
-    let config = drains(ConfigDuration::from_millis(29_999), ConfigDuration::from_secs(30));
+    let config = drains(
+        ConfigDuration::from_millis(29_999),
+        ConfigDuration::from_secs(30),
+    );
     assert_eq!(violations(&config), []);
 }
 
