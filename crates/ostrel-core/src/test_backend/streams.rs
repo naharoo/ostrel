@@ -80,7 +80,8 @@ fn served(state: &FakeState, stream: &StreamRef) -> Result<Served> {
         .as_ref()
         .and_then(|policy| policy.stream.as_ref())
         .map(|stream| Duration::from_millis(stream.idle_timeout_ms))
-        .filter(|idle_timeout| !idle_timeout.is_zero());
+        .filter(|idle_timeout| !idle_timeout.is_zero())
+        .filter(|_idle_timeout| stored.state == CallState::Running);
     Ok(Served {
         ended: stored.state.is_terminal(),
         idle_timeout,

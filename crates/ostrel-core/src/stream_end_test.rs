@@ -85,34 +85,37 @@ fn claim_the_idle_entry(fixture: &CallFixture) -> (ExpiryId, ClaimId) {
 }
 
 #[tokio::test]
-async fn an_idle_stream_nobody_claimed_completes_at_once_without_executing() {
+async fn a_stream_nobody_claimed_is_not_idle_however_long_it_waits() {
     let fixture = CallFixture::admitted_stream(CallSettings::default()).await;
     take_an_item(&fixture).await;
-    let (entry, claim) = claim_the_idle_entry(&fixture);
+    fixture
+        .clock
+        .advance(IDLE_TIMEOUT * 2)
+        .expect("the test clock stays in range");
+    assert_eq!(
+        fixture
+            .backend
+            .expiry_entry(ExpiryKind::StreamIdle, &idle_subject(&fixture)),
+        None,
+        "an item taken before the claim armed no idle entry"
+    );
+    let entry = ExpiryId::try_from("an-entry").expect("the test entry id is not empty");
     fixture.backend.take_calls();
 
-    let ended = stream_idle_due(&fixture.backend, &entry, &claim, fixture.call_id)
-        .await
-        .expect("the idle end is handled");
+    let ended = stream_idle_due(
+        &fixture.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        fixture.call_id,
+    )
+    .await
+    .expect("the idle end is handled");
 
-    assert_eq!(ended, StreamEnded::Applied);
+    assert_eq!(ended, StreamEnded::Stale);
     assert_eq!(
-        fixture.backend.take_calls(),
-        vec![FakeCall::Resolve(end_of(
-            ResolveReason::StreamIdle,
-            fixture.call_id
-        ))],
-        "the transition removes the entry, so nothing is acknowledged"
-    );
-    assert_eq!(
-        fixture.backend.outcome_of(&fixture.call_id),
-        Some(ended_with(
-            fixture.call_id,
-            OutcomeCode::DeadlineExceeded,
-            "IDLE_TIMEOUT",
-            Executed::No,
-            0
-        ))
+        fixture.backend.state_of(&fixture.call_id),
+        Some(CallState::Admitted),
+        "the call still waits for its Responder"
     );
 }
 

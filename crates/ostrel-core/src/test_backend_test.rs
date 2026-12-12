@@ -7158,8 +7158,55 @@ async fn the_fake_refuses_a_call_it_does_not_hold_or_that_has_not_the_channel_as
 }
 
 #[tokio::test]
-async fn the_fake_moves_the_idle_entry_with_each_item_and_drops_it_and_the_channels_with_the_call()
-{
+async fn the_fake_moves_the_idle_entry_of_a_claimed_call_with_each_item() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    let up = channel(&call, StreamDirection::Up);
+    let subject = ExpirySubject::Call(call.call_id);
+    backend.grant(&up, 3, 10).await.unwrap();
+    assert_eq!(backend.expiry_entry(ExpiryKind::StreamIdle, &subject), None);
+
+    backend.append(&up, text_item(1, "a")).await.unwrap();
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::StreamIdle, &subject),
+        None,
+        "an item taken before any responder claimed the call arms no idle entry"
+    );
+    let session = session_id();
+    let responder = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(responder.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+    backend
+        .claim_invocations(claim(responder.reg_id, &session, "c-idle", 4))
+        .await
+        .unwrap();
+    backend.append(&up, text_item(2, "b")).await.unwrap();
+    let first = backend
+        .expiry_entry(ExpiryKind::StreamIdle, &subject)
+        .unwrap()
+        .1;
+    clock.advance(Duration::from_secs(10)).unwrap();
+    backend.append(&up, text_item(3, "c")).await.unwrap();
+    let second = backend
+        .expiry_entry(ExpiryKind::StreamIdle, &subject)
+        .unwrap()
+        .1;
+
+    assert_eq!(
+        second.unix_micros() - first.unix_micros(),
+        10_000_000,
+        "an item moves the entry to now and the idle timeout"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_takes_items_of_a_call_nobody_claimed_with_no_idle_entry_and_drops_the_channels_with_the_call()
+ {
     let clock = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&clock));
     let call = streaming_call();
@@ -7170,26 +7217,17 @@ async fn the_fake_moves_the_idle_entry_with_each_item_and_drops_it_and_the_chann
     assert_eq!(backend.expiry_entry(ExpiryKind::StreamIdle, &subject), None);
 
     backend.append(&up, text_item(1, "a")).await.unwrap();
-    let first = backend
-        .expiry_entry(ExpiryKind::StreamIdle, &subject)
-        .unwrap()
-        .1;
-    clock.advance(Duration::from_secs(10)).unwrap();
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::StreamIdle, &subject),
+        None,
+        "an item taken before any responder claimed the call arms no idle entry"
+    );
     backend.append(&up, text_item(2, "b")).await.unwrap();
-    let second = backend
-        .expiry_entry(ExpiryKind::StreamIdle, &subject)
-        .unwrap()
-        .1;
     backend
         .cancel(CallSelector::CallId(call.call_id), cancel_request())
         .await
         .unwrap();
 
-    assert_eq!(
-        second.unix_micros() - first.unix_micros(),
-        10_000_000,
-        "an item moves the entry to now and the idle timeout"
-    );
     assert_eq!(backend.expiry_entry(ExpiryKind::StreamIdle, &subject), None);
     assert_eq!(
         backend.append(&up, text_item(3, "c")).await.unwrap(),
@@ -7295,37 +7333,21 @@ async fn streaming_call_with_an_item(backend: &FakeBackend) -> NewCall {
 }
 
 #[tokio::test]
-async fn the_fake_ends_an_idle_stream_with_no_attempt_at_once_and_only_once_its_entry_is_due() {
+async fn the_fake_leaves_a_stream_nobody_claimed_alone_when_it_is_told_it_is_idle() {
     let clock = backend_clock();
     let backend = FakeBackend::new(Arc::clone(&clock));
     let call = streaming_call_with_an_item(&backend).await;
-    let idle = || stream_end_of(ResolveReason::StreamIdle, &call);
+    clock.advance(Duration::from_secs(60)).unwrap();
 
-    clock.advance(Duration::from_secs(29)).unwrap();
     assert_eq!(
-        backend.resolve(idle()).await.unwrap(),
+        backend
+            .resolve(stream_end_of(ResolveReason::StreamIdle, &call))
+            .await
+            .unwrap(),
         Transition::Stale,
-        "one second before the entry"
+        "an item taken while the call waited armed no idle entry"
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
-
-    clock.advance(Duration::from_secs(1)).unwrap();
-    assert!(matches!(
-        backend.resolve(idle()).await.unwrap(),
-        Transition::Applied(_)
-    ));
-    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
-    assert_eq!(
-        backend.outcome_of(&call.call_id),
-        Some(stream_outcome(
-            &call,
-            OutcomeCode::DeadlineExceeded,
-            "IDLE_TIMEOUT",
-            Executed::No,
-            0
-        ))
-    );
-    assert_eq!(backend.resolve(idle()).await.unwrap(), Transition::Stale);
 }
 
 #[tokio::test]
