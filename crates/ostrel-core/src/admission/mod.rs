@@ -398,8 +398,7 @@ impl<'a> AdmissionPipeline<'a> {
         let quotas = applicable_quotas(&op.id, &policy, &self.cluster_quotas)
             .map_err(Rejection::QuotaDefinition)?;
         let quotas = resolve_quotas(&quotas, &context, self.cel)?;
-        let group_limits = GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
-            .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
+        let group_limits = group_limits_of(&snapshot)?;
         *opening = StreamOpening::of(
             op.exchange_pattern,
             &policy.stream,
@@ -778,6 +777,11 @@ fn checked_payload(
 }
 
 /// Whether the header of the call carries item 1 of `up`, which only a caller that sends items has.
+fn group_limits_of(snapshot: &PolicySnapshot) -> Result<GroupLimits, Rejection> {
+    GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
+        .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))
+}
+
 fn carries_first_item(exchange_pattern: ExchangePattern, request: &AdmissionRequest) -> bool {
     matches!(
         exchange_pattern,

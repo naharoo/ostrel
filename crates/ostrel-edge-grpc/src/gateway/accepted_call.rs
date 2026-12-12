@@ -87,23 +87,33 @@ pub(crate) async fn serve<F>(
         }
         None => watch,
     };
+    let mut poll_due = None;
     loop {
-        let after = match read(service, &attachment, &mut sent, sink).await {
-            Read::Answered => return,
-            Read::Again { after } => after,
-        };
+        if poll_due.is_none() {
+            poll_due = match read(service, &attachment, &mut sent, sink).await {
+                Read::Answered => return,
+                Read::Again { after } => Some(poll_wait.sleep(after)),
+            };
+        }
         tokio::select! {
-            () = poll_wait.sleep(after) => {}
-            () = watch.changed() => {}
+            () = async {
+                match poll_due.as_mut() {
+                    Some(due) => due.await,
+                    None => std::future::pending().await,
+                }
+            } => poll_due = None,
+            () = watch.changed() => poll_due = None,
             () = drain.drained() => return sink.end_with(moved()).await,
             () = &mut keepalive_due => {
                 keepalive_due = keepalive_wait.sleep(service.keepalive_interval);
+                poll_due = None;
                 if sink.send(keepalive()).await.is_err() {
                     return;
                 }
             }
             frame = next_frame(&mut client.frames) => match client_asked(frame, client.asked, takes) {
                 ClientAsked::Cancel(reason) => {
+                    poll_due = None;
                     request_cancel(service, party, attachment.call_id(), reason).await;
                 }
                 ClientAsked::Stream(frame) => {

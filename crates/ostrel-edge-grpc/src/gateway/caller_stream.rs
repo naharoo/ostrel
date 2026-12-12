@@ -46,7 +46,6 @@ pub(crate) enum StreamFrame {
 }
 
 /// The channels of one streaming call as its caller's conversation writes them.
-#[expect(dead_code, reason = "the writes follow the tests that ask for them")]
 pub(crate) struct CallerStream {
     takes: Takes,
     items: ChannelWriter,
@@ -78,8 +77,20 @@ impl CallerStream {
         service: &GatewayService,
         frame: StreamFrame,
     ) -> Result<(), WriteRefused> {
-        let _unused = (service, frame);
-        Ok(())
+        match frame {
+            StreamFrame::Item { seq, payload } => {
+                (service.calls.append_item)(self.items.clone(), seq, payload).await
+            }
+            StreamFrame::HalfClose { seq } => {
+                (service.calls.append_end)(self.items.clone(), seq).await
+            }
+            StreamFrame::Credits { items, bytes } => {
+                let (grants, granted) =
+                    (service.calls.grant_credits)(self.credits.clone(), items, bytes).await;
+                self.credits = grants;
+                granted
+            }
+        }
     }
 }
 

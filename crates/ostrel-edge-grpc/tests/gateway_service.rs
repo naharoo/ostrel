@@ -30,7 +30,7 @@ use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{
-    Attached, Attachment, CallLookup, CallRefused, Finished, Polled, Reported, Waiting,
+    Attached, Attachment, CallLookup, CallRefused, CallWatch, Finished, Polled, Reported, Waiting,
 };
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
@@ -42,7 +42,9 @@ use ostrel_core::sdk_support::SupportWindow;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::{Drain, DrainSignal};
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
-use ostrel_edge_grpc::gateway::use_cases::{CallUseCases, LookUpAfterCancel};
+use ostrel_edge_grpc::gateway::use_cases::{
+    AppendEnd, AppendItem, CallUseCases, GrantCredits, LookUpAfterCancel,
+};
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -223,6 +225,15 @@ fn reporting_first(report: Option<&(Reported, Arc<AtomicBool>)>, answer: Polled)
     }
 }
 
+/// The writes into the channels of a call, which these tests never reach: each is taken.
+fn taking_every_write() -> (AppendItem, AppendEnd, GrantCredits) {
+    (
+        Arc::new(|_channel, _seq, _payload| Box::pin(async move { Ok(()) })),
+        Arc::new(|_channel, _seq| Box::pin(async move { Ok(()) })),
+        Arc::new(|grants, _items, _bytes| Box::pin(async move { (grants, Ok(())) })),
+    )
+}
+
 impl Node {
     fn service(self) -> Fixture<GatewayService> {
         let admit = self.admit;
@@ -235,6 +246,7 @@ impl Node {
             .report
             .map(|report| (report, Arc::new(AtomicBool::new(false))));
         let branch_report = report.clone();
+        let (append_item, append_end, grant_credits) = taking_every_write();
         Ok(GatewayService {
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
@@ -245,9 +257,7 @@ impl Node {
                     let answer = attach.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
-                watch: Arc::new(|call_id| {
-                    Box::pin(async move { ostrel_core::attachments::CallWatch::unwatched(call_id) })
-                }),
+                watch: Arc::new(|call_id| Box::pin(async move { CallWatch::unwatched(call_id) })),
                 poll: Arc::new(move |_attachment| {
                     let answer = poll.clone();
                     Box::pin(async move {
@@ -311,11 +321,9 @@ impl Node {
                 cancel_by_key: Arc::new(|_party, _op, _key, _reason, _listener| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
-                append_item: Arc::new(|_channel, _seq, _payload| Box::pin(async move { Ok(()) })),
-                append_end: Arc::new(|_channel, _seq| Box::pin(async move { Ok(()) })),
-                grant_credits: Arc::new(|grants, _items, _bytes| {
-                    Box::pin(async move { (grants, Ok(())) })
-                }),
+                append_item,
+                append_end,
+                grant_credits,
             },
             responders: responder_use_cases()?,
             authentication: fixture_authentication()?,

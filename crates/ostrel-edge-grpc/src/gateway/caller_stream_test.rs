@@ -271,7 +271,10 @@ async fn a_caller_that_joined_a_streaming_call_sends_it_no_item() {
         status.message(),
         "an accepted request-response call takes only a cancel or a detach frame"
     );
-    assert!(node.asked().written.is_empty());
+    assert!(
+        node.asked().written.is_empty(),
+        "a call that joined another writes nothing of its own"
+    );
 }
 
 #[tokio::test]

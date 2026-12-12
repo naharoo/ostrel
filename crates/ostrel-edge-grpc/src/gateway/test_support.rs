@@ -68,8 +68,8 @@ use crate::gateway::session::use_cases::{
     TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
-    AttachToCall, CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress,
-    RequestCancelOnListener, WatchCall,
+    AppendEnd, AppendItem, AttachToCall, CallUseCases, GrantCredits, LookUpAfterCancel,
+    PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
 };
 use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
@@ -924,12 +924,6 @@ impl FakeNode {
         self
     }
 
-    /// The next write into a channel is taken.
-    pub(crate) fn will_take_a_write(&self) -> &Self {
-        self.programmed().write_answers.push_back(Ok(()));
-        self
-    }
-
     /// Every write into a channel is held, once asked, until the returned gate lets one through.
     pub(crate) fn will_hold_the_writes(&self) -> WriteGate {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -1619,6 +1613,42 @@ impl FakeNode {
         })
     }
 
+    /// The writes into the channels of a call, which record what they were asked and answer as programmed.
+    fn writing_channels(&self) -> (AppendItem, AppendEnd, GrantCredits) {
+        let writing_items = self.clone();
+        let writing_ends = self.clone();
+        let granting = self.clone();
+        let append_item: AppendItem = Arc::new(move |channel, seq, payload| {
+            let node = writing_items.clone();
+            Box::pin(async move {
+                node.written(ChannelWrite::Item {
+                    channel,
+                    seq,
+                    payload,
+                })
+                .await
+            })
+        });
+        let append_end: AppendEnd = Arc::new(move |channel, seq| {
+            let node = writing_ends.clone();
+            Box::pin(async move { node.written(ChannelWrite::End { channel, seq }).await })
+        });
+        let grant_credits: GrantCredits = Arc::new(move |grants, items, bytes| {
+            let node = granting.clone();
+            Box::pin(async move {
+                let answer = node
+                    .written(ChannelWrite::Grant {
+                        grants: grants.clone(),
+                        items,
+                        bytes,
+                    })
+                    .await;
+                (grants, answer)
+            })
+        });
+        (append_item, append_end, grant_credits)
+    }
+
     /// Records a write the conversation asked for and answers it as programmed, once the gate lets it through.
     async fn written(&self, write: ChannelWrite) -> Result<(), WriteRefused> {
         use std::sync::atomic::Ordering;
@@ -1682,39 +1712,12 @@ impl FakeNode {
         let cancelling = self.clone();
         let cancelling_by_key = self.clone();
         let watching = self.watching();
-        let writing_items = self.clone();
-        let writing_ends = self.clone();
-        let granting = self.clone();
+        let (append_item, append_end, grant_credits) = self.writing_channels();
         CallUseCases {
             watch: watching,
-            append_item: Arc::new(move |channel, seq, payload| {
-                let node = writing_items.clone();
-                Box::pin(async move {
-                    node.written(ChannelWrite::Item {
-                        channel,
-                        seq,
-                        payload,
-                    })
-                    .await
-                })
-            }),
-            append_end: Arc::new(move |channel, seq| {
-                let node = writing_ends.clone();
-                Box::pin(async move { node.written(ChannelWrite::End { channel, seq }).await })
-            }),
-            grant_credits: Arc::new(move |grants, items, bytes| {
-                let node = granting.clone();
-                Box::pin(async move {
-                    let answer = node
-                        .written(ChannelWrite::Grant {
-                            grants: grants.clone(),
-                            items,
-                            bytes,
-                        })
-                        .await;
-                    (grants, answer)
-                })
-            }),
+            append_item,
+            append_end,
+            grant_credits,
             admit: Arc::new(move |request| {
                 let node = admitting.clone();
                 Box::pin(async move {
