@@ -18,13 +18,18 @@ impl Credit {
 
     /// Adds what the node granted, saturating.
     pub(crate) fn add(&mut self, items: u32, bytes: u64) {
-        let _ = (items, bytes);
+        self.items = self.items.saturating_add(u64::from(items));
+        self.bytes = self.bytes.saturating_add(bytes);
     }
 
     /// Uses one item of `length` bytes if the credit covers both, and leaves the credit as it was if not.
     pub(crate) fn try_take(&mut self, length: u64) -> bool {
-        let _ = length;
-        false
+        if self.items == 0 || self.bytes < length {
+            return false;
+        }
+        self.items -= 1;
+        self.bytes -= length;
+        true
     }
 }
 
