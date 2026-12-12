@@ -4514,3 +4514,60 @@ async fn the_end_of_a_stream_follows_the_frames_of_the_pass_that_was_in_flight_w
         ))
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_draining_node_keeps_a_session_that_holds_a_stream_until_the_stream_ends() {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    call.node.will_read(batch(vec![entry(1, "a")], false));
+
+    call.node.drain();
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(call.item_frame(1, "a")),
+        "the items in flight are forwarded during the grace"
+    );
+    call.session
+        .send(session_frame_of_result(
+            &attempt_of(call.call_id),
+            b"done".to_vec(),
+        ))
+        .await;
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(accepted(&attempt_of(call.call_id)))
+    );
+    assert_eq!(
+        call.session.next_frame().await,
+        go_away(),
+        "the session is sent away once its stream is over"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_draining_node_claims_nothing_more_for_a_session_that_holds_a_stream() {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    call.node.drain();
+    call.node.will_claim(Ok(vec![streaming_claim(
+        CallId::generate(),
+        ExchangePattern::Channel,
+    )]));
+
+    call.session.send(grant(1)).await;
+    call.session
+        .send(session_frame_of_result(
+            &attempt_of(call.call_id),
+            b"done".to_vec(),
+        ))
+        .await;
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(accepted(&attempt_of(call.call_id))),
+        "the first frame after the result is its acknowledgement: no invocation was claimed"
+    );
+    assert_eq!(call.session.next_frame().await, go_away());
+}

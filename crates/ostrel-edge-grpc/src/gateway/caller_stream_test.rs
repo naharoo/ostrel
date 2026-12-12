@@ -931,3 +931,21 @@ async fn a_streaming_caller_that_cancels_is_not_also_cancelled_as_detached() {
         "the caller is still waiting for the outcome, so it has not left"
     );
 }
+
+#[tokio::test]
+async fn a_draining_node_does_not_move_a_streaming_call_and_goes_on_forwarding_its_items() {
+    for pattern in [ExchangePattern::RequestStream, ExchangePattern::Channel] {
+        let mut call = forwarding(pattern).await;
+        call.node.until_reads(1).await;
+        call.node.will_read(batch(vec![entry(1, "a")], false));
+
+        call.node.drain();
+        call.changes.stream_active(call.call_id);
+
+        assert_eq!(
+            call.next_item().await,
+            (1, b"a".to_vec()),
+            "{pattern:?}: a stream cannot be re-attached elsewhere, so it is ended by the node, not moved"
+        );
+    }
+}
