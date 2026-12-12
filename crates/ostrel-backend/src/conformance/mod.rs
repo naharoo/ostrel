@@ -441,6 +441,7 @@ pub use streams::{
     f62_sweep_of_streams_removes_only_the_channels_of_calls_that_ended_a_minute_ago,
     f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call,
     f82_a_grant_is_published_and_stream_state_reflects_it_at_once,
+    f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt_it_holds_until_they_end,
     f334_the_stream_methods_refuse_a_call_they_cannot_serve_and_a_read_of_nothing,
 };
 pub use superseding::{
@@ -833,6 +834,7 @@ macro_rules! run_conformance {
             f82_a_grant_is_published_and_stream_state_reflects_it_at_once,
             f334_the_stream_methods_refuse_a_call_they_cannot_serve_and_a_read_of_nothing,
             f9_a_node_whose_lease_ended_leaves_its_streaming_call_and_channels_as_they_were,
+            f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt_it_holds_until_they_end,
             f62_sweep_of_streams_removes_only_the_channels_of_calls_that_ended_a_minute_ago,
             f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call,
         );

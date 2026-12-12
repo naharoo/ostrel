@@ -142,6 +142,11 @@ pub trait Backend: Send + Sync + 'static {
     /// Up to `max` entries from `from_seq`; may trim the entries before it (both adapters do). `Invalid` for a
     /// `from_seq` or a `max` of 0 and as `grant`.
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>>;
+    /// The streaming calls that are not terminal and have a party on the node: the node holding the caller's
+    /// stream, or the node an attempt is leased to now (a re-homed attempt names its new node alone), by call id,
+    /// ascending. A call leaves the answer of every node in the step that makes it terminal, so what a reaper
+    /// reads for a node that died drains as it ends each call.
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>>;
 
     /// Returns up to `batch` due entries of `kind`, hiding each for `claim_ttl` while a reaper handles it. Idempotent
     /// by `claim_id` within `kind`, so that a reaper can repeat the claim after a lost answer and give it up: while the claim is live a replay returns the entries the claim still holds, earliest due first,

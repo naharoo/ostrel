@@ -7212,3 +7212,49 @@ async fn the_fake_moves_the_idle_entry_with_each_item_and_drops_it_and_the_chann
         "a swept channel reads as one nothing touched"
     );
 }
+
+#[tokio::test]
+async fn the_fake_names_the_streaming_calls_of_the_node_of_a_caller_and_of_a_claimed_attempt() {
+    let backend = FakeBackend::new(backend_clock());
+    let caller = NodeId::generate();
+    let mut streaming = streaming_call();
+    streaming.record.caller_node = caller.to_string();
+    let mut plain = dispatchable_call();
+    plain.record.caller_node = caller.to_string();
+    backend.admit(streaming.clone()).await.unwrap();
+    backend.admit(plain).await.unwrap();
+
+    assert_eq!(
+        backend.streaming_calls_of(&caller).await.unwrap(),
+        vec![streaming.call_id],
+        "the caller's node, for a streaming call alone"
+    );
+
+    let session = session_id();
+    let responder = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(responder.clone()).await.unwrap();
+    backend
+        .dispatch(&streaming.call_id, spec("eu", streaming.deadline))
+        .await
+        .unwrap();
+    let home = NodeId::generate();
+    let request = ClaimRequest {
+        node_id: home,
+        ..claim(responder.reg_id, &session, "c-stream", 4)
+    };
+    backend.claim_invocations(request).await.unwrap();
+
+    assert_eq!(
+        backend.streaming_calls_of(&home).await.unwrap(),
+        vec![streaming.call_id]
+    );
+    backend
+        .cancel(CallSelector::CallId(streaming.call_id), cancel_request())
+        .await
+        .unwrap();
+    assert_eq!(
+        backend.streaming_calls_of(&caller).await.unwrap(),
+        vec![streaming.call_id],
+        "a call that stops is still held until it ends"
+    );
+}

@@ -291,6 +291,10 @@ impl Backend for MemoryBackend {
         Ok(state.read_stream(s, from_seq, max, now)?)
     }
 
+    async fn streaming_calls_of(&self, _node_id: &NodeId) -> Result<Vec<CallId>> {
+        Ok(Vec::new())
+    }
+
     async fn claim_expired(
         &self,
         claim_id: ClaimId,

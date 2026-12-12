@@ -4524,6 +4524,10 @@ impl Backend for FakeBackend {
         streams::read(&mut self.state(), s, from_seq, max)
     }
 
+    async fn streaming_calls_of(&self, _node_id: &NodeId) -> Result<Vec<CallId>> {
+        Ok(Vec::new())
+    }
+
     async fn claim_expired(
         &self,
         claim_id: ClaimId,

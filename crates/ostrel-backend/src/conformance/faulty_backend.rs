@@ -261,6 +261,11 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         self.deliver(|| self.inner.read(s, from_seq, max)).await
     }
 
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
+        self.deliver(|| self.inner.streaming_calls_of(node_id))
+            .await
+    }
+
     async fn claim_expired(
         &self,
         claim_id: ClaimId,

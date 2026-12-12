@@ -138,6 +138,10 @@ async fn call_stream_methods(backend: &dyn Backend, s: &Samples) -> Vec<MethodCa
             backend.append(&stream, StreamItem::End { seq: 1 }).await,
         ),
         outcome("read", backend.read(&stream, 1, 1).await),
+        outcome(
+            "streaming_calls_of",
+            backend.streaming_calls_of(&s.node_id).await,
+        ),
     ]
 }
 

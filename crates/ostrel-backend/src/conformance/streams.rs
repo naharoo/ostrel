@@ -4,18 +4,22 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_proto::identifiers::{CallId, OpId};
+use ostrel_proto::identifiers::{CallId, NodeId, OpId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
+use super::event_stream::heartbeat;
 use super::events::next_event;
 use super::retrying::{by_id, cancel_request};
-use super::samples::{earlier, later, new_call, node, op, subjects};
-use super::scenarios::CLAIM_TTL;
+use super::samples::{
+    claim_request, dispatch_to, earlier, group, later, new_call, node, op, registration, session,
+    subjects,
+};
+use super::scenarios::{CLAIM_TTL, GROUP, ok_result};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::types::{
     AppendResult, CallState, Channel, ClaimId, Event, EventStream, ExpiryKind, ExpirySubject,
-    NewCall, StreamDirection, StreamItem, StreamRef, StreamState, SweepKind,
+    NewCall, Next, StreamDirection, StreamItem, StreamRef, StreamState, SweepKind,
 };
 use crate::{Backend, BackendError};
 
@@ -1035,5 +1039,145 @@ pub async fn f64_stream_activity_is_published_for_each_direction_on_the_channel_
         "the activity of a call is published on its own channel alone",
     )
     .await?;
+    Ok(())
+}
+
+/// A new call of a streaming op whose caller's stream is held by `caller_node`.
+fn streaming_call_from(caller_node: NodeId, admitted_at: ostrel_proto::identifiers::Ts) -> NewCall {
+    let mut call = streaming_call(ExchangePattern::Channel, admitted_at);
+    call.record.caller_node = caller_node.to_string();
+    call
+}
+
+async fn streams_of<B: Backend>(
+    backend: &FaultyBackend<B>,
+    node_id: &NodeId,
+) -> Result<Vec<CallId>, ConformanceError> {
+    Ok(backend.streaming_calls_of(node_id).await?)
+}
+
+pub async fn f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt_it_holds_until_they_end<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let caller = NodeId::generate();
+    let first_home = NodeId::generate();
+    let second_home = NodeId::generate();
+    let now = backend.now().await?;
+    let streaming = streaming_call_from(caller, now);
+    let second_streaming = streaming_call_from(caller, now);
+    let mut plain = new_call(&chat(), now);
+    plain.record.caller_node = caller.to_string();
+    let mut nodeless = streaming_call(ExchangePattern::Channel, now);
+    nodeless.record.caller_node = String::new();
+    let sorted = |mut calls: Vec<CallId>| {
+        calls.sort();
+        calls
+    };
+
+    assert_eq!(
+        streams_of(backend, &caller).await?,
+        Vec::new(),
+        "a node nothing names holds no stream"
+    );
+    for call in [&streaming, &second_streaming, &plain, &nodeless] {
+        backend.admit(call.clone()).await?;
+    }
+    assert_eq!(
+        streams_of(backend, &caller).await?,
+        sorted(vec![streaming.call_id, second_streaming.call_id]),
+        "admit adds the caller's node for streaming calls, by call id, and for no other call"
+    );
+
+    let responder = registration(
+        &session("responder-session"),
+        first_home,
+        &group(GROUP),
+        &[chat()],
+    );
+    backend.register(responder.clone()).await?;
+    backend
+        .dispatch(
+            &streaming.call_id,
+            dispatch_to(&group(GROUP), streaming.deadline),
+        )
+        .await?;
+    let claimed = backend
+        .claim_invocations(claim_request(&responder, "claim-of-stream", 1))
+        .await?;
+    assert_eq!(
+        claimed.invocations.len(),
+        1,
+        "the responder claims the call"
+    );
+    assert_eq!(
+        streams_of(backend, &first_home).await?,
+        vec![streaming.call_id],
+        "a claim adds the node of the attempt"
+    );
+    assert_eq!(
+        streams_of(backend, &caller).await?,
+        sorted(vec![streaming.call_id, second_streaming.call_id]),
+        "and leaves the caller's node as it was"
+    );
+
+    let attempt = super::samples::unicast_attempt(streaming.call_id, 1);
+    backend
+        .progress(&[heartbeat(&attempt, "responder-session", second_home)])
+        .await?;
+    assert_eq!(
+        (
+            streams_of(backend, &first_home).await?,
+            streams_of(backend, &second_home).await?
+        ),
+        (Vec::new(), vec![streaming.call_id]),
+        "a re-homed attempt names its new node alone"
+    );
+
+    backend
+        .progress(&[heartbeat(&attempt, "responder-session", caller)])
+        .await?;
+    assert_eq!(
+        (
+            streams_of(backend, &second_home).await?,
+            streams_of(backend, &caller).await?
+        ),
+        (
+            Vec::new(),
+            sorted(vec![streaming.call_id, second_streaming.call_id])
+        ),
+        "an attempt re-homed to the caller's node adds the call there once"
+    );
+
+    backend
+        .progress(&[heartbeat(&attempt, "responder-session", second_home)])
+        .await?;
+    backend
+        .cancel(by_id(second_streaming.call_id), cancel_request())
+        .await?;
+    assert_eq!(
+        (
+            streams_of(backend, &caller).await?,
+            streams_of(backend, &second_home).await?
+        ),
+        (vec![streaming.call_id], vec![streaming.call_id]),
+        "a call that ended through a cancel leaves the node, and one still running stays"
+    );
+
+    backend
+        .complete(&attempt, ok_result("done"), Next::Final)
+        .await?;
+    assert_eq!(
+        (
+            streams_of(backend, &caller).await?,
+            streams_of(backend, &second_home).await?,
+            streams_of(backend, &first_home).await?
+        ),
+        (Vec::new(), Vec::new(), Vec::new()),
+        "a call that completed leaves every node in the step that ended it"
+    );
     Ok(())
 }
