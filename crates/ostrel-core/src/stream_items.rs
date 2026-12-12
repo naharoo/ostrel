@@ -44,7 +44,7 @@ pub enum Violation {
 }
 
 /// The items one side of a stream sent so far, judged one at a time.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemJudge {
     rules: ItemRules,
     sender: Sender,

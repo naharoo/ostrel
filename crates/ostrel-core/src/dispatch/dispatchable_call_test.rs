@@ -44,6 +44,7 @@ fn admitted(call_id: CallId, wait_for_responder: Duration) -> AdmittedCall {
         group_limits: GroupLimits::default(),
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
+        up_judge: None,
     }
 }
 

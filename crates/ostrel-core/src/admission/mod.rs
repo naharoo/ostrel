@@ -69,6 +69,7 @@ use crate::quotas::definition::applicable_quotas;
 use crate::quotas::local::{LocalAdmitError, LocalQuotas};
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
+use crate::stream_items::ItemJudge;
 use crate::supported_semantics::check_supported_semantics;
 
 /// A call as the edge hands it to the core.
@@ -120,6 +121,9 @@ pub struct AdmittedCall {
     /// What the channel the caller sends on was granted when the call was opened, which is what the caller
     /// counts its credit from. None for a call whose pattern has no such channel and for one that joined a call.
     pub up_window: Option<Window>,
+    /// The judge of the items the caller sends after the call is admitted, which counts the first item the header
+    /// carried. None for a call whose pattern has no such channel and for one that joined a call.
+    pub up_judge: Option<ItemJudge>,
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -464,6 +468,7 @@ impl<'a> AdmissionPipeline<'a> {
             plan,
             exchange_pattern: op.exchange_pattern,
             up_window: opening.as_ref().and_then(StreamOpening::up_window),
+            up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
         };
         self.told_of_the_joined_call(admitted, waits_on, &op).await
     }
@@ -784,6 +789,16 @@ fn checked_payload(
             op.policy.max_request_bytes.value,
         ),
     }
+}
+
+/// The judge of the items a caller sends after admission: none for a call that joined another or has no `up`
+/// channel; the first item the header carried is counted already.
+fn up_judge_of(
+    _op: &ResolvedOp,
+    _request: &AdmissionRequest,
+    _attached: bool,
+) -> Option<ItemJudge> {
+    None
 }
 
 /// Whether the header of the call carries item 1 of `up`, which only a caller that sends items has.

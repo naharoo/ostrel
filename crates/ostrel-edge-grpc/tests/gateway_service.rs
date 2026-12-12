@@ -482,6 +482,8 @@ fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
         group_limits: GroupLimits::default(),
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
+        up_judge: None,
+        up_judge: None,
     })
 }
 
