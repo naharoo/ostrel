@@ -112,6 +112,10 @@ pub enum ViolationKind {
     NotAllowed { when: Condition },
     #[error("needs the `{section}` section, which the config does not have")]
     NeedsSection { section: &'static str },
+    #[error(
+        "no caller could authenticate: set `accept_user_auth` or `require_client_auth` on the listener"
+    )]
+    NothingCouldAuthenticate,
     #[error("label `{label}` is served by no listener")]
     UnservedLabel { label: String },
     #[error("`{name}` names no entry of `{target}`")]

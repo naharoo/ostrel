@@ -35,6 +35,12 @@ fn check_listener(key: &str, listener: &ListenerConfig, report: &mut Report) {
     for (index, label) in listener.expose.iter().enumerate() {
         report.non_empty(format!("{key}.expose[{index}]"), label);
     }
+    if !listener.require_client_auth && !listener.accept_user_auth {
+        report.push(
+            format!("{key}.accept_user_auth"),
+            ViolationKind::NothingCouldAuthenticate,
+        );
+    }
     report.positive(format!("{key}.max_connections"), listener.max_connections);
     report.positive(
         format!("{key}.max_concurrent_streams_per_connection"),

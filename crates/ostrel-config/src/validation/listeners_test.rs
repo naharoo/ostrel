@@ -467,7 +467,12 @@ fn nothing_could_authenticate(key: &str) -> (String, ViolationKind) {
 
 #[test]
 fn rejects_a_listener_that_takes_no_client_auth_and_no_user_auth_at_its_accept_user_auth_key() {
-    let config = config_with_listeners(vec![listener_taking("public", "0.0.0.0:7700", false, false)]);
+    let config = config_with_listeners(vec![listener_taking(
+        "public",
+        "0.0.0.0:7700",
+        false,
+        false,
+    )]);
 
     assert_eq!(
         violations(&config),
