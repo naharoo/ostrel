@@ -240,6 +240,13 @@ mod sampling {
     }
 
     #[test]
+    fn a_started_profiler_is_given_exactly_the_blocked_libraries() {
+        let profiler = Profiler::start(unique_path()).unwrap();
+
+        assert_eq!(profiler.blocked, BLOCKED_LIBRARIES);
+    }
+
+    #[test]
     fn the_unwinder_the_vdso_and_pthread_are_blocked_and_libc_is_not() {
         assert_eq!(BLOCKED_LIBRARIES, ["libgcc", "pthread", "vdso"]);
     }
