@@ -5,8 +5,8 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
-    Admission, CallRecord, CallState, DedupRecordState, DedupSpec, DispatchSpec, ExpiryId,
-    ExpiryKind, ExpirySubject, GroupInfo, Made, NewCall, RevisionNumber, StreamDirection,
+    Admission, AppendResult, CallRecord, CallState, DedupRecordState, DedupSpec, DispatchSpec,
+    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Made, NewCall, RevisionNumber, StreamDirection,
     StreamItem, StreamRef, Target,
 };
 use ostrel_config::CelExpression;
@@ -4287,6 +4287,18 @@ service Limits {
     option (ostrel.op) = { stream: { window_items: 4, window_bytes: 100, max_item_bytes: 20, validate_items: false } };
   }
   rpc Defaults(stream Req) returns (stream Res);
+  rpc JudgedByRule(stream Req) returns (Res) {
+    option (ostrel.op) = { authz: { call: "client.id == 'orders-app' && request.id != 'blocked'" } };
+  }
+  rpc JudgedByTarget(stream Req) returns (stream Res) {
+    option (ostrel.op) = { group_selection: { mode: TARGETED, target: "'g-' + request.id" } };
+  }
+  rpc JudgedByQuota(stream Req) returns (stream Res) {
+    option (ostrel.op) = { quotas: [{ name: "per-id", kind: RATE, key: "request.id", rate_per_second: 50.0, burst: 5 }] };
+  }
+  rpc JudgedByCaller(stream Req) returns (Res) {
+    option (ostrel.op) = { authz: { call: "client.id == 'orders-app'" }, quotas: [{ name: "per-client", kind: RATE, key: "client.id", rate_per_second: 50.0, burst: 5 }] };
+  }
   rpc Create(Req) returns (Res);
 }
 "#;
@@ -4765,4 +4777,132 @@ fn the_first_item_is_validated_when_the_op_validates_its_items_and_only_decoded_
 
     stream.validate_items.value = false;
     assert_eq!(item_checks(&stream), ItemChecks::Decodes);
+}
+
+#[tokio::test]
+async fn the_header_of_a_stream_request_or_channel_whose_call_rules_read_the_request_must_carry_the_first_item()
+ {
+    let cases = [
+        ("JudgedByRule", "authz.call"),
+        ("JudgedByTarget", "group_selection.target"),
+        ("JudgedByQuota", "quota `per-id`"),
+    ];
+    for (op, read_by) in cases {
+        let fixture = limits_fixture(op, None).await;
+
+        assert_eq!(
+            refusal_of(&fixture).await,
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                &format!(
+                    "the header carries no first item, which the op's {read_by} reads: send the first item as the header payload"
+                )
+            ),
+            "op {op}"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "op {op}");
+    }
+}
+
+#[tokio::test]
+async fn an_op_whose_call_rules_read_the_request_is_admitted_with_the_first_item_in_the_header() {
+    for op in ["JudgedByRule", "JudgedByQuota"] {
+        let fixture = limits_fixture(op, Some(item_of(5))).await;
+
+        let admitted = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+        assert!(admitted.is_ok(), "{op}: {admitted:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_op_whose_call_rules_read_only_the_caller_may_leave_the_header_without_a_first_item() {
+    let fixture = limits_fixture("JudgedByCaller", None).await;
+
+    let admitted = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+    assert!(admitted.is_ok(), "{admitted:?}");
+}
+
+#[tokio::test]
+async fn the_call_rules_read_the_first_item_the_header_carries() {
+    let blocked = vec![0x0a, 0x07, b'b', b'l', b'o', b'c', b'k', b'e', b'd'];
+    let fixture = limits_fixture("JudgedByRule", Some(blocked)).await;
+
+    let refusal = refusal_of(&fixture).await;
+
+    assert_eq!(
+        (refusal.code(), refusal.reject_reason()),
+        (OutcomeCode::Rejected, RejectReason::PermissionDenied)
+    );
+}
+
+#[tokio::test]
+async fn the_record_of_a_call_says_whether_its_header_carried_the_first_item_of_up() {
+    let cases: [(&str, Option<Vec<u8>>, bool); 6] = [
+        ("Upload", Some(item_of(5)), true),
+        ("Chat", Some(item_of(5)), true),
+        ("Chat", Some(Vec::new()), true),
+        ("Upload", None, false),
+        ("Watch", Some(item_of(5)), false),
+        ("Create", Some(item_of(5)), false),
+    ];
+    for (op, payload, carried) in cases {
+        let fixture = limits_fixture(op, payload.clone()).await;
+
+        pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+
+        let stored = fixture.backend.admitted();
+        assert_eq!(
+            stored[0].0.record.first_item_carried, carried,
+            "op {op} with {payload:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_first_item_of_the_opening_is_the_backend_contradicting_itself_and_a_repeat_is_taken()
+ {
+    let fixture = limits_fixture("Upload", Some(item_of(5))).await;
+    fixture
+        .backend
+        .set_members(&op("acme.orders.v1.Limits/Upload"), vec![group("eu", 2, 4)]);
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+    let stream = StreamOpening::of(
+        ExchangePattern::StreamRequest,
+        &ostrel_registry::op_policy::builtin_policy().stream,
+        &CallOptions::default(),
+        Some(&item_of(5)),
+    )
+    .expect("a streaming call has an opening");
+
+    let repeated = stream.open(&fixture.backend, admitted.call_id).await;
+    let conflicting = StreamOpening::of(
+        ExchangePattern::StreamRequest,
+        &ostrel_registry::op_policy::builtin_policy().stream,
+        &CallOptions::default(),
+        Some(&item_of(6)),
+    )
+    .expect("a streaming call has an opening")
+    .open(&fixture.backend, admitted.call_id)
+    .await;
+
+    assert!(
+        repeated.is_ok(),
+        "an identical item 1 is a duplicate: {repeated:?}"
+    );
+    assert!(
+        matches!(
+            conflicting,
+            Err(OpeningFailed::FirstItemRefused(AppendResult::SeqConflict))
+        ),
+        "{conflicting:?}"
+    );
 }

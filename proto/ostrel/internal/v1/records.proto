@@ -45,6 +45,7 @@ message CallRecordInit {
   string caller_node = 18;                            // node holding the original caller stream
   uint64 stop_grace_ms = 19;                          // copied from cluster config; 0 = unset
   string pinned_group = 20;                           // the group a TARGETED call is pinned to; empty = none
+  bool first_item_carried = 21;                       // a stream-request or channel whose CallHeader carried item 1 of `up`
 }
 
 // Custom metadata of a call, forwarded unchanged to responders.

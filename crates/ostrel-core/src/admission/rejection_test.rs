@@ -95,6 +95,12 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
         ),
         (Rejection::PayloadMissing, RejectReason::InvalidArgument),
         (
+            Rejection::FirstItemRequired {
+                read_by: "authz.call".to_owned(),
+            },
+            RejectReason::InvalidArgument,
+        ),
+        (
             Rejection::Payload(PayloadError::TooLarge {
                 size: 11,
                 limit: ByteSize::from_bytes(10),
@@ -440,6 +446,12 @@ fn every_rejection_tells_the_caller_what_it_is() {
         ),
         (Rejection::PayloadMissing, "the call has no request payload"),
         (
+            Rejection::FirstItemRequired {
+                read_by: "authz.call".to_owned(),
+            },
+            "the header carries no first item, which the op's authz.call reads: send the first item as the header payload",
+        ),
+        (
             Rejection::Payload(PayloadError::TooLarge {
                 size: 11,
                 limit: ByteSize::from_bytes(10),
@@ -559,6 +571,9 @@ fn a_rejection_names_itself_in_the_log() {
             exchange_pattern: ExchangePattern::Channel,
         }),
         Rejection::PayloadMissing,
+        Rejection::FirstItemRequired {
+            read_by: "authz.call".to_owned(),
+        },
         Rejection::Payload(PayloadError::TooLarge {
             size: 11,
             limit: ByteSize::from_bytes(10),
@@ -604,6 +619,7 @@ fn a_rejection_names_itself_in_the_log() {
         "payload encryption is not supported yet",
         "the CHANNEL exchange pattern needs the caller to list the streams capability",
         "the call has no request payload",
+        "the header carries no first item, which the op's authz.call reads: send the first item as the header payload",
         "payload is 11 bytes, over the limit of 10 bytes",
         "a metadata key is empty",
         "permission denied",

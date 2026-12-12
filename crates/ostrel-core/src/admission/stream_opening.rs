@@ -2,12 +2,13 @@
 //! first item its header carries.
 
 use bytes::Bytes;
+use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::types::{AppendResult, StreamDirection, StreamItem, StreamRef};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_registry::op_policy::EffectiveStream;
+use ostrel_registry::op_policy::{EffectiveOpPolicy, EffectiveStream};
 
 use crate::admission::caller_options::CallOptions;
 
@@ -132,6 +133,13 @@ impl StreamOpening {
 /// can never be granted.
 pub fn first_item_limit(stream: &EffectiveStream) -> ByteSize {
     stream.max_item_bytes.value.min(stream.window_bytes.value)
+}
+
+/// What of the op's call rules reads the request, which a stream-request or channel call must then carry as the
+/// header payload so that those rules judge the caller's real first item: none where no rule reads it.
+pub fn request_reader(policy: &EffectiveOpPolicy, cel: &CelCompiler) -> Option<String> {
+    let _ = (policy, cel);
+    None
 }
 
 #[cfg(test)]

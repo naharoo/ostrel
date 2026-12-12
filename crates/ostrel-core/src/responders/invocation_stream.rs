@@ -32,6 +32,10 @@ pub enum StreamUnreadable {
     CallMissing { call_id: CallId },
     #[error("the record of the streaming call {call_id} holds no stream policy")]
     PolicyMissing { call_id: CallId },
+    #[error(
+        "the header of the streaming call {call_id} carried a first item that its channel does not hold"
+    )]
+    FirstItemMissing { call_id: CallId },
     #[error("the {direction:?} channel of the streaming call {call_id} was never granted")]
     ChannelNotOpen {
         call_id: CallId,

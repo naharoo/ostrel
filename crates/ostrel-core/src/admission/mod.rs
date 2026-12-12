@@ -672,6 +672,7 @@ impl<'a> AdmissionPipeline<'a> {
             pinned_group: selection
                 .pinned_group()
                 .map_or_else(String::new, GroupName::to_string),
+            first_item_carried: false,
         };
         NewCall {
             call_id,

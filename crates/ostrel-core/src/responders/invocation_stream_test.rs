@@ -24,9 +24,19 @@ async fn claimed_call(
     pattern: ExchangePattern,
     stream: Option<policy_snapshot::Stream>,
 ) -> (FakeBackend, Invocation) {
+    claimed_call_carrying(pattern, stream, false).await
+}
+
+/// Like `claimed_call`, for a call whose header did, or did not, carry item 1.
+async fn claimed_call_carrying(
+    pattern: ExchangePattern,
+    stream: Option<policy_snapshot::Stream>,
+    first_item_carried: bool,
+) -> (FakeBackend, Invocation) {
     let backend = FakeBackend::new(backend_clock());
     let mut call = new_call(CallSettings::default(), backend_clock().now());
     call.record.exchange_pattern = pattern.into();
+    call.record.first_item_carried = first_item_carried;
     if let Some(policy) = call.record.policy.as_mut() {
         policy.stream = stream;
     }
@@ -145,7 +155,7 @@ async fn a_request_stream_carries_the_grant_of_down_and_the_limits_of_its_policy
 #[tokio::test]
 async fn a_stream_request_carries_no_grant_and_the_first_item_of_up() {
     let (backend, claimed) =
-        claimed_call(ExchangePattern::StreamRequest, Some(stream_policy())).await;
+        claimed_call_carrying(ExchangePattern::StreamRequest, Some(stream_policy()), true).await;
     grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
     append(
         &backend,
@@ -184,7 +194,8 @@ async fn a_stream_request_carries_no_grant_and_the_first_item_of_up() {
 
 #[tokio::test]
 async fn a_channel_carries_the_grant_of_down_and_the_first_item_of_up() {
-    let (backend, claimed) = claimed_call(ExchangePattern::Channel, Some(stream_policy())).await;
+    let (backend, claimed) =
+        claimed_call_carrying(ExchangePattern::Channel, Some(stream_policy()), true).await;
     grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
     grant(&backend, &claimed, StreamDirection::Down, (3, 60)).await;
     append(
@@ -345,4 +356,94 @@ async fn a_backend_that_fails_a_read_of_the_streams_leaves_the_invocation_untold
             "{failing:?}: {read:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_header_that_carried_item_one_whose_append_never_landed_is_not_told() {
+    for pattern in [ExchangePattern::StreamRequest, ExchangePattern::Channel] {
+        let (backend, claimed) = claimed_call_carrying(pattern, Some(stream_policy()), true).await;
+        grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
+        if pattern == ExchangePattern::Channel {
+            grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
+        }
+
+        let read = invocation_stream(&backend, &claimed).await;
+
+        assert_eq!(
+            read.expect_err("the first item is missing").to_string(),
+            format!(
+                "the header of the streaming call {} carried a first item that its channel does not hold",
+                claimed.attempt_ref.call_id
+            ),
+            "{pattern:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_header_that_carried_item_one_is_not_told_when_up_holds_only_an_end_at_seq_one() {
+    let (backend, claimed) =
+        claimed_call_carrying(ExchangePattern::StreamRequest, Some(stream_policy()), true).await;
+    grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
+    append(&backend, &claimed, StreamItem::End { seq: 1 }).await;
+
+    let read = invocation_stream(&backend, &claimed).await;
+
+    assert!(
+        matches!(read, Err(StreamUnreadable::FirstItemMissing { .. })),
+        "{read:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_header_without_item_one_is_told_no_first_item_whatever_up_holds_by_then() {
+    for pattern in [ExchangePattern::StreamRequest, ExchangePattern::Channel] {
+        let (backend, claimed) = claimed_call_carrying(pattern, Some(stream_policy()), false).await;
+        grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
+        if pattern == ExchangePattern::Channel {
+            grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
+        }
+        append(
+            &backend,
+            &claimed,
+            StreamItem::Item {
+                seq: 1,
+                payload: Bytes::from_static(b"sent after admission"),
+            },
+        )
+        .await;
+
+        let read = invocation_stream(&backend, &claimed).await;
+
+        assert_eq!(
+            read.expect("the stream is read")
+                .map(|stream| stream.first_item),
+            Some(None),
+            "{pattern:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_header_that_carried_an_empty_item_one_is_told_an_empty_first_item() {
+    let (backend, claimed) =
+        claimed_call_carrying(ExchangePattern::StreamRequest, Some(stream_policy()), true).await;
+    grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
+    append(
+        &backend,
+        &claimed,
+        StreamItem::Item {
+            seq: 1,
+            payload: Bytes::new(),
+        },
+    )
+    .await;
+
+    let read = invocation_stream(&backend, &claimed).await;
+
+    assert_eq!(
+        read.expect("the stream is read")
+            .map(|stream| stream.first_item),
+        Some(Some(Bytes::new()))
+    );
 }
