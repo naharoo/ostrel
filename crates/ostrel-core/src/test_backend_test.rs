@@ -90,30 +90,12 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
         forced: false,
         change_summary: String::new(),
     };
-    let stream = StreamRef {
-        call_id: call_id(),
-        direction: ostrel_backend::types::StreamDirection::Up,
-    };
-
     refuses!(backend, layout_version());
     refuses!(backend, migrate(1));
     refuses!(backend, put_revision(write, Seq::ZERO));
     refuses!(backend, delete_contract(&package, Seq::ZERO));
     refuses!(backend, revisions(&package));
     refuses!(backend, registrations(RegFilter::default(), page()));
-    refuses!(backend, grant(&stream, 0, 0));
-    refuses!(backend, stream_state(&stream));
-    refuses!(
-        backend,
-        append(
-            &stream,
-            StreamItem::Item {
-                seq: 1,
-                payload: Bytes::new(),
-            }
-        )
-    );
-    refuses!(backend, read(&stream, 0, 1));
     refuses!(backend, put_dek(WrappedDek::default()));
     refuses!(backend, dek(&DekId::generate()));
     refuses!(backend, append_audit(AuditEvent::default()));

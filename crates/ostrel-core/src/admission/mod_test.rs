@@ -536,6 +536,10 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Subscribe(_)
             | FakeCall::Unsubscribe(_)
             | FakeCall::Notify { .. }
+            | FakeCall::Grant { .. }
+            | FakeCall::StreamState { .. }
+            | FakeCall::Append { .. }
+            | FakeCall::Read { .. }
             | FakeCall::Refused(_) => None,
         })
         .collect::<Vec<_>>();
