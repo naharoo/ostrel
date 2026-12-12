@@ -437,7 +437,7 @@ async fn an_accepted_request_response_call_refuses_every_other_frame() {
             payload: b"an item".to_vec(),
         }),
         invoke_client_frame::Frame::Credits(Credits { items: 1, bytes: 0 }),
-        invoke_client_frame::Frame::HalfClose(HalfClose {}),
+        invoke_client_frame::Frame::HalfClose(HalfClose { seq: 0 }),
         invoke_client_frame::Frame::Header(CallHeader::default()),
     ];
 

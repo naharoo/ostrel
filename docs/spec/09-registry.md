@@ -73,6 +73,7 @@ Each rule has a stable code (used in error responses). Rule codes in this sectio
 | `SCOPE_IDENTITY_ONLY` | `idempotency.scope` may only reference identity variables (`client`, `user`, `tenant`, `op`), never `request` — scopes must be recomputable for attach/cancel, which have no request. |
 | `STREAM_OPTIONS_STREAMING_ONLY` | `stream` options on a `REQUEST_RESPONSE` op ⇒ **warning** (ignored). |
 | `STREAM_ALO` | streaming ⇒ `AT_MOST_ONCE`. |
+| `STREAM_WINDOW_ITEMS` | streaming ⇒ `stream.window_items ≥ 1` ([ADR 0234](../adr/0234-the-call-header-payload-is-item-1-of-up-and-counts-against-its-grant-and-a-streaming-op-needs-a-window.md)). |
 | `ERRORS_RESOLVE` | every `errors` entry resolves to a message type in the pool; no duplicates. |
 | `QUOTA_DEFINITION` | RATE ⇒ `rate_per_second > 0` and at most one call per microsecond, `burst ≥ 1` and a burst that spans at most a year at the rate; CONCURRENCY ⇒ `max_in_flight ≥ 1`; no quota name twice in an op. |
 | `REDELIVERIES_ALO_ONLY` | `max_redeliveries` set on an `AT_MOST_ONCE` op ⇒ warning (ignored). |
