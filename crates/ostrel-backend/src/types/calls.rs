@@ -486,6 +486,14 @@ pub enum ResolveReason {
     /// stopping its attempts for `IDLE_TIMEOUT`; `Stale` unless the call's `StreamIdle` entry is due or held by a
     /// claim, so an item that moved it after a reaper claimed it keeps the call going.
     StreamIdle,
+    /// Ends the streaming call with the outcome the core decided for an item that broke the stream's policy
+    /// (`REJECTED` or `RESPONDER_FAILED`, with its reject reason and detail codes), as `StreamInterrupted` does,
+    /// stopping its attempts for the name of the outcome's code. Targets a call, takes `Next::Final`, and is
+    /// `Stale` for a call that ended or is ending; `Invalid` for a call that does not stream and for any other
+    /// outcome code.
+    StreamViolated {
+        outcome: Outcome,
+    },
     Fail {
         outcome: Outcome,
     },

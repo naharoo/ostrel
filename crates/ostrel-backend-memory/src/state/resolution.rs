@@ -276,6 +276,10 @@ fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
         ResolveReason::CollectSatisfied => Err(ResolveError::CollectIsTheBackends),
         ResolveReason::StreamInterrupted => Ok(Reason::StreamEnded(StreamEnd::Interrupted)),
         ResolveReason::StreamIdle => Ok(Reason::StreamEnded(StreamEnd::Idle)),
+        ResolveReason::StreamViolated { .. } => Err(ResolveError::WrongTarget {
+            reason: "StreamViolated",
+            expected: "nothing yet",
+        }),
     }
 }
 

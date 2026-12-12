@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_proto::identifiers::{CallId, NodeId, OpId};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{
+    ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason,
+};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
 use super::event_stream::heartbeat;
@@ -1190,6 +1192,22 @@ pub async fn f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt
 
 const IDLE_REASON: &str = "IDLE_TIMEOUT";
 const INTERRUPTED_REASON: &str = "STREAM_INTERRUPTED";
+const VIOLATION_REASON: &str = "REJECTED";
+
+/// What the core decides for a caller's item over the limit of its op.
+fn too_large() -> Outcome {
+    Outcome {
+        code: OutcomeCode::Rejected.into(),
+        reject_reason: RejectReason::PayloadTooLarge.into(),
+        detail: "an item is larger than the op allows".to_owned(),
+        detail_code: "MAX_ITEMS".to_owned(),
+        ..Outcome::default()
+    }
+}
+
+fn violated(call_id: CallId, outcome: Outcome) -> Resolve {
+    stream_end(ResolveReason::StreamViolated { outcome }, call_id)
+}
 
 fn stream_end(reason: ResolveReason, call_id: CallId) -> Resolve {
     of_call(reason, call_id, Next::Final)
@@ -1769,6 +1787,186 @@ pub async fn f341_a_claimed_streaming_call_that_takes_no_item_has_its_stream_idl
             Transition::Applied(_)
         ),
         "a stream with no traffic ends at its idle timeout"
+    );
+    Ok(())
+}
+
+pub async fn f342_a_stream_violated_resolve_stops_the_attempt_of_a_running_call_with_the_outcome_the_core_decided_pending<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = running_stream(&fixture).await?;
+    let attempt = running.attempt();
+    let before = record_of(backend, &running.call_id()).await?;
+    let at = backend.now().await?;
+    let mut node_events = backend
+        .subscribe(&[Channel::Node(running.responder.node_id)])
+        .await?;
+
+    assert!(matches!(
+        backend.resolve(violated(running.call_id(), too_large())).await?,
+        Transition::Applied(_)
+    ));
+
+    let pending = Outcome {
+        executed: Executed::Unknown.into(),
+        attempts: 1,
+        call_id: running.call_id().to_string(),
+        ..too_large()
+    };
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?,
+        stopping_record(&before, &pending, VIOLATION_REASON, at),
+        "the outcome of the core, with its reject reason and codes, is pending while the attempt stops"
+    );
+    assert_eq!(
+        next_event(&mut node_events).await?,
+        Event::CancelAttempt {
+            attempt: attempt.clone(),
+            reason: VIOLATION_REASON.to_owned(),
+        },
+        "the responder's node is told to cancel for the name of the code"
+    );
+    assert_eq!(
+        backend.resolve(violated(running.call_id(), too_large())).await?,
+        Transition::Stale,
+        "a call that is ending is not ended again"
+    );
+    assert_eq!(
+        backend
+            .resolve(stream_end(ResolveReason::StreamInterrupted, running.call_id()))
+            .await?,
+        Transition::Stale,
+        "and the first outcome decided wins"
+    );
+    fixture.clock().advance(ATTEMPT_LEASE_TTL)?;
+    assert!(matches!(
+        backend
+            .resolve(of_attempt(ResolveReason::AttemptLost, &attempt, Next::Final))
+            .await?,
+        Transition::Applied(_)
+    ));
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?.outcome,
+        Some(pending),
+        "when the attempt ends, the pending outcome becomes final"
+    );
+    assert_eq!(
+        backend.streaming_calls_of(&running.responder.node_id).await?,
+        Vec::new()
+    );
+    Ok(())
+}
+
+pub async fn f343_a_stream_violated_resolve_completes_a_call_nobody_claimed_and_is_stale_for_a_call_that_ended_or_is_not_there<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+
+    assert!(matches!(
+        backend.resolve(violated(call.call_id, too_large())).await?,
+        Transition::Applied(_)
+    ));
+
+    let record = record_of(backend, &call.call_id).await?;
+    assert_eq!(
+        (record.state, record.outcome),
+        (
+            CallState::Completed,
+            Some(Outcome {
+                executed: Executed::No.into(),
+                call_id: call.call_id.to_string(),
+                ..too_large()
+            })
+        ),
+        "a call that has no attempt ends at once with the outcome the core decided"
+    );
+    assert_eq!(
+        backend.resolve(violated(call.call_id, too_large())).await?,
+        Transition::Stale
+    );
+    assert_eq!(
+        backend.resolve(violated(CallId::generate(), too_large())).await?,
+        Transition::Stale
+    );
+    Ok(())
+}
+
+pub async fn f344_the_stream_violated_resolve_refuses_a_target_a_continuation_an_outcome_and_a_call_it_does_not_end<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = running_stream(&fixture).await?;
+    let plain = new_call(&chat(), backend.now().await?);
+    backend.admit(plain.clone()).await?;
+    let before = record_of(backend, &running.call_id()).await?;
+    let reason = ResolveReason::StreamViolated {
+        outcome: too_large(),
+    };
+
+    for (what, resolve) in [
+        (
+            "an attempt",
+            of_attempt(reason.clone(), &running.attempt(), Next::Final),
+        ),
+        (
+            "a continuation that is not final",
+            of_call(
+                reason.clone(),
+                running.call_id(),
+                Next::RetryAt(later(before.admitted_at, IDLE_TIMEOUT)),
+            ),
+        ),
+        (
+            "a call that is not a streaming call",
+            stream_end(reason.clone(), plain.call_id),
+        ),
+        (
+            "an unclaimed attempt",
+            Resolve {
+                reason: reason.clone(),
+                target: ResolveTarget::Unclaimed {
+                    call_id: running.call_id(),
+                    attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+                },
+                next: Next::Final,
+            },
+        ),
+        (
+            "an outcome that is neither REJECTED nor RESPONDER_FAILED",
+            violated(
+                running.call_id(),
+                Outcome {
+                    code: OutcomeCode::Cancelled.into(),
+                    ..Outcome::default()
+                },
+            ),
+        ),
+    ] {
+        let refused = backend.resolve(resolve).await;
+        assert!(
+            matches!(refused, Err(BackendError::Invalid { .. })),
+            "StreamViolated of {what} is invalid: {refused:?}"
+        );
+    }
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?,
+        before,
+        "a refusal writes nothing"
+    );
+    assert_eq!(
+        record_of(backend, &plain.call_id).await?.state,
+        CallState::Admitted
     );
     Ok(())
 }

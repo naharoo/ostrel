@@ -383,6 +383,10 @@ impl Reason {
             ResolveReason::CollectSatisfied => Err(ResolveError::CollectIsTheBackends),
             ResolveReason::StreamInterrupted => Ok(Self::StreamEnded(StreamEnd::Interrupted)),
             ResolveReason::StreamIdle => Ok(Self::StreamEnded(StreamEnd::Idle)),
+            ResolveReason::StreamViolated { .. } => Err(ResolveError::WrongTarget {
+                reason: "StreamViolated",
+                expected: "nothing yet",
+            }),
         }
     }
 
