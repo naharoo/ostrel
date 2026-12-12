@@ -551,6 +551,10 @@ fn every_rejection_tells_the_caller_what_it_is() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one case per rejection, each with the text it logs"
+)]
 fn a_rejection_names_itself_in_the_log() {
     let rejections = [
         Rejection::ClientTokenMissing,

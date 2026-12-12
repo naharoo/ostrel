@@ -694,8 +694,9 @@ async fn a_dev_start_reads_the_claims_of_a_user_token_nobody_signed_and_warms_no
             "ann".to_owned()
         )))
     );
-    assert!(
-        users.warmup_targets().is_empty(),
+    assert_eq!(
+        users.warmup_targets().len(),
+        0,
         "a dev node never fetches the keys of an issuer"
     );
 }

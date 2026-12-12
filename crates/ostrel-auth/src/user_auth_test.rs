@@ -134,7 +134,7 @@ fn a_verified_user_auth_names_the_key_sets_of_its_issuers_for_the_warmup() {
 
 #[test]
 fn a_verified_user_auth_without_issuers_warms_nothing() {
-    assert!(UserAuth::verified(None).warmup_targets().is_empty());
+    assert_eq!(UserAuth::verified(None).warmup_targets().len(), 0);
 }
 
 // The unverified path of a dev node.
@@ -215,5 +215,5 @@ async fn an_unverified_path_still_refuses_what_is_not_a_token() {
 
 #[test]
 fn an_unverified_path_warms_nothing() {
-    assert!(UserAuth::unverified_claims().warmup_targets().is_empty());
+    assert_eq!(UserAuth::unverified_claims().warmup_targets().len(), 0);
 }

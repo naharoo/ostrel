@@ -366,6 +366,21 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
+    async fn identify(
+        &self,
+        request: &AdmissionRequest,
+        now: std::time::SystemTime,
+    ) -> Result<Caller, Rejection> {
+        identify_caller(
+            &request.listener,
+            request.client_token.as_deref(),
+            request.user_token.as_deref(),
+            &self.auth,
+            now,
+        )
+        .await
+    }
+
     async fn admit_call(
         &self,
         request: &AdmissionRequest,
@@ -377,14 +392,7 @@ impl<'a> AdmissionPipeline<'a> {
             .backend_now()
             .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
         let now = system_time(self.clock.local_wall_now());
-        let caller = identify_caller(
-            &request.listener,
-            request.client_token.as_deref(),
-            request.user_token.as_deref(),
-            &self.auth,
-            now,
-        )
-        .await?;
+        let caller = self.identify(request, now).await?;
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
         *resolved = Some(OpLabels::of(&op));
         check_listener_support(&op, &request.listener)?;

@@ -64,7 +64,7 @@ fn a_node_that_reads_user_claims_unverified_warms_no_user_key_set() {
 
     let targets = warmed_key_sets(&checked.federation, checked.control.as_ref(), &users);
 
-    assert!(names(targets).is_empty());
+    assert_eq!(names(targets), Vec::<String>::new());
 }
 
 #[test]
@@ -83,5 +83,5 @@ fn a_node_with_no_user_issuer_warms_the_key_sets_of_its_federation_alone() {
 
     let targets = warmed_key_sets(&federation, None, &UserAuth::verified(None));
 
-    assert!(names(targets).is_empty());
+    assert_eq!(names(targets), Vec::<String>::new());
 }

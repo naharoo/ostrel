@@ -5067,18 +5067,17 @@ async fn a_call_made_on_behalf_of_a_verified_user_is_admitted() {
     assert!(admitted.is_ok(), "{admitted:?}");
 }
 
+/// One refusal of a user token: what the token is, what changes the node, and the outcome.
+type UserTokenCase = (&'static str, String, Box<dyn Fn(&mut Fixture)>, Outcome);
+
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one case per refusal of a user token, each with its outcome"
-)]
 async fn every_refusal_of_a_user_token_is_unauthenticated_and_writes_nothing() {
     let issued = |client_id: &str, at: Ts| access_token(client_id, system_time(at));
     let an_hour_ago = Ts::try_from(LOCAL_START_MICROS - 3_600_000_000).unwrap();
     let in_an_hour = Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).unwrap();
     let genuine = issued("billing-app", start());
     let forged = format!("{}.{}", genuine.rsplit_once('.').unwrap().0, "A".repeat(86));
-    let cases: Vec<(&str, String, Box<dyn Fn(&mut Fixture)>, Outcome)> = vec![
+    let cases: Vec<UserTokenCase> = vec![
         (
             "an expired token",
             issued("billing-app", an_hour_ago),
@@ -5115,10 +5114,10 @@ async fn every_refusal_of_a_user_token_is_unauthenticated_and_writes_nothing() {
             "a token missing a required attribute",
             genuine.clone(),
             Box::new(|fixture: &mut Fixture| {
-                let mut issuer = crate::test_support::user_issuer();
-                issuer.required_attributes.push("tenant".to_owned());
+                let mut needs_tenant = crate::test_support::user_issuer();
+                needs_tenant.required_attributes.push("tenant".to_owned());
                 fixture.user_auth = crate::test_support::user_auth_of(vec![(
-                    issuer,
+                    needs_tenant,
                     crate::test_support::fetching(
                         Ok(crate::test_support::test_key_set()),
                         Arc::default(),
