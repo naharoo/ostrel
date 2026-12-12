@@ -93,6 +93,13 @@ pub enum ViolationKind {
         lease_ttl: ConfigDuration,
     },
     #[error(
+        "{grace} is not less than `node.drain_timeout` ({drain_timeout}): the streams of a draining node would be ended only when its connections are cut"
+    )]
+    StreamDrainGraceTooLong {
+        grace: ConfigDuration,
+        drain_timeout: ConfigDuration,
+    },
+    #[error(
         "{interval} is more than {ceiling}: a caller reads a longer keepalive interval as {ceiling} and breaks the stream after three keepalives missed"
     )]
     KeepaliveTooLong {

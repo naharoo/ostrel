@@ -6,25 +6,67 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use bytes::Bytes;
 use ostrel_auth::client::ClientAuth;
+use ostrel_backend::Backend;
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::attachments::Attachments;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
+use ostrel_core::stream_writer::WriteRefused;
 use ostrel_edge_grpc::gateway::session::use_cases::{
     AskForClaim, AskForHeartbeat, BeginClaim, BeginHeartbeat, BookResult, DeclareInvocationStream,
     DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance, RecordResult,
     ReopenQueueWatch, ResponderUseCases, Session,
 };
-use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
+use ostrel_edge_grpc::gateway::use_cases::{
+    CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
+};
 
 /// The parts of a node the call use cases read, which live as long as the process.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct CallParts {
     pub admission: &'static AdmissionPipeline<'static>,
     pub attachments: &'static Attachments<'static>,
     pub cancellations: &'static Cancellations<'static>,
+    pub backend: &'static dyn Backend,
+    pub metrics: Arc<ostrel_core::metrics::Metrics>,
+}
+
+/// The node's count of the items appended to streams.
+fn counting_items(metrics: Arc<ostrel_core::metrics::Metrics>) -> CountStreamItem {
+    Arc::new(move |op, direction| {
+        metrics.stream_item_appended(
+            op,
+            match direction {
+                ItemDirection::Up => ostrel_core::attachments::BackendStreamDirection::Up,
+                ItemDirection::Down => ostrel_core::attachments::BackendStreamDirection::Down,
+            },
+        );
+    })
+}
+
+/// Ends a stream whose item broke its policy with the outcome the node decided.
+fn ending_streams_that_broke_their_policy(backend: &'static dyn Backend) -> EndStreamViolating {
+    Arc::new(move |call_id, outcome| {
+        Box::pin(async move {
+            ostrel_core::stream_end::end_stream_violating(backend, call_id, outcome)
+                .await
+                .map(|_ended| ())
+        })
+    })
+}
+
+/// Ends a stream `STREAM_INTERRUPTED`, as the node does for a stream whose Session it lost.
+fn interrupting_streams(backend: &'static dyn Backend) -> InterruptStream {
+    Arc::new(move |call_id| {
+        Box::pin(async move {
+            ostrel_core::stream_end::interrupt_stream(backend, call_id)
+                .await
+                .map(|_ended| ())
+        })
+    })
 }
 
 /// Binds every use case of the call lifecycle to the node's admission, attachments and cancellations.
@@ -33,6 +75,8 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         admission,
         attachments,
         cancellations,
+        backend,
+        metrics,
     } = parts;
     CallUseCases {
         admit: Arc::new(move |request| Box::pin(admission.admit(request))),
@@ -78,6 +122,36 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
                 cancellations
                     .cancel_by_key(&party, &op, &key, &reason, &listener)
                     .await
+            })
+        }),
+        append_item: Arc::new(move |channel, seq, payload| {
+            Box::pin(async move { channel.item(backend, seq, Bytes::from(payload)).await })
+        }),
+        append_end: Arc::new(move |channel, seq| {
+            Box::pin(async move { channel.half_close(backend, seq).await })
+        }),
+        read_stream: Arc::new(move |mut reader| {
+            Box::pin(async move {
+                let read = reader.read(backend).await;
+                (reader, read)
+            })
+        }),
+        count_stream_item: counting_items(metrics),
+        end_stream_violating: ending_streams_that_broke_their_policy(backend),
+        interrupt_stream: interrupting_streams(backend),
+        tell_credits: Arc::new(move |mut forwarder| {
+            Box::pin(async move {
+                let told = forwarder.forward(backend).await;
+                (forwarder, told)
+            })
+        }),
+        grant_credits: Arc::new(move |mut grants, items, bytes| {
+            Box::pin(async move {
+                let granted = grants
+                    .add(backend, items, bytes)
+                    .await
+                    .map_err(WriteRefused::from);
+                (grants, granted)
             })
         }),
     }

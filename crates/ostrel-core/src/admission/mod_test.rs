@@ -4462,6 +4462,41 @@ async fn a_stream_request_grants_the_window_of_up_and_takes_the_header_payload_a
 }
 
 #[tokio::test]
+async fn an_admitted_call_says_what_the_channel_the_caller_sends_on_was_granted() {
+    let mut told = Vec::new();
+    for op in ["Watch", "Upload", "Chat", "Create"] {
+        let fixture = limits_fixture(op, Some(item_of(5))).await;
+        let admitted = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+        told.push((op, admitted.up_window));
+    }
+
+    assert_eq!(
+        told,
+        [
+            ("Watch", None),
+            (
+                "Upload",
+                Some(Window {
+                    items: 4,
+                    bytes: 100
+                })
+            ),
+            (
+                "Chat",
+                Some(Window {
+                    items: 4,
+                    bytes: 100
+                })
+            ),
+            ("Create", None),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_channel_grants_both_directions_and_takes_the_header_payload_as_item_one() {
     let fixture = limits_fixture("Chat", Some(item_of(5))).await;
 
@@ -4905,4 +4940,100 @@ async fn a_refused_first_item_of_the_opening_is_the_backend_contradicting_itself
         ),
         "{conflicting:?}"
     );
+}
+
+#[tokio::test]
+async fn the_first_item_a_header_carried_is_counted_as_an_item_appended_to_up() {
+    for (op, payload, counted) in [
+        ("Upload", Some(item_of(5)), Some(1.0)),
+        ("Chat", Some(item_of(5)), Some(1.0)),
+        ("Upload", None, None),
+        ("Watch", Some(item_of(5)), None),
+    ] {
+        let fixture = limits_fixture(op, payload).await;
+        let metrics = metrics_of(&fixture);
+
+        let admitted = pipeline(&fixture)
+            .measured_by(Arc::clone(&metrics))
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+
+        let exposition = metrics.render();
+        let series = exposition
+            .lines()
+            .find(|line| {
+                line.starts_with("ostrel_stream_items_total{")
+                    && line.contains(&format!("op=\"{}\"", admitted.op))
+                    && line.contains("direction=\"up\"")
+            })
+            .map(|line| line.rsplit_once(' ').expect("a value").1.parse::<f64>());
+        assert_eq!(
+            series.map(|value| value.expect("a number")),
+            counted,
+            "op {op}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_admitted_call_tells_its_caller_how_to_judge_the_items_it_sends() {
+    use crate::stream_items::{ItemJudge, ItemRules, Sender};
+    for (op, payload, taken, validate) in [
+        ("Upload", Some(item_of(5)), 1, true),
+        ("Chat", None, 0, true),
+        ("Loose", Some(item_of(5)), 1, false),
+    ] {
+        let fixture = limits_fixture(op, payload).await;
+
+        let admitted = pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+
+        let judge = admitted.up_judge.expect("the caller sends items");
+        let schema = if op == "Loose" { "Named" } else { "Req" };
+        assert_eq!(
+            judge,
+            ItemJudge::new(
+                ItemRules {
+                    max_item_bytes: 20,
+                    max_items: None,
+                    validate,
+                    schema: judge_schema(&fixture, schema),
+                },
+                Sender::Caller,
+                taken
+            ),
+            "op {op}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_whose_caller_sends_no_items_has_no_judge_of_items() {
+    let watch = limits_fixture("Watch", Some(item_of(5))).await;
+    let admitted = pipeline(&watch)
+        .admit(watch.request.clone())
+        .await
+        .expect("the call is admitted");
+    assert_eq!(
+        admitted.up_judge, None,
+        "a request-stream's caller sends no item"
+    );
+}
+
+/// The schema of a message of the limits contract.
+fn judge_schema(
+    _fixture: &Fixture,
+    name: &str,
+) -> ostrel_registry::schema_validation::PayloadSchema {
+    let revision = orders_revision(LIMITS_CONTRACT, 1);
+    let pool = prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref())
+        .expect("the descriptor set decodes");
+    ostrel_registry::schema_validation::PayloadSchema::new(
+        pool.get_message_by_name(&format!("acme.orders.v1.{name}"))
+            .expect("the message is declared"),
+    )
+    .expect("the schema is built")
 }

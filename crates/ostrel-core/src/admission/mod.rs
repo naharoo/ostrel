@@ -21,7 +21,9 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
-use ostrel_backend::types::{Admission, DedupRecordState, DedupSpec, NewCall, RevisionNumber};
+use ostrel_backend::types::{
+    Admission, DedupRecordState, DedupSpec, NewCall, RevisionNumber, StreamDirection,
+};
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Identity, TraceContext};
@@ -53,7 +55,7 @@ use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_hash::request_hash;
 use crate::admission::request_payload::{ItemChecks, validate_first_item, validate_request};
 use crate::admission::stream_opening::{
-    OpeningFailed, StreamOpening, first_item_limit, request_reader,
+    OpeningFailed, StreamOpening, Window, first_item_limit, request_reader,
 };
 use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
@@ -67,6 +69,7 @@ use crate::quotas::definition::applicable_quotas;
 use crate::quotas::local::{LocalAdmitError, LocalQuotas};
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
+use crate::stream_items::{ItemJudge, ItemRules, Sender};
 use crate::supported_semantics::check_supported_semantics;
 
 /// A call as the edge hands it to the core.
@@ -113,6 +116,14 @@ pub struct AdmittedCall {
     /// Whether the call this admission created is unicast or a Broadcast with its collect rule. A caller that
     /// joined a call created nothing, and its attachment learns the kind of the call it joined by reading it.
     pub plan: DispatchPlan,
+    /// What the op's exchange pattern is, which says the directions a caller may send items on.
+    pub exchange_pattern: ExchangePattern,
+    /// What the channel the caller sends on was granted when the call was opened, which is what the caller
+    /// counts its credit from. None for a call whose pattern has no such channel and for one that joined a call.
+    pub up_window: Option<Window>,
+    /// The judge of the items the caller sends after the call is admitted, which counts the first item the header
+    /// carried. None for a call whose pattern has no such channel and for one that joined a call.
+    pub up_judge: Option<ItemJudge>,
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -239,6 +250,11 @@ impl<'a> AdmissionPipeline<'a> {
         if !admitted.attached {
             if let Some(opening) = opening {
                 self.open_streams(&opening, admitted.call_id).await?;
+                if opening.appends_a_first_item()
+                    && let Some(metrics) = &self.metrics
+                {
+                    metrics.stream_item_appended(&admitted.op, StreamDirection::Up);
+                }
             }
             self.dispatch(&admitted).await;
         }
@@ -396,8 +412,7 @@ impl<'a> AdmissionPipeline<'a> {
         let quotas = applicable_quotas(&op.id, &policy, &self.cluster_quotas)
             .map_err(Rejection::QuotaDefinition)?;
         let quotas = resolve_quotas(&quotas, &context, self.cel)?;
-        let group_limits = GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
-            .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
+        let group_limits = group_limits_of(&snapshot)?;
         *opening = StreamOpening::of(
             op.exchange_pattern,
             &policy.stream,
@@ -405,8 +420,7 @@ impl<'a> AdmissionPipeline<'a> {
             request.payload.as_deref(),
         );
         let call_id = CallId::generate();
-        let plan = DispatchPlan::of_snapshot(call_id, &snapshot)
-            .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
+        let plan = plan_of(call_id, &snapshot)?;
         let mut new_call = self.new_call(
             request,
             &op,
@@ -420,7 +434,6 @@ impl<'a> AdmissionPipeline<'a> {
             claim.as_ref(),
         );
         new_call.quotas = exact_checks(&quotas);
-        let until_deadline = self.time_left_until(deadline)?;
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
         let answer = match admit_through(
@@ -428,7 +441,7 @@ impl<'a> AdmissionPipeline<'a> {
             self.clock.local(),
             &new_call,
             budget,
-            until_deadline,
+            self.time_left_until(deadline)?,
         )
         .await
         {
@@ -452,6 +465,9 @@ impl<'a> AdmissionPipeline<'a> {
             selection,
             group_limits,
             plan,
+            exchange_pattern: op.exchange_pattern,
+            up_window: opening.as_ref().and_then(StreamOpening::up_window),
+            up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
         };
         self.told_of_the_joined_call(admitted, waits_on, &op).await
     }
@@ -774,12 +790,48 @@ fn checked_payload(
     }
 }
 
+/// The judge of the items a caller sends after admission: none for a call that joined another or has no `up`
+/// channel; the first item the header carried is counted already.
+fn up_judge_of(op: &ResolvedOp, request: &AdmissionRequest, attached: bool) -> Option<ItemJudge> {
+    if attached
+        || !matches!(
+            op.exchange_pattern,
+            ExchangePattern::StreamRequest | ExchangePattern::Channel
+        )
+    {
+        return None;
+    }
+    let stream = &op.policy.stream;
+    Some(ItemJudge::new(
+        ItemRules {
+            max_item_bytes: stream.max_item_bytes.value.bytes(),
+            max_items: stream.max_items.value.filter(|limit| *limit > 0),
+            validate: stream.validate_items.value,
+            schema: op.request_schema.clone(),
+        },
+        Sender::Caller,
+        u64::from(carries_first_item(op.exchange_pattern, request)),
+    ))
+}
+
+/// The limits of how many attempts each group may run at once, from the policy snapshot.
+fn group_limits_of(snapshot: &PolicySnapshot) -> Result<GroupLimits, Rejection> {
+    GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
+        .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))
+}
+
 /// Whether the header of the call carries item 1 of `up`, which only a caller that sends items has.
 fn carries_first_item(exchange_pattern: ExchangePattern, request: &AdmissionRequest) -> bool {
     matches!(
         exchange_pattern,
         ExchangePattern::StreamRequest | ExchangePattern::Channel
     ) && request.payload.is_some()
+}
+
+/// How the call dispatches, as its policy snapshot says.
+fn plan_of(call_id: CallId, snapshot: &PolicySnapshot) -> Result<DispatchPlan, Rejection> {
+    DispatchPlan::of_snapshot(call_id, snapshot)
+        .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))
 }
 
 /// How much of its rules the first item of a call is checked for: what its op says of validating items.

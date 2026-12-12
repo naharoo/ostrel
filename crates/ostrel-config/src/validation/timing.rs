@@ -9,6 +9,15 @@ const MAX_INVOKE_KEEPALIVE_INTERVAL: ConfigDuration = ConfigDuration::from_hours
 
 pub(super) fn check_node(node: &NodeConfig, report: &mut Report) {
     report.positive_duration("node.shutdown_grace", node.shutdown_grace);
+    if node.stream_drain_grace >= node.drain_timeout {
+        report.push(
+            "node.stream_drain_grace",
+            ViolationKind::StreamDrainGraceTooLong {
+                grace: node.stream_drain_grace,
+                drain_timeout: node.drain_timeout,
+            },
+        );
+    }
 }
 
 pub(super) fn check_responders(responders: &RespondersConfig, report: &mut Report) {

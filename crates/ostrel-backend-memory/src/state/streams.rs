@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    AppendResult, Channel, Event, ExpiryKind, StreamDirection, StreamItem, StreamRef, StreamState,
-    TtlError, expires_at,
+    AppendResult, CallState, Channel, Event, ExpiryKind, StreamDirection, StreamItem, StreamRef,
+    StreamState, TtlError, expires_at,
 };
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -68,6 +68,8 @@ impl From<StreamsError> for BackendError {
 /// What a stream method learns from the call a channel belongs to.
 struct Served {
     ended: bool,
+    /// Whether a responder has claimed the call: only then is the stream's idle clock running.
+    claimed: bool,
     idle_timeout: Option<Duration>,
 }
 
@@ -202,6 +204,7 @@ impl State {
         }
         let idle_due = served
             .idle_timeout
+            .filter(|_idle_timeout| served.claimed)
             .map(|idle_timeout| expires_at(now, idle_timeout))
             .transpose()?;
         self.streams
@@ -296,6 +299,7 @@ impl State {
         }
         Ok(Served {
             ended: stored.state().is_terminal(),
+            claimed: stored.state() == CallState::Running,
             idle_timeout: snapshot.stream_idle_timeout,
         })
     }

@@ -8,8 +8,11 @@ use ostrel_core::responders::{
     RegistrationRequest, Reopened, ResultAck, Unauthenticated,
 };
 use ostrel_core::stop_notices::StopInbox;
-use ostrel_proto::identifiers::{AttemptRef, RegId};
+use ostrel_core::stream_reader::StreamItem;
+use ostrel_core::stream_writer::WriteRefused;
+use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
+use ostrel_proto::ostrel::gateway::v1::Outcome;
 use tokio::task::{Id as TaskId, JoinError, JoinSet};
 use tonic::Status;
 
@@ -17,14 +20,18 @@ use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::session::Opened;
 use crate::gateway::session::asked::{Asked, asked_of};
-use crate::gateway::session::flight::{Claims, Done, Ended, Flight};
+use crate::gateway::session::flight::{Claims, Done, Ended, Event, Flight, StreamStart};
 use crate::gateway::session::frames::{
     cancel_invocation, drained, go_away, heartbeat_ack, reauth_ok, register_failed, registered,
-    result_ack, welcome,
+    result_ack, stream_credits, stream_end, stream_half_close, stream_item, welcome,
 };
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
-use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation};
+use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, refused_write};
+use crate::gateway::use_cases::ItemDirection;
+
+/// The reason a stream the Session itself ended is told ended for: the outcome the call ends with.
+const STREAM_INTERRUPTED: &str = "STREAM_INTERRUPTED";
 
 /// What a responder is told when its Session is no longer authenticated. Which way it failed reaches the
 /// node's log alone: a refusal describes no credential.
@@ -60,10 +67,24 @@ pub(crate) async fn converse(
     )
     .collect();
     match write(sink, opening, session).await {
-        Step::Go(session) => exchange(service, session, drain_ack, frames, sink).await,
+        Step::Go(session) => {
+            let mut flight = Flight::default();
+            exchange(service, &mut flight, session, drain_ack, frames, sink).await;
+            interrupt_streams_left(service, flight.streams_left()).await;
+        }
         Step::Over => {}
     }
     tracing::info!(%session_id, "a session ended; no frame of it is handled any more");
+}
+
+/// A Session that is over leaves its Responder without the streams it still held: a stream is never resumed, so
+/// each ends `STREAM_INTERRUPTED` for its caller at once, rather than when the lease of its attempt lapses.
+async fn interrupt_streams_left(service: &GatewayService, calls: Vec<CallId>) {
+    for call_id in calls {
+        if let Err(error) = (service.calls.interrupt_stream)(call_id).await {
+            tracing::warn!(%error, %call_id, "the stream of a session that is over could not be interrupted; its attempt's lease ends it");
+        }
+    }
 }
 
 /// What a node tells a responder about one of the registrations it asked for.
@@ -126,8 +147,9 @@ enum Woke {
     /// is the failure.
     Reopened(Option<(RegId, Reopened)>),
     Stopped(AttemptRef),
-    /// A step in flight ended.
-    Ended(Ended),
+    /// A step in flight ended, or the channels of an attempt's stream need a pass: they had activity, or their poll
+    /// came due.
+    Flight(Event),
     Asked(Option<Result<Box<wire::SessionClientFrame>, Status>>),
 }
 
@@ -144,6 +166,7 @@ enum Woke {
 /// `UNAUTHENTICATED`, which the claim cadence makes prompt even for a responder that has gone quiet.
 async fn exchange(
     service: &GatewayService,
+    flight: &mut Flight,
     mut session: Session,
     drain_ack: bool,
     mut frames: ClientFrames<wire::SessionClientFrame>,
@@ -156,7 +179,6 @@ async fn exchange(
     let mut reopens: JoinSet<(RegId, Reopened)> = JoinSet::new();
     let mut reopening: HashMap<TaskId, RegId> = HashMap::new();
     let mut stance = Stance::new();
-    let mut flight = Flight::default();
     loop {
         stance.note_expiry(service, &session);
         if std::mem::take(&mut stance.registered_meanwhile)
@@ -165,9 +187,10 @@ async fn exchange(
         {
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
+        stance.send_away_once_streamless(flight);
         flight.start_due(service, &mut session, stance.claims());
         if stance.drained_owed
-            && is_settled(&session, &flight)
+            && is_settled(&session, flight)
             && !tell_drained(&mut stance, sink).await
         {
             return;
@@ -175,11 +198,11 @@ async fn exchange(
         if stance.ending.is_some() && flight.is_idle() {
             return stance.conclude(sink).await;
         }
-        let continuing = continuing_of(&session, &flight, stance.claims() == Claims::Any);
+        let continuing = continuing_of(&session, flight, stance.claims() == Claims::Any);
         let woke = tokio::select! {
             biased;
-            Some(ended) = flight.next_ended() => Woke::Ended(ended),
-            () = drain.drained(), if stance.ending.is_none() => Woke::Drained,
+            Some(event) = flight.next_event() => Woke::Flight(event),
+            () = drain.drained(), if stance.ending.is_none() && stance.node == NodeState::Serving => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick, if stance.ending.is_none() => {
                 claim_tick = ticks.sleep(service.claim_interval);
@@ -192,18 +215,16 @@ async fn exchange(
         };
         let step = match woke {
             Woke::Drained => {
-                stance.ending.get_or_insert(Ending::GoAway);
+                stance.node = NodeState::Draining;
                 Step::Go(session)
             }
-            Woke::Ended(ended) => book(service, session, &mut flight, ended, sink).await,
-            Woke::Stopped(attempt) => {
-                stopped(service, session, attempt, &mut flight, true, sink).await
-            }
+            Woke::Flight(event) => flight_event(service, session, flight, event, sink).await,
+            Woke::Stopped(attempt) => stopped(service, session, attempt, flight, true, sink).await,
             Woke::ClaimDue => {
                 due(
                     service,
                     &mut session,
-                    &mut flight,
+                    flight,
                     &stance,
                     &mut reopens,
                     &mut reopening,
@@ -234,7 +255,7 @@ async fn exchange(
                     drain_ack,
                     &mut stance,
                     session,
-                    &mut flight,
+                    flight,
                     sink,
                 )
                 .await
@@ -245,6 +266,20 @@ async fn exchange(
             Step::Over => return,
         }
     }
+}
+
+/// Writes the end of every stream that ended and has nothing of it still in flight. Whether the responder still
+/// reads.
+async fn tell_ended_streams(
+    flight: &mut Flight,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> bool {
+    for (attempt, reason) in flight.take_ended_streams() {
+        if let Booked::Over = written(sink, stream_end(&attempt, &reason)).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// The registration that goes on from a continuation, when the Session may claim and has room for another claim.
@@ -298,6 +333,8 @@ struct Stance {
     draining: bool,
     drained_owed: bool,
     registered_meanwhile: bool,
+    /// The node drains: the Session claims nothing more and is sent away once the streams it holds are over.
+    node: NodeState,
     /// How the Session ends, once it is to: it begins no claim and reads no frame from then on, and ends when
     /// every step in flight was booked and its frames written.
     ending: Option<Ending>,
@@ -309,6 +346,7 @@ impl Stance {
             draining: false,
             drained_owed: false,
             registered_meanwhile: true,
+            node: NodeState::Serving,
             ending: None,
         }
     }
@@ -329,13 +367,30 @@ impl Stance {
         }
     }
 
+    /// A draining node sends a Session away as soon as it holds no stream, which its own end, or the end the node
+    /// gives it after its grace, brings about.
+    fn send_away_once_streamless(&mut self, flight: &Flight) {
+        if self.node == NodeState::Draining && !flight.holds_a_stream() {
+            self.ending.get_or_insert(Ending::GoAway);
+        }
+    }
+
     fn claims(&self) -> Claims {
         if self.ending.is_some() {
             Claims::None
+        } else if self.node == NodeState::Draining {
+            Claims::Draining
         } else {
             Claims::Any
         }
     }
+}
+
+/// Whether the node this Session is served by drains.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NodeState {
+    Serving,
+    Draining,
 }
 
 /// How a Session that is ending ends.
@@ -409,6 +464,63 @@ async fn answer_frame(
             Step::Go(session)
         }
         Ok(Asked::ReAuth(token)) => reauth(service, session, token, stance, sink).await,
+        Ok(Asked::StreamItem {
+            attempt,
+            seq,
+            payload,
+        }) => match flight.park_stream_item(attempt.clone(), seq, payload) {
+            Ok(None) => Step::Go(session),
+            Ok(Some(outcome)) => {
+                end_stream_violating(service, &attempt, outcome).await;
+                Step::Go(session)
+            }
+            Err(violation) => {
+                sink.fail(violation.status()).await;
+                Step::Over
+            }
+        },
+        Ok(Asked::StreamHalfClose { attempt, seq }) => {
+            parked(flight.park_stream_half_close(attempt, seq), session, sink).await
+        }
+        Ok(Asked::StreamCredits {
+            attempt,
+            items,
+            bytes,
+        }) => {
+            parked(
+                flight.park_stream_credits(attempt, items, bytes),
+                session,
+                sink,
+            )
+            .await
+        }
+    }
+}
+
+/// Ends the call of a stream whose Responder sent an item that broke its policy. The Session and its other
+/// attempts go on, and the attempt is told to stop like any other.
+async fn end_stream_violating(service: &GatewayService, attempt: &AttemptRef, outcome: Outcome) {
+    let span = CallLogContext::of(attempt.call_id)
+        .attempt(attempt.attempt)
+        .span();
+    span.in_scope(|| tracing::info!(detail = %outcome.detail, "a responder sent an item that broke the policy of its stream"));
+    if let Err(error) = (service.calls.end_stream_violating)(attempt.call_id, outcome).await {
+        span.in_scope(|| tracing::warn!(%error, "the stream could not be ended; its deadline or idle timeout ends it"));
+    }
+}
+
+/// Goes on with the Session after a stream frame was parked, or fails it for the frame the protocol does not allow.
+async fn parked(
+    parked: Result<(), ProtocolViolation>,
+    session: Session,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    match parked {
+        Ok(()) => Step::Go(session),
+        Err(violation) => {
+            sink.fail(violation.status()).await;
+            Step::Over
+        }
     }
 }
 
@@ -440,10 +552,55 @@ async fn settle_claim_of(
     Step::Go(session)
 }
 
+/// What the Session does when a step ended or a stream was woken.
+async fn flight_event(
+    service: &GatewayService,
+    session: Session,
+    flight: &mut Flight,
+    event: Event,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    match event {
+        Event::Ended(ended) => book(service, session, flight, ended, sink).await,
+        Event::StreamWoke(attempt, cause) => {
+            flight.note_wake(&attempt, cause);
+            Step::Go(session)
+        }
+    }
+}
+
 /// Books what a step that ended did in the Session, then writes the frames it produced, and after a claim the
-/// cancels kept for the attempts it may have taken. A step whose task failed ends the Session, and the steps
-/// still in flight are dropped with it.
+/// cancels kept for the attempts it may have taken, and the end of every stream that has nothing more in flight.
 async fn book(
+    service: &GatewayService,
+    session: Session,
+    flight: &mut Flight,
+    ended: Ended,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    let step = book_step(service, session, flight, ended, sink).await;
+    then_tell_ended_streams(step, flight, sink).await
+}
+
+/// Goes on with the Session after the end of every stream that has nothing more in flight was written.
+async fn then_tell_ended_streams(
+    step: Step,
+    flight: &mut Flight,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    let Step::Go(session) = step else {
+        return Step::Over;
+    };
+    if tell_ended_streams(flight, sink).await {
+        Step::Go(session)
+    } else {
+        Step::Over
+    }
+}
+
+/// Books what a step that ended did in the Session, then writes the frames it produced. A step whose task failed
+/// ends the Session, and the steps still in flight are dropped with it.
+async fn book_step(
     service: &GatewayService,
     mut session: Session,
     flight: &mut Flight,
@@ -460,9 +617,13 @@ async fn book(
     };
     let claimed_for = match &done {
         Done::Claim(begun, _answered) => Some(begun.reg_id),
-        Done::Report(..) | Done::Heartbeat(..) => None,
+        Done::Report(..)
+        | Done::Heartbeat(..)
+        | Done::StreamAppend(..)
+        | Done::StreamGrant(..)
+        | Done::StreamPass(..) => None,
     };
-    if let Booked::Over = book_done(service, &mut session, done, sink).await {
+    if let Booked::Over = book_done(service, &mut session, flight, done, sink).await {
         return Step::Over;
     }
     match claimed_for {
@@ -474,6 +635,7 @@ async fn book(
 async fn book_done(
     service: &GatewayService,
     session: &mut Session,
+    flight: &mut Flight,
     done: Done,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Booked {
@@ -481,7 +643,7 @@ async fn book_done(
         Done::Claim(begun, answered) => {
             let reg_id = begun.reg_id;
             match (service.responders.finish_claim)(session, &begun, answered) {
-                Ok(invocations) => deliver(service, reg_id, &invocations, sink).await,
+                Ok(invocations) => deliver(service, flight, reg_id, &invocations, sink).await,
                 Err(
                     error @ (RegistrationError::UnknownRegistration(_)
                     | RegistrationError::ClaimInFlight { .. }),
@@ -509,6 +671,40 @@ async fn book_done(
             };
             written(sink, result_ack(&attempt, ack)).await
         }
+        Done::StreamAppend(attempt, counted, written) => {
+            if let (Some(op), Ok(())) = (&counted, &written) {
+                (service.calls.count_stream_item)(op, ItemDirection::Down);
+            }
+            booked_write(service, flight, written, &attempt, sink).await
+        }
+        Done::StreamGrant(attempt, _grants, granted) => {
+            if let Err(failed) = granted {
+                CallLogContext::of(attempt.call_id)
+                    .attempt(attempt.attempt)
+                    .span()
+                    .in_scope(|| tracing::warn!(reason = %failed, "credits a responder granted could not be granted; the next credits carry them"));
+            }
+            Booked::Go
+        }
+        Done::StreamPass(attempt, _forward, passed) => {
+            for entry in passed.entries {
+                let frame = match entry {
+                    StreamItem::Item { seq, payload } => {
+                        stream_item(&attempt, seq, payload.to_vec())
+                    }
+                    StreamItem::End { seq } => stream_half_close(&attempt, seq),
+                };
+                if let Booked::Over = written(sink, frame).await {
+                    return Booked::Over;
+                }
+            }
+            match passed.credits {
+                Some(credits) => {
+                    written(sink, stream_credits(&attempt, credits.items, credits.bytes)).await
+                }
+                None => Booked::Go,
+            }
+        }
         Done::Heartbeat(begun, asked) => {
             match (service.responders.finish_heartbeat)(session, &begun, asked) {
                 Ok(heartbeated) => {
@@ -525,6 +721,41 @@ async fn book_done(
             }
         }
     }
+}
+
+/// A stream frame the channel took changes nothing the Responder is told. One the Backend could not store ends
+/// that stream alone, `STREAM_INTERRUPTED` for its caller, and the Session and its other attempts go on; an entry
+/// the channel refused is a violation of the Responder, and fails the Session with what it did.
+async fn booked_write(
+    service: &GatewayService,
+    flight: &mut Flight,
+    written: Result<(), WriteRefused>,
+    attempt: &AttemptRef,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Booked {
+    let Err(refused) = written else {
+        return Booked::Go;
+    };
+    let span = CallLogContext::of(attempt.call_id)
+        .attempt(attempt.attempt)
+        .span();
+    if let WriteRefused::Backend(_) = refused {
+        span.in_scope(
+            || tracing::warn!(reason = %refused, "a stream frame of a responder could not be stored; its stream is interrupted"),
+        );
+        flight.end_stream(attempt, STREAM_INTERRUPTED);
+        if let Err(error) = (service.calls.interrupt_stream)(attempt.call_id).await {
+            span.in_scope(
+                || tracing::warn!(%error, "the stream could not be interrupted; its deadline or idle timeout ends it"),
+            );
+        }
+        return Booked::Go;
+    }
+    span.in_scope(
+        || tracing::info!(reason = %refused, "a stream frame of a responder was not written"),
+    );
+    sink.fail(refused_write(&refused)).await;
+    Booked::Over
 }
 
 async fn written(
@@ -600,7 +831,9 @@ async fn stopped(
     let (session, told) = (service.responders.stopped)(session, attempt.clone()).await;
     match told {
         Ok(Some((attempt, AttemptState::CancelRequested { reason }))) => {
-            write(sink, vec![cancel_invocation(&attempt, &reason)], session).await
+            flight.end_stream(&attempt, &reason);
+            let step = write(sink, vec![cancel_invocation(&attempt, &reason)], session).await;
+            then_tell_ended_streams(step, flight, sink).await
         }
         Ok(Some(ended)) => write(sink, vec![heartbeat_ack(&[], &[ended])], session).await,
         Ok(None) => {
@@ -696,6 +929,7 @@ fn grant(session: &mut Session, flight: &mut Flight, reg_id: RegId, credits: u32
 /// streams this node cannot read is not delivered; its attempt ends with its lease.
 async fn deliver(
     service: &GatewayService,
+    flight: &mut Flight,
     reg_id: RegId,
     claimed: &[ostrel_core::responders::Invocation],
     sink: &FrameSink<wire::SessionServerFrame>,
@@ -713,11 +947,19 @@ async fn deliver(
                 continue;
             }
         };
+        let start = match &stream {
+            Some(stream) => Some(stream_start(service, claimed, stream).await),
+            None => None,
+        };
+        let mut sent = false;
         let written = sink
             .send_with(|| {
                 let time_left = (service.responders.time_left)(claimed);
                 match invocation(claimed, reg_id, &types, stream.as_ref(), time_left) {
-                    Ok(frame) => Some(frame),
+                    Ok(frame) => {
+                        sent = true;
+                        Some(frame)
+                    }
                     Err(unreadable) => {
                         tracing::warn!(
                             reason = %unreadable,
@@ -732,8 +974,38 @@ async fn deliver(
         if written.is_err() {
             return Booked::Over;
         }
+        if sent && let Some(start) = start {
+            flight.open_stream(claimed.attempt_ref.clone(), claimed.exchange_pattern, start);
+        }
     }
     Booked::Go
+}
+
+/// What forwarding the channels of a stream needs, with the watch of its call open before the invocation is sent so
+/// that no activity after it is missed.
+async fn stream_start(
+    service: &GatewayService,
+    claimed: &ostrel_core::responders::Invocation,
+    stream: &ostrel_core::responders::InvocationStream,
+) -> StreamStart {
+    let call_id = claimed.attempt_ref.call_id;
+    let instance = format!("{call_id}/responder");
+    let watch = (service.calls.watch)(call_id).await;
+    let watch = match &service.waits.call_watch {
+        Some(call_watch) => watch.marked_while_subscribed(|| call_watch.for_instance(&instance)),
+        None => watch,
+    };
+    StreamStart {
+        op: claimed.op.clone(),
+        judge: stream.down_judge.clone(),
+        up_from: if stream.first_item.is_some() { 2 } else { 1 },
+        down_told: (
+            u64::from(stream.initial_credits),
+            stream.initial_credit_bytes,
+        ),
+        watch,
+        wait: service.waits.stream_poll.for_instance(&instance),
+    }
 }
 
 /// Renews the Session's access token. The attempts it claimed keep their leases whichever way this ends, so

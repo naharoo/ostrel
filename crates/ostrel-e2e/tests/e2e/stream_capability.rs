@@ -275,15 +275,17 @@ async fn a_responder_that_does_not_list_streams_is_refused_the_registration_of_a
             vec![
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
-                "resume".to_owned()
+                "resume".to_owned(),
+                "streams".to_owned()
             ],
             vec![
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
-                "resume".to_owned()
+                "resume".to_owned(),
+                "streams".to_owned()
             ],
         ],
-        "a node does not list streams in its Welcome until it completes the streams it admits"
+        "a node lists streams in its Welcome, whatever the Responder listed"
     );
     Ok(())
 }

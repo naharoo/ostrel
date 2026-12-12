@@ -7,8 +7,8 @@ use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::node_clock::system_time;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{
-    Accepted, BranchResult, Final, InvokeServerFrame, Keepalive, Moved, Outcome, Progress,
-    invoke_server_frame::Frame,
+    Accepted, BranchResult, Credits, Final, InvokeServerFrame, Item, Keepalive, Moved, Outcome,
+    Progress, invoke_server_frame::Frame,
 };
 use prost_types::Timestamp;
 
@@ -82,6 +82,16 @@ pub fn moved() -> InvokeServerFrame {
     frame(Frame::Moved(Moved {
         reason: DRAINING.to_owned(),
     }))
+}
+
+/// An item the Responder sent the caller.
+pub fn item_frame(seq: u64, payload: Vec<u8>) -> InvokeServerFrame {
+    frame(Frame::Item(Item { seq, payload }))
+}
+
+/// The credits the Responder granted the caller, on the items the caller sends.
+pub fn credits_frame(items: u32, bytes: u64) -> InvokeServerFrame {
+    frame(Frame::Credits(Credits { items, bytes }))
 }
 
 pub fn keepalive() -> InvokeServerFrame {

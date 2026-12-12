@@ -25,6 +25,7 @@ use crate::metrics::Metrics;
 use crate::node_lease::node_lost;
 use crate::progress_timeout::{SilentAttempt, stop_silent_attempt};
 use crate::stop_grace::{StopGraceEnded, give_up_stopping};
+use crate::stream_end::{StreamEnded, stream_idle_due};
 
 /// How long a claimed entry stays hidden from every other reaper while the node that claimed it handles it.
 /// It bounds how long an entry waits when the node handling it dies, so it is kept well above the time any
@@ -48,7 +49,8 @@ pub enum Handled {
     AttemptLeaseEnded(AttemptLeaseEnded),
     AttemptTimedOut(TimedOutAttempt),
     SilentAttemptStopped(SilentAttempt),
-    /// The lease of a node that stopped heartbeating was given up.
+    StreamEnded(StreamEnded),
+    /// The lease of a node that stopped heartbeating was given up, and the streams it held were interrupted.
     NodeLost,
 }
 
@@ -56,7 +58,7 @@ pub enum Handled {
 /// claim ttl and another reaper tries it.
 #[derive(Debug, thiserror::Error)]
 pub enum ReaperError {
-    /// An entry of a kind the core loop never creates, which no node of it can handle: it would need streams.
+    /// An entry of a kind the core loop never creates, or one whose subject its handler cannot act on.
     #[error("{kind} entries are not part of the core loop")]
     OutsideTheCoreLoop { kind: ExpiryKind },
     #[error(transparent)]
@@ -107,7 +109,7 @@ struct HeldClaim {
 
 impl<'a> Reapers<'a> {
     /// The expiry kinds the core loop's calls create; a node runs one reaper for each of them.
-    pub const KINDS: [ExpiryKind; 10] = [
+    pub const KINDS: [ExpiryKind; 11] = [
         ExpiryKind::NodeLease,
         ExpiryKind::Dispatch,
         ExpiryKind::Wait,
@@ -118,6 +120,7 @@ impl<'a> Reapers<'a> {
         ExpiryKind::Queue,
         ExpiryKind::CallDeadline,
         ExpiryKind::RetryDue,
+        ExpiryKind::StreamIdle,
     ];
 
     pub fn new(
@@ -396,6 +399,9 @@ impl<'a> Reapers<'a> {
             (ExpiryKind::StopGrace, ExpirySubject::Attempt(attempt)) => Handled::StopGraceEnded(
                 give_up_stopping(self.backend, id, claim_id, attempt).await?,
             ),
+            (ExpiryKind::StreamIdle, ExpirySubject::Call(call_id)) => {
+                Handled::StreamEnded(stream_idle_due(self.backend, id, claim_id, *call_id).await?)
+            }
             (kind, _) => return Err(ReaperError::OutsideTheCoreLoop { kind }),
         })
     }

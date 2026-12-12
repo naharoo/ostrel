@@ -15,9 +15,9 @@ use crate::admission::caller_options::CallOptions;
 
 /// A grant of one channel as the Backend keeps it: cumulative, counted from nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Window {
-    items: u64,
-    bytes: u64,
+pub struct Window {
+    pub items: u64,
+    pub bytes: u64,
 }
 
 impl Window {
@@ -63,6 +63,11 @@ pub struct StreamOpening {
 }
 
 impl StreamOpening {
+    /// What the channel the caller sends on starts granted, none for a call that has no such channel.
+    pub fn up_window(&self) -> Option<Window> {
+        self.up
+    }
+
     /// The opening of a call of `exchange_pattern`, or none for a call that has no channel. `first_item` is the
     /// payload of the header: item 1 of `up` where the pattern has one, and nothing the opening keeps where the
     /// payload is the request.
@@ -92,6 +97,11 @@ impl StreamOpening {
             }),
             ExchangePattern::Unspecified | ExchangePattern::RequestResponse => None,
         }
+    }
+
+    /// Whether the opening appends the first item the header carried.
+    pub fn appends_a_first_item(&self) -> bool {
+        self.first_item.is_some()
     }
 
     /// Grants each channel its window, then appends the first item, which needs the grant of `up`.

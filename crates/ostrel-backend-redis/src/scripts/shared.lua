@@ -699,7 +699,7 @@ local function retain_streams(call, now)
   end
 end
 
--- The call a stream channel belongs to: `ended` and the call's `idle` timeout in microseconds (nil for none), or nil
+-- The call a stream channel belongs to: `ended`, whether a responder `claimed` it, and the call's `idle` timeout in microseconds (nil for none), or nil
 -- and the refusal to reply with when the call is unknown, does not stream, or has no such channel.
 local function stream_call(call_id, direction, now)
   local f = redis.call('HMGET', keys.call(call_id), 'state', 'expires_at', 'pattern', 'dispatch', 'stream_idle')
@@ -712,7 +712,7 @@ local function stream_call(call_id, direction, now)
   if not has_channel(f[3], direction) then
     return nil, {'no_channel'}
   end
-  return {ended = f[1] == 'COMPLETED', idle = f[5]}
+  return {ended = f[1] == 'COMPLETED', claimed = f[1] == 'RUNNING', idle = f[5]}
 end
 
 -- Ends the call with `outcome`, keeping its result: the response `payload` of a winning OK, else nothing. The call

@@ -14,6 +14,8 @@ use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
 use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
+use ostrel_core::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
+use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{CallId, OpId};
 
 /// What a use case answers once it has read the Backend.
@@ -85,6 +87,53 @@ pub type RequestCancelByKey = Arc<
         + Sync,
 >;
 
+/// The item a caller sent, appended to its channel as the caller numbered it.
+pub type AppendItem =
+    Arc<dyn Fn(ChannelWriter, u64, Vec<u8>) -> Answer<Result<(), WriteRefused>> + Send + Sync>;
+/// The end marker a caller sent, appended to its channel as the caller numbered it.
+pub type AppendEnd =
+    Arc<dyn Fn(ChannelWriter, u64) -> Answer<Result<(), WriteRefused>> + Send + Sync>;
+/// The credits a caller granted, added to the grants of the channel it receives on. The grants come back with
+/// the total they now keep.
+pub type GrantCredits = Arc<
+    dyn Fn(ChannelGrants, u32, u64) -> Answer<(ChannelGrants, Result<(), WriteRefused>)>
+        + Send
+        + Sync,
+>;
+
+/// The next entries of a channel from the reader's position, which comes back moved past what it returned.
+pub type ReadStream =
+    Arc<dyn Fn(ChannelReader) -> Answer<(ChannelReader, Result<Batch, ReadFailed>)> + Send + Sync>;
+/// What the grant of a channel grew by since its client was told, which the forwarder comes back remembering.
+pub type TellCredits = Arc<
+    dyn Fn(CreditForwarder) -> Answer<(CreditForwarder, Result<Forward, ReadFailed>)> + Send + Sync,
+>;
+
+/// Ends the stream of a call `STREAM_INTERRUPTED`, as a node does for a stream whose Session it lost. Whether the
+/// Backend took it or the call had ended is no difference to the Session, which is over.
+pub type InterruptStream =
+    Arc<dyn Fn(CallId) -> Answer<Result<(), ostrel_core::responders::BackendError>> + Send + Sync>;
+
+/// Ends the stream of a call with the outcome the node decided for an item that broke its policy.
+pub type EndStreamViolating = Arc<
+    dyn Fn(
+            CallId,
+            ostrel_proto::ostrel::gateway::v1::Outcome,
+        ) -> Answer<Result<(), ostrel_core::responders::BackendError>>
+        + Send
+        + Sync,
+>;
+
+/// Which channel of a stream an item was appended to: `Up` carries the caller's items, `Down` the Responder's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemDirection {
+    Up,
+    Down,
+}
+
+/// Says that an item of a stream of an op was appended, for the node's count of them.
+pub type CountStreamItem = Arc<dyn Fn(&OpId, ItemDirection) + Send + Sync>;
+
 /// The call lifecycle as the gRPC listener drives it: one function per use case, so the listener holds
 /// neither the Backend nor the node's own configuration. The composition root binds each of them to
 /// `ostrel-core`, which owns every rule they apply.
@@ -101,4 +150,12 @@ pub struct CallUseCases {
     pub cancel: RequestCancel,
     pub cancel_on: RequestCancelOnListener,
     pub cancel_by_key: RequestCancelByKey,
+    pub append_item: AppendItem,
+    pub append_end: AppendEnd,
+    pub grant_credits: GrantCredits,
+    pub read_stream: ReadStream,
+    pub tell_credits: TellCredits,
+    pub interrupt_stream: InterruptStream,
+    pub end_stream_violating: EndStreamViolating,
+    pub count_stream_item: CountStreamItem,
 }

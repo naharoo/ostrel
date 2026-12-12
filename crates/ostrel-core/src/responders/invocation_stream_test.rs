@@ -6,7 +6,9 @@ use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::{CallSettings, backend_clock, new_call, op};
+use crate::test_support::{
+    CallSettings, ORDERS_CONTRACT, backend_clock, new_call, op, orders_revision, synced_revisions,
+};
 
 fn stream_policy() -> policy_snapshot::Stream {
     policy_snapshot::Stream {
@@ -34,6 +36,7 @@ async fn claimed_call_carrying(
     first_item_carried: bool,
 ) -> (FakeBackend, Invocation) {
     let backend = FakeBackend::new(backend_clock());
+    backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
     let mut call = new_call(CallSettings::default(), backend_clock().now());
     call.record.exchange_pattern = pattern.into();
     call.record.first_item_carried = first_item_carried;
@@ -103,6 +106,38 @@ async fn append(backend: &FakeBackend, claimed: &Invocation, item: StreamItem) {
     assert_eq!(appended, ostrel_backend::types::AppendResult::Ok);
 }
 
+/// What the node reads of the streams of `claimed`, with the revisions it holds.
+async fn read_of(
+    backend: &FakeBackend,
+    claimed: &Invocation,
+) -> Result<Option<InvocationStream>, StreamUnreadable> {
+    let latest = synced_revisions(backend).await;
+    backend.take_calls();
+    invocation_stream(backend, &latest, claimed).await
+}
+
+/// The judge of the Responder's items of the orders contract: its `Order` message, the limits of `stream_policy`.
+fn order_judge(max_items: Option<u64>, validate: bool) -> ItemJudge {
+    let revision = orders_revision(ORDERS_CONTRACT, 1);
+    let pool = prost_reflect::DescriptorPool::decode(revision.descriptor_set.as_ref())
+        .expect("the descriptor set decodes");
+    let schema = ostrel_registry::schema_validation::PayloadSchema::new(
+        pool.get_message_by_name("acme.orders.v1.Order")
+            .expect("Order is declared"),
+    )
+    .expect("the schema is built");
+    ItemJudge::new(
+        ItemRules {
+            max_item_bytes: 20,
+            max_items,
+            validate,
+            schema,
+        },
+        Sender::Responder,
+        0,
+    )
+}
+
 fn limits(
     initial_credits: u32,
     initial_credit_bytes: u64,
@@ -116,6 +151,15 @@ fn limits(
         initial_credits,
         initial_credit_bytes,
         first_item: first_item.map(Bytes::from_static),
+        down_judge: None,
+    }
+}
+
+/// `limits` for a pattern that sends items: the judge of them is there.
+fn limits_with_judge(stream: InvocationStream, judge: ItemJudge) -> InvocationStream {
+    InvocationStream {
+        down_judge: Some(judge),
+        ..stream
     }
 }
 
@@ -123,7 +167,7 @@ fn limits(
 async fn an_invocation_of_a_unary_call_has_no_stream_and_reads_nothing() {
     let (backend, claimed) = claimed_call(ExchangePattern::RequestResponse, None).await;
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
     assert_eq!(read.expect("nothing is read"), None);
     assert_eq!(backend.take_calls(), Vec::new());
@@ -136,9 +180,15 @@ async fn a_request_stream_carries_the_grant_of_down_and_the_limits_of_its_policy
     grant(&backend, &claimed, StreamDirection::Down, (2, 30)).await;
     backend.take_calls();
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
-    assert_eq!(read.expect("the stream is read"), Some(limits(2, 30, None)));
+    assert_eq!(
+        read.expect("the stream is read"),
+        Some(limits_with_judge(
+            limits(2, 30, None),
+            order_judge(None, true)
+        ))
+    );
     assert_eq!(
         backend.take_calls(),
         [
@@ -168,7 +218,7 @@ async fn a_stream_request_carries_no_grant_and_the_first_item_of_up() {
     .await;
     backend.take_calls();
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
     assert_eq!(
         read.expect("the stream is read"),
@@ -208,11 +258,14 @@ async fn a_channel_carries_the_grant_of_down_and_the_first_item_of_up() {
     )
     .await;
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
     assert_eq!(
         read.expect("the stream is read"),
-        Some(limits(3, 60, Some(b"")))
+        Some(limits_with_judge(
+            limits(3, 60, Some(b"")),
+            order_judge(None, true)
+        ))
     );
 }
 
@@ -222,11 +275,14 @@ async fn a_channel_whose_caller_sent_no_item_yet_has_no_first_item() {
     grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
     grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
     assert_eq!(
         read.expect("the stream is read"),
-        Some(limits(4, 100, None))
+        Some(limits_with_judge(
+            limits(4, 100, None),
+            order_judge(None, true)
+        ))
     );
 }
 
@@ -237,7 +293,7 @@ async fn a_caller_that_half_closed_before_any_item_leaves_no_first_item() {
     grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
     append(&backend, &claimed, StreamItem::End { seq: 1 }).await;
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
     assert_eq!(read.expect("the stream is read"), Some(limits(0, 0, None)));
 }
@@ -251,7 +307,7 @@ async fn the_limit_on_the_number_of_items_is_carried_as_the_policy_states_it() {
     let (backend, claimed) = claimed_call(ExchangePattern::RequestStream, Some(policy)).await;
     grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
     assert_eq!(
         read.expect("the stream is read")
@@ -291,7 +347,7 @@ async fn a_channel_nobody_granted_is_not_open_and_its_invocation_is_not_told() {
             grant(&backend, &claimed, *direction, (4, 100)).await;
         }
 
-        let read = invocation_stream(&backend, &claimed).await;
+        let read = read_of(&backend, &claimed).await;
 
         assert_eq!(
             read.expect_err("a channel is not open").to_string(),
@@ -310,7 +366,7 @@ async fn a_streaming_call_the_backend_does_not_hold_is_not_told() {
         claimed_call(ExchangePattern::RequestStream, Some(stream_policy())).await;
     claimed.attempt_ref.call_id = CallId::generate();
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
     assert_eq!(
         read.expect_err("the call is unknown").to_string(),
@@ -325,7 +381,7 @@ async fn a_streaming_call_the_backend_does_not_hold_is_not_told() {
 async fn a_streaming_call_whose_record_holds_no_stream_policy_is_not_told() {
     let (backend, claimed) = claimed_call(ExchangePattern::RequestStream, None).await;
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
     assert_eq!(
         read.expect_err("the policy has no stream").to_string(),
@@ -349,7 +405,7 @@ async fn a_backend_that_fails_a_read_of_the_streams_leaves_the_invocation_untold
         grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
         backend.fail(failing, 1);
 
-        let read = invocation_stream(&backend, &claimed).await;
+        let read = read_of(&backend, &claimed).await;
 
         assert!(
             matches!(read, Err(StreamUnreadable::Backend(_))),
@@ -367,7 +423,7 @@ async fn a_header_that_carried_item_one_whose_append_never_landed_is_not_told() 
             grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
         }
 
-        let read = invocation_stream(&backend, &claimed).await;
+        let read = read_of(&backend, &claimed).await;
 
         assert_eq!(
             read.expect_err("the first item is missing").to_string(),
@@ -387,7 +443,7 @@ async fn a_header_that_carried_item_one_is_not_told_when_up_holds_only_an_end_at
     grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
     append(&backend, &claimed, StreamItem::End { seq: 1 }).await;
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
     assert!(
         matches!(read, Err(StreamUnreadable::FirstItemMissing { .. })),
@@ -413,7 +469,7 @@ async fn a_header_without_item_one_is_told_no_first_item_whatever_up_holds_by_th
         )
         .await;
 
-        let read = invocation_stream(&backend, &claimed).await;
+        let read = read_of(&backend, &claimed).await;
 
         assert_eq!(
             read.expect("the stream is read")
@@ -439,11 +495,72 @@ async fn a_header_that_carried_an_empty_item_one_is_told_an_empty_first_item() {
     )
     .await;
 
-    let read = invocation_stream(&backend, &claimed).await;
+    let read = read_of(&backend, &claimed).await;
 
     assert_eq!(
         read.expect("the stream is read")
             .map(|stream| stream.first_item),
         Some(Some(Bytes::new()))
+    );
+}
+
+#[tokio::test]
+async fn the_judge_of_the_items_a_responder_sends_follows_the_policy_of_the_call() {
+    for (max_items, validate, expected) in [
+        (Some(7), true, Some(7)),
+        (Some(7), false, Some(7)),
+        (Some(0), true, None),
+        (None, false, None),
+    ] {
+        let policy = policy_snapshot::Stream {
+            max_items,
+            validate_items: validate,
+            ..stream_policy()
+        };
+        let (backend, claimed) = claimed_call(ExchangePattern::RequestStream, Some(policy)).await;
+        grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
+
+        let read = read_of(&backend, &claimed).await;
+
+        assert_eq!(
+            read.expect("the stream is read")
+                .and_then(|stream| stream.down_judge),
+            Some(order_judge(expected, validate)),
+            "{max_items:?} {validate}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_whose_responder_sends_no_items_has_no_judge_of_them() {
+    let (backend, claimed) =
+        claimed_call_carrying(ExchangePattern::StreamRequest, Some(stream_policy()), false).await;
+    grant(&backend, &claimed, StreamDirection::Up, (4, 100)).await;
+
+    let read = read_of(&backend, &claimed).await;
+
+    assert_eq!(
+        read.expect("the stream is read")
+            .and_then(|stream| stream.down_judge),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_call_whose_response_type_the_node_cannot_read_is_not_delivered() {
+    let (backend, claimed) =
+        claimed_call(ExchangePattern::RequestStream, Some(stream_policy())).await;
+    grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
+    let call_id = claimed.attempt_ref.call_id;
+    let unknown = Invocation {
+        op: op("acme.orders.v1.Orders/Missing"),
+        ..claimed
+    };
+
+    let read = read_of(&backend, &unknown).await;
+
+    assert!(
+        matches!(read, Err(StreamUnreadable::SchemaMissing { call_id: named }) if named == call_id),
+        "{read:?}"
     );
 }

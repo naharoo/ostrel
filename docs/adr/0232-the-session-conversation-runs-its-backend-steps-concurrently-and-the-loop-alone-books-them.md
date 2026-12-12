@@ -1,6 +1,6 @@
 # 0232. The Session conversation runs its Backend steps concurrently, and the loop alone books them
 
-- Status: Accepted
+- Status: Accepted; amended by [0247](0247-the-stream-frames-of-a-session-are-steps-keyed-by-the-attempt-with-slots-of-their-own.md) where it batches the appends of a stream and, for a stream step's Backend failure, by [0251](0251-a-stream-that-ends-is-ended-by-the-backend-and-both-sides-are-told-by-the-paths-a-stop-already-takes.md) (which ends that stream and not the Session; 0247 decision 8b is superseded)
 - Date: 2026-12-11
 
 ## Context

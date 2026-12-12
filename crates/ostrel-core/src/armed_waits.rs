@@ -97,6 +97,9 @@ pub const QUEUE_WAKE_HOLD_LABEL: &str = "queue-wake-hold";
 /// The kind of the loops that time one retry each: an instance is `retry-timer:<call id>/<branch>`.
 pub const RETRY_TIMER_KIND: &str = "retry-timer";
 
+/// The label of the wait a draining node makes for the grace its streams are given before they are interrupted.
+pub const STREAM_DRAIN_GRACE_LABEL: &str = "stream-drain-grace";
+
 /// The label of the loops that send an open call stream its `Keepalive` frames.
 pub const KEEPALIVE_LABEL: &str = "keepalive";
 
@@ -105,6 +108,10 @@ pub const SESSION_CLAIM_LABEL: &str = "session-claim";
 
 /// The label of the loops that read again a call a stream waits on.
 pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";
+
+/// The label of the loops that read the channels of a stream again between the notifications that wake them: an
+/// instance is `stream-poll:<call id>`.
+pub const STREAM_POLL_LABEL: &str = "stream-poll";
 
 /// The label of the marks of the call streams whose watch of their call holds a live subscription: an instance is
 /// `call-watch:<call id>`, which exists exactly as long as the subscription does.

@@ -17,7 +17,7 @@ use crate::gateway::frames::{DRAINING, timestamp, wire_duration};
 
 /// The optional features of the Gateway protocol this release serves on a Session. A responder uses one only
 /// where its own `Hello` listed it too.
-const CAPABILITIES: [&str; 3] = [DRAIN_ACK, "progress", "resume"];
+const CAPABILITIES: [&str; 4] = [DRAIN_ACK, "progress", "resume", "streams"];
 
 /// The capability of a Session whose node answers a `Drain` with `Drained`.
 pub const DRAIN_ACK: &str = "drain_ack";
@@ -84,6 +84,29 @@ pub fn cancel_invocation(attempt: &AttemptRef, reason: &str) -> wire::SessionSer
     frame(Frame::Cancel(wire::CancelInvocation {
         r#ref: Some(wire_attempt(attempt)),
         reason: reason.to_owned(),
+    }))
+}
+
+/// The end of an attempt's stream, which the responder's handler stops sending on: the outcome the call ends
+/// with, read from the reason the attempt was stopped for.
+pub fn stream_end(attempt: &AttemptRef, reason: &str) -> wire::SessionServerFrame {
+    let (code, detail_code) = match reason {
+        "IDLE_TIMEOUT" => (wire::OutcomeCode::DeadlineExceeded, "IDLE_TIMEOUT"),
+        "STREAM_INTERRUPTED" => (wire::OutcomeCode::StreamInterrupted, ""),
+        "DEADLINE" => (wire::OutcomeCode::DeadlineExceeded, ""),
+        "CALLER_DETACHED" => (wire::OutcomeCode::Cancelled, "CALLER_DETACHED"),
+        "REJECTED" => (wire::OutcomeCode::Rejected, ""),
+        "RESPONDER_FAILED" => (wire::OutcomeCode::ResponderFailed, ""),
+        _caller_cancel => (wire::OutcomeCode::Cancelled, ""),
+    };
+    frame(Frame::StreamEnd(wire::StreamEnd {
+        r#ref: Some(wire_attempt(attempt)),
+        outcome: Some(wire::Outcome {
+            code: code.into(),
+            detail_code: detail_code.to_owned(),
+            call_id: attempt.call_id.to_string(),
+            ..wire::Outcome::default()
+        }),
     }))
 }
 
@@ -162,6 +185,32 @@ fn attempt_state(attempt: &AttemptRef, state: &AttemptState) -> wire::AttemptSta
         state: state.into(),
         cancel_reason,
     }
+}
+
+/// An item the caller sent the Responder of `attempt`.
+pub fn stream_item(attempt: &AttemptRef, seq: u64, payload: Vec<u8>) -> wire::SessionServerFrame {
+    frame(Frame::Item(wire::SessionItem {
+        r#ref: Some(wire_attempt(attempt)),
+        seq,
+        payload,
+    }))
+}
+
+/// The caller of `attempt` closed what it sends, which ended at `seq`.
+pub fn stream_half_close(attempt: &AttemptRef, seq: u64) -> wire::SessionServerFrame {
+    frame(Frame::HalfClose(wire::SessionHalfClose {
+        r#ref: Some(wire_attempt(attempt)),
+        seq,
+    }))
+}
+
+/// The credits the caller of `attempt` granted on the items its Responder sends.
+pub fn stream_credits(attempt: &AttemptRef, items: u32, bytes: u64) -> wire::SessionServerFrame {
+    frame(Frame::StreamCredits(wire::SessionCredits {
+        r#ref: Some(wire_attempt(attempt)),
+        items,
+        bytes,
+    }))
 }
 
 fn frame(frame: Frame) -> wire::SessionServerFrame {

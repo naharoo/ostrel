@@ -36,7 +36,7 @@ if kind == 'item' then
   end
 end
 local idle_due
-if served.idle then
+if served.idle and served.claimed then
   idle_due = lease_end(now, tonumber(served.idle))
   if not idle_due then
     return {'idle_beyond_time_range'}

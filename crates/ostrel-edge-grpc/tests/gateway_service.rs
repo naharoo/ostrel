@@ -1,6 +1,7 @@
 //! The Gateway service as a gRPC client reaches it: the frames of a call stream, and the status every RPC
 //! completes with.
 
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::future::poll_fn;
@@ -29,7 +30,7 @@ use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{
-    Attached, Attachment, CallLookup, CallRefused, Finished, Polled, Reported, Waiting,
+    Attached, Attachment, CallLookup, CallRefused, CallWatch, Finished, Polled, Reported, Waiting,
 };
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
@@ -38,10 +39,13 @@ use ostrel_core::responders::{
     ResponderInstance, ResponderSessions, Resumed, SessionId, SessionTerms, SessionToken,
 };
 use ostrel_core::sdk_support::SupportWindow;
+use ostrel_core::stream_reader::{Batch, Forward};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::{Drain, DrainSignal};
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
-use ostrel_edge_grpc::gateway::use_cases::{CallUseCases, LookUpAfterCancel};
+use ostrel_edge_grpc::gateway::use_cases::{
+    AppendEnd, AppendItem, CallUseCases, GrantCredits, LookUpAfterCancel, ReadStream, TellCredits,
+};
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -222,7 +226,49 @@ fn reporting_first(report: Option<&(Reported, Arc<AtomicBool>)>, answer: Polled)
     }
 }
 
+/// The writes into the channels of a call, which these tests never reach: each is taken.
+fn taking_every_write() -> (AppendItem, AppendEnd, GrantCredits) {
+    (
+        Arc::new(|_channel, _seq, _payload| Box::pin(async move { Ok(()) })),
+        Arc::new(|_channel, _seq| Box::pin(async move { Ok(()) })),
+        Arc::new(|grants, _items, _bytes| Box::pin(async move { (grants, Ok(())) })),
+    )
+}
+
+/// The reads of the channels of a call, which these tests never reach: each finds nothing.
+fn finding_nothing_in_any_channel() -> (ReadStream, TellCredits) {
+    (
+        Arc::new(|reader| {
+            Box::pin(async move {
+                (
+                    reader,
+                    Ok(Batch {
+                        entries: Vec::new(),
+                        more: false,
+                        gap: false,
+                    }),
+                )
+            })
+        }),
+        Arc::new(|forwarder| {
+            Box::pin(async move {
+                (
+                    forwarder,
+                    Ok(Forward {
+                        credits: None,
+                        blocked: false,
+                    }),
+                )
+            })
+        }),
+    )
+}
+
 impl Node {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the fixture is one struct literal of every use case the Gateway service holds"
+    )]
     fn service(self) -> Fixture<GatewayService> {
         let admit = self.admit;
         let poll = self.poll;
@@ -234,6 +280,8 @@ impl Node {
             .report
             .map(|report| (report, Arc::new(AtomicBool::new(false))));
         let branch_report = report.clone();
+        let (append_item, append_end, grant_credits) = taking_every_write();
+        let (read_stream, tell_credits) = finding_nothing_in_any_channel();
         Ok(GatewayService {
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
@@ -244,9 +292,7 @@ impl Node {
                     let answer = attach.clone();
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
-                watch: Arc::new(|call_id| {
-                    Box::pin(async move { ostrel_core::attachments::CallWatch::unwatched(call_id) })
-                }),
+                watch: Arc::new(|call_id| Box::pin(async move { CallWatch::unwatched(call_id) })),
                 poll: Arc::new(move |_attachment| {
                     let answer = poll.clone();
                     Box::pin(async move {
@@ -310,6 +356,14 @@ impl Node {
                 cancel_by_key: Arc::new(|_party, _op, _key, _reason, _listener| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
+                append_item,
+                append_end,
+                grant_credits,
+                read_stream,
+                tell_credits,
+                interrupt_stream: Arc::new(|_call_id| Box::pin(async { Ok(()) })),
+                end_stream_violating: Arc::new(|_call_id, _outcome| Box::pin(async { Ok(()) })),
+                count_stream_item: Arc::new(|_op, _direction| {}),
             },
             responders: responder_use_cases()?,
             authentication: fixture_authentication()?,
@@ -427,6 +481,9 @@ fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
         deprecated: false,
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
+        exchange_pattern: ExchangePattern::RequestResponse,
+        up_window: None,
+        up_judge: None,
     })
 }
 

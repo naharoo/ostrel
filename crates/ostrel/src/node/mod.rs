@@ -55,7 +55,7 @@ use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
-use self::drain::{DrainOf, Housekeeping, Stopper, Switch, drain};
+use self::drain::{DrainOf, Housekeeping, Stopper, StreamsEnd, Switch, drain};
 use self::draws::Draws;
 use self::edge_waits::edge_waits;
 use self::embedding::Port;
@@ -308,6 +308,7 @@ async fn starting(
     let warming = warmup.start(warmup_clock(clock));
 
     let switch = Switch::new();
+    let stops = StopNotices::new();
     let loops = housekeeping_loops(Loops {
         backend,
         clock,
@@ -322,6 +323,7 @@ async fn starting(
         retry_queue,
         retry_timers: timers,
         draws,
+        stops: stops.clone(),
     });
     tokio::pin!(loops);
     let mut housekeeping = Housekeeping::new(switch, loops);
@@ -451,22 +453,12 @@ async fn starting(
                 () = waking => {}
             }
         });
-        let stops = StopNotices::new();
-        if backend.capabilities().notifications {
-            let following = stops.clone();
-            let retry_after = config.housekeeping.poll_interval.as_duration();
-            let stop = ports.signal();
-            ports.run("the stop notice follower", async move {
-                tokio::select! {
-                    () = follow_stops(backend, clock.local(), node_id, &following, retry_after) => {}
-                    () = stop => {}
-                }
-            });
-        }
         let calls = use_cases::call_use_cases(use_cases::CallParts {
             admission,
             attachments,
             cancellations,
+            backend,
+            metrics: Arc::clone(&metrics),
         });
         let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock(clock));
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
@@ -561,18 +553,24 @@ async fn starting(
     let drain_timeout = config.node.drain_timeout.as_duration();
     let shutdown_grace = config.node.shutdown_grace.as_duration();
     let ends_by = tokio::time::Instant::now() + drain_timeout + shutdown_grace;
-    let steps = drain(DrainOf {
+    let taken_steps = drain(DrainOf {
         readiness: &readiness,
         streams: &streams,
         listeners: ports,
         connections: &served,
         housekeeping: &mut housekeeping,
         lease,
+        streams_end: StreamsEnd {
+            backend,
+            clock: clock.local(),
+            node_id,
+            grace: config.node.stream_drain_grace.as_duration(),
+        },
         timeout: drain_timeout,
         ends_by,
     })
     .await;
-    tracing::info!(?steps, "this node drained");
+    tracing::info!(steps = ?taken_steps, "this node drained");
     ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
         .await;
     Ok(Started::Ran)
@@ -593,6 +591,27 @@ struct Loops<'a> {
     retry_queue: RetryTimerQueue,
     retry_timers: RetryTimers,
     draws: Draws,
+    /// Where the stops the Backend announces to this node are handed to the Sessions it serves.
+    stops: StopNotices,
+}
+
+/// Hands the stops the Backend announces to this node to its Sessions, for a Backend that announces anything.
+async fn follow_stop_notices(
+    backend: &'static dyn Backend,
+    clock: &'static NodeClock,
+    node_id: NodeId,
+    stops: &StopNotices,
+    config: &ClusterConfig,
+    stop: Stopper,
+) {
+    if backend.capabilities().notifications {
+        let retry_after = config.housekeeping.poll_interval.as_duration();
+        stopped(
+            follow_stops(backend, clock.local(), node_id, stops, retry_after),
+            stop.signal(),
+        )
+        .await;
+    }
 }
 
 /// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
@@ -616,6 +635,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         retry_queue,
         retry_timers,
         draws,
+        stops,
     } = loops;
     let reapers = Reapers::new(
         backend,
@@ -648,6 +668,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         queue,
         call_deadline,
         retry_due,
+        stream_idle,
     ] = Reapers::KINDS;
     let reaping = async {
         tokio::join!(
@@ -661,6 +682,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             reapers.run_until(queue, stop.clone().signal()),
             reapers.run_until(call_deadline, stop.clone().signal()),
             reapers.run_until(retry_due, stop.clone().signal()),
+            reapers.run_until(stream_idle, stop.clone().signal()),
         );
     };
     tokio::join!(
@@ -685,6 +707,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             timing_retries.serve_retry_timers(retry_queue),
             stop.clone().signal()
         ),
+        follow_stop_notices(backend, clock, node_id, &stops, config, stop.clone()),
         housekeeping::probe_backend(backend, &readiness, stop.clone().signal()),
         single_replica_warning(kind, clock.local(), node_id, stop.clone().signal()),
     );

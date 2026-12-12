@@ -44,7 +44,7 @@ end
 -- stopping for the reason the reaper gave. An idle end applies only while the call's `StreamIdle` entry is the one that
 -- came due, due now or held by a claim, so an item that moved it after a reaper claimed it keeps the call going. The
 -- entry goes with the end.
-if kind == 'stream_idle' or kind == 'stream_interrupted' then
+if kind == 'stream_idle' or kind == 'stream_interrupted' or kind == 'stream_violated' then
   if call.dispatched or not streams(call.pattern) then
     return {'invalid', 'call ' .. call_id .. ' is not a streaming call, which ' .. kind .. ' resolutions end'}
   end

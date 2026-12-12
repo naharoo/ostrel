@@ -317,6 +317,7 @@ fn stream_read() -> InvocationStream {
         initial_credits: 2,
         initial_credit_bytes: 30,
         first_item: None,
+        down_judge: None,
     }
 }
 

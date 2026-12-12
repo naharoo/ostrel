@@ -10,7 +10,7 @@ use std::hash::Hash;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{ExpiryKind, SweepKind};
+use ostrel_backend::types::{ExpiryKind, StreamDirection, SweepKind};
 use ostrel_proto::identifiers::{NodeId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use prometheus_client::encoding::{
@@ -63,6 +63,12 @@ impl DedupResult {
             Self::Conflict => "conflict",
         }
     }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct StreamItemLabels {
+    op: String,
+    direction: &'static str,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -234,6 +240,7 @@ pub struct Metrics {
     group_label: bool,
     admission_duration: HistogramFamily<OpLabels>,
     deprecated_calls: Family<OpLabels, Counter>,
+    stream_items: Family<StreamItemLabels, Counter>,
     calls: Family<CallLabels, Counter>,
     dedup: Family<DedupLabels, Counter>,
     throttled: Family<ThrottleLabels, Counter>,
@@ -268,6 +275,11 @@ impl Metrics {
             &mut registry,
             "ostrel_deprecated_calls",
             "Calls admitted to an op its contract deprecates",
+        );
+        let stream_items = counters(
+            &mut registry,
+            "ostrel_stream_items",
+            "Items appended to the channels of streams",
         );
         let backend_requests =
             Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
@@ -334,6 +346,7 @@ impl Metrics {
             group_label,
             admission_duration,
             deprecated_calls,
+            stream_items,
             calls,
             dedup,
             throttled,
@@ -359,6 +372,19 @@ impl Metrics {
     pub fn deprecated_call_admitted(&self, op: &OpId) {
         self.deprecated_calls
             .get_or_create(&OpLabels { op: op.to_string() })
+            .inc();
+    }
+
+    /// An item was appended to a channel of a stream of `op`.
+    pub fn stream_item_appended(&self, op: &OpId, direction: StreamDirection) {
+        self.stream_items
+            .get_or_create(&StreamItemLabels {
+                op: op.to_string(),
+                direction: match direction {
+                    StreamDirection::Up => "up",
+                    StreamDirection::Down => "down",
+                },
+            })
             .inc();
     }
 

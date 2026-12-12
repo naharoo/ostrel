@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use ostrel_backend::ManualClock;
 use ostrel_backend::types::{
-    Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, NodeInfo, Registration,
-    SessionId,
+    Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Next, NodeInfo, Registration,
+    Resolve, ResolveReason, ResolveTarget, SessionId,
 };
 use ostrel_proto::identifiers::{OpId, RegId, Ts};
 
@@ -319,11 +319,16 @@ async fn the_lease_of_a_node_that_stopped_heartbeating_is_acknowledged() {
 
     assert_eq!(
         fixture.backend.take_calls(),
-        vec![FakeCall::AckExpired {
-            kind: ExpiryKind::NodeLease,
-            ids: vec![entry],
-        }],
-        "there is no transition to make: the node's own record is swept"
+        vec![
+            FakeCall::StreamingCallsOf {
+                node_id: fixture.node_id()
+            },
+            FakeCall::AckExpired {
+                kind: ExpiryKind::NodeLease,
+                ids: vec![entry],
+            },
+        ],
+        "the streams of the node are listed, none is held, and the node's own record is swept"
     );
     assert_eq!(fixture.entry(), None);
 }
@@ -391,5 +396,73 @@ async fn a_lease_the_backend_would_not_acknowledge_is_reported() {
     assert!(
         matches!(failed, Err(BackendError::NotExecuted { .. })),
         "{failed:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_streams_of_a_lost_node_are_interrupted_before_its_lease_is_acknowledged() {
+    let streaming = crate::test_support::CallFixture::running_stream(
+        crate::test_support::CallSettings::default(),
+    )
+    .await;
+    let entry = ExpiryId::try_from("n_gone").expect("the test entry id is not empty");
+    streaming.backend.take_calls();
+
+    node_lost(
+        &streaming.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        streaming.node_id,
+    )
+    .await
+    .expect("the lease of a lost node is handled");
+
+    assert_eq!(
+        streaming.backend.take_calls(),
+        vec![
+            FakeCall::StreamingCallsOf {
+                node_id: streaming.node_id
+            },
+            FakeCall::Resolve(Resolve {
+                reason: ResolveReason::StreamInterrupted,
+                target: ResolveTarget::Call(streaming.call_id),
+                next: Next::Final,
+            }),
+            FakeCall::AckExpired {
+                kind: ExpiryKind::NodeLease,
+                ids: vec![entry],
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_lease_whose_streams_could_not_all_be_interrupted_is_not_acknowledged() {
+    let streaming = crate::test_support::CallFixture::running_stream(
+        crate::test_support::CallSettings::default(),
+    )
+    .await;
+    let entry = ExpiryId::try_from("n_gone").expect("the test entry id is not empty");
+    streaming
+        .backend
+        .script_resolves([crate::test_backend::TransitionReply::NotExecuted]);
+    streaming.backend.take_calls();
+
+    let failed = node_lost(
+        &streaming.backend,
+        &entry,
+        &crate::test_backend::unclaimed(),
+        streaming.node_id,
+    )
+    .await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(
+        streaming.backend.take_calls().len(),
+        2,
+        "the listing and the failed resolve, and no acknowledgement"
     );
 }

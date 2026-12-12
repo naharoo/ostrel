@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_backend::types::{CallState, Channel, Event};
+use ostrel_backend::types::{CallState, Channel, Event, StreamDirection, StreamRef};
 use ostrel_proto::identifiers::CallId;
 
 use super::*;
@@ -261,4 +261,109 @@ async fn a_watch_without_a_subscription_never_asks_for_its_mark() {
     });
 
     assert!(!asked.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+fn activity(call_id: CallId) -> Event {
+    Event::StreamActivity {
+        stream: StreamRef {
+            call_id,
+            direction: StreamDirection::Up,
+        },
+    }
+}
+
+async fn woken_within_bound(watch: &mut CallWatch) -> Option<Woken> {
+    tokio::time::timeout(BOUND, watch.woken()).await.ok()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_says_a_call_changed_when_it_did() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let mut watch = CallWatch::open(&backend, call_id).await;
+    assert_eq!(woken_within_bound(&mut watch).await, None);
+
+    backend
+        .notify(Channel::Call(call_id), changed(call_id))
+        .await
+        .unwrap();
+
+    assert_eq!(woken_within_bound(&mut watch).await, Some(Woken::Call));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_says_a_stream_had_activity_when_it_did() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let mut watch = CallWatch::open(&backend, call_id).await;
+
+    backend
+        .notify(Channel::Call(call_id), activity(call_id))
+        .await
+        .unwrap();
+
+    assert_eq!(woken_within_bound(&mut watch).await, Some(Woken::Stream));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_activity_of_another_calls_stream_does_not_wake_it() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call_id, other) = (CallId::generate(), CallId::generate());
+    let mut watch = CallWatch::open(&backend, call_id).await;
+    let _other_watch = CallWatch::open(&backend, other).await;
+
+    backend
+        .notify(Channel::Call(other), activity(other))
+        .await
+        .unwrap();
+
+    assert_eq!(woken_within_bound(&mut watch).await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_activity_and_a_change_are_told_in_the_order_they_came() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let mut watch = CallWatch::open(&backend, call_id).await;
+    for event in [activity(call_id), changed(call_id), activity(call_id)] {
+        backend.notify(Channel::Call(call_id), event).await.unwrap();
+    }
+
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        told.push(woken_within_bound(&mut watch).await);
+    }
+
+    assert_eq!(
+        told,
+        [Some(Woken::Stream), Some(Woken::Call), Some(Woken::Stream)]
+    );
+    assert_eq!(woken_within_bound(&mut watch).await, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_change_passes_over_stream_activity() {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let mut watch = CallWatch::open(&backend, call_id).await;
+    backend
+        .notify(Channel::Call(call_id), activity(call_id))
+        .await
+        .unwrap();
+    assert!(is_pending(&mut watch).await, "activity is not a change");
+
+    backend
+        .notify(Channel::Call(call_id), changed(call_id))
+        .await
+        .unwrap();
+
+    assert!(!is_pending(&mut watch).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_that_holds_no_subscription_wakes_for_nothing() {
+    let call_id = CallId::generate();
+    let mut watch = CallWatch::unwatched(call_id);
+
+    assert_eq!(woken_within_bound(&mut watch).await, None);
 }

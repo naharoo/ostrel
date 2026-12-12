@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
+use ostrel_backend::types::StreamDirection;
+
 use super::*;
 
 const OP: &str = "acme.orders.v1.Orders/Create";
@@ -59,7 +61,7 @@ const TABLE: [(&str, &str, &[&str], bool); 24] = [
         "ostrel_stream_items_total",
         "counter",
         &["op", "direction", "node"],
-        false,
+        true,
     ),
     (
         "ostrel_dedup_total",
@@ -309,6 +311,7 @@ fn measured() -> (Metrics, NodeId) {
     let metrics = metrics_of(node);
     metrics.admission_observed(&op(), Duration::from_millis(5));
     metrics.deprecated_call_admitted(&op());
+    metrics.stream_item_appended(&op(), StreamDirection::Up);
     metrics.call_finished(&finished(OutcomeCode::Ok));
     metrics.attempt_ended(&ended(OutcomeCode::Ok));
     metrics.retried(&retried(OutcomeCode::ResponderLost));
@@ -547,6 +550,29 @@ fn a_deprecated_call_is_counted_by_op() {
         ),
         Some(2.0)
     );
+}
+
+#[test]
+fn the_items_appended_to_a_stream_are_counted_by_op_and_direction() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.stream_item_appended(&op(), StreamDirection::Up);
+    metrics.stream_item_appended(&op(), StreamDirection::Up);
+    metrics.stream_item_appended(&op(), StreamDirection::Down);
+
+    let read = exposed(&metrics.render());
+
+    let count = |direction: &str| {
+        read.value(
+            "ostrel_stream_items_total",
+            &[
+                ("op", OP),
+                ("direction", direction),
+                ("node", &node.to_string()),
+            ],
+        )
+    };
+    assert_eq!((count("up"), count("down")), (Some(2.0), Some(1.0)));
 }
 
 #[test]
