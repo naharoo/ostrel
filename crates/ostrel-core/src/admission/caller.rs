@@ -7,6 +7,8 @@ use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::{Attributes, ClientIdentity};
 use ostrel_auth::client::ClientAuth;
 use ostrel_auth::tenancy::TenantExpression;
+use ostrel_auth::token_issuers::BearerToken;
+use ostrel_auth::user_auth::UserAuth;
 use ostrel_config::ListenerConfig;
 
 use crate::admission::rejection::Rejection;
@@ -23,11 +25,14 @@ pub struct Caller {
 #[derive(Clone)]
 pub struct CallerAuth {
     client_auth: Arc<ClientAuth>,
+    user_auth: Arc<UserAuth>,
     tenant: TenantExpression,
     authz_defaults: AuthzDefaultRules,
 }
 
 impl CallerAuth {
+    /// The auth of a node whose user tokens are all refused, until [`CallerAuth::with_user_auth`] says how
+    /// they are read.
     pub fn new(
         client_auth: Arc<ClientAuth>,
         tenant: TenantExpression,
@@ -35,9 +40,16 @@ impl CallerAuth {
     ) -> Self {
         Self {
             client_auth,
+            user_auth: Arc::new(UserAuth::verified(None)),
             tenant,
             authz_defaults,
         }
+    }
+
+    /// The same auth, reading user tokens with `user_auth`.
+    #[must_use]
+    pub fn with_user_auth(self, user_auth: Arc<UserAuth>) -> Self {
+        Self { user_auth, ..self }
     }
 
     /// The authorization rules of the cluster's defaults, which stand in for an op that sets none.
@@ -47,14 +59,53 @@ impl CallerAuth {
 }
 
 /// The caller of a call, as the Listener and the tokens identify it.
-pub fn identify_caller(
+///
+/// A client token is checked first. A listener that accepts no user auth then refuses a call that carries a
+/// user token, whatever the token is, before reading it. Any other user token is verified, and its attributes
+/// are what the tenant is resolved from.
+pub async fn identify_caller(
     listener: &ListenerConfig,
     client_token: Option<&str>,
     user_token: Option<&str>,
     auth: &CallerAuth,
     now: SystemTime,
 ) -> Result<Caller, Rejection> {
-    let client = match client_token {
+    let client = identify_client(listener, client_token, auth, now)?;
+    let user = match user_token {
+        Some(_) if !listener.accept_user_auth => return Err(Rejection::UserAuthNotAccepted),
+        Some(token) => auth
+            .user_auth
+            .attributes(&BearerToken::new(token.to_owned()), now)
+            .await
+            .map_err(Rejection::UserTokenInvalid)?,
+        None if !listener.require_client_auth => return Err(Rejection::UserTokenRequired),
+        None => Attributes::default(),
+    };
+    caller_of(client, user, auth)
+}
+
+/// The caller as the metadata of an RPC alone identifies it: the client its access token names, with no user.
+/// A listener that requires no client auth has no caller until a user token says who it is.
+pub fn identify_client_caller(
+    listener: &ListenerConfig,
+    client_token: Option<&str>,
+    auth: &CallerAuth,
+    now: SystemTime,
+) -> Result<Caller, Rejection> {
+    let client = identify_client(listener, client_token, auth, now)?;
+    if !listener.require_client_auth {
+        return Err(Rejection::UserTokenRequired);
+    }
+    caller_of(client, Attributes::default(), auth)
+}
+
+fn identify_client(
+    listener: &ListenerConfig,
+    client_token: Option<&str>,
+    auth: &CallerAuth,
+    now: SystemTime,
+) -> Result<ClientIdentity, Rejection> {
+    Ok(match client_token {
         Some(token) => {
             auth.client_auth
                 .validate_access_token(token, now)
@@ -68,14 +119,14 @@ pub fn identify_caller(
                 .identity
         }
         None => ClientIdentity::default(),
-    };
-    if user_token.is_some() {
-        return Err(Rejection::UserTokenUnsupported);
-    }
-    if !listener.require_client_auth {
-        return Err(Rejection::UserTokenRequired);
-    }
-    let user = Attributes::default();
+    })
+}
+
+fn caller_of(
+    client: ClientIdentity,
+    user: Attributes,
+    auth: &CallerAuth,
+) -> Result<Caller, Rejection> {
     let tenant = auth
         .tenant
         .resolve(&client, &user)

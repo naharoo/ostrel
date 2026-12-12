@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished, Polled, Waiting};
 use ostrel_proto::identifiers::CallId;
@@ -465,7 +466,7 @@ async fn an_attachment_timeout_that_is_not_positive_is_refused() {
 }
 
 #[tokio::test]
-async fn an_attach_that_names_a_user_is_refused_while_user_auth_is_unsupported() {
+async fn an_attach_that_names_a_user_is_refused_where_the_node_trusts_no_user_issuer() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
 
@@ -482,7 +483,8 @@ async fn an_attach_that_names_a_user_is_refused_while_user_auth_is_unsupported()
     assert_eq!(
         attach.next_frame().await,
         final_outcome(
-            AdmissionError::Rejected(Rejection::UserTokenUnsupported).outcome(),
+            AdmissionError::Rejected(Rejection::UserTokenInvalid(IssuedTokenError::MissingIssuer))
+                .outcome(),
             &[]
         )
     );

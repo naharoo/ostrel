@@ -786,20 +786,15 @@ async fn a_node_fetches_the_keys_of_its_federation_entries() -> Ok {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_does_not_fetch_the_keys_of_its_user_issuers_which_no_token_check_reads() -> Ok {
-    let mut control = SilentIssuer::bind().await?;
+async fn a_node_fetches_the_keys_of_its_user_issuers_with_the_others() -> Ok {
+    let control = SilentIssuer::bind().await?;
     let mut user = SilentIssuer::bind().await?;
     let yaml = config_trusting(&control, None, Some(&user));
 
-    let fetched = served_while("serving-warm-user", &yaml, |logs| async move {
-        let _warmed = control.fetch_arrives().await?;
-        let _ports = Ports::of_the_ready_node(&logs).await?;
-        Ok(user.connected.try_recv().is_ok())
+    served_while("serving-warm-user", &yaml, |_logs| async move {
+        user.fetch_arrives().await.map(drop)
     })
-    .await?;
-
-    assert!(!fetched, "the node asked a user issuer for its keys");
-    Ok(())
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]

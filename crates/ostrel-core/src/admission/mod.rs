@@ -383,7 +383,8 @@ impl<'a> AdmissionPipeline<'a> {
             request.user_token.as_deref(),
             &self.auth,
             now,
-        )?;
+        )
+        .await?;
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
         *resolved = Some(OpLabels::of(&op));
         check_listener_support(&op, &request.listener)?;

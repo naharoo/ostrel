@@ -619,7 +619,8 @@ auth:
 ";
 
 /// A token no key signed: three parts, the last empty, naming the issuer `https://idp.acme.com`.
-const UNSIGNED_USER_TOKEN: &str = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5hY21lLmNvbSIsInN1YiI6ImFubiJ9.";
+const UNSIGNED_USER_TOKEN: &str =
+    "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5hY21lLmNvbSIsInN1YiI6ImFubiJ9.";
 
 fn configured_user_issuers() -> Option<TokenIssuers> {
     CheckedConfig::of(

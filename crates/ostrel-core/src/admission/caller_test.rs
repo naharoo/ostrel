@@ -6,10 +6,10 @@ use std::time::{Duration, SystemTime};
 use ostrel_auth::cel::{AttributeValue, Attributes, ClientIdentity};
 use ostrel_auth::client::{AccessTokenError, ClientLookupError, JwksCacheError};
 use ostrel_auth::jwt::{AlgorithmError, ClaimError, JwsError, JwsMalformation, SignatureError};
+use ostrel_auth::tenancy::TenantExpression;
 use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_auth::user_auth::UserAuth;
-use ostrel_auth::tenancy::TenantExpression;
-use ostrel_config::{CelExpression, TenancyConfig};
+use ostrel_config::{CelExpression, ListenerConfig, TenancyConfig};
 
 use super::*;
 use crate::admission::CallerAuth;
@@ -60,7 +60,8 @@ async fn a_valid_client_token_identifies_the_client_and_its_tenant() {
         None,
         &auth(),
         now(),
-    ).await;
+    )
+    .await;
 
     assert_eq!(
         caller,
@@ -80,7 +81,8 @@ async fn a_client_without_a_tenant_label_has_the_empty_tenant() {
         None,
         &auth(),
         now(),
-    ).await;
+    )
+    .await;
 
     assert_eq!(caller.map(|caller| caller.tenant), Ok(String::new()));
 }
@@ -108,7 +110,8 @@ async fn a_client_token_that_does_not_verify_is_rejected_with_the_reason() {
             None,
             &auth,
             now()
-        ).await,
+        )
+        .await,
         Err(Rejection::ClientTokenInvalid(reason))
     );
 }
@@ -122,7 +125,8 @@ async fn a_token_of_a_disabled_client_is_rejected() {
             None,
             &auth(),
             now()
-        ).await,
+        )
+        .await,
         Err(Rejection::ClientTokenInvalid(AccessTokenError::Client(
             ClientLookupError::ClientDisabled {
                 client_id: "retired-app".to_owned()
@@ -156,7 +160,8 @@ async fn a_client_token_is_checked_before_the_user_token() {
             Some("user.jwt"),
             &auth(),
             now()
-        ).await,
+        )
+        .await,
         Err(Rejection::ClientTokenMissing)
     );
 }
@@ -178,7 +183,8 @@ async fn a_listener_without_client_auth_still_requires_a_user_token_from_an_auth
             None,
             &auth(),
             now()
-        ).await,
+        )
+        .await,
         Err(Rejection::UserTokenRequired)
     );
 }
@@ -198,7 +204,8 @@ async fn a_listener_without_client_auth_still_rejects_a_client_token_that_does_n
             None,
             &auth,
             now()
-        ).await,
+        )
+        .await,
         Err(Rejection::ClientTokenInvalid(reason))
     );
 }
@@ -231,7 +238,8 @@ async fn a_tenant_expression_that_fails_rejects_the_call() {
             None,
             &auth,
             now()
-        ).await,
+        )
+        .await,
         Err(Rejection::TenantUnresolved(reason))
     );
 }
@@ -257,7 +265,8 @@ async fn an_open_auth_identifies_the_client_of_a_token_it_signed_without_a_regis
     let issued = access_token("orders-app", now());
 
     assert_eq!(
-        identify_caller(&listener("internal"), Some(&issued), None, &auth, now()).await
+        identify_caller(&listener("internal"), Some(&issued), None, &auth, now())
+            .await
             .map(|caller| caller.client.id),
         Ok("orders-app".to_owned())
     );
@@ -278,7 +287,8 @@ async fn an_open_auth_still_rejects_a_client_token_that_does_not_verify() {
             None,
             &auth,
             now()
-        ).await,
+        )
+        .await,
         Err(Rejection::ClientTokenInvalid(reason))
     );
 }
@@ -291,7 +301,6 @@ async fn an_open_auth_does_not_excuse_a_listener_without_client_auth_from_the_us
     );
 }
 
-
 // User tokens.
 
 fn auth_with_users(user_auth: Arc<UserAuth>) -> CallerAuth {
@@ -301,8 +310,8 @@ fn auth_with_users(user_auth: Arc<UserAuth>) -> CallerAuth {
     }
 }
 
-fn not_accepting_users(name: &str) -> ostrel_config::ListenerConfig {
-    ostrel_config::ListenerConfig {
+fn not_accepting_users(name: &str) -> ListenerConfig {
+    ListenerConfig {
         accept_user_auth: false,
         ..listener(name)
     }
@@ -316,7 +325,10 @@ fn string(text: &str) -> AttributeValue {
 fn attributes_of(subject: &str, tenant: Option<&str>) -> Attributes {
     let mut attributes: Attributes = [
         ("subject".to_owned(), string(subject)),
-        ("issuer".to_owned(), string("https://ostrel.internal.acme.com")),
+        (
+            "issuer".to_owned(),
+            string("https://ostrel.internal.acme.com"),
+        ),
         ("issuer_name".to_owned(), string("idp")),
     ]
     .into_iter()
@@ -332,7 +344,7 @@ fn anonymous_client() -> ClientIdentity {
 }
 
 async fn caller_on(
-    listener: &ostrel_config::ListenerConfig,
+    listener: &ListenerConfig,
     client_token: Option<&str>,
     user_token: Option<&str>,
     auth: &CallerAuth,
@@ -363,10 +375,9 @@ async fn a_valid_user_token_gives_the_caller_the_attributes_of_the_user() {
 #[tokio::test]
 async fn a_user_attribute_decides_the_tenant_before_the_label_of_the_client() {
     let mut issuer = user_issuer();
-    issuer.attributes.insert(
-        "tenant".to_owned(),
-        ostrel_config::CelExpression::new("claims.sub"),
-    );
+    issuer
+        .attributes
+        .insert("tenant".to_owned(), CelExpression::new("claims.sub"));
     let users = user_auth_of(vec![(issuer, fetching(Ok(test_key_set()), Arc::default()))]);
 
     let caller = caller_on(
@@ -444,17 +455,19 @@ async fn the_tenant_expression_is_evaluated_over_the_attributes_of_the_user() {
         &auth,
     )
     .await;
-    let without_user =
-        caller_on(&listener("internal"), Some(&token("orders-app")), None, &auth).await;
+    let without_user = caller_on(
+        &listener("internal"),
+        Some(&token("orders-app")),
+        None,
+        &auth,
+    )
+    .await;
 
     assert_eq!(
         with_user.map(|caller| caller.tenant),
         Ok("billing-app".to_owned())
     );
-    assert!(matches!(
-        without_user,
-        Err(Rejection::TenantUnresolved(_))
-    ));
+    assert!(matches!(without_user, Err(Rejection::TenantUnresolved(_))));
 }
 
 // Every defect of a user token.
@@ -483,12 +496,28 @@ async fn an_expired_user_token_is_refused_once_the_clock_skew_has_passed_and_not
     let issued = access_token("billing-app", now());
     let expires_at = now() + Duration::from_mins(15);
     let skew = Duration::from_secs(30);
+    let judged_at = |instant: SystemTime| {
+        let issued = issued.clone();
+        async move {
+            identify_caller(
+                &listener("internal"),
+                Some(&access_token("orders-app", instant)),
+                Some(&issued),
+                &auth_with_users(user_auth()),
+                instant,
+            )
+            .await
+        }
+    };
 
-    let within_skew = refused_user_token(&issued, user_auth(), expires_at + skew - Duration::from_secs(1)).await;
-    let past_skew = refused_user_token(&issued, user_auth(), expires_at + skew).await;
+    let within_skew = judged_at(expires_at + skew - Duration::from_secs(1)).await;
+    let past_skew = judged_at(expires_at + skew).await;
 
     assert!(within_skew.is_ok(), "{within_skew:?}");
-    assert_eq!(past_skew, invalid(IssuedTokenError::Claims(ClaimError::Expired)));
+    assert_eq!(
+        past_skew,
+        invalid(IssuedTokenError::Claims(ClaimError::Expired))
+    );
 }
 
 #[tokio::test]
@@ -505,7 +534,10 @@ async fn a_user_token_that_is_not_valid_yet_is_refused() {
 async fn a_user_token_from_an_unknown_issuer_is_refused() {
     let mut elsewhere = user_issuer();
     elsewhere.issuer = "https://idp.elsewhere.example".to_owned();
-    let users = user_auth_of(vec![(elsewhere, fetching(Ok(test_key_set()), Arc::default()))]);
+    let users = user_auth_of(vec![(
+        elsewhere,
+        fetching(Ok(test_key_set()), Arc::default()),
+    )]);
 
     assert_eq!(
         refused_user_token(&token("billing-app"), users, now()).await,
@@ -549,7 +581,10 @@ async fn a_user_token_without_a_signature_is_refused() {
     let refused = refused_user_token(&format!("{signing_input}."), user_auth(), now()).await;
 
     assert!(
-        matches!(refused, Err(Rejection::UserTokenInvalid(IssuedTokenError::Jws(_)))),
+        matches!(
+            refused,
+            Err(Rejection::UserTokenInvalid(IssuedTokenError::Jws(_)))
+        ),
         "{refused:?}"
     );
 }
@@ -558,7 +593,10 @@ async fn a_user_token_without_a_signature_is_refused() {
 async fn a_user_token_signed_with_an_algorithm_the_issuer_does_not_accept_is_refused() {
     let mut rsa_only = user_issuer();
     rsa_only.algorithms = vec![ostrel_config::SigningAlgorithm::Rs256];
-    let users = user_auth_of(vec![(rsa_only, fetching(Ok(test_key_set()), Arc::default()))]);
+    let users = user_auth_of(vec![(
+        rsa_only,
+        fetching(Ok(test_key_set()), Arc::default()),
+    )]);
 
     let refused = refused_user_token(&token("billing-app"), users, now()).await;
 
@@ -668,17 +706,26 @@ async fn the_keys_of_an_issuer_are_fetched_by_the_first_token_and_kept_for_the_n
         user_issuer(),
         fetching(Ok(test_key_set()), Arc::clone(&fetches)),
     )]);
-    assert_eq!(fetches.load(Ordering::SeqCst), 0, "a cold cache has fetched nothing");
+    assert_eq!(
+        fetches.load(Ordering::SeqCst),
+        0,
+        "a cold cache has fetched nothing"
+    );
 
     let first = refused_user_token(&token("billing-app"), Arc::clone(&users), now()).await;
     let second = refused_user_token(&token("orders-app"), users, now()).await;
 
     assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
-    assert_eq!(fetches.load(Ordering::SeqCst), 1, "a warm cache is not fetched again");
+    assert_eq!(
+        fetches.load(Ordering::SeqCst),
+        1,
+        "a warm cache is not fetched again"
+    );
 }
 
 #[tokio::test]
-async fn the_keys_of_an_issuer_are_fetched_again_once_the_refresh_interval_has_passed_on_the_clock() {
+async fn the_keys_of_an_issuer_are_fetched_again_once_the_refresh_interval_has_passed_on_the_clock()
+{
     let fetches = Arc::new(AtomicUsize::new(0));
     let users = user_auth_of(vec![(
         user_issuer(),
@@ -727,7 +774,11 @@ async fn a_listener_that_accepts_no_user_auth_refuses_any_user_token_without_rea
     }
 
     assert_eq!(refused, vec![Err(Rejection::UserAuthNotAccepted); 3]);
-    assert_eq!(fetches.load(Ordering::SeqCst), 0, "no key was read for them");
+    assert_eq!(
+        fetches.load(Ordering::SeqCst),
+        0,
+        "no key was read for them"
+    );
 }
 
 #[tokio::test]
@@ -744,7 +795,8 @@ async fn a_listener_that_accepts_no_user_auth_serves_a_call_that_carries_no_user
 }
 
 #[tokio::test]
-async fn a_client_token_that_does_not_verify_is_refused_before_a_user_token_is_judged_not_accepted() {
+async fn a_client_token_that_does_not_verify_is_refused_before_a_user_token_is_judged_not_accepted()
+{
     let auth = auth_with_users(user_auth());
     let reason = auth
         .client_auth
@@ -788,7 +840,13 @@ async fn a_listener_without_client_auth_serves_a_caller_that_holds_a_user_token_
 #[tokio::test]
 async fn a_listener_without_client_auth_still_refuses_a_caller_with_neither_token() {
     assert_eq!(
-        caller_on(&listener("anonymous"), None, None, &auth_with_users(user_auth())).await,
+        caller_on(
+            &listener("anonymous"),
+            None,
+            None,
+            &auth_with_users(user_auth())
+        )
+        .await,
         Err(Rejection::UserTokenRequired)
     );
 }
@@ -828,7 +886,7 @@ async fn a_listener_without_client_auth_serves_a_client_that_also_holds_a_user_t
 #[tokio::test]
 async fn a_listener_without_client_auth_that_accepts_no_user_auth_serves_nobody() {
     let users = auth_with_users(user_auth());
-    let public = ostrel_config::ListenerConfig {
+    let public = ListenerConfig {
         accept_user_auth: false,
         ..listener("anonymous")
     };

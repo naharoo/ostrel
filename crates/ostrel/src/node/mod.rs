@@ -7,6 +7,7 @@ pub mod draws;
 pub mod edge_waits;
 pub mod embedding;
 pub mod housekeeping;
+mod key_sets;
 pub mod listeners;
 pub mod metered_backend;
 pub mod ops_port;
@@ -24,7 +25,6 @@ use std::sync::Arc;
 use axum::Router;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
-use ostrel_auth::control::ControlAuth;
 use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
@@ -59,6 +59,7 @@ use self::drain::{DrainOf, Housekeeping, Stopper, StreamsEnd, Switch, drain};
 use self::draws::Draws;
 use self::edge_waits::edge_waits;
 use self::embedding::Port;
+use self::key_sets::warmed_key_sets;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
@@ -217,14 +218,12 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::Config);
 
     let checked = start.config(secrets)?;
-    let warmup = JwksWarmup::new(
-        checked
-            .federation
-            .warmup_targets()
-            .into_iter()
-            .chain(checked.control.iter().flat_map(ControlAuth::warmup_targets))
-            .collect(),
-    );
+    let users = Arc::new(start.user_auth(checked.user_tokens));
+    let warmup = JwksWarmup::new(warmed_key_sets(
+        &checked.federation,
+        checked.control.as_ref(),
+        &users,
+    ));
     let config = checked.config;
     let served_listeners: Vec<ListenerConfig> = servable(&config.listeners)
         .map_err(|unsupported| StartupAbort::Listeners(Listeners(unsupported)))?
@@ -303,6 +302,7 @@ async fn starting(
             checked.tenant,
             authz_defaults.clone(),
         )
+        .with_user_auth(Arc::clone(&users))
     });
 
     let warming = warmup.start(warmup_clock(clock));

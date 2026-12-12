@@ -174,6 +174,8 @@ async fn the_dev_user_auth_reads_a_token_nobody_signed_as_the_user_its_sub_names
 
     assert_eq!(
         attributes.map(|attributes| attributes.get("subject").cloned()),
-        Ok(Some(ostrel_auth::cel::AttributeValue::String("ann".to_owned())))
+        Ok(Some(ostrel_auth::cel::AttributeValue::String(
+            "ann".to_owned()
+        )))
     );
 }

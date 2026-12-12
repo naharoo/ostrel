@@ -59,11 +59,11 @@ fn a_question_about_an_unknown_op_is_not_found() {
 }
 
 #[test]
-fn a_user_token_is_refused_while_user_auth_is_unsupported() {
-    let status = rejection_status(&Rejection::UserTokenUnsupported);
+fn a_user_token_a_listener_does_not_accept_is_refused_unauthenticated() {
+    let status = rejection_status(&Rejection::UserAuthNotAccepted);
 
     assert_eq!(status.code(), Code::Unauthenticated);
-    assert_eq!(status.message(), "user tokens are not supported yet");
+    assert_eq!(status.message(), "the listener does not accept user tokens");
 }
 
 #[test]

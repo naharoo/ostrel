@@ -118,6 +118,13 @@ impl TokenIssuers {
         Ok(Self { issuers: trusted })
     }
 
+    /// Issuers that trust nobody: every token is refused as from an unknown issuer.
+    pub fn none() -> Self {
+        Self {
+            issuers: Vec::new(),
+        }
+    }
+
     /// The key-set caches of every issuer, named by the issuer, for a warm-up.
     pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
         self.issuers

@@ -4,7 +4,7 @@ use std::fmt;
 use std::time::SystemTime;
 
 use ostrel_config::ListenerConfig;
-use ostrel_core::admission::caller::{Caller, CallerAuth, identify_caller};
+use ostrel_core::admission::caller::{Caller, CallerAuth, identify_caller, identify_client_caller};
 use ostrel_core::admission::rejection::Rejection;
 use tonic::Status;
 use tonic::metadata::MetadataMap;
@@ -57,10 +57,9 @@ impl CallerAuthentication {
     /// is read.
     pub fn authenticate(&self, metadata: &MetadataMap) -> Result<AuthenticatedCaller, Status> {
         let client_token = bearer_token(metadata)?;
-        let caller = identify_caller(
+        let caller = identify_client_caller(
             &self.listener,
             client_token.as_deref(),
-            None,
             &self.auth,
             (self.now)(),
         )
@@ -73,7 +72,7 @@ impl CallerAuthentication {
 
     /// The party the RPC acts for: the Client it authenticated as, with the user the request names. A
     /// request that names none acts as its Client alone.
-    pub fn party(
+    pub async fn party(
         &self,
         authenticated: &AuthenticatedCaller,
         on_behalf_of: &str,
@@ -88,6 +87,7 @@ impl CallerAuthentication {
             &self.auth,
             (self.now)(),
         )
+        .await
     }
 }
 

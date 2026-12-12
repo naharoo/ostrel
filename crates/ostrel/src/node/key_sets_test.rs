@@ -1,4 +1,3 @@
-use ostrel_auth::client::Federation;
 use ostrel_auth::user_auth::UserAuth;
 use ostrel_config::{ClusterConfig, SecretSource};
 
@@ -38,7 +37,7 @@ fn checked() -> CheckedConfig {
     .expect("the fixture checks")
 }
 
-fn names(targets: Vec<(String, Arc<ostrel_auth::client::JwksCache>)>) -> Vec<String> {
+fn names(targets: Vec<(String, Arc<JwksCache>)>) -> Vec<String> {
     targets.into_iter().map(|(name, _keys)| name).collect()
 }
 

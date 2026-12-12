@@ -1,0 +1,78 @@
+//! How a node reads the user token of a call: verified by the issuers of `auth.user`, or, on a dev node only, by
+//! its claims alone.
+
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use crate::cel::{AttributeValue, Attributes};
+use crate::client::JwksCache;
+use crate::jwt::UnverifiedJws;
+use crate::token_issuers::{BearerToken, IssuedTokenError, TokenIssuers};
+
+/// The attribute a dev node maps the claim `sub` to.
+const SUBJECT_ATTRIBUTE: &str = "subject";
+
+/// How the user tokens of a node's calls are turned into the attributes of the user.
+pub struct UserAuth(Reading);
+
+enum Reading {
+    /// The signature, the issuer, the audience and the time claims are verified, and the issuer's mappings apply.
+    Verified(TokenIssuers),
+    /// Nothing is verified; see [`UserAuth::unverified_claims`].
+    UnverifiedClaims,
+}
+
+impl UserAuth {
+    /// The user auth of a node that verifies every token with `issuers`, the issuers of its `auth.user`; a node
+    /// that has none trusts no issuer, so every user token is refused.
+    pub fn verified(issuers: Option<TokenIssuers>) -> Self {
+        Self(Reading::Verified(
+            issuers.unwrap_or_else(TokenIssuers::none),
+        ))
+    }
+
+    /// The user auth of a dev node: a token is parsed and its claims are used as they are, with the fixed mapping
+    /// of `subject` from `sub` and no other attribute. Nothing about the token is verified. Only the dev
+    /// composition path names this.
+    pub fn unverified_claims() -> Self {
+        Self(Reading::UnverifiedClaims)
+    }
+
+    /// The attributes of the user `token` names, or why it is refused.
+    pub async fn attributes(
+        &self,
+        token: &BearerToken,
+        now: SystemTime,
+    ) -> Result<Attributes, IssuedTokenError> {
+        match &self.0 {
+            Reading::Verified(issuers) => issuers.verify(token, now).await,
+            Reading::UnverifiedClaims => {
+                let jws = UnverifiedJws::parse(token.expose())?;
+                let mut attributes = Attributes::default();
+                if let Some(subject) = jws
+                    .claims_without_verification()
+                    .get("sub")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    attributes.insert(
+                        SUBJECT_ATTRIBUTE.to_owned(),
+                        AttributeValue::String(subject.to_owned()),
+                    );
+                }
+                Ok(attributes)
+            }
+        }
+    }
+
+    /// The key-set caches to warm, named by their issuer; none where nothing is verified.
+    pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
+        match &self.0 {
+            Reading::Verified(issuers) => issuers.warmup_targets(),
+            Reading::UnverifiedClaims => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "user_auth_test.rs"]
+mod user_auth_test;

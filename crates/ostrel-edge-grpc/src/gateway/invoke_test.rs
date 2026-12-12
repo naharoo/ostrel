@@ -330,7 +330,7 @@ async fn a_header_that_sets_no_option_leaves_the_ops_policy() {
 async fn a_user_token_a_header_names_reaches_the_admission_that_refuses_it() {
     let node = FakeNode::new();
     node.will_admit(Err(AdmissionError::Rejected(
-        Rejection::UserTokenUnsupported,
+        Rejection::UserAuthNotAccepted,
     )));
 
     let mut invoke = invoke(
@@ -355,7 +355,7 @@ async fn a_user_token_a_header_names_reaches_the_admission_that_refuses_it() {
     assert_eq!(
         frame,
         final_outcome(
-            AdmissionError::Rejected(Rejection::UserTokenUnsupported).outcome(),
+            AdmissionError::Rejected(Rejection::UserAuthNotAccepted).outcome(),
             &[]
         )
     );

@@ -97,6 +97,7 @@ async fn converse(
     let party = match service
         .authentication
         .party(authenticated, &header.on_behalf_of)
+        .await
     {
         Ok(party) => party,
         Err(rejection) => return refuse(sink, rejection).await,

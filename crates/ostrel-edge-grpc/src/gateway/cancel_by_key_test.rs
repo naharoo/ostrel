@@ -335,7 +335,7 @@ async fn the_party_a_cancel_by_key_is_given_is_the_one_the_rpc_authenticated() {
 }
 
 #[tokio::test]
-async fn a_cancel_by_key_on_behalf_of_a_user_is_refused_while_user_auth_is_unsupported() {
+async fn a_cancel_by_key_on_behalf_of_a_user_is_refused_where_the_node_trusts_no_user_issuer() {
     let node = FakeNode::new();
     let mut message = by_key(OP, KEY);
     message.on_behalf_of = "a.user.jwt".to_owned();
@@ -345,7 +345,7 @@ async fn a_cancel_by_key_on_behalf_of_a_user_is_refused_while_user_auth_is_unsup
         .expect_err("a user token is refused");
 
     assert_eq!(refusal.code(), Code::Unauthenticated);
-    assert_eq!(refusal.message(), "user tokens are not supported yet");
+    assert_eq!(refusal.message(), "the user token is not valid");
     assert_eq!(node.asked().cancelled_by_key, Vec::new());
 }
 

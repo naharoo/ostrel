@@ -5054,11 +5054,7 @@ async fn user_fixture(user_token: &str) -> Fixture {
 fn unauthenticated(detail: &str, detail_code: &str) -> Outcome {
     Outcome {
         detail_code: detail_code.to_owned(),
-        ..rejected(
-            OutcomeCode::Rejected,
-            RejectReason::Unauthenticated,
-            detail,
-        )
+        ..rejected(OutcomeCode::Rejected, RejectReason::Unauthenticated, detail)
     }
 }
 

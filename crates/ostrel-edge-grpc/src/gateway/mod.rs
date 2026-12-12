@@ -146,13 +146,14 @@ impl GatewayService {
     }
 
     /// The party a request acts for, or the status it is refused with.
-    fn party(
+    async fn party(
         &self,
         authenticated: &AuthenticatedCaller,
         on_behalf_of: &str,
     ) -> Result<Caller, Status> {
         self.authentication
             .party(authenticated, on_behalf_of)
+            .await
             .map_err(|rejection| rejection_status(&rejection))
     }
 
@@ -249,7 +250,7 @@ impl Gateway for GatewayService {
         let authenticated = self.authentication.authenticate(&metadata)?;
         self.sdk(&metadata)
             .map_err(|rejection| rejection_status(&rejection))?;
-        let party = self.party(&authenticated, &request.on_behalf_of)?;
+        let party = self.party(&authenticated, &request.on_behalf_of).await?;
         let status = match &request.selector {
             Some(cancel_request::Selector::CallId(call_id)) => {
                 let call_id = parse_call_id(call_id).map_err(|not_a_call| not_a_call.status())?;
@@ -278,7 +279,7 @@ impl Gateway for GatewayService {
         let authenticated = self.authentication.authenticate(&metadata)?;
         self.sdk(&metadata)
             .map_err(|rejection| rejection_status(&rejection))?;
-        let party = self.party(&authenticated, &request.on_behalf_of)?;
+        let party = self.party(&authenticated, &request.on_behalf_of).await?;
         let call_id = parse_call_id(&request.call_id).map_err(|not_a_call| not_a_call.status())?;
         let lookup =
             (self.calls.look_up)(party, call_id, self.authentication.listener().clone()).await;

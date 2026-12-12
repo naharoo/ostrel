@@ -280,7 +280,7 @@ async fn a_status_read_that_names_no_call_is_refused() {
 }
 
 #[tokio::test]
-async fn a_status_read_that_names_a_user_is_refused_while_user_auth_is_unsupported() {
+async fn a_status_read_that_names_a_user_is_refused_where_the_node_trusts_no_user_issuer() {
     let node = FakeNode::new();
 
     let refusal = node
@@ -297,7 +297,7 @@ async fn a_status_read_that_names_a_user_is_refused_while_user_auth_is_unsupport
         .expect_err("a user token is refused");
 
     assert_eq!(refusal.code(), Code::Unauthenticated);
-    assert_eq!(refusal.message(), "user tokens are not supported yet");
+    assert_eq!(refusal.message(), "the user token is not valid");
     assert!(
         node.asked().looked_up.is_empty(),
         "a refused question reads no call"

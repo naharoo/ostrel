@@ -4,8 +4,8 @@ use ostrel_auth::authz::Denial;
 use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
 use ostrel_auth::jwt::ClaimError;
-use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_auth::tenancy::TenantUnresolved;
+use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_config::{ByteSize, ConfigDuration};
 use ostrel_proto::identifiers::{CallId, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
@@ -751,7 +751,8 @@ fn a_user_token_that_is_not_valid_never_tells_the_caller_which_check_it_failed()
         IssuedTokenError::Claims(ClaimError::Expired),
     ];
 
-    let outcomes = reasons.map(|reason| AdmissionError::from(Rejection::UserTokenInvalid(reason)).outcome());
+    let outcomes =
+        reasons.map(|reason| AdmissionError::from(Rejection::UserTokenInvalid(reason)).outcome());
 
     assert_eq!(
         outcomes,

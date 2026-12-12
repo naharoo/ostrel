@@ -7,6 +7,8 @@ use ostrel_auth::authz::Denial;
 use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
 use ostrel_auth::tenancy::TenantUnresolved;
+use ostrel_auth::token_issuers::IssuedTokenError;
+use ostrel_proto::detail_code::USER_AUTH_NOT_ACCEPTED;
 use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -33,7 +35,9 @@ pub enum Rejection {
     ClientTokenMissing,
     ClientTokenInvalid(AccessTokenError),
     UserTokenRequired,
-    UserTokenUnsupported,
+    /// A user token on a listener with `accept_user_auth: false`, refused before it is read.
+    UserAuthNotAccepted,
+    UserTokenInvalid(IssuedTokenError),
     TenantUnresolved(TenantUnresolved),
     UnknownOp,
     OpNotExposed,
@@ -92,7 +96,8 @@ impl Rejection {
             Self::ClientTokenMissing
             | Self::ClientTokenInvalid(_)
             | Self::UserTokenRequired
-            | Self::UserTokenUnsupported => RejectReason::Unauthenticated,
+            | Self::UserAuthNotAccepted
+            | Self::UserTokenInvalid(_) => RejectReason::Unauthenticated,
             Self::UnknownOp | Self::OpNotExposed => RejectReason::NotFound,
             Self::SdkUnsupported => RejectReason::SdkUnsupported,
             Self::OpInvalid
@@ -128,6 +133,15 @@ impl Rejection {
         }
     }
 
+    /// The machine code the caller is told, empty where the rejection has none.
+    pub fn detail_code(&self) -> &'static str {
+        if matches!(self, Self::UserAuthNotAccepted) {
+            USER_AUTH_NOT_ACCEPTED
+        } else {
+            ""
+        }
+    }
+
     /// The detail the caller is told.
     pub fn detail(&self) -> String {
         match self {
@@ -156,7 +170,8 @@ impl Rejection {
             Self::ClientTokenMissing
             | Self::ClientTokenInvalid(_)
             | Self::UserTokenRequired
-            | Self::UserTokenUnsupported
+            | Self::UserAuthNotAccepted
+            | Self::UserTokenInvalid(_)
             | Self::TenantUnresolved(_)
             | Self::UnknownOp
             | Self::OpNotExposed
@@ -188,7 +203,8 @@ impl fmt::Display for Rejection {
             Self::ClientTokenMissing => f.write_str("the client access token is missing"),
             Self::ClientTokenInvalid(_) => f.write_str("the client access token is not valid"),
             Self::UserTokenRequired => f.write_str("a user token is required"),
-            Self::UserTokenUnsupported => f.write_str("user tokens are not supported yet"),
+            Self::UserAuthNotAccepted => f.write_str("the listener does not accept user tokens"),
+            Self::UserTokenInvalid(_) => f.write_str("the user token is not valid"),
             Self::TenantUnresolved(_) => f.write_str("the caller's tenant could not be resolved"),
             Self::UnknownOp | Self::OpNotExposed => f.write_str("unknown op"),
             Self::SdkUnsupported => f.write_str(SDK_UNSUPPORTED),
@@ -342,6 +358,7 @@ impl AdmissionError {
                 executed: Executed::No.into(),
                 reject_reason: rejection.reason().into(),
                 detail: rejection.detail(),
+                detail_code: rejection.detail_code().to_owned(),
                 ..Outcome::default()
             },
             Self::Unavailable => Outcome {

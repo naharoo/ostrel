@@ -105,6 +105,12 @@ impl UnverifiedJws {
         self.claims.get("iss").and_then(Value::as_str)
     }
 
+    /// The claims as the token states them, whoever signed it. Only a path that deliberately trusts no
+    /// signature (the user auth of a dev node) reads them this way.
+    pub fn claims_without_verification(&self) -> &Map<String, Value> {
+        &self.claims
+    }
+
     /// The token's algorithm, when it is one of `accepted`.
     pub fn algorithm(&self, accepted: &[JwsAlgorithm]) -> Result<JwsAlgorithm, JwsError> {
         let algorithm = JwsAlgorithm::from_header(&self.algorithm_name)?;

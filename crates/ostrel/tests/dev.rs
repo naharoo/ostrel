@@ -521,8 +521,7 @@ async fn a_dev_node_acts_on_behalf_of_the_user_of_a_token_nobody_signed_and_refu
         &mut banner,
         &Captured::default(),
         |ports| async move {
-            let unsigned =
-                get_call_on_behalf_of(ports.data, None, UNSIGNED_USER_TOKEN).await?;
+            let unsigned = get_call_on_behalf_of(ports.data, None, UNSIGNED_USER_TOKEN).await?;
             let not_a_token = get_call_on_behalf_of(ports.data, None, "not-a-jwt").await?;
             Ok((unsigned, not_a_token))
         },
@@ -815,7 +814,10 @@ fn the_defining_modules_the_dev_module_and_test_code_may_name_the_permissive_con
         file("ostrel/src/dev/auth.rs", "ClientAuth::open_to_anyone(t)"),
         file("ostrel/src/dev/auth.rs", "UserAuth::unverified_claims()"),
         file("ostrel-auth/src/user_auth.rs", "fn unverified_claims"),
-        file("ostrel-auth/src/jwt/jws.rs", "fn claims_without_verification"),
+        file(
+            "ostrel-auth/src/jwt/jws.rs",
+            "fn claims_without_verification",
+        ),
         file("ostrel-auth/src/authz/rule_test.rs", "allow_all()"),
         file("ostrel-core/src/test_support.rs", "open_to_anyone(t)"),
         file("ostrel-core/src/test_support/auth.rs", "open_to_anyone(t)"),

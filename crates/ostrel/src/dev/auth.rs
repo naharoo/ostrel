@@ -8,6 +8,7 @@ use ostrel_auth::client::{
     generate_signing_key,
 };
 use ostrel_auth::control::ControlAuth;
+use ostrel_auth::user_auth::UserAuth;
 use ostrel_config::ClientAuthConfig;
 
 use crate::keygen::document_of_one_key;
@@ -39,6 +40,11 @@ pub fn client_auth(
         ))),
         limits: Arc::new(TokenEndpointLimits::default()),
     })
+}
+
+/// User auth that reads the claims of a token nobody signed: the user is whoever its `sub` names.
+pub fn user_auth() -> UserAuth {
+    UserAuth::unverified_claims()
 }
 
 /// Control auth that makes an admin of any bearer token.
