@@ -97,11 +97,11 @@ pub async fn interrupt_stream(
 /// Ends one streaming call with the outcome the core decided for an item that broke its stream's policy. Stale
 /// when the call has ended or is ending already, which is no failure: the first end decided wins.
 pub async fn end_stream_violating(
-    _backend: &dyn Backend,
-    _call_id: CallId,
-    _outcome: Outcome,
+    backend: &dyn Backend,
+    call_id: CallId,
+    outcome: Outcome,
 ) -> Result<StreamEnded, BackendError> {
-    Ok(StreamEnded::Stale)
+    end_stream(backend, ResolveReason::StreamViolated { outcome }, call_id).await
 }
 
 async fn end_stream(
