@@ -40,6 +40,8 @@ pub(crate) enum ResolveError {
     Reselection(#[from] ReselectRefusal),
     #[error(transparent)]
     ReselectionTime(#[from] ostrel_backend::types::BeyondTimeRange),
+    #[error("a violated stream ends REJECTED or RESPONDER_FAILED, not {code}")]
+    NotAViolationOutcome { code: &'static str },
     #[error("a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not {code}")]
     NotAQueueExpiryOutcome { code: &'static str },
     #[error(transparent)]
@@ -56,6 +58,7 @@ impl From<ResolveError> for BackendError {
             | ResolveError::WrongTarget { .. }
             | ResolveError::WrongContinuation { .. }
             | ResolveError::NotAQueueExpiryOutcome { .. }
+            | ResolveError::NotAViolationOutcome { .. }
             | ResolveError::ReselectedBranch { .. }
             | ResolveError::Reselection(_)
             | ResolveError::ReselectionTime(_)
@@ -82,16 +85,18 @@ enum Resolution {
 }
 
 /// Why a stream ends, which decides its outcome and the reason its attempts are told to stop for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StreamEnd {
     /// No item for the idle timeout of the call's policy.
     Idle,
     /// A node under either side died or drained, or the Session carrying the stream dropped.
     Interrupted,
+    /// An item broke the stream's policy, which the core ended with this outcome.
+    Violated(Outcome),
 }
 
 impl StreamEnd {
-    fn outcome(self) -> Outcome {
+    fn outcome(&self) -> Outcome {
         match self {
             Self::Idle => Outcome {
                 code: OutcomeCode::DeadlineExceeded.into(),
@@ -102,13 +107,15 @@ impl StreamEnd {
                 code: OutcomeCode::StreamInterrupted.into(),
                 ..Outcome::default()
             },
+            Self::Violated(outcome) => outcome.clone(),
         }
     }
 
-    fn stop_reason(self) -> &'static str {
+    fn stop_reason(&self) -> &'static str {
         match self {
             Self::Idle => IDLE_TIMEOUT,
             Self::Interrupted => OutcomeCode::StreamInterrupted.as_str_name(),
+            Self::Violated(outcome) => outcome.code().as_str_name(),
         }
     }
 }
@@ -189,6 +196,7 @@ impl State {
         let reason = match end {
             StreamEnd::Idle => "StreamIdle",
             StreamEnd::Interrupted => "StreamInterrupted",
+            StreamEnd::Violated(_) => "StreamViolated",
         };
         let entry = call_entry(ExpiryKind::StreamIdle, call_id);
         let held = self.expiry.is_due_or_held(&entry, now);
@@ -201,7 +209,7 @@ impl State {
         if !stored.is_streaming() {
             return Err(ResolveError::NotStreaming { reason, call_id });
         }
-        if stored.is_ending() || (end == StreamEnd::Idle && !held) {
+        if stored.is_ending() || (matches!(end, StreamEnd::Idle) && !held) {
             return Ok(Transition::Stale);
         }
         let before = stored.observe();
@@ -276,10 +284,17 @@ fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
         ResolveReason::CollectSatisfied => Err(ResolveError::CollectIsTheBackends),
         ResolveReason::StreamInterrupted => Ok(Reason::StreamEnded(StreamEnd::Interrupted)),
         ResolveReason::StreamIdle => Ok(Reason::StreamEnded(StreamEnd::Idle)),
-        ResolveReason::StreamViolated { .. } => Err(ResolveError::WrongTarget {
-            reason: "StreamViolated",
-            expected: "nothing yet",
-        }),
+        ResolveReason::StreamViolated { outcome } => {
+            match decided(outcome)?.code() {
+                OutcomeCode::Rejected | OutcomeCode::ResponderFailed => {}
+                other => {
+                    return Err(ResolveError::NotAViolationOutcome {
+                        code: other.as_str_name(),
+                    });
+                }
+            }
+            Ok(Reason::StreamEnded(StreamEnd::Violated(decided(outcome)?)))
+        }
     }
 }
 
@@ -297,6 +312,7 @@ impl Reason {
             Self::WaitExpired => "WaitExpired",
             Self::StreamEnded(StreamEnd::Idle) => "StreamIdle",
             Self::StreamEnded(StreamEnd::Interrupted) => "StreamInterrupted",
+            Self::StreamEnded(StreamEnd::Violated(_)) => "StreamViolated",
         }
     }
 

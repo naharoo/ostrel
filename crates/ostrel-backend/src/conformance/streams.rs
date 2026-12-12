@@ -1807,7 +1807,9 @@ pub async fn f342_a_stream_violated_resolve_stops_the_attempt_of_a_running_call_
         .await?;
 
     assert!(matches!(
-        backend.resolve(violated(running.call_id(), too_large())).await?,
+        backend
+            .resolve(violated(running.call_id(), too_large()))
+            .await?,
         Transition::Applied(_)
     ));
 
@@ -1831,13 +1833,18 @@ pub async fn f342_a_stream_violated_resolve_stops_the_attempt_of_a_running_call_
         "the responder's node is told to cancel for the name of the code"
     );
     assert_eq!(
-        backend.resolve(violated(running.call_id(), too_large())).await?,
+        backend
+            .resolve(violated(running.call_id(), too_large()))
+            .await?,
         Transition::Stale,
         "a call that is ending is not ended again"
     );
     assert_eq!(
         backend
-            .resolve(stream_end(ResolveReason::StreamInterrupted, running.call_id()))
+            .resolve(stream_end(
+                ResolveReason::StreamInterrupted,
+                running.call_id()
+            ))
             .await?,
         Transition::Stale,
         "and the first outcome decided wins"
@@ -1845,7 +1852,11 @@ pub async fn f342_a_stream_violated_resolve_stops_the_attempt_of_a_running_call_
     fixture.clock().advance(ATTEMPT_LEASE_TTL)?;
     assert!(matches!(
         backend
-            .resolve(of_attempt(ResolveReason::AttemptLost, &attempt, Next::Final))
+            .resolve(of_attempt(
+                ResolveReason::AttemptLost,
+                &attempt,
+                Next::Final
+            ))
             .await?,
         Transition::Applied(_)
     ));
@@ -1855,7 +1866,9 @@ pub async fn f342_a_stream_violated_resolve_stops_the_attempt_of_a_running_call_
         "when the attempt ends, the pending outcome becomes final"
     );
     assert_eq!(
-        backend.streaming_calls_of(&running.responder.node_id).await?,
+        backend
+            .streaming_calls_of(&running.responder.node_id)
+            .await?,
         Vec::new()
     );
     Ok(())
@@ -1893,7 +1906,9 @@ pub async fn f343_a_stream_violated_resolve_completes_a_call_nobody_claimed_and_
         Transition::Stale
     );
     assert_eq!(
-        backend.resolve(violated(CallId::generate(), too_large())).await?,
+        backend
+            .resolve(violated(CallId::generate(), too_large()))
+            .await?,
         Transition::Stale
     );
     Ok(())
