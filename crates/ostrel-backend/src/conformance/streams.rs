@@ -633,8 +633,18 @@ pub async fn f57_every_append_that_writes_moves_the_stream_idle_entry_of_its_cal
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let call = admitted_channel_call(backend).await?;
-    let other = admitted_channel_call(backend).await?;
+    let running = run(
+        &fixture,
+        streaming_call(ExchangePattern::Channel, backend.now().await?),
+    )
+    .await?;
+    let call = running.call.clone();
+    let other = run(
+        &fixture,
+        streaming_call(ExchangePattern::Channel, backend.now().await?),
+    )
+    .await?
+    .call;
     for stream in [up(&call), down(&call), up(&other)] {
         backend.grant(&stream, 5, 100).await?;
     }
@@ -718,6 +728,16 @@ pub async fn f57_every_append_that_writes_moves_the_stream_idle_entry_of_its_cal
 
     cancelled(backend, &call).await?;
     fixture.clock().set(second(300))?;
+    assert!(matches!(
+        backend
+            .resolve(of_attempt(
+                ResolveReason::AttemptLost,
+                &running.attempt(),
+                Next::Final
+            ))
+            .await?,
+        Transition::Applied(_)
+    ));
     assert_eq!(
         claim_idle(backend).await?.1,
         Vec::new(),
@@ -1396,9 +1416,7 @@ pub async fn f336_a_stream_idle_resolve_is_stale_unless_the_idle_entry_is_the_on
     Ok(())
 }
 
-pub async fn f337_a_stream_idle_resolve_completes_a_call_nobody_claimed_with_idle_timeout<
-    F: BackendFactory,
->(
+pub async fn f337_a_stream_idle_resolve_leaves_a_call_nobody_claimed_alone<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
@@ -1406,51 +1424,29 @@ pub async fn f337_a_stream_idle_resolve_completes_a_call_nobody_claimed_with_idl
     let call = admitted_channel_call(backend).await?;
     backend.grant(&up(&call), 1, 10).await?;
     backend.append(&up(&call), item(1, "a")).await?;
-    let mut call_events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
+    let before = record_of(backend, &call.call_id).await?;
     fixture
         .clock()
         .set(later(backend.now().await?, IDLE_TIMEOUT))?;
     claim_idle(backend).await?;
 
-    assert!(matches!(
+    assert_eq!(
         backend
             .resolve(stream_end(ResolveReason::StreamIdle, call.call_id))
             .await?,
-        Transition::Applied(_)
-    ));
-
-    let record = record_of(backend, &call.call_id).await?;
-    assert_eq!(
-        (
-            record.state,
-            record.outcome.map(|outcome| (
-                outcome.code(),
-                outcome.detail_code.clone(),
-                outcome.executed()
-            ))
-        ),
-        (
-            CallState::Completed,
-            Some((
-                OutcomeCode::DeadlineExceeded,
-                IDLE_REASON.to_owned(),
-                Executed::No
-            ))
-        ),
-        "a call that has no attempt ends at once, and nothing of it ran"
+        Transition::Stale,
+        "a call no responder claimed is not idle, whatever it took while it waited"
     );
-    await_event(
-        &mut call_events,
-        &Event::CallChanged {
-            call_id: call.call_id,
-            state: CallState::Completed,
-        },
-    )
-    .await?;
+
+    assert_eq!(
+        record_of(backend, &call.call_id).await?,
+        before,
+        "nothing of the call changed"
+    );
     assert_eq!(
         backend.append(&up(&call), item(2, "b")).await?,
-        AppendResult::Closed,
-        "the call has ended"
+        AppendResult::NoCredit,
+        "the call goes on taking what it was granted"
     );
     Ok(())
 }
@@ -1994,13 +1990,6 @@ pub async fn f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_c
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let call = streaming_call(ExchangePattern::Channel, backend.now().await?);
-    let responder = registration(
-        &session("responder-session"),
-        NodeId::generate(),
-        &group(GROUP),
-        std::slice::from_ref(&call.op),
-    );
-    backend.register(responder.clone()).await?;
     super::scenarios::queue(backend, &call).await?;
     backend.grant(&up(&call), 3, 100).await?;
     backend.append(&up(&call), item(1, "a")).await?;
@@ -2019,6 +2008,13 @@ pub async fn f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_c
         "a stream nobody has taken up is not idle, however long it waits"
     );
 
+    let responder = registration(
+        &session("responder-session"),
+        NodeId::generate(),
+        &group(GROUP),
+        std::slice::from_ref(&call.op),
+    );
+    backend.register(responder.clone()).await?;
     let claimed = backend
         .claim_invocations(claim_request(&responder, "claim-1", 1))
         .await?;

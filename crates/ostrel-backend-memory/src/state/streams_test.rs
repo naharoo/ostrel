@@ -202,7 +202,7 @@ fn a_read_of_seq_zero_or_of_no_items_is_refused() {
 }
 
 #[test]
-fn an_append_moves_the_idle_entry_to_now_and_the_idle_timeout_and_a_refusal_does_not() {
+fn an_append_to_a_call_nobody_claimed_arms_no_idle_entry() {
     let mut state = State::default();
     let call_id = admitted(&mut state, ExchangePattern::Channel);
     let up = stream(call_id, StreamDirection::Up);
@@ -212,16 +212,14 @@ fn an_append_moves_the_idle_entry_to_now_and_the_idle_timeout_and_a_refusal_does
         state.append_stream(&up, item(2, "gap"), ts(20)),
         Ok(AppendResult::SeqConflict)
     );
-    assert_eq!(due(&mut state, ExpiryKind::StreamIdle, ts(2_000)), vec![]);
     assert_eq!(
         state.append_stream(&up, item(1, "a"), ts(30)),
         Ok(AppendResult::Ok)
     );
 
-    assert_eq!(due(&mut state, ExpiryKind::StreamIdle, ts(1_029)), vec![]);
     assert_eq!(
-        due(&mut state, ExpiryKind::StreamIdle, ts(1_030)),
-        vec![ExpirySubject::Call(call_id)]
+        due(&mut state, ExpiryKind::StreamIdle, ts(2_000_000)),
+        vec![]
     );
 }
 
