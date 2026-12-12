@@ -428,7 +428,7 @@ pub use span_ids::{
 };
 pub use stale_continuations::f190_a_continuation_decided_on_a_stale_read_ends_the_attempt_alone;
 pub use streams::{
-    f9_a_node_whose_lease_ended_leaves_its_streaming_call_and_channels_as_they_were,
+    f9_a_node_whose_lease_ended_has_its_streaming_calls_interrupted_through_the_set_and_the_resolve,
     f50_append_numbers_the_items_of_each_direction_from_1_contiguously,
     f51_an_append_sent_again_is_a_duplicate_that_adds_no_entry_and_no_activity,
     f52_a_seq_that_is_neither_the_next_nor_a_duplicate_is_a_conflict_that_writes_nothing,
@@ -443,6 +443,12 @@ pub use streams::{
     f82_a_grant_is_published_and_stream_state_reflects_it_at_once,
     f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt_it_holds_until_they_end,
     f334_the_stream_methods_refuse_a_call_they_cannot_serve_and_a_read_of_nothing,
+    f335_a_stream_idle_resolve_stops_the_attempt_of_a_running_call_with_idle_timeout_pending,
+    f336_a_stream_idle_resolve_is_stale_unless_the_idle_entry_is_the_one_that_came_due,
+    f337_a_stream_idle_resolve_completes_a_call_nobody_claimed_with_idle_timeout,
+    f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_call_and_is_applied_once,
+    f339_a_stream_interrupted_resolve_completes_a_call_nobody_claimed_and_is_stale_for_a_call_that_is_not_there,
+    f340_the_stream_resolves_refuse_a_target_a_continuation_and_a_call_they_do_not_end,
 };
 pub use superseding::{
     f35_a_late_completion_of_an_older_attempt_wins_if_it_is_first,
@@ -833,7 +839,13 @@ macro_rules! run_conformance {
             f58_an_append_to_a_call_that_ended_is_closed_and_what_was_appended_stays_readable,
             f82_a_grant_is_published_and_stream_state_reflects_it_at_once,
             f334_the_stream_methods_refuse_a_call_they_cannot_serve_and_a_read_of_nothing,
-            f9_a_node_whose_lease_ended_leaves_its_streaming_call_and_channels_as_they_were,
+            f9_a_node_whose_lease_ended_has_its_streaming_calls_interrupted_through_the_set_and_the_resolve,
+            f335_a_stream_idle_resolve_stops_the_attempt_of_a_running_call_with_idle_timeout_pending,
+            f336_a_stream_idle_resolve_is_stale_unless_the_idle_entry_is_the_one_that_came_due,
+            f337_a_stream_idle_resolve_completes_a_call_nobody_claimed_with_idle_timeout,
+            f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_call_and_is_applied_once,
+            f339_a_stream_interrupted_resolve_completes_a_call_nobody_claimed_and_is_stale_for_a_call_that_is_not_there,
+            f340_the_stream_resolves_refuse_a_target_a_continuation_and_a_call_they_do_not_end,
             f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt_it_holds_until_they_end,
             f62_sweep_of_streams_removes_only_the_channels_of_calls_that_ended_a_minute_ago,
             f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call,

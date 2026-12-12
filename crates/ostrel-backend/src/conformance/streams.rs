@@ -5,21 +5,24 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_proto::identifiers::{CallId, NodeId, OpId};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
 use super::event_stream::heartbeat;
-use super::events::next_event;
-use super::retrying::{by_id, cancel_request};
+use super::events::{await_event, next_event};
+use super::retrying::{by_id, cancel_request, of_attempt, of_call};
 use super::samples::{
     claim_request, dispatch_to, earlier, group, later, new_call, node, op, registration, session,
     subjects,
 };
-use super::scenarios::{CLAIM_TTL, GROUP, ok_result};
+use super::scenarios::{
+    CLAIM_TTL, GROUP, call_outcome, ok_result, record_of, run, stopping_record, with_detail_code,
+};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::types::{
     AppendResult, CallState, Channel, ClaimId, Event, EventStream, ExpiryKind, ExpirySubject,
-    NewCall, Next, StreamDirection, StreamItem, StreamRef, StreamState, SweepKind,
+    NewCall, Next, Resolve, ResolveReason, ResolveTarget, StreamDirection, StreamItem, StreamRef,
+    StreamState, SweepKind, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -891,45 +894,6 @@ pub async fn f334_the_stream_methods_refuse_a_call_they_cannot_serve_and_a_read_
     Ok(())
 }
 
-pub async fn f9_a_node_whose_lease_ended_leaves_its_streaming_call_and_channels_as_they_were<
-    F: BackendFactory,
->(
-    factory: &F,
-) -> Result<(), ConformanceError> {
-    let fixture = ConformanceFixture::new(factory).await?;
-    let backend = fixture.backend();
-    let caller = node("1.0.0");
-    backend.node_heartbeat(&caller, NODE_TTL).await?;
-    let mut call = streaming_call(ExchangePattern::Channel, backend.now().await?);
-    call.record.caller_node = caller.node_id.to_string();
-    backend.admit(call.clone()).await?;
-    backend.grant(&up(&call), 2, 100).await?;
-    backend.append(&up(&call), item(1, "before")).await?;
-
-    fixture.clock().advance(NODE_TTL)?;
-
-    assert_eq!(
-        subjects(
-            &backend
-                .claim_expired(ClaimId::generate(), ExpiryKind::NodeLease, 10, CLAIM_TTL)
-                .await?
-        ),
-        vec![(ExpiryKind::NodeLease, ExpirySubject::Node(caller.node_id))],
-        "the lease of the node that holds the caller's stream is due: the reaper of that kind ends its streams"
-    );
-    assert_eq!(
-        backend.append(&up(&call), item(2, "after")).await?,
-        AppendResult::Ok,
-        "the Backend does not end a stream for the loss of a node: the reaper's transition does"
-    );
-    assert_eq!(
-        read_all(backend, &up(&call)).await?,
-        vec![item(1, "before"), item(2, "after")],
-        "the channel is as the appends left it"
-    );
-    Ok(())
-}
-
 pub async fn f62_sweep_of_streams_removes_only_the_channels_of_calls_that_ended_a_minute_ago<
     F: BackendFactory,
 >(
@@ -1178,6 +1142,535 @@ pub async fn f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt
         ),
         (Vec::new(), Vec::new(), Vec::new()),
         "a call that completed leaves every node in the step that ended it"
+    );
+    Ok(())
+}
+
+const IDLE_REASON: &str = "IDLE_TIMEOUT";
+const INTERRUPTED_REASON: &str = "STREAM_INTERRUPTED";
+
+fn stream_end(reason: ResolveReason, call_id: CallId) -> Resolve {
+    of_call(reason, call_id, Next::Final)
+}
+
+/// A call of a streaming op whose responder has claimed it, one item taken at the time the call started.
+async fn running_stream<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<super::scenarios::Running, ConformanceError> {
+    let call = streaming_call(ExchangePattern::Channel, fixture.backend().now().await?);
+    let running = run(fixture, call).await?;
+    let backend = fixture.backend();
+    backend.grant(&up(&running.call), 2, 100).await?;
+    backend.append(&up(&running.call), item(1, "a")).await?;
+    Ok(running)
+}
+
+pub async fn f335_a_stream_idle_resolve_stops_the_attempt_of_a_running_call_with_idle_timeout_pending<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = running_stream(&fixture).await?;
+    let attempt = running.attempt();
+    let before = record_of(backend, &running.call_id()).await?;
+    let mut node_events = backend
+        .subscribe(&[Channel::Node(running.responder.node_id)])
+        .await?;
+    let mut call_events = backend
+        .subscribe(&[Channel::Call(running.call_id())])
+        .await?;
+    let idle_at = later(backend.now().await?, IDLE_TIMEOUT);
+    fixture.clock().set(idle_at)?;
+    let (_claim, due) = claim_idle(backend).await?;
+    assert_eq!(
+        subjects(&due),
+        vec![(
+            ExpiryKind::StreamIdle,
+            ExpirySubject::Call(running.call_id())
+        )],
+        "the idle entry of the call is due"
+    );
+
+    assert!(
+        matches!(
+            backend
+                .resolve(stream_end(ResolveReason::StreamIdle, running.call_id()))
+                .await?,
+            Transition::Applied(_)
+        ),
+        "the call took no item for an idle timeout"
+    );
+
+    let pending = with_detail_code(
+        call_outcome(
+            running.call_id(),
+            OutcomeCode::DeadlineExceeded,
+            Executed::Unknown,
+            1,
+        ),
+        IDLE_REASON,
+    );
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?,
+        stopping_record(&before, &pending, IDLE_REASON, idle_at),
+        "the call keeps running with DEADLINE_EXCEEDED, IDLE_TIMEOUT pending while its attempt stops"
+    );
+    assert_eq!(
+        next_event(&mut node_events).await?,
+        Event::CancelAttempt {
+            attempt: attempt.clone(),
+            reason: IDLE_REASON.to_owned(),
+        },
+        "the responder's node is told to cancel the attempt"
+    );
+    assert_eq!(
+        next_event(&mut call_events).await?,
+        Event::CallChanged {
+            call_id: running.call_id(),
+            state: CallState::Running,
+        },
+        "the pending outcome is published on the call's channel"
+    );
+    assert_eq!(
+        backend
+            .resolve(stream_end(ResolveReason::StreamIdle, running.call_id()))
+            .await?,
+        Transition::Stale,
+        "a call that is ending is not ended again"
+    );
+    fixture.clock().advance(CLAIM_TTL)?;
+    assert_eq!(
+        claim_idle(backend).await?.1,
+        Vec::new(),
+        "the idle entry went with the resolve, whatever claim held it"
+    );
+    assert!(matches!(
+        backend
+            .resolve(of_attempt(
+                ResolveReason::AttemptLost,
+                &attempt,
+                Next::Final
+            ))
+            .await?,
+        Transition::Applied(_)
+    ));
+    await_event(
+        &mut call_events,
+        &Event::CallChanged {
+            call_id: running.call_id(),
+            state: CallState::Completed,
+        },
+    )
+    .await?;
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?.outcome,
+        Some(pending),
+        "when the attempt ends, the pending outcome becomes final"
+    );
+    Ok(())
+}
+
+pub async fn f336_a_stream_idle_resolve_is_stale_unless_the_idle_entry_is_the_one_that_came_due<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = running_stream(&fixture).await?;
+    let start = backend.now().await?;
+    let before = record_of(backend, &running.call_id()).await?;
+
+    fixture
+        .clock()
+        .set(earlier(later(start, IDLE_TIMEOUT), ONE_MICROSECOND))?;
+    assert_eq!(
+        backend
+            .resolve(stream_end(ResolveReason::StreamIdle, running.call_id()))
+            .await?,
+        Transition::Stale,
+        "one microsecond before the idle timeout the call is not idle"
+    );
+
+    fixture.clock().set(later(start, IDLE_TIMEOUT))?;
+    let (claim_id, due) = claim_idle(backend).await?;
+    assert_eq!(due.len(), 1, "a reaper claims the entry that came due");
+    assert_eq!(
+        backend.append(&up(&running.call), item(2, "b")).await?,
+        AppendResult::Ok,
+        "an item arrives after the claim"
+    );
+    assert_eq!(
+        backend
+            .resolve(stream_end(ResolveReason::StreamIdle, running.call_id()))
+            .await?,
+        Transition::Stale,
+        "the entry the reaper claimed was moved by the item, so the stream that took it is not ended as idle"
+    );
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?,
+        before,
+        "a stale resolve changes nothing"
+    );
+    let ids: Vec<_> = due.iter().map(|entry| entry.id().clone()).collect();
+    backend
+        .ack_expired(ExpiryKind::StreamIdle, &claim_id, &ids)
+        .await?;
+    fixture.clock().advance(IDLE_TIMEOUT)?;
+    assert_eq!(
+        subjects(&claim_idle(backend).await?.1),
+        vec![(
+            ExpiryKind::StreamIdle,
+            ExpirySubject::Call(running.call_id())
+        )],
+        "the acknowledgement of the old claim left the entry the item moved"
+    );
+    assert!(matches!(
+        backend
+            .resolve(stream_end(ResolveReason::StreamIdle, running.call_id()))
+            .await?,
+        Transition::Applied(_)
+    ));
+    Ok(())
+}
+
+pub async fn f337_a_stream_idle_resolve_completes_a_call_nobody_claimed_with_idle_timeout<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+    backend.grant(&up(&call), 1, 10).await?;
+    backend.append(&up(&call), item(1, "a")).await?;
+    let mut call_events = backend.subscribe(&[Channel::Call(call.call_id)]).await?;
+    fixture
+        .clock()
+        .set(later(backend.now().await?, IDLE_TIMEOUT))?;
+    claim_idle(backend).await?;
+
+    assert!(matches!(
+        backend
+            .resolve(stream_end(ResolveReason::StreamIdle, call.call_id))
+            .await?,
+        Transition::Applied(_)
+    ));
+
+    let record = record_of(backend, &call.call_id).await?;
+    assert_eq!(
+        (
+            record.state,
+            record.outcome.map(|outcome| (
+                outcome.code(),
+                outcome.detail_code.clone(),
+                outcome.executed()
+            ))
+        ),
+        (
+            CallState::Completed,
+            Some((
+                OutcomeCode::DeadlineExceeded,
+                IDLE_REASON.to_owned(),
+                Executed::No
+            ))
+        ),
+        "a call that has no attempt ends at once, and nothing of it ran"
+    );
+    await_event(
+        &mut call_events,
+        &Event::CallChanged {
+            call_id: call.call_id,
+            state: CallState::Completed,
+        },
+    )
+    .await?;
+    assert_eq!(
+        backend.append(&up(&call), item(2, "b")).await?,
+        AppendResult::Closed,
+        "the call has ended"
+    );
+    Ok(())
+}
+
+pub async fn f338_a_stream_interrupted_resolve_stops_the_attempt_of_a_running_call_and_is_applied_once<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = running_stream(&fixture).await?;
+    let attempt = running.attempt();
+    let before = record_of(backend, &running.call_id()).await?;
+    let at = backend.now().await?;
+    let mut node_events = backend
+        .subscribe(&[Channel::Node(running.responder.node_id)])
+        .await?;
+
+    assert!(
+        matches!(
+            backend
+                .resolve(stream_end(
+                    ResolveReason::StreamInterrupted,
+                    running.call_id()
+                ))
+                .await?,
+            Transition::Applied(_)
+        ),
+        "a stream whose node died is interrupted, whether or not it has been idle"
+    );
+
+    let pending = call_outcome(
+        running.call_id(),
+        OutcomeCode::StreamInterrupted,
+        Executed::Unknown,
+        1,
+    );
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?,
+        stopping_record(&before, &pending, INTERRUPTED_REASON, at),
+        "STREAM_INTERRUPTED is pending while the attempt stops"
+    );
+    assert_eq!(
+        next_event(&mut node_events).await?,
+        Event::CancelAttempt {
+            attempt: attempt.clone(),
+            reason: INTERRUPTED_REASON.to_owned(),
+        },
+        "the responder's node is told to cancel the attempt"
+    );
+    assert_eq!(
+        backend
+            .resolve(stream_end(
+                ResolveReason::StreamInterrupted,
+                running.call_id()
+            ))
+            .await?,
+        Transition::Stale,
+        "a call that is ending is not interrupted again"
+    );
+    assert_eq!(
+        backend
+            .streaming_calls_of(&running.responder.node_id)
+            .await?,
+        vec![running.call_id()],
+        "the call is held by its nodes until it ends"
+    );
+    assert!(matches!(
+        backend
+            .resolve(of_attempt(
+                ResolveReason::AttemptLost,
+                &attempt,
+                Next::Final
+            ))
+            .await?,
+        Transition::Applied(_)
+    ));
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?.outcome,
+        Some(pending),
+        "when the attempt ends, the pending outcome becomes final"
+    );
+    assert_eq!(
+        backend
+            .streaming_calls_of(&running.responder.node_id)
+            .await?,
+        Vec::new(),
+        "and the call has left its nodes"
+    );
+    assert_eq!(
+        backend
+            .resolve(stream_end(
+                ResolveReason::StreamInterrupted,
+                running.call_id()
+            ))
+            .await?,
+        Transition::Stale,
+        "a call that ended is not interrupted"
+    );
+    Ok(())
+}
+
+pub async fn f339_a_stream_interrupted_resolve_completes_a_call_nobody_claimed_and_is_stale_for_a_call_that_is_not_there<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = admitted_channel_call(backend).await?;
+
+    assert!(matches!(
+        backend
+            .resolve(stream_end(ResolveReason::StreamInterrupted, call.call_id))
+            .await?,
+        Transition::Applied(_)
+    ));
+
+    let record = record_of(backend, &call.call_id).await?;
+    assert_eq!(
+        (
+            record.state,
+            record.outcome.map(|outcome| (
+                outcome.code(),
+                outcome.detail_code.clone(),
+                outcome.executed()
+            ))
+        ),
+        (
+            CallState::Completed,
+            Some((OutcomeCode::StreamInterrupted, String::new(), Executed::No))
+        ),
+        "a call that has no attempt ends at once"
+    );
+    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+        assert_eq!(
+            backend
+                .resolve(stream_end(reason.clone(), call.call_id))
+                .await?,
+            Transition::Stale,
+            "{reason:?} of a call that ended"
+        );
+        assert_eq!(
+            backend
+                .resolve(stream_end(reason.clone(), CallId::generate()))
+                .await?,
+            Transition::Stale,
+            "{reason:?} of a call nobody admitted"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f340_the_stream_resolves_refuse_a_target_a_continuation_and_a_call_they_do_not_end<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = running_stream(&fixture).await?;
+    let plain = new_call(&chat(), backend.now().await?);
+    backend.admit(plain.clone()).await?;
+    let before = record_of(backend, &running.call_id()).await?;
+
+    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+        for (what, resolve) in [
+            (
+                "an attempt",
+                of_attempt(reason.clone(), &running.attempt(), Next::Final),
+            ),
+            (
+                "a continuation that is not final",
+                of_call(
+                    reason.clone(),
+                    running.call_id(),
+                    Next::RetryAt(later(before.admitted_at, IDLE_TIMEOUT)),
+                ),
+            ),
+            (
+                "a call that is not a streaming call",
+                stream_end(reason.clone(), plain.call_id),
+            ),
+            (
+                "an unclaimed attempt",
+                Resolve {
+                    reason: reason.clone(),
+                    target: ResolveTarget::Unclaimed {
+                        call_id: running.call_id(),
+                        attempt: ostrel_proto::identifiers::AttemptNumber::FIRST,
+                    },
+                    next: Next::Final,
+                },
+            ),
+        ] {
+            let refused = backend.resolve(resolve).await;
+            assert!(
+                matches!(refused, Err(BackendError::Invalid { .. })),
+                "{reason:?} of {what} is invalid: {refused:?}"
+            );
+        }
+    }
+    assert_eq!(
+        record_of(backend, &running.call_id()).await?,
+        before,
+        "a refusal writes nothing"
+    );
+    assert_eq!(
+        record_of(backend, &plain.call_id).await?.state,
+        CallState::Admitted
+    );
+    Ok(())
+}
+
+pub async fn f9_a_node_whose_lease_ended_has_its_streaming_calls_interrupted_through_the_set_and_the_resolve<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let caller = node("1.0.0");
+    let other = node("1.0.0");
+    backend.node_heartbeat(&caller, NODE_TTL).await?;
+    backend.node_heartbeat(&other, NODE_TTL).await?;
+    let mut held = streaming_call(ExchangePattern::Channel, backend.now().await?);
+    held.record.caller_node = caller.node_id.to_string();
+    backend.admit(held.clone()).await?;
+    let mut elsewhere = streaming_call(ExchangePattern::Channel, backend.now().await?);
+    elsewhere.record.caller_node = other.node_id.to_string();
+    backend.admit(elsewhere.clone()).await?;
+    backend.grant(&up(&held), 2, 10).await?;
+    backend.append(&up(&held), item(1, "before")).await?;
+
+    fixture.clock().advance(NODE_TTL)?;
+    backend.node_heartbeat(&other, NODE_TTL).await?;
+    let due = backend
+        .claim_expired(ClaimId::generate(), ExpiryKind::NodeLease, 10, CLAIM_TTL)
+        .await?;
+    assert_eq!(
+        subjects(&due),
+        vec![(ExpiryKind::NodeLease, ExpirySubject::Node(caller.node_id))],
+        "the lease of the node that holds the caller's stream is due"
+    );
+
+    let streams = streams_of(backend, &caller.node_id).await?;
+    assert_eq!(streams, vec![held.call_id], "the node holds one stream");
+    for call_id in streams {
+        assert!(matches!(
+            backend
+                .resolve(stream_end(ResolveReason::StreamInterrupted, call_id))
+                .await?,
+            Transition::Applied(_)
+        ));
+    }
+
+    let record = record_of(backend, &held.call_id).await?;
+    assert_eq!(
+        (record.state, record.outcome.map(|outcome| outcome.code())),
+        (CallState::Completed, Some(OutcomeCode::StreamInterrupted)),
+        "the stream of the dead node ended STREAM_INTERRUPTED"
+    );
+    assert_eq!(
+        (
+            streams_of(backend, &caller.node_id).await?,
+            streams_of(backend, &other.node_id).await?
+        ),
+        (Vec::new(), vec![elsewhere.call_id]),
+        "the set of the dead node is empty and the stream of the live node is untouched"
+    );
+    assert_eq!(
+        backend.append(&up(&elsewhere), item(1, "x")).await?,
+        AppendResult::NoCredit,
+        "the other call still runs"
+    );
+    assert_eq!(
+        backend.append(&up(&held), item(2, "after")).await?,
+        AppendResult::Closed,
+        "the interrupted stream takes nothing more"
     );
     Ok(())
 }
