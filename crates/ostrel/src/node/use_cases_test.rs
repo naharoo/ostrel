@@ -137,8 +137,7 @@ async fn node_with(client: Arc<ClientAuth>) -> Node {
 /// A node whose Backend and local time are both read from `time`.
 async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
     let config = config();
-    let backend: &'static dyn Backend =
-        Box::leak(Box::new(MemoryBackend::new(Arc::clone(&time))));
+    let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(Arc::clone(&time))));
     let clock: &'static NodeClock = Box::leak(Box::new(
         NodeClock::sync(time, backend)
             .await

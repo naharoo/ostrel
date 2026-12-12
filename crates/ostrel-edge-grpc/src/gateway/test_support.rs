@@ -961,6 +961,30 @@ impl FakeNode {
         }
     }
 
+    /// Resolves once the node has been asked for `count` cancels of a call in all.
+    pub(crate) async fn until_cancels(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().cancelled.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the node was asked for {count} cancels, but for only {:?}",
+                self.asked().cancelled
+            );
+        }
+    }
+
     /// Every heartbeat's questions to the Backend are held, once asked, until the returned gate lets one through.
     pub(crate) fn will_hold_the_heartbeats(&self) -> HeartbeatGate {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
@@ -1623,6 +1647,7 @@ impl FakeNode {
                 node.asked()
                     .cancelled
                     .push((party.client.id.clone(), call_id, reason));
+                node.asked_something.notify_waiters();
                 node.programmed()
                     .cancels
                     .pop_front()
@@ -1747,6 +1772,7 @@ impl FakeNode {
                     node.asked()
                         .cancelled
                         .push((party.client.id.clone(), call_id, reason));
+                    node.asked_something.notify_waiters();
                     node.programmed()
                         .cancels
                         .pop_front()
