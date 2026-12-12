@@ -11,7 +11,7 @@ use ostrel_core::responders::{
 };
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, STREAM_POLL_INTERVAL};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
-use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
+use ostrel_proto::identifiers::{AttemptRef, CallId, OpId, RegId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use tokio::task::{JoinError, JoinSet};
 use tracing::Instrument as _;
@@ -52,13 +52,17 @@ pub(crate) enum Done {
     Report(AttemptRef, Result<(), ResultRefused>),
     Heartbeat(BegunHeartbeat, AskedHeartbeat),
     /// An item or an end marker a stream frame appended, or the entry the channel refused.
-    StreamAppend(AttemptRef, Result<(), WriteRefused>),
+    StreamAppend(AttemptRef, Counted, Result<(), WriteRefused>),
     /// A credit grant of a stream, with the grants it kept the total of.
     StreamGrant(AttemptRef, ChannelGrants, Result<(), WriteRefused>),
     /// A pass over the channels of a stream: what the caller wrote and granted, and the forward the pass was
     /// begun with, which goes back to the stream the Session still holds.
     StreamPass(AttemptRef, Option<StreamForward>, Passed),
 }
+
+/// The op of the stream an appended item belongs to, which is counted once the item is taken; an end marker is
+/// no item.
+pub(crate) type Counted = Option<OpId>;
 
 /// What woke the loop of a Session in flight: a step ended, or the channels of a stream need a pass.
 pub(crate) enum Event {
@@ -75,6 +79,7 @@ enum Parked {
     Heartbeat(Vec<AttemptHeartbeat>),
     StreamItem {
         attempt: AttemptRef,
+        op: OpId,
         seq: u64,
         payload: Vec<u8>,
     },
@@ -107,6 +112,7 @@ struct StreamOfAttempt {
     reads_up: bool,
     /// The grants of the `up` channel, none while a grant step holds them.
     up: Option<ChannelGrants>,
+    op: OpId,
     forwarding: Forwarding,
     /// Set once the attempt was told to stop: the stream takes and forwards nothing more.
     ended: Option<StreamEnding>,
@@ -174,6 +180,7 @@ impl Forwarding {
 /// What a Session needs to forward the channels of the stream of an attempt it delivered.
 pub(crate) struct StreamStart {
     /// The seq the reader of `up` starts at: 2 where the invocation carried item 1.
+    pub(crate) op: OpId,
     pub(crate) up_from: u64,
     /// What the Responder was told of the grant of `down` to begin with, in items and in bytes.
     pub(crate) down_told: (u64, u64),
@@ -295,6 +302,7 @@ impl Flight {
         };
         let up = reads_up.then(|| ChannelGrants::up(attempt.call_id));
         let StreamStart {
+            op,
             up_from,
             down_told: (items, bytes),
             watch,
@@ -310,6 +318,7 @@ impl Flight {
                 writes_down,
                 reads_up,
                 up,
+                op,
                 forwarding: Forwarding {
                     forward: Some(forward),
                     watch,
@@ -334,8 +343,14 @@ impl Flight {
         if self.is_ended(&attempt) {
             return Ok(());
         }
+        let op = self
+            .streams
+            .get(&attempt)
+            .map(|stream| stream.op.clone())
+            .ok_or(ProtocolViolation::NotAStreamOfTheSession)?;
         self.parked.push_back(Parked::StreamItem {
             attempt,
+            op,
             seq,
             payload,
         });
@@ -529,7 +544,7 @@ impl Flight {
                 }
             }
             Done::Heartbeat(..) => self.heartbeating = None,
-            Done::StreamAppend(attempt, _written) => self.release_stream_step(attempt),
+            Done::StreamAppend(attempt, _counted, _written) => self.release_stream_step(attempt),
             Done::StreamGrant(attempt, grants, _granted) => {
                 self.release_stream_step(attempt);
                 if let Some(stream) = self.streams.get_mut(attempt) {
@@ -623,14 +638,16 @@ impl Flight {
                 }
                 Parked::StreamItem {
                     attempt,
+                    op,
                     seq,
                     payload,
                 } => {
                     if self.has_room_for_a_stream_step() && !held.contains(&attempt) {
-                        self.append_item(service, attempt.clone(), seq, payload);
+                        self.append_item(service, attempt.clone(), op, seq, payload);
                     } else {
                         waiting.push_back(Parked::StreamItem {
                             attempt: attempt.clone(),
+                            op,
                             seq,
                             payload,
                         });
@@ -687,6 +704,7 @@ impl Flight {
         &mut self,
         service: &GatewayService,
         attempt: AttemptRef,
+        op: OpId,
         seq: u64,
         payload: Vec<u8>,
     ) {
@@ -695,7 +713,7 @@ impl Flight {
         self.streaming.push(attempt.clone());
         self.steps.spawn(async move {
             let written = append(channel, seq, payload).await;
-            Done::StreamAppend(attempt, written)
+            Done::StreamAppend(attempt, Some(op), written)
         });
     }
 
@@ -705,7 +723,7 @@ impl Flight {
         self.streaming.push(attempt.clone());
         self.steps.spawn(async move {
             let written = append(channel, seq).await;
-            Done::StreamAppend(attempt, written)
+            Done::StreamAppend(attempt, None, written)
         });
     }
 

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, StreamItem};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
+use ostrel_proto::identifiers::OpId;
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, InvokeServerFrame};
 
 use crate::gateway::GatewayService;
@@ -13,6 +14,7 @@ use crate::gateway::accepted_call::Open;
 use crate::gateway::frame_stream::FrameSink;
 use crate::gateway::frames::{credits_frame, item_frame};
 use crate::gateway::stream_forward::{Cause, StreamForward};
+use crate::gateway::use_cases::ItemDirection;
 
 /// The frames a call takes from its caller besides a cancel and a detach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +61,7 @@ pub(crate) enum StreamFrame {
 
 /// The channels of one streaming call as its caller's conversation writes them and forwards them.
 pub(crate) struct CallerStream {
+    op: OpId,
     takes: Takes,
     items: ChannelWriter,
     credits: ChannelGrants,
@@ -74,6 +77,7 @@ impl CallerStream {
             return None;
         }
         Some(Self {
+            op: admitted.op.clone(),
             takes,
             items: ChannelWriter::up(admitted.call_id),
             credits: ChannelGrants::down(admitted.call_id),
@@ -155,7 +159,9 @@ impl CallerStream {
     ) -> Result<(), WriteRefused> {
         match frame {
             StreamFrame::Item { seq, payload } => {
-                (service.calls.append_item)(self.items.clone(), seq, payload).await
+                (service.calls.append_item)(self.items.clone(), seq, payload).await?;
+                (service.calls.count_stream_item)(&self.op, ItemDirection::Up);
+                Ok(())
             }
             StreamFrame::HalfClose { seq } => {
                 (service.calls.append_end)(self.items.clone(), seq).await

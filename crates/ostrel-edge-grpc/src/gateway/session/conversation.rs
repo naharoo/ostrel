@@ -27,6 +27,7 @@ use crate::gateway::session::frames::{
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
 use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, refused_write};
+use crate::gateway::use_cases::ItemDirection;
 
 /// What a responder is told when its Session is no longer authenticated. Which way it failed reaches the
 /// node's log alone: a refusal describes no credential.
@@ -644,7 +645,10 @@ async fn book_done(
             };
             written(sink, result_ack(&attempt, ack)).await
         }
-        Done::StreamAppend(attempt, written) => {
+        Done::StreamAppend(attempt, counted, written) => {
+            if let (Some(op), Ok(())) = (&counted, &written) {
+                (service.calls.count_stream_item)(op, ItemDirection::Down);
+            }
             booked_write(service, written, &attempt, sink).await
         }
         Done::StreamGrant(attempt, _grants, granted) => {
@@ -958,6 +962,7 @@ async fn stream_start(
         None => watch,
     };
     StreamStart {
+        op: claimed.op.clone(),
         up_from: if stream.first_item.is_some() { 2 } else { 1 },
         down_told: (
             u64::from(stream.initial_credits),
