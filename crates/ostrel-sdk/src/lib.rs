@@ -46,6 +46,7 @@ mod resubmission;
 mod rpc_code;
 mod runtime_range;
 pub mod snapshot;
+mod stream_credit;
 pub mod time;
 pub mod token;
 mod transport;
