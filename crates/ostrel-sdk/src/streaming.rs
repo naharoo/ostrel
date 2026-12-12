@@ -2,7 +2,7 @@
 //! written through a sender. Items are bytes here, as the runtime holds no codec; a generated client types them.
 
 use std::future::{Future, poll_fn};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
@@ -16,9 +16,12 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::call::{Call, CancelReason};
 use crate::client::Client;
-use crate::conversation::{AcceptedCall, Conversation};
+use crate::conversation::{AcceptedCall, Conversation, Ended, StreamRead};
 use crate::gateway::{Gateway, RpcFailed};
-use crate::outcome::{Completion, DeclaredError, Failure};
+use crate::outcome::{
+    Completion, DeclaredError, Failure, Interruption, ProtocolViolation, ServerFrameKind,
+    StreamBroken,
+};
 use crate::snapshot::CallSnapshot;
 use crate::stream_credit::Credit;
 
@@ -57,6 +60,18 @@ pub(crate) enum Pattern {
     Channel,
 }
 
+impl Pattern {
+    /// Whether the Responder sends items.
+    fn receives_items(self) -> bool {
+        !matches!(self, Self::StreamRequest)
+    }
+
+    /// Whether the caller sends items, and the node tells it what it may send.
+    fn sends_items(self) -> bool {
+        !matches!(self, Self::RequestStream)
+    }
+}
+
 /// What a caller's calls share with the task that reads the stream of the call.
 struct Up {
     frames: UnboundedSender<InvokeClientFrame>,
@@ -81,13 +96,34 @@ impl Up {
         }
     }
 
+    /// Tells the node the caller took one item of `length` bytes. The writer is unbounded: what it holds is
+    /// bounded by the window, since a grant is written only for an item the node was allowed to send.
     fn grant(&self, length: u64) {
-        let _ = length;
+        self.write(Frame::Credits(Credits {
+            items: 1,
+            bytes: length,
+        }));
     }
 
+    fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
+    }
+
+    /// Waits until the grant covers one item of `length` bytes and uses it, or until the call ends. The wait
+    /// is registered before the credit is read, so a grant that lands in between is never missed.
     async fn take_credit(&self, length: u64) -> Result<(), SendError> {
-        let _ = length;
-        Err(SendError::Ended)
+        loop {
+            let changed = self.changed.notified();
+            let mut changed = pin!(changed);
+            changed.as_mut().enable();
+            if self.has_ended() {
+                return Err(SendError::Ended);
+            }
+            if locked(&self.credit).try_take(length) {
+                return Ok(());
+            }
+            changed.await;
+        }
     }
 }
 
@@ -151,7 +187,11 @@ impl Stream for ItemStream {
     type Item = Result<Vec<u8>, StreamEnded>;
 
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.items.poll_recv(context)
+        let polled = self.items.poll_recv(context);
+        if let Poll::Ready(Some(Ok(item))) = &polled {
+            self.up.grant(u64::try_from(item.len()).unwrap_or(u64::MAX));
+        }
+        polled
     }
 }
 
@@ -179,8 +219,8 @@ impl Future for ResponseWait {
         match Pin::new(&mut self.response).poll(context) {
             Poll::Ready(Ok(completion)) => Poll::Ready(completion),
             Poll::Ready(Err(_dropped)) => Poll::Ready(Completion::Failed(Failure::interrupted(
-                crate::outcome::Interruption::StreamLost {
-                    cause: crate::outcome::StreamBroken::Closed,
+                Interruption::StreamLost {
+                    cause: StreamBroken::Closed,
                 },
             ))),
             Poll::Pending => Poll::Pending,
@@ -207,6 +247,12 @@ impl ItemSender {
             return Err(SendError::Closed);
         }
         let length = u64::try_from(item.len()).unwrap_or(u64::MAX);
+        if self.up.window_bytes > 0 && length > self.up.window_bytes {
+            return Err(SendError::LargerThanTheWindow {
+                length,
+                window: self.up.window_bytes,
+            });
+        }
         self.up.take_credit(length).await?;
         self.up.write(Frame::Item(Item {
             seq: self.next_seq,
@@ -221,6 +267,9 @@ impl ItemSender {
         if self.closed {
             return Err(SendError::Closed);
         }
+        if self.up.has_ended() {
+            return Err(SendError::Ended);
+        }
         self.closed = true;
         self.up
             .write(Frame::HalfClose(HalfClose { seq: self.next_seq }));
@@ -230,7 +279,7 @@ impl ItemSender {
 
 impl Drop for ItemSender {
     fn drop(&mut self) {
-        if !self.closed {
+        if !self.closed && !self.up.has_ended() {
             self.up.write(Frame::Cancel(CancelCall {
                 reason: DROPPED_SENDER.to_owned(),
             }));
@@ -238,11 +287,104 @@ impl Drop for ItemSender {
     }
 }
 
-/// Reads the stream of an accepted call until it ends, handing on what it carries.
-async fn pump(conversation: Conversation, pattern: Pattern, up: Arc<Up>, delivery: Delivery) {
-    let _ = (conversation, pattern, delivery);
+impl Delivery {
+    /// Resolves once nothing reads what this delivers any more.
+    async fn abandoned(&mut self) {
+        match self {
+            Self::Items(items) => items.closed().await,
+            Self::Response(response) => response.closed().await,
+        }
+    }
+
+    /// Hands on one item; `false` when nothing reads items any more.
+    fn item(&self, payload: Vec<u8>) -> bool {
+        match self {
+            Self::Items(items) => items.send(Ok(payload)).is_ok(),
+            Self::Response(_response) => false,
+        }
+    }
+
+    /// Hands on how the call ended. A call that answers in items ends with nothing after its last one when it
+    /// ended `OK` with no payload, and with the end as an error in any other case.
+    fn end(self, completion: Completion) {
+        match self {
+            Self::Response(response) => {
+                if response.send(completion).is_err() {
+                    tracing::debug!("the response of a stream-request was dropped before it came");
+                }
+            }
+            Self::Items(items) => {
+                let ended = match completion {
+                    Completion::Response(payload) if payload.is_empty() => return,
+                    Completion::Response(_payload) => StreamEnded::Failed(Failure::interrupted(
+                        Interruption::Protocol(ProtocolViolation::PayloadOnAStreamEnd),
+                    )),
+                    Completion::Declared(error) => StreamEnded::Declared(error),
+                    Completion::Failed(failure) => StreamEnded::Failed(failure),
+                };
+                if items.send(Err(ended)).is_err() {
+                    tracing::debug!("the items of a streaming call were dropped before its end");
+                }
+            }
+        }
+    }
+}
+
+/// What the stream of an accepted call carried that ends it.
+fn broke(ended: Ended) -> Completion {
+    Completion::Failed(Failure::interrupted(match ended {
+        Ended::Broken(cause) => Interruption::StreamLost { cause },
+        Ended::Violated(violation) => Interruption::Protocol(violation),
+    }))
+}
+
+fn out_of_place(frame: ServerFrameKind) -> Completion {
+    broke(Ended::Violated(ProtocolViolation::UnexpectedFrame {
+        frame,
+    }))
+}
+
+/// Reads the stream of an accepted call until it ends, handing on what it carries. It runs whether or not
+/// anyone polls the handles, so credit that arrives is counted while a caller waits for something else; it
+/// stops, closing the stream, when nothing reads the call any more.
+async fn pump(
+    mut conversation: Conversation,
+    pattern: Pattern,
+    up: Arc<Up>,
+    mut delivery: Delivery,
+) {
+    let ended = loop {
+        let read = tokio::select! {
+            biased;
+            () = delivery.abandoned() => break None,
+            read = conversation.read_streaming() => read,
+        };
+        match read {
+            Ok(StreamRead::Item(item)) if pattern.receives_items() => {
+                if !delivery.item(item.payload) {
+                    break None;
+                }
+            }
+            Ok(StreamRead::Credits(granted)) if pattern.sends_items() => {
+                locked(&up.credit).add(granted.items, granted.bytes);
+                up.changed.notify_waiters();
+            }
+            Ok(StreamRead::Final(completion)) => break Some(completion),
+            Ok(StreamRead::Accepted(_call)) => {
+                break Some(broke(Ended::Violated(ProtocolViolation::AcceptedTwice)));
+            }
+            Ok(StreamRead::Item(_item)) => break Some(out_of_place(ServerFrameKind::Item)),
+            Ok(StreamRead::Credits(_granted)) => {
+                break Some(out_of_place(ServerFrameKind::Credits));
+            }
+            Err(ended) => break Some(broke(ended)),
+        }
+    };
     up.ended.store(true, Ordering::Release);
     up.changed.notify_waiters();
+    if let Some(completion) = ended {
+        delivery.end(completion);
+    }
 }
 
 fn start(

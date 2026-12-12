@@ -112,8 +112,8 @@ async fn an_item_grants_one_item_and_its_bytes_when_the_consumer_takes_it_and_no
     server.writes(item(2, b"")).await;
     server.writes(item(3, b"never taken")).await;
     server.writes(responded(b"")).await;
-    let mut up = fake.up_frames();
     let mut stream = client.request_stream(watch()).await.expect("accepted");
+    let mut up = fake.up_frames();
 
     assert_eq!(stream.next().await, Some(Ok(b"abc".to_vec())));
     assert_eq!(stream.next().await, Some(Ok(Vec::new())));
@@ -807,4 +807,22 @@ async fn a_channel_reads_while_it_writes_and_closing_the_sender_does_not_end_the
     assert_eq!(up.next().await, sent_item(1, b"up"));
     assert_eq!(up.next().await, Sent::HalfClose(HalfClose { seq: 2 }));
     assert_eq!(up.next().await, sent_credits(1, 4));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bytes_of_a_first_item_in_the_header_are_spent_from_the_grant_too() {
+    let (server, _fake, client) = gateway();
+    server.writes(accepted_granting(call_id(), at(NOW + 30), 5, 10)).await;
+    let call = upload().first_item(b"123456".to_vec());
+    let (mut sender, _response) = client.stream_request(call).await.expect("accepted");
+
+    let mut waiting = pin!(sender.send(b"12345".to_vec()));
+
+    assert_eq!(
+        polled_once(&mut waiting).await,
+        Poll::Pending,
+        "4 bytes are left of 10"
+    );
+    server.writes(credits(0, 1)).await;
+    assert_eq!(within_real_time("the send completed", waiting).await, Ok(()));
 }
