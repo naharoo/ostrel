@@ -4,15 +4,16 @@ use std::collections::BTreeSet;
 
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{
-    Attachment, CallWatch, Finished, Offer, Polled, ProgressFeed, Reported, Waiting,
+    Attachment, CallWatch, Finished, Offer, Polled, ProgressFeed, Reported, Waiting, Woken,
 };
 use ostrel_core::cancellation::CancelReason;
+use ostrel_core::stream_reader::STREAM_POLL_INTERVAL;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
 use tonic::Status;
 
 use crate::gateway::GatewayService;
-use crate::gateway::caller_stream::{CallerStream, StreamFrame, Takes};
+use crate::gateway::caller_stream::{CallerStream, Cause, StreamFrame, Takes};
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::frames::{
     branch_frame, final_outcome, finished_frame, keepalive, moved, progress_frame,
@@ -72,13 +73,22 @@ pub(crate) async fn serve<F>(
         .waits
         .attachment_poll
         .for_instance(attachment.call_id());
+    let stream_wait = service.waits.stream_poll.for_instance(attachment.call_id());
     let mut keepalive_due = keepalive_wait.sleep(service.keepalive_interval);
     let mut drain = service.drain.clone();
     let mut sent = Sent {
         given: Given::of(branches),
         feed: Feed::of(progress),
     };
-    let Some(watch) = open_watch_while_reading(service, &attachment, &mut sent, sink).await else {
+    let Some(watch) = open_watch_while_reading(
+        service,
+        &attachment,
+        &mut sent,
+        client.stream.as_mut(),
+        sink,
+    )
+    .await
+    else {
         return;
     };
     let mut watch = match &service.waits.call_watch {
@@ -88,9 +98,26 @@ pub(crate) async fn serve<F>(
         None => watch,
     };
     let mut poll_due = None;
+    let mut stream_due = None;
+    if let Some(stream) = client.stream.as_mut() {
+        if let Open::No = stream.forward(service, Cause::Woken, sink).await {
+            return;
+        }
+        stream_due = stream
+            .polls()
+            .then(|| stream_wait.sleep(STREAM_POLL_INTERVAL));
+    }
     loop {
         if poll_due.is_none() {
-            poll_due = match read(service, &attachment, &mut sent, sink).await {
+            poll_due = match read(
+                service,
+                &attachment,
+                &mut sent,
+                client.stream.as_mut(),
+                sink,
+            )
+            .await
+            {
                 Read::Answered => return,
                 Read::Again { after } => Some(poll_wait.sleep(after)),
             };
@@ -102,7 +129,25 @@ pub(crate) async fn serve<F>(
                     None => std::future::pending().await,
                 }
             } => poll_due = None,
-            () = watch.changed() => poll_due = None,
+            () = async {
+                match stream_due.as_mut() {
+                    Some(due) => due.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                stream_due = None;
+                if let Open::No = forward_stream(service, client.stream.as_mut(), Cause::Due, &stream_wait, &mut stream_due, sink).await {
+                    return;
+                }
+            }
+            woken = watch.woken() => match woken {
+                Woken::Call => poll_due = None,
+                Woken::Stream => {
+                    if let Open::No = forward_stream(service, client.stream.as_mut(), Cause::Woken, &stream_wait, &mut stream_due, sink).await {
+                        return;
+                    }
+                }
+            },
             () = drain.drained() => return sink.end_with(moved()).await,
             () = &mut keepalive_due => {
                 keepalive_due = keepalive_wait.sleep(service.keepalive_interval);
@@ -137,10 +182,11 @@ async fn open_watch_while_reading(
     service: &GatewayService,
     attachment: &Attachment,
     sent: &mut Sent,
+    stream: Option<&mut CallerStream>,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Option<CallWatch> {
     let mut opening = std::pin::pin!((service.calls.watch)(attachment.call_id()));
-    let mut reading = std::pin::pin!(read(service, attachment, sent, sink));
+    let mut reading = std::pin::pin!(read(service, attachment, sent, stream, sink));
     let mut opened = None;
     let mut first_read_done = false;
     while opened.is_none() || !first_read_done {
@@ -211,6 +257,7 @@ async fn read(
     service: &GatewayService,
     attachment: &Attachment,
     sent: &mut Sent,
+    stream: Option<&mut CallerStream>,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Read {
     let polled = if let Some(given) = &sent.given.0 {
@@ -242,6 +289,9 @@ async fn read(
     }
     match waiting {
         Waiting::Answered(finished) => {
+            if let Some(stream) = stream {
+                let _open = stream.drain(service, sink).await;
+            }
             sink.end_with(finished_frame(finished)).await;
             Read::Answered
         }
@@ -252,6 +302,24 @@ async fn read(
             },
         },
     }
+}
+
+/// Forwards the stream of the call, if it has one, and arms the poll that follows. Whether the stream is still
+/// open to the caller.
+async fn forward_stream(
+    service: &GatewayService,
+    stream: Option<&mut CallerStream>,
+    cause: Cause,
+    wait: &crate::gateway::waits::Wait,
+    due: &mut Option<crate::gateway::waits::Sleeping>,
+    sink: &FrameSink<InvokeServerFrame>,
+) -> Open {
+    let Some(stream) = stream else {
+        return Open::Yes;
+    };
+    let open = stream.forward(service, cause, sink).await;
+    *due = stream.polls().then(|| wait.sleep(STREAM_POLL_INTERVAL));
+    open
 }
 
 /// The stream is closed to the party.

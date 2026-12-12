@@ -725,18 +725,20 @@ async fn a_caller_with_credit_left_is_told_nothing_on_a_poll() {
 #[tokio::test]
 async fn a_caller_that_used_all_its_credit_has_its_grant_read_on_every_poll() {
     let mut call = forwarding(ExchangePattern::Channel).await;
+    call.node.until_tells(1).await;
     call.node.will_tell(Forward {
         credits: None,
         blocked: true,
     });
-    call.node.until_tells(1).await;
-    call.polls.asked_at_least(1).await;
+    call.changes.stream_active(call.call_id);
+    call.node.until_tells(2).await;
+    call.polls.asked_at_least(2).await;
     call.node.will_tell(Forward {
         credits: Some(ToldCredits { items: 1, bytes: 0 }),
         blocked: false,
     });
 
-    call.polls.end(0);
+    call.polls.end(1);
 
     let frame = call
         .streaming
@@ -745,7 +747,7 @@ async fn a_caller_that_used_all_its_credit_has_its_grant_read_on_every_poll() {
         .expect("a frame")
         .expect("not a status");
     assert_eq!(frame, credits_frame(1, 0));
-    assert_eq!(call.node.asked().told.len(), 2);
+    assert_eq!(call.node.asked().told.len(), 3);
 }
 
 #[tokio::test]
@@ -756,9 +758,11 @@ async fn the_items_the_responder_wrote_before_its_result_are_sent_before_the_fin
         ..Waits::on_runtime()
     });
     let call_id = CallId::generate();
-    node.will_poll(Ok(Waiting::Poll {
-        after: Duration::from_secs(3_600),
-    }));
+    for _ in 0..2 {
+        node.will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(3_600),
+        }));
+    }
     node.will_poll(Ok(Waiting::Answered(Finished {
         outcome: ok_outcome(),
         response: "done".into(),
