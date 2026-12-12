@@ -434,7 +434,6 @@ impl<'a> AdmissionPipeline<'a> {
             claim.as_ref(),
         );
         new_call.quotas = exact_checks(&quotas);
-        let until_deadline = self.time_left_until(deadline)?;
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
         let answer = match admit_through(
@@ -442,7 +441,7 @@ impl<'a> AdmissionPipeline<'a> {
             self.clock.local(),
             &new_call,
             budget,
-            until_deadline,
+            self.time_left_until(deadline)?,
         )
         .await
         {

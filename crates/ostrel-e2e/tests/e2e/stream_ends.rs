@@ -41,12 +41,12 @@ impl Stream {
         &mut self,
     ) -> Result<(String, Outcome), Box<dyn std::error::Error>> {
         let cancel = loop {
-            match next_frame(&mut self.session).await? {
-                session_server_frame::Frame::StreamCredits(_) => {}
-                session_server_frame::Frame::Cancel(cancel) => break cancel,
-                other => {
-                    return Err(format!("the Responder was sent {other:?}, not a stop").into());
-                }
+            let frame = next_frame(&mut self.session).await?;
+            if let session_server_frame::Frame::Cancel(cancel) = frame {
+                break cancel;
+            }
+            if !matches!(frame, session_server_frame::Frame::StreamCredits(_)) {
+                return Err(format!("the Responder was sent {frame:?}, not a stop").into());
             }
         };
         let session_server_frame::Frame::StreamEnd(end) = next_frame(&mut self.session).await?

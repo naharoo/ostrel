@@ -20,7 +20,9 @@ use ostrel_edge_grpc::gateway::session::use_cases::{
     DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance, RecordResult,
     ReopenQueueWatch, ResponderUseCases, Session,
 };
-use ostrel_edge_grpc::gateway::use_cases::{CallUseCases, ItemDirection};
+use ostrel_edge_grpc::gateway::use_cases::{
+    CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
+};
 
 /// The parts of a node the call use cases read, which live as long as the process.
 #[derive(Clone)]
@@ -30,6 +32,41 @@ pub struct CallParts {
     pub cancellations: &'static Cancellations<'static>,
     pub backend: &'static dyn Backend,
     pub metrics: Arc<ostrel_core::metrics::Metrics>,
+}
+
+/// The node's count of the items appended to streams.
+fn counting_items(metrics: Arc<ostrel_core::metrics::Metrics>) -> CountStreamItem {
+    Arc::new(move |op, direction| {
+        metrics.stream_item_appended(
+            op,
+            match direction {
+                ItemDirection::Up => ostrel_core::attachments::BackendStreamDirection::Up,
+                ItemDirection::Down => ostrel_core::attachments::BackendStreamDirection::Down,
+            },
+        );
+    })
+}
+
+/// Ends a stream whose item broke its policy with the outcome the node decided.
+fn ending_streams_that_broke_their_policy(backend: &'static dyn Backend) -> EndStreamViolating {
+    Arc::new(move |call_id, outcome| {
+        Box::pin(async move {
+            ostrel_core::stream_end::end_stream_violating(backend, call_id, outcome)
+                .await
+                .map(|_ended| ())
+        })
+    })
+}
+
+/// Ends a stream `STREAM_INTERRUPTED`, as the node does for a stream whose Session it lost.
+fn interrupting_streams(backend: &'static dyn Backend) -> InterruptStream {
+    Arc::new(move |call_id| {
+        Box::pin(async move {
+            ostrel_core::stream_end::interrupt_stream(backend, call_id)
+                .await
+                .map(|_ended| ())
+        })
+    })
 }
 
 /// Binds every use case of the call lifecycle to the node's admission, attachments and cancellations.
@@ -99,29 +136,9 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
                 (reader, read)
             })
         }),
-        count_stream_item: Arc::new(move |op, direction| {
-            metrics.stream_item_appended(
-                op,
-                match direction {
-                    ItemDirection::Up => ostrel_core::attachments::BackendStreamDirection::Up,
-                    ItemDirection::Down => ostrel_core::attachments::BackendStreamDirection::Down,
-                },
-            );
-        }),
-        end_stream_violating: Arc::new(move |call_id, outcome| {
-            Box::pin(async move {
-                ostrel_core::stream_end::end_stream_violating(backend, call_id, outcome)
-                    .await
-                    .map(|_ended| ())
-            })
-        }),
-        interrupt_stream: Arc::new(move |call_id| {
-            Box::pin(async move {
-                ostrel_core::stream_end::interrupt_stream(backend, call_id)
-                    .await
-                    .map(|_ended| ())
-            })
-        }),
+        count_stream_item: counting_items(metrics),
+        end_stream_violating: ending_streams_that_broke_their_policy(backend),
+        interrupt_stream: interrupting_streams(backend),
         tell_credits: Arc::new(move |mut forwarder| {
             Box::pin(async move {
                 let told = forwarder.forward(backend).await;

@@ -4336,11 +4336,11 @@ fn cancel_frame(attempt: &AttemptRef, reason: &str) -> Server {
 fn stream_end_frame(attempt: &AttemptRef, code: wire::OutcomeCode, detail_code: &str) -> Server {
     Server::StreamEnd(wire::StreamEnd {
         r#ref: Some(wire_attempt(attempt)),
-        outcome: Some(wire::Outcome {
+        outcome: Some(Outcome {
             code: code.into(),
             detail_code: detail_code.to_owned(),
             call_id: attempt.call_id.to_string(),
-            ..wire::Outcome::default()
+            ..Outcome::default()
         }),
     })
 }
@@ -4834,11 +4834,11 @@ async fn an_item_of_a_responder_over_the_size_limit_ends_the_call_responder_fail
         node.asked().ended_violating,
         vec![(
             call_id,
-            wire::Outcome {
+            Outcome {
                 code: wire::OutcomeCode::ResponderFailed.into(),
                 detail: "an item of 8 bytes is over the limit of 7 bytes".to_owned(),
                 detail_code: "PAYLOAD_TOO_LARGE".to_owned(),
-                ..wire::Outcome::default()
+                ..Outcome::default()
             }
         )]
     );

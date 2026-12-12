@@ -307,9 +307,10 @@ pub(super) fn resolve_end_of(
     let (ResolveTarget::Call(call_id), Next::Final) = (&resolve.target, &resolve.next) else {
         return None;
     };
-    let violation = match &resolve.reason {
-        ResolveReason::StreamViolated { outcome } => Some(outcome),
-        _ => None,
+    let violation = if let ResolveReason::StreamViolated { outcome } = &resolve.reason {
+        Some(outcome)
+    } else {
+        None
     };
     Some(
         resolve_end(state, *call_id, end, violation, now)

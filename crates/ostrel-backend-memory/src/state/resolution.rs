@@ -141,7 +141,7 @@ impl State {
         let effects = match resolution {
             Resolution::Deadline(call_id) => return Ok(self.resolve_deadline(call_id, now)),
             Resolution::EndStream(call_id, end) => {
-                return self.resolve_stream_end(call_id, end, now);
+                return self.resolve_stream_end(call_id, &end, now);
             }
             Resolution::FailCall(call_id, outcome, next) => self
                 .calls
@@ -190,7 +190,7 @@ impl State {
     fn resolve_stream_end(
         &mut self,
         call_id: CallId,
-        end: StreamEnd,
+        end: &StreamEnd,
         now: Ts,
     ) -> Result<Transition, ResolveError> {
         let reason = match end {
@@ -285,13 +285,11 @@ fn applied_reason(reason: &ResolveReason) -> Result<Reason, ResolveError> {
         ResolveReason::StreamInterrupted => Ok(Reason::StreamEnded(StreamEnd::Interrupted)),
         ResolveReason::StreamIdle => Ok(Reason::StreamEnded(StreamEnd::Idle)),
         ResolveReason::StreamViolated { outcome } => {
-            match decided(outcome)?.code() {
-                OutcomeCode::Rejected | OutcomeCode::ResponderFailed => {}
-                other => {
-                    return Err(ResolveError::NotAViolationOutcome {
-                        code: other.as_str_name(),
-                    });
-                }
+            let code = decided(outcome)?.code();
+            if !matches!(code, OutcomeCode::Rejected | OutcomeCode::ResponderFailed) {
+                return Err(ResolveError::NotAViolationOutcome {
+                    code: code.as_str_name(),
+                });
             }
             Ok(Reason::StreamEnded(StreamEnd::Violated(decided(outcome)?)))
         }

@@ -403,13 +403,10 @@ impl Reason {
             )),
             ResolveReason::StreamViolated { outcome } => {
                 let code = DecidedOutcome::parse(outcome)?.code();
-                match code {
-                    OutcomeCode::Rejected | OutcomeCode::ResponderFailed => {}
-                    other => {
-                        return Err(ResolveError::NotAViolationOutcome {
-                            code: other.as_str_name(),
-                        });
-                    }
+                if !matches!(code, OutcomeCode::Rejected | OutcomeCode::ResponderFailed) {
+                    return Err(ResolveError::NotAViolationOutcome {
+                        code: code.as_str_name(),
+                    });
                 }
                 Ok(Self::StreamEnded(
                     StreamEnd::Violated(code),
