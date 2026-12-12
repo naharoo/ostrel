@@ -772,7 +772,8 @@ async fn a_call_the_interference_fails_answers_ambiguous_and_the_backend_applies
 }
 
 #[tokio::test]
-async fn a_call_of_another_method_than_the_one_the_interference_fails_answers_as_the_backend_does() {
+async fn a_call_of_another_method_than_the_one_the_interference_fails_answers_as_the_backend_does()
+{
     let backend = ChaosBackend::new(Box::new(memory()), Arc::new(FailsOnly("grant")));
     let call_id = CallId::generate();
 

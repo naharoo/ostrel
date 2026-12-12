@@ -592,7 +592,8 @@ async fn a_consumer_that_reads_nothing_bounds_what_the_backend_holds_to_the_wind
     let mut options = on_a_manual_clock(2);
     options.extra.interference = true;
     let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
-    let contract: Contract = streaming_billing()?.with_op_options("Invoices", "Upload", windowed)?;
+    let contract: Contract =
+        streaming_billing()?.with_op_options("Invoices", "Upload", windowed)?;
     let pushed = cluster
         .push_everywhere(0, BILLING_PACKAGE, &contract.descriptor_set)
         .await?;

@@ -79,7 +79,9 @@ async fn held_to_its_window(
     say(&format!(
         "calling Feed/Watch for {EVENTS} events, reading one every {CONSUMER_PACE:?}: the window is {WINDOW}"
     ));
-    let mut events = FeedClient::new(caller).watch(watch(&EVENTS.to_string())).await?;
+    let mut events = FeedClient::new(caller)
+        .watch(watch(&EVENTS.to_string()))
+        .await?;
     let call_id = events.call_id().to_string();
     let mut received = 0;
     let mut most_ahead = 0;
@@ -138,10 +140,9 @@ async fn interrupted_by_a_killed_node(
     )
     .await?;
     match ended {
-        Some(Err(CallError::Ostrel(failure))) => say(&format!(
-            "  the caller was told {:?}",
-            failure.code()
-        )),
+        Some(Err(CallError::Ostrel(failure))) => {
+            say(&format!("  the caller was told {:?}", failure.code()))
+        }
         other => return Err(format!("the stream ended {other:?}").into()),
     }
     responder

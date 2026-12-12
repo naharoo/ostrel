@@ -764,7 +764,10 @@ fn a_scenario_arms_a_failure_of_the_next_call_once_for_each_call_and_is_refused_
         .fail_next(LAUNCH, "frobnicate")
         .expect_err("no such method");
 
-    assert_eq!((first.as_str(), second.as_str()), ("failed grant 1", "failed grant 2"));
+    assert_eq!(
+        (first.as_str(), second.as_str()),
+        ("failed grant 1", "failed grant 2")
+    );
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
     assert!(node.fails("grant"));
     assert!(node.fails("grant"));

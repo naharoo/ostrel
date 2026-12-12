@@ -115,7 +115,8 @@ fn lose_stream_activity(cluster: &Cluster) -> Result<(), Box<dyn std::error::Err
         .ok_or("the caller's node is no node")?
         .launch_token()
         .to_owned();
-    Interventions::in_dir(cluster.dir().to_path_buf()).drop_notifications(&launch, "StreamActivity")?;
+    Interventions::in_dir(cluster.dir().to_path_buf())
+        .drop_notifications(&launch, "StreamActivity")?;
     Ok(())
 }
 
@@ -138,11 +139,15 @@ impl Upload {
             ))
             .await?;
         let id = self.call_id.to_string();
-        ostrel_e2e::wait::until("the grant in the Backend", ostrel_e2e::wait::GRACE, || async {
-            (self.cluster.redis.call_field(&id, "s:up:gseq").await.ok()?
-                == (4 + GRANT_ITEMS).to_string())
-            .then_some(())
-        })
+        ostrel_e2e::wait::until(
+            "the grant in the Backend",
+            ostrel_e2e::wait::GRACE,
+            || async {
+                (self.cluster.redis.call_field(&id, "s:up:gseq").await.ok()?
+                    == (4 + GRANT_ITEMS).to_string())
+                .then_some(())
+            },
+        )
         .await?;
         Ok(())
     }
@@ -163,7 +168,12 @@ async fn a_caller_that_has_used_all_its_items_is_polled_for_credit_and_served_wh
     upload.grants_with_the_notification_lost().await?;
     upload.cluster.advance_clock(STREAM_POLL).await?;
     let told = loop {
-        match upload.call.next(ostrel_e2e::wait::GRACE).await?.and_then(|frame| frame.frame) {
+        match upload
+            .call
+            .next(ostrel_e2e::wait::GRACE)
+            .await?
+            .and_then(|frame| frame.frame)
+        {
             Some(invoke_server_frame::Frame::Keepalive(_)) => {}
             other => break other,
         }

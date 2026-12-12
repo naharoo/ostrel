@@ -120,7 +120,9 @@ async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_wi
         match call.next(GRACE).await?.and_then(|frame| frame.frame) {
             Some(invoke_server_frame::Frame::Keepalive(_)) => {}
             Some(invoke_server_frame::Frame::Final(done)) => break done,
-            other => return Err(format!("the caller was sent {other:?}, not the final frame").into()),
+            other => {
+                return Err(format!("the caller was sent {other:?}, not the final frame").into());
+            }
         }
     };
     let outcome = told.outcome.ok_or("the final frame has no outcome")?;
@@ -178,10 +180,16 @@ async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_wi
         "the Responder was told of a call whose channels were not open: {sent:?}"
     );
     assert!(
-        cluster.node(1).logs.says(NOT_DELIVERED, "reason", &step.reason(&id)),
+        cluster
+            .node(1)
+            .logs
+            .says(NOT_DELIVERED, "reason", &step.reason(&id)),
         "the node says why it could not tell the Responder"
     );
-    let ended_with = ended.outcome.as_ref().ok_or("the ended call has no outcome")?;
+    let ended_with = ended
+        .outcome
+        .as_ref()
+        .ok_or("the ended call has no outcome")?;
     assert_eq!(ended.state(), CallState::Completed);
     assert_eq!(
         triple(ended_with),
