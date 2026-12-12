@@ -17,7 +17,6 @@ use ostrel_config::{
     AuthzDefaults, ClientAuthConfig, ClusterConfig, ConfigDuration, SecretRef, SecretSource,
     TenancyConfig,
 };
-use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::caller_options::CallOptions;
@@ -26,6 +25,7 @@ use ostrel_core::attachments::CallRefused;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::CancelReason;
 use ostrel_core::cancellation::CancelResult;
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::responders::{SessionRegistrations, SessionToken};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};

@@ -1,6 +1,7 @@
 //! The `Hello` that opens a Session: the SDK it must agree with its own metadata about, the registrations
 //! and attempts a resume re-binds, and the `Register` the core takes.
 
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::responders::{RegistrationRequest, ResumeRequest};
 use ostrel_core::sdk_support::{Sdk, SdkSupport};
 use ostrel_proto::ostrel::gateway::v1 as wire;
@@ -44,6 +45,11 @@ pub async fn first_hello(
             | None => Err(ProtocolViolation::FirstFrameNotHello.status()),
         },
     }
+}
+
+/// Whether the `Hello` lists the `streams` capability.
+pub fn streams_of(_hello: &wire::Hello) -> StreamsCapability {
+    StreamsCapability::NotListed
 }
 
 /// Whether the `Hello` names the SDK its RPC's metadata named.

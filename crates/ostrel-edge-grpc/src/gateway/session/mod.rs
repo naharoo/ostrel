@@ -15,7 +15,7 @@ use ostrel_proto::ostrel::gateway::v1 as wire;
 use tonic::Status;
 
 use self::frames::DRAIN_ACK;
-use self::hello::{MetadataSdk, agreed_sdk, first_hello, resumed};
+use self::hello::{MetadataSdk, agreed_sdk, first_hello, resumed, streams_of};
 use self::use_cases::Session;
 use crate::gateway::GatewayService;
 use crate::gateway::authentication::AuthenticatedCaller;
@@ -75,7 +75,7 @@ async fn open(
         .map_err(|rejection| rejection_status(&rejection))?;
     let session = Session {
         instance: (service.responders.instance)(token),
-        registrations: SessionRegistrations::default(),
+        registrations: SessionRegistrations::listing(streams_of(&hello)),
     };
     let drain_ack = hello.capabilities.iter().any(|listed| listed == DRAIN_ACK);
     match hello.resume {
