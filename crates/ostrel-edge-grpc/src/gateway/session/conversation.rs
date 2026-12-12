@@ -169,10 +169,8 @@ async fn exchange(
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
         flight.start_due(service, &mut session, stance.claims());
-        for (attempt, reason) in flight.take_ended_streams() {
-            if let Booked::Over = written(sink, stream_end(&attempt, &reason)).await {
-                return;
-            }
+        if !tell_ended_streams(&mut flight, sink).await {
+            return;
         }
         if stance.drained_owed
             && is_settled(&session, &flight)
@@ -253,6 +251,20 @@ async fn exchange(
             Step::Over => return,
         }
     }
+}
+
+/// Writes the end of every stream that ended and has nothing of it still in flight. Whether the responder still
+/// reads.
+async fn tell_ended_streams(
+    flight: &mut Flight,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> bool {
+    for (attempt, reason) in flight.take_ended_streams() {
+        if let Booked::Over = written(sink, stream_end(&attempt, &reason)).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// The registration that goes on from a continuation, when the Session may claim and has room for another claim.

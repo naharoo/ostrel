@@ -84,6 +84,10 @@ enum Over {
 }
 
 /// The reason a streaming call is cancelled with when its caller left without cancelling it.
+#[expect(
+    clippy::expect_used,
+    reason = "the reason is a constant short text, which a cancel reason always takes"
+)]
 fn caller_detached() -> CancelReason {
     CancelReason::try_from(CALLER_DETACHED.to_owned())
         .expect("the reason of a detach is a short text")
@@ -184,25 +188,54 @@ async fn converse<F>(
                     return Over::PartyLeft;
                 }
             }
-            frame = next_frame(&mut client.frames) => match client_asked(frame, client.asked, takes) {
-                ClientAsked::Cancel(reason) => {
-                    poll_due = None;
-                    request_cancel(service, party, attachment.call_id(), reason).await;
+            frame = next_frame(&mut client.frames) => {
+                let asked = client_asked(frame, client.asked, takes);
+                match answer_client(service, party, attachment.call_id(), client.stream.as_mut(), asked, sink).await {
+                    Answered::Go => {}
+                    Answered::ReadAgain => poll_due = None,
+                    Answered::Over(over) => return over,
                 }
-                ClientAsked::Stream(frame) => {
-                    if let Some(stream) = client.stream.as_mut()
-                        && let Err(refused) = stream.take(service, frame).await
-                    {
-                        sink.fail(refused_write(&refused)).await;
-                        return Over::PartyLeft;
-                    }
-                }
-                ClientAsked::Gone => return Over::PartyLeft,
-                ClientAsked::Violated(violation) => {
-                    sink.fail(violation.status()).await;
-                    return Over::PartyLeft;
-                }
-            },
+            }
+        }
+    }
+}
+
+/// What the conversation does after it answered a frame of the party.
+enum Answered {
+    Go,
+    /// The call changed or may have: read it again before waiting on.
+    ReadAgain,
+    Over(Over),
+}
+
+/// Does what a frame of the party asks: a cancel is asked of the node, a frame of a stream is written to its
+/// channel.
+async fn answer_client(
+    service: &GatewayService,
+    party: &Caller,
+    call_id: CallId,
+    stream: Option<&mut CallerStream>,
+    asked: ClientAsked,
+    sink: &FrameSink<InvokeServerFrame>,
+) -> Answered {
+    match asked {
+        ClientAsked::Cancel(reason) => {
+            request_cancel(service, party, call_id, reason).await;
+            Answered::ReadAgain
+        }
+        ClientAsked::Stream(frame) => {
+            if let Some(stream) = stream
+                && let Err(refused) = stream.take(service, frame).await
+            {
+                sink.fail(refused_write(&refused)).await;
+                return Answered::Over(Over::PartyLeft);
+            }
+            Answered::Go
+        }
+        ClientAsked::Gone => Answered::Over(Over::PartyLeft),
+        ClientAsked::Violated(violation) => {
+            sink.fail(violation.status()).await;
+            Answered::Over(Over::PartyLeft)
         }
     }
 }
