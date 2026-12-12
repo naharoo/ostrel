@@ -168,6 +168,7 @@ async fn exchange(
         {
             ask_for_reopens(service, &mut session, &mut reopens, &mut reopening);
         }
+        stance.send_away_once_streamless(&flight);
         flight.start_due(service, &mut session, stance.claims());
         if stance.drained_owed
             && is_settled(&session, &flight)
@@ -182,7 +183,7 @@ async fn exchange(
         let woke = tokio::select! {
             biased;
             Some(event) = flight.next_event() => Woke::Flight(event),
-            () = drain.drained(), if stance.ending.is_none() => Woke::Drained,
+            () = drain.drained(), if stance.ending.is_none() && !stance.node_draining => Woke::Drained,
             reg_id = when_continuing(continuing) => Woke::Continuing(reg_id),
             () = &mut claim_tick, if stance.ending.is_none() => {
                 claim_tick = ticks.sleep(service.claim_interval);
@@ -195,7 +196,7 @@ async fn exchange(
         };
         let step = match woke {
             Woke::Drained => {
-                stance.ending.get_or_insert(Ending::GoAway);
+                stance.node_draining = true;
                 Step::Go(session)
             }
             Woke::Flight(event) => flight_event(service, session, &mut flight, event, sink).await,
@@ -315,6 +316,8 @@ struct Stance {
     draining: bool,
     drained_owed: bool,
     registered_meanwhile: bool,
+    /// The node drains: the Session claims nothing more and is sent away once the streams it holds are over.
+    node_draining: bool,
     /// How the Session ends, once it is to: it begins no claim and reads no frame from then on, and ends when
     /// every step in flight was booked and its frames written.
     ending: Option<Ending>,
@@ -326,6 +329,7 @@ impl Stance {
             draining: false,
             drained_owed: false,
             registered_meanwhile: true,
+            node_draining: false,
             ending: None,
         }
     }
@@ -346,9 +350,19 @@ impl Stance {
         }
     }
 
+    /// A draining node sends a Session away as soon as it holds no stream, which its own end, or the end the node
+    /// gives it after its grace, brings about.
+    fn send_away_once_streamless(&mut self, flight: &Flight) {
+        if self.node_draining && !flight.holds_a_stream() {
+            self.ending.get_or_insert(Ending::GoAway);
+        }
+    }
+
     fn claims(&self) -> Claims {
         if self.ending.is_some() {
             Claims::None
+        } else if self.node_draining {
+            Claims::Draining
         } else {
             Claims::Any
         }

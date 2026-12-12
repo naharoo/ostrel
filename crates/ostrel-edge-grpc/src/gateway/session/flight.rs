@@ -42,6 +42,8 @@ pub(crate) enum Claims {
     Any,
     /// None: the Session is ending, and writes what is in flight.
     None,
+    /// None, but the streams the Session holds are forwarded: the node drains and gives them their grace.
+    Draining,
 }
 
 /// What a step that ended hands back to the conversation, which books it in the Session and writes its frames.
@@ -478,6 +480,11 @@ impl Flight {
             .retain(|parked| parked.stream_attempt() != Some(attempt));
     }
 
+    /// Whether the Session holds a stream whose attempt has not ended: it is not over while it does.
+    pub(crate) fn holds_a_stream(&self) -> bool {
+        !self.streams.is_empty()
+    }
+
     /// The streams that ended and have no step in flight, each with the reason it ended for, once.
     pub(crate) fn take_ended_streams(&mut self) -> Vec<(AttemptRef, String)> {
         let mut ended = Vec::new();
@@ -753,7 +760,7 @@ impl Flight {
     }
 
     fn start_claims(&mut self, service: &GatewayService, session: &mut Session, claims: Claims) {
-        if claims == Claims::None {
+        if claims != Claims::Any {
             self.wanted.clear();
             return;
         }

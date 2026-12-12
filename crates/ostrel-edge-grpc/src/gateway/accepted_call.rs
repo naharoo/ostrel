@@ -106,6 +106,7 @@ async fn converse<F>(
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Over {
     let takes = Takes::of_stream(client.stream.as_ref());
+    let streaming = client.stream.is_some();
     let keepalive_wait = service.waits.keepalive.for_instance(attachment.call_id());
     let poll_wait = service
         .waits
@@ -177,7 +178,7 @@ async fn converse<F>(
                     }
                 }
             },
-            () = drain.drained() => {
+            () = drain.drained(), if !streaming => {
                 sink.end_with(moved()).await;
                 return Over::Settled;
             }
