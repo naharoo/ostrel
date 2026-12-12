@@ -1985,3 +1985,61 @@ pub async fn f344_the_stream_violated_resolve_refuses_a_target_a_continuation_an
     );
     Ok(())
 }
+
+pub async fn f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_claim_arms_it_from_the_claim<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = streaming_call(ExchangePattern::Channel, backend.now().await?);
+    let responder = registration(
+        &session("responder-session"),
+        NodeId::generate(),
+        &group(GROUP),
+        std::slice::from_ref(&call.op),
+    );
+    backend.register(responder.clone()).await?;
+    super::scenarios::queue(backend, &call).await?;
+    backend.grant(&up(&call), 3, 100).await?;
+    backend.append(&up(&call), item(1, "a")).await?;
+
+    fixture.clock().advance(IDLE_TIMEOUT * 2)?;
+    assert_eq!(
+        claim_idle(backend).await?.1,
+        Vec::new(),
+        "an item taken while the call waited for a responder armed no idle entry"
+    );
+    assert_eq!(
+        backend
+            .resolve(stream_end(ResolveReason::StreamIdle, call.call_id))
+            .await?,
+        Transition::Stale,
+        "a stream nobody has taken up is not idle, however long it waits"
+    );
+
+    let claimed = backend
+        .claim_invocations(claim_request(&responder, "claim-1", 1))
+        .await?;
+    assert_eq!(claimed.invocations.len(), 1, "the call is still claimable");
+    let claimed_at = backend.now().await?;
+    fixture.clock().advance(IDLE_TIMEOUT / 2)?;
+    backend.append(&up(&call), item(2, "b")).await?;
+    let moved_at = backend.now().await?;
+    fixture
+        .clock()
+        .set(earlier(later(claimed_at, IDLE_TIMEOUT), ONE_MICROSECOND))?;
+    assert_eq!(
+        claim_idle(backend).await?.1,
+        Vec::new(),
+        "the claim armed the entry, and the item after it moved it past the first timeout"
+    );
+    fixture.clock().set(later(moved_at, IDLE_TIMEOUT))?;
+    assert_eq!(
+        subjects(&claim_idle(backend).await?.1),
+        vec![(ExpiryKind::StreamIdle, ExpirySubject::Call(call.call_id))],
+        "an idle timeout after the last item taken while claimed"
+    );
+    Ok(())
+}
