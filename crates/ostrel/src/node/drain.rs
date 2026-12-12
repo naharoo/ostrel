@@ -5,8 +5,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ostrel_backend::{Backend, Clock};
 use ostrel_core::node_lease::NodeLease;
+use ostrel_core::stream_end::interrupt_streams_after;
 use ostrel_edge_grpc::gateway::drain::Drain;
+use ostrel_proto::identifiers::NodeId;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -252,6 +255,16 @@ pub enum DrainStep {
     },
 }
 
+/// How a draining node ends the streaming calls it holds.
+pub struct StreamsEnd<'a> {
+    pub backend: &'a dyn Backend,
+    /// The node's local clock, which the grace is waited on.
+    pub clock: &'a dyn Clock,
+    pub node_id: NodeId,
+    /// `node.stream_drain_grace`.
+    pub grace: Duration,
+}
+
 /// The node that is draining: what it must stop, in the places it is held.
 pub struct DrainOf<'a, 'b, L> {
     pub readiness: &'a Readiness,
@@ -265,12 +278,49 @@ pub struct DrainOf<'a, 'b, L> {
     /// The reapers, sweepers, lease heartbeat and polling loops, which run until the connections are gone.
     pub housekeeping: &'a mut Housekeeping<'b, L>,
     pub lease: &'a NodeLease<'a>,
+    /// What ends the streams this node holds once `node.stream_drain_grace` has passed.
+    pub streams_end: StreamsEnd<'a>,
     /// `node.drain_timeout`: how long the drain waits for the connections.
     pub timeout: Duration,
     /// When the shutdown ends, `node.drain_timeout` plus `node.shutdown_grace` after it began: the housekeeping
     /// may still take to stop and the lease to be given up until then, and the drain ends no later, whatever it
     /// waits for. The node computes it once, for everything that stops with it.
     pub ends_by: Instant,
+}
+
+/// Waits for the connections as [`Switch::joined`] does, and meanwhile ends the node's streams when their grace
+/// has passed. A node whose connections close first has no stream left to end, and does not wait for the grace.
+async fn joined_while_streams_end(
+    listeners: &mut Switch,
+    timeout: Duration,
+    streams_end: StreamsEnd<'_>,
+) -> bool {
+    let mut ending = std::pin::pin!(interrupt_streams_after(
+        streams_end.backend,
+        streams_end.clock,
+        &streams_end.node_id,
+        streams_end.grace,
+    ));
+    let mut joined = std::pin::pin!(listeners.joined(timeout));
+    let mut ended = false;
+    loop {
+        tokio::select! {
+            timed_out = &mut joined => return timed_out,
+            interrupted = &mut ending, if !ended => {
+                ended = true;
+                match interrupted {
+                    Ok(interrupted) => tracing::info!(
+                        streams = interrupted.applied,
+                        "this node ended the streams it held when their drain grace passed"
+                    ),
+                    Err(error) => tracing::warn!(
+                        %error,
+                        "this node could not end its streams; the cluster ends them once its lease is given up"
+                    ),
+                }
+            }
+        }
+    }
 }
 
 /// Drains the node and answers the steps it took.
@@ -288,6 +338,7 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         connections,
         housekeeping,
         lease,
+        streams_end,
         timeout,
         ends_by,
     } = node;
@@ -297,7 +348,13 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
     steps.push(DrainStep::StoppedAcceptingConnections);
     streams.start();
     steps.push(DrainStep::MovedCallStreams);
-    let timed_out = housekeeping.alongside(listeners.joined(timeout)).await;
+    let timed_out = housekeeping
+        .alongside(joined_while_streams_end(
+            &mut listeners,
+            timeout,
+            streams_end,
+        ))
+        .await;
     if timed_out {
         cut_and_say(connections, Bound::DrainTimeout);
         let closed = housekeeping

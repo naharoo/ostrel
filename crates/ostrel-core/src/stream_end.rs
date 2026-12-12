@@ -6,6 +6,8 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::{CallId, NodeId};
 
+use crate::armed_waits::{STREAM_DRAIN_GRACE_LABEL, announced};
+
 /// What the end of an idle stream did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StreamEnded {
@@ -69,15 +71,17 @@ pub async fn interrupt_streams_of(
 /// repeat: the node's lease is given up when its drain ends, which makes the `NodeLease` entry due at once for
 /// the other nodes, and their handler interrupts what this one could not.
 pub async fn interrupt_streams_after(
-    _backend: &dyn Backend,
-    _clock: &dyn ostrel_backend::Clock,
-    _node_id: &NodeId,
-    _grace: std::time::Duration,
+    backend: &dyn Backend,
+    clock: &dyn ostrel_backend::Clock,
+    node_id: &NodeId,
+    grace: std::time::Duration,
 ) -> Result<Interrupted, BackendError> {
-    Ok(Interrupted {
-        applied: 0,
-        stale: 0,
-    })
+    announced(
+        &STREAM_DRAIN_GRACE_LABEL,
+        crate::node_clock::wait_on(clock, grace),
+    )
+    .await;
+    interrupt_streams_of(backend, node_id).await
 }
 
 async fn end_stream(

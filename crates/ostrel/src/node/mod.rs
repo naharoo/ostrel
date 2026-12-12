@@ -55,7 +55,7 @@ use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, OwnershipRuleError};
 
 use self::auth::{ClientAuthUnavailable, ClientAuthentication};
-use self::drain::{DrainOf, Housekeeping, Stopper, Switch, drain};
+use self::drain::{DrainOf, Housekeeping, Stopper, StreamsEnd, Switch, drain};
 use self::draws::Draws;
 use self::edge_waits::edge_waits;
 use self::embedding::Port;
@@ -569,6 +569,12 @@ async fn starting(
         connections: &served,
         housekeeping: &mut housekeeping,
         lease,
+        streams_end: StreamsEnd {
+            backend,
+            clock: clock.local(),
+            node_id,
+            grace: config.node.stream_drain_grace.as_duration(),
+        },
         timeout: drain_timeout,
         ends_by,
     })
