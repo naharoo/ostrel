@@ -13,7 +13,7 @@ A call on a listener with `accept_user_auth: false` that carries a user token en
 
 The order of admission step 1 and 2 is unchanged: the client token is authenticated first, so a call with a bad client token is told `ClientTokenInvalid`/`ClientTokenMissing`, never `USER_AUTH_NOT_ACCEPTED`. The refusal sits between the two steps.
 
-A call with no user token is unaffected by the flag. The detail code is the first code of the data plane that names an authentication refusal; it is listed with the others in [§12](../spec/12-outcomes.md).
+A call with no user token is unaffected by the flag. The detail code is the first code of the data plane that names an authentication refusal; it is listed with the others in [§12](../spec/12-outcomes.md). It is a machine-readable field of the `Final` frame that ends an `Invoke` or an `Attach`. The status of a unary RPC (`GetCall`, `Cancel`) carries the refusal as `UNAUTHENTICATED` and its message text only: the gateway's `rejection_status` has no field for a detail code, and adding one is a change of the wire contract of those RPCs that waits for the maintainer ([`DEFERRED.md`](../DEFERRED.md)).
 
 ## Consequences
 
