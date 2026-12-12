@@ -644,8 +644,12 @@ async fn book_done(
             };
             written(sink, result_ack(&attempt, ack)).await
         }
-        Done::StreamAppend(attempt, written) => booked_write(written, &attempt, sink).await,
-        Done::StreamGrant(attempt, _grants, granted) => booked_write(granted, &attempt, sink).await,
+        Done::StreamAppend(attempt, written) => {
+            booked_write(service, written, &attempt, sink).await
+        }
+        Done::StreamGrant(attempt, _grants, granted) => {
+            booked_write(service, granted, &attempt, sink).await
+        }
         Done::StreamPass(attempt, _forward, passed) => {
             for entry in passed.entries {
                 let frame = match entry {
@@ -683,9 +687,11 @@ async fn book_done(
     }
 }
 
-/// A stream frame the channel took changes nothing the Responder is told; one it refused fails the Session
-/// with what the responder did.
+/// A stream frame the channel took changes nothing the Responder is told. One the Backend could not store ends
+/// that stream alone, `STREAM_INTERRUPTED` for its caller, and the Session and its other attempts go on; an entry
+/// the channel refused is a violation of the Responder, and fails the Session with what it did.
 async fn booked_write(
+    service: &GatewayService,
     written: Result<(), WriteRefused>,
     attempt: &AttemptRef,
     sink: &FrameSink<wire::SessionServerFrame>,
@@ -693,12 +699,23 @@ async fn booked_write(
     let Err(refused) = written else {
         return Booked::Go;
     };
-    CallLogContext::of(attempt.call_id)
+    let span = CallLogContext::of(attempt.call_id)
         .attempt(attempt.attempt)
-        .span()
-        .in_scope(
-            || tracing::info!(reason = %refused, "a stream frame of a responder was not written"),
+        .span();
+    if let WriteRefused::Backend(_) = refused {
+        span.in_scope(
+            || tracing::warn!(reason = %refused, "a stream frame of a responder could not be stored; its stream is interrupted"),
         );
+        if let Err(error) = (service.calls.interrupt_stream)(attempt.call_id).await {
+            span.in_scope(
+                || tracing::warn!(%error, "the stream could not be interrupted; its deadline or idle timeout ends it"),
+            );
+        }
+        return Booked::Go;
+    }
+    span.in_scope(
+        || tracing::info!(reason = %refused, "a stream frame of a responder was not written"),
+    );
     sink.fail(refused_write(&refused)).await;
     Booked::Over
 }
