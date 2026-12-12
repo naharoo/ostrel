@@ -11,7 +11,7 @@ Every node runs one reaper task per `ExpiryKind`, each looping every `housekeepi
 
 | ExpiryKind | Subject | Handler |
 |---|---|---|
-| `NodeLease` | node | `ack`; for every streaming call in `calls:node:{node}` → `resolve(StreamInterrupted)`; publish membership refresh. Registrations of that node are left to their own leases (the responder may reconnect elsewhere). |
+| `NodeLease` | node | `ack`; for every streaming call `streaming_calls_of(node)` names → `resolve(StreamInterrupted)`; publish membership refresh. Registrations of that node are left to their own leases (the responder may reconnect elsewhere). [SD] A call's own ending removes it from every node's set, so the handler deletes nothing itself ([ADR 0241](../adr/0241-the-backend-names-the-streaming-calls-of-a-node-and-a-call-leaves-every-node-in-the-step-that-ends-it.md)). |
 | `Dispatch` | call still `ADMITTED` | run [§11.5](11-call-lifecycle.md) in reaper-driven mode (`dispatch`, `wait` with recheck, or pre-claim outcome → retry decision) |
 | `AttemptLease` | attempt | non-current or stopping attempt → end that attempt (no retry decision, no redelivery), then apply the completion rule (pending outcome final if no live attempt remains, [§11.10](11-call-lifecycle.md) step 5); otherwise ALO: `Redeliver{queue_expires_at: deadline}` if allowed ([§13.6](13-retries-redelivery.md)) else retry decision; AMO: `RESPONDER_LOST` → retry decision (not retryable for AMO, so final) |
 | `AttemptTimeout` | current, non-stopping attempt | `DEADLINE_EXCEEDED/ATTEMPT_TIMEOUT` → retry decision → `Next::StopAndRetryAt` or `Next::Stop` ([§13.4](13-retries-redelivery.md)) |
