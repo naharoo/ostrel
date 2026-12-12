@@ -141,7 +141,7 @@ async fn interrupted_by_a_killed_node(
     .await?;
     match ended {
         Some(Err(CallError::Ostrel(failure))) => {
-            say(&format!("  the caller was told {:?}", failure.code()))
+            say(&format!("  the caller was told {:?}", failure.code()));
         }
         other => return Err(format!("the stream ended {other:?}").into()),
     }

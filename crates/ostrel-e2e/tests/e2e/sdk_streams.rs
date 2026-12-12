@@ -70,7 +70,10 @@ async fn each_pattern_completes_through_the_sdk(nodes: usize) -> Test {
 
     let (mut tx, mut answers) = feed.chat().open().await?;
     tx.send(event("one")).await?;
-    assert_eq!(next(&mut answers).await?.expect("an answer")?.status, "ONE");
+    let answer = next(&mut answers)
+        .await?
+        .ok_or("the channel ended before it answered")?;
+    assert_eq!(answer?.status, "ONE");
     tx.close()?;
     assert!(next(&mut answers).await?.is_none());
     Ok(())

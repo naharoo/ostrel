@@ -696,6 +696,9 @@ async fn an_idle_stream_ends_at_its_idle_timeout_and_not_before_across_two_nodes
 const A_MILLISECOND_SHORT_OF_THE_GRACE: Duration =
     STREAM_DRAIN_GRACE.saturating_sub(Duration::from_millis(1));
 
+/// The rest of the grace.
+const THE_LAST_MILLISECOND_OF_THE_GRACE: Duration = Duration::from_millis(1);
+
 async fn a_draining_node_ends_its_streams_at_the_grace_and_not_before(draining: Draining) -> Test {
     let mut stream = open_stream_idling(CHAT, Placement::TwoNodes, (0, 0), None).await?;
     stream.until_both_watch().await?;
@@ -722,7 +725,7 @@ async fn a_draining_node_ends_its_streams_at_the_grace_and_not_before(draining: 
     let pending_before = pending_outcome(&stream).await?;
     stream
         .cluster
-        .advance_clock(STREAM_DRAIN_GRACE - A_MILLISECOND_SHORT_OF_THE_GRACE)
+        .advance_clock(THE_LAST_MILLISECOND_OF_THE_GRACE)
         .await?;
     let (reason, end) = stream.responder_is_told_the_stream_ended().await?;
     stream.session.send(cancel_ack(&stream)).await?;
@@ -795,7 +798,7 @@ async fn a_stream_whose_node_is_lost_is_interrupted_when_its_lease_ends_and_not_
         &stream.cluster,
         ExpiryKind::NodeLease,
         &[surviving],
-        ostrel_core::node_lease::LEASE_TTL - ONE_SECOND,
+        ostrel_core::node_lease::LEASE_TTL.saturating_sub(ONE_SECOND),
     )
     .await?;
     let pending_before = pending_outcome(&stream).await?;

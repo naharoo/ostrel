@@ -6,6 +6,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::ExpiryKind;
+use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::raw_client::call_header;
@@ -86,9 +87,9 @@ async fn everything_the_responder_was_sent(
     Ok(sent)
 }
 
-async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_with_its_attempt_lease(
-    step: Step,
-) -> Test {
+/// Two nodes serving the `Chat` op, a Responder on the second, and the means to fail a call of the first.
+async fn cluster_of_a_caller_node_and_a_responder_node()
+-> Result<(Cluster, Session, Interventions, String), Box<dyn std::error::Error>> {
     let mut options = on_a_manual_clock(2);
     options.extra.interference = true;
     options.timing.dispatch_grace = DISPATCH_GRACE;
@@ -107,6 +108,14 @@ async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_wi
         .ok_or("the caller's node is no node")?
         .launch_token()
         .to_owned();
+    Ok((cluster, session, interventions, launch))
+}
+
+async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_with_its_attempt_lease(
+    step: Step,
+) -> Test {
+    let (cluster, session, interventions, launch) =
+        cluster_of_a_caller_node_and_a_responder_node().await?;
     let failed = interventions.fail_next(&launch, step.method())?;
 
     let mut call = cluster
