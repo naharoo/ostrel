@@ -991,3 +991,63 @@ async fn a_drain_that_read_to_the_end_of_the_channel_is_followed_by_the_final_fr
         [final_outcome(ok_outcome(), b"done")]
     );
 }
+
+#[tokio::test]
+async fn a_gap_found_before_the_call_was_answered_is_never_followed_by_a_final_frame() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    node.will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(3_600),
+    }));
+    node.will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(3_600),
+    }));
+    node.will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "done".into(),
+        branches: Vec::new(),
+    })));
+    let changes = node.will_watch(call_id);
+    node.will_read(batch(vec![], false));
+    node.will_read(Batch {
+        entries: vec![entry(1, "before the gap")],
+        more: false,
+        gap: true,
+    });
+    node.will_admit(Ok(call_of(ExchangePattern::RequestStream, call_id)));
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    client
+        .send(frame(invoke_client_frame::Frame::Header(CallHeader {
+            op: "acme.orders.v1.Orders/Create".to_owned(),
+            ..CallHeader::default()
+        })))
+        .await
+        .expect("the conversation reads");
+    let mut server = serve(
+        &node.service(),
+        authenticated_client().await,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
+        StreamsCapability::Listed,
+        Box::pin(frames),
+    )
+    .await
+    .expect("the invoke was accepted");
+    let _accepted = within_real_time("accepted", next_frame(&mut server)).await;
+    node.until_reads(1).await;
+    changes.stream_active(call_id);
+    let item = within_real_time("the item", next_frame(&mut server)).await;
+    node.until_reads(2).await;
+    changes.changed(call_id);
+    let end = within_real_time("the end", next_frame(&mut server)).await;
+    let after = within_real_time("nothing more", next_frame(&mut server)).await;
+
+    assert_eq!(
+        item.expect("a frame").expect("not a status"),
+        item_frame(1, b"before the gap".to_vec())
+    );
+    let status = end.expect("a status").expect_err("the stream failed");
+    assert_eq!(status.code(), Code::Unavailable);
+    assert!(after.is_none());
+    drop(client);
+}
