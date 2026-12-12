@@ -120,6 +120,21 @@ fn a_listener_carries_the_streams_per_connection_the_extra_names_and_its_default
 }
 
 #[test]
+fn a_listener_accepts_user_auth_unless_the_extra_says_it_does_not() {
+    let extra = Extra {
+        listener_accept_user_auth: Some(false),
+        ..Extra::default()
+    };
+
+    let named = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+    let default = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    assert!(!named.listeners[0].accept_user_auth);
+    assert!(default.listeners[0].accept_user_auth);
+}
+
+#[test]
 fn extra_sections_are_appended_to_the_file() {
     let extra = Extra {
         auth_lines: vec!["# an auth line".to_owned()],

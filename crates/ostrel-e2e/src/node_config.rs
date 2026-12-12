@@ -104,6 +104,8 @@ pub struct Extra {
     /// How many streams one connection to the node's data listener may carry at once; unset leaves the listener's
     /// default.
     pub listener_max_concurrent_streams: Option<u32>,
+    /// Whether the node's one data listener accepts user tokens; unset leaves the listener's default.
+    pub listener_accept_user_auth: Option<bool>,
     /// The `--log-level` the node starts with, where a scenario needs more than the default.
     pub log_level: Option<String>,
     /// How long a node waits for the answer of one Redis command; unset is `REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES`.
@@ -238,6 +240,9 @@ fn listener_lines(extra: &Extra) -> String {
             &streams.to_string(),
             "\n",
         ]);
+    }
+    if let Some(accept) = extra.listener_accept_user_auth {
+        lines.extend(["    accept_user_auth: ", &accept.to_string(), "\n"]);
     }
     lines
 }
