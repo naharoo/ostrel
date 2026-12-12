@@ -1,5 +1,5 @@
 //! The Backend of a node the harness interferes with: a decorator of the `Backend` port that drops the
-//! notifications an [`Interference`] says and holds a dispatch it says, and forwards everything else.
+//! notifications an [`Interference`] says, holds or fails the calls it says, and forwards everything else.
 //!
 //! Only the node binary of the harness installs one; the `ostrel` binary composes none.
 
@@ -96,12 +96,13 @@ impl ChaosBackend {
         }
     }
 
-    /// Never returns while the interference holds the calls of `method`.
+    /// Never returns while the interference holds the calls of `method`, and answers an ambiguous error for the
+    /// call it fails, which the Backend never saw.
     ///
     /// A call the interference pauses goes on once its pause ended; the file the pause lives in is looked at every
     /// [`PAUSE_LOOK`], which decides how soon the call notices the end of its pause and never what happens before
     /// it, since the pause ends when the scenario says so.
-    async fn gate(&self, method: &'static str) {
+    async fn gate(&self, method: &'static str) -> Result<()> {
         if self.interference.holds(method) {
             std::future::pending::<()>().await;
         }
@@ -110,6 +111,12 @@ impl ChaosBackend {
                 tokio::time::sleep(PAUSE_LOOK).await;
             }
         }
+        if self.interference.fails(method) {
+            return Err(BackendError::Ambiguous {
+                source: format!("the harness failed the call of `{method}`").into(),
+            });
+        }
+        Ok(())
     }
 
     fn lost_claims(&self) -> std::sync::MutexGuard<'_, BTreeSet<(ExpiryKind, ClaimId)>> {
@@ -196,22 +203,22 @@ impl Backend for ChaosBackend {
     }
 
     async fn now(&self) -> Result<Ts> {
-        self.gate("now").await;
+        self.gate("now").await?;
         self.inner.now().await
     }
 
     async fn layout_version(&self) -> Result<Option<u32>> {
-        self.gate("layout_version").await;
+        self.gate("layout_version").await?;
         self.inner.layout_version().await
     }
 
     async fn migrate(&self, to: u32) -> Result<()> {
-        self.gate("migrate").await;
+        self.gate("migrate").await?;
         self.inner.migrate(to).await
     }
 
     async fn put_revision(&self, w: RevisionWrite, expect_seq: Seq) -> Result<PutRevision> {
-        self.gate("put_revision").await;
+        self.gate("put_revision").await?;
         self.inner.put_revision(w, expect_seq).await
     }
 
@@ -220,12 +227,12 @@ impl Backend for ChaosBackend {
         package: &ContractPackage,
         expect_seq: Seq,
     ) -> Result<PutRevision> {
-        self.gate("delete_contract").await;
+        self.gate("delete_contract").await?;
         self.inner.delete_contract(package, expect_seq).await
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
-        self.gate("contracts").await;
+        self.gate("contracts").await?;
         self.inner.contracts(since).await
     }
 
@@ -234,107 +241,107 @@ impl Backend for ChaosBackend {
         package: &ContractPackage,
         rev: RevisionNumber,
     ) -> Result<Option<Revision>> {
-        self.gate("revision").await;
+        self.gate("revision").await?;
         self.inner.revision(package, rev).await
     }
 
     async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
-        self.gate("revisions").await;
+        self.gate("revisions").await?;
         self.inner.revisions(package).await
     }
 
     async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
-        self.gate("node_heartbeat").await;
+        self.gate("node_heartbeat").await?;
         self.inner.node_heartbeat(node, ttl).await
     }
 
     async fn node_leave(&self, node_id: &NodeId) -> Result<()> {
-        self.gate("node_leave").await;
+        self.gate("node_leave").await?;
         self.inner.node_leave(node_id).await
     }
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
-        self.gate("nodes").await;
+        self.gate("nodes").await?;
         self.inner.nodes().await
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
-        self.gate("register").await;
+        self.gate("register").await?;
         self.inner.register(r).await
     }
 
     async fn renew(&self, session: &SessionId, regs: &[RegRenewal]) -> Result<Vec<LeaseState>> {
-        self.gate("renew").await;
+        self.gate("renew").await?;
         self.inner.renew(session, regs).await
     }
 
     async fn deregister(&self, reg_id: &RegId) -> Result<()> {
-        self.gate("deregister").await;
+        self.gate("deregister").await?;
         self.inner.deregister(reg_id).await
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {
-        self.gate("members").await;
+        self.gate("members").await?;
         self.inner.members(op).await
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
-        self.gate("registrations").await;
+        self.gate("registrations").await?;
         self.inner.registrations(f, page).await
     }
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
-        self.gate("admit").await;
+        self.gate("admit").await?;
         self.inner.admit(c).await
     }
 
     async fn wait(&self, call: &CallId, until: Ts, recheck_at: Option<Ts>) -> Result<Transition> {
-        self.gate("wait").await;
+        self.gate("wait").await?;
         self.inner.wait(call, until, recheck_at).await
     }
 
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition> {
-        self.gate("dispatch").await;
+        self.gate("dispatch").await?;
         self.inner.dispatch(call, d).await
     }
 
     async fn claim_invocations(&self, c: ClaimRequest) -> Result<Claimed> {
-        self.gate("claim_invocations").await;
+        self.gate("claim_invocations").await?;
         self.inner.claim_invocations(c).await
     }
 
     async fn complete(&self, a: &AttemptRef, r: AttemptResult, next: Next) -> Result<Completion> {
-        self.gate("complete").await;
+        self.gate("complete").await?;
         self.inner.complete(a, r, next).await
     }
 
     async fn resolve(&self, r: Resolve) -> Result<Transition> {
-        self.gate("resolve").await;
+        self.gate("resolve").await?;
         self.inner.resolve(r).await
     }
 
     async fn progress(&self, p: &[AttemptProgress]) -> Result<Vec<AttemptState>> {
-        self.gate("progress").await;
+        self.gate("progress").await?;
         self.inner.progress(p).await
     }
 
     async fn cancel(&self, s: CallSelector, c: CancelRequest) -> Result<CancelResult> {
-        self.gate("cancel").await;
+        self.gate("cancel").await?;
         self.inner.cancel(s, c).await
     }
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
-        self.gate("call").await;
+        self.gate("call").await?;
         self.inner.call(id).await
     }
 
     async fn calls(&self, f: CallFilter, page: Page) -> Result<Paged<CallSummary>> {
-        self.gate("calls").await;
+        self.gate("calls").await?;
         self.inner.calls(f, page).await
     }
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
-        self.gate("result").await;
+        self.gate("result").await?;
         self.inner.result(id).await
     }
 
@@ -343,37 +350,37 @@ impl Backend for ChaosBackend {
         id: &CallId,
         excluded: &BTreeSet<String>,
     ) -> Result<Option<Vec<BranchResult>>> {
-        self.gate("branch_results").await;
+        self.gate("branch_results").await?;
         self.inner.branch_results(id, excluded).await
     }
 
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>> {
-        self.gate("dedup_record").await;
+        self.gate("dedup_record").await?;
         self.inner.dedup_record(op, scope, key).await
     }
 
     async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()> {
-        self.gate("grant").await;
+        self.gate("grant").await?;
         self.inner.grant(s, granted_seq, granted_bytes).await
     }
 
     async fn stream_state(&self, s: &StreamRef) -> Result<StreamState> {
-        self.gate("stream_state").await;
+        self.gate("stream_state").await?;
         self.inner.stream_state(s).await
     }
 
     async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult> {
-        self.gate("append").await;
+        self.gate("append").await?;
         self.inner.append(s, item).await
     }
 
     async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
-        self.gate("streaming_calls_of").await;
+        self.gate("streaming_calls_of").await?;
         self.inner.streaming_calls_of(node_id).await
     }
 
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>> {
-        self.gate("read").await;
+        self.gate("read").await?;
         self.inner.read(s, from_seq, max).await
     }
 
@@ -384,7 +391,7 @@ impl Backend for ChaosBackend {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        self.gate("claim_expired").await;
+        self.gate("claim_expired").await?;
         let lost_before = self.lost_claims().contains(&(kind, claim_id.clone()));
         if lost_before && self.interference.holds_claims(kind) {
             return Err(BackendError::NotExecuted {
@@ -410,7 +417,7 @@ impl Backend for ChaosBackend {
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
-        self.gate("release_expired").await;
+        self.gate("release_expired").await?;
         self.inner.release_expired(kind, claim_id).await
     }
 
@@ -420,17 +427,17 @@ impl Backend for ChaosBackend {
         claim_id: &ClaimId,
         ids: &[ExpiryId],
     ) -> Result<()> {
-        self.gate("ack_expired").await;
+        self.gate("ack_expired").await?;
         self.inner.ack_expired(kind, claim_id, ids).await
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
-        self.gate("sweep").await;
+        self.gate("sweep").await?;
         self.inner.sweep(kind, batch).await
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
-        self.gate("subscribe").await;
+        self.gate("subscribe").await?;
         let events = self.inner.subscribe(channels).await?;
         Ok(Box::pin(Filtered::new(
             events,
@@ -440,32 +447,32 @@ impl Backend for ChaosBackend {
     }
 
     async fn unsubscribe(&self, channels: &[Channel]) -> Result<()> {
-        self.gate("unsubscribe").await;
+        self.gate("unsubscribe").await?;
         self.inner.unsubscribe(channels).await
     }
 
     async fn notify(&self, channel: Channel, event: Event) -> Result<()> {
-        self.gate("notify").await;
+        self.gate("notify").await?;
         self.inner.notify(channel, event).await
     }
 
     async fn put_dek(&self, dek: WrappedDek) -> Result<()> {
-        self.gate("put_dek").await;
+        self.gate("put_dek").await?;
         self.inner.put_dek(dek).await
     }
 
     async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>> {
-        self.gate("dek").await;
+        self.gate("dek").await?;
         self.inner.dek(id).await
     }
 
     async fn append_audit(&self, e: AuditEvent) -> Result<()> {
-        self.gate("append_audit").await;
+        self.gate("append_audit").await?;
         self.inner.append_audit(e).await
     }
 
     async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>> {
-        self.gate("audit").await;
+        self.gate("audit").await?;
         self.inner.audit(f, page).await
     }
 }

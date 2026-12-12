@@ -10,7 +10,8 @@
 //! forgotten by arming again, and a number is never used twice, so arming again after the file was removed holds
 //! one more call. Each time the node does either it appends a line to `chaos-<launch>.ack`: `dropped <Kind>`,
 //! `held <method>` or, for a `hold-next`, `held <method> <n>`. A scenario waits on that line, so that "the notification was lost" is a condition it
-//! observed and never a guess. While a directive stands it applies to every notification of the kind, not to the
+//! observed and never a guess. `fail-next <method> <n>` fails the first call of that method that has not been failed yet, one such line for
+//! each call as for `hold-next`, with an ambiguous error and without the call reaching the Backend, and the node says `failed <method> <n>`. While a directive stands it applies to every notification of the kind, not to the
 //! n-th: which of several notifications arrives first at a node is not an order a scenario can fix.
 //! `hold notifications` holds the consumer of the subscription of the node's own channel: it says
 //! `held notifications` and reads nothing until the directive is released, so the notifications pile up in the
@@ -178,7 +179,7 @@ impl FileInterference {
                 assert!(
                     matches!(
                         verb,
-                        "drop" | "hold" | "hold-next" | "pause-next" | "report"
+                        "drop" | "hold" | "hold-next" | "pause-next" | "fail-next" | "report"
                     ) && !what.is_empty(),
                     "the chaos arm file holds `{line}`, which is no directive"
                 );
@@ -270,6 +271,14 @@ impl Interference for FileInterference {
             self.acknowledge("held", method);
         }
         held
+    }
+
+    fn fails(&self, method: &'static str) -> bool {
+        let Some(directive) = self.spends_a_next_call_directive("fail-next", method) else {
+            return false;
+        };
+        self.acknowledge("failed", &directive);
+        true
     }
 
     fn pauses(&self, method: &'static str) -> Option<String> {
