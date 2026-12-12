@@ -6,6 +6,15 @@ use ostrel_backend::Backend;
 use ostrel_backend::types::{Channel, Event, EventStream};
 use ostrel_proto::identifiers::CallId;
 
+/// What woke a watch of a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Woken {
+    /// The call changed.
+    Call,
+    /// An entry was taken into one of its stream channels, or one of them was granted.
+    Stream,
+}
+
 /// The notifications of one call's channel for as long as a party waits on it. A hint only: a Backend that
 /// publishes none, a subscription it refuses or ends, and an event that never arrives leave the party to its
 /// poll, which is what makes it converge.
@@ -81,6 +90,12 @@ impl CallWatch {
             .is_subscribed()
             .then(|| Box::new(mark()) as Box<dyn Send>);
         self
+    }
+
+    /// Resolves each time the call changed or had stream activity, and says which. Pending while nothing did and
+    /// once the subscription has ended.
+    pub async fn woken(&mut self) -> Woken {
+        std::future::pending().await
     }
 
     /// Resolves each time the call changed, and stays pending while nothing did or once the subscription

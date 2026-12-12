@@ -22,7 +22,7 @@ use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 pub use self::attachment::{Attachment, attachment_deadline, gave_up};
 pub use self::branches::{Polled, Reported};
-pub use self::call_watch::CallWatch;
+pub use self::call_watch::{CallWatch, Woken};
 use self::lookup::Found;
 pub(crate) use self::lookup::result_expired_outcome;
 pub use self::lookup::{
