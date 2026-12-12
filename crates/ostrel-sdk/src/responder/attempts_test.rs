@@ -10,8 +10,10 @@ use super::*;
 use crate::responder::ctx::{Cancelled, Ctx, Progress};
 use crate::responder::handlers::{DeclaredReply, Handled, Handler};
 use crate::responder::reported::{Failed, Reported};
+use crate::responder::stream::{Outbound, StreamKind};
 use crate::responder::test_support::{
-    CALL, CREATE, DEADLINE, OTHER_CALL, attempt, captured, echoing, handler, invoked,
+    CALL, CHAT, CREATE, DEADLINE, OTHER_CALL, SYNC, WATCH, attempt, captured, channelling, echoing,
+    handler, invoked, request_streaming, shouting, stream_invoked, stream_requesting,
 };
 use crate::test_support::{NOW, at, within_real_time};
 
@@ -1159,5 +1161,426 @@ async fn a_handler_given_no_time_left_is_never_stopped_by_the_responder_whatever
     assert_eq!(
         due(&mut attempts),
         vec![(attempt(CALL, 1), Reported::Response(vec![0]))]
+    );
+}
+
+// ---- streaming attempts
+
+/// Waits for the next handler to finish, and fails the test, saying so, when none does.
+async fn finishing(attempts: &mut Attempts) -> Option<AttemptRef> {
+    within_real_time("a handler to finish", attempts.finish_next()).await
+}
+
+fn sent(seq: u64, payload: &[u8]) -> Outbound {
+    Outbound::Item {
+        seq,
+        payload: payload.to_vec(),
+    }
+}
+
+fn start_stream(attempts: &mut Attempts, invoked: Invoked, handler: Handler) {
+    attempts
+        .start(invoked, handler)
+        .expect("a new streaming attempt starts");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_handler_is_started_with_the_ends_of_its_stream_and_what_it_writes_is_due() {
+    let mut attempts = Attempts::new(Time::runtime());
+    let invoked = stream_invoked(CALL, 1, StreamKind::Channel, Some(b"first"), 4, 100);
+    start_stream(&mut attempts, invoked, shouting(CHAT));
+
+    attempts.stream_item(&attempt(CALL, 1), 2, b"second".to_vec());
+    attempts.stream_half_close(&attempt(CALL, 1), 3);
+    finishing(&mut attempts).await;
+
+    assert_eq!(
+        attempts.take_stream_frames(10),
+        vec![
+            (attempt(CALL, 1), sent(1, b"FIRST")),
+            (attempt(CALL, 1), sent(2, b"SECOND")),
+            (
+                attempt(CALL, 1),
+                Outbound::Credits {
+                    items: 2,
+                    bytes: 11
+                }
+            ),
+        ]
+    );
+    assert!(!attempts.has_stream_backlog());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_stream_handler_is_given_the_request_and_a_stream_request_handler_its_items() {
+    let mut attempts = Attempts::new(Time::runtime());
+    start_stream(
+        &mut attempts,
+        stream_invoked(
+            CALL,
+            1,
+            StreamKind::RequestStream,
+            Some(b"the request"),
+            1,
+            100,
+        ),
+        request_streaming(WATCH, |_ctx, request, out| async move {
+            out.send(request).await.expect("one credit");
+            Handled::Response(Vec::new())
+        }),
+    );
+    start_stream(
+        &mut attempts,
+        stream_invoked(OTHER_CALL, 1, StreamKind::StreamRequest, None, 0, 0),
+        stream_requesting(SYNC, |_ctx, mut items| async move {
+            let mut total = 0;
+            while let Some(read) = items.next().await {
+                match read {
+                    Ok(item) => total += item.len(),
+                    Err(error) => return Handled::Response(error.to_string().into_bytes()),
+                }
+            }
+            Handled::Response(total.to_string().into_bytes())
+        }),
+    );
+    attempts.stream_item(&attempt(OTHER_CALL, 1), 1, b"abc".to_vec());
+    attempts.stream_item(&attempt(OTHER_CALL, 1), 2, b"de".to_vec());
+    attempts.stream_half_close(&attempt(OTHER_CALL, 1), 3);
+    finishing(&mut attempts).await;
+    finishing(&mut attempts).await;
+
+    assert_eq!(
+        attempts.take_stream_frames(10),
+        vec![
+            (attempt(CALL, 1), sent(1, b"the request")),
+            (
+                attempt(OTHER_CALL, 1),
+                Outbound::Credits { items: 2, bytes: 5 }
+            ),
+        ]
+    );
+    let mut results = due(&mut attempts);
+    results.sort_by_key(|(attempt, _)| attempt.call_id.to_string());
+    assert_eq!(
+        results,
+        vec![
+            (attempt(CALL, 1), Reported::Response(Vec::new())),
+            (attempt(OTHER_CALL, 1), Reported::Response(b"5".to_vec())),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_of_another_pattern_than_its_handler_serves_runs_nothing_and_fails_the_attempt()
+ {
+    let ran = Arc::new(AtomicBool::new(false));
+    let marking = |ran: &Arc<AtomicBool>| {
+        let ran = Arc::clone(ran);
+        move |_ctx: Ctx, _items, _out| {
+            ran.store(true, Ordering::SeqCst);
+            async move { Handled::Response(Vec::new()) }
+        }
+    };
+    let mut attempts = Attempts::new(Time::runtime());
+    start_stream(
+        &mut attempts,
+        stream_invoked(CALL, 1, StreamKind::RequestStream, Some(b"r"), 1, 1),
+        channelling(CHAT, marking(&ran)),
+    );
+    start_stream(
+        &mut attempts,
+        stream_invoked(OTHER_CALL, 1, StreamKind::Channel, None, 1, 1),
+        echoing(CREATE),
+    );
+    attempts
+        .start(
+            invoked("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e75", 1),
+            channelling(CHAT, marking(&ran)),
+        )
+        .expect("a new attempt");
+
+    let mut results = due(&mut attempts);
+    results.sort_by_key(|(attempt, _)| attempt.call_id.to_string());
+
+    assert!(!ran.load(Ordering::SeqCst), "no handler ran");
+    assert_eq!(
+        results,
+        vec![
+            (attempt(CALL, 1), Reported::Failed(Failed::WrongPattern)),
+            (
+                attempt(OTHER_CALL, 1),
+                Reported::Failed(Failed::WrongPattern)
+            ),
+            (
+                attempt("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e75", 1),
+                Reported::Failed(Failed::WrongPattern)
+            ),
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_result_of_a_streaming_attempt_waits_until_every_item_before_it_was_taken() {
+    let mut attempts = Attempts::new(Time::runtime());
+    start_stream(
+        &mut attempts,
+        stream_invoked(CALL, 1, StreamKind::RequestStream, Some(b"r"), 2, 10),
+        request_streaming(WATCH, |_ctx, _request, out| async move {
+            out.send(b"a".to_vec()).await.expect("credit");
+            out.send(b"b".to_vec()).await.expect("credit");
+            Handled::Response(Vec::new())
+        }),
+    );
+    start_stream(
+        &mut attempts,
+        stream_invoked(OTHER_CALL, 1, StreamKind::RequestStream, Some(b"r"), 0, 0),
+        request_streaming(WATCH, |_ctx, _request, _out| async move {
+            Handled::Response(b"no items".to_vec())
+        }),
+    );
+    finishing(&mut attempts).await;
+    finishing(&mut attempts).await;
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(
+            attempt(OTHER_CALL, 1),
+            Reported::Response(b"no items".to_vec())
+        )],
+        "the attempt with nothing to write is reported, the other waits for its items"
+    );
+    assert_eq!(
+        attempts.take_stream_frames(1),
+        vec![(attempt(CALL, 1), sent(1, b"a"))]
+    );
+    assert_eq!(due(&mut attempts), Vec::new(), "an item still waits");
+    assert_eq!(
+        attempts.take_stream_frames(1),
+        vec![(attempt(CALL, 1), sent(2, b"b"))]
+    );
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Response(Vec::new()))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_frames_come_one_attempt_at_a_time_in_attempt_order_within_the_room_given() {
+    let mut attempts = Attempts::new(Time::runtime());
+    for call in [OTHER_CALL, CALL] {
+        start_stream(
+            &mut attempts,
+            stream_invoked(call, 1, StreamKind::RequestStream, Some(b"r"), 3, 10),
+            request_streaming(WATCH, |_ctx, _request, out| async move {
+                out.send(b"x".to_vec()).await.expect("credit");
+                out.send(b"y".to_vec()).await.expect("credit");
+                tokio::task::yield_now().await;
+                Handled::Response(Vec::new())
+            }),
+        );
+    }
+    finishing(&mut attempts).await;
+    finishing(&mut attempts).await;
+
+    assert!(attempts.has_stream_backlog());
+    assert_eq!(
+        attempts.take_stream_frames(3),
+        vec![
+            (attempt(CALL, 1), sent(1, b"x")),
+            (attempt(CALL, 1), sent(2, b"y")),
+            (attempt(OTHER_CALL, 1), sent(1, b"x")),
+        ]
+    );
+    assert_eq!(
+        attempts.take_stream_frames(3),
+        vec![(attempt(OTHER_CALL, 1), sent(2, b"y"))]
+    );
+    assert!(!attempts.has_stream_backlog());
+}
+
+#[tokio::test(start_paused = true)]
+async fn frames_of_a_stream_for_an_attempt_nobody_runs_or_a_unary_one_change_nothing() {
+    let (logs, _guard) = captured();
+    let mut attempts = Attempts::new(Time::runtime());
+    started(&mut attempts, CALL, 1, echoing(CREATE));
+
+    attempts.stream_item(&attempt(OTHER_CALL, 1), 1, b"x".to_vec());
+    attempts.stream_credits(&attempt(CALL, 1), 1, 1);
+    attempts.stream_item(&attempt(CALL, 1), 1, b"x".to_vec());
+    attempts.stream_half_close(&attempt(CALL, 1), 1);
+
+    assert_eq!(attempts.take_stream_frames(10), Vec::new());
+    assert!(!attempts.has_stream_backlog());
+    assert_eq!(attempts.in_flight(), vec![attempt(CALL, 1)]);
+    assert!(
+        logs.text().contains("no stream"),
+        "the frames are logged as the ignored ones they are: {}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_grant_of_the_caller_lets_a_waiting_handler_send() {
+    let mut attempts = Attempts::new(Time::runtime());
+    start_stream(
+        &mut attempts,
+        stream_invoked(CALL, 1, StreamKind::RequestStream, Some(b"r"), 0, 0),
+        request_streaming(WATCH, |_ctx, _request, out| async move {
+            out.send(b"granted".to_vec()).await.expect("credit comes");
+            Handled::Response(Vec::new())
+        }),
+    );
+    nothing_finishes(&mut attempts).await;
+    assert_eq!(attempts.take_stream_frames(10), Vec::new());
+
+    attempts.stream_credits(&attempt(CALL, 1), 1, 7);
+    finishing(&mut attempts).await;
+
+    assert_eq!(
+        attempts.take_stream_frames(10),
+        vec![(attempt(CALL, 1), sent(1, b"granted"))]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn aborting_the_streams_stops_their_handlers_forgets_their_attempts_and_leaves_the_unary_ones()
+ {
+    let release = Arc::new(Notify::new());
+    let mut attempts = Attempts::new(Time::runtime());
+    start_stream(
+        &mut attempts,
+        stream_invoked(CALL, 1, StreamKind::Channel, None, 4, 100),
+        channelling(CHAT, |ctx, _items, out| async move {
+            let why = ctx.cancelled().await;
+            let sent = out.send(b"too late".to_vec()).await;
+            Handled::Response(format!("{why}; {sent:?}").into_bytes())
+        }),
+    );
+    start_stream(
+        &mut attempts,
+        stream_invoked(OTHER_CALL, 1, StreamKind::Channel, Some(b"queued"), 4, 100),
+        shouting(CHAT),
+    );
+    started(
+        &mut attempts,
+        "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e75",
+        1,
+        waiting_for(&release),
+    );
+    tokio::task::yield_now().await;
+
+    attempts.abort_streams();
+
+    assert_eq!(
+        attempts.in_flight(),
+        vec![attempt("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e75", 1)],
+        "only the unary attempt is still held"
+    );
+    assert_eq!(
+        attempts.take_stream_frames(10),
+        Vec::new(),
+        "what was queued is discarded"
+    );
+    assert!(!attempts.has_stream_backlog());
+    release.notify_one();
+    let finished = finishing(&mut attempts).await;
+    assert_eq!(
+        finished,
+        Some(attempt("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e75", 1)),
+        "the handlers of the streams finish into nothing; the unary one is reported"
+    );
+    assert_eq!(
+        due(&mut attempts),
+        vec![(
+            attempt("c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e75", 1),
+            Reported::Response(b"the request".to_vec())
+        )]
+    );
+    assert_eq!(attempts.take_stream_frames(10), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_handler_of_an_aborted_stream_is_told_the_session_was_lost_and_cannot_write() {
+    let told = Arc::new(Mutex::new(None));
+    let record = Arc::clone(&told);
+    let mut attempts = Attempts::new(Time::runtime());
+    start_stream(
+        &mut attempts,
+        stream_invoked(CALL, 1, StreamKind::Channel, None, 4, 100),
+        channelling(CHAT, move |ctx, mut items, out| {
+            let record = Arc::clone(&record);
+            async move {
+                let why = ctx.cancelled().await;
+                let read = items.next().await;
+                let sent = out.send(b"x".to_vec()).await;
+                *record.lock().expect("the test's own record") = Some((why, read, sent));
+                Handled::Response(Vec::new())
+            }
+        }),
+    );
+    tokio::task::yield_now().await;
+
+    attempts.abort_streams();
+    within_real_time("the handler to finish", async {
+        while told.lock().expect("the test's own record").is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+
+    let (why, read, sent) = told
+        .lock()
+        .expect("the test's own record")
+        .take()
+        .expect("the handler recorded");
+    assert_eq!(why, Cancelled::SessionLost);
+    assert_eq!(
+        read,
+        Some(Err(crate::responder::stream::IncomingError::Stopped(
+            Cancelled::SessionLost
+        )))
+    );
+    assert_eq!(
+        sent,
+        Err(crate::responder::stream::SendError::Stopped(
+            Cancelled::SessionLost
+        ))
+    );
+    assert_eq!(attempts.take_stream_frames(10), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_stream_counts_as_the_node_asking_for_the_stop_so_a_held_cancellation_is_released()
+ {
+    let mut attempts = Attempts::new(Time::runtime());
+    let mut late = stream_invoked(CALL, 1, StreamKind::Channel, None, 1, 1);
+    late.details.deadline = at(NOW - 1);
+    late.time_left = Some(Duration::ZERO);
+    start_stream(
+        &mut attempts,
+        late,
+        channelling(CHAT, |ctx, _items, _out| async move {
+            ctx.cancelled().await;
+            Handled::Cancelled
+        }),
+    );
+    nothing_finishes(&mut attempts).await;
+    assert_eq!(
+        due(&mut attempts),
+        Vec::new(),
+        "held: nothing asked for the stop"
+    );
+
+    attempts.stop(
+        &attempt(CALL, 1),
+        Cancelled::StreamEnded {
+            code: crate::codes::OutcomeCode::StreamInterrupted,
+            detail_code: String::new(),
+        },
+    );
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(attempt(CALL, 1), Reported::Cancelled)]
     );
 }

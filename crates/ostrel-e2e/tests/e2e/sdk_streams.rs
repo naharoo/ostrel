@@ -1,0 +1,161 @@
+//! The three streaming patterns through the Rust SDK on real nodes: the generated `FeedClient` of a caller on
+//! one node and the generated `FeedHandler` of a responder process on another, and what each side is told
+//! when the stream's Session or node is lost. What the responder's handlers do is read from the events the
+//! responder process says, never from time.
+
+use ostrel_e2e::wait::{GRACE, bounded};
+use ostrel_sdk::{CallError, OutcomeCode, Stream};
+use ostrel_testkit::example_contract::{Feed, FeedClient, pb};
+
+use std::time::Duration;
+
+use ostrel_backend::types::ExpiryKind;
+
+use crate::support::{
+    Test, cluster_serving_contracts, cluster_with, on_a_manual_clock,
+    with_tokens_out_of_reach_of_the_clock,
+};
+
+/// How long a node lets an attempt that was told to stop run on before it counts as gone.
+const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// A move of the clock past `STOP_GRACE` that stays inside the lease of a node (fifteen seconds).
+const PAST_THE_STOP_GRACE: Duration = Duration::from_secs(11);
+
+fn event(text: &str) -> pb::OrderEvent {
+    pb::OrderEvent {
+        order_id: "order".to_owned(),
+        status: text.to_owned(),
+    }
+}
+
+fn watch(items: &str) -> pb::CancelOrderRequest {
+    pb::CancelOrderRequest {
+        order_id: items.to_owned(),
+    }
+}
+
+async fn next<S: Stream + Unpin>(
+    stream: &mut S,
+) -> Result<Option<S::Item>, ostrel_e2e::wait::Stalled> {
+    bounded(
+        "the next item",
+        GRACE,
+        std::future::poll_fn(|cx| std::pin::Pin::new(&mut *stream).poll_next(cx)),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_pattern_completes_through_the_sdk_across_two_nodes() -> Test {
+    let cluster = cluster_serving_contracts(2).await?;
+    let responder = cluster.feed_responder(1, "feeders", 4)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let feed = FeedClient::new(&caller);
+
+    let mut events = feed.watch(watch("3")).await?;
+    let mut statuses = Vec::new();
+    while let Some(item) = next(&mut events).await? {
+        statuses.push(item?.status);
+    }
+    assert_eq!(statuses, ["0", "1", "2"]);
+
+    let (mut tx, response) = feed.sync().open().await?;
+    for number in 0..3 {
+        tx.send(event(&number.to_string())).await?;
+    }
+    tx.close()?;
+    assert_eq!(bounded("the response", GRACE, response).await??.events, 3);
+
+    let (mut tx, mut answers) = feed.chat().open().await?;
+    tx.send(event("one")).await?;
+    assert_eq!(next(&mut answers).await?.expect("an answer")?.status, "ONE");
+    tx.close()?;
+    assert!(next(&mut answers).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_responder_killed_mid_stream_ends_the_callers_stream_interrupted_and_it_is_not_recovered()
+-> Test {
+    let mut options = on_a_manual_clock(2);
+    options.timing.stop_grace = Some(STOP_GRACE);
+    let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
+    let mut responder = cluster.feed_responder(1, "feeders", 4)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let mut events = FeedClient::new(&caller).watch(watch("forever")).await?;
+    responder
+        .event("the handler starting", "started forever", GRACE)
+        .await?;
+    let session = cluster.session_serving(Feed::WATCH, "feeders").await?;
+
+    cluster
+        .kill_responder(&mut responder, None, &session)
+        .await?;
+    // The Session's end interrupts the stream, and the attempt nobody ends is given up at its stop grace.
+    cluster
+        .advance_clock_past_a_node_lease(PAST_THE_STOP_GRACE)
+        .await?;
+    cluster.until_reapers_passed(ExpiryKind::StopGrace).await?;
+    let ended = next(&mut events).await?.expect("the end of the call");
+
+    let Err(CallError::Ostrel(failure)) = ended else {
+        panic!("the stream ends with the outcome the node decided, got {ended:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::StreamInterrupted);
+    assert!(next(&mut events).await?.is_none(), "the stream stays ended");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_handler_of_a_stream_whose_node_died_is_told_its_session_was_lost() -> Test {
+    let mut cluster = cluster_serving_contracts(2).await?;
+    let responder = cluster.feed_responder(1, "feeders", 4)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let _events = FeedClient::new(&caller).watch(watch("forever")).await?;
+    responder
+        .event("the handler starting", "started forever", GRACE)
+        .await?;
+
+    cluster.nodes[1].kill().await?;
+
+    responder
+        .event(
+            "the handler being told the session was lost",
+            "stopped session-lost",
+            GRACE,
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_a_stream_tells_the_handler_it_was_requested_and_the_caller_cancelled() -> Test {
+    let cluster = cluster_serving_contracts(2).await?;
+    let responder = cluster.feed_responder(1, "feeders", 4)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let mut events = FeedClient::new(&caller).watch(watch("forever")).await?;
+    responder
+        .event("the handler starting", "started forever", GRACE)
+        .await?;
+
+    events.cancel("enough").await?;
+    let ended = next(&mut events).await?.expect("the end of the call");
+
+    let Err(CallError::Ostrel(failure)) = ended else {
+        panic!("the stream ends with the outcome of a cancel, got {ended:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::Cancelled);
+    responder
+        .event(
+            "the handler being told it was cancelled",
+            "stopped requested",
+            GRACE,
+        )
+        .await?;
+    Ok(())
+}

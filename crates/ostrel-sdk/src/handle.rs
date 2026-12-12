@@ -150,7 +150,7 @@ pub enum CancelError {
     Rpc(#[from] RpcFailed),
 }
 
-async fn cancel(
+pub(crate) async fn cancel(
     gateway: &Gateway,
     call: &AcceptedCall,
     reason: CancelReason,

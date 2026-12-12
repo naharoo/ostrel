@@ -464,8 +464,8 @@ fn a_failure_the_sdk_stood_in_for_names_what_interrupted_the_call() {
     );
     assert_eq!(
         chain(&failure).join(": "),
-        "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: a \
-         request-response call's stream carried an item"
+        "the call ended INTERNAL, executed UNKNOWN: the gateway broke the call protocol: the \
+         call's stream carried an item, which a call of its kind is never sent"
     );
 }
 
@@ -520,7 +520,7 @@ fn every_protocol_violation_of_a_call_stream_names_what_was_wrong() {
             ProtocolViolation::UnexpectedFrame {
                 frame: ServerFrameKind::Credits,
             },
-            "a request-response call's stream carried credits",
+            "the call's stream carried credits, which a call of its kind is never sent",
         ),
         (
             ProtocolViolation::BeforeAccepted {
@@ -531,6 +531,10 @@ fn every_protocol_violation_of_a_call_stream_names_what_was_wrong() {
         (
             ProtocolViolation::ProgressOutOfRange { percent: 101 },
             "the call reports progress of 101 percent, which is more than a hundred",
+        ),
+        (
+            ProtocolViolation::PayloadOnAStreamEnd,
+            "the final frame of a call that answers in items carries a payload",
         ),
         (
             ProtocolViolation::AcceptedTwice,
@@ -899,6 +903,26 @@ fn a_call_error_of_an_outcome_prints_the_failure_chain_once() {
             "the call ended INTERNAL, executed UNKNOWN".to_owned(),
             "the gateway broke the call protocol".to_owned(),
             "the gateway accepted the call twice".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_stream_that_broke_after_the_call_was_accepted_ends_it_interrupted_and_never_says_it_did_not_run()
+ {
+    let failure = Failure::interrupted(Interruption::StreamLost {
+        cause: StreamBroken::Closed,
+    });
+
+    assert_eq!(failure.code(), OutcomeCode::StreamInterrupted);
+    assert_eq!(failure.executed(), Executed::Unknown);
+    assert_eq!(failure.reject_reason(), RejectReason::Unspecified);
+    assert_eq!(
+        chain(&failure),
+        vec![
+            "the call ended STREAM_INTERRUPTED, executed UNKNOWN".to_owned(),
+            "the call's stream broke, and a streaming call is never recovered".to_owned(),
+            "the gateway closed the call's stream without a final frame".to_owned(),
         ]
     );
 }

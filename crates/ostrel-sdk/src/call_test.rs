@@ -427,3 +427,28 @@ fn a_call_is_keyed_only_by_the_contracts_statement_that_the_op_deduplicates_on_i
     assert!(create().generating_a_missing_key().is_keyed());
     assert!(create().keyed_by_its_request().is_keyed());
 }
+
+#[test]
+fn an_opening_call_carries_no_payload_while_one_with_an_empty_request_carries_an_empty_one() {
+    assert_eq!(Call::opening(op()).header().payload, None);
+    assert_eq!(
+        Call::of(op(), Vec::new()).header().payload,
+        Some(Vec::new()),
+        "an empty request is a payload of no bytes, which a stream-request reads as an empty first item"
+    );
+}
+
+#[test]
+fn a_first_item_is_the_payload_of_the_header_whatever_it_holds() {
+    assert_eq!(
+        Call::opening(op())
+            .first_item(b"first".to_vec())
+            .header()
+            .payload,
+        Some(b"first".to_vec())
+    );
+    assert_eq!(
+        Call::opening(op()).first_item(Vec::new()).header().payload,
+        Some(Vec::new())
+    );
+}

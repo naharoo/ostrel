@@ -35,6 +35,10 @@ pub fn accepted(admitted: &AdmittedCall, keepalive_interval: Duration) -> Invoke
         effective_max_attempts: admitted.effective_max_attempts,
         effective_wait_for_responder: Some(wire_duration(admitted.effective_wait_for_responder)),
         keepalive_interval: Some(wire_duration(keepalive_interval)),
+        up_credits: admitted
+            .up_window
+            .map_or(0, |window| u32::try_from(window.items).unwrap_or(u32::MAX)),
+        up_credit_bytes: admitted.up_window.map_or(0, |window| window.bytes),
     }))
 }
 

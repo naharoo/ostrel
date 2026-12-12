@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, CallId};
 use tokio::sync::{Notify, watch};
 
+use crate::codes::OutcomeCode;
 use crate::responder::attributes::Attributes;
 use crate::responder::handler_error::HandlerError;
 
@@ -99,6 +100,15 @@ pub enum Cancelled {
     Gone,
     /// The responder is shutting down and waited as long as it was told to.
     DrainTimeout,
+    /// The node ended the stream of the call, which no cancel it sent says: an idle timeout, an interruption
+    /// or a limit the stream broke.
+    StreamEnded {
+        code: OutcomeCode,
+        detail_code: String,
+    },
+    /// The Session that carried the stream was lost. A stream is never resumed, so the handler's channels are
+    /// closed and its result is never sent.
+    SessionLost,
 }
 
 impl fmt::Display for Cancelled {
@@ -111,6 +121,17 @@ impl fmt::Display for Cancelled {
             Self::DeadlinePassed => f.write_str("the attempt's deadline passed"),
             Self::Gone => f.write_str("the attempt has ended on the node"),
             Self::DrainTimeout => f.write_str("the responder's drain timeout passed"),
+            Self::StreamEnded { code, detail_code } if detail_code.is_empty() => {
+                write!(f, "the node ended the stream: {}", code.as_str_name())
+            }
+            Self::StreamEnded { code, detail_code } => {
+                write!(
+                    f,
+                    "the node ended the stream: {} ({detail_code})",
+                    code.as_str_name()
+                )
+            }
+            Self::SessionLost => f.write_str("the session that carried the stream was lost"),
         }
     }
 }

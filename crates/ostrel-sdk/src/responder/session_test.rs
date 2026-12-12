@@ -10,20 +10,24 @@ use tokio::sync::Semaphore;
 use tokio::time::{Instant, advance};
 use tonic::Status;
 
+use super::Link;
 use crate::client::{SDK_NAME, SDK_VERSION};
 use crate::codes::RejectReason;
 use crate::responder::ctx::Cancelled;
+use crate::responder::frames;
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::{DeclaredReply, Handled, Handler};
 use crate::responder::serve::{Serve, ServeError};
 use crate::responder::test_support::{
-    BILLING_CONTENT_HASH, BILLING_DESCRIPTOR_SET, CALL, CONTENT_HASH, CREATE, DEADLINE,
+    BILLING_CONTENT_HASH, BILLING_DESCRIPTOR_SET, CALL, CHAT, CONTENT_HASH, CREATE, DEADLINE,
     DESCRIPTOR_SET, FakeNode, HEARTBEAT_INTERVAL, ISSUE, OTHER_CALL, REG, REG_BILLING, SESSION,
-    TRACK, attempt, billing_handlers, cancel, cancel_requested_state, captured, client_of, drained,
-    echoing, go_away, gone_state, handler, handlers, heartbeat_ack, invocation, invocation_frame,
-    invocation_through, invocation_with_time_left, issued, issuing_tokens, registered,
-    registered_as, result_ack, running, running_state, serving, settled, tokens_that_answer,
-    tokens_that_stop_answering_after, welcome, welcome_listing_drain_ack, wire_attempt,
+    SYNC, TRACK, WATCH, attempt, billing_handlers, caller_credits, caller_half_close, caller_item,
+    cancel, cancel_requested_state, captured, channelling, client_of, drained, echoing, go_away,
+    gone_state, handler, handlers, heartbeat_ack, invocation, invocation_frame, invocation_through,
+    invocation_with_time_left, issued, issuing_tokens, registered, registered_as,
+    request_streaming, result_ack, running, running_state, serving, settled, shouting, stream_end,
+    stream_invocation, stream_requesting, tokens_that_answer, tokens_that_stop_answering_after,
+    welcome, welcome_listing_drain_ack, wire_attempt,
 };
 use crate::test_support::{NOW, at, within_real_time};
 use crate::token::TokenError;
@@ -76,7 +80,8 @@ async fn a_responder_opens_its_session_with_a_hello_that_names_the_sdk_and_carri
             capabilities: vec![
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
-                "resume".to_owned()
+                "resume".to_owned(),
+                "streams".to_owned()
             ],
             resume: None,
         }
@@ -1277,22 +1282,27 @@ async fn a_registered_session_that_the_node_never_answers_is_a_session_the_respo
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_frame_of_a_stream_ends_a_responder_of_unary_ops() {
+async fn the_frames_of_a_stream_for_an_attempt_the_responder_does_not_run_are_ignored_and_the_session_goes_on()
+ {
     let node = FakeNode::new();
     let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
     let mut session = node.session().await;
     session.established().await;
 
-    session
-        .send(server::Frame::Item(wire::SessionItem::default()))
-        .await;
+    for frame in [
+        caller_item(CALL, 1, 1, b"x"),
+        caller_credits(CALL, 1, 1, 1),
+        caller_half_close(CALL, 1, 1),
+        stream_end(CALL, 1, wire::OutcomeCode::StreamInterrupted, ""),
+    ] {
+        session.send(frame).await;
+    }
+    session.send(invocation(CALL, 2, CREATE, b"after")).await;
+    let (before, result) = until_a_result(&mut session).await;
 
-    assert_eq!(
-        running.ended().await,
-        Err(ServeError::Violated(SessionViolation::UnexpectedFrame {
-            frame: "an item"
-        }))
-    );
+    assert_eq!(payload_of(&result), b"after");
+    assert_eq!(before, Vec::<client::Frame>::new());
+    assert!(running.is_serving());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1807,7 +1817,8 @@ async fn one_registration_writes_these_frames_in_this_order_from_its_hello_to_it
                 capabilities: vec![
                     "drain_ack".to_owned(),
                     "progress".to_owned(),
-                    "resume".to_owned()
+                    "resume".to_owned(),
+                    "streams".to_owned()
                 ],
                 resume: None,
             }),
@@ -3927,4 +3938,444 @@ mod on_a_time_source {
         assert_eq!(session.hello().await.protocol, "ostrel.gateway.v1");
         assert_eq!(node.tokens().len(), 2);
     }
+}
+
+// ---- streams
+
+/// The most frames a test of a stream reads for a result before it gives up and fails.
+const FRAMES_BEFORE_A_RESULT: usize = 200;
+
+/// Everything the sdk writes, answering heartbeats on the way, until the result of an attempt.
+async fn until_a_result(
+    session: &mut crate::responder::test_support::NodeSession,
+) -> (Vec<client::Frame>, wire::Result) {
+    let mut before = Vec::new();
+    for _ in 0..FRAMES_BEFORE_A_RESULT {
+        match session.frame_acking_heartbeats().await {
+            client::Frame::Result(result) => return (before, result),
+            other @ (client::Frame::Hello(_)
+            | client::Frame::Register(_)
+            | client::Frame::Deregister(_)
+            | client::Frame::Grant(_)
+            | client::Frame::Heartbeat(_)
+            | client::Frame::Item(_)
+            | client::Frame::StreamCredits(_)
+            | client::Frame::HalfClose(_)
+            | client::Frame::Reauth(_)
+            | client::Frame::Drain(_)) => before.push(other),
+        }
+    }
+    panic!("no result came in {FRAMES_BEFORE_A_RESULT} frames: {before:?}");
+}
+
+fn written_item(call: &str, seq: u64, payload: &[u8]) -> client::Frame {
+    client::Frame::Item(wire::SessionItem {
+        r#ref: Some(wire_attempt(&attempt(call, 1))),
+        seq,
+        payload: payload.to_vec(),
+    })
+}
+
+/// What the caller was granted in all by the frames, in items and bytes.
+fn grants_of(frames: &[client::Frame]) -> (u32, u64) {
+    frames
+        .iter()
+        .filter_map(|frame| match frame {
+            client::Frame::StreamCredits(credits) => Some((credits.items, credits.bytes)),
+            client::Frame::Hello(_)
+            | client::Frame::Register(_)
+            | client::Frame::Deregister(_)
+            | client::Frame::Grant(_)
+            | client::Frame::Heartbeat(_)
+            | client::Frame::Result(_)
+            | client::Frame::Item(_)
+            | client::Frame::HalfClose(_)
+            | client::Frame::Reauth(_)
+            | client::Frame::Drain(_) => None,
+        })
+        .fold((0, 0), |(items, bytes), (more, more_bytes)| {
+            (items + more, bytes + more_bytes)
+        })
+}
+
+fn items_of(frames: &[client::Frame]) -> Vec<client::Frame> {
+    frames
+        .iter()
+        .filter(|frame| matches!(frame, client::Frame::Item(_)))
+        .cloned()
+        .collect()
+}
+
+fn channel_call(call: &str, first: Option<&[u8]>) -> server::Frame {
+    stream_invocation(call, 1, CHAT, wire::ExchangePattern::Channel, first, 4, 100)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_is_served_item_by_item_and_its_result_follows_the_last_item() {
+    let node = FakeNode::new();
+    let _running = running(serving(&node, handlers(vec![shouting(CHAT)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session.send(channel_call(CALL, Some(b"first"))).await;
+    session.send(caller_item(CALL, 1, 2, b"second")).await;
+    session.send(caller_half_close(CALL, 1, 3)).await;
+    let (before, result) = until_a_result(&mut session).await;
+
+    assert_eq!(
+        items_of(&before),
+        vec![
+            written_item(CALL, 1, b"FIRST"),
+            written_item(CALL, 2, b"SECOND")
+        ]
+    );
+    assert_eq!(
+        grants_of(&before),
+        (2, 11),
+        "one item and its bytes per item taken"
+    );
+    assert_eq!(result.result, Some(Answer::Payload(Vec::new())));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_stream_writes_an_item_only_while_the_caller_has_granted_credit() {
+    let node = FakeNode::new();
+    let streaming = request_streaming(WATCH, |_ctx, request, out| async move {
+        out.send(request).await.expect("one credit");
+        out.send(b"second".to_vec()).await.expect("credit comes");
+        Handled::Response(Vec::new())
+    });
+    let _running = running(serving(&node, handlers(vec![streaming])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(stream_invocation(
+            CALL,
+            1,
+            WATCH,
+            wire::ExchangePattern::RequestStream,
+            Some(b"first"),
+            1,
+            10,
+        ))
+        .await;
+    let first = session.frame().await.expect("a frame");
+    let after = session.frame().await.expect("a frame");
+    session.send(heartbeat_ack(vec![])).await;
+    session.send(caller_credits(CALL, 1, 1, 6)).await;
+    let (before, result) = until_a_result(&mut session).await;
+
+    assert_eq!(first, written_item(CALL, 1, b"first"));
+    assert!(
+        matches!(after, client::Frame::Heartbeat(_)),
+        "the second item was not written before the credit came, the next frame is a heartbeat: {after:?}"
+    );
+    assert_eq!(before, vec![written_item(CALL, 2, b"second")]);
+    assert_eq!(result.result, Some(Answer::Payload(Vec::new())));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_request_reads_the_items_until_the_half_close_and_answers_once() {
+    let node = FakeNode::new();
+    let uploading = stream_requesting(SYNC, |_ctx, mut items| async move {
+        let mut total = 0;
+        while let Some(read) = items.next().await {
+            match read {
+                Ok(item) => total += item.len(),
+                Err(error) => return Handled::Response(error.to_string().into_bytes()),
+            }
+        }
+        Handled::Response(total.to_string().into_bytes())
+    });
+    let _running = running(serving(&node, handlers(vec![uploading])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(stream_invocation(
+            CALL,
+            1,
+            SYNC,
+            wire::ExchangePattern::StreamRequest,
+            None,
+            0,
+            0,
+        ))
+        .await;
+    session.send(caller_item(CALL, 1, 1, b"abc")).await;
+    session.send(caller_item(CALL, 1, 2, b"de")).await;
+    session.send(caller_half_close(CALL, 1, 3)).await;
+    let (before, result) = until_a_result(&mut session).await;
+
+    assert_eq!(items_of(&before), Vec::<client::Frame>::new());
+    assert_eq!(grants_of(&before), (2, 5));
+    assert_eq!(result.result, Some(Answer::Payload(b"5".to_vec())));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_stream_stops_the_handler_with_the_outcome_the_node_gave() {
+    let node = FakeNode::new();
+    let waiting = channelling(CHAT, |ctx, _items, _out| async move {
+        Handled::Response(ctx.cancelled().await.to_string().into_bytes())
+    });
+    let _running = running(serving(&node, handlers(vec![waiting])));
+    let mut session = node.session().await;
+    session.established().await;
+    session.send(channel_call(CALL, None)).await;
+    settled().await;
+
+    session
+        .send(stream_end(
+            CALL,
+            1,
+            wire::OutcomeCode::DeadlineExceeded,
+            "IDLE_TIMEOUT",
+        ))
+        .await;
+    let (_before, result) = until_a_result(&mut session).await;
+
+    assert_eq!(
+        payload_of(&result),
+        b"the node ended the stream: DEADLINE_EXCEEDED (IDLE_TIMEOUT)"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_was_lost_stops_the_streams_it_carried_and_never_speaks_of_them_again() {
+    let node = FakeNode::new();
+    let gate = Arc::new(Semaphore::new(0));
+    let told = Arc::new(std::sync::Mutex::new(None));
+    let record = Arc::clone(&told);
+    let channel = channelling(CHAT, move |ctx, mut items, out| {
+        let record = Arc::clone(&record);
+        async move {
+            let why = ctx.cancelled().await;
+            let read = items.next().await;
+            let sent = out.send(b"too late".to_vec()).await;
+            *record.lock().expect("the test's own record") = Some((why, read, sent));
+            Handled::Response(Vec::new())
+        }
+    });
+    let _running = running(serving(&node, handlers(vec![gated(&gate), channel])));
+    let mut first = node.session().await;
+    first.established().await;
+    first.send(invocation(CALL, 1, CREATE, b"one")).await;
+    first.send(channel_call(OTHER_CALL, Some(b"queued"))).await;
+    settled().await;
+
+    first.fail(Status::unavailable("the node died")).await;
+    let mut second = node.session().await;
+    let hello = second.hello().await;
+    second.send(server::Frame::Welcome(welcome())).await;
+    second.send(registered("registration")).await;
+    gate.add_permits(1);
+    let (before, result) = until_a_result(&mut second).await;
+
+    let in_flight: Vec<_> = hello
+        .resume
+        .expect("the responder asks to resume")
+        .in_flight;
+    assert_eq!(
+        in_flight,
+        vec![wire_attempt(&attempt(CALL, 1))],
+        "no stream is resumed"
+    );
+    let (why, read, sent) = told
+        .lock()
+        .expect("the test's own record")
+        .take()
+        .expect("the handler of the stream ended");
+    assert_eq!(why, Cancelled::SessionLost);
+    assert!(matches!(
+        read,
+        Some(Err(crate::responder::stream::IncomingError::Stopped(
+            Cancelled::SessionLost
+        )))
+    ));
+    assert_eq!(
+        sent,
+        Err(crate::responder::stream::SendError::Stopped(
+            Cancelled::SessionLost
+        ))
+    );
+    assert_eq!(payload_of(&result), b"one");
+    assert_eq!(result.r#ref, Some(wire_attempt(&attempt(CALL, 1))));
+    assert!(
+        before.iter().all(|frame| matches!(
+            frame,
+            client::Frame::Register(_) | client::Frame::Grant(_) | client::Frame::Heartbeat(_)
+        )),
+        "nothing of the stream reached the new session: {before:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_of_another_pattern_than_its_handler_serves_fails_that_attempt_and_leaves_the_session_open()
+ {
+    let node = FakeNode::new();
+    let running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(stream_invocation(
+            CALL,
+            1,
+            CREATE,
+            wire::ExchangePattern::Channel,
+            None,
+            1,
+            1,
+        ))
+        .await;
+    let (_before, result) = until_a_result(&mut session).await;
+
+    assert_eq!(
+        failure_of(&result),
+        &wire::Failure {
+            detail: "the handler of the op serves another exchange pattern than the invocation"
+                .to_owned(),
+            detail_code: String::new()
+        }
+    );
+    assert!(running.is_serving());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_of_a_request_stream_with_no_request_fails_that_attempt() {
+    let node = FakeNode::new();
+    let streaming = request_streaming(WATCH, |_ctx, _request, _out| async move {
+        Handled::Response(Vec::new())
+    });
+    let running = running(serving(&node, handlers(vec![streaming])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(stream_invocation(
+            CALL,
+            1,
+            WATCH,
+            wire::ExchangePattern::RequestStream,
+            None,
+            1,
+            1,
+        ))
+        .await;
+    let (_before, result) = until_a_result(&mut session).await;
+
+    assert_eq!(
+        failure_of(&result).detail,
+        "the responder cannot read the invocation"
+    );
+    assert!(running.is_serving());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sender_faster_than_the_connection_never_stalls_the_session_and_nothing_waits_for_a_heartbeat()
+ {
+    let node = FakeNode::with_room(16);
+    let streaming = request_streaming(WATCH, |_ctx, _request, out| async move {
+        for number in 0..40_u8 {
+            out.send(vec![number])
+                .await
+                .expect("credit for all of them");
+        }
+        Handled::Response(Vec::new())
+    });
+    let running = running(serving(&node, handlers(vec![streaming])));
+    let mut session = node.session().await;
+    session.established().await;
+
+    session
+        .send(stream_invocation(
+            CALL,
+            1,
+            WATCH,
+            wire::ExchangePattern::RequestStream,
+            Some(b"r"),
+            40,
+            1000,
+        ))
+        .await;
+    let mut written = Vec::new();
+    for _ in 0..41 {
+        written.push(session.frame().await.expect("a frame"));
+    }
+
+    let mut expected: Vec<client::Frame> = (0..40_u8)
+        .map(|number| written_item(CALL, u64::from(number) + 1, &[number]))
+        .collect();
+    expected.push(client::Frame::Result(wire::Result {
+        r#ref: Some(wire_attempt(&attempt(CALL, 1))),
+        result: Some(Answer::Payload(Vec::new())),
+    }));
+    assert_eq!(
+        written, expected,
+        "every item and then the result, with no heartbeat between: a stream waits for the connection, not for the next beat"
+    );
+    assert!(
+        running.is_serving(),
+        "the session was never ended as stalled"
+    );
+}
+
+fn link_of(room: usize) -> (Link, tokio::sync::mpsc::Receiver<wire::SessionClientFrame>) {
+    let (outgoing, received) = tokio::sync::mpsc::channel(room);
+    (Link { outgoing }, received)
+}
+
+fn a_frame() -> wire::SessionClientFrame {
+    frames::heartbeat(&[])
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_may_use_all_but_an_eighth_of_the_connection_so_results_and_beats_keep_their_room()
+{
+    let (link, mut received) = link_of(16);
+    assert_eq!(link.room_for_streams(), 14);
+    for _ in 0..10 {
+        link.send(a_frame()).expect("room");
+    }
+    assert_eq!(link.room_for_streams(), 4);
+    for _ in 0..4 {
+        link.send(a_frame()).expect("room");
+    }
+    assert_eq!(link.room_for_streams(), 0);
+    received.recv().await.expect("a frame");
+    assert_eq!(
+        link.room_for_streams(),
+        1,
+        "three are free and two are reserved"
+    );
+    received.recv().await.expect("a frame");
+    received.recv().await.expect("a frame");
+    assert_eq!(link.room_for_streams(), 3);
+    let (small, _received) = link_of(4);
+    assert_eq!(
+        small.room_for_streams(),
+        4,
+        "a connection of four reserves nothing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn more_room_for_streams_is_there_once_the_connection_took_enough_and_not_before() {
+    let (link, mut received) = link_of(16);
+    for _ in 0..14 {
+        link.send(a_frame()).expect("room");
+    }
+    let mut more = std::pin::pin!(link.more_room());
+    let waiting =
+        std::future::poll_fn(|context| std::task::Poll::Ready(more.as_mut().poll(context))).await;
+    assert_eq!(
+        waiting,
+        std::task::Poll::Pending,
+        "two are free, three are wanted"
+    );
+
+    received.recv().await.expect("a frame");
+
+    within_real_time("room", more).await;
 }

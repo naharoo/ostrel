@@ -11,6 +11,7 @@ mod registrations;
 mod reported;
 pub mod serve;
 pub(crate) mod session;
+pub mod stream;
 
 #[cfg(test)]
 pub(crate) mod test_support;

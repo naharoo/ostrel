@@ -46,6 +46,8 @@ mod resubmission;
 mod rpc_code;
 mod runtime_range;
 pub mod snapshot;
+mod stream_credit;
+mod streaming;
 pub mod time;
 pub mod token;
 mod transport;
@@ -82,9 +84,13 @@ pub use crate::responder::handlers::{
 pub use crate::responder::labels::{InstanceLabels, InstanceLabelsError};
 pub use crate::responder::registration::RegistrationError;
 pub use crate::responder::serve::{Ready, Serve, ServeError};
+pub use crate::responder::stream::{
+    Incoming, IncomingError, RawIncoming, RawSender, Sender, StreamKind,
+};
 pub use crate::rpc_code::RpcCode;
 pub use crate::runtime_range::require_runtime;
 pub use crate::snapshot::{CallSnapshot, CallState};
+pub use crate::streaming::{ItemSender, ItemStream, ResponseWait, SendError, StreamEnded};
 pub use crate::time::{Moment, Sleep, Time, TimeSource, Wait};
 pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;

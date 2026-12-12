@@ -1728,3 +1728,251 @@ service Orders {
 
     assert!(generate(&contract, &rust_parameters()).is_ok());
 }
+
+// ---- streaming ops
+
+const STREAMS: &str = r#"
+message Item { string id = 1; }
+message Done {}
+message Fault {}
+service Feed {
+  rpc Watch(Item) returns (stream Item) {
+    option (ostrel.op) = { errors: ["acme.orders.v1.Fault"] };
+  }
+  rpc Sync(stream Item) returns (Done);
+  rpc Chat(stream Item) returns (stream Item);
+}
+"#;
+
+#[test]
+fn a_request_stream_call_is_made_from_its_request_and_awaited_for_its_stream() {
+    let stub = orders_stub(STREAMS);
+
+    assert_declares(
+        &stub,
+        "    pub fn watch(&self, request: crate::pb::Item) -> FeedWatchCall {\n        FeedWatchCall {\n            ostrel: self.ostrel.clone(),\n            op: self.watch.clone(),\n            request,\n            options: CallOptions::default(),\n        }\n    }",
+    );
+    assert_declares(
+        &stub,
+        "impl IntoFuture for FeedWatchCall {\n    type Output = Result<FeedWatchStream, CallError<FeedWatchError>>;",
+    );
+    assert_declares(
+        &stub,
+        "let call = Call::of(self.op, self.request.encode_to_vec())",
+    );
+    assert_declares(&stub, "match self.ostrel.request_stream(call).await {");
+    assert_declares(&stub, "Ok(inner) => Ok(FeedWatchStream { inner }),");
+}
+
+#[test]
+fn a_stream_request_and_a_channel_call_open_a_sender_and_what_answers_it() {
+    let stub = orders_stub(STREAMS);
+
+    assert_declares(&stub, "    pub fn sync(&self) -> FeedSyncCall {");
+    assert_declares(&stub, "    pub fn chat(&self) -> FeedChatCall {");
+    assert_declares(
+        &stub,
+        "    pub async fn open(\n        self,\n    ) -> Result<(FeedSyncSender, FeedSyncResponse), CallError<FeedSyncError>> {",
+    );
+    assert_declares(
+        &stub,
+        "    pub async fn open(self) -> Result<(FeedChatSender, FeedChatStream), CallError<FeedChatError>> {",
+    );
+    assert_declares(&stub, "let mut call = Call::opening(self.op)");
+    assert_declares(&stub, "call = call.first_item(first.encode_to_vec());");
+    assert_declares(&stub, "match self.ostrel.stream_request(call).await {");
+    assert_declares(&stub, "match self.ostrel.channel(call).await {");
+    assert_declares(
+        &stub,
+        "    pub fn first(mut self, item: crate::pb::Item) -> Self {",
+    );
+}
+
+#[test]
+fn a_streaming_call_has_the_options_of_every_call_and_no_handle_attachment_progress_or_key() {
+    let stub = orders_stub(STREAMS);
+
+    assert_declares(
+        &stub,
+        "impl FeedWatchCall {\n    /// The end user the call is made for.",
+    );
+    assert_declares(
+        &stub,
+        "pub fn timeout(mut self, timeout: std::time::Duration) -> Self {",
+    );
+    assert_declares(
+        &stub,
+        "pub fn metadata(mut self, name: &str, value: &str) -> Self {",
+    );
+    for absent in [
+        "attach_watch",
+        "attach_sync",
+        "attach_chat",
+        "FeedWatchHandle",
+        "FeedWatchAttachment",
+        "pub async fn start",
+        "fn prepared",
+        "pub fn idempotency_key",
+    ] {
+        assert_does_not_declare(&stub, absent);
+    }
+    let on_progress = stub.matches("pub fn on_progress").count();
+    assert_eq!(on_progress, 0, "a stream reports no progress");
+}
+
+#[test]
+fn what_a_streaming_call_answers_is_typed_and_ends_as_the_op_declares() {
+    let stub = orders_stub(STREAMS);
+
+    assert_declares(
+        &stub,
+        "impl ostrel_sdk::Stream for FeedWatchStream {\n    type Item = Result<crate::pb::Item, CallError<FeedWatchError>>;",
+    );
+    assert_declares(
+        &stub,
+        "pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {",
+    );
+    assert_declares(&stub, "streamed(item, feed_watch_error)");
+    assert_declares(
+        &stub,
+        "impl Future for FeedSyncResponse {\n    type Output = Result<crate::pb::Done, CallError<FeedSyncError>>;",
+    );
+    assert_declares(&stub, "completed(completion, feed_sync_error)");
+    assert_declares(
+        &stub,
+        "    pub async fn send(&mut self, item: crate::pb::Item) -> Result<(), ostrel_sdk::SendError> {\n        self.inner.send(item.encode_to_vec()).await\n    }",
+    );
+    assert_declares(
+        &stub,
+        "    pub fn close(&mut self) -> Result<(), ostrel_sdk::SendError> {\n        self.inner.close()\n    }",
+    );
+    assert_declares(&stub, "fn streamed<R, E>(");
+}
+
+#[test]
+fn a_stub_with_no_stream_declares_no_stream_helper() {
+    assert_does_not_declare(&orders_stub(ONE_OP), "fn streamed");
+}
+
+#[test]
+fn the_handler_of_each_streaming_pattern_has_the_signature_of_its_pattern() {
+    let stub = orders_stub(STREAMS);
+
+    assert_declares(
+        &stub,
+        "    fn watch(\n        &self,\n        ctx: Ctx,\n        request: crate::pb::Item,\n        out: ostrel_sdk::Sender<crate::pb::Item>,\n    ) -> impl Future<Output = Result<(), HandlerError<FeedWatchError>>> + Send;",
+    );
+    assert_declares(
+        &stub,
+        "    fn sync(\n        &self,\n        ctx: Ctx,\n        items: ostrel_sdk::Incoming<crate::pb::Item>,\n    ) -> impl Future<Output = Result<crate::pb::Done, HandlerError<FeedSyncError>>> + Send;",
+    );
+    assert_declares(
+        &stub,
+        "    fn chat(\n        &self,\n        ctx: Ctx,\n        items: ostrel_sdk::Incoming<crate::pb::Item>,\n        out: ostrel_sdk::Sender<crate::pb::Item>,\n    ) -> impl Future<Output = Result<(), HandlerError<FeedChatError>>> + Send;",
+    );
+}
+
+#[test]
+fn the_handlers_of_a_service_serve_each_streaming_op_by_its_pattern() {
+    let stub = orders_stub(STREAMS);
+
+    assert_declares(
+        &stub,
+        "Handler::for_request_stream(ostrel_sdk::op_id!(\"acme.orders.v1.Feed/Watch\"), {\n                    let handler = Arc::clone(&handler);\n                    move |ctx, request, out| {\n                        feed_watch_dispatch(Arc::clone(&handler), ctx, request, out)\n                    }",
+    );
+    assert_declares(
+        &stub,
+        "Handler::for_stream_request(ostrel_sdk::op_id!(\"acme.orders.v1.Feed/Sync\"), {",
+    );
+    assert_declares(
+        &stub,
+        "move |ctx, items| feed_sync_dispatch(Arc::clone(&handler), ctx, items)",
+    );
+    assert_declares(
+        &stub,
+        "Handler::for_channel(ostrel_sdk::op_id!(\"acme.orders.v1.Feed/Chat\"), {",
+    );
+    assert_declares(
+        &stub,
+        "move |ctx, items, out| feed_chat_dispatch(Arc::clone(&handler), ctx, items, out)",
+    );
+}
+
+#[test]
+fn a_dispatcher_decodes_what_the_runtime_hands_it_and_encodes_what_the_handler_answers() {
+    let stub = orders_stub(STREAMS);
+
+    assert_declares(
+        &stub,
+        "fn feed_watch_dispatch<H: FeedHandler>(\n    handler: Arc<H>,\n    ctx: Ctx,\n    payload: Vec<u8>,\n    out: ostrel_sdk::RawSender,\n) -> Pin<Box<dyn Future<Output = Handled> + Send>> {",
+    );
+    assert_declares(
+        &stub,
+        "let out = out.encoding(|item: &crate::pb::Item| item.encode_to_vec());",
+    );
+    assert_declares(
+        &stub,
+        "match handler.watch(ctx, request, out).await {\n            Ok(()) => Handled::Response(Vec::new()),",
+    );
+    assert_declares(
+        &stub,
+        "fn feed_sync_dispatch<H: FeedHandler>(\n    handler: Arc<H>,\n    ctx: Ctx,\n    items: ostrel_sdk::RawIncoming,\n)",
+    );
+    assert_declares(
+        &stub,
+        "let items = items.decoding(|bytes| {\n            crate::pb::Item::decode(bytes).map_err(|source| source.to_string())\n        });",
+    );
+    assert_declares(
+        &stub,
+        "match handler.sync(ctx, items).await {\n            Ok(response) => Handled::Response(response.encode_to_vec()),",
+    );
+    assert_declares(
+        &stub,
+        "match handler.chat(ctx, items, out).await {\n            Ok(()) => Handled::Response(Vec::new()),",
+    );
+}
+
+#[test]
+fn a_unary_stub_does_not_change_when_a_contract_gains_streams_beside_it() {
+    let alone = orders_stub(ONE_OP);
+
+    assert_declares(&alone, "impl IntoFuture for OrdersCreateCall {");
+    assert_declares(&alone, "pub async fn attach_create(");
+    assert_does_not_declare(&alone, "ostrel_sdk::Incoming");
+    assert_does_not_declare(&alone, "ostrel_sdk::Sender");
+}
+
+#[test]
+fn the_items_a_streaming_op_generates_cannot_clash_with_those_of_another_service() {
+    let clashing = orders_contract(
+        r"
+        message Item {}
+        service Feed { rpc Watch(Item) returns (stream Item); }
+        service FeedWatchStream { rpc Other(Item) returns (Item); }
+        ",
+    );
+
+    let error = generate(&clashing, &rust_parameters()).expect_err("two items of one name");
+
+    assert!(
+        matches!(error, RustStubError::ClashingItems { .. }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_contract_of_streams_alone_imports_what_its_cancels_name_and_nothing_of_the_unary_calls() {
+    let stub = orders_stub(
+        r"
+        message Item {}
+        service Feed { rpc Chat(stream Item) returns (stream Item); }
+        ",
+    );
+
+    assert_declares(&stub, "CallSnapshot,");
+    assert_declares(&stub, "CancelError,");
+    assert_declares(&stub, ") -> Result<CallSnapshot, CancelError> {");
+    assert_does_not_declare(&stub, "CallHandle");
+    assert_does_not_declare(&stub, "Attachment");
+    assert_does_not_declare(&stub, "IntoFuture");
+}

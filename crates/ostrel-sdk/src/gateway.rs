@@ -6,17 +6,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
+use ostrel_proto::ostrel::gateway::v1::InvokeClientFrame;
 use ostrel_proto::ostrel::gateway::v1::{
     AttachHeader, CallHeader, CallStatus, CancelRequest, GetCallRequest, SessionClientFrame,
     SessionServerFrame,
 };
-use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::{Sender, UnboundedSender};
 use tonic::{Code, Status};
 
 use crate::rpc_code::RpcCode;
 
 use crate::backoff::ReconnectBackoff;
-use crate::conversation::Conversation;
+use crate::conversation::{Conversation, ServerFrames};
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
 use crate::resubmission::proves_never_written;
 use crate::snapshot::CallSnapshot;
@@ -56,6 +57,16 @@ pub(crate) type Invoking = Arc<
         + Sync,
 >;
 
+/// An rpc that opens the `Invoke` stream of a streaming call: the frames the server writes, and where the
+/// caller writes its own after the header.
+pub(crate) type Streaming = Rpc<CallHeader, StreamLink>;
+
+/// The open `Invoke` stream of a streaming call.
+pub(crate) struct StreamLink {
+    pub(crate) frames: ServerFrames,
+    pub(crate) up: UnboundedSender<InvokeClientFrame>,
+}
+
 /// Which connection an `Invoke` is written on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Link {
@@ -80,6 +91,7 @@ pub(crate) enum Following {
 #[derive(Clone)]
 pub(crate) struct GatewayRpcs {
     pub(crate) invoke: Invoking,
+    pub(crate) stream: Streaming,
     pub(crate) attach: Opening<AttachHeader>,
     pub(crate) cancel: Rpc<CancelRequest, CallStatus>,
     pub(crate) call_status: Rpc<GetCallRequest, CallStatus>,
@@ -240,6 +252,16 @@ impl Gateway {
             header.timeout = Some(prost_types::Duration::try_from(left).ok()?);
         }
         Some(header)
+    }
+
+    /// Opens the `Invoke` stream of a streaming call. It is sent once: a streaming call is never submitted
+    /// again, and the token is renewed once if the gateway refuses it.
+    pub(crate) async fn invoke_streaming(
+        &self,
+        header: CallHeader,
+    ) -> Result<StreamLink, RpcFailed> {
+        self.authenticated(|token| (self.rpcs.stream)(header.clone(), token))
+            .await
     }
 
     /// Opens an `Attach` stream on the call the header names.

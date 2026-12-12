@@ -77,6 +77,7 @@ mod stream_invocation;
 mod stream_items;
 mod stream_window;
 
+mod sdk_streams;
 mod session;
 mod session_wire;
 mod shipping;

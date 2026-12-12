@@ -213,3 +213,56 @@ fn an_error_a_handler_declares_is_the_union_a_caller_of_the_op_decodes() {
 
     assert_eq!(declared.executed(), ostrel_sdk::Executed::Yes);
 }
+
+struct Feeder;
+
+impl FeedHandler for Feeder {
+    async fn watch(
+        &self,
+        _ctx: Ctx,
+        request: pb::CancelOrderRequest,
+        out: ostrel_sdk::Sender<pb::OrderEvent>,
+    ) -> Result<(), HandlerError<FeedWatchError>> {
+        out.send(pb::OrderEvent {
+            order_id: request.order_id,
+            status: "watching".to_owned(),
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn sync(
+        &self,
+        _ctx: Ctx,
+        mut items: ostrel_sdk::Incoming<pb::OrderEvent>,
+    ) -> Result<pb::Digest, HandlerError<FeedSyncError>> {
+        let mut events = 0;
+        while let Some(item) = items.next().await {
+            item?;
+            events += 1;
+        }
+        Ok(pb::Digest { events })
+    }
+
+    async fn chat(
+        &self,
+        _ctx: Ctx,
+        mut items: ostrel_sdk::Incoming<pb::OrderEvent>,
+        out: ostrel_sdk::Sender<pb::OrderEvent>,
+    ) -> Result<(), HandlerError<FeedChatError>> {
+        while let Some(item) = items.next().await {
+            out.send(item?).await?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn the_handler_of_a_service_of_streams_serves_each_op_by_its_pattern() {
+    let handlers = Feeder.handlers().expect("three ops of one contract");
+
+    assert_eq!(
+        handlers.ops().map(ToString::to_string).collect::<Vec<_>>(),
+        [Feed::CHAT, Feed::SYNC, Feed::WATCH]
+    );
+}

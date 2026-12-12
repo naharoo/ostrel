@@ -1,5 +1,5 @@
 //! Every Rust block of the spec's caller and responder API is the whole text of an example file the tree
-//! compiles, or one of the streaming blocks listed here, which no Rust call implements yet. A change of the sdk
+//! compiles. A change of the sdk
 //! that breaks an example fails the build, a change of an example the spec does not show fails here, and so
 //! does a line added to a block or a block added that nothing compiles.
 
@@ -36,16 +36,6 @@ fn shown(example: &str) -> Result<String, Box<dyn Error>> {
 const CALLER_EXAMPLE: &str = "crates/ostrel-sdk/examples/caller_api.rs";
 const RESPONDER_EXAMPLE: &str = "crates/ostrel-sdk/examples/responder_api.rs";
 
-/// The blocks the Rust sdk does not compile until it implements streaming.
-const UNCOMPILED_CALLER: &str = "// request-stream
-let mut s = orders.watch(req).await?;              // impl Stream<Item = Result<OrderEvent, _>>; credits granted as consumed
-// stream-request / channel
-let (tx, rx) = orders.sync().open().await?;        // tx: Sink<Item>; rx: Stream / final response future";
-const UNCOMPILED_RESPONDER: &str = "async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), HandlerError<WatchError>> {
-    while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
-    Ok(())
-}";
-
 /// Whether `line` opens a fenced block of Rust: its info string, trimmed, starts with `rust` or `rs`.
 fn opens_rust(line: &str) -> bool {
     line.strip_prefix("```")
@@ -76,26 +66,24 @@ fn rust_blocks(spec: &str, heading: &str) -> Vec<String> {
     blocks
 }
 
-fn assert_blocks(heading: &str, compiled: &str, uncompiled: &str) -> Result<(), Box<dyn Error>> {
+fn assert_blocks(heading: &str, compiled: &str) -> Result<(), Box<dyn Error>> {
     let spec = fs::read_to_string(from_the_repository(SPEC))?;
     let compiled = shown(compiled)?;
 
     let blocks = rust_blocks(&spec, heading);
 
-    assert_eq!(blocks, [compiled, uncompiled.to_owned()]);
+    assert_eq!(blocks, [compiled]);
     Ok(())
 }
 
 #[test]
-fn the_caller_blocks_of_the_spec_are_the_compiled_example_and_the_streaming_calls_no_rust_call_has_yet()
--> Result<(), Box<dyn Error>> {
-    assert_blocks("## 30.5 ", CALLER_EXAMPLE, UNCOMPILED_CALLER)
+fn the_caller_block_of_the_spec_is_the_compiled_example() -> Result<(), Box<dyn Error>> {
+    assert_blocks("## 30.5 ", CALLER_EXAMPLE)
 }
 
 #[test]
-fn the_responder_blocks_of_the_spec_are_the_compiled_example_and_the_streaming_handler_no_rust_trait_has_yet()
--> Result<(), Box<dyn Error>> {
-    assert_blocks("## 30.7 ", RESPONDER_EXAMPLE, UNCOMPILED_RESPONDER)
+fn the_responder_block_of_the_spec_is_the_compiled_example() -> Result<(), Box<dyn Error>> {
+    assert_blocks("## 30.7 ", RESPONDER_EXAMPLE)
 }
 
 #[test]

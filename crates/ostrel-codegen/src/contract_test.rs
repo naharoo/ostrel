@@ -342,34 +342,60 @@ service Orders {
 }
 
 #[test]
-fn an_exchange_pattern_this_runtime_cannot_serve_is_refused() {
-    for (body, pattern) in [
+fn every_op_has_the_exchange_pattern_its_rpc_declares() {
+    let contract = contract_of(
+        r"
+        message M {}
+        service Orders {
+          rpc Create(M) returns (M);
+          rpc Watch(M) returns (stream M);
+          rpc Upload(stream M) returns (M);
+          rpc Chat(stream M) returns (stream M);
+        }
+        ",
+    );
+
+    let patterns: Vec<_> = contract.services()[0]
+        .ops()
+        .iter()
+        .map(|op| (op.exchange_pattern(), op.is_streaming()))
+        .collect();
+    assert_eq!(
+        patterns,
+        [
+            (ExchangePattern::RequestResponse, false),
+            (ExchangePattern::RequestStream, true),
+            (ExchangePattern::StreamRequest, true),
+            (ExchangePattern::Channel, true),
+        ]
+    );
+}
+
+#[test]
+fn a_streaming_op_that_names_a_key_or_a_broadcast_is_refused_with_the_option_it_names() {
+    for (body, option) in [
         (
-            "rpc Watch(M) returns (stream M);",
-            ExchangePattern::RequestStream,
+            "rpc Watch(M) returns (stream M) { option (ostrel.op) = { idempotency: {key_header: true} }; }",
+            "idempotency key",
         ),
         (
-            "rpc Upload(stream M) returns (M);",
-            ExchangePattern::StreamRequest,
+            "rpc Watch(M) returns (stream M) { option (ostrel.op) = { idempotency: {key_field: \"id\"} }; }",
+            "idempotency key",
         ),
         (
-            "rpc Chat(stream M) returns (stream M);",
-            ExchangePattern::Channel,
+            "rpc Watch(M) returns (stream M) { option (ostrel.op) = { dispatch: BROADCAST }; }",
+            "broadcast dispatch",
         ),
     ] {
-        let method = body
-            .split_whitespace()
-            .nth(1)
-            .and_then(|call| call.split('(').next())
-            .expect("the test body names a method");
+        let source = format!("message M {{ string id = 1; }}\nservice Orders {{\n  {body}\n}}\n");
+
         assert_eq!(
-            error_of(&format!(
-                "message M {{}}\nservice Orders {{\n  {body}\n}}\n"
-            )),
-            ContractError::UnsupportedExchangePattern {
-                op: op(&format!("acme.orders.v1.Orders/{method}")),
-                pattern
-            }
+            error_of(&source),
+            ContractError::StreamingOpOption {
+                op: op("acme.orders.v1.Orders/Watch"),
+                option
+            },
+            "{body}"
         );
     }
 }
@@ -975,13 +1001,13 @@ fn every_contract_error_says_what_to_change() {
         "the contract `acme.orders.v1` declares no service with an rpc"
     );
     assert_eq!(
-        ContractError::UnsupportedExchangePattern {
+        ContractError::StreamingOpOption {
             op: op("acme.orders.v1.Orders/Watch"),
-            pattern: ExchangePattern::RequestStream
+            option: "idempotency key"
         }
         .to_string(),
-        "this release generates no stub for `acme.orders.v1.Orders/Watch`, whose exchange pattern is \
-         REQUEST_STREAM"
+        "`acme.orders.v1.Orders/Watch` is a streaming op, which has no idempotency key: a stream is \
+         never retried or deduplicated"
     );
     assert_eq!(
         ContractError::TypeOutsideContract {

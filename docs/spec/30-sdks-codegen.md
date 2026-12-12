@@ -86,14 +86,27 @@ let res = orders
     .on_progress(|report| tracing::info!("{:?}", report.percent()))
     .await;
 tracing::info!("{}", res.is_ok());
-```
 
-The streaming calls of the caller API [SD]: the Rust SDK implements them with streaming (the next milestone), and the block is not compiled until then.
-```rust
-// request-stream
-let mut s = orders.watch(req).await?;              // impl Stream<Item = Result<OrderEvent, _>>; credits granted as consumed
-// stream-request / channel
-let (tx, rx) = orders.sync().open().await?;        // tx: Sink<Item>; rx: Stream / final response future
+// request-stream: items arrive as the caller takes them, which is what grants the responder credit
+let feed = FeedClient::new(&ostrel);
+let mut events = feed.watch(watched).await?; // a Stream of Result<OrderEvent, CallError<_>>
+while let Some(event) = std::future::poll_fn(|cx| Pin::new(&mut events).poll_next(cx)).await {
+    tracing::info!("{}", event?.status);
+}
+
+// stream-request: send awaits credit; close half-closes; the response comes once the responder completes
+let (mut tx, response) = feed.sync().open().await?;
+tx.send(pb::OrderEvent::default()).await?;
+tx.close()?;
+tracing::info!("{} events", response.await?.events);
+
+// channel: items both ways, the call ends when the responder completes
+let (mut tx, mut rx) = feed.chat().open().await?;
+tx.send(pb::OrderEvent::default()).await?;
+tx.close()?;
+while let Some(event) = std::future::poll_fn(|cx| Pin::new(&mut rx).poll_next(cx)).await {
+    tracing::info!("{}", event?.status);
+}
 ```
 
 Java 21+: blocking API on virtual threads plus `CompletableFuture` variants (`createAsync`); streams as `Iterator`/`Stream` with blocking pulls; typed errors as sealed interfaces with records; `CallException` carrying the `Outcome`. No reactive framework dependency.
@@ -106,8 +119,9 @@ Python 3.10+: asyncio API (`await orders.create(req, on_behalf_of=…)`), async 
 
 Generated clients build their op ids and content hashes with `ostrel_proto::op_id!` and `ostrel_proto::content_hash!` (Rust), which refuse an invalid literal at build time.
 
-- Every call has `on_progress(..)`, handing the responder's reports to the function given ([ADR 0153](../adr/0153-a-call-of-a-generated-client-hands-the-reports-of-its-responder-to-the-function-its-caller-gives.md)). A Broadcast op's call has `branches()` and `collect()` and no `.await` of its own ([ADR 0154](../adr/0154-a-broadcast-caller-reads-branches-as-a-stream-and-collects-the-decided-call-as-a-result-that-keeps-the-branches.md)).
-- Every call that is not a Broadcast has `start()`, which answers once Ostrel accepted the call with a handle typed as the awaited call is: `call_id()`, `result()`, `cancel(reason)` and `detach()`. The client has `attach_<op>(call_id)` for each such op, which answers with the handle of the running call or with how it had already ended; it is a method of the op, not a generic of the response type, because the errors an op declares belong to the op. [SD] Each `attach_<op>` names its op in the attach, so a node refuses a call of another op (`IDEMPOTENCY_CONFLICT` / `ATTACH_OP_MISMATCH`, `executed` `NO`, [§17.4](17-cancellation-detach-attach.md)) before any result of it reaches the stub, and the refusal is the failure the caller gets; the untyped `Client::attach` names none, and `Client::attach_expecting` names the op it is given.
+- Every call except a streaming op's has `on_progress(..)`, handing the responder's reports to the function given ([ADR 0153](../adr/0153-a-call-of-a-generated-client-hands-the-reports-of-its-responder-to-the-function-its-caller-gives.md)). A Broadcast op's call has `branches()` and `collect()` and no `.await` of its own ([ADR 0154](../adr/0154-a-broadcast-caller-reads-branches-as-a-stream-and-collects-the-decided-call-as-a-result-that-keeps-the-branches.md)).
+- Every call that is neither a Broadcast nor a streaming op's has `start()`, which answers once Ostrel accepted the call with a handle typed as the awaited call is: `call_id()`, `result()`, `cancel(reason)` and `detach()`. The client has `attach_<op>(call_id)` for each such op, which answers with the handle of the running call or with how it had already ended; it is a method of the op, not a generic of the response type, because the errors an op declares belong to the op. [SD] Each `attach_<op>` names its op in the attach, so a node refuses a call of another op (`IDEMPOTENCY_CONFLICT` / `ATTACH_OP_MISMATCH`, `executed` `NO`, [§17.4](17-cancellation-detach-attach.md)) before any result of it reaches the stub, and the refusal is the failure the caller gets; the untyped `Client::attach` names none, and `Client::attach_expecting` names the op it is given.
+- A streaming op has no `start()`, `attach_<op>`, `on_progress(..)` or idempotency key (a stream is never retried, deduplicated or re-attached), and a contract that gives one a key or a Broadcast dispatch is refused at generation. Its client method has the options of every call (`on_behalf_of`, `timeout`, `metadata`, `target_group`) and: a request-stream `watch(request)` is awaited for a typed `Stream` of `Result<Item, CallError<E>>`; a stream-request `sync()` and a channel `chat()` take an optional `.first(item)` (carried in the call's header) and `.open().await` for `(Sender, Response)` (a future of the typed response) or `(Sender, Stream)`; a `Sender` has `send(item)`, which waits for the credit the Responder grants, and `close()`, the half-close, and a `Sender` dropped unclosed cancels the call ([ADR 0253](../adr/0253-a-streaming-call-of-the-rust-caller-is-a-stream-of-items-and-a-sender-whose-send-awaits-credit-and-it-is-never-recovered.md), [ADR 0257](../adr/0257-the-generated-stubs-of-the-three-streaming-patterns-and-the-text-the-spec-shows-for-them.md)).
 - One method per op; request-response methods return the typed response or `CallError<OpError>` where `OpError` is the union of declared errors.
 - **Idempotency**: for `key_field` ops, the stub validates the field is present/non-empty before sending (local `INVALID_ARGUMENT` otherwise). For `key_header` ops with `AT_LEAST_ONCE`, the stub requires either an explicit `.idempotency_key(..)` or auto-generates a UUIDv4 per logical call (reused on SDK resubmission).
 - `TARGETED` ops expose `.target_group(..)` (omitted when the op's policy defines `target`).
@@ -157,6 +171,51 @@ impl QuotesHandler for MyQuotes {
     }
 }
 
+// streaming handlers: each pattern has the signature of its shape
+struct MyFeed {
+    feed: Feed,
+}
+
+impl FeedHandler for MyFeed {
+    async fn watch(
+        &self,
+        ctx: Ctx,
+        request: pb::CancelOrderRequest,
+        out: Sender<pb::OrderEvent>,
+    ) -> Result<(), HandlerError<FeedWatchError>> {
+        tracing::info!("watching {} for {}", request.order_id, ctx.call_id());
+        while let Some(event) = self.feed.next().await {
+            out.send(event).await?; // send awaits credits
+        }
+        Ok(())
+    }
+
+    async fn sync(
+        &self,
+        _ctx: Ctx,
+        mut items: Incoming<pb::OrderEvent>,
+    ) -> Result<pb::Digest, HandlerError<FeedSyncError>> {
+        let mut events = 0;
+        while let Some(item) = items.next().await {
+            item?; // taking an item grants the caller credit for the next
+            events += 1;
+        }
+        Ok(pb::Digest { events }) // the stream ends when the caller half-closes
+    }
+
+    async fn chat(
+        &self,
+        _ctx: Ctx,
+        mut items: Incoming<pb::OrderEvent>,
+        out: Sender<pb::OrderEvent>,
+    ) -> Result<(), HandlerError<FeedChatError>> {
+        while let Some(item) = items.next().await {
+            out.send(item?).await?;
+        }
+        Ok(())
+    }
+}
+
 ostrel
     .serve(
         MyQuotes {
@@ -169,18 +228,13 @@ ostrel
     .capacity(8)
     .drain_timeout(Duration::from_secs(60))
     .label("zone", "eu-west-1a")
+    .and_serve(MyFeed { feed: Feed }.handlers())
+    .group("billing")
+    .capacity(8)
     .run()
     .await?;
 ```
 
-
-The streaming handler of the responder API [SD]: the Rust SDK implements it with streaming (the next milestone), and the block is not compiled until then.
-```rust
-async fn watch(&self, ctx: Ctx, req: WatchRequest, out: Sender<OrderEvent>) -> Result<(), HandlerError<WatchError>> {
-    while let Some(ev) = feed.next().await { out.send(ev).await?; }    // send awaits credits
-    Ok(())
-}
-```
 
 - Errors: returning a declared error → `APP_ERROR`; `.retryable()` on the error value marks it retryable and `.with_message(..)` carries a message the caller reads; panics/exceptions/undeclared errors → `RESPONDER_FAILED` (stack trace logged locally, sanitized detail sent).
 - Cancellation: `ctx.cancelled()` (future/token/`CancellationToken`/`AbortSignal`/`asyncio.Event`) fires on `CancelInvocation`, `StreamEnd`, deadline, or `GONE`. A handler that stops returns `ctx.cancelled_error()`: sent as a cancel ack when the node asked for the cancel (before or after the handler returned), held when only the runtime stopped the handler for the deadline (the attempt stays in flight, its lease renewed and its capacity slot kept, until the node asks it to stop, when the ack is sent, or says it is gone, when it is dropped; the node's own deadline ends the call `DEADLINE_EXCEEDED`), and sent as it is when nothing stopped the attempt (the node ends that call `RESPONDER_FAILED/UNREQUESTED_CANCEL`) [SD].

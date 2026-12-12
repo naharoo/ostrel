@@ -1488,6 +1488,19 @@ impl Cluster {
         Ok(ResponderProcess::start(&self.responder_binary, &args)?)
     }
 
+    /// Starts a responder process that also serves the `Feed` streaming ops of the orders contract.
+    pub fn feed_responder(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.feed = true;
+        Ok(ResponderProcess::start(&self.responder_binary, &args)?)
+    }
+
     /// Starts a responder process that reaches the cluster at `endpoint`, such as a proxy's.
     pub fn responder_at(
         &self,
@@ -1548,6 +1561,7 @@ impl Cluster {
             shipping,
             broadcast: false,
             notices: false,
+            feed: false,
             token_endpoint: None,
             clock_ahead_ms: 0,
             second_group: None,

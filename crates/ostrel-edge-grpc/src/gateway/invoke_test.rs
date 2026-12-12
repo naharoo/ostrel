@@ -769,6 +769,8 @@ async fn a_caller_that_joined_a_call_is_sent_an_accepted_with_every_value_of_tha
                 seconds: 1,
                 nanos: 500_000_000
             }),
+            up_credits: 0,
+            up_credit_bytes: 0,
         }
     );
 }

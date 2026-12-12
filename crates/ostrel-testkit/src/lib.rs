@@ -10,4 +10,6 @@ pub mod node;
 pub mod shipping_contract;
 pub mod stall;
 #[cfg(all(test, feature = "node"))]
+mod stream_test;
+#[cfg(all(test, feature = "node"))]
 mod tapped_backend;

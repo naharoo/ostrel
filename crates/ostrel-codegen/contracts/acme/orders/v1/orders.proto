@@ -82,6 +82,15 @@ message Receipt {
   Step step = 1;
 }
 
+message OrderEvent {
+  string order_id = 1;
+  string status = 2;
+}
+
+message Digest {
+  uint32 events = 1;
+}
+
 service Orders {
   // Two declared errors and an idempotency key field the stub checks before it sends, delivered at least once,
   // and retried when no responder was there, when its handler reported a retryable error, when its responder was lost, when its handler failed and when its attempt timed out.
@@ -206,6 +215,34 @@ service Notices {
       dispatch: BROADCAST
       delivery: AT_LEAST_ONCE
       idempotency: {key_header: true}
+    };
+  }
+}
+
+service Feed {
+  // A request-stream that declares an error. A stream is tried once, which the cluster's default of more attempts
+  // would otherwise make the contract invalid.
+  rpc Watch(CancelOrderRequest) returns (stream OrderEvent) {
+    option (ostrel.op) = {
+      errors: ["acme.orders.v1.OrderAlreadyExists"]
+      retry: {max_attempts: 1}
+      stream: {window_items: 4}
+    };
+  }
+
+  // A stream-request.
+  rpc Sync(stream OrderEvent) returns (Digest) {
+    option (ostrel.op) = {
+      retry: {max_attempts: 1}
+      stream: {window_items: 4}
+    };
+  }
+
+  // A channel.
+  rpc Chat(stream OrderEvent) returns (stream OrderEvent) {
+    option (ostrel.op) = {
+      retry: {max_attempts: 1}
+      stream: {window_items: 4}
     };
   }
 }

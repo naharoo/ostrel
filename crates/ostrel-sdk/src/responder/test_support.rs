@@ -31,6 +31,7 @@ use crate::responder::ctx::{CallDetails, Cancelled, Ctx, Identity, ProgressSlot}
 use crate::responder::frames::Invoked;
 use crate::responder::handlers::{Handled, Handler, Handlers};
 use crate::responder::serve::{Serve, ServeError};
+use crate::responder::stream::{RawIncoming, RawSender, StreamKind, StreamStart};
 use crate::test_support::{NOW, at, no_assertion};
 use crate::time::Time;
 use crate::token::{ClientTokens, EndpointAnswer, TokenError, TokenSource};
@@ -264,6 +265,18 @@ impl NodeSession {
                 return result;
             } else {
                 panic!("the test wanted a Result, got {frame:?}")
+            }
+        }
+    }
+
+    /// The next frame that is no heartbeat, answering every heartbeat on the way as a node that stays alive does.
+    pub(crate) async fn frame_acking_heartbeats(&mut self) -> client::Frame {
+        loop {
+            let frame = self.wanted("a frame").await;
+            if let client::Frame::Heartbeat(_) = frame {
+                self.send(heartbeat_ack(Vec::new())).await;
+            } else {
+                return frame;
             }
         }
     }
@@ -783,6 +796,7 @@ pub(crate) fn invoked(call: &str, number: u32) -> Invoked {
             ..details()
         },
         time_left: Some(Duration::from_secs(DEADLINE - NOW)),
+        stream: None,
     }
 }
 
@@ -821,6 +835,143 @@ pub(crate) fn captured() -> (Logs, tracing::subscriber::DefaultGuard) {
         .with_writer(move || Sink(Arc::clone(&sink)))
         .finish();
     (Logs(buffer), crate::test_support::set_logger(subscriber))
+}
+
+pub(crate) const WATCH: &str = "acme.orders.v1.Orders/Watch";
+pub(crate) const SYNC: &str = "acme.orders.v1.Orders/Sync";
+pub(crate) const CHAT: &str = "acme.orders.v1.Orders/Chat";
+
+fn op_id(op: &str) -> ostrel_proto::identifiers::OpId {
+    op.parse().expect("the test's own op id")
+}
+
+/// A handler of a request-stream op that runs `run`.
+pub(crate) fn request_streaming<Run, Running>(op: &str, run: Run) -> Handler
+where
+    Run: Fn(Ctx, Vec<u8>, RawSender) -> Running + Send + Sync + 'static,
+    Running: Future<Output = Handled> + Send + 'static,
+{
+    Handler::for_request_stream(op_id(op), move |ctx, request, out| {
+        Box::pin(run(ctx, request, out))
+    })
+}
+
+/// A handler of a stream-request op that runs `run`.
+pub(crate) fn stream_requesting<Run, Running>(op: &str, run: Run) -> Handler
+where
+    Run: Fn(Ctx, RawIncoming) -> Running + Send + Sync + 'static,
+    Running: Future<Output = Handled> + Send + 'static,
+{
+    Handler::for_stream_request(op_id(op), move |ctx, items| Box::pin(run(ctx, items)))
+}
+
+/// A handler of a channel op that runs `run`.
+pub(crate) fn channelling<Run, Running>(op: &str, run: Run) -> Handler
+where
+    Run: Fn(Ctx, RawIncoming, RawSender) -> Running + Send + Sync + 'static,
+    Running: Future<Output = Handled> + Send + 'static,
+{
+    Handler::for_channel(op_id(op), move |ctx, items, out| {
+        Box::pin(run(ctx, items, out))
+    })
+}
+
+/// A channel handler that answers every item it reads with the same bytes upper-cased, and returns the
+/// bytes `done` when the caller half-closed.
+pub(crate) fn shouting(op: &str) -> Handler {
+    channelling(op, |_ctx, mut items, out| async move {
+        while let Some(read) = items.next().await {
+            match read {
+                Ok(item) => {
+                    if out.send(item.to_ascii_uppercase()).await.is_err() {
+                        return Handled::Cancelled;
+                    }
+                }
+                Err(error) => return Handled::Response(error.to_string().into_bytes()),
+            }
+        }
+        Handled::Response(Vec::new())
+    })
+}
+
+/// The invocation of the attempt `number` of `call` that asks `op`, of `kind`, to handle `payload`, and
+/// grants `down` `credits` items and `credit_bytes` bytes.
+pub(crate) fn stream_invoked(
+    call: &str,
+    number: u32,
+    kind: StreamKind,
+    payload: Option<&[u8]>,
+    credits: u32,
+    credit_bytes: u64,
+) -> Invoked {
+    Invoked {
+        payload: payload.map_or_else(Vec::new, <[u8]>::to_vec),
+        stream: Some(StreamStart {
+            kind,
+            first_item_carried: kind != StreamKind::RequestStream && payload.is_some(),
+            credits,
+            credit_bytes,
+        }),
+        ..invoked(call, number)
+    }
+}
+
+/// An invocation frame of a streaming op.
+pub(crate) fn stream_invocation(
+    call: &str,
+    number: u32,
+    op: &str,
+    pattern: wire::ExchangePattern,
+    payload: Option<&[u8]>,
+    credits: u32,
+    credit_bytes: u64,
+) -> server::Frame {
+    server::Frame::Invocation(wire::Invocation {
+        exchange_pattern: pattern.into(),
+        payload: payload.map(<[u8]>::to_vec),
+        initial_credits: credits,
+        initial_credit_bytes: credit_bytes,
+        ..invocation_frame(call, number, op, b"")
+    })
+}
+
+pub(crate) fn caller_item(call: &str, number: u32, seq: u64, payload: &[u8]) -> server::Frame {
+    server::Frame::Item(wire::SessionItem {
+        r#ref: Some(wire_attempt(&attempt(call, number))),
+        seq,
+        payload: payload.to_vec(),
+    })
+}
+
+pub(crate) fn caller_credits(call: &str, number: u32, items: u32, bytes: u64) -> server::Frame {
+    server::Frame::StreamCredits(wire::SessionCredits {
+        r#ref: Some(wire_attempt(&attempt(call, number))),
+        items,
+        bytes,
+    })
+}
+
+pub(crate) fn caller_half_close(call: &str, number: u32, seq: u64) -> server::Frame {
+    server::Frame::HalfClose(wire::SessionHalfClose {
+        r#ref: Some(wire_attempt(&attempt(call, number))),
+        seq,
+    })
+}
+
+pub(crate) fn stream_end(
+    call: &str,
+    number: u32,
+    code: wire::OutcomeCode,
+    detail: &str,
+) -> server::Frame {
+    server::Frame::StreamEnd(wire::StreamEnd {
+        r#ref: Some(wire_attempt(&attempt(call, number))),
+        outcome: Some(wire::Outcome {
+            code: code.into(),
+            detail_code: detail.to_owned(),
+            ..wire::Outcome::default()
+        }),
+    })
 }
 
 /// What every frame a test collected carries, encoded, so a test can look for bytes that must not be

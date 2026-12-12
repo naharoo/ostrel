@@ -16,6 +16,10 @@ pub enum ArgsError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag names one contract the responder process also serves, read from its own command-line flag"
+)]
 pub struct ResponderArgs {
     pub endpoint: String,
     pub client_id: String,
@@ -30,6 +34,8 @@ pub struct ResponderArgs {
     /// Whether the responder also serves the `Notices` ops of the orders contract, which are Broadcasts a generated
     /// client calls.
     pub notices: bool,
+    /// Whether the responder also serves the `Feed` streaming ops of the orders contract.
+    pub feed: bool,
     /// Where the responder asks for its tokens, when that is not the token endpoint its endpoint serves: a
     /// relay in front of the gateway does not serve one.
     pub token_endpoint: Option<String>,
@@ -87,6 +93,7 @@ impl ResponderArgs {
         let mut shipping = false;
         let mut broadcast = false;
         let mut notices = false;
+        let mut feed = false;
         let mut token_endpoint = None;
         let mut clock_ahead_ms = 0;
         let mut second_group = None;
@@ -110,6 +117,7 @@ impl ResponderArgs {
                 "--shipping" => shipping = boolean("--shipping", &value)?,
                 "--broadcast" => broadcast = boolean("--broadcast", &value)?,
                 "--notices" => notices = boolean("--notices", &value)?,
+                "--feed" => feed = boolean("--feed", &value)?,
                 "--token-endpoint" => token_endpoint = Some(value),
                 "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
                 "--second-group" => second_group = Some(value),
@@ -135,6 +143,7 @@ impl ResponderArgs {
             shipping,
             broadcast,
             notices,
+            feed,
             token_endpoint,
             clock_ahead_ms,
             second_group,
@@ -164,6 +173,8 @@ impl ResponderArgs {
             self.broadcast.to_string(),
             "--notices".to_owned(),
             self.notices.to_string(),
+            "--feed".to_owned(),
+            self.feed.to_string(),
         ];
         if let Some(token_endpoint) = &self.token_endpoint {
             args.extend(["--token-endpoint".to_owned(), token_endpoint.clone()]);

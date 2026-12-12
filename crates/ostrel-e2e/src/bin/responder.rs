@@ -17,8 +17,12 @@ use ostrel_e2e::responder_process::{NOT_READY_PREFIX, READY_LINE};
 use ostrel_e2e::shared_clock::{FileClock, serve_probe};
 use ostrel_e2e::warehouse::Warehouse;
 use ostrel_sdk::{Client, Config, Credentials, Endpoint, Serve, Time};
+use ostrel_sdk::{Ctx, Incoming, Sender};
 use ostrel_testkit::billing_contract::InvoicesHandler;
-use ostrel_testkit::example_contract::{Notices, NoticesHandler, Orders, OrdersHandler};
+use ostrel_testkit::example_contract::{
+    Feed, FeedChatError, FeedHandler, FeedSyncError, FeedWatchError, Notices, NoticesHandler,
+    Orders, OrdersHandler, pb,
+};
 use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -65,6 +69,10 @@ async fn run(
     if args.notices {
         orders = orders.and(NoticesHandler::handlers(warehouse.clone())?)?;
         served.extend([Notices::ANNOUNCE, Notices::CONFIRM]);
+    }
+    if args.feed {
+        orders = orders.and(Feeder.handlers()?)?;
+        served.extend([Feed::CHAT, Feed::SYNC, Feed::WATCH]);
     }
     let serving = client
         .serve(orders)
@@ -123,6 +131,89 @@ async fn run(
     announcing.await?;
     served?;
     Ok(())
+}
+
+/// The handlers of the `Feed` ops, scripted by the request: `watch` writes as many items as its `order_id`
+/// says and ends, or when it says `forever` waits for its call to be stopped and says why it was.
+struct Feeder;
+
+fn event(text: &str) -> pb::OrderEvent {
+    pb::OrderEvent {
+        order_id: "order".to_owned(),
+        status: text.to_owned(),
+    }
+}
+
+/// The word a stop is reported by.
+fn why(stopped: &ostrel_sdk::Cancelled) -> &'static str {
+    match stopped {
+        ostrel_sdk::Cancelled::Requested { .. } => "requested",
+        ostrel_sdk::Cancelled::SessionLost => "session-lost",
+        ostrel_sdk::Cancelled::StreamEnded { .. } => "stream-ended",
+        ostrel_sdk::Cancelled::DeadlinePassed => "deadline",
+        ostrel_sdk::Cancelled::Gone => "gone",
+        ostrel_sdk::Cancelled::DrainTimeout => "drain-timeout",
+        _other => "other",
+    }
+}
+
+impl FeedHandler for Feeder {
+    async fn watch(
+        &self,
+        ctx: Ctx,
+        request: pb::CancelOrderRequest,
+        out: Sender<pb::OrderEvent>,
+    ) -> Result<(), ostrel_sdk::HandlerError<FeedWatchError>> {
+        say(&format!("started {}", request.order_id));
+        if request.order_id == "forever" {
+            let stopped = ctx.cancelled().await;
+            say(&format!("stopped {}", why(&stopped)));
+            return Err(ctx.cancelled_error());
+        }
+        let count: usize = request
+            .order_id
+            .parse()
+            .map_err(ostrel_sdk::HandlerError::undeclared)?;
+        for number in 0..count {
+            out.send(event(&number.to_string())).await?;
+        }
+        Ok(())
+    }
+
+    async fn sync(
+        &self,
+        _ctx: Ctx,
+        mut items: Incoming<pb::OrderEvent>,
+    ) -> Result<pb::Digest, ostrel_sdk::HandlerError<FeedSyncError>> {
+        let mut events = 0;
+        while let Some(item) = items.next().await {
+            item?;
+            events += 1;
+        }
+        Ok(pb::Digest { events })
+    }
+
+    async fn chat(
+        &self,
+        ctx: Ctx,
+        mut items: Incoming<pb::OrderEvent>,
+        out: Sender<pb::OrderEvent>,
+    ) -> Result<(), ostrel_sdk::HandlerError<FeedChatError>> {
+        say("chatting");
+        loop {
+            tokio::select! {
+                biased;
+                stopped = ctx.cancelled() => {
+                    say(&format!("stopped {}", why(&stopped)));
+                    return Err(ctx.cancelled_error());
+                }
+                item = items.next() => match item {
+                    Some(item) => out.send(event(&item?.status.to_uppercase())).await?,
+                    None => return Ok(()),
+                },
+            }
+        }
+    }
 }
 
 /// The client of the responder: on the manual clock it follows, or on the runtime's clock skewed by `ahead`.

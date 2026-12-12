@@ -33,6 +33,7 @@ pub(crate) enum Failed {
     NoHandler,
     UnreadableInvocation,
     UnknownRegistration,
+    WrongPattern,
 }
 
 impl Failed {
@@ -44,6 +45,9 @@ impl Failed {
             Self::NoHandler => "the responder serves no handler for the op",
             Self::UnreadableInvocation => "the responder cannot read the invocation",
             Self::UnknownRegistration => "the responder holds no registration of the invocation",
+            Self::WrongPattern => {
+                "the handler of the op serves another exchange pattern than the invocation"
+            }
         }
     }
 
@@ -54,7 +58,8 @@ impl Failed {
             Self::Panicked
             | Self::NoHandler
             | Self::UnreadableInvocation
-            | Self::UnknownRegistration => "",
+            | Self::UnknownRegistration
+            | Self::WrongPattern => "",
         }
     }
 }

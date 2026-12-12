@@ -23,6 +23,7 @@ use crate::responder::frames::{
 use crate::responder::registrations::{ChargeError, Registrations};
 use crate::responder::reported::Failed;
 use crate::responder::serve::{ReadySender, ServeError};
+use crate::responder::stream::Outbound;
 use crate::rpc_code::RpcCode;
 use crate::time::{Moment, Time, waits};
 use crate::token::{AccessToken, TokenError};
@@ -160,6 +161,30 @@ struct Link {
 }
 
 impl Link {
+    /// How many frames of a stream may be written now without crowding out the results, heartbeats and
+    /// grants the Session also writes: what the connection has not taken yet leaves room for them.
+    fn room_for_streams(&self) -> usize {
+        self.outgoing
+            .capacity()
+            .saturating_sub(Self::reserved_of(&self.outgoing))
+    }
+
+    fn reserved_of(outgoing: &Sender<wire::SessionClientFrame>) -> usize {
+        outgoing.max_capacity() / 8
+    }
+
+    /// Completes once the connection has taken enough for more stream frames to be written.
+    fn more_room(&self) -> impl Future<Output = ()> + use<> {
+        let outgoing = self.outgoing.clone();
+        async move {
+            let wanted = Self::reserved_of(&outgoing) + 1;
+            match outgoing.reserve_many(wanted).await {
+                Ok(permits) => drop(permits),
+                Err(_closed) => std::future::pending().await,
+            }
+        }
+    }
+
     fn send(&self, frame: wire::SessionClientFrame) -> Result<(), Ended> {
         self.outgoing.try_send(frame).map_err(|error| match error {
             TrySendError::Full(_) => Ended::Broken(Broken::Stalled),
@@ -365,6 +390,7 @@ impl Responder {
         let ended = self
             .carry(Link { outgoing }, &mut incoming, resuming, shutdown)
             .await;
+        self.attempts.abort_streams();
         match ended {
             Err(Ended::Broken(Broken::Closed)) => {
                 Err(Ended::Broken(told_by_the_node(&mut incoming)))
@@ -465,6 +491,9 @@ impl Responder {
                 None
             };
             let drain_due = live.draining.as_ref().and_then(Draining::next_due);
+            let more_room = live.link.more_room();
+            let stream_backlog =
+                self.registrations.all_confirmed() && self.attempts.has_stream_backlog();
             tokio::select! {
                 frame = next_frame(incoming) => {
                     live.last_heard = time.now();
@@ -482,6 +511,7 @@ impl Responder {
                 token = fetched(&mut renewal) => Self::reauthenticate(token, live, &mut authenticated_with)?,
                 () = time.sleep_until(waits::SESSION_PROGRESS, progress_due.unwrap_or(Moment::START)), if progress_due.is_some() => {}
                 () = wake.notified() => {}
+                () = more_room, if stream_backlog => {}
                 () = shutdown.requested(), if live.draining.is_none() => {}
                 () = time.sleep_until(waits::SESSION_DRAIN, drain_due.unwrap_or(Moment::START)), if drain_due.is_some() => {
                     if let Some(ended) = self.drain_expired(live) {
@@ -518,6 +548,17 @@ impl Responder {
     fn flush(&mut self, live: &Live) -> Result<(), Ended> {
         if !self.registrations.all_confirmed() {
             return Ok(());
+        }
+        for (attempt, frame) in self
+            .attempts
+            .take_stream_frames(live.link.room_for_streams())
+        {
+            live.link.send(match frame {
+                Outbound::Item { seq, payload } => frames::stream_item(&attempt, seq, payload),
+                Outbound::Credits { items, bytes } => {
+                    frames::stream_credits(&attempt, items, bytes)
+                }
+            })?;
         }
         for (attempt, reported) in self.attempts.due_results() {
             live.link.send(frames::result(&attempt, &reported))?;
@@ -584,25 +625,7 @@ impl Responder {
         match served {
             Served::Welcome(_) => Err(violated(SessionViolation::WelcomeTwice)),
             Served::Registered { reg_ref, reg_id } => {
-                let held_every_registration = self.registrations.all_confirmed();
-                if let Some(index) = self.registrations.confirm(&reg_ref, reg_id) {
-                    tracing::info!(
-                        group = ?self.registrations.group(index),
-                        %reg_id,
-                        "the responder is registered"
-                    );
-                    if !held_every_registration && self.registrations.all_confirmed() {
-                        self.registered_in_last_session = true;
-                        self.attempts.resend_all();
-                        if let Some(ready) = self.ready.take() {
-                            drop(ready.send(Ok(())));
-                        }
-                    }
-                } else {
-                    tracing::debug!(
-                        "the node registered `{reg_ref}`, which this responder never asked for"
-                    );
-                }
+                self.registered(&reg_ref, reg_id);
                 Ok(())
             }
             Served::RegisterFailed {
@@ -649,6 +672,35 @@ impl Responder {
             Served::GoAway { reconnect_after } => Err(Ended::GoAway {
                 wait: reconnect_after.unwrap_or_default(),
             }),
+            Served::StreamItem {
+                attempt,
+                seq,
+                payload,
+            } => {
+                self.attempts.stream_item(&attempt, seq, payload);
+                Ok(())
+            }
+            Served::StreamCredits {
+                attempt,
+                items,
+                bytes,
+            } => {
+                self.attempts.stream_credits(&attempt, items, bytes);
+                Ok(())
+            }
+            Served::StreamHalfClose { attempt, seq } => {
+                self.attempts.stream_half_close(&attempt, seq);
+                Ok(())
+            }
+            Served::StreamEnd {
+                attempt,
+                code,
+                detail_code,
+            } => {
+                self.attempts
+                    .stop(&attempt, Cancelled::StreamEnded { code, detail_code });
+                Ok(())
+            }
             Served::Drained => match live.draining.as_mut() {
                 Some(draining) => {
                     draining.drained = true;
@@ -656,6 +708,29 @@ impl Responder {
                 }
                 None => Err(violated(SessionViolation::drained_unasked())),
             },
+        }
+    }
+
+    /// The node holds a registration: once it holds every one the responder is ready.
+    fn registered(&mut self, reg_ref: &str, reg_id: RegId) {
+        let held_every_registration = self.registrations.all_confirmed();
+        if let Some(index) = self.registrations.confirm(reg_ref, reg_id) {
+            tracing::info!(
+                group = ?self.registrations.group(index),
+                %reg_id,
+                "the responder is registered"
+            );
+            if !held_every_registration && self.registrations.all_confirmed() {
+                self.registered_in_last_session = true;
+                self.attempts.resend_all();
+                if let Some(ready) = self.ready.take() {
+                    drop(ready.send(Ok(())));
+                }
+            }
+        } else {
+            tracing::debug!(
+                "the node registered `{reg_ref}`, which this responder never asked for"
+            );
         }
     }
 

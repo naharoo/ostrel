@@ -14,17 +14,18 @@ use ostrel_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, CancelRequest, Detach, GetCallRequest, InvokeClientFrame,
     SessionClientFrame, attach_client_frame, invoke_client_frame,
 };
-use tokio::sync::mpsc::{Receiver, channel};
+use tokio::sync::mpsc::{Receiver, UnboundedReceiver, channel, unbounded_channel};
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig};
 use tonic::{Request, Status};
 
 use crate::client::{
     BROADCAST_CAPABILITIES, CAPABILITIES, RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION,
+    STREAM_CAPABILITIES,
 };
 use crate::config::Endpoint;
 use crate::conversation::Conversation;
-use crate::gateway::{Following, GatewayRpcs, Link, SessionStream};
+use crate::gateway::{Following, GatewayRpcs, Link, SessionStream, StreamLink, Streaming};
 use crate::time::{Time, waits};
 use crate::token::{
     AccessToken, AskForToken, EndpointAnswer, ReadFile, TokenError, TokenForm, TokenSource,
@@ -96,6 +97,7 @@ impl Connection {
         let (invoke_time, attach_time) = (time.clone(), time.clone());
         let invoking = self.shared.clone();
         let attaching = self.shared.clone();
+        let streaming = self.shared.clone();
         let cancelling = self.shared.clone();
         let sessioning = self.shared.clone();
         let reading = self.shared;
@@ -126,6 +128,7 @@ impl Connection {
                     ))
                 })
             }),
+            stream: streaming_rpc(streaming),
             attach: Arc::new(move |header: AttachHeader, token, following| {
                 let time = attach_time.clone();
                 let mut client = GatewayClient::new(attaching.clone());
@@ -187,6 +190,27 @@ impl Connection {
             }),
         }
     }
+}
+
+/// The rpc that opens the `Invoke` stream of a streaming call, over `channel`.
+fn streaming_rpc(channel: Channel) -> Streaming {
+    Arc::new(move |header, token| {
+        let mut client = GatewayClient::new(channel.clone());
+        Box::pin(async move {
+            let (up, frames) = unbounded_channel();
+            let request = UpFrames {
+                opening: Some(invoke_frame(invoke_client_frame::Frame::Header(header))),
+                frames,
+            };
+            let answer = client
+                .invoke(identified(request, &token, STREAM_CAPABILITIES)?)
+                .await?;
+            Ok(StreamLink {
+                frames: Box::pin(answer.into_inner()),
+                up,
+            })
+        })
+    })
 }
 
 /// What an rpc that opens a call's stream lists as the features the caller uses.
@@ -260,6 +284,25 @@ impl Stream for Outgoing {
             return Poll::Ready(Some(hello));
         }
         outgoing.frames.poll_recv(context)
+    }
+}
+
+/// The frames a caller writes to the `Invoke` stream of a streaming call: its header first, then whatever the
+/// caller writes. The stream ends when the caller drops every writer of it.
+struct UpFrames {
+    opening: Option<InvokeClientFrame>,
+    frames: UnboundedReceiver<InvokeClientFrame>,
+}
+
+impl Stream for UpFrames {
+    type Item = InvokeClientFrame;
+
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let up = self.get_mut();
+        if let Some(header) = up.opening.take() {
+            return Poll::Ready(Some(header));
+        }
+        up.frames.poll_recv(context)
     }
 }
 

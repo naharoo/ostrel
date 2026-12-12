@@ -8,6 +8,7 @@
 mod names;
 
 use ostrel_proto::identifiers::OpId;
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 use crate::contract::{Contract, KeyField, KeyFieldLeaf, MessageType, Op, ScalarKind, Service};
 use crate::parameters::{MessagesPath, RustStubParameters};
@@ -119,8 +120,12 @@ const UNICAST_IMPORTS: [&str; 5] = [
     "ProtocolViolation",
 ];
 
+/// The items of the SDK's root a stub imports when it has a streaming op and no other that is not a
+/// Broadcast: what a call that was accepted is cancelled with. They are among [`UNICAST_IMPORTS`].
+const STREAM_IMPORTS: [&str; 2] = ["CallSnapshot", "CancelError"];
+
 /// The items every stub declares besides those it generates per service.
-const DECLARED_ITEMS: [&str; 7] = [
+const DECLARED_ITEMS: [&str; 8] = [
     "CONTENT_HASH",
     "REQUIRED_RUNTIME",
     "DESCRIPTOR_SET",
@@ -128,6 +133,7 @@ const DECLARED_ITEMS: [&str; 7] = [
     "interrupted",
     "missing_idempotency_key",
     "completed",
+    "streamed",
 ];
 
 /// The names of the prelude that a stub writes, which an item of the same name would shadow.
@@ -211,10 +217,13 @@ fn check_names(contract: &Contract) -> Result<(), RustStubError> {
             ] {
                 claim(&mut items, name, element.clone())?;
             }
-            if !op.is_broadcast() {
+            if is_unary(op) {
                 for name in [handle_of(service, op), attachment_of(service, op)] {
                     claim(&mut items, name, element.clone())?;
                 }
+            }
+            for name in stream_items_of(service, op) {
+                claim(&mut items, name, element.clone())?;
             }
             if op.is_broadcast() {
                 for name in [
@@ -257,7 +266,7 @@ fn claim_client_methods(service: &Service) -> Result<(), RustStubError> {
     for op in service.ops() {
         let element = op.id().to_string();
         claim_method(&mut methods, method_of(op), &element)?;
-        if !op.is_broadcast() {
+        if is_unary(op) {
             claim_method(&mut methods, attach_method_of(op), &element)?;
         }
     }
@@ -315,6 +324,9 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
         blocks.push(missing_idempotency_key());
     }
     blocks.push(completed());
+    if has_streaming_op(contract) {
+        blocks.push(streamed());
+    }
     for service in contract.services() {
         blocks.push(namespace(contract, service));
         blocks.push(client(contract, service, messages));
@@ -322,14 +334,23 @@ fn stub_source(contract: &Contract, messages: &MessagesPath) -> String {
         for op in service.ops() {
             blocks.push(declared_error(service, op, messages));
             blocks.push(decoder(service, op, messages));
-            blocks.push(call(contract, service, op, messages));
-            if op.is_broadcast() {
-                blocks.extend(broadcast_items(service, op, messages));
+            if op.is_streaming() {
+                blocks.push(stream_call(contract, service, op, messages));
+                blocks.extend(stream_items(service, op, messages));
             } else {
-                blocks.extend(handle_items(service, op, messages));
+                blocks.push(call(contract, service, op, messages));
+                if op.is_broadcast() {
+                    blocks.extend(broadcast_items(service, op, messages));
+                } else {
+                    blocks.extend(handle_items(service, op, messages));
+                }
             }
             blocks.push(reply(service, op));
-            blocks.push(dispatch(service, op, messages));
+            blocks.push(if op.is_streaming() {
+                stream_dispatch(service, op, messages)
+            } else {
+                dispatch(service, op, messages)
+            });
         }
     }
     joined(&blocks)
@@ -372,7 +393,7 @@ fn imports(contract: &Contract) -> Vec<String> {
             let names: Vec<&str> = names
                 .iter()
                 .copied()
-                .filter(|name| *name != "IntoFuture" || has_unicast_op(contract))
+                .filter(|name| *name != "IntoFuture" || has_future_call(contract))
                 .collect();
             use_lines(module, &names)
         })
@@ -387,8 +408,10 @@ fn imports(contract: &Contract) -> Vec<String> {
     if has_broadcast_op(contract) {
         sdk.extend(BROADCAST_IMPORTS);
     }
-    if has_unicast_op(contract) {
+    if has_unary_op(contract) {
         sdk.extend(UNICAST_IMPORTS);
+    } else if has_streaming_op(contract) {
+        sdk.extend(STREAM_IMPORTS);
     }
     sdk.sort_unstable();
     lines.extend(use_lines("ostrel_sdk", &sdk));
@@ -435,12 +458,52 @@ fn has_broadcast_op(contract: &Contract) -> bool {
         .any(Op::is_broadcast)
 }
 
-fn has_unicast_op(contract: &Contract) -> bool {
+/// Whether a call of the contract is awaited for its response, or for the stream of a request-stream.
+fn has_future_call(contract: &Contract) -> bool {
+    contract.services().iter().flat_map(Service::ops).any(|op| {
+        !op.is_broadcast() && matches!(pattern_of(op), Pattern::Other | Pattern::RequestStream)
+    })
+}
+
+/// Whether an op is a request-response that is not a Broadcast: the only kind that is started, attached to
+/// and reports progress.
+fn is_unary(op: &Op) -> bool {
+    !op.is_broadcast() && !op.is_streaming()
+}
+
+fn has_unary_op(contract: &Contract) -> bool {
     contract
         .services()
         .iter()
         .flat_map(Service::ops)
-        .any(|op| !op.is_broadcast())
+        .any(is_unary)
+}
+
+fn has_streaming_op(contract: &Contract) -> bool {
+    contract
+        .services()
+        .iter()
+        .flat_map(Service::ops)
+        .any(Op::is_streaming)
+}
+
+/// How a call of an op is made and what it answers, as far as the stub's text is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pattern {
+    /// Awaited for a response: a request-response.
+    Other,
+    RequestStream,
+    StreamRequest,
+    Channel,
+}
+
+fn pattern_of(op: &Op) -> Pattern {
+    match op.exchange_pattern() {
+        ExchangePattern::RequestStream => Pattern::RequestStream,
+        ExchangePattern::StreamRequest => Pattern::StreamRequest,
+        ExchangePattern::Channel => Pattern::Channel,
+        ExchangePattern::RequestResponse | ExchangePattern::Unspecified => Pattern::Other,
+    }
 }
 
 fn targets_group(contract: &Contract) -> bool {
@@ -605,7 +668,7 @@ fn client(contract: &Contract, service: &Service, messages: &MessagesPath) -> Ve
     for op in service.ops() {
         lines.push(String::new());
         lines.extend(op_method(service, op, messages));
-        if !op.is_broadcast() {
+        if is_unary(op) {
             lines.push(String::new());
             lines.extend(attach_method(service, op));
         }
@@ -673,21 +736,8 @@ fn handler(contract: &Contract, service: &Service, messages: &MessagesPath) -> V
         handler_of(service)
     ));
     for op in service.ops() {
-        lines.extend([
-            format!("    fn {}(", method_of(op)),
-            "        &self,".to_owned(),
-            "        ctx: Ctx,".to_owned(),
-            format!(
-                "        request: {},",
-                type_path(messages, op.request_type())
-            ),
-            format!(
-                "    ) -> impl Future<Output = Result<{}, HandlerError<{}>>> + Send;",
-                type_path(messages, op.response_type()),
-                error_of(service, op)
-            ),
-            String::new(),
-        ]);
+        lines.extend(handler_method(service, op, messages));
+        lines.push(String::new());
     }
     lines.extend([
         "    /// The handlers of every op of the service, which `Client::serve` runs.".to_owned(),
@@ -705,18 +755,7 @@ fn handler(contract: &Contract, service: &Service, messages: &MessagesPath) -> V
         "            vec![".to_owned(),
     ]);
     for op in service.ops() {
-        lines.extend([
-            format!(
-                "                Handler::for_op(ostrel_sdk::op_id!({:?}), {{",
-                op.id().to_string()
-            ),
-            "                    let handler = Arc::clone(&handler);".to_owned(),
-            format!(
-                "                    move |ctx, payload| {}(Arc::clone(&handler), ctx, payload)",
-                dispatcher_of(service, op)
-            ),
-            "                }),".to_owned(),
-        ]);
+        lines.extend(handler_entry(service, op));
     }
     lines.extend([
         "            ],".to_owned(),
@@ -735,24 +774,34 @@ fn op_method(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String>
             op.id()
         ));
     }
+    let carries_request = matches!(pattern_of(op), Pattern::Other | Pattern::RequestStream);
+    let mut parameters = vec!["&self".to_owned()];
+    if carries_request {
+        parameters.push(format!(
+            "request: {}",
+            type_path(messages, op.request_type())
+        ));
+    }
     lines.extend(signature(
         &format!("    pub fn {}", method_of(op)),
-        &[
-            "&self".to_owned(),
-            format!("request: {}", type_path(messages, op.request_type())),
-        ],
+        &parameters,
         &call_of(service, op),
     ));
     lines.extend([
         format!("        {} {{", call_of(service, op)),
         "            ostrel: self.ostrel.clone(),".to_owned(),
         format!("            op: self.{}.clone(),", method_of(op)),
-        "            request,".to_owned(),
-        "            options: CallOptions::default(),".to_owned(),
-        "            progress: ProgressObserver::default(),".to_owned(),
-        "        }".to_owned(),
-        "    }".to_owned(),
     ]);
+    lines.push(if carries_request {
+        "            request,".to_owned()
+    } else {
+        "            first: None,".to_owned()
+    });
+    lines.push("            options: CallOptions::default(),".to_owned());
+    if !op.is_streaming() {
+        lines.push("            progress: ProgressObserver::default(),".to_owned());
+    }
+    lines.extend(["        }".to_owned(), "    }".to_owned()]);
     lines
 }
 
@@ -1265,6 +1314,11 @@ fn call_builders(op: &Op) -> Vec<String> {
         "        self.options.metadata.push((name.to_owned(), value.to_owned()));".to_owned(),
         "        self".to_owned(),
         "    }".to_owned(),
+    ]);
+    if op.is_streaming() {
+        return lines;
+    }
+    lines.extend([
         String::new(),
         "    /// Hands every report the call's responder makes while the call is waited on to `observe`."
             .to_owned(),
@@ -1611,6 +1665,561 @@ fn dispatch(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> 
         "}".to_owned(),
     ]
 }
+
+// ---- streaming ops
+
+/// The Rust path of an `Incoming` or a `Sender` of the SDK, which a stub names in full so that it imports
+/// nothing a contract without that pattern would leave unused.
+const INCOMING: &str = "ostrel_sdk::Incoming";
+const SENDER: &str = "ostrel_sdk::Sender";
+
+fn stream_of(service: &Service, op: &Op) -> String {
+    format!(
+        "{}{}Stream",
+        namespace_of(service),
+        names::upper_camel(op.method())
+    )
+}
+
+fn sender_of(service: &Service, op: &Op) -> String {
+    format!(
+        "{}{}Sender",
+        namespace_of(service),
+        names::upper_camel(op.method())
+    )
+}
+
+fn response_of(service: &Service, op: &Op) -> String {
+    format!(
+        "{}{}Response",
+        namespace_of(service),
+        names::upper_camel(op.method())
+    )
+}
+
+/// The items a streaming op generates beside its call, error and dispatch.
+fn stream_items_of(service: &Service, op: &Op) -> Vec<String> {
+    match pattern_of(op) {
+        Pattern::Other => Vec::new(),
+        Pattern::RequestStream => vec![stream_of(service, op)],
+        Pattern::StreamRequest => vec![sender_of(service, op), response_of(service, op)],
+        Pattern::Channel => vec![sender_of(service, op), stream_of(service, op)],
+    }
+}
+
+/// The method of a handler trait that serves one op, by its pattern.
+fn handler_method(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
+    let request = type_path(messages, op.request_type());
+    let response = type_path(messages, op.response_type());
+    let error = error_of(service, op);
+    let mut lines = vec![
+        format!("    fn {}(", method_of(op)),
+        "        &self,".to_owned(),
+        "        ctx: Ctx,".to_owned(),
+    ];
+    let answer = match pattern_of(op) {
+        Pattern::Other => {
+            lines.push(format!("        request: {request},"));
+            response
+        }
+        Pattern::RequestStream => {
+            lines.push(format!("        request: {request},"));
+            lines.push(format!("        out: {SENDER}<{response}>,"));
+            "()".to_owned()
+        }
+        Pattern::StreamRequest => {
+            lines.push(format!("        items: {INCOMING}<{request}>,"));
+            response
+        }
+        Pattern::Channel => {
+            lines.push(format!("        items: {INCOMING}<{request}>,"));
+            lines.push(format!("        out: {SENDER}<{response}>,"));
+            "()".to_owned()
+        }
+    };
+    lines.push(format!(
+        "    ) -> impl Future<Output = Result<{answer}, HandlerError<{error}>>> + Send;"
+    ));
+    lines
+}
+
+/// The entry of the handlers a trait builds that serves one op, by its pattern.
+fn handler_entry(service: &Service, op: &Op) -> Vec<String> {
+    let (constructor, parameters) = match pattern_of(op) {
+        Pattern::Other => ("for_op", "ctx, payload"),
+        Pattern::RequestStream => ("for_request_stream", "ctx, request, out"),
+        Pattern::StreamRequest => ("for_stream_request", "ctx, items"),
+        Pattern::Channel => ("for_channel", "ctx, items, out"),
+    };
+    let call = format!(
+        "{}(Arc::clone(&handler), {parameters})",
+        dispatcher_of(service, op)
+    );
+    let one_line = format!("                    move |{parameters}| {call}");
+    let mut lines = vec![
+        format!(
+            "                Handler::{constructor}(ostrel_sdk::op_id!({:?}), {{",
+            op.id().to_string()
+        ),
+        "                    let handler = Arc::clone(&handler);".to_owned(),
+    ];
+    if !op.is_streaming() || one_line.chars().count() <= WIDTH {
+        lines.push(one_line);
+    } else {
+        lines.extend([
+            format!("                    move |{parameters}| {{"),
+            format!("                        {call}"),
+            "                    }".to_owned(),
+        ]);
+    }
+    lines.push("                }),".to_owned());
+    lines
+}
+
+/// The call of a streaming op, which a caller tightens before awaiting it (a request-stream) or opening it.
+fn stream_call(
+    contract: &Contract,
+    service: &Service,
+    op: &Op,
+    messages: &MessagesPath,
+) -> Vec<String> {
+    let call = call_of(service, op);
+    let request = type_path(messages, op.request_type());
+    let pattern = pattern_of(op);
+    let mut lines = vec![format!(
+        "/// The call of `{}` a caller tightens before {}.",
+        op.id(),
+        if pattern == Pattern::RequestStream {
+            "awaiting it"
+        } else {
+            "opening it"
+        }
+    )];
+    lines.extend([
+        "#[derive(Debug)]".to_owned(),
+        format!("pub struct {call} {{"),
+        "    ostrel: Client,".to_owned(),
+        "    op: OpId,".to_owned(),
+    ]);
+    lines.push(if pattern == Pattern::RequestStream {
+        format!("    request: {request},")
+    } else {
+        format!("    first: Option<{request}>,")
+    });
+    lines.extend([
+        "    options: CallOptions,".to_owned(),
+        "}".to_owned(),
+        String::new(),
+        format!("impl {call} {{"),
+        "    /// The end user the call is made for.".to_owned(),
+        "    #[must_use]".to_owned(),
+        "    pub fn on_behalf_of(mut self, user: &str) -> Self {".to_owned(),
+        "        self.options.on_behalf_of = Some(user.to_owned());".to_owned(),
+        "        self".to_owned(),
+        "    }".to_owned(),
+    ]);
+    lines.extend(call_builders(op));
+    if pattern == Pattern::RequestStream {
+        lines.push("}".to_owned());
+        lines.extend(request_stream_future(contract, service, op, messages));
+        return lines;
+    }
+    lines.extend([
+        String::new(),
+        "    /// The first item of the call, which travels in its header: an op whose call rules read the"
+            .to_owned(),
+        "    /// request needs it there.".to_owned(),
+        "    #[must_use]".to_owned(),
+        format!("    pub fn first(mut self, item: {request}) -> Self {{"),
+        "        self.first = Some(item);".to_owned(),
+        "        self".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+    ]);
+    lines.extend(open_method(contract, service, op));
+    lines.push("}".to_owned());
+    lines
+}
+
+/// The part of a streaming call that makes the sdk's call: the op's request or none, and what the caller
+/// tightened.
+fn stream_prepared(contract: &Contract, op: &Op) -> Vec<String> {
+    let mut lines = Vec::new();
+    if pattern_of(op) == Pattern::RequestStream {
+        lines.push("let call = Call::of(self.op, self.request.encode_to_vec())".to_owned());
+    } else {
+        lines.push("let mut call = Call::opening(self.op)".to_owned());
+    }
+    lines.extend([
+        format!(
+            "    .request_type({:?}.to_owned())",
+            op.request_type().full_name()
+        ),
+        format!("    {};", compiled_from(contract)),
+    ]);
+    if pattern_of(op) != Pattern::RequestStream {
+        lines.extend([
+            "if let Some(first) = self.first {".to_owned(),
+            "    call = call.first_item(first.encode_to_vec());".to_owned(),
+            "}".to_owned(),
+        ]);
+    }
+    lines.extend([
+        "let call = match self.options.apply(call) {".to_owned(),
+        "    Ok(call) => call,".to_owned(),
+        "    Err(interruption) => return Err(interrupted(interruption)),".to_owned(),
+        "};".to_owned(),
+    ]);
+    lines
+}
+
+fn indented(lines: Vec<String>, by: usize) -> impl Iterator<Item = String> {
+    lines
+        .into_iter()
+        .map(move |line| format!("{}{line}", " ".repeat(by)))
+}
+
+fn request_stream_future(
+    contract: &Contract,
+    service: &Service,
+    op: &Op,
+    _messages: &MessagesPath,
+) -> Vec<String> {
+    let call = call_of(service, op);
+    let stream = stream_of(service, op);
+    let mut lines = vec![
+        String::new(),
+        format!("impl IntoFuture for {call} {{"),
+        format!(
+            "    type Output = Result<{stream}, CallError<{}>>;",
+            error_of(service, op)
+        ),
+        "    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;".to_owned(),
+        String::new(),
+        "    fn into_future(self) -> Self::IntoFuture {".to_owned(),
+        "        Box::pin(async move {".to_owned(),
+    ];
+    lines.extend(indented(stream_prepared(contract, op), 12));
+    lines.extend([
+        "            match self.ostrel.request_stream(call).await {".to_owned(),
+        format!("                Ok(inner) => Ok({stream} {{ inner }}),"),
+        "                Err(failure) => Err(CallError::Ostrel(failure)),".to_owned(),
+        "            }".to_owned(),
+        "        })".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]);
+    lines
+}
+
+fn open_method(contract: &Contract, service: &Service, op: &Op) -> Vec<String> {
+    let error = error_of(service, op);
+    let (opened, constructor, answer) = match pattern_of(op) {
+        Pattern::StreamRequest => (
+            "stream_request",
+            "(sender, response)",
+            format!(
+                "(\n                    {} {{ inner: sender }},\n                    {} {{ inner: response }},\n                )",
+                sender_of(service, op),
+                response_of(service, op)
+            ),
+        ),
+        Pattern::Channel | Pattern::Other | Pattern::RequestStream => (
+            "channel",
+            "(sender, items)",
+            format!(
+                "(\n                    {} {{ inner: sender }},\n                    {} {{ inner: items }},\n                )",
+                sender_of(service, op),
+                stream_of(service, op)
+            ),
+        ),
+    };
+    let second = if pattern_of(op) == Pattern::StreamRequest {
+        response_of(service, op)
+    } else {
+        stream_of(service, op)
+    };
+    let mut lines = doc(
+        4,
+        "Opens the call and answers once Ostrel accepted it, with where the caller sends its items and what answers them.",
+    );
+    lines.extend(signature(
+        "    pub async fn open",
+        &["self".to_owned()],
+        &format!(
+            "Result<({}, {second}), CallError<{error}>>",
+            sender_of(service, op)
+        ),
+    ));
+    lines.extend(indented(stream_prepared(contract, op), 8));
+    lines.extend([
+        format!("        match self.ostrel.{opened}(call).await {{"),
+        format!("            Ok({constructor}) => Ok({answer}),"),
+        "            Err(failure) => Err(CallError::Ostrel(failure)),".to_owned(),
+        "        }".to_owned(),
+        "    }".to_owned(),
+    ]);
+    lines
+}
+
+/// What a streaming call answers: the typed stream, the sender, the response.
+fn stream_items(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<Vec<String>> {
+    let mut items = Vec::new();
+    if stream_items_of(service, op).contains(&sender_of(service, op)) {
+        items.push(sender_item(service, op, messages));
+    }
+    match pattern_of(op) {
+        Pattern::RequestStream | Pattern::Channel => {
+            items.push(stream_item(service, op, messages));
+        }
+        Pattern::StreamRequest => items.push(response_item(service, op, messages)),
+        Pattern::Other => {}
+    }
+    items
+}
+
+fn cancel_method(receiver: &str) -> Vec<String> {
+    vec![
+        "    /// Asks Ostrel to stop the call. A reason longer than the gateway keeps is refused and nothing is sent."
+            .to_owned(),
+        "    pub async fn cancel(".to_owned(),
+        "        &self,".to_owned(),
+        "        reason: &str,".to_owned(),
+        "    ) -> Result<CallSnapshot, CancelError> {".to_owned(),
+        "        let reason = ostrel_sdk::CancelReason::try_from(reason.to_owned())?;".to_owned(),
+        format!("        Ok(self.{receiver}.cancel(reason).await?)"),
+        "    }".to_owned(),
+    ]
+}
+
+fn call_id_method(receiver: &str) -> Vec<String> {
+    vec![
+        "    /// The call Ostrel accepted.".to_owned(),
+        "    pub fn call_id(&self) -> ostrel_sdk::identifiers::CallId {".to_owned(),
+        format!("        self.{receiver}.call_id()"),
+        "    }".to_owned(),
+    ]
+}
+
+fn stream_item(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
+    let stream = stream_of(service, op);
+    let response = type_path(messages, op.response_type());
+    let mut lines = vec![
+        format!(
+            "/// The items of a call of `{}`, as the Responder sends them: each is read, and the stream ends with the call.",
+            op.id()
+        ),
+        "#[derive(Debug)]".to_owned(),
+        format!("pub struct {stream} {{"),
+        "    inner: ostrel_sdk::ItemStream,".to_owned(),
+        "}".to_owned(),
+        String::new(),
+        format!("impl {stream} {{"),
+    ];
+    lines.extend(call_id_method("inner"));
+    lines.push(String::new());
+    lines.extend(cancel_method("inner"));
+    lines.extend([
+        "}".to_owned(),
+        String::new(),
+        format!("impl ostrel_sdk::Stream for {stream} {{"),
+        format!(
+            "    type Item = Result<{response}, CallError<{}>>;",
+            error_of(service, op)
+        ),
+        String::new(),
+        "    fn poll_next(".to_owned(),
+        "        mut self: Pin<&mut Self>,".to_owned(),
+        "        cx: &mut std::task::Context<'_>,".to_owned(),
+        "    ) -> std::task::Poll<Option<Self::Item>> {".to_owned(),
+        "        ostrel_sdk::Stream::poll_next(Pin::new(&mut self.inner), cx)".to_owned(),
+        format!(
+            "            .map(|item| item.map(|item| streamed(item, {})))",
+            decoder_of(service, op)
+        ),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]);
+    lines
+}
+
+fn response_item(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
+    let response_type = response_of(service, op);
+    let response = type_path(messages, op.response_type());
+    let mut lines = vec![
+        format!(
+            "/// What answers a call of `{}`, once the caller half-closed and the Responder completed.",
+            op.id()
+        ),
+        "#[derive(Debug)]".to_owned(),
+        format!("pub struct {response_type} {{"),
+        "    inner: ostrel_sdk::ResponseWait,".to_owned(),
+        "}".to_owned(),
+        String::new(),
+        format!("impl {response_type} {{"),
+    ];
+    lines.extend(call_id_method("inner"));
+    lines.push(String::new());
+    lines.extend(cancel_method("inner"));
+    lines.extend([
+        "}".to_owned(),
+        String::new(),
+        format!("impl Future for {response_type} {{"),
+        format!(
+            "    type Output = Result<{response}, CallError<{}>>;",
+            error_of(service, op)
+        ),
+        String::new(),
+        "    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {".to_owned(),
+        "        Pin::new(&mut self.inner)".to_owned(),
+        "            .poll(cx)".to_owned(),
+        format!(
+            "            .map(|completion| completed(completion, {}))",
+            decoder_of(service, op)
+        ),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]);
+    lines
+}
+
+fn sender_item(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
+    let sender = sender_of(service, op);
+    let request = type_path(messages, op.request_type());
+    let mut lines = vec![
+        format!(
+            "/// Where a caller sends the items of a call of `{}`: `send` waits for the credit the Responder grants.",
+            op.id()
+        ),
+        "#[derive(Debug)]".to_owned(),
+        format!("pub struct {sender} {{"),
+        "    inner: ostrel_sdk::ItemSender,".to_owned(),
+        "}".to_owned(),
+        String::new(),
+        format!("impl {sender} {{"),
+    ];
+    lines.extend(call_id_method("inner"));
+    lines.extend([
+        String::new(),
+        "    /// Sends one item once the credit covers it, waiting while it does not.".to_owned(),
+        format!(
+            "    pub async fn send(&mut self, item: {request}) -> Result<(), ostrel_sdk::SendError> {{"
+        ),
+        "        self.inner.send(item.encode_to_vec()).await".to_owned(),
+        "    }".to_owned(),
+        String::new(),
+        "    /// Sends nothing more: the half-close of the caller's side of the call. A sender dropped before"
+            .to_owned(),
+        "    /// it was closed cancels the call.".to_owned(),
+        "    pub fn close(&mut self) -> Result<(), ostrel_sdk::SendError> {".to_owned(),
+        "        self.inner.close()".to_owned(),
+        "    }".to_owned(),
+        "}".to_owned(),
+    ]);
+    lines
+}
+
+/// Runs the handler of a streaming op for one invocation: decodes what the runtime hands it, wraps the ends
+/// of the stream in the types of the op, and encodes what the handler answered.
+fn stream_dispatch(service: &Service, op: &Op, messages: &MessagesPath) -> Vec<String> {
+    let request = type_path(messages, op.request_type());
+    let response = type_path(messages, op.response_type());
+    let pattern = pattern_of(op);
+    let mut lines = vec![
+        format!(
+            "fn {}<H: {}>(",
+            dispatcher_of(service, op),
+            handler_of(service)
+        ),
+        "    handler: Arc<H>,".to_owned(),
+        "    ctx: Ctx,".to_owned(),
+    ];
+    if pattern == Pattern::RequestStream {
+        lines.push("    payload: Vec<u8>,".to_owned());
+    } else {
+        lines.push("    items: ostrel_sdk::RawIncoming,".to_owned());
+    }
+    if pattern != Pattern::StreamRequest {
+        lines.push("    out: ostrel_sdk::RawSender,".to_owned());
+    }
+    lines.extend([
+        ") -> Pin<Box<dyn Future<Output = Handled> + Send>> {".to_owned(),
+        "    Box::pin(async move {".to_owned(),
+    ]);
+    if pattern == Pattern::RequestStream {
+        lines.extend([
+            format!("        let request = match {request}::decode(payload.as_slice()) {{"),
+            "            Ok(request) => request,".to_owned(),
+            "            Err(source) => {".to_owned(),
+            "                return Handled::Undeclared {".to_owned(),
+            "                    description: format!(".to_owned(),
+            format!(
+                "                        \"the request does not decode as `{}`: {{source}}\"",
+                op.request_type().full_name()
+            ),
+            "                    ),".to_owned(),
+            "                };".to_owned(),
+            "            }".to_owned(),
+            "        };".to_owned(),
+        ]);
+    } else {
+        lines.extend([
+            "        let items = items.decoding(|bytes| {".to_owned(),
+            format!("            {request}::decode(bytes).map_err(|source| source.to_string())"),
+            "        });".to_owned(),
+        ]);
+    }
+    if pattern != Pattern::StreamRequest {
+        lines.push(format!(
+            "        let out = out.encoding(|item: &{response}| item.encode_to_vec());"
+        ));
+    }
+    let arguments = match pattern {
+        Pattern::RequestStream => "ctx, request, out",
+        Pattern::StreamRequest => "ctx, items",
+        Pattern::Channel | Pattern::Other => "ctx, items, out",
+    };
+    lines.push(format!(
+        "        match handler.{}({arguments}).await {{",
+        method_of(op)
+    ));
+    lines.push(if pattern == Pattern::StreamRequest {
+        "            Ok(response) => Handled::Response(response.encode_to_vec()),".to_owned()
+    } else {
+        "            Ok(()) => Handled::Response(Vec::new()),".to_owned()
+    });
+    lines.extend([
+        format!(
+            "            Err(error) => error.into_handled({}),",
+            replier_of(service, op)
+        ),
+        "        }".to_owned(),
+        "    })".to_owned(),
+        "}".to_owned(),
+    ]);
+    lines
+}
+
+fn streamed() -> Vec<String> {
+    STREAMED.lines().map(str::to_owned).collect()
+}
+
+const STREAMED: &str = r"/// An item of a stream read as a response, or the end of the call read as the error it is.
+fn streamed<R, E>(
+    item: Result<Vec<u8>, ostrel_sdk::StreamEnded>,
+    declared: fn(&DeclaredError) -> Result<E, Interruption>,
+) -> Result<R, CallError<E>>
+where
+    R: prost::Message + Default,
+{
+    completed(
+        match item {
+            Ok(payload) => Completion::Response(payload),
+            Err(ended) => ended.into_completion(),
+        },
+        declared,
+    )
+}";
 
 fn descriptor_source(contract: &Contract) -> String {
     let mut lines = vec![
