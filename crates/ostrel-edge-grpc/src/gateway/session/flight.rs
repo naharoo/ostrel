@@ -488,7 +488,11 @@ impl Flight {
     /// The calls whose streams the Session still holds and was not told to stop: their Responder is gone with
     /// the Session.
     pub(crate) fn streams_left(&self) -> Vec<CallId> {
-        Vec::new()
+        self.streams
+            .iter()
+            .filter(|(_attempt, stream)| stream.ended.is_none())
+            .map(|(attempt, _stream)| attempt.call_id)
+            .collect()
     }
 
     /// The streams that ended and have no step in flight, each with the reason it ended for, once.
