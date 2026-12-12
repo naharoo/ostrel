@@ -3615,6 +3615,9 @@ fn stream_credits(call_id: CallId, items: u32, bytes: u64) -> wire::SessionClien
     }))
 }
 
+/// A stream frame for the attempt of a call.
+type FrameOf = fn(CallId) -> wire::SessionClientFrame;
+
 fn down_item(call_id: CallId, seq: u64, payload: &str) -> ChannelWrite {
     ChannelWrite::Item {
         channel: ChannelWriter::down(call_id),
@@ -3676,7 +3679,7 @@ async fn the_credits_of_a_responder_are_granted_on_the_up_channel() {
 #[tokio::test(start_paused = true)]
 async fn a_stream_frame_for_a_direction_the_pattern_does_not_have_closes_the_session_by_name() {
     let not_served = "the exchange pattern of the call takes no such item, credit or half-close frame from its responder";
-    let cases: [(ExchangePattern, fn(CallId) -> wire::SessionClientFrame); 3] = [
+    let cases: [(ExchangePattern, FrameOf); 3] = [
         (ExchangePattern::StreamRequest, |call_id| {
             stream_item(call_id, 1, "x")
         }),

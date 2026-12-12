@@ -8,6 +8,7 @@ use ostrel_core::responders::{
     RegistrationRequest, Reopened, ResultAck, Unauthenticated,
 };
 use ostrel_core::stop_notices::StopInbox;
+use ostrel_core::stream_writer::WriteRefused;
 use ostrel_proto::identifiers::{AttemptRef, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use tokio::task::{Id as TaskId, JoinError, JoinSet};
@@ -24,7 +25,7 @@ use crate::gateway::session::frames::{
 };
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
-use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation};
+use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, refused_write};
 
 /// What a responder is told when its Session is no longer authenticated. Which way it failed reaches the
 /// node's log alone: a refusal describes no credential.
@@ -409,9 +410,48 @@ async fn answer_frame(
             Step::Go(session)
         }
         Ok(Asked::ReAuth(token)) => reauth(service, session, token, stance, sink).await,
-        Ok(
-            Asked::StreamItem { .. } | Asked::StreamHalfClose { .. } | Asked::StreamCredits { .. },
-        ) => Step::Go(session),
+        Ok(Asked::StreamItem {
+            attempt,
+            seq,
+            payload,
+        }) => {
+            parked(
+                flight.park_stream_item(attempt, seq, payload),
+                session,
+                sink,
+            )
+            .await
+        }
+        Ok(Asked::StreamHalfClose { attempt, seq }) => {
+            parked(flight.park_stream_half_close(attempt, seq), session, sink).await
+        }
+        Ok(Asked::StreamCredits {
+            attempt,
+            items,
+            bytes,
+        }) => {
+            parked(
+                flight.park_stream_credits(attempt, items, bytes),
+                session,
+                sink,
+            )
+            .await
+        }
+    }
+}
+
+/// Goes on with the Session after a stream frame was parked, or fails it for the frame the protocol does not allow.
+async fn parked(
+    parked: Result<(), ProtocolViolation>,
+    session: Session,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Step {
+    match parked {
+        Ok(()) => Step::Go(session),
+        Err(violation) => {
+            sink.fail(violation.status()).await;
+            Step::Over
+        }
     }
 }
 
@@ -463,9 +503,11 @@ async fn book(
     };
     let claimed_for = match &done {
         Done::Claim(begun, _answered) => Some(begun.reg_id),
-        Done::Report(..) | Done::Heartbeat(..) => None,
+        Done::Report(..) | Done::Heartbeat(..) | Done::StreamAppend(..) | Done::StreamGrant(..) => {
+            None
+        }
     };
-    if let Booked::Over = book_done(service, &mut session, done, sink).await {
+    if let Booked::Over = book_done(service, &mut session, flight, done, sink).await {
         return Step::Over;
     }
     match claimed_for {
@@ -477,6 +519,7 @@ async fn book(
 async fn book_done(
     service: &GatewayService,
     session: &mut Session,
+    flight: &mut Flight,
     done: Done,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Booked {
@@ -484,7 +527,7 @@ async fn book_done(
         Done::Claim(begun, answered) => {
             let reg_id = begun.reg_id;
             match (service.responders.finish_claim)(session, &begun, answered) {
-                Ok(invocations) => deliver(service, reg_id, &invocations, sink).await,
+                Ok(invocations) => deliver(service, flight, reg_id, &invocations, sink).await,
                 Err(
                     error @ (RegistrationError::UnknownRegistration(_)
                     | RegistrationError::ClaimInFlight { .. }),
@@ -512,6 +555,8 @@ async fn book_done(
             };
             written(sink, result_ack(&attempt, ack)).await
         }
+        Done::StreamAppend(attempt, written) => booked_write(written, &attempt, sink).await,
+        Done::StreamGrant(attempt, _grants, granted) => booked_write(granted, &attempt, sink).await,
         Done::Heartbeat(begun, asked) => {
             match (service.responders.finish_heartbeat)(session, &begun, asked) {
                 Ok(heartbeated) => {
@@ -528,6 +573,26 @@ async fn book_done(
             }
         }
     }
+}
+
+/// A stream frame the channel took changes nothing the Responder is told; one it refused fails the Session
+/// with what the responder did.
+async fn booked_write(
+    written: Result<(), WriteRefused>,
+    attempt: &AttemptRef,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Booked {
+    let Err(refused) = written else {
+        return Booked::Go;
+    };
+    CallLogContext::of(attempt.call_id)
+        .attempt(attempt.attempt)
+        .span()
+        .in_scope(
+            || tracing::info!(reason = %refused, "a stream frame of a responder was not written"),
+        );
+    sink.fail(refused_write(&refused)).await;
+    Booked::Over
 }
 
 async fn written(
@@ -699,6 +764,7 @@ fn grant(session: &mut Session, flight: &mut Flight, reg_id: RegId, credits: u32
 /// streams this node cannot read is not delivered; its attempt ends with its lease.
 async fn deliver(
     service: &GatewayService,
+    flight: &mut Flight,
     reg_id: RegId,
     claimed: &[ostrel_core::responders::Invocation],
     sink: &FrameSink<wire::SessionServerFrame>,
@@ -716,6 +782,9 @@ async fn deliver(
                 continue;
             }
         };
+        if stream.is_some() {
+            flight.open_stream(claimed.attempt_ref.clone(), claimed.exchange_pattern);
+        }
         let written = sink
             .send_with(|| {
                 let time_left = (service.responders.time_left)(claimed);

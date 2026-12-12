@@ -1,6 +1,6 @@
 //! The Backend steps a Session has in flight, and the work that waits for a step to end.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use ostrel_core::call_log::CallLogContext;
@@ -8,12 +8,15 @@ use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, BackendError, BegunClaim, BegunHeartbeat, Claimed,
     RegistrationError, ReportedResult, ResultRefused,
 };
+use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{AttemptRef, RegId};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use tokio::task::{JoinError, JoinSet};
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
 use crate::gateway::session::use_cases::Session;
+use crate::gateway::status::ProtocolViolation;
 
 /// The most steps one Session has in flight at once, with the reports and heartbeats that wait for one to end. At
 /// the bound the conversation reads no frame, so a Responder that sends faster than the Backend answers waits on
@@ -22,12 +25,10 @@ pub(crate) const STEPS_IN_FLIGHT: usize = 16;
 
 /// The most steps of stream frames one Session has in flight at once, beside [`STEPS_IN_FLIGHT`]: a slow stream
 /// holds at most these, and never a slot a result, a claim or a heartbeat needs.
-#[expect(dead_code, reason = "the steps of stream frames use it next")]
 pub(crate) const STREAM_STEPS_IN_FLIGHT: usize = 4;
 
 /// The most frames of one attempt's stream that wait at the Session for a step ahead of them to end. At the bound
 /// the Session reads no further frame.
-#[expect(dead_code, reason = "the steps of stream frames use it next")]
 pub(crate) const STREAM_FRAMES_PARKED: usize = 32;
 
 /// Which claims the Session may begin.
@@ -44,6 +45,10 @@ pub(crate) enum Done {
     Claim(BegunClaim, Result<Claimed, BackendError>),
     Report(AttemptRef, Result<(), ResultRefused>),
     Heartbeat(BegunHeartbeat, AskedHeartbeat),
+    /// An item or an end marker a stream frame appended, or the entry the channel refused.
+    StreamAppend(AttemptRef, Result<(), WriteRefused>),
+    /// A credit grant of a stream, with the grants it kept the total of.
+    StreamGrant(AttemptRef, ChannelGrants, Result<(), WriteRefused>),
 }
 
 /// What a step that ended came to: it is handed back, or the task that ran it failed.
@@ -53,6 +58,40 @@ pub(crate) type Ended = Result<Done, JoinError>;
 enum Parked {
     Report(AttemptRef, ReportedResult),
     Heartbeat(Vec<AttemptHeartbeat>),
+    StreamItem {
+        attempt: AttemptRef,
+        seq: u64,
+        payload: Vec<u8>,
+    },
+    StreamHalfClose {
+        attempt: AttemptRef,
+        seq: u64,
+    },
+    StreamGrant {
+        attempt: AttemptRef,
+        items: u32,
+        bytes: u64,
+    },
+}
+
+impl Parked {
+    /// The attempt of a frame of a stream, none for a report or a heartbeat.
+    fn stream_attempt(&self) -> Option<&AttemptRef> {
+        match self {
+            Self::StreamItem { attempt, .. }
+            | Self::StreamHalfClose { attempt, .. }
+            | Self::StreamGrant { attempt, .. } => Some(attempt),
+            Self::Report(..) | Self::Heartbeat(_) => None,
+        }
+    }
+}
+
+/// The directions of a stream a Session holds for an attempt, and the grants it keeps of the channel it grants.
+struct StreamOfAttempt {
+    writes_down: bool,
+    reads_up: bool,
+    /// The grants of the `up` channel, none while a grant step holds them.
+    up: Option<ChannelGrants>,
 }
 
 /// The steps of one Session and the work that waits for them: a claim per registration, a recording per attempt
@@ -67,20 +106,53 @@ pub(crate) struct Flight {
     recording: Vec<AttemptRef>,
     heartbeating: Option<Vec<AttemptRef>>,
     parked: VecDeque<Parked>,
+    /// The streams of the attempts the Session claimed and has read no result of.
+    streams: HashMap<AttemptRef, StreamOfAttempt>,
+    /// The attempts whose stream steps are in flight, one entry for each.
+    streaming: Vec<AttemptRef>,
     /// Stops of attempts the Session did not hold, each with the registrations whose claims were in flight when it
     /// arrived: the attempt can only come from one of those.
     kept_stops: Vec<(AttemptRef, BTreeSet<RegId>)>,
 }
 
 impl Flight {
-    /// Whether the Session may read another frame: what is in flight and what waits is below the bound.
+    /// Whether the Session may read another frame: the steps of results, claims and heartbeats that are in flight
+    /// and wait are below their bound, and no stream has as many frames waiting as it may.
     pub(crate) fn has_room(&self) -> bool {
-        self.steps.len() + self.parked.len() < STEPS_IN_FLIGHT
+        let waiting = self
+            .parked
+            .iter()
+            .filter(|parked| parked.stream_attempt().is_none())
+            .count();
+        self.plain_steps() + waiting < STEPS_IN_FLIGHT && !self.a_stream_is_full()
     }
 
-    /// Whether another step may begin now.
+    /// The steps in flight that are not steps of a stream, which are what `STEPS_IN_FLIGHT` bounds.
+    fn plain_steps(&self) -> usize {
+        self.steps.len() - self.streaming.len()
+    }
+
+    /// Whether the frames of some stream that wait for a step ahead of them are as many as may wait.
+    fn a_stream_is_full(&self) -> bool {
+        let mut waiting: HashMap<&AttemptRef, usize> = HashMap::new();
+        for attempt in self.parked.iter().filter_map(Parked::stream_attempt) {
+            let count = waiting.entry(attempt).or_default();
+            *count += 1;
+            if *count >= STREAM_FRAMES_PARKED {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether another step that is not a step of a stream may begin now.
     fn has_room_for_a_step(&self) -> bool {
-        self.steps.len() < STEPS_IN_FLIGHT
+        self.plain_steps() < STEPS_IN_FLIGHT
+    }
+
+    /// Whether another step of a stream may begin now.
+    fn has_room_for_a_stream_step(&self) -> bool {
+        self.streaming.len() < STREAM_STEPS_IN_FLIGHT
     }
 
     /// Whether nothing is in flight and nothing waits for a step: what a drain waits for.
@@ -119,8 +191,89 @@ impl Flight {
         self.wanted.remove(reg_id);
     }
 
-    /// A report that waits for its turn behind what was read before it and names the same attempt.
+    /// The attempt has a stream whose frames the Session takes: from its claim until the Session reads its result.
+    pub(crate) fn open_stream(&mut self, attempt: AttemptRef, pattern: ExchangePattern) {
+        let (reads_up, writes_down) = match pattern {
+            ExchangePattern::RequestStream => (false, true),
+            ExchangePattern::StreamRequest => (true, false),
+            ExchangePattern::Channel => (true, true),
+            ExchangePattern::Unspecified | ExchangePattern::RequestResponse => return,
+        };
+        let up = reads_up.then(|| ChannelGrants::up(attempt.call_id));
+        self.streams.insert(
+            attempt,
+            StreamOfAttempt {
+                writes_down,
+                reads_up,
+                up,
+            },
+        );
+    }
+
+    /// An item the responder sends the caller of the attempt, which waits for its turn behind what was read
+    /// before it and names the same attempt.
+    pub(crate) fn park_stream_item(
+        &mut self,
+        attempt: AttemptRef,
+        seq: u64,
+        payload: Vec<u8>,
+    ) -> Result<(), ProtocolViolation> {
+        self.served(&attempt, |stream| stream.writes_down)?;
+        self.parked.push_back(Parked::StreamItem {
+            attempt,
+            seq,
+            payload,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn park_stream_half_close(
+        &mut self,
+        attempt: AttemptRef,
+        seq: u64,
+    ) -> Result<(), ProtocolViolation> {
+        self.served(&attempt, |stream| stream.writes_down)?;
+        self.parked
+            .push_back(Parked::StreamHalfClose { attempt, seq });
+        Ok(())
+    }
+
+    pub(crate) fn park_stream_credits(
+        &mut self,
+        attempt: AttemptRef,
+        items: u32,
+        bytes: u64,
+    ) -> Result<(), ProtocolViolation> {
+        self.served(&attempt, |stream| stream.reads_up)?;
+        self.parked.push_back(Parked::StreamGrant {
+            attempt,
+            items,
+            bytes,
+        });
+        Ok(())
+    }
+
+    /// Whether the Session holds a stream of the attempt and the direction a frame is for is one of it.
+    fn served(
+        &self,
+        attempt: &AttemptRef,
+        has_direction: impl Fn(&StreamOfAttempt) -> bool,
+    ) -> Result<(), ProtocolViolation> {
+        let stream = self
+            .streams
+            .get(attempt)
+            .ok_or(ProtocolViolation::NotAStreamOfTheSession)?;
+        if has_direction(stream) {
+            Ok(())
+        } else {
+            Err(ProtocolViolation::StreamFrameNotServed)
+        }
+    }
+
+    /// A report that waits for its turn behind what was read before it and names the same attempt. The attempt
+    /// has no stream for a frame read after it.
     pub(crate) fn park_report(&mut self, attempt: AttemptRef, result: ReportedResult) {
+        self.streams.remove(&attempt);
         self.parked.push_back(Parked::Report(attempt, result));
     }
 
@@ -170,6 +323,19 @@ impl Flight {
                 }
             }
             Done::Heartbeat(..) => self.heartbeating = None,
+            Done::StreamAppend(attempt, _written) => self.release_stream_step(attempt),
+            Done::StreamGrant(attempt, grants, _granted) => {
+                self.release_stream_step(attempt);
+                if let Some(stream) = self.streams.get_mut(attempt) {
+                    stream.up = Some(grants.clone());
+                }
+            }
+        }
+    }
+
+    fn release_stream_step(&mut self, attempt: &AttemptRef) {
+        if let Some(index) = self.streaming.iter().position(|running| running == attempt) {
+            self.streaming.remove(index);
         }
     }
 
@@ -189,6 +355,7 @@ impl Flight {
     /// in flight, or an earlier frame that is parked and names one of them. Heartbeats go one at a time.
     fn start_parked(&mut self, service: &GatewayService, session: &mut Session) {
         let mut held: Vec<AttemptRef> = self.recording.clone();
+        held.extend(self.streaming.iter().cloned());
         let mut heartbeat_ahead = self.heartbeating.is_some();
         if let Some(attempts) = &self.heartbeating {
             held.extend(attempts.iter().cloned());
@@ -201,6 +368,49 @@ impl Flight {
                         self.record(service, session, attempt.clone(), result);
                     } else {
                         waiting.push_back(Parked::Report(attempt.clone(), result));
+                    }
+                    held.push(attempt);
+                }
+                Parked::StreamItem {
+                    attempt,
+                    seq,
+                    payload,
+                } => {
+                    if self.has_room_for_a_stream_step() && !held.contains(&attempt) {
+                        self.append_item(service, attempt.clone(), seq, payload);
+                    } else {
+                        waiting.push_back(Parked::StreamItem {
+                            attempt: attempt.clone(),
+                            seq,
+                            payload,
+                        });
+                    }
+                    held.push(attempt);
+                }
+                Parked::StreamHalfClose { attempt, seq } => {
+                    if self.has_room_for_a_stream_step() && !held.contains(&attempt) {
+                        self.append_end(service, attempt.clone(), seq);
+                    } else {
+                        waiting.push_back(Parked::StreamHalfClose {
+                            attempt: attempt.clone(),
+                            seq,
+                        });
+                    }
+                    held.push(attempt);
+                }
+                Parked::StreamGrant {
+                    attempt,
+                    items,
+                    bytes,
+                } => {
+                    if self.has_room_for_a_stream_step() && !held.contains(&attempt) {
+                        self.grant_credits(service, attempt.clone(), items, bytes);
+                    } else {
+                        waiting.push_back(Parked::StreamGrant {
+                            attempt: attempt.clone(),
+                            items,
+                            bytes,
+                        });
                     }
                     held.push(attempt);
                 }
@@ -221,6 +431,54 @@ impl Flight {
             }
         }
         self.parked = waiting;
+    }
+
+    fn append_item(
+        &mut self,
+        service: &GatewayService,
+        attempt: AttemptRef,
+        seq: u64,
+        payload: Vec<u8>,
+    ) {
+        let append = Arc::clone(&service.calls.append_item);
+        let channel = ChannelWriter::down(attempt.call_id);
+        self.streaming.push(attempt.clone());
+        self.steps.spawn(async move {
+            let written = append(channel, seq, payload).await;
+            Done::StreamAppend(attempt, written)
+        });
+    }
+
+    fn append_end(&mut self, service: &GatewayService, attempt: AttemptRef, seq: u64) {
+        let append = Arc::clone(&service.calls.append_end);
+        let channel = ChannelWriter::down(attempt.call_id);
+        self.streaming.push(attempt.clone());
+        self.steps.spawn(async move {
+            let written = append(channel, seq).await;
+            Done::StreamAppend(attempt, written)
+        });
+    }
+
+    /// The grants of the attempt's `up` channel are read once from the Backend, so a stream whose entry was
+    /// dropped with its result starts from the Backend's total again.
+    fn grant_credits(
+        &mut self,
+        service: &GatewayService,
+        attempt: AttemptRef,
+        items: u32,
+        bytes: u64,
+    ) {
+        let grant = Arc::clone(&service.calls.grant_credits);
+        let grants = self
+            .streams
+            .get_mut(&attempt)
+            .and_then(|stream| stream.up.take())
+            .unwrap_or_else(|| ChannelGrants::up(attempt.call_id));
+        self.streaming.push(attempt.clone());
+        self.steps.spawn(async move {
+            let (grants, granted) = grant(grants, items, bytes).await;
+            Done::StreamGrant(attempt, grants, granted)
+        });
     }
 
     fn record(
