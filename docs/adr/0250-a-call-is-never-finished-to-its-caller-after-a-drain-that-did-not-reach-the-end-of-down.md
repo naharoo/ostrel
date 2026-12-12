@@ -12,7 +12,7 @@
 1. **A drain reports whether it read the channel to its end** (every read answered, the last batch not full, no gap, or the end marker found). A stream with no reader of `down` has nothing to read and is complete.
 2. **`Final` is sent only after a complete drain.** After an incomplete one the caller's RPC ends `UNAVAILABLE` with the detail `not every item the Responder sent could be forwarded`, after the items that were read. This amends decisions 4 and 7 of ADR 0249: a failed read is retried by the next wake or poll while the call runs, and not at the end.
 3. **Fail, not retry.** Retrying at the next poll would need a bound that the one minute of retention leaves little room for, and would hold the caller on a call whose outcome is known. The outcome of the call is recorded and the caller can read it (`GetCall`); a stream is never resumed, so the items it missed are not recoverable.
-4. A gap in `down` ends the call this way too; ending it `STREAM_INTERRUPTED` with `SEQ_GAP` is stage 3.
+4. **"Reaches the end" is this**: every read was answered, the last batch was not full, no gap was found (by this pass or an earlier one: a forward remembers a gap), or the end marker was found. The end marker itself is not required, because a request-stream Responder need not half-close. It is enough that the channel was read to what it holds because the Session records a `Result` only after the earlier stream appends of its attempt ([ADR 0247](0247-the-stream-frames-of-a-session-are-steps-keyed-by-the-attempt-with-slots-of-their-own.md) decision 1): a change to that ordering breaks the drain. A gap ends the call this way too; ending it `STREAM_INTERRUPTED` with `SEQ_GAP` is stage 3's.
 
 ## Consequences
 
