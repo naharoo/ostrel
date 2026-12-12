@@ -4299,3 +4299,218 @@ async fn each_grant_of_credits_of_a_responder_is_made_on_the_grants_the_last_one
         "the second grant is given what the first came back holding, not the grants the stream began with"
     );
 }
+
+fn stopped_for(
+    call: &Forwarding,
+    reason: &str,
+) -> (AttemptRef, ostrel_core::stop_notices::StopNotice) {
+    let attempt = attempt_of(call.call_id);
+    call.node.will_stop(Ok(Some((
+        attempt.clone(),
+        AttemptState::CancelRequested {
+            reason: reason.to_owned(),
+        },
+    ))));
+    let notice = stop_notice(&attempt, reason);
+    (attempt, notice)
+}
+
+fn cancel_frame(attempt: &AttemptRef, reason: &str) -> Server {
+    Server::Cancel(wire::CancelInvocation {
+        r#ref: Some(wire_attempt(attempt)),
+        reason: reason.to_owned(),
+    })
+}
+
+fn stream_end_frame(attempt: &AttemptRef, code: wire::OutcomeCode, detail_code: &str) -> Server {
+    Server::StreamEnd(wire::StreamEnd {
+        r#ref: Some(wire_attempt(attempt)),
+        outcome: Some(wire::Outcome {
+            code: code.into(),
+            detail_code: detail_code.to_owned(),
+            call_id: attempt.call_id.to_string(),
+            ..wire::Outcome::default()
+        }),
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_of_a_streaming_attempt_is_followed_by_the_end_of_its_stream_with_the_outcome_its_reason_names()
+ {
+    for (reason, code, detail_code) in [
+        (
+            "IDLE_TIMEOUT",
+            wire::OutcomeCode::DeadlineExceeded,
+            "IDLE_TIMEOUT",
+        ),
+        (
+            "STREAM_INTERRUPTED",
+            wire::OutcomeCode::StreamInterrupted,
+            "",
+        ),
+        ("DEADLINE", wire::OutcomeCode::DeadlineExceeded, ""),
+        (
+            "CALLER_DETACHED",
+            wire::OutcomeCode::Cancelled,
+            "CALLER_DETACHED",
+        ),
+        ("no longer wanted", wire::OutcomeCode::Cancelled, ""),
+    ] {
+        for pattern in [
+            ExchangePattern::RequestStream,
+            ExchangePattern::StreamRequest,
+            ExchangePattern::Channel,
+        ] {
+            let mut call = forwarding(pattern, None).await;
+            let (attempt, notice) = stopped_for(&call, reason);
+
+            call.node.stop_notices().publish(notice);
+
+            assert_eq!(
+                call.session.next_frame().await.frame,
+                Some(cancel_frame(&attempt, reason)),
+                "{reason} {pattern:?}"
+            );
+            assert_eq!(
+                call.session.next_frame().await.frame,
+                Some(stream_end_frame(&attempt, code, detail_code)),
+                "{reason} {pattern:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_of_a_unary_attempt_is_followed_by_no_end_of_a_stream() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let mut session =
+        streaming_session(&node, &[(call_id, ExchangePattern::RequestResponse)]).await;
+    let attempt = attempt_of(call_id);
+    node.will_stop(Ok(Some((
+        attempt.clone(),
+        AttemptState::CancelRequested {
+            reason: "STREAM_INTERRUPTED".to_owned(),
+        },
+    ))));
+
+    node.stop_notices()
+        .publish(stop_notice(&attempt, "STREAM_INTERRUPTED"));
+    session.send(heartbeat_of_nothing()).await;
+
+    assert_eq!(
+        session.next_frame().await.frame,
+        Some(cancel_frame(&attempt, "STREAM_INTERRUPTED"))
+    );
+    assert!(
+        matches!(
+            session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "the next frame the session wrote answers the heartbeat sent after the stop"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_stream_is_told_once_however_often_its_attempt_is_told_to_stop() {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    let (attempt, notice) = stopped_for(&call, "STREAM_INTERRUPTED");
+    stopped_for(&call, "no longer wanted");
+
+    call.node.stop_notices().publish(notice);
+    call.node
+        .stop_notices()
+        .publish(stop_notice(&attempt, "no longer wanted"));
+    call.session.send(heartbeat_of_nothing()).await;
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(cancel_frame(&attempt, "STREAM_INTERRUPTED"))
+    );
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(stream_end_frame(
+            &attempt,
+            wire::OutcomeCode::StreamInterrupted,
+            ""
+        ))
+    );
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(cancel_frame(&attempt, "no longer wanted"))
+    );
+    assert!(
+        matches!(
+            call.session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "no second end of the stream comes before the answer to the heartbeat"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_ended_is_read_no_more_and_its_late_frames_close_nothing() {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    let (attempt, notice) = stopped_for(&call, "IDLE_TIMEOUT");
+    call.node.stop_notices().publish(notice);
+    for _told in 0..2 {
+        call.session.next_frame().await;
+    }
+
+    call.node.will_read(batch(vec![entry(1, "a")], false));
+    call.changes.stream_active(call.call_id);
+    call.session
+        .send(stream_item(call.call_id, 1, "late"))
+        .await;
+    call.session.send(heartbeat_of_nothing()).await;
+
+    assert!(
+        matches!(
+            call.session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "the first frame after the end of the stream answers the heartbeat: no item, and the session lives"
+    );
+    assert_eq!(
+        call.node.asked().read.len(),
+        1,
+        "no pass began after the end"
+    );
+    assert_eq!(
+        call.node.asked().written,
+        Vec::<ChannelWrite>::new(),
+        "the late item of the responder was not written to a channel of a call that ended"
+    );
+    assert_eq!(attempt.call_id, call.call_id);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_stream_follows_the_frames_of_the_pass_that_was_in_flight_when_it_ended() {
+    let (mut call, reads) = forwarding_holding_reads(ExchangePattern::Channel).await;
+    call.node.until_reads(1).await;
+    call.node.will_read(batch(vec![entry(1, "a")], false));
+    let (attempt, notice) = stopped_for(&call, "STREAM_INTERRUPTED");
+
+    call.node.stop_notices().publish(notice);
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(cancel_frame(&attempt, "STREAM_INTERRUPTED"))
+    );
+    reads.open_one();
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(call.item_frame(1, "a")),
+        "what the pass read is delivered first"
+    );
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(stream_end_frame(
+            &attempt,
+            wire::OutcomeCode::StreamInterrupted,
+            ""
+        ))
+    );
+}
