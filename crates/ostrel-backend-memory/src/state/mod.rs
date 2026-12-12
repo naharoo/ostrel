@@ -27,6 +27,7 @@ mod resolution;
 mod stored;
 mod stored_broadcast;
 mod stored_call;
+mod streams;
 mod sweep;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -47,6 +48,7 @@ use nodes::NodesState;
 use notifications::NotificationsState;
 use queues::QueuesState;
 use quotas::QuotasState;
+use streams::StreamsState;
 pub(crate) use time::{TimeState, expires_at};
 
 /// Everything the in-memory Backend holds. Each Backend method is one atomic transition because it runs
@@ -66,4 +68,5 @@ pub(crate) struct State {
     pub(crate) claim_replays: ClaimReplaysState,
     pub(crate) expiry: ExpiryState,
     pub(crate) notifications: NotificationsState,
+    pub(crate) streams: StreamsState,
 }

@@ -556,6 +556,10 @@ impl StoredCall {
         })
     }
 
+    pub(crate) fn completed_at(&self) -> Option<Ts> {
+        self.completed_at
+    }
+
     /// Whether the call is past its `expires_at`, after which every read treats it as absent.
     pub(crate) fn is_expired(&self, now: Ts) -> bool {
         self.record

@@ -250,7 +250,7 @@ impl CallsState {
     }
 
     /// The call, unless it has expired by `now`: every read treats an expired call as absent.
-    fn live(&self, call_id: &CallId, now: Ts) -> Option<&Stored> {
+    pub(crate) fn live(&self, call_id: &CallId, now: Ts) -> Option<&Stored> {
         self.calls
             .get(call_id)
             .filter(|stored| !stored.is_expired(now))

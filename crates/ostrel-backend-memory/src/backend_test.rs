@@ -117,16 +117,7 @@ async fn now_never_goes_back_when_the_clock_does() {
 #[tokio::test]
 async fn only_the_methods_beyond_the_core_loop_fail_as_not_implemented_naming_them() {
     let (backend, _clock) = manual_clock_backend();
-    let beyond_the_core_loop = [
-        "grant",
-        "stream_state",
-        "append",
-        "read",
-        "put_dek",
-        "dek",
-        "append_audit",
-        "audit",
-    ];
+    let beyond_the_core_loop = ["put_dek", "dek", "append_audit", "audit"];
 
     let not_implemented: Vec<&str> = call_every_method(&backend)
         .await
@@ -569,7 +560,7 @@ async fn a_policy_without_an_idle_timeout_gives_an_append_no_idle_entry() {
         AppendResult::Ok
     );
 
-    clock.advance(Duration::from_secs(86_400)).unwrap();
+    clock.advance(Duration::from_hours(24)).unwrap();
     assert_eq!(
         backend
             .claim_expired(

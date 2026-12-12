@@ -106,6 +106,14 @@ impl Stored {
         }
     }
 
+    /// When the call completed; none while it runs, and for a Broadcast, which has no channels to keep.
+    pub(crate) fn completed_at(&self) -> Option<Ts> {
+        match self {
+            Self::Unicast(stored) => stored.completed_at(),
+            Self::Broadcast(_) => None,
+        }
+    }
+
     pub(crate) fn is_expired(&self, now: Ts) -> bool {
         match self {
             Self::Unicast(stored) => stored.is_expired(now),

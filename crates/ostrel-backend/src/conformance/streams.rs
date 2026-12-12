@@ -14,8 +14,8 @@ use super::samples::{earlier, later, new_call, node, op, subjects};
 use super::scenarios::CLAIM_TTL;
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::types::{
-    AppendResult, Channel, ClaimId, Event, EventStream, ExpiryKind, ExpirySubject, NewCall,
-    StreamDirection, StreamItem, StreamRef, StreamState, SweepKind,
+    AppendResult, CallState, Channel, ClaimId, Event, EventStream, ExpiryKind, ExpirySubject,
+    NewCall, StreamDirection, StreamItem, StreamRef, StreamState, SweepKind,
 };
 use crate::{Backend, BackendError};
 
@@ -125,8 +125,8 @@ async fn read_all<B: Backend>(
     Ok(backend.read(stream, 1, 1000).await?)
 }
 
-/// Asserts that nothing arrives on `events` after what the test did before this point: a marker published on the
-/// call's channel after it must be the next event, and the events of one channel arrive in the order their
+/// Asserts that nothing arrives on `events` after what the test did before this point: a marker (a `Waiting` change of
+/// the call, which no test here makes) published on the call's channel after it must be the next event, and the events of one channel arrive in the order their
 /// publishing calls returned.
 async fn assert_no_more_activity<B: Backend>(
     backend: &FaultyBackend<B>,
@@ -134,9 +134,9 @@ async fn assert_no_more_activity<B: Backend>(
     events: &mut EventStream,
     what: &str,
 ) -> Result<(), ConformanceError> {
-    let marker = Event::CancelAttempt {
-        attempt: super::samples::unicast_attempt(CallId::generate(), 1),
-        reason: "the end of the activity the test expects".to_owned(),
+    let marker = Event::CallChanged {
+        call_id,
+        state: CallState::Waiting,
     };
     backend
         .notify(Channel::Call(call_id), marker.clone())
