@@ -202,6 +202,14 @@ async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
             attachments,
             cancellations,
             backend,
+            metrics: Arc::new(ostrel_core::metrics::Metrics::new(
+                NodeId::generate(),
+                false,
+                &ostrel_core::metrics::BuildInfo {
+                    version: "test",
+                    protocol: "ostrel.gateway.v1",
+                },
+            )),
         }),
         responders: responder_use_cases(sessions, &client, Arc::new(SystemTime::now)),
     }

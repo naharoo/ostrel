@@ -114,6 +114,17 @@ pub type TellCredits = Arc<
 pub type InterruptStream =
     Arc<dyn Fn(CallId) -> Answer<Result<(), ostrel_core::responders::BackendError>> + Send + Sync>;
 
+/// Which channel of a stream an item was appended to: `Up` carries the caller's items, `Down` the Responder's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemDirection {
+    Up,
+    Down,
+}
+
+/// Says that an item of a stream of an op was appended, for the node's count of them.
+pub type CountStreamItem =
+    Arc<dyn Fn(&ostrel_proto::identifiers::OpId, ItemDirection) + Send + Sync>;
+
 /// The call lifecycle as the gRPC listener drives it: one function per use case, so the listener holds
 /// neither the Backend nor the node's own configuration. The composition root binds each of them to
 /// `ostrel-core`, which owns every rule they apply.
@@ -136,4 +147,5 @@ pub struct CallUseCases {
     pub read_stream: ReadStream,
     pub tell_credits: TellCredits,
     pub interrupt_stream: InterruptStream,
+    pub count_stream_item: CountStreamItem,
 }

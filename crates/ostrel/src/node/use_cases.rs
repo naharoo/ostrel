@@ -20,15 +20,16 @@ use ostrel_edge_grpc::gateway::session::use_cases::{
     DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance, RecordResult,
     ReopenQueueWatch, ResponderUseCases, Session,
 };
-use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
+use ostrel_edge_grpc::gateway::use_cases::{CallUseCases, ItemDirection};
 
 /// The parts of a node the call use cases read, which live as long as the process.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct CallParts {
     pub admission: &'static AdmissionPipeline<'static>,
     pub attachments: &'static Attachments<'static>,
     pub cancellations: &'static Cancellations<'static>,
     pub backend: &'static dyn Backend,
+    pub metrics: Arc<ostrel_core::metrics::Metrics>,
 }
 
 /// Binds every use case of the call lifecycle to the node's admission, attachments and cancellations.
@@ -38,6 +39,7 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         attachments,
         cancellations,
         backend,
+        metrics,
     } = parts;
     CallUseCases {
         admit: Arc::new(move |request| Box::pin(admission.admit(request))),
@@ -96,6 +98,15 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
                 let read = reader.read(backend).await;
                 (reader, read)
             })
+        }),
+        count_stream_item: Arc::new(move |op, direction| {
+            metrics.stream_item_appended(
+                op,
+                match direction {
+                    ItemDirection::Up => ostrel_core::attachments::BackendStreamDirection::Up,
+                    ItemDirection::Down => ostrel_core::attachments::BackendStreamDirection::Down,
+                },
+            );
         }),
         interrupt_stream: Arc::new(move |call_id| {
             Box::pin(async move {

@@ -69,9 +69,9 @@ use crate::gateway::session::use_cases::{
     TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
-    AppendEnd, AppendItem, AttachToCall, CallUseCases, GrantCredits, InterruptStream,
-    LookUpAfterCancel, PollAttachmentWithProgress, ReadStream, RequestCancelOnListener,
-    TellCredits, WatchCall,
+    AppendEnd, AppendItem, AttachToCall, CallUseCases, CountStreamItem, GrantCredits,
+    InterruptStream, ItemDirection, LookUpAfterCancel, PollAttachmentWithProgress, ReadStream,
+    RequestCancelOnListener, TellCredits, WatchCall,
 };
 use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
@@ -508,6 +508,7 @@ pub(crate) struct Asked {
     pub(crate) looked_up_after_cancel: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
     pub(crate) interrupted: Vec<CallId>,
+    pub(crate) counted: Vec<(OpId, ItemDirection)>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
     pub(crate) cancelled_by_key: Vec<(Caller, String, OpId, String, CancelReason)>,
     /// The listener each attach, look-up and standalone cancel by call id was asked for, in order.
@@ -1699,6 +1700,13 @@ impl FakeNode {
         })
     }
 
+    fn counting(&self) -> CountStreamItem {
+        let node = self.clone();
+        Arc::new(move |op, direction| {
+            node.asked().counted.push((op.clone(), direction));
+        })
+    }
+
     fn interrupting(&self) -> InterruptStream {
         let node = self.clone();
         Arc::new(move |call_id| {
@@ -1880,6 +1888,7 @@ impl FakeNode {
             read_stream,
             tell_credits,
             interrupt_stream: self.interrupting(),
+            count_stream_item: self.counting(),
             append_item,
             append_end,
             grant_credits,
