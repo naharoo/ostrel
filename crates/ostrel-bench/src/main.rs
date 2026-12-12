@@ -18,6 +18,7 @@ mod decompose;
 mod held_connections;
 mod herd;
 mod rig;
+mod stream_benches;
 mod waiter_pass;
 
 use rig::{Backend, BenchError, NODE_CPUS, Rig, Settings};
@@ -117,7 +118,7 @@ async fn runs_of(
     }
     Ok(match name {
         "connections" => Runs::Held(held),
-        "decomposition" => Runs::Told(told),
+        "decomposition" | "stream-window" => Runs::Told(told),
         _else => Runs::Rows(rows),
     })
 }
@@ -250,7 +251,11 @@ async fn measure(
             "redis cgroup (cpu.max, memory.max): {limits}"
         )?;
     }
-    let mut responder = rig.responder("bench", benches::RESPONDER_CAPACITY).await?;
+    let mut responder = if matches!(name, "streams" | "stream-window") {
+        rig.feed_responder("bench", benches::RESPONDER_CAPACITY).await?
+    } else {
+        rig.responder("bench", benches::RESPONDER_CAPACITY).await?
+    };
     let mut more_responders = Vec::new();
     if matches!(name, "unary" | "storm") {
         for _ in 1..options.responders {
@@ -260,6 +265,10 @@ async fn measure(
     let measured = match name {
         "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
         "storm" => Measured::Rows(benches::storm(&rig, options.calls).await?),
+        "streams" => Measured::Rows(stream_benches::streams(&rig).await?),
+        "stream-window" => Measured::Told(vec![
+            stream_benches::slow_consumer(&rig, backend.name()).await?,
+        ]),
         "connections" => Measured::Held(
             held_connections::connections(&rig, &mut responder, options.connections).await?,
         ),
