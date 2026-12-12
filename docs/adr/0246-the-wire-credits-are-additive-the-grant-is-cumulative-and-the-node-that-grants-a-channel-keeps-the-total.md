@@ -1,6 +1,6 @@
 # 0246. The wire's credits are additive, the grant is cumulative, and the node that grants a channel keeps the total
 
-- Status: Accepted
+- Status: Accepted; decision 4 (an entry the Backend failed ends the stream `UNAVAILABLE`) hold for a caller's own RPC and no longer for a Session, where [0251](0251-a-stream-that-ends-is-ended-by-the-backend-and-both-sides-are-told-by-the-paths-a-stop-already-takes.md) decision 8 interrupts the stream alone
 - Date: 2026-12-12
 
 ## Context

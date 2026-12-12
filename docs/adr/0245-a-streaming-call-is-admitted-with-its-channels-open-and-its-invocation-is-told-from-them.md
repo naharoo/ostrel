@@ -1,6 +1,6 @@
 # 0245. A streaming call is admitted with its channels open, and its invocation is told from them
 
-- Status: Accepted
+- Status: Accepted; decision 7 (do not list `streams`) superseded by [0252](0252-a-stream-that-breaks-its-policy-is-ended-by-a-resolve-that-carries-the-outcome-and-its-items-are-judged-where-they-are-taken.md): the node lists `streams`; its consequence about `max_items` of 0 is settled there (0 is no limit)
 - Date: 2026-12-12
 
 ## Context

@@ -814,12 +814,13 @@ fn up_judge_of(op: &ResolvedOp, request: &AdmissionRequest, attached: bool) -> O
     ))
 }
 
-/// Whether the header of the call carries item 1 of `up`, which only a caller that sends items has.
+/// The limits of how many attempts each group may run at once, from the policy snapshot.
 fn group_limits_of(snapshot: &PolicySnapshot) -> Result<GroupLimits, Rejection> {
     GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
         .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))
 }
 
+/// Whether the header of the call carries item 1 of `up`, which only a caller that sends items has.
 fn carries_first_item(exchange_pattern: ExchangePattern, request: &AdmissionRequest) -> bool {
     matches!(
         exchange_pattern,
@@ -827,13 +828,13 @@ fn carries_first_item(exchange_pattern: ExchangePattern, request: &AdmissionRequ
     ) && request.payload.is_some()
 }
 
-/// How much of its rules the first item of a call is checked for: what its op says of validating items.
 /// How the call dispatches, as its policy snapshot says.
 fn plan_of(call_id: CallId, snapshot: &PolicySnapshot) -> Result<DispatchPlan, Rejection> {
     DispatchPlan::of_snapshot(call_id, snapshot)
         .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))
 }
 
+/// How much of its rules the first item of a call is checked for: what its op says of validating items.
 fn item_checks(stream: &EffectiveStream) -> ItemChecks {
     if stream.validate_items.value {
         ItemChecks::Validated

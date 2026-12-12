@@ -1,7 +1,7 @@
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AppendResult, CallSelector, CancelRequest, ExpiryKind, ExpirySubject, StreamDirection,
-    StreamItem, StreamRef, StreamState,
+    AppendResult, CallSelector, CancelRequest, ExpiryKind, StreamDirection, StreamItem, StreamRef,
+    StreamState,
 };
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;

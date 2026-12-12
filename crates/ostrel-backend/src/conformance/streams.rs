@@ -626,6 +626,32 @@ pub async fn f56_an_end_marker_takes_the_next_seq_needs_no_credit_and_closes_its
     Ok(())
 }
 
+/// Ends the attempt of a running call by the loss of its lease, which completes a call that was stopping.
+async fn lose_the_attempt<B: Backend>(
+    backend: &FaultyBackend<B>,
+    running: &super::scenarios::Running,
+) -> Result<(), ConformanceError> {
+    assert!(matches!(
+        backend
+            .resolve(of_attempt(
+                ResolveReason::AttemptLost,
+                &running.attempt(),
+                Next::Final
+            ))
+            .await?,
+        Transition::Applied(_)
+    ));
+    Ok(())
+}
+
+/// A channel call a responder has claimed.
+async fn running_channel<B: Backend>(
+    fixture: &ConformanceFixture<B>,
+) -> Result<super::scenarios::Running, ConformanceError> {
+    let call = streaming_call(ExchangePattern::Channel, fixture.backend().now().await?);
+    run(fixture, call).await
+}
+
 pub async fn f57_every_append_that_writes_moves_the_stream_idle_entry_of_its_call<
     F: BackendFactory,
 >(
@@ -633,18 +659,9 @@ pub async fn f57_every_append_that_writes_moves_the_stream_idle_entry_of_its_cal
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let running = run(
-        &fixture,
-        streaming_call(ExchangePattern::Channel, backend.now().await?),
-    )
-    .await?;
+    let running = running_channel(&fixture).await?;
     let call = running.call.clone();
-    let other = run(
-        &fixture,
-        streaming_call(ExchangePattern::Channel, backend.now().await?),
-    )
-    .await?
-    .call;
+    let other = running_channel(&fixture).await?.call;
     for stream in [up(&call), down(&call), up(&other)] {
         backend.grant(&stream, 5, 100).await?;
     }
@@ -728,16 +745,7 @@ pub async fn f57_every_append_that_writes_moves_the_stream_idle_entry_of_its_cal
 
     cancelled(backend, &call).await?;
     fixture.clock().set(second(300))?;
-    assert!(matches!(
-        backend
-            .resolve(of_attempt(
-                ResolveReason::AttemptLost,
-                &running.attempt(),
-                Next::Final
-            ))
-            .await?,
-        Transition::Applied(_)
-    ));
+    lose_the_attempt(backend, &running).await?;
     assert_eq!(
         claim_idle(backend).await?.1,
         Vec::new(),

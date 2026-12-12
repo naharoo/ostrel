@@ -1,6 +1,6 @@
 # 0247. The stream frames of a Session are steps keyed by the attempt, with slots of their own
 
-- Status: Accepted
+- Status: Accepted; decisions 5 and 8(b) (a stream step's Backend failure fails the Session) superseded by [0251](0251-a-stream-that-ends-is-ended-by-the-backend-and-both-sides-are-told-by-the-paths-a-stop-already-takes.md) decision 8
 - Date: 2026-12-12
 
 ## Context
