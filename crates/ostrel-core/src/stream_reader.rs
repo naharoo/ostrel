@@ -1,9 +1,15 @@
 //! What a node reads out of a stream channel for the client that receives on it, and the credits it tells the
 //! client that sends on the other channel.
 
+use std::time::Duration;
+
 use ostrel_backend::types::{StreamDirection, StreamItem, StreamRef};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
+
+/// How long a node that forwards a stream waits for a notification before it reads the channel again, which is
+/// what makes a stream converge when a notification is lost.
+pub const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// How many entries one read of a channel asks for.
 pub const STREAM_READ_BATCH: u32 = 16;

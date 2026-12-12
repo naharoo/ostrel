@@ -39,6 +39,7 @@ use ostrel_core::responders::{
     ResponderInstance, ResponderSessions, Resumed, SessionId, SessionTerms, SessionToken,
 };
 use ostrel_core::sdk_support::SupportWindow;
+use ostrel_core::stream_reader::{Batch, Forward};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::drain::{Drain, DrainSignal};
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
@@ -324,6 +325,29 @@ impl Node {
                 append_item,
                 append_end,
                 grant_credits,
+                read_stream: Arc::new(|reader| {
+                    Box::pin(async move {
+                        (
+                            reader,
+                            Ok(Batch {
+                                entries: Vec::new(),
+                                more: false,
+                                gap: false,
+                            }),
+                        )
+                    })
+                }),
+                tell_credits: Arc::new(|forwarder| {
+                    Box::pin(async move {
+                        (
+                            forwarder,
+                            Ok(Forward {
+                                credits: None,
+                                blocked: false,
+                            }),
+                        )
+                    })
+                }),
             },
             responders: responder_use_cases()?,
             authentication: fixture_authentication()?,

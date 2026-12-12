@@ -106,6 +106,10 @@ pub const SESSION_CLAIM_LABEL: &str = "session-claim";
 /// The label of the loops that read again a call a stream waits on.
 pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";
 
+/// The label of the loops that read the channels of a stream again between the notifications that wake them: an
+/// instance is `stream-poll:<call id>`.
+pub const STREAM_POLL_LABEL: &str = "stream-poll";
+
 /// The label of the marks of the call streams whose watch of their call holds a live subscription: an instance is
 /// `call-watch:<call id>`, which exists exactly as long as the subscription does.
 pub const CALL_WATCH_LABEL: &str = "call-watch";

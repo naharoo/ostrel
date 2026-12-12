@@ -38,6 +38,7 @@ use ostrel_core::responders::{
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
+use ostrel_core::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
@@ -69,7 +70,7 @@ use crate::gateway::session::use_cases::{
 };
 use crate::gateway::use_cases::{
     AppendEnd, AppendItem, AttachToCall, CallUseCases, GrantCredits, LookUpAfterCancel,
-    PollAttachmentWithProgress, RequestCancelOnListener, WatchCall,
+    PollAttachmentWithProgress, ReadStream, RequestCancelOnListener, TellCredits, WatchCall,
 };
 use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
@@ -469,6 +470,10 @@ struct Programmed {
     /// What the next writes into a channel answer, in order; a write past them is taken.
     write_answers: VecDeque<Result<(), WriteRefused>>,
     write_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// What the next reads of a channel find, in order; a read past them finds nothing.
+    reads: VecDeque<Result<Batch, ReadFailed>>,
+    /// What the next reads of a grant find, in order; a read past them finds nothing to tell.
+    tells: VecDeque<Result<Forward, ReadFailed>>,
     heartbeat_gate: Option<Arc<tokio::sync::Semaphore>>,
     completion_panics: usize,
     /// The registrations that get a queue watch when the node accepts them, with the group and op it watches.
@@ -536,6 +541,10 @@ pub(crate) struct Asked {
     pub(crate) written: Vec<ChannelWrite>,
     /// How many writes were begun while another was still unanswered.
     pub(crate) overlapped_writes: usize,
+    /// The reader of each read of a channel the node was asked for, in order.
+    pub(crate) read: Vec<ChannelReader>,
+    /// The forwarder of each read of a grant the node was asked for, in order.
+    pub(crate) told: Vec<CreditForwarder>,
 }
 
 /// One write the caller's conversation asked the node for.
@@ -930,6 +939,63 @@ impl FakeNode {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         self.programmed().write_gate = Some(Arc::clone(&gate));
         WriteGate(gate)
+    }
+
+    /// The next read of a channel finds `batch`, after the reads programmed before it.
+    pub(crate) fn will_read(&self, batch: Batch) -> &Self {
+        self.programmed().reads.push_back(Ok(batch));
+        self
+    }
+
+    /// The next read of a channel fails, after the reads programmed before it.
+    pub(crate) fn will_fail_a_read(&self) -> &Self {
+        self.programmed()
+            .reads
+            .push_back(Err(ReadFailed::from(BackendError::Invalid {
+                detail: "the test's read failed".to_owned(),
+            })));
+        self
+    }
+
+    /// The next read of a grant finds `forward`, after the reads programmed before it.
+    pub(crate) fn will_tell(&self, forward: Forward) -> &Self {
+        self.programmed().tells.push_back(Ok(forward));
+        self
+    }
+
+    /// Resolves once the node has been asked for `count` reads of channels in all.
+    pub(crate) async fn until_reads(&self, count: usize) {
+        self.until_asked("reads of channels", count, |asked| asked.read.len())
+            .await;
+    }
+
+    /// Resolves once the node has been asked for `count` reads of grants in all.
+    pub(crate) async fn until_tells(&self, count: usize) {
+        self.until_asked("reads of grants", count, |asked| asked.told.len())
+            .await;
+    }
+
+    async fn until_asked(&self, what: &str, count: usize, counted: impl Fn(&Asked) -> usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if counted(&self.asked()) >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the node was asked for {count} {what}, but for only {}",
+                counted(&self.asked())
+            );
+        }
     }
 
     /// Resolves once the node has been asked for `count` writes into channels in all.
@@ -1650,6 +1716,40 @@ impl FakeNode {
         (append_item, append_end, grant_credits)
     }
 
+    /// The reads of channels and of grants, which record the reader they were asked for and find what was programmed.
+    fn reading_channels(&self) -> (ReadStream, TellCredits) {
+        let reading = self.clone();
+        let telling = self.clone();
+        let read_stream: ReadStream = Arc::new(move |reader| {
+            let node = reading.clone();
+            Box::pin(async move {
+                node.asked().read.push(reader.clone());
+                node.asked_something.notify_waiters();
+                let found = node.programmed().reads.pop_front().unwrap_or_else(|| {
+                    Ok(Batch {
+                        entries: Vec::new(),
+                        more: false,
+                        gap: false,
+                    })
+                });
+                (reader, found)
+            })
+        });
+        let tell_credits: TellCredits = Arc::new(move |forwarder| {
+            let node = telling.clone();
+            Box::pin(async move {
+                node.asked().told.push(forwarder.clone());
+                node.asked_something.notify_waiters();
+                let found = node.programmed().tells.pop_front().unwrap_or(Ok(Forward {
+                    credits: None,
+                    blocked: false,
+                }));
+                (forwarder, found)
+            })
+        });
+        (read_stream, tell_credits)
+    }
+
     /// Records a write the conversation asked for and answers it as programmed, once the gate lets it through.
     async fn written(&self, write: ChannelWrite) -> Result<(), WriteRefused> {
         use std::sync::atomic::Ordering;
@@ -1714,8 +1814,11 @@ impl FakeNode {
         let cancelling_by_key = self.clone();
         let watching = self.watching();
         let (append_item, append_end, grant_credits) = self.writing_channels();
+        let (read_stream, tell_credits) = self.reading_channels();
         CallUseCases {
             watch: watching,
+            read_stream,
+            tell_credits,
             append_item,
             append_end,
             grant_credits,

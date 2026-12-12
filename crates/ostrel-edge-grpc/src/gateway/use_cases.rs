@@ -14,6 +14,7 @@ use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
 use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
+use ostrel_core::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{CallId, OpId};
 
@@ -100,6 +101,14 @@ pub type GrantCredits = Arc<
         + Sync,
 >;
 
+/// The next entries of a channel from the reader's position, which comes back moved past what it returned.
+pub type ReadStream =
+    Arc<dyn Fn(ChannelReader) -> Answer<(ChannelReader, Result<Batch, ReadFailed>)> + Send + Sync>;
+/// What the grant of a channel grew by since its client was told, which the forwarder comes back remembering.
+pub type TellCredits = Arc<
+    dyn Fn(CreditForwarder) -> Answer<(CreditForwarder, Result<Forward, ReadFailed>)> + Send + Sync,
+>;
+
 /// The call lifecycle as the gRPC listener drives it: one function per use case, so the listener holds
 /// neither the Backend nor the node's own configuration. The composition root binds each of them to
 /// `ostrel-core`, which owns every rule they apply.
@@ -119,4 +128,6 @@ pub struct CallUseCases {
     pub append_item: AppendItem,
     pub append_end: AppendEnd,
     pub grant_credits: GrantCredits,
+    pub read_stream: ReadStream,
+    pub tell_credits: TellCredits,
 }

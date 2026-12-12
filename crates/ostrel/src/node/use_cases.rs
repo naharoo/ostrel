@@ -91,6 +91,18 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         append_end: Arc::new(move |channel, seq| {
             Box::pin(async move { channel.half_close(backend, seq).await })
         }),
+        read_stream: Arc::new(move |mut reader| {
+            Box::pin(async move {
+                let read = reader.read(backend).await;
+                (reader, read)
+            })
+        }),
+        tell_credits: Arc::new(move |mut forwarder| {
+            Box::pin(async move {
+                let told = forwarder.forward(backend).await;
+                (forwarder, told)
+            })
+        }),
         grant_credits: Arc::new(move |mut grants, items, bytes| {
             Box::pin(async move {
                 let granted = grants

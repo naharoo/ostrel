@@ -5,7 +5,9 @@ use ostrel_core::admission::{AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{
+    BranchResult, Credits, Executed, Item, Outcome, OutcomeCode,
+};
 
 use super::*;
 
@@ -323,4 +325,30 @@ fn a_progress_frame_carries_the_report_unchanged() {
             }
         );
     }
+}
+
+#[test]
+fn an_item_frame_carries_the_seq_and_the_payload_of_the_item() {
+    assert_eq!(
+        item_frame(7, b"abc".to_vec()),
+        InvokeServerFrame {
+            frame: Some(Frame::Item(Item {
+                seq: 7,
+                payload: b"abc".to_vec()
+            }))
+        }
+    );
+}
+
+#[test]
+fn a_credits_frame_carries_the_items_and_the_bytes_granted() {
+    assert_eq!(
+        credits_frame(3, 40),
+        InvokeServerFrame {
+            frame: Some(Frame::Credits(Credits {
+                items: 3,
+                bytes: 40
+            }))
+        }
+    );
 }
