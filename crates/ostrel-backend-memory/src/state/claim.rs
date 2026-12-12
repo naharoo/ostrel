@@ -10,7 +10,7 @@ use ostrel_proto::identifiers::{AttemptRef, Ts};
 use super::State;
 use super::claim_continuation::{ContinuationError, decode, encode};
 use super::claim_replays::ClaimReplayError;
-use super::expiry::attempt_entry;
+use super::expiry::{attempt_entry, call_entry};
 use super::queues::{Positions, QueuedInvocation, Sweep, Taker};
 use super::time::{TtlError, due_after, expires_at};
 
@@ -181,6 +181,13 @@ impl State {
             &attempt_ref,
             timer_due(started.progress_interval),
         );
+        if let Some(due) = started
+            .stream_idle_timeout
+            .and_then(|idle_timeout| due_after(claimer.now, idle_timeout))
+        {
+            self.expiry
+                .schedule(call_entry(ExpiryKind::StreamIdle, attempt_ref.call_id), due);
+        }
         self.places.enter(
             queued.op,
             claimer.registration.group.clone(),

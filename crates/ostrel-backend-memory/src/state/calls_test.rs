@@ -404,6 +404,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
             },
             attempt_timeout: Some(Duration::from_millis(20)),
             progress_interval: Some(Duration::from_millis(10)),
+            stream_idle_timeout: None,
         }
     );
     let record = calls.record(&call.call_id, BEFORE_EXPIRY).unwrap();

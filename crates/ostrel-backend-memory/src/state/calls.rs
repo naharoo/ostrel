@@ -128,6 +128,8 @@ pub(crate) struct StartedAttempt {
     pub(crate) invocation: Invocation,
     pub(crate) attempt_timeout: Option<Duration>,
     pub(crate) progress_interval: Option<Duration>,
+    /// How long the call may go without an item, from its policy; none for no stream or no limit.
+    pub(crate) stream_idle_timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,6 +392,7 @@ impl CallsState {
             invocation,
             attempt_timeout: branch.snapshot().attempt_timeout,
             progress_interval: branch.snapshot().progress_interval,
+            stream_idle_timeout: branch.snapshot().stream_idle_timeout,
         })
     }
 
