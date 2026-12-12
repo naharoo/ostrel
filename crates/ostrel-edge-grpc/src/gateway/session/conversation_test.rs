@@ -4366,6 +4366,8 @@ async fn a_stop_of_a_streaming_attempt_is_followed_by_the_end_of_its_stream_with
             "CALLER_DETACHED",
         ),
         ("no longer wanted", wire::OutcomeCode::Cancelled, ""),
+        ("REJECTED", wire::OutcomeCode::Rejected, ""),
+        ("RESPONDER_FAILED", wire::OutcomeCode::ResponderFailed, ""),
     ] {
         for pattern in [
             ExchangePattern::RequestStream,

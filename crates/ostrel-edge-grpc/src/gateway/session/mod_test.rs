@@ -40,7 +40,8 @@ async fn a_session_opens_with_the_terms_of_its_leases_and_the_status_of_its_sdk(
         vec![
             "drain_ack".to_owned(),
             "progress".to_owned(),
-            "resume".to_owned()
+            "resume".to_owned(),
+            "streams".to_owned()
         ]
     );
     assert_eq!(
