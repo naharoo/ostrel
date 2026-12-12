@@ -21,7 +21,9 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
-use ostrel_backend::types::{Admission, DedupRecordState, DedupSpec, NewCall, RevisionNumber};
+use ostrel_backend::types::{
+    Admission, DedupRecordState, DedupSpec, NewCall, RevisionNumber, StreamDirection,
+};
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Identity, TraceContext};
@@ -244,6 +246,11 @@ impl<'a> AdmissionPipeline<'a> {
         if !admitted.attached {
             if let Some(opening) = opening {
                 self.open_streams(&opening, admitted.call_id).await?;
+                if opening.appends_a_first_item()
+                    && let Some(metrics) = &self.metrics
+                {
+                    metrics.stream_item_appended(&admitted.op, StreamDirection::Up);
+                }
             }
             self.dispatch(&admitted).await;
         }

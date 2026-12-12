@@ -99,6 +99,11 @@ impl StreamOpening {
         }
     }
 
+    /// Whether the opening appends the first item the header carried.
+    pub fn appends_a_first_item(&self) -> bool {
+        self.first_item.is_some()
+    }
+
     /// Grants each channel its window, then appends the first item, which needs the grant of `up`.
     pub async fn open(&self, backend: &dyn Backend, call_id: CallId) -> Result<(), OpeningFailed> {
         for (direction, window) in [
