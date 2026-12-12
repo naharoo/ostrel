@@ -98,12 +98,12 @@ async fn an_idle_stream_ends_for_both_sides(placement: Placement) -> Test {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_stream_ends_for_both_sides_on_one_node() -> Test {
-    an_idle_stream_ends_for_both_sides(Placement::OneNode).await
+    Box::pin(an_idle_stream_ends_for_both_sides(Placement::OneNode)).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_stream_ends_for_both_sides_across_two_nodes() -> Test {
-    an_idle_stream_ends_for_both_sides(Placement::TwoNodes).await
+    Box::pin(an_idle_stream_ends_for_both_sides(Placement::TwoNodes)).await
 }
 
 /// A move of the clock past the lease of a node (fifteen seconds).
@@ -114,7 +114,13 @@ async fn a_stream_whose_caller_node_is_lost_ends_interrupted_for_its_responder()
     let mut stream = open_stream_idling(CHAT, Placement::TwoNodes, (0, 0), None).await?;
     stream.until_both_watch().await?;
 
-    stream.cluster.nodes[stream.caller_node].kill().await?;
+    stream
+        .cluster
+        .nodes
+        .get_mut(stream.caller_node)
+        .ok_or("the caller's node is no node")?
+        .kill()
+        .await?;
     stream
         .cluster
         .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
@@ -160,12 +166,18 @@ async fn a_caller_that_cancels_ends_the_stream_for_both_sides(placement: Placeme
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_cancels_ends_the_stream_for_both_sides_on_one_node() -> Test {
-    a_caller_that_cancels_ends_the_stream_for_both_sides(Placement::OneNode).await
+    Box::pin(a_caller_that_cancels_ends_the_stream_for_both_sides(
+        Placement::OneNode,
+    ))
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_cancels_ends_the_stream_for_both_sides_across_two_nodes() -> Test {
-    a_caller_that_cancels_ends_the_stream_for_both_sides(Placement::TwoNodes).await
+    Box::pin(a_caller_that_cancels_ends_the_stream_for_both_sides(
+        Placement::TwoNodes,
+    ))
+    .await
 }
 
 async fn a_caller_that_detaches_ends_the_stream_for_its_responder(placement: Placement) -> Test {
@@ -187,12 +199,18 @@ async fn a_caller_that_detaches_ends_the_stream_for_its_responder(placement: Pla
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_detaches_ends_the_stream_for_its_responder_on_one_node() -> Test {
-    a_caller_that_detaches_ends_the_stream_for_its_responder(Placement::OneNode).await
+    Box::pin(a_caller_that_detaches_ends_the_stream_for_its_responder(
+        Placement::OneNode,
+    ))
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_detaches_ends_the_stream_for_its_responder_across_two_nodes() -> Test {
-    a_caller_that_detaches_ends_the_stream_for_its_responder(Placement::TwoNodes).await
+    Box::pin(a_caller_that_detaches_ends_the_stream_for_its_responder(
+        Placement::TwoNodes,
+    ))
+    .await
 }
 
 /// How long the nodes of a scenario give the streams of a draining node (`node.stream_drain_grace`).
@@ -215,7 +233,7 @@ async fn a_draining_node_ends_its_streams_after_the_grace_for_both_sides(
         Draining::TheRespondersNode => stream.responder_node,
     };
 
-    stream.cluster.nodes[node].terminate()?;
+    stream.cluster.node(node).terminate()?;
     stream
         .cluster
         .until_asleep(node, STREAM_DRAIN_GRACE_LABEL)
@@ -242,7 +260,11 @@ async fn a_draining_node_ends_its_streams_after_the_grace_for_both_sides(
         (OutcomeCode::StreamInterrupted, Executed::Unknown, "")
     );
     let drain_timeout = stream.cluster.timing().drain_timeout;
-    let exit = stream.cluster.nodes[node]
+    let exit = stream
+        .cluster
+        .nodes
+        .get_mut(node)
+        .ok_or("the draining node is no node")?
         .exited_within(drain_timeout + ostrel_e2e::wait::GRACE)
         .await?;
     assert_eq!(exit.code(), Some(0));
@@ -251,13 +273,20 @@ async fn a_draining_node_ends_its_streams_after_the_grace_for_both_sides(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draining_callers_node_ends_its_streams_after_the_grace_for_both_sides() -> Test {
-    a_draining_node_ends_its_streams_after_the_grace_for_both_sides(Draining::TheCallersNode).await
+    Box::pin(
+        a_draining_node_ends_its_streams_after_the_grace_for_both_sides(Draining::TheCallersNode),
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_draining_responders_node_ends_its_streams_after_the_grace_for_both_sides() -> Test {
-    a_draining_node_ends_its_streams_after_the_grace_for_both_sides(Draining::TheRespondersNode)
-        .await
+    Box::pin(
+        a_draining_node_ends_its_streams_after_the_grace_for_both_sides(
+            Draining::TheRespondersNode,
+        ),
+    )
+    .await
 }
 
 /// How long a node lets an attempt that was told to stop run on before it counts as gone.
@@ -305,15 +334,23 @@ async fn a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_cal
 #[tokio::test(flavor = "multi_thread")]
 async fn a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller_on_one_node()
 -> Test {
-    a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller(Placement::OneNode)
-        .await
+    Box::pin(
+        a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller(
+            Placement::OneNode,
+        ),
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller_across_two_nodes()
 -> Test {
-    a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller(Placement::TwoNodes)
-        .await
+    Box::pin(
+        a_responder_whose_session_drops_ends_its_stream_interrupted_for_its_caller(
+            Placement::TwoNodes,
+        ),
+    )
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -322,7 +359,13 @@ async fn a_stream_whose_responder_node_is_lost_ends_interrupted_for_its_caller()
         open_stream_stopping(CHAT, Placement::TwoNodes, (0, 0), None, Some(STOP_GRACE)).await?;
     stream.until_both_watch().await?;
 
-    stream.cluster.nodes[stream.responder_node].kill().await?;
+    stream
+        .cluster
+        .nodes
+        .get_mut(stream.responder_node)
+        .ok_or("the Responder's node is no node")?
+        .kill()
+        .await?;
     stream
         .cluster
         .advance_clock_past_a_node_lease(PAST_THE_NODE_LEASE)
@@ -374,12 +417,18 @@ async fn a_stream_that_reaches_its_call_deadline_ends_for_both_sides(placement: 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_that_reaches_its_call_deadline_ends_for_both_sides_on_one_node() -> Test {
-    a_stream_that_reaches_its_call_deadline_ends_for_both_sides(Placement::OneNode).await
+    Box::pin(a_stream_that_reaches_its_call_deadline_ends_for_both_sides(
+        Placement::OneNode,
+    ))
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_that_reaches_its_call_deadline_ends_for_both_sides_across_two_nodes() -> Test {
-    a_stream_that_reaches_its_call_deadline_ends_for_both_sides(Placement::TwoNodes).await
+    Box::pin(a_stream_that_reaches_its_call_deadline_ends_for_both_sides(
+        Placement::TwoNodes,
+    ))
+    .await
 }
 
 const STREAM_ITEMS: &str = "ostrel_stream_items_total";

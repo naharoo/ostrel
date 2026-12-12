@@ -553,7 +553,7 @@ async fn starting(
     let drain_timeout = config.node.drain_timeout.as_duration();
     let shutdown_grace = config.node.shutdown_grace.as_duration();
     let ends_by = tokio::time::Instant::now() + drain_timeout + shutdown_grace;
-    let steps = drain(DrainOf {
+    let taken_steps = drain(DrainOf {
         readiness: &readiness,
         streams: &streams,
         listeners: ports,
@@ -570,7 +570,7 @@ async fn starting(
         ends_by,
     })
     .await;
-    tracing::info!(?steps, "this node drained");
+    tracing::info!(steps = ?taken_steps, "this node drained");
     ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
         .await;
     Ok(Started::Ran)
@@ -593,6 +593,25 @@ struct Loops<'a> {
     draws: Draws,
     /// Where the stops the Backend announces to this node are handed to the Sessions it serves.
     stops: StopNotices,
+}
+
+/// Hands the stops the Backend announces to this node to its Sessions, for a Backend that announces anything.
+async fn follow_stop_notices(
+    backend: &'static dyn Backend,
+    clock: &'static NodeClock,
+    node_id: NodeId,
+    stops: &StopNotices,
+    config: &ClusterConfig,
+    stop: Stopper,
+) {
+    if backend.capabilities().notifications {
+        let retry_after = config.housekeeping.poll_interval.as_duration();
+        stopped(
+            follow_stops(backend, clock.local(), node_id, stops, retry_after),
+            stop.signal(),
+        )
+        .await;
+    }
 }
 
 /// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
@@ -688,16 +707,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
             timing_retries.serve_retry_timers(retry_queue),
             stop.clone().signal()
         ),
-        async {
-            if backend.capabilities().notifications {
-                let retry_after = config.housekeeping.poll_interval.as_duration();
-                stopped(
-                    follow_stops(backend, clock.local(), node_id, &stops, retry_after),
-                    stop.clone().signal(),
-                )
-                .await;
-            }
-        },
+        follow_stop_notices(backend, clock, node_id, &stops, config, stop.clone()),
         housekeeping::probe_backend(backend, &readiness, stop.clone().signal()),
         single_replica_warning(kind, clock.local(), node_id, stop.clone().signal()),
     );

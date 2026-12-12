@@ -122,8 +122,7 @@ pub enum ItemDirection {
 }
 
 /// Says that an item of a stream of an op was appended, for the node's count of them.
-pub type CountStreamItem =
-    Arc<dyn Fn(&ostrel_proto::identifiers::OpId, ItemDirection) + Send + Sync>;
+pub type CountStreamItem = Arc<dyn Fn(&OpId, ItemDirection) + Send + Sync>;
 
 /// The call lifecycle as the gRPC listener drives it: one function per use case, so the listener holds
 /// neither the Backend nor the node's own configuration. The composition root binds each of them to
