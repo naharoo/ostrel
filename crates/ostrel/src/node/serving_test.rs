@@ -1737,3 +1737,218 @@ async fn a_port_with_no_keepalive_sends_no_ping_however_far_the_clock_moves() {
     drop(client);
     node.finish().await;
 }
+
+const A_MICROSECOND: Duration = Duration::from_micros(1);
+
+fn connector_offering(cert_pem: &str, protocols: &[&[u8]]) -> tokio_rustls::TlsConnector {
+    use rustls::pki_types::pem::PemObject as _;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
+        roots
+            .add(cert.expect("a certificate"))
+            .expect("the root is usable");
+    }
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("protocol versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
+    tokio_rustls::TlsConnector::from(Arc::new(config))
+}
+
+/// A port that holds one connection, and gives the place of one that sends no request back.
+fn bounded(tls: Option<&std::path::Path>) -> (Transport, Option<String>) {
+    let plain = Transport {
+        first_request_bound: Some(FIRST_REQUEST_BOUND),
+        ..limited_to(1)
+    };
+    match tls {
+        None => (plain, None),
+        Some(dir) => {
+            let (secured, cert_pem) = transport_with_tls(dir, "ostrel.test");
+            (
+                Transport {
+                    tls: secured.tls,
+                    ..plain
+                },
+                Some(cert_pem),
+            )
+        }
+    }
+}
+
+async fn is_refused(address: SocketAddr) {
+    let mut connection = TcpStream::connect(address).await.expect("connects");
+    let received = ends_without_an_answer(&mut connection).await;
+    assert!(
+        received.is_empty(),
+        "a connection past the limit was read: {}",
+        String::from_utf8_lossy(&received)
+    );
+}
+
+/// Moves the clock to a microsecond short of `bound`, shows the place still held, and then to `bound`.
+async fn frees_the_place_at(clock: &ostrel_backend::ManualClock, node: &Serving, bound: Duration) {
+    clock
+        .advance(bound.checked_sub(A_MICROSECOND).expect("a bound"))
+        .expect("the clock moves");
+    assert_eq!(
+        clock.sleepers(),
+        1,
+        "the wait is not over a microsecond short of its bound"
+    );
+    assert_eq!(node.connections.open(), 1, "the place is still held");
+    clock.advance(A_MICROSECOND).expect("the clock moves");
+    tokio::time::timeout(PATIENCE, node.connections.none_open())
+        .await
+        .expect("the place is given back when the clock reaches the bound");
+}
+
+#[tokio::test]
+async fn a_plaintext_connection_that_sends_nothing_gives_its_place_back_at_the_first_request_bound()
+{
+    let clock = manual();
+    let (transport, _) = bounded(None);
+    let node = Serving::start(transport, clock).await;
+    let mut silent = TcpStream::connect(node.address).await.expect("connects");
+    until_a_keepalive_waits(clock, 1).await;
+    is_refused(node.address).await;
+
+    frees_the_place_at(clock, &node, FIRST_REQUEST_BOUND).await;
+
+    assert!(ends_without_an_answer(&mut silent).await.is_empty());
+    let mut next = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut next).await.starts_with("HTTP/1.1 200"));
+    drop((silent, next));
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn an_http1_connection_that_sends_no_complete_header_gives_its_place_back_at_the_first_request_bound()
+ {
+    let clock = manual();
+    let (transport, _) = bounded(None);
+    let node = Serving::start(transport, clock).await;
+    let mut slow = TcpStream::connect(node.address).await.expect("connects");
+    slow.write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n")
+        .await
+        .expect("a part of the request is sent");
+    until_a_keepalive_waits(clock, 1).await;
+
+    frees_the_place_at(clock, &node, FIRST_REQUEST_BOUND).await;
+
+    assert!(ends_without_an_answer(&mut slow).await.is_empty());
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_tls_client_that_completed_the_handshake_and_sends_nothing_gives_its_place_back_at_the_first_request_bound()
+ {
+    let clock = manual();
+    let dir = tempfile::tempdir().expect("a directory");
+    let (transport, cert_pem) = bounded(Some(dir.path()));
+    let node = Serving::start(transport, clock).await;
+    let tcp = TcpStream::connect(node.address).await.expect("connects");
+    let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
+    let mut tls = connector_offering(&cert_pem.expect("a certificate"), &[b"h2"])
+        .connect(name, tcp)
+        .await
+        .expect("the handshake completes");
+    tls.write_all(H2_PREFACE)
+        .await
+        .expect("the preface is sent");
+    tls.write_all(&h2_frame(FRAME_SETTINGS, 0, 0, &[]))
+        .await
+        .expect("the settings are sent");
+    let mut header = [0_u8; 9];
+    tls.read_exact(&mut header)
+        .await
+        .expect("the node, past its handshake, sends its settings");
+    until_a_keepalive_waits(clock, 1).await;
+
+    frees_the_place_at(clock, &node, FIRST_REQUEST_BOUND).await;
+
+    drop(tls);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_tcp_client_that_never_starts_the_tls_handshake_gives_its_place_back_at_the_handshake_bound()
+ {
+    let clock = manual();
+    let dir = tempfile::tempdir().expect("a directory");
+    let (transport, cert_pem) = bounded(Some(dir.path()));
+    let node = Serving::start(transport, clock).await;
+    let mut silent = TcpStream::connect(node.address).await.expect("connects");
+    until_a_keepalive_waits(clock, 1).await;
+    is_refused(node.address).await;
+
+    frees_the_place_at(clock, &node, TLS_HANDSHAKE_BOUND).await;
+
+    assert!(ends_without_an_answer(&mut silent).await.is_empty());
+    let tcp = TcpStream::connect(node.address).await.expect("connects");
+    let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
+    let mut tls = connector_trusting(&cert_pem.expect("a certificate"))
+        .connect(name, tcp)
+        .await
+        .expect("the handshake completes");
+    assert!(requested(&mut tls).await.starts_with("HTTP/1.1 200"));
+    drop(tls);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_connection_that_sent_a_request_keeps_its_place_however_far_the_clock_moves() {
+    let clock = manual();
+    let (transport, _) = bounded(None);
+    let node = Serving::start(transport, clock).await;
+    let mut working = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
+
+    clock
+        .advance(FIRST_REQUEST_BOUND * 2)
+        .expect("the clock moves");
+
+    assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
+    assert_eq!(node.connections.open(), 1);
+    drop(working);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_flood_of_refused_connections_is_logged_once_and_then_counted_each_interval() {
+    let (logs, _guard) = logging();
+    let clock = manual();
+    let node = Serving::start(limited_to(1), clock).await;
+    let held = TcpStream::connect(node.address).await.expect("connects");
+    until_open(&node.connections, 1).await;
+
+    for _ in 0..50 {
+        is_refused(node.address).await;
+    }
+    let text = logs.text();
+    assert_eq!(
+        text.matches("a connection was refused").count(),
+        1,
+        "{text}"
+    );
+    assert!(text.contains("refused=1"), "{text}");
+
+    clock
+        .advance(REFUSAL_LOG_INTERVAL)
+        .expect("the clock moves");
+    is_refused(node.address).await;
+
+    let text = logs.text();
+    assert_eq!(
+        text.matches("a connection was refused").count(),
+        2,
+        "{text}"
+    );
+    assert!(text.contains("refused=50"), "{text}");
+    drop(held);
+    node.finish().await;
+}

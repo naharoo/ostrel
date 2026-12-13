@@ -332,6 +332,8 @@ pub(super) struct Transport {
     tls: Option<TlsAcceptor>,
     /// Absent: the port holds as many connections as it is offered.
     max_connections: Option<u32>,
+    /// Absent: a connection may hold its place however long it sends no request.
+    first_request_bound: Option<Duration>,
     /// Absent: the port sends no PING.
     keepalive: Option<Keepalive>,
 }
@@ -354,6 +356,7 @@ impl Transport {
             max_concurrent_streams: listener.max_concurrent_streams_per_connection,
             tls,
             max_connections: Some(listener.max_connections),
+            first_request_bound: Some(FIRST_REQUEST_BOUND),
             keepalive: Some(Keepalive {
                 interval: listener.keepalive.interval.as_duration(),
                 timeout: listener.keepalive.timeout.as_duration(),
@@ -370,6 +373,7 @@ impl From<u32> for Transport {
             max_concurrent_streams,
             tls: None,
             max_connections: None,
+            first_request_bound: None,
             keepalive: None,
         }
     }
@@ -377,6 +381,13 @@ impl From<u32> for Transport {
 
 /// How long a client has to complete the TLS handshake of a connection that holds one of the places of its port.
 const TLS_HANDSHAKE_BOUND: Duration = Duration::from_secs(10);
+
+/// How long a connection of a port with a connection limit may hold its place before its first request
+/// arrives, counted from the accept of a plaintext connection and from the end of the handshake of a TLS one.
+const FIRST_REQUEST_BOUND: Duration = Duration::from_secs(30);
+
+/// How often a port that is full says so: the refusals between two lines are counted in the second.
+const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Says in the log, from the node's own task, that `listener` starts to be served, and serves `router` on it as
 /// part of `switch`, its connections being counted in `connections`.
