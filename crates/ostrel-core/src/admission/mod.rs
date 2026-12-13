@@ -19,11 +19,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::{
-    Admission, DedupRecordState, DedupSpec, NewCall, RevisionNumber, StreamDirection,
+    Admission, DedupRecordState, DedupSpec, ForwardedToken, NewCall, RevisionNumber,
+    StreamDirection,
 };
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
@@ -73,6 +75,22 @@ use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
 use crate::supported_semantics::check_supported_semantics;
+
+/// The user token of a call whose effective Op Policy forwards it: the one the caller presented, none for a call
+/// with no user.
+fn forwarded_token(
+    snapshot: &PolicySnapshot,
+    request: &AdmissionRequest,
+) -> Option<ForwardedToken> {
+    if !snapshot.forward_token {
+        return None;
+    }
+    request
+        .user_token
+        .as_deref()
+        .filter(|token| !token.is_empty())
+        .map(|token| ForwardedToken::new(Bytes::copy_from_slice(token.as_bytes())))
+}
 
 /// A call as the edge hands it to the core.
 #[derive(Clone)]
@@ -722,7 +740,7 @@ impl<'a> AdmissionPipeline<'a> {
             call_id,
             op: op.id.clone(),
             record,
-            forwarded_token: None,
+            forwarded_token: forwarded_token(snapshot, request),
             deadline,
             dispatch_grace: self.housekeeping.dispatch_grace.as_duration(),
             dedup: claim.map(|claim| claim.dedup),

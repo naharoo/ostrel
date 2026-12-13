@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_core::responders::{InvocationStream, InvocationTypes};
+use ostrel_core::responders::{ForwardedToken, InvocationStream, InvocationTypes};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Identity, TraceContext, session_server_frame::Frame,
@@ -100,8 +100,9 @@ fn an_invocation_delivers_the_user_a_call_acts_for_and_the_token_it_forwards() {
                 id: "sub-99".to_owned(),
                 ..Identity::default()
             }),
-            b"the user token".to_vec(),
+            Vec::new(),
         ),
+        forwarded_token: Some(ForwardedToken::new(b"the user token".to_vec().into())),
         ..claimed(attempt_of(CallId::generate()))
     };
 
@@ -120,7 +121,7 @@ fn an_invocation_delivers_the_user_a_call_acts_for_and_the_token_it_forwards() {
 #[test]
 fn an_invocation_whose_call_forwards_an_unreadable_token_is_refused() {
     let claimed = Invocation {
-        forward: forwarded(None, vec![0xff, 0xfe]),
+        forwarded_token: Some(ForwardedToken::new(vec![0xff, 0xfe].into())),
         ..claimed(attempt_of(CallId::generate()))
     };
 
@@ -454,4 +455,29 @@ fn an_invocation_of_a_unary_call_delivers_no_stream_and_no_credits() {
         ),
         (0, 0, None)
     );
+}
+
+#[test]
+fn an_invocation_of_a_call_that_forwards_no_token_delivers_none() {
+    let claimed = Invocation {
+        forward: forwarded(None, Vec::new()),
+        forwarded_token: None,
+        ..claimed(attempt_of(CallId::generate()))
+    };
+
+    assert_eq!(delivered(&claimed).forwarded_token, "");
+}
+
+#[test]
+fn the_error_of_an_unreadable_forwarded_token_does_not_hold_the_token() {
+    let claimed = Invocation {
+        forwarded_token: Some(ForwardedToken::new(b"\xff secret".to_vec().into())),
+        ..claimed(attempt_of(CallId::generate()))
+    };
+
+    let refused = invocation(&claimed, reg_id(), &InvocationTypes::default(), None, None)
+        .expect_err("a token that is not text is refused");
+
+    assert_eq!(refused, UnreadableInvocation::ForwardedToken);
+    assert!(!format!("{refused:?} {refused}").contains("secret"));
 }
