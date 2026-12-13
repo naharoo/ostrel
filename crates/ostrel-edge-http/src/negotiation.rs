@@ -128,16 +128,27 @@ impl Media {
         }
     }
 
-    /// The quality of the media type in thousandths; a quality that is not a number from 0 to 1 is 0.
+    /// The quality of the media type in thousandths; one that is not a number from 0 to 1 with at most three
+    /// decimals is 0, which is not acceptable.
     fn weight(&self) -> u16 {
         let Some((_, quality)) = self.parameters.iter().find(|(name, _)| name == "q") else {
             return 1_000;
         };
-        quality
-            .parse::<f64>()
-            .ok()
-            .filter(|quality| (0.0..=1.0).contains(quality))
-            .map_or(0, |quality| (quality * 1_000.0).round() as u16)
+        thousandths(quality).unwrap_or(0)
+    }
+}
+
+/// A `qvalue`: `0` or `1`, then optionally a point and up to three digits, none of them above zero after a `1`.
+fn thousandths(quality: &str) -> Option<u16> {
+    let (whole, decimals) = quality.split_once('.').unwrap_or((quality, ""));
+    if decimals.len() > 3 || !decimals.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    let fraction = format!("{decimals:0<3}").parse::<u16>().ok()?;
+    match whole {
+        "0" => Some(fraction),
+        "1" if fraction == 0 => Some(1_000),
+        _ => None,
     }
 }
 

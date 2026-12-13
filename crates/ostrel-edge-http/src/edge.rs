@@ -306,8 +306,8 @@ fn outcome_of(refused: &AdmissionError) -> Outcome {
         refused,
         AdmissionError::Rejected(Rejection::StreamsNotListed(_))
     ) {
-        outcome.detail_code = ACCEPT_UNSUPPORTED.to_owned();
-        outcome.detail = "the op streams its result: ask for text/event-stream".to_owned();
+        ACCEPT_UNSUPPORTED.clone_into(&mut outcome.detail_code);
+        "the op streams its result: ask for text/event-stream".clone_into(&mut outcome.detail);
     }
     outcome
 }

@@ -486,13 +486,13 @@ async fn the_call_resource_routes_reach_the_seam_with_the_caller_and_never_the_a
 
     let asked = node.asked();
     assert_eq!(asked.admitted.len(), 0);
-    let routes: Vec<&Route> = asked
+    let reached: Vec<&Route> = asked
         .resources
         .iter()
         .map(|request| &request.route)
         .collect();
     assert_eq!(
-        routes,
+        reached,
         [
             &Route::Call {
                 call_id: "c_1".to_owned()

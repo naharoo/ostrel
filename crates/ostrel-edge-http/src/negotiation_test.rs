@@ -2,7 +2,7 @@ use axum::http::{HeaderMap, HeaderValue};
 
 use super::*;
 
-fn with(name: header::HeaderName, values: &[&str]) -> HeaderMap {
+fn with(name: &header::HeaderName, values: &[&str]) -> HeaderMap {
     let mut map = HeaderMap::new();
     for value in values {
         map.append(name.clone(), HeaderValue::from_str(value).unwrap());
@@ -11,11 +11,11 @@ fn with(name: header::HeaderName, values: &[&str]) -> HeaderMap {
 }
 
 fn content_type(value: &str) -> Result<PayloadForm, NegotiationRefused> {
-    request_form(&with(header::CONTENT_TYPE, &[value]))
+    request_form(&with(&header::CONTENT_TYPE, &[value]))
 }
 
 fn accept(values: &[&str], request: PayloadForm) -> Result<ResponseForm, NegotiationRefused> {
-    response_form(&with(header::ACCEPT, values), request)
+    response_form(&with(&header::ACCEPT, values), request)
 }
 
 #[test]
@@ -204,4 +204,29 @@ fn a_wildcard_does_not_outrank_a_named_type_of_the_same_quality_listed_before_it
         accept(&["*/*;q=0.1, text/event-stream;q=0.9"], PayloadForm::Json),
         Ok(ResponseForm::EventStream)
     );
+}
+
+#[test]
+fn a_quality_is_zero_or_one_with_at_most_three_decimals() {
+    for (quality, acceptable) in [
+        ("0.001", true),
+        ("0.5", true),
+        ("0.500", true),
+        ("1", true),
+        ("1.000", true),
+        ("0", false),
+        ("0.0005", false),
+        ("1.001", false),
+        ("2", false),
+        (".5", false),
+        ("0.5x", false),
+        ("", false),
+    ] {
+        let header = format!("application/json;q={quality}");
+        assert_eq!(
+            accept(&[header.as_str()], PayloadForm::Protobuf).is_ok(),
+            acceptable,
+            "q={quality}"
+        );
+    }
 }

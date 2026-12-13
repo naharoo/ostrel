@@ -163,6 +163,9 @@ pub(crate) fn admitted_call() -> AdmittedCall {
     }
 }
 
+/// What the admission answers a call with.
+pub(crate) type Admission = Result<(Caller, AdmittedCall), AdmissionError>;
+
 /// What the edge asked of the parts it leaves to others.
 #[derive(Default)]
 pub(crate) struct Asked {
@@ -175,11 +178,11 @@ pub(crate) struct Asked {
 #[derive(Clone, Default)]
 pub(crate) struct Node {
     asked: Arc<Mutex<Asked>>,
-    admits: Arc<Mutex<VecDeque<Result<(Caller, AdmittedCall), AdmissionError>>>>,
+    admits: Arc<Mutex<VecDeque<Admission>>>,
 }
 
 impl Node {
-    pub(crate) fn programmed(self, answer: Result<(Caller, AdmittedCall), AdmissionError>) -> Self {
+    pub(crate) fn programmed(self, answer: Admission) -> Self {
         self.admits.lock().unwrap().push_back(answer);
         self
     }

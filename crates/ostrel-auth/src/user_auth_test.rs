@@ -408,7 +408,7 @@ async fn a_refusal_is_said_at_once_and_the_ones_that_follow_within_the_interval_
     let first = refuse_forged(&auth).await;
     clock.forward(Duration::from_secs(1));
     let second = refuse_forged(&auth).await;
-    clock.forward(REFUSAL_LOG_INTERVAL - Duration::from_secs(1) - Duration::from_micros(1));
+    clock.forward(Duration::from_micros(8_999_999));
     let third = refuse_forged(&auth).await;
 
     assert_eq!(first, second);

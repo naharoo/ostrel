@@ -32,7 +32,14 @@ pub type MonotonicNow = Arc<dyn Fn() -> Duration + Send + Sync>;
 pub struct RefusalLog {
     interval: Duration,
     now: MonotonicNow,
-    said: Mutex<[Said; 2]>,
+    said: Mutex<SaidByKind>,
+}
+
+/// What each kind of refusal has said: a token that is refused, and the keys of its issuer being unavailable.
+#[derive(Default)]
+struct SaidByKind {
+    token: Said,
+    keys_unavailable: Said,
 }
 
 /// What one kind of refusal has said.
@@ -48,7 +55,7 @@ impl RefusalLog {
         Self {
             interval,
             now,
-            said: Mutex::new([Said::default(); 2]),
+            said: Mutex::new(SaidByKind::default()),
         }
     }
 
@@ -58,14 +65,18 @@ impl RefusalLog {
         Self::new(REFUSAL_LOG_INTERVAL, Arc::new(move || origin.elapsed()))
     }
 
-    /// How many refusals of `kind` were not said since it last was, once it may be said now; none otherwise.
-    fn due(&self, kind: usize) -> Option<u64> {
+    /// How many refusals of the kind were not said since it last was, once it may be said now; none otherwise.
+    fn due(&self, keys_unavailable: bool) -> Option<u64> {
         let now = (self.now)();
         let mut said = self
             .said
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let slot = &mut said[kind];
+        let slot = if keys_unavailable {
+            &mut said.keys_unavailable
+        } else {
+            &mut said.token
+        };
         let lately = slot
             .at
             .is_some_and(|at| now.saturating_sub(at) < self.interval);
@@ -188,7 +199,7 @@ fn log_refusal(
         error,
         IssuedTokenError::Keys(JwksCacheError::Fetch(_) | JwksCacheError::KeysUnavailable)
     );
-    let Some(refusals_not_said) = refusals.due(usize::from(keys_unavailable)) else {
+    let Some(refusals_not_said) = refusals.due(keys_unavailable) else {
         return;
     };
     let issuer = issuers.trusted_issuer_of(token).unwrap_or("none trusted");
