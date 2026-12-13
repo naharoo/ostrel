@@ -294,3 +294,18 @@ fn a_vary_a_response_already_has_is_kept() {
     let varies: Vec<_> = response.headers().get_all(VARY).iter().collect();
     assert_eq!(varies, ["Accept", "Origin"]);
 }
+
+#[test]
+fn a_prefix_allows_only_the_headers_that_start_with_it() {
+    let response = cors(&[SITE], None)
+        .preflight(
+            &Method::OPTIONS,
+            &preflight_request(SITE, "not-x-acme-region, x-acme, x-acme-region"),
+        )
+        .unwrap();
+
+    assert_eq!(
+        text(&response, &ACCESS_CONTROL_ALLOW_HEADERS).as_deref(),
+        Some("x-acme-region")
+    );
+}
