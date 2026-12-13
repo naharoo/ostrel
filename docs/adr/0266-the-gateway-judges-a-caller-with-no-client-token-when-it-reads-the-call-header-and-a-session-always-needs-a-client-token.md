@@ -1,6 +1,6 @@
 # 0266. The Gateway judges a caller with no client token when it reads the call header, and a Session always needs a client token
 
-- Status: Accepted. Amends [0263](0263-user-tokens-are-verified-at-admission-by-the-issuers-of-auth-user-and-a-public-listener-requires-one.md)
+- Status: Accepted. Amends [0263](0263-user-tokens-are-verified-at-admission-by-the-issuers-of-auth-user-and-a-public-listener-requires-one.md). Amended by [0264](0264-the-party-of-an-invoke-is-the-caller-its-admission-identified.md): decision 3 does not hold, the party of an `Invoke` is the caller its admission identified
 - Date: 2026-12-13
 
 ## Context

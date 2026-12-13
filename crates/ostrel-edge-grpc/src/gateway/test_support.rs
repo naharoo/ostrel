@@ -69,9 +69,9 @@ use crate::gateway::session::use_cases::{
     TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
-    AppendEnd, AppendItem, AttachToCall, CallUseCases, CountStreamItem, EndStreamViolating,
-    GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel, PollAttachmentWithProgress,
-    ReadStream, RequestCancelOnListener, TellCredits, WatchCall,
+    AppendEnd, AppendItem, AttachToCall, CallUseCases, CancelDeparted, CountStreamItem,
+    EndStreamViolating, GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel,
+    PollAttachmentWithProgress, ReadStream, RequestCancelOnListener, TellCredits, WatchCall,
 };
 use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
@@ -1997,6 +1997,24 @@ impl FakeNode {
         })
     }
 
+    /// The cancel of a call whose caller left: recorded with the cancels, and told apart from them in
+    /// [`Asked::departed`].
+    fn cancelling_departed(&self) -> CancelDeparted {
+        let node = self.clone();
+        Arc::new(move |call_id, by, reason| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().cancelled.push((by, call_id, reason));
+                node.asked().departed.push(call_id);
+                node.asked_something.notify_waiters();
+                node.programmed()
+                    .cancels
+                    .pop_front()
+                    .expect("the test programmed a cancel")
+            })
+        })
+    }
+
     fn use_cases(&self) -> CallUseCases {
         let admitting = self.clone();
         let attaching = self.attaching();
@@ -2004,7 +2022,6 @@ impl FakeNode {
         let reading_branches = self.clone();
         let looking_up = self.clone();
         let cancelling = self.clone();
-        let cancelling_departed = self.clone();
         let cancelling_by_key = self.clone();
         let watching = self.watching();
         let (append_item, append_end, grant_credits) = self.writing_channels();
@@ -2084,18 +2101,7 @@ impl FakeNode {
                         .expect("the test programmed a cancel")
                 })
             }),
-            cancel_departed: Arc::new(move |call_id, by, reason| {
-                let node = cancelling_departed.clone();
-                Box::pin(async move {
-                    node.asked().cancelled.push((by, call_id, reason));
-                    node.asked().departed.push(call_id);
-                    node.asked_something.notify_waiters();
-                    node.programmed()
-                        .cancels
-                        .pop_front()
-                        .expect("the test programmed a cancel")
-                })
-            }),
+            cancel_departed: self.cancelling_departed(),
             cancel_on: self.cancelling_on_listener(),
             cancel_by_key: Arc::new(move |party, op, key, reason, listener| {
                 let node = cancelling_by_key.clone();

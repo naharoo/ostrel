@@ -606,10 +606,10 @@ pub(crate) fn access_token_of_issuer(issuer: &str, client_id: &str, at: SystemTi
         signing_keys(),
     )
     .issue(client, at)
-        .expect("test token is issued")
-        .token
-        .expose()
-        .to_owned()
+    .expect("test token is issued")
+    .token
+    .expose()
+    .to_owned()
 }
 
 /// The key set a user issuer of the tests fetches: the public keys the test client tokens are signed with.

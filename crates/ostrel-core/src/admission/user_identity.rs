@@ -68,7 +68,8 @@ fn wire_value(value: &AttributeValue) -> Value {
     Value { kind: Some(kind) }
 }
 
-/// A protobuf `Value` holds numbers as doubles; an integer attribute past 2^53 is not one a token carries.
+/// A protobuf `Value` holds numbers as doubles, so an integer attribute past 2^53 is rounded: it reaches the
+/// Responder as another number (a row of `DEFERRED.md`).
 #[expect(
     clippy::cast_precision_loss,
     reason = "protobuf `Value` has only doubles"
