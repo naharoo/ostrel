@@ -102,13 +102,18 @@ pub fn problem(outcome: &Outcome, extras: &ProblemExtras) -> Response {
     response
 }
 
-/// The headers that name the outcome of a call, whether it answers with a result or with a problem.
-pub fn set_outcome_headers(headers: &mut HeaderMap, outcome: &Outcome) {
-    if let Ok(call_id) = HeaderValue::from_str(&outcome.call_id)
-        && !outcome.call_id.is_empty()
+/// The header that names a call, which is all an answer says of a call that has no outcome.
+pub fn set_call_id_header(headers: &mut HeaderMap, call_id: impl std::fmt::Display) {
+    if let Ok(call_id) = HeaderValue::from_str(&call_id.to_string())
+        && !call_id.is_empty()
     {
         headers.insert(OSTREL_CALL_ID, call_id);
     }
+}
+
+/// The headers that name the outcome of a call, whether it answers with a result or with a problem.
+pub fn set_outcome_headers(headers: &mut HeaderMap, outcome: &Outcome) {
+    set_call_id_header(headers, &outcome.call_id);
     headers.insert(
         OSTREL_OUTCOME,
         HeaderValue::from_static(outcome.code().as_str_name()),

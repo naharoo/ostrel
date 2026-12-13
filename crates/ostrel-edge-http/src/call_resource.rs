@@ -28,7 +28,7 @@ use crate::http_calls::{HttpCalls, TellingOf};
 use crate::negotiation::{ResponseForm, response_form};
 use crate::prefer::{Prefer, applied_wait};
 use crate::route::Route;
-use crate::status::{ProblemExtras, problem, set_outcome_headers};
+use crate::status::{ProblemExtras, problem, set_call_id_header, set_outcome_headers};
 
 const PROTOBUF: &str = "application/x-protobuf";
 
@@ -85,11 +85,9 @@ impl HttpCalls {
             .status_waiting(&caller, call_id, wait.filter(|wait| !wait.is_zero()))
             .await;
         let mut response = self.status_response(call_id, status, form).await;
-        if let (Some(wait), Ok(applied)) = (
-            wait,
-            HeaderValue::from_str(&applied_wait(wait.unwrap_or_default())),
-        ) {
-            let _ = wait;
+        if let Some(wait) = wait
+            && let Ok(applied) = HeaderValue::from_str(&applied_wait(wait))
+        {
             response.headers_mut().insert("preference-applied", applied);
         }
         response
@@ -276,19 +274,12 @@ impl HttpCalls {
                     ..outcome.clone()
                 },
             ),
-            None => set_outcome_headers_without_outcome(headers, call_id),
+            None => set_call_id_header(headers, call_id),
         }
         if telling.as_ref().is_some_and(CallTelling::deprecated) {
             headers.insert("deprecation", HeaderValue::from_static("true"));
         }
         response
-    }
-}
-
-/// The headers of a call that has no outcome yet: it is named, and nothing is said of how it ended.
-fn set_outcome_headers_without_outcome(headers: &mut HeaderMap, call_id: CallId) {
-    if let Ok(call_id) = HeaderValue::from_str(&call_id.to_string()) {
-        headers.insert("ostrel-call-id", call_id);
     }
 }
 

@@ -29,7 +29,7 @@ use crate::call_document::{
 use crate::edge::{AcceptedCall, CallResponses, ResourceRequest, Served, refusal};
 use crate::negotiation::ResponseForm;
 use crate::prefer::{Prefer, applied_respond_async};
-use crate::status::{ProblemExtras, problem, set_outcome_headers};
+use crate::status::{ProblemExtras, problem, set_call_id_header, set_outcome_headers};
 
 const DEPRECATION: HeaderName = HeaderName::from_static("deprecation");
 const PREFERENCE_APPLIED: HeaderName = HeaderName::from_static("preference-applied");
@@ -159,8 +159,9 @@ impl HttpCalls {
         response
     }
 
-    /// Waits for the call until it ends or `max_sync_wait` has passed. The attachment ends at the call's own
-    /// deadline by itself, and an answer that is ready wins over the end of the wait.
+    /// Waits for the call until it ends or `max_sync_wait` has passed, then looks at it once more, so that a
+    /// call that ended as the wait ran out is answered and not told to be read. The attachment ends at the
+    /// call's own deadline by itself.
     async fn await_call(&self, admitted: &ostrel_core::admission::AdmittedCall) -> Awaited {
         let call_id = admitted.call_id;
         let mut hold = self
@@ -170,9 +171,12 @@ impl HttpCalls {
             .sleep(self.settings.max_sync_wait);
         let attachment = Attachment::of_caller(admitted);
         tokio::select! {
-            biased;
-            awaited = self.read_until_answered(attachment) => awaited,
-            () = &mut hold => Awaited::Pending,
+            awaited = self.read_until_answered(attachment.clone()) => awaited,
+            () = &mut hold => match (self.calls.poll)(attachment).await {
+                Ok(Waiting::Answered(finished)) => Awaited::Finished(finished),
+                Err(refused) => Awaited::Refused(refused),
+                Ok(Waiting::Poll { .. }) => Awaited::Pending,
+            },
         }
     }
 
@@ -358,14 +362,7 @@ fn accepted(
     if let Ok(location) = HeaderValue::from_str(&format!("/v1/calls/{call_id}")) {
         headers.insert(LOCATION, location);
     }
-    set_outcome_headers(
-        headers,
-        &Outcome {
-            call_id: call_id.to_string(),
-            ..Outcome::default()
-        },
-    );
-    headers.remove("ostrel-outcome");
+    set_call_id_header(headers, call_id);
     if let Some(applied) = applied {
         headers.insert(PREFERENCE_APPLIED, HeaderValue::from_static(applied));
     }
