@@ -35,7 +35,7 @@ fn parcel(parcel_id: &str) -> Vec<u8> {
     .encode_to_vec()
 }
 
-fn header_frame(header: CallHeader) -> InvokeClientFrame {
+pub(crate) fn header_frame(header: CallHeader) -> InvokeClientFrame {
     InvokeClientFrame {
         frame: Some(invoke_client_frame::Frame::Header(header)),
     }
@@ -43,7 +43,7 @@ fn header_frame(header: CallHeader) -> InvokeClientFrame {
 
 /// The outcome the node ends `header`'s call with, which must be the only frame it writes besides keepalives,
 /// and which must have written nothing: the nodes admitted and ended no call, and Redis holds no key of one.
-async fn refused(
+pub(crate) async fn refused(
     cluster: &Cluster,
     raw: &RawClient,
     header: CallHeader,
@@ -73,7 +73,7 @@ async fn refused(
     Ok(outcome)
 }
 
-fn rejection(outcome: &Outcome) -> (WireCode, WireExecuted, WireReason, &str) {
+pub(crate) fn rejection(outcome: &Outcome) -> (WireCode, WireExecuted, WireReason, &str) {
     (
         outcome.code(),
         outcome.executed(),
