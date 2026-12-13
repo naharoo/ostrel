@@ -20,3 +20,6 @@ pub const CONTENT_TYPE_UNSUPPORTED: &str = "CONTENT_TYPE_UNSUPPORTED";
 
 /// A request asked for a response media type the listener cannot produce.
 pub const ACCEPT_UNSUPPORTED: &str = "ACCEPT_UNSUPPORTED";
+
+/// A request named a route with a method the route does not take.
+pub const METHOD_NOT_ALLOWED: &str = "METHOD_NOT_ALLOWED";

@@ -5,7 +5,7 @@ use axum::body::Body;
 use axum::http::header::{CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
-use ostrel_proto::detail_code::{ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED};
+use ostrel_proto::detail_code::{ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED, METHOD_NOT_ALLOWED};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
 use serde_json::json;
 
@@ -50,6 +50,7 @@ fn rejection_status(outcome: &Outcome) -> StatusCode {
         RejectReason::Unsupported => match outcome.detail_code.as_str() {
             CONTENT_TYPE_UNSUPPORTED => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             ACCEPT_UNSUPPORTED => StatusCode::NOT_ACCEPTABLE,
+            METHOD_NOT_ALLOWED => StatusCode::METHOD_NOT_ALLOWED,
             _ => StatusCode::BAD_REQUEST,
         },
         RejectReason::PolicyInvalid => StatusCode::SERVICE_UNAVAILABLE,

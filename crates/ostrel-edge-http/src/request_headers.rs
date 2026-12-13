@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use axum::http::{HeaderMap, HeaderName};
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use ostrel_config::parse_duration;
 use ostrel_core::admission::authentication::bearer_of;
 use ostrel_core::admission::caller_options::CallOptions;
@@ -65,8 +65,12 @@ pub fn call_headers(
     })
 }
 
-/// The one value of a header, or none where the request has no such header.
-fn single(headers: &HeaderMap, name: &HeaderName) -> Result<Option<String>, HeaderRefusal> {
+/// The one value of a header that a call takes once, or none where the request has no such header. Every such
+/// header the edge reads is read through this function, so that none takes the first of two values.
+pub fn once<'a>(
+    headers: &'a HeaderMap,
+    name: &HeaderName,
+) -> Result<Option<&'a HeaderValue>, HeaderRefusal> {
     let mut values = headers.get_all(name).iter();
     let Some(first) = values.next() else {
         return Ok(None);
@@ -74,6 +78,13 @@ fn single(headers: &HeaderMap, name: &HeaderName) -> Result<Option<String>, Head
     if values.next().is_some() {
         return Err(HeaderRefusal(format!("{name} is sent more than once")));
     }
+    Ok(Some(first))
+}
+
+fn single(headers: &HeaderMap, name: &HeaderName) -> Result<Option<String>, HeaderRefusal> {
+    let Some(first) = once(headers, name)? else {
+        return Ok(None);
+    };
     first
         .to_str()
         .map(|value| Some(value.trim().to_owned()))
@@ -122,7 +133,7 @@ fn metadata(
         let values: Result<Vec<&str>, _> = headers
             .get_all(name)
             .iter()
-            .map(axum::http::HeaderValue::to_str)
+            .map(HeaderValue::to_str)
             .collect();
         let values = values.map_err(|_not_text| HeaderRefusal(format!("{name} is not text")))?;
         entries.insert(name.as_str().to_owned(), values.join(", "));

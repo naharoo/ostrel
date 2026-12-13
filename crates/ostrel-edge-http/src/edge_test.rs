@@ -340,7 +340,8 @@ const RESOURCE_ROUTES: [(Method, &str); 4] = [
 ];
 
 #[tokio::test]
-async fn an_on_behalf_of_that_is_not_one_bearer_token_is_400_on_every_route_of_a_client_auth_listener() {
+async fn an_on_behalf_of_that_is_not_one_bearer_token_is_400_on_every_route_of_a_client_auth_listener()
+ {
     let bearer = bearer().await;
     for (label, headers) in [
         ("malformed", vec![("ostrel-on-behalf-of", "token")]),

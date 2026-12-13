@@ -12,8 +12,8 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
-use axum::http::header::ALLOW;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::header::{ALLOW, AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue, Method};
 use axum::response::Response;
 use ostrel_core::admission::authentication::{CallerAuthentication, bearer_of};
 use ostrel_core::admission::caller::Caller;
@@ -21,13 +21,13 @@ use ostrel_core::admission::rejection::{AdmissionError, CredentialCarrier, Rejec
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::call_use_cases::Admit;
 use ostrel_core::capabilities::StreamsCapability;
-use ostrel_proto::detail_code::ACCEPT_UNSUPPORTED;
+use ostrel_proto::detail_code::{ACCEPT_UNSUPPORTED, METHOD_NOT_ALLOWED};
 use ostrel_proto::identifiers::NodeId;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
 
 use crate::cors::Cors;
 use crate::negotiation::{ResponseForm, request_form, response_form};
-use crate::request_headers::{call_headers, on_behalf_of};
+use crate::request_headers::{HeaderRefusal, call_headers, on_behalf_of, once};
 use crate::route::{Route, RouteError, route_of};
 use crate::status::{ProblemExtras, problem};
 
@@ -129,11 +129,10 @@ impl HttpEdge {
             }
             Err(RouteError::MethodNotAllowed { allow }) => {
                 let mut response = refusal(
-                    RejectReason::InvalidArgument,
-                    "",
+                    RejectReason::Unsupported,
+                    METHOD_NOT_ALLOWED,
                     "the route does not take this method",
                 );
-                *response.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
                 if let Ok(allow) = HeaderValue::from_str(allow.as_str()) {
                     response.headers_mut().insert(ALLOW, allow);
                 }
@@ -142,7 +141,7 @@ impl HttpEdge {
         };
         let identity = match self.identify(headers).await {
             Ok(identity) => identity,
-            Err(rejection) => return told(&AdmissionError::from(rejection)),
+            Err(refused) => return refused,
         };
         match route {
             Route::Invoke { op } => self.invoke(op, identity, headers, body).await,
@@ -167,23 +166,32 @@ impl HttpEdge {
 
     /// Who the request comes from, judged from its credentials alone. On a listener that requires client auth the
     /// `Authorization` header carries the client's access token and `Ostrel-On-Behalf-Of` the user's; on one
-    /// that does not, `Authorization` carries the user's token and the client is anonymous.
-    async fn identify(&self, headers: &HeaderMap) -> Result<Identity, Rejection> {
-        let authorization = match headers.get(axum::http::header::AUTHORIZATION) {
-            None => None,
-            Some(value) => Some(
-                value
-                    .to_str()
-                    .map_err(|_not_text| Rejection::AuthorizationNotText)?,
-            ),
-        };
+    /// that does not, `Authorization` carries the user's token and the client is anonymous. A credential header
+    /// that is wrong refuses the request on every route: it is never read as no credential, which would serve
+    /// the request with less than the caller sent.
+    async fn identify(&self, headers: &HeaderMap) -> Result<Identity, Response> {
+        let authorization =
+            match once(headers, &AUTHORIZATION).map_err(|refused| invalid(&refused))? {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .to_str()
+                        .map_err(|_not_text| rejected(Rejection::AuthorizationNotText))?,
+                ),
+            };
         if self.authentication.listener().require_client_auth {
-            let authenticated = self.authentication.authenticate(authorization)?;
-            let user_token = on_behalf_of(headers).ok().flatten().unwrap_or_default();
+            let authenticated = self
+                .authentication
+                .authenticate(authorization)
+                .map_err(rejected)?;
+            let user_token = on_behalf_of(headers)
+                .map_err(|refused| invalid(&refused))?
+                .unwrap_or_default();
             let caller = self
                 .authentication
                 .party(&authenticated, &user_token)
-                .await?;
+                .await
+                .map_err(rejected)?;
             return Ok(Identity {
                 caller,
                 client_token: authenticated.client_token().map(str::to_owned),
@@ -193,14 +201,15 @@ impl HttpEdge {
         let user_token = match authorization {
             None => String::new(),
             Some(credential) => bearer_of(credential)
-                .ok_or(Rejection::AuthorizationNotABearerToken)?
+                .ok_or_else(|| rejected(Rejection::AuthorizationNotABearerToken))?
                 .to_owned(),
         };
-        let authenticated = self.authentication.authenticate(None)?;
+        let authenticated = self.authentication.authenticate(None).map_err(rejected)?;
         let caller = self
             .authentication
             .party(&authenticated, &user_token)
-            .await?;
+            .await
+            .map_err(rejected)?;
         Ok(Identity {
             caller,
             client_token: None,
@@ -215,6 +224,9 @@ impl HttpEdge {
         headers: &HeaderMap,
         body: Body,
     ) -> Response {
+        if let Err(refused) = once(headers, &CONTENT_TYPE) {
+            return invalid(&refused);
+        }
         let payload_form = match request_form(headers) {
             Ok(form) => form,
             Err(refused) => {
@@ -237,17 +249,8 @@ impl HttpEdge {
         };
         let call_headers = match call_headers(headers, &self.settings.allowed_prefixes) {
             Ok(call_headers) => call_headers,
-            Err(refused) => {
-                return refusal(RejectReason::InvalidArgument, "", &refused.to_string());
-            }
+            Err(refused) => return invalid(&refused),
         };
-        if on_behalf_of(headers).is_err() {
-            return refusal(
-                RejectReason::InvalidArgument,
-                "",
-                "Ostrel-On-Behalf-Of is not a bearer token",
-            );
-        }
         let Ok(payload) = to_bytes(body, self.settings.max_body_bytes).await else {
             return too_large();
         };
@@ -290,6 +293,15 @@ struct Identity {
 
 async fn serve(State(edge): State<HttpEdge>, request: Request) -> Response {
     edge.answer(request).await
+}
+
+/// The problem response of a header the request got wrong.
+fn invalid(refused: &HeaderRefusal) -> Response {
+    refusal(RejectReason::InvalidArgument, "", &refused.to_string())
+}
+
+fn rejected(rejection: Rejection) -> Response {
+    told(&AdmissionError::from(rejection))
 }
 
 /// The problem response of a refusal of the admission, in the words of an HTTP caller.

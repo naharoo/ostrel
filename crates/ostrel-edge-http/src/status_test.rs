@@ -1,7 +1,7 @@
 use axum::body::to_bytes;
 use axum::http::header::WWW_AUTHENTICATE;
 use ostrel_proto::detail_code::{
-    ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED, PATTERN_UNSUPPORTED,
+    ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED, METHOD_NOT_ALLOWED, PATTERN_UNSUPPORTED,
 };
 use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, OutcomeCode, RejectReason};
 use serde_json::json;
@@ -75,6 +75,7 @@ fn an_unsupported_rejection_is_told_by_its_detail_code() {
         (CONTENT_TYPE_UNSUPPORTED, 415),
         (PATTERN_UNSUPPORTED, 400),
         (ACCEPT_UNSUPPORTED, 406),
+        (METHOD_NOT_ALLOWED, 405),
         ("", 400),
     ];
     for (detail_code, expected) in table {
