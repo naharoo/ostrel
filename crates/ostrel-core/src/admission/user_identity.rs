@@ -5,6 +5,8 @@ use ostrel_proto::ostrel::gateway::v1::Identity;
 use prost_types::value::Kind;
 use prost_types::{ListValue, Struct, Value};
 
+use super::rejection::Rejection;
+
 const SUBJECT: &str = "subject";
 const ISSUER: &str = "issuer";
 
@@ -26,12 +28,12 @@ impl<'a> UserKey<'a> {
 
 /// The user an invocation delivers: its subject as the id and every normalized attribute. None for a call with
 /// no user.
-pub(crate) fn user_identity(user: &Attributes) -> Option<Identity> {
+pub(crate) fn user_identity(user: &Attributes) -> Result<Option<Identity>, Rejection> {
     let subject = text(user, SUBJECT);
     if subject.is_empty() {
-        return None;
+        return Ok(None);
     }
-    Some(Identity {
+    Ok(Some(Identity {
         id: subject.to_owned(),
         attributes: Some(Struct {
             fields: user
@@ -40,7 +42,7 @@ pub(crate) fn user_identity(user: &Attributes) -> Option<Identity> {
                 .collect(),
         }),
         labels: std::collections::HashMap::new(),
-    })
+    }))
 }
 
 fn text<'a>(user: &'a Attributes, name: &str) -> &'a str {

@@ -44,12 +44,12 @@ fn no_user_has_an_empty_key_and_no_identity() {
     let key = UserKey::of(&nobody);
 
     assert_eq!((key.subject, key.issuer), ("", ""));
-    assert_eq!(user_identity(&nobody), None);
+    assert_eq!(user_identity(&nobody), Ok(None));
 }
 
 #[test]
 fn an_identity_names_the_subject_and_carries_every_attribute() {
-    let identity = user_identity(&user()).expect("a user has an identity");
+    let identity = user_identity(&user()).expect("the user is representable").expect("a user has an identity");
 
     assert_eq!(identity.id, "alice");
     let mut fields: Vec<(String, Value)> = identity
@@ -94,5 +94,5 @@ fn a_user_without_a_subject_has_no_identity() {
         .into_iter()
         .collect();
 
-    assert_eq!(user_identity(&attributes), None);
+    assert_eq!(user_identity(&attributes), Ok(None));
 }
