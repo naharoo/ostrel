@@ -90,6 +90,8 @@ pub struct ClientSpec {
     pub secret_hash: Option<String>,
     /// Whether the client authenticates with an assertion of the federated issuer.
     pub federated: bool,
+    /// The labels the registry gives the client, which the default tenant expression reads.
+    pub labels: Vec<(String, String)>,
 }
 
 impl ClientSpec {
@@ -111,6 +113,7 @@ impl ClientSpec {
             secret: Some(secret.to_owned()),
             secret_hash: Some(hash.to_string()),
             federated: false,
+            labels: Vec::new(),
         })
     }
 
@@ -121,7 +124,15 @@ impl ClientSpec {
             secret: None,
             secret_hash: None,
             federated: true,
+            labels: Vec::new(),
         }
+    }
+
+    /// The client with the registry label `name` set to `value`.
+    #[must_use]
+    pub fn labelled(mut self, name: &str, value: &str) -> Self {
+        self.labels.push((name.to_owned(), value.to_owned()));
+        self
     }
 
     fn registered() -> Self {
@@ -130,6 +141,7 @@ impl ClientSpec {
             secret: Some(CLIENT_SECRET.to_owned()),
             secret_hash: Some(CLIENT_SECRET_HASH.to_owned()),
             federated: false,
+            labels: Vec::new(),
         }
     }
 }
@@ -634,6 +646,12 @@ impl ConfigOptions {
         push_line(&mut yaml, 4, "clients:");
         for client in &self.clients {
             push_line(&mut yaml, 6, &format!("- id: {}", client.id));
+            if !client.labels.is_empty() {
+                push_line(&mut yaml, 8, "labels:");
+                for (name, value) in &client.labels {
+                    push_line(&mut yaml, 10, &format!("{name}: {}", cel_string(value)));
+                }
+            }
             push_line(&mut yaml, 8, "methods:");
             if client.federated
                 && let Some(federation) = &self.federation

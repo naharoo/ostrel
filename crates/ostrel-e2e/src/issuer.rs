@@ -89,18 +89,20 @@ impl Issuer {
         audience: &str,
         lifetime: Duration,
     ) -> Result<String, IssuerError> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| IssuerError::Key(error.to_string()))?
-            .as_secs();
-        let header = json!({"alg": "ES256", "typ": "JWT", "kid": KEY_ID});
-        let claims = json!({
+        let now = now_seconds()?;
+        self.mint(&json!({
             "iss": self.issuer(),
             "aud": audience,
             "sub": subject,
             "iat": now,
             "exp": now + lifetime.as_secs(),
-        });
+        }))
+    }
+
+    /// A token carrying exactly `claims`, signed with this issuer's key: a scenario that needs an `iss` another
+    /// issuer has, an expiry in the past or a claim of its own makes the claims itself.
+    pub fn mint(&self, claims: &Value) -> Result<String, IssuerError> {
+        let header = json!({"alg": "ES256", "typ": "JWT", "kid": KEY_ID});
         let signing_input = format!(
             "{}.{}",
             BASE64URL.encode(header.to_string()),
@@ -115,6 +117,14 @@ impl Issuer {
             BASE64URL.encode(signature.as_ref())
         ))
     }
+}
+
+/// The seconds since the Unix epoch on the host's clock, which the nodes of a scenario on real time read.
+pub fn now_seconds() -> Result<u64, IssuerError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| since.as_secs())
+        .map_err(|error| IssuerError::Key(error.to_string()))
 }
 
 impl Drop for Issuer {
