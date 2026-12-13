@@ -1,4 +1,5 @@
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use prost_types::Timestamp;
 use std::time::Duration;
 
 use ostrel_core::admission::{AdmittedCall, GroupLimits};

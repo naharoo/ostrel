@@ -8,7 +8,7 @@ use ostrel_core::armed_waits::{
     SESSION_CLAIM_LABEL, STREAM_POLL_LABEL, instance, instance_label,
 };
 use ostrel_core::node_clock::NodeClock;
-use ostrel_edge_grpc::gateway::waits::{Wait, Waits};
+use ostrel_core::waits::{Wait, Waits};
 use ostrel_proto::identifiers::Ts;
 
 /// One wait per loop of the gateway. Each loop instance (a call stream, a Session) asks its wait for one of its

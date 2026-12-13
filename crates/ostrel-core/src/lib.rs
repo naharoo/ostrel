@@ -9,9 +9,12 @@ pub mod attempt_timeout;
 pub mod call_authz;
 pub mod call_deadline;
 pub mod call_log;
+pub mod call_status;
+pub mod call_use_cases;
 pub mod cancellation;
 pub mod capabilities;
 pub mod dispatch;
+pub mod drain;
 pub mod jitter;
 pub mod metrics;
 pub mod node_clock;
@@ -35,6 +38,9 @@ pub mod subscriptions;
 pub mod supported_semantics;
 pub mod sweepers;
 pub mod trace_context;
+pub mod waits;
+pub mod wall_clock;
+pub mod wire_time;
 
 #[cfg(test)]
 mod test_backend;

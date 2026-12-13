@@ -1,4 +1,4 @@
-//! The waiting the Gateway service is handed, which the composition root binds to the node's clock.
+//! The waiting a listener is handed, which the composition root binds to the node's clock.
 
 use std::fmt::Display;
 use std::future::Future;
@@ -58,7 +58,7 @@ impl Wait {
     }
 }
 
-/// The loops of the Gateway service that wait, each on its own wait so that the node can tell them apart.
+/// The loops of a listener that wait, each on its own wait so that the node can tell them apart.
 #[derive(Clone)]
 pub struct Waits {
     /// Between the `Keepalive` frames of an open call stream.

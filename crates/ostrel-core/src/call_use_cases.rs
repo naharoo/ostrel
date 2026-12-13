@@ -1,4 +1,4 @@
-//! The use cases of the call lifecycle the Gateway service drives.
+//! The use cases of the call lifecycle a listener drives.
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -6,16 +6,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_config::ListenerConfig;
-use ostrel_core::admission::caller::Caller;
-use ostrel_core::admission::rejection::AdmissionError;
-use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
-use ostrel_core::attachments::{
+use crate::admission::caller::Caller;
+use crate::admission::rejection::AdmissionError;
+use crate::admission::{AdmissionRequest, AdmittedCall};
+use crate::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
-use ostrel_core::cancellation::{CallRole, CancelReason, CancelResult, KeyCancelRefused};
-use ostrel_core::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
-use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
+use crate::cancellation::{CallRole, CancelReason, CancelResult, KeyCancelRefused};
+use crate::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
+use crate::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
+use ostrel_config::ListenerConfig;
 use ostrel_proto::identifiers::{CallId, OpId};
 
 /// What a use case answers once it has read the Backend.
@@ -124,14 +124,14 @@ pub type TellCredits = Arc<
 /// Ends the stream of a call `STREAM_INTERRUPTED`, as a node does for a stream whose Session it lost. Whether the
 /// Backend took it or the call had ended is no difference to the Session, which is over.
 pub type InterruptStream =
-    Arc<dyn Fn(CallId) -> Answer<Result<(), ostrel_core::responders::BackendError>> + Send + Sync>;
+    Arc<dyn Fn(CallId) -> Answer<Result<(), crate::responders::BackendError>> + Send + Sync>;
 
 /// Ends the stream of a call with the outcome the node decided for an item that broke its policy.
 pub type EndStreamViolating = Arc<
     dyn Fn(
             CallId,
             ostrel_proto::ostrel::gateway::v1::Outcome,
-        ) -> Answer<Result<(), ostrel_core::responders::BackendError>>
+        ) -> Answer<Result<(), crate::responders::BackendError>>
         + Send
         + Sync,
 >;
@@ -146,9 +146,9 @@ pub enum ItemDirection {
 /// Says that an item of a stream of an op was appended, for the node's count of them.
 pub type CountStreamItem = Arc<dyn Fn(&OpId, ItemDirection) + Send + Sync>;
 
-/// The call lifecycle as the gRPC listener drives it: one function per use case, so the listener holds
-/// neither the Backend nor the node's own configuration. The composition root binds each of them to
-/// `ostrel-core`, which owns every rule they apply.
+/// The call lifecycle as a listener drives it: one function per use case, so the listener holds neither the
+/// Backend nor the node's own configuration. The composition root binds each of them to the rules this crate
+/// owns.
 #[derive(Clone)]
 pub struct CallUseCases {
     pub admit: Admit,

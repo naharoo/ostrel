@@ -9,6 +9,8 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use tonic::Code;
 
+use crate::gateway::frames::timestamp;
+
 use super::*;
 
 fn deadline() -> Ts {

@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::{Backend, Clock};
+use ostrel_core::drain::Drain;
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::stream_end::interrupt_streams_after;
-use ostrel_edge_grpc::gateway::drain::Drain;
 use ostrel_proto::identifiers::NodeId;
 use tokio::sync::watch;
 use tokio::task::JoinSet;

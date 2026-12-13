@@ -11,6 +11,9 @@ use ostrel_auth::client::ClientAuth;
 use ostrel_backend::Backend;
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::attachments::Attachments;
+use ostrel_core::call_use_cases::{
+    CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
+};
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
@@ -19,9 +22,6 @@ use ostrel_edge_grpc::gateway::session::use_cases::{
     AskForClaim, AskForHeartbeat, BeginClaim, BeginHeartbeat, BookResult, DeclareInvocationStream,
     DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance, RecordResult,
     ReopenQueueWatch, ResponderUseCases, Session,
-};
-use ostrel_edge_grpc::gateway::use_cases::{
-    CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
 };
 
 /// The parts of a node the call use cases read, which live as long as the process.

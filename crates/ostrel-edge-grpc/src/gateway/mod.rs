@@ -9,13 +9,14 @@ mod stream_forward;
 
 pub mod authentication;
 pub mod call_status;
-pub mod drain;
 pub mod frame_stream;
 pub mod frames;
 pub mod session;
 pub mod status;
-pub mod use_cases;
-pub mod waits;
+
+pub use ostrel_core::call_use_cases as use_cases;
+pub use ostrel_core::drain;
+pub use ostrel_core::waits;
 
 #[cfg(test)]
 mod handed_waits;
