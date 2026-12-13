@@ -85,9 +85,9 @@ pub async fn identify_caller(
 }
 
 /// The caller as the metadata of an RPC alone identifies it: the client its access token names, with no user.
-/// A client token that is offered is judged on every listener, but a listener that requires no client auth
-/// has no caller until the user token of the call's header says who it is, so it yields none here and leaves
-/// the judgement to [`identify_caller`].
+/// A client token that is offered is judged and identifies its client on every listener. A listener that
+/// requires no client auth has no caller for an RPC that offers none until the user token of its header says
+/// who it is, so it yields none there and leaves the judgement to [`identify_caller`].
 pub fn identify_client_caller(
     listener: &ListenerConfig,
     client_token: Option<&str>,
@@ -95,7 +95,7 @@ pub fn identify_client_caller(
     now: SystemTime,
 ) -> Result<Option<Caller>, Rejection> {
     let client = identify_client(listener, client_token, auth, now)?;
-    if !listener.require_client_auth {
+    if client_token.is_none() && !listener.require_client_auth {
         return Ok(None);
     }
     caller_of(client, Attributes::default(), auth).map(Some)
