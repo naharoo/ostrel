@@ -458,6 +458,45 @@ async fn a_cluster_that_denies_every_cancel_leaves_the_call_running() {
 }
 
 #[tokio::test]
+async fn a_cancel_the_node_makes_because_the_caller_left_is_not_judged_by_the_cancel_rule() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let cel = cel_compiler();
+    let defaults = AuthzDefaultRules::compile(
+        &cel,
+        &AuthzDefaults {
+            default_cancel: CelExpression::new("false"),
+            ..config().auth.authz
+        },
+    )
+    .expect("the test cancel default compiles");
+
+    let stopped = cancellations(&fixture, &cel, &defaults)
+        .cancel_departed(fixture.call_id, "", &reason())
+        .await
+        .expect("the node stops the call whose caller left");
+
+    assert!(
+        matches!(stopped, CancelResult::Stopping { call_id, .. } if call_id == fixture.call_id),
+        "the cancel rule of a cluster that denies every cancel does not apply to the node: {stopped:?}"
+    );
+    assert_eq!(stop_reason_of(&fixture), Some(WENT_AWAY.to_owned()));
+}
+
+#[tokio::test]
+async fn a_cancel_the_node_makes_for_a_call_no_backend_holds_is_not_found() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+
+    let answered = cancellations(&fixture, &cel, &defaults)
+        .cancel_departed(CallId::generate(), "", &reason())
+        .await
+        .expect("a call nobody holds is no failure");
+
+    assert_eq!(answered, CancelResult::NotFound);
+}
+
+#[tokio::test]
 async fn the_cancel_the_record_keeps_names_the_party_that_asked() {
     let fixture = CallFixture::running(CallSettings::default()).await;
 

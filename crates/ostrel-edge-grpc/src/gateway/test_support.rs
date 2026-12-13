@@ -570,6 +570,8 @@ pub(crate) struct Asked {
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) looked_up_after_cancel: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
+    /// The calls the node itself cancelled because their caller left, in order; each is also in `cancelled`.
+    pub(crate) departed: Vec<CallId>,
     /// The user attributes of the party of each standalone cancel by call id, in order.
     pub(crate) cancelling_users: Vec<Attributes>,
     pub(crate) interrupted: Vec<CallId>,
@@ -2002,6 +2004,7 @@ impl FakeNode {
         let reading_branches = self.clone();
         let looking_up = self.clone();
         let cancelling = self.clone();
+        let cancelling_departed = self.clone();
         let cancelling_by_key = self.clone();
         let watching = self.watching();
         let (append_item, append_end, grant_credits) = self.writing_channels();
@@ -2074,6 +2077,18 @@ impl FakeNode {
                         .cancelled
                         .push((party.client.id.clone(), call_id, reason));
                     node.asked().cancelling_users.push(party.user.clone());
+                    node.asked_something.notify_waiters();
+                    node.programmed()
+                        .cancels
+                        .pop_front()
+                        .expect("the test programmed a cancel")
+                })
+            }),
+            cancel_departed: Arc::new(move |call_id, by, reason| {
+                let node = cancelling_departed.clone();
+                Box::pin(async move {
+                    node.asked().cancelled.push((by, call_id, reason));
+                    node.asked().departed.push(call_id);
                     node.asked_something.notify_waiters();
                     node.programmed()
                         .cancels

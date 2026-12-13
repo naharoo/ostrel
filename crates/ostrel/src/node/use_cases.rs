@@ -110,6 +110,9 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         cancel: Arc::new(move |party, call_id, reason| {
             Box::pin(async move { cancellations.cancel(&party, call_id, &reason).await })
         }),
+        cancel_departed: Arc::new(move |call_id, by, reason| {
+            Box::pin(async move { cancellations.cancel_departed(call_id, &by, &reason).await })
+        }),
         cancel_on: Arc::new(move |party, call_id, reason, listener| {
             Box::pin(async move {
                 cancellations

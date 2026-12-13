@@ -357,6 +357,9 @@ impl Node {
                 cancel: Arc::new(|_party, _call_id, _reason| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
+                cancel_departed: Arc::new(|_call_id, _by, _reason| {
+                    Box::pin(async move { Ok(CancelResult::NotFound) })
+                }),
                 cancel_on: Arc::new(|_party, _call_id, _reason, _listener| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),

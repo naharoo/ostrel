@@ -903,6 +903,11 @@ async fn a_streaming_caller_that_detaches_cancels_its_call_as_detached() {
             vec![(call_id, "CALLER_DETACHED".to_owned())],
             "{pattern:?}"
         );
+        assert_eq!(
+            node.asked().departed,
+            vec![call_id],
+            "{pattern:?}: the node cancels it, no party's rule judges the cancel"
+        );
         assert!(
             streaming.next().await.is_none(),
             "{pattern:?}: the stream closes with no final frame"
@@ -925,6 +930,11 @@ async fn a_streaming_caller_that_closes_its_stream_cancels_its_call_as_detached(
             cancelled_calls(&node),
             vec![(call_id, "CALLER_DETACHED".to_owned())],
             "{pattern:?}"
+        );
+        assert_eq!(
+            node.asked().departed,
+            vec![call_id],
+            "{pattern:?}: the node cancels it, no party's rule judges the cancel"
         );
     }
 }
@@ -949,6 +959,7 @@ async fn an_admitted_streaming_call_is_accepted_and_cancelled_when_its_caller_le
         cancelled_calls(&node),
         vec![(call_id, "CALLER_DETACHED".to_owned())]
     );
+    assert_eq!(node.asked().departed, vec![call_id]);
 }
 
 #[tokio::test]

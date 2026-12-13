@@ -136,6 +136,28 @@ impl<'a> Cancellations<'a> {
         self.cancel_read(party, call_id, &record, reason).await
     }
 
+    /// Cancels the call `call_id` because the caller of its stream left, which is the node acting and not the
+    /// caller: no cancel rule is asked, so a caller no rule can name (an anonymous one) is not left running a
+    /// streaming call nobody waits for. `by` is the principal the record keeps, the Client the call was made
+    /// by.
+    pub async fn cancel_departed(
+        &self,
+        call_id: CallId,
+        by: &str,
+        reason: &CancelReason,
+    ) -> Result<CancelResult, CallRefused> {
+        self.backend
+            .cancel(
+                CallSelector::CallId(call_id),
+                CancelRequest {
+                    reason: reason.as_str().to_owned(),
+                    by: by.to_owned(),
+                },
+            )
+            .await
+            .map_err(CallRefused::Backend)
+    }
+
     /// Cancels the call whose record was read, if the op's cancel rule lets `party` cancel it.
     async fn cancel_read(
         &self,
