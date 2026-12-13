@@ -53,8 +53,12 @@ async fn tenant_seen_by(
     call.send(header_frame(header_for(Passports::GREET, "v-1", token)))
         .await?;
     let id = accepted_call_id(&mut call).await?;
-    let session_server_frame::Frame::Invocation(invocation) = next_frame(session).await? else {
-        return Err("the session was given no invocation".into());
+    let invocation = loop {
+        match next_frame(session).await? {
+            session_server_frame::Frame::Invocation(invocation) => break invocation,
+            session_server_frame::Frame::ResultAck(_) => {}
+            other => return Err(format!("the session was given {other:?}").into()),
+        }
     };
     let Invocation { tenant, r#ref, .. } = invocation;
     session

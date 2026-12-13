@@ -349,9 +349,19 @@ pub(crate) fn token_source(endpoint: &Endpoint) -> TokenSource {
 
 /// As [`token_source`], with the bound of each request measured by `time`.
 pub(crate) fn token_source_on(endpoint: &Endpoint, time: Time) -> TokenSource {
+    token_source_trusting(endpoint, None, time)
+}
+
+/// As [`token_source_on`], for a TLS token endpoint whose certificate is verified against the authority in the
+/// file `authority`, which replaces the system roots, as it does for the gateway.
+pub(crate) fn token_source_trusting(
+    endpoint: &Endpoint,
+    authority: Option<&Path>,
+    time: Time,
+) -> TokenSource {
     TokenSource {
         read_file: read_file(),
-        ask: ask_endpoint(endpoint, time),
+        ask: ask_endpoint(endpoint, authority, time),
     }
 }
 
@@ -359,15 +369,16 @@ fn read_file() -> ReadFile {
     Arc::new(|path: PathBuf| Box::pin(async move { tokio::fs::read(path).await }))
 }
 
-fn ask_endpoint(endpoint: &Endpoint, time: Time) -> AskForToken {
+fn ask_endpoint(endpoint: &Endpoint, authority: Option<&Path>, time: Time) -> AskForToken {
     let endpoint = endpoint.as_str().to_owned();
+    let authority = authority.map(Path::to_path_buf);
     Arc::new(move |form: TokenForm| {
-        let (endpoint, time) = (endpoint.clone(), time.clone());
+        let (endpoint, authority, time) = (endpoint.clone(), authority.clone(), time.clone());
         Box::pin(async move {
             time.timeout(
                 waits::TOKEN_REQUEST,
                 TOKEN_REQUEST_TIMEOUT,
-                post(&endpoint, &form),
+                post(&endpoint, authority.as_deref(), &form),
             )
             .await
             .unwrap_or_else(|_elapsed| {
@@ -379,8 +390,23 @@ fn ask_endpoint(endpoint: &Endpoint, time: Time) -> AskForToken {
     })
 }
 
-async fn post(endpoint: &str, form: &TokenForm) -> Result<EndpointAnswer, TokenError> {
-    let client = reqwest::Client::builder()
+async fn post(
+    endpoint: &str,
+    authority: Option<&Path>,
+    form: &TokenForm,
+) -> Result<EndpointAnswer, TokenError> {
+    let mut client = reqwest::Client::builder();
+    if let Some(path) = authority {
+        let pem = tokio::fs::read(path)
+            .await
+            .map_err(TokenError::endpoint_unreachable)?;
+        let root = reqwest::Certificate::from_pem(&pem)
+            .map_err(TokenError::endpoint_unreachable)?;
+        client = client
+            .tls_built_in_root_certs(false)
+            .add_root_certificate(root);
+    }
+    let client = client
         .build()
         .map_err(TokenError::endpoint_unreachable)?;
     let answer = client

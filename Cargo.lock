@@ -2226,6 +2226,7 @@ dependencies = [
  "prost",
  "prost-reflect",
  "prost-types",
+ "rcgen",
  "reqwest",
  "ring",
  "serde",
