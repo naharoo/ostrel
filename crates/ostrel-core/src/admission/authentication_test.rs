@@ -45,15 +45,14 @@ fn identified(authenticated: &AuthenticatedCaller) -> &Caller {
 
 #[test]
 fn the_client_a_bearer_token_names_is_the_caller() {
+    let token = access_token(CLIENT, now());
+
     let authenticated = authentication()
-        .authenticate(Some(&bearer()))
+        .authenticate(Some(&format!("Bearer {token}")))
         .expect("a valid token authenticates");
 
     assert_eq!(identified(&authenticated).client.id, CLIENT);
-    assert_eq!(
-        authenticated.client_token(),
-        Some(access_token(CLIENT, now()).as_str())
-    );
+    assert_eq!(authenticated.client_token(), Some(token.as_str()));
 }
 
 #[test]

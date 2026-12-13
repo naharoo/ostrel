@@ -35,6 +35,11 @@ const SDK_UNSUPPORTED: &str = "the sdk of this request is older than this releas
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rejection {
     ClientTokenMissing,
+    /// An `authorization` header that is not text. Naming what is wrong with a credential helps guessing at
+    /// one, so the header's own shape is all a refusal describes.
+    AuthorizationNotText,
+    /// An `authorization` header that carries no bearer token.
+    AuthorizationNotABearerToken,
     ClientTokenInvalid(AccessTokenError),
     UserTokenRequired,
     /// A user token on a listener with `accept_user_auth: false`, refused before it is read.
@@ -100,6 +105,8 @@ impl Rejection {
     pub fn reason(&self) -> RejectReason {
         match self {
             Self::ClientTokenMissing
+            | Self::AuthorizationNotText
+            | Self::AuthorizationNotABearerToken
             | Self::ClientTokenInvalid(_)
             | Self::UserTokenRequired
             | Self::UserAuthNotAccepted
@@ -179,6 +186,8 @@ impl Rejection {
                 dispatch.as_str_name()
             ),
             Self::ClientTokenMissing
+            | Self::AuthorizationNotText
+            | Self::AuthorizationNotABearerToken
             | Self::ClientTokenInvalid(_)
             | Self::UserTokenRequired
             | Self::UserAuthNotAccepted
@@ -213,6 +222,10 @@ impl fmt::Display for Rejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ClientTokenMissing => f.write_str("the client access token is missing"),
+            Self::AuthorizationNotText => f.write_str("the authorization metadata is not text"),
+            Self::AuthorizationNotABearerToken => {
+                f.write_str("the authorization metadata carries no bearer token")
+            }
             Self::ClientTokenInvalid(_) => f.write_str("the client access token is not valid"),
             Self::UserTokenRequired => f.write_str("a user token is required"),
             Self::UserAuthNotAccepted => f.write_str("the listener does not accept user tokens"),
