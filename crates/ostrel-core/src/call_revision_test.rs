@@ -279,3 +279,98 @@ fn a_telling_made_of_two_functions_tells_as_they_do() {
         b"{\"a\":1}".to_vec()
     );
 }
+
+#[tokio::test]
+async fn revision_zero_is_unreadable() {
+    let node = node_of_two_revisions().await;
+    let revisions = CallRevisions::new(&node.backend, &node.latest);
+
+    let unread = revisions
+        .of_op(&op(CREATE), 0)
+        .await
+        .expect_err("there is no revision 0");
+
+    assert!(
+        matches!(&unread, RevisionUnread::Unreadable { op: unread_op, revision: 0 } if *unread_op == op(CREATE)),
+        "{unread:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_contract_the_node_does_not_hold_is_unreadable() {
+    let node = node_of_two_revisions().await;
+    let revisions = CallRevisions::new(&node.backend, &node.latest);
+    let elsewhere = op("acme.shipping.v1.Parcels/Send");
+
+    let unread = revisions
+        .of_op(&elsewhere, 1)
+        .await
+        .expect_err("no contract of that package is held");
+
+    assert!(
+        matches!(&unread, RevisionUnread::Unreadable { op: unread_op, revision: 1 } if *unread_op == elsewhere),
+        "{unread:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_op_the_revision_does_not_declare_is_unreadable_and_never_read_in_another_revision() {
+    let node = node_of_two_revisions().await;
+    let revisions = CallRevisions::new(&node.backend, &node.latest);
+    let absent = op("acme.orders.v1.Orders/Missing");
+
+    let unread = revisions
+        .of_op(&absent, 1)
+        .await
+        .expect_err("revision 1 has no such op");
+
+    assert!(
+        matches!(&unread, RevisionUnread::Unreadable { op: unread_op, revision: 1 } if *unread_op == absent),
+        "{unread:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_op_that_is_not_valid_in_its_revision_is_unreadable_though_the_revision_is_held() {
+    let node = node_of_two_revisions().await;
+    let revisions = CallRevisions::new(&node.backend, &node.latest);
+    let garbled = op("acme.orders.v1.Orders/Garbled");
+
+    let unread = revisions
+        .of_op(&garbled, 1)
+        .await
+        .expect_err("the options of Garbled do not read into a policy");
+
+    assert!(
+        matches!(&unread, RevisionUnread::Unreadable { op: unread_op, revision: 1 } if *unread_op == garbled),
+        "{unread:?}"
+    );
+    revisions
+        .of_op(&op(CREATE), 1)
+        .await
+        .expect("a valid op of the same revision is read");
+}
+
+#[tokio::test]
+async fn a_record_that_names_no_op_is_a_bad_record() {
+    let node = node_of_two_revisions().await;
+    let revisions = CallRevisions::new(&node.backend, &node.latest);
+    let mut record = node
+        .backend
+        .call(&node.call_id)
+        .await
+        .expect("the fake answers")
+        .expect("the call exists");
+    record.init.op_id = "not an op".to_owned();
+    node.backend.set_record(node.call_id, record);
+
+    let unread = revisions
+        .of_call(node.call_id)
+        .await
+        .expect_err("the record names no op");
+
+    assert!(
+        matches!(&unread, RevisionUnread::BadRecord(detail) if detail == "op not an op"),
+        "{unread:?}"
+    );
+}
