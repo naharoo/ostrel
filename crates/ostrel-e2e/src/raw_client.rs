@@ -104,6 +104,29 @@ impl RawClient {
         })
     }
 
+    /// As [`RawClient::without_credentials`], over TLS to a listener whose certificate the authority in the PEM
+    /// file `authority` signed.
+    pub fn without_credentials_over_tls(
+        endpoint: &str,
+        authority: &std::path::Path,
+    ) -> Result<Self, RawError> {
+        let pem = std::fs::read(authority)
+            .map_err(|_unreadable| RawError::Endpoint(authority.display().to_string()))?;
+        let channel = tonic::transport::Endpoint::from_shared(endpoint.to_owned())
+            .and_then(|channel| {
+                channel.tls_config(
+                    tonic::transport::ClientTlsConfig::new()
+                        .ca_certificate(tonic::transport::Certificate::from_pem(pem)),
+                )
+            })
+            .map_err(|_unusable| RawError::Endpoint(endpoint.to_owned()))?;
+        Ok(Self {
+            channel: channel.connect_lazy(),
+            token: String::new(),
+            bearer: None,
+        })
+    }
+
     pub fn token(&self) -> &str {
         &self.token
     }

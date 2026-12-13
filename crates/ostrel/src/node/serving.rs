@@ -468,7 +468,11 @@ pub(super) async fn serving(
         let acceptor = transport.tls.clone();
         drop(tokio::spawn(async move {
             let ended = match acceptor {
-                None => watcher.watch(builder.serve_connection(TokioIo::new(io), service)).await,
+                None => {
+                    watcher
+                        .watch(builder.serve_connection(TokioIo::new(io), service))
+                        .await
+                }
                 Some(acceptor) => {
                     let handshake = tokio::select! {
                         shaken = acceptor.accept(io) => shaken,
@@ -543,7 +547,11 @@ impl Future for ClockSleep {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let wait = self.get_mut().0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let wait = self
+            .get_mut()
+            .0
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
         wait.as_mut().poll(cx)
     }
 }

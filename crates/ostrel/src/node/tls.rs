@@ -51,7 +51,11 @@ pub fn acceptors(listeners: &[ListenerConfig]) -> Result<Vec<Option<TlsAcceptor>
     let mut problems = Vec::new();
     let mut acceptors = Vec::with_capacity(listeners.len());
     for (index, listener) in listeners.iter().enumerate() {
-        match listener.tls.as_ref().map(|tls| acceptor(&format!("listeners[{index}]"), tls)) {
+        match listener
+            .tls
+            .as_ref()
+            .map(|tls| acceptor(&format!("listeners[{index}]"), tls))
+        {
             None => acceptors.push(None),
             Some(Ok(acceptor)) => acceptors.push(Some(acceptor)),
             Some(Err(problem)) => problems.push(problem),

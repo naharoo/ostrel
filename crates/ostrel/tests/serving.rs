@@ -1146,7 +1146,8 @@ fn with_tls_on_the_first_listener(yaml: &str, cert: &Path, key: &Path) -> String
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_whose_listener_names_tls_files_it_cannot_load_refuses_to_start_naming_the_key() -> Ok {
+async fn a_node_whose_listener_names_tls_files_it_cannot_load_refuses_to_start_naming_the_key() -> Ok
+{
     let (cert, _key, _pem) = certificate_files("ostrel.test")?;
     let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-such-key.pem");
     let yaml = with_tls_on_the_first_listener(&config(), &cert, &missing);
@@ -1172,9 +1173,7 @@ async fn a_node_whose_listener_names_tls_files_it_cannot_load_refuses_to_start_n
 
 /// Everything the node at `address` sends to a client that opens a plaintext HTTP/2 connection, until it
 /// ends the connection.
-async fn sent_to_a_plaintext_http2_client(
-    address: &str,
-) -> Result<Vec<u8>, Box<dyn Error>> {
+async fn sent_to_a_plaintext_http2_client(address: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let mut client = tokio::net::TcpStream::connect(address).await?;
@@ -1185,18 +1184,18 @@ async fn sent_to_a_plaintext_http2_client(
     let mut received = Vec::new();
     tokio::time::timeout(FAILURE_BOUND, client.read_to_end(&mut received))
         .await
-        .map_err(|_elapsed| "the node never ended the connection of a client that spoke no TLS")??;
+        .map_err(
+            |_elapsed| "the node never ended the connection of a client that spoke no TLS",
+        )??;
     Ok(received)
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_serves_tls_on_the_listener_that_names_it_and_plaintext_on_the_one_that_does_not() -> Ok {
+async fn a_node_serves_tls_on_the_listener_that_names_it_and_plaintext_on_the_one_that_does_not()
+-> Ok {
     let (cert, key, _pem) = certificate_files("ostrel.test")?;
-    let yaml = with_tls_on_the_first_listener(
-        &config_with_second_listener("127.0.0.1:0"),
-        &cert,
-        &key,
-    );
+    let yaml =
+        with_tls_on_the_first_listener(&config_with_second_listener("127.0.0.1:0"), &cert, &key);
     let path = config_file("serving-tls-and-plain", &yaml)?;
     let cli = cli(&path)?;
     let secrets = secrets();
@@ -1225,7 +1224,11 @@ async fn a_node_serves_tls_on_the_listener_that_names_it_and_plaintext_on_the_on
         secured.get(3) != Some(&FRAME_SETTINGS),
         "the listener with TLS answered a plaintext client with HTTP/2: {secured:?}"
     );
-    assert_eq!(plain, Some(1000), "the listener without TLS serves plaintext");
+    assert_eq!(
+        plain,
+        Some(1000),
+        "the listener without TLS serves plaintext"
+    );
     Ok(())
 }
 
@@ -1293,6 +1296,9 @@ async fn a_listener_pings_a_client_that_is_silent_by_its_keepalive_and_ends_the_
 
     let (pinged, cut) = probed?;
     assert!(pinged, "the listener sent a client that was silent no PING");
-    assert!(cut, "the listener never ended the connection that answered no PING");
+    assert!(
+        cut,
+        "the listener never ended the connection that answered no PING"
+    );
     Ok(())
 }

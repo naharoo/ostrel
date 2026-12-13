@@ -1385,7 +1385,8 @@ async fn an_error_of_one_connection_is_skipped_without_a_pause() {
 fn transport_with_tls(dir: &std::path::Path, name: &str) -> (Transport, String) {
     let issued = crate::test_support::issued(name);
     let tls = crate::test_support::listener_tls(dir, &issued);
-    let acceptor = crate::node::tls::acceptor("listeners[0]", &tls).expect("the test's own material loads");
+    let acceptor =
+        crate::node::tls::acceptor("listeners[0]", &tls).expect("the test's own material loads");
     let transport = Transport {
         tls: Some(acceptor),
         ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
@@ -1570,10 +1571,11 @@ async fn a_connection_past_the_limit_is_closed_unanswered_and_the_open_ones_keep
     assert!(requested(&mut first).await.starts_with("HTTP/1.1 200"));
     assert!(requested(&mut second).await.starts_with("HTTP/1.1 200"));
     let mut third = TcpStream::connect(node.address).await.expect("connects");
-    third
-        .write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n\r\n")
-        .await
-        .ok();
+    drop(
+        third
+            .write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n\r\n")
+            .await,
+    );
 
     let received = ends_without_an_answer(&mut third).await;
 
@@ -1664,7 +1666,11 @@ async fn a_peer_that_answers_no_ping_is_cut_when_the_clock_reaches_the_keepalive
         })
         .await;
     until_a_keepalive_waits(clock, 1).await;
-    assert_eq!(node.connections.open(), 1, "the connection lives until the timeout");
+    assert_eq!(
+        node.connections.open(),
+        1,
+        "the connection lives until the timeout"
+    );
     clock.advance(TIMEOUT).expect("the clock moves");
 
     tokio::time::timeout(PATIENCE, node.connections.none_open())

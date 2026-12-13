@@ -18,7 +18,7 @@ use crate::session::{Answer, grant_credits, next_frame, open, register};
 use crate::support::{Test, accepted_call_id, final_of};
 use crate::user_support::{
     Users, claims, cluster_of_users, header_for, pass_result, passports_registration, user_token,
-    visit,
+    visit, with_claim,
 };
 
 /// Clause 1: a public gRPC listener without client auth serves a call made with a user token alone, and
@@ -100,10 +100,12 @@ async fn a_public_listener_serves_a_call_made_with_a_user_token_alone_and_refuse
 /// The claims of a token whose life ended an hour ago.
 fn expired(idp: &Issuer) -> Result<Value, Box<dyn Error>> {
     let now = now_seconds()?;
-    let mut expired = claims(idp, "alice", Some("acme"))?;
-    expired["iat"] = json!(now - 7_200);
-    expired["exp"] = json!(now - 3_600);
-    Ok(expired)
+    let live = claims(idp, "alice", Some("acme"))?;
+    Ok(with_claim(
+        with_claim(live, "iat", json!(now - 7_200)),
+        "exp",
+        json!(now - 3_600),
+    ))
 }
 
 /// Sends `token` as the user of a call to a node that trusts `idp`, and asserts the refusal clause 2 names:
@@ -167,8 +169,11 @@ async fn a_user_token_that_has_expired_is_rejected_unauthenticated_and_nothing_i
 async fn a_user_token_from_an_issuer_no_node_trusts_is_rejected_unauthenticated_and_nothing_is_written()
 -> Test {
     let idp = Issuer::start().await?;
-    let mut elsewhere = claims(&idp, "alice", Some("acme"))?;
-    elsewhere["iss"] = json!("https://idp.elsewhere.invalid");
+    let elsewhere = with_claim(
+        claims(&idp, "alice", Some("acme"))?,
+        "iss",
+        json!("https://idp.elsewhere.invalid"),
+    );
     let token = idp.mint(&elsewhere)?;
 
     refuses_the_token_and_admits_a_sound_one(&token, &["subject"], &idp).await

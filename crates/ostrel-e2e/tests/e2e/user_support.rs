@@ -1,7 +1,6 @@
 //! What the scenarios of milestone M4 share: an identity provider the nodes trust for end users, the tokens it
 //! signs, a cluster whose listener serves callers that hold a user token alone, and the Passports contract.
 
-use std::error::Error;
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::issuer::{Issuer, now_seconds};
 use ostrel_e2e::node_config::Extra;
@@ -9,6 +8,7 @@ use ostrel_proto::ostrel::gateway::v1::{CallHeader, Register};
 use ostrel_testkit::passport_contract::{self, Passports, pb};
 use prost::Message as _;
 use serde_json::{Value, json};
+use std::error::Error;
 
 use crate::support::{cluster_with, options};
 
@@ -90,6 +90,14 @@ pub(crate) fn claims(
         let _earlier = object.insert("tenant".to_owned(), json!(tenant));
     }
     Ok(claims)
+}
+
+/// `claims` with the claim `name` set to `value`.
+pub(crate) fn with_claim(mut claims: Value, name: &str, value: Value) -> Value {
+    if let Some(object) = claims.as_object_mut() {
+        let _earlier = object.insert(name.to_owned(), value);
+    }
+    claims
 }
 
 /// A valid user token of `subject`.

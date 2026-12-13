@@ -151,7 +151,10 @@ fn a_listener_carries_the_tls_the_connection_limit_and_the_client_auth_the_extra
         .expect("the rendered config parses");
     let default = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
 
-    let tls = named.listeners[0].tls.as_ref().expect("a listener with tls");
+    let tls = named.listeners[0]
+        .tls
+        .as_ref()
+        .expect("a listener with tls");
     assert_eq!(tls.cert_file, std::path::Path::new("/certs/cert.pem"));
     assert_eq!(tls.key_file, std::path::Path::new("/certs/key.pem"));
     assert_eq!(named.listeners[0].max_connections, 3);
@@ -165,7 +168,8 @@ fn a_listener_carries_the_tls_the_connection_limit_and_the_client_auth_the_extra
 fn more_listeners_follow_the_first_and_keep_their_own_keys() {
     let extra = Extra {
         more_listeners: vec![
-            "  - name: public\n    kind: grpc\n    bind: 127.0.0.1:0\n    expose: [public]".to_owned(),
+            "  - name: public\n    kind: grpc\n    bind: 127.0.0.1:0\n    expose: [public]"
+                .to_owned(),
         ],
         ..Extra::default()
     };

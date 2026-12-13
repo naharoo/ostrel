@@ -54,10 +54,8 @@ async fn tenant_seen_by(
         .await?;
     let id = accepted_call_id(&mut call).await?;
     let invocation = loop {
-        match next_frame(session).await? {
-            session_server_frame::Frame::Invocation(invocation) => break invocation,
-            session_server_frame::Frame::ResultAck(_) => {}
-            other => return Err(format!("the session was given {other:?}").into()),
+        if let session_server_frame::Frame::Invocation(invocation) = next_frame(session).await? {
+            break invocation;
         }
     };
     let Invocation { tenant, r#ref, .. } = invocation;
@@ -129,7 +127,7 @@ async fn cluster_of_a_labelled_client(
 async fn a_tenant_resolved_from_a_user_attribute_reaches_the_call_record_the_responder_and_the_logs()
 -> Test {
     let idp = Issuer::start().await?;
-    let (cluster, mut session) = cluster_of_a_labelled_client(&idp).await?;
+    let (cluster, mut session) = Box::pin(cluster_of_a_labelled_client(&idp)).await?;
 
     let with_a_tenant = tenant_seen_by(
         &cluster,

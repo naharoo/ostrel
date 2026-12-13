@@ -348,6 +348,7 @@ pub(crate) fn token_source(endpoint: &Endpoint) -> TokenSource {
 }
 
 /// As [`token_source`], with the bound of each request measured by `time`.
+#[cfg(test)]
 pub(crate) fn token_source_on(endpoint: &Endpoint, time: Time) -> TokenSource {
     token_source_trusting(endpoint, None, time)
 }
@@ -400,15 +401,13 @@ async fn post(
         let pem = tokio::fs::read(path)
             .await
             .map_err(TokenError::endpoint_unreachable)?;
-        let root = reqwest::Certificate::from_pem(&pem)
-            .map_err(TokenError::endpoint_unreachable)?;
+        let root =
+            reqwest::Certificate::from_pem(&pem).map_err(TokenError::endpoint_unreachable)?;
         client = client
             .tls_built_in_root_certs(false)
             .add_root_certificate(root);
     }
-    let client = client
-        .build()
-        .map_err(TokenError::endpoint_unreachable)?;
+    let client = client.build().map_err(TokenError::endpoint_unreachable)?;
     let answer = client
         .post(endpoint)
         .form(form.fields())

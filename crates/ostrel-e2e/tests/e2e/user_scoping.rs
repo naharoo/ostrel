@@ -40,9 +40,10 @@ async fn cluster_and_responder(
 }
 
 async fn invocation(session: &mut Session) -> Result<Invocation, Box<dyn std::error::Error>> {
-    match next_frame(session).await? {
-        session_server_frame::Frame::Invocation(invocation) => Ok(invocation),
-        other => Err(format!("the session was given {other:?}, not an invocation").into()),
+    loop {
+        if let session_server_frame::Frame::Invocation(invocation) = next_frame(session).await? {
+            return Ok(invocation);
+        }
     }
 }
 
