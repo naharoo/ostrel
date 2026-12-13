@@ -334,6 +334,8 @@ pub(super) struct Transport {
     max_connections: Option<u32>,
     /// Absent: a connection may hold its place however long it sends no request.
     first_request_bound: Option<Duration>,
+    /// Absent: an HTTP/1.1 connection may idle between two requests however long it likes.
+    http1_idle_bound: Option<Duration>,
     /// Absent: the port sends no PING.
     keepalive: Option<Keepalive>,
 }
@@ -357,6 +359,7 @@ impl Transport {
             tls,
             max_connections: Some(listener.max_connections),
             first_request_bound: Some(FIRST_REQUEST_BOUND),
+            http1_idle_bound: None,
             keepalive: Some(Keepalive {
                 interval: listener.keepalive.interval.as_duration(),
                 timeout: listener.keepalive.timeout.as_duration(),
@@ -374,6 +377,7 @@ impl From<u32> for Transport {
             tls: None,
             max_connections: None,
             first_request_bound: None,
+            http1_idle_bound: None,
             keepalive: None,
         }
     }

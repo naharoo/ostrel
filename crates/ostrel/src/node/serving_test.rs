@@ -1900,6 +1900,66 @@ async fn a_tcp_client_that_never_starts_the_tls_handshake_gives_its_place_back_a
     node.finish().await;
 }
 
+const IDLE_BOUND: Duration = Duration::from_secs(30);
+
+fn idling_at_most(bound: Duration) -> Transport {
+    Transport {
+        http1_idle_bound: Some(bound),
+        ..bounded(None).0
+    }
+}
+
+#[tokio::test]
+async fn an_http1_connection_that_answered_a_request_and_idles_gives_its_place_back_at_the_idle_bound()
+ {
+    let clock = manual();
+    let node = Serving::start(idling_at_most(IDLE_BOUND), clock).await;
+    let mut idle = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut idle).await.starts_with("HTTP/1.1 200"));
+    until_a_keepalive_waits(clock, 1).await;
+
+    frees_the_place_at(clock, &node, IDLE_BOUND).await;
+
+    assert_eq!(ends_without_an_answer(&mut idle).await, Vec::<u8>::new());
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_request_that_arrives_within_the_idle_bound_starts_the_bound_again() {
+    let clock = manual();
+    let node = Serving::start(idling_at_most(IDLE_BOUND), clock).await;
+    let mut working = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
+    until_a_keepalive_waits(clock, 1).await;
+    clock
+        .advance(IDLE_BOUND - A_MICROSECOND)
+        .expect("the clock moves");
+    assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
+    until_a_keepalive_waits(clock, 1).await;
+
+    frees_the_place_at(clock, &node, IDLE_BOUND).await;
+
+    assert_eq!(ends_without_an_answer(&mut working).await, Vec::<u8>::new());
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_port_with_no_idle_bound_keeps_the_place_of_an_http1_connection_however_far_the_clock_moves() {
+    let clock = manual();
+    let node = Serving::start(bounded(None).0, clock).await;
+    let mut idle = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut idle).await.starts_with("HTTP/1.1 200"));
+
+    clock
+        .advance(IDLE_BOUND * 100)
+        .expect("the clock moves");
+
+    assert!(requested(&mut idle).await.starts_with("HTTP/1.1 200"));
+    assert_eq!(node.connections.open(), 1);
+    drop(idle);
+    node.finish().await;
+}
+
 #[tokio::test]
 async fn a_connection_that_sent_a_request_keeps_its_place_however_far_the_clock_moves() {
     let clock = manual();
