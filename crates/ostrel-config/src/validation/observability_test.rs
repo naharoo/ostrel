@@ -71,9 +71,18 @@ fn rejects_a_logged_user_attribute_whose_name_is_never_logged() {
     assert_eq!(
         violations(&config),
         [
-            ("observability.log_user_attributes[1]", ViolationKind::NeverLogged),
-            ("observability.log_user_attributes[2]", ViolationKind::NeverLogged),
-            ("observability.log_user_attributes[4]", ViolationKind::NeverLogged),
+            (
+                "observability.log_user_attributes[1]",
+                ViolationKind::NeverLogged
+            ),
+            (
+                "observability.log_user_attributes[2]",
+                ViolationKind::NeverLogged
+            ),
+            (
+                "observability.log_user_attributes[4]",
+                ViolationKind::NeverLogged
+            ),
         ]
         .map(|(key, kind)| (key.to_owned(), kind))
     );
@@ -82,8 +91,9 @@ fn rejects_a_logged_user_attribute_whose_name_is_never_logged() {
 #[test]
 fn accepts_logged_user_attributes_that_only_look_like_secrets() {
     let mut config = valid_config();
-    config.observability.log_user_attributes = ["email", "idempotency_key", "tokens_issued", "team"]
-        .map(str::to_owned)
-        .to_vec();
+    config.observability.log_user_attributes =
+        ["email", "idempotency_key", "tokens_issued", "team"]
+            .map(str::to_owned)
+            .to_vec();
     assert_eq!(violations(&config), []);
 }
