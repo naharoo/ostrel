@@ -9,6 +9,7 @@ pub mod attempt_timeout;
 pub mod call_authz;
 pub mod call_conversation;
 pub mod call_deadline;
+pub mod call_revision;
 pub mod call_log;
 pub mod call_status;
 pub mod call_use_cases;

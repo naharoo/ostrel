@@ -870,6 +870,19 @@ impl CallFixture {
         Self::running_with(settings, |_policy| {}).await
     }
 
+    /// A call admitted under revision 1 of `contract`, which is the only revision the node holds.
+    pub(crate) async fn admitted_under(contract: &str) -> Self {
+        let fixture = Self::built_under(
+            contract,
+            CallSettings::default(),
+            ExchangePattern::RequestResponse,
+            |_policy| {},
+        )
+        .await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
     /// A running call whose policy snapshot `tweak` changed before the call was admitted.
     pub(crate) async fn running_with(
         settings: CallSettings,
@@ -1070,9 +1083,18 @@ impl CallFixture {
         pattern: ExchangePattern,
         tweak: impl FnOnce(&mut PolicySnapshot),
     ) -> Self {
+        Self::built_under(ORDERS_CONTRACT, settings, pattern, tweak).await
+    }
+
+    async fn built_under(
+        contract: &str,
+        settings: CallSettings,
+        pattern: ExchangePattern,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
-        backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+        backend.store_revision(orders_revision(contract, 1));
         let latest = synced_revisions(&backend).await;
         let session = SessionId::try_from("session-1").expect("the test session id is not empty");
         let node_id = NodeId::generate();
