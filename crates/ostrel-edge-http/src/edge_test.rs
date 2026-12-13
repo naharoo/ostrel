@@ -332,6 +332,254 @@ async fn an_option_header_that_is_not_valid_is_400_and_nothing_is_admitted() {
     }
 }
 
+const RESOURCE_ROUTES: [(Method, &str); 4] = [
+    (Method::GET, "/v1/calls/c_1"),
+    (Method::GET, "/v1/calls/c_1/events"),
+    (Method::POST, "/v1/calls/c_1:cancel"),
+    (Method::POST, "/v1/ops/acme.orders.v1.Orders/Create:cancel"),
+];
+
+#[tokio::test]
+async fn an_on_behalf_of_that_is_not_one_bearer_token_is_400_on_every_route_of_a_client_auth_listener() {
+    let bearer = bearer().await;
+    for (label, headers) in [
+        ("malformed", vec![("ostrel-on-behalf-of", "token")]),
+        (
+            "doubled",
+            vec![
+                ("ostrel-on-behalf-of", "Bearer a"),
+                ("ostrel-on-behalf-of", "Bearer b"),
+            ],
+        ),
+    ] {
+        let mut routes = RESOURCE_ROUTES.to_vec();
+        routes.push((Method::POST, CREATE));
+        for (method, path) in routes {
+            let node = Node::default();
+            let mut all = vec![("authorization", bearer.as_str())];
+            all.extend_from_slice(&headers);
+
+            let response = send(
+                &node.router(true, false),
+                request(method, path, &all, b"{}"),
+            )
+            .await;
+
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{label} {path}");
+            let asked = node.asked();
+            assert_eq!(asked.resources.len(), 0, "{label} {path}");
+            assert_eq!(asked.admitted.len(), 0, "{label} {path}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_with_a_mangled_user_token_does_not_act_in_the_scope_of_the_client_alone() {
+    let node = Node::default();
+
+    let response = call_with(
+        &access_token().await,
+        &node,
+        &[("ostrel-on-behalf-of", "Bearer")],
+        b"{}",
+    )
+    .await;
+    let cancel = send(
+        &node.router(true, false),
+        request(
+            Method::POST,
+            "/v1/ops/acme.orders.v1.Orders/Create:cancel",
+            &[
+                ("authorization", &bearer().await),
+                ("ostrel-on-behalf-of", "Bearer"),
+            ],
+            b"{}",
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(cancel.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(node.asked().resources.len(), 0);
+}
+
+#[tokio::test]
+async fn a_public_listener_does_not_read_on_behalf_of_whatever_it_holds() {
+    for headers in [
+        vec![("ostrel-on-behalf-of", "token")],
+        vec![
+            ("ostrel-on-behalf-of", "Bearer a"),
+            ("ostrel-on-behalf-of", "Bearer b"),
+        ],
+    ] {
+        let node = Node::default();
+        let token = bearer().await;
+        let mut all = vec![("authorization", token.as_str())];
+        all.extend_from_slice(&headers);
+
+        let response = send(
+            &node.router(false, false),
+            request(Method::POST, CREATE, &all, b"{}"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK, "{headers:?}");
+        assert_eq!(node.asked().admitted.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_authorization_sent_twice_is_400_on_both_kinds_of_listener_and_on_every_route() {
+    let first = bearer().await;
+    let second = bearer().await;
+    for require_client_auth in [true, false] {
+        let mut routes = RESOURCE_ROUTES.to_vec();
+        routes.push((Method::POST, CREATE));
+        for (method, path) in routes {
+            let node = Node::default();
+
+            let response = send(
+                &node.router(require_client_auth, false),
+                request(
+                    method,
+                    path,
+                    &[("authorization", &first), ("authorization", &second)],
+                    b"{}",
+                ),
+            )
+            .await;
+
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "{require_client_auth} {path}"
+            );
+            let asked = node.asked();
+            assert_eq!(asked.admitted.len() + asked.resources.len(), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_content_type_sent_twice_is_400_and_nothing_is_admitted() {
+    let node = Node::default();
+
+    let response = call(
+        &node,
+        &[
+            ("content-type", "application/json"),
+            ("content-type", "application/x-protobuf"),
+        ],
+        b"{}",
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(node.asked().admitted.len(), 0);
+}
+
+#[tokio::test]
+async fn a_public_listener_refuses_a_credential_that_is_not_a_bearer_token_as_the_header_says() {
+    for credential in ["Basic abc", "Bearer"] {
+        let node = Node::default();
+
+        let response = send(
+            &node.router(false, false),
+            request(
+                Method::POST,
+                CREATE,
+                &[("authorization", credential)],
+                b"{}",
+            ),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{credential}");
+        assert_eq!(
+            json_of(response).await["detail"],
+            json!("the authorization header carries no bearer token"),
+            "{credential}"
+        );
+        assert_eq!(node.asked().admitted.len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn the_status_of_every_problem_the_edge_answers_is_the_status_of_its_response() {
+    let node = Node::default().programmed(Err(AdmissionError::Unavailable));
+    let router = node.router(true, false);
+    let bearer = bearer().await;
+    let refused: Vec<axum::http::Response<axum::body::Body>> = vec![
+        send(&router, request(Method::POST, "/v2/ops/x", &[], b"")).await,
+        send(&router, request(Method::GET, CREATE, &[], b"")).await,
+        send(&router, request(Method::POST, CREATE, &[], b"{}")).await,
+        send(
+            &router,
+            request(
+                Method::POST,
+                CREATE,
+                &[("authorization", &bearer), ("authorization", &bearer)],
+                b"{}",
+            ),
+        )
+        .await,
+        send(
+            &router,
+            request(
+                Method::POST,
+                CREATE,
+                &[("authorization", &bearer), ("content-type", "text/plain")],
+                b"{}",
+            ),
+        )
+        .await,
+        send(
+            &router,
+            request(
+                Method::POST,
+                CREATE,
+                &[("authorization", &bearer), ("accept", "text/html")],
+                b"{}",
+            ),
+        )
+        .await,
+        send(
+            &router,
+            request(
+                Method::POST,
+                CREATE,
+                &[("authorization", &bearer), ("ostrel-timeout", "5")],
+                b"{}",
+            ),
+        )
+        .await,
+        send(
+            &router,
+            request(
+                Method::POST,
+                CREATE,
+                &[("authorization", &bearer)],
+                &vec![b' '; MAX_BODY + 1],
+            ),
+        )
+        .await,
+        send(
+            &router,
+            request(Method::POST, CREATE, &[("authorization", &bearer)], b"{}"),
+        )
+        .await,
+    ];
+    let mut statuses = Vec::new();
+    for response in refused {
+        let status = response.status();
+        let document = json_of(response).await;
+        assert_eq!(document["status"], json!(status.as_u16()), "{document}");
+        statuses.push(status.as_u16());
+    }
+
+    assert_eq!(statuses, [404, 405, 401, 400, 415, 406, 400, 413, 503]);
+}
+
 #[tokio::test]
 async fn a_body_at_the_limit_is_admitted_and_one_byte_over_is_413() {
     let node = Node::default();
