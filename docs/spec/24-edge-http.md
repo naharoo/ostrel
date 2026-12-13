@@ -16,7 +16,7 @@ Request headers (all optional):
 | Header | Meaning |
 |---|---|
 | `Content-Type` | `application/json` (default) or `application/x-protobuf` (also accepted: `application/protobuf`). A missing value means JSON; `charset=utf-8` is accepted and any other charset is refused as an unsupported content type [SD] ([ADR 0296](../adr/0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md)) |
-| `Accept` | `application/json`, `application/x-protobuf`, `text/event-stream` |
+| `Accept` | `application/json`, `application/x-protobuf`, `text/event-stream`; the best by quality then position is answered, a missing `Accept` or a wildcard follows the request's content type [SD] ([ADR 0305](../adr/0305-the-edge-negotiates-media-types-by-accept-with-quality-and-answers-a-cross-origin-request-by-exact-origin.md)) |
 | `Idempotency-Key` | key for `key_header` ops; on an op whose key is a request field it is ignored, as on gRPC ([§14.2](14-idempotency-dedup.md), [ADR 0292](../adr/0292-an-idempotency-key-header-on-a-key-field-op-is-ignored-on-the-http-edge-as-on-grpc.md)) |
 | `Ostrel-Timeout` | duration ([§7.4](07-configuration.md) grammar, e.g. `30s`), tighten only |
 | `Ostrel-Wait-For-Responder` | duration ([§7.4](07-configuration.md) grammar), tighten only |
@@ -26,7 +26,7 @@ Request headers (all optional):
 | `traceparent`, `tracestate`, `baggage` | W3C trace context |
 | `<allowed prefix>*` | custom metadata ([§23.3](23-edge-grpc.md) rule 5), e.g. `X-Ostrel-Meta-Region` |
 
-On a listener with `require_client_auth: false`, `Authorization` carries the user JWT whatever its issuer; a client access token is not told apart from it [SD] ([ADR 0297](../adr/0297-authorization-without-client-auth-carries-the-user-token-and-dedup-parity-is-pinned-with-client-auth.md)). Authentication is judged before the content type, so a request with no token is `401` whatever its content type [SD].
+On a listener with `require_client_auth: false`, `Authorization` carries the user JWT whatever its issuer; a client access token is not told apart from it [SD] ([ADR 0297](../adr/0297-authorization-without-client-auth-carries-the-user-token-and-dedup-parity-is-pinned-with-client-auth.md)). Authentication is judged before the content type, so a request with no token is `401` whatever its content type [SD], and a refusal of a credential names the `authorization` *header* [SD] ([ADR 0304](../adr/0304-a-caller-is-identified-before-the-content-type-and-the-text-of-a-credential-refusal-is-the-carriers.md)). On such a listener `Ostrel-On-Behalf-Of` is not read [SD]. A header that is sent twice where a call takes one value is `400` [SD].
 
 Response headers: `Ostrel-Call-Id`, `Ostrel-Outcome` (code), `Ostrel-Attempts`, `Deprecation` (if deprecated), `Retry-After` and `RateLimit-Policy`/`RateLimit` (IETF httpapi ratelimit headers draft) on 429/503 [SD], `Preference-Applied` when `Prefer` honoured.
 
@@ -34,7 +34,7 @@ Response headers: `Ostrel-Call-Id`, `Ostrel-Outcome` (code), `Ostrel-Attempts`, 
 
 `POST /v1/ops/{package}.{Service}/{Method}` — e.g. `POST /v1/ops/acme.orders.v1.Orders/Create`.
 
-- Body: the request message (JSON per proto3 JSON mapping, or binary protobuf). JSON is transcoded to protobuf with the call's revision descriptors; responders always receive protobuf.
+- Body: the request message (JSON per proto3 JSON mapping, or binary protobuf). JSON is transcoded to protobuf with the call's revision descriptors, inside the admission and against the revision it resolves, so the same request hashes alike on both edges [SD] ([ADR 0302](../adr/0302-a-json-request-is-transcoded-inside-the-admission-against-the-revision-it-resolves.md)); responders always receive protobuf. The path is read by the edge, percent-decoded once, whole: an encoded `/` or `:` is the character it stands for, and only a trailing `:cancel` cancels [SD] ([ADR 0303](../adr/0303-the-edge-parses-the-path-itself-and-decodes-it-once.md)).
 - **Sync** (default): the node waits up to `min(attachment deadline, http.max_sync_wait)`. If the call completes, the response is returned ([§24.7](24-edge-http.md)). If `max_sync_wait` elapses first, the node responds `202 Accepted` with `Location` (auto-async, `Preference-Applied` absent) [SD] — long synchronous requests are fragile through proxies.
 - **Async**: `Prefer: respond-async` → after admission, `202 Accepted`, `Location: /v1/calls/{call_id}`, `Ostrel-Call-Id`, body `{"callId": "...", "state": "QUEUED"}`.
 - Broadcast ops: with `Accept: application/json` the node waits for the call to finish and returns `{"outcome": {...}, "branches": [{"group": "...", "outcome": {...}, "result": {...}}]}`; with `Accept: application/x-protobuf` the body is `ostrel.gateway.v1.Final` [SD] ([ADR 0294](../adr/0294-the-protobuf-form-of-a-broadcast-response-is-the-gateway-final-message.md)); with `Accept: text/event-stream` it streams `branch` events then `final`.
@@ -81,7 +81,7 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 
 - proto3 canonical JSON mapping: lowerCamelCase `json_name` on output; both `json_name` and original field names accepted on input; int64/uint64 as strings; bytes base64; enums by name (numbers accepted on input); well-known types per spec.
 - Unknown JSON keys → `REJECTED/INVALID_ARGUMENT` (problem detail lists them) unless `json_unknown_fields: IGNORE`.
-- Max JSON nesting depth 64 [SD]; max body `http.max_body_bytes` and op `max_request_bytes` (the smaller applies, measured on the transcoded protobuf for the op limit).
+- Max JSON nesting depth 64, counted over the brackets before anything reads the document [SD] ([ADR 0307](../adr/0307-the-json-nesting-is-bounded-by-a-bracket-scan-and-unknown-keys-are-listed-with-their-paths.md)); max body `http.max_body_bytes` and op `max_request_bytes` (the smaller applies, measured on the transcoded protobuf for the op limit).
 - Declared application errors are rendered as JSON of their message type.
 
 ## 24.7 Status code mapping
@@ -112,7 +112,7 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 | `INCOMPLETE` | 502 [SD] (problem+json with a `branches` array of per-branch outcomes/results) |
 | `INTERNAL` | 500 |
 
-The detail code of a rejection decides between the rows of `REJECTED/UNSUPPORTED` ([ADR 0296](../adr/0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md)).
+An `UNSUPPORTED` rejection with no detail code is `400` [SD]. One mapping, from the outcome, serves every rejection and every outcome ([ADR 0306](../adr/0306-every-outcome-is-told-to-an-http-caller-by-one-status-mapping.md)). The detail code of a rejection decides between the rows of `REJECTED/UNSUPPORTED` ([ADR 0296](../adr/0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md)).
 
 Error bodies are RFC 9457 `application/problem+json`:
 
@@ -143,4 +143,5 @@ Disabled by default. A listener MAY set `http.cors: {allowed_origins: [...], max
 - `Access-Control-Allow-Credentials` is never sent and no key enables it: the data plane has no cookies, and a user token in `Authorization` needs only `Access-Control-Allow-Headers`.
 - `Access-Control-Expose-Headers` lists `Ostrel-Call-Id`, `Ostrel-Outcome`, `Ostrel-Attempts`, `Location`, `Retry-After`, `RateLimit`, `RateLimit-Policy`, `Deprecation`, `Preference-Applied`.
 - `Access-Control-Allow-Headers` echoes `Access-Control-Request-Headers` filtered against the request headers of [§24.2](24-edge-http.md) and the headers `metadata.allowed_prefixes` allows.
+- An origin is allowed by exact match or by a literal `*`; a preflight is answered `204` with `Allow-Methods: GET, POST, OPTIONS` [SD] ([ADR 0305](../adr/0305-the-edge-negotiates-media-types-by-accept-with-quality-and-answers-a-cross-origin-request-by-exact-origin.md)).
 - A preflight `OPTIONS` is answered before authentication. Every response of a listener with CORS carries `Vary: Origin`.
