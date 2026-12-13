@@ -179,9 +179,16 @@ pub(crate) struct Asked {
 pub(crate) struct Node {
     asked: Arc<Mutex<Asked>>,
     admits: Arc<Mutex<VecDeque<Admission>>>,
+    body_limit: Option<usize>,
 }
 
 impl Node {
+    /// This node, whose listener takes bodies of up to `bytes` rather than [`MAX_BODY`].
+    pub(crate) fn with_body_limit(mut self, bytes: usize) -> Self {
+        self.body_limit = Some(bytes);
+        self
+    }
+
     pub(crate) fn programmed(self, answer: Admission) -> Self {
         self.admits.lock().unwrap().push_back(answer);
         self
@@ -238,7 +245,7 @@ impl Node {
                 node_id: "n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e6f"
                     .parse::<NodeId>()
                     .expect("a node id"),
-                max_body_bytes: MAX_BODY,
+                max_body_bytes: self.body_limit.unwrap_or(MAX_BODY),
                 allowed_prefixes: vec!["x-acme-".to_owned()],
                 cors,
             },

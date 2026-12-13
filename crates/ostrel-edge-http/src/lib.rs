@@ -2,6 +2,7 @@
 
 pub mod body;
 pub mod call_document;
+pub mod call_resource;
 pub mod cors;
 pub mod edge;
 pub mod http_calls;

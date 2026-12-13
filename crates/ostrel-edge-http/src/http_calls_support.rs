@@ -8,14 +8,17 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Response};
-use ostrel_core::attachments::{CallLookup, CallRefused, CallWatch, Finished, Waiting};
+use ostrel_core::attachments::{
+    CallLookup, CallRefused, CallState, CallWatch, CancelAnswer, Finished, InProgress, Waiting,
+};
 use ostrel_core::call_revision::{CallTelling, RevisionUnread};
-use ostrel_core::call_use_cases::CallUseCases;
+use ostrel_core::call_use_cases::{CallUseCases, LookUpAfterCancel, LookUpCall};
 use ostrel_core::waits::Wait;
+use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use tokio::sync::{Notify, oneshot};
 
-use crate::http_calls::{HttpCalls, HttpCallsSettings, HttpWaits, ReadTelling};
+use crate::http_calls::{HttpCalls, HttpCallsSettings, HttpWaits, ReadTelling, TellingOf};
 use crate::test_support::{Node, access_token, listener, request, send};
 
 /// The longest a synchronous request waits, distinct from every other duration of a test.
@@ -204,7 +207,6 @@ pub(crate) fn lookup_of(finished: Finished) -> CallLookup {
 
 /// An edge whose accepted calls and call resources are answered by [`HttpCalls`].
 pub(crate) struct Rig {
-    pub(crate) node: Node,
     pub(crate) router: Router,
     pub(crate) poll: Gate,
     pub(crate) hold: Gate,
@@ -228,7 +230,6 @@ pub(crate) fn rig(node: Node, calls: CallUseCases, telling: ReadTelling) -> Rig 
     );
     let router = node.router_answering(Arc::new(answers), true, false);
     Rig {
-        node,
         router,
         poll,
         hold,
@@ -274,5 +275,75 @@ impl Rig {
                 .collect();
             send(&router, request(method, &path, &all, &body)).await
         })
+    }
+}
+
+/// A read of the revision of a call that logs what it was asked for.
+pub(crate) fn reading_logged(telling: CallTelling, log: &Log) -> ReadTelling {
+    let log = log.clone();
+    Arc::new(move |of: TellingOf| {
+        match &of {
+            TellingOf::Call(call_id) => log.add(&format!("telling call {call_id}")),
+            TellingOf::Op { op, revision } => log.add(&format!("telling op {op} {revision}")),
+        }
+        let telling = telling.clone();
+        Box::pin(async move { Ok(telling) })
+    })
+}
+
+/// A call that has not finished, in `state`.
+pub(crate) fn running(state: CallState) -> CallLookup {
+    CallLookup::InProgress {
+        op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
+        progress: InProgress {
+            state,
+            deadline: Ts::try_from(1_800_000_030_000_000).expect("an instant"),
+            timeout: Duration::from_secs(30),
+            cancel_requested: false,
+            progress: None,
+            pending_outcome: None,
+            pending_branches: Vec::new(),
+            attempts: 1,
+        },
+    }
+}
+
+/// What each look up of a call answers in turn, and the last answer again after that. It logs the caller, the
+/// call and the listener it was asked for.
+pub(crate) fn looking_up(answers: Vec<Result<CallLookup, CallRefused>>, log: &Log) -> LookUpCall {
+    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    let log = log.clone();
+    Arc::new(move |party, call_id, listener| {
+        log.add(&format!("look up {} {call_id} {}", party.client.id, listener.name));
+        let answers = Arc::clone(&answers);
+        Box::pin(async move { next_answer(&answers) })
+    })
+}
+
+/// What a look up after a cancel answers.
+pub(crate) fn looking_up_after_cancel(
+    answers: Vec<Result<CancelAnswer, CallRefused>>,
+    log: &Log,
+) -> LookUpAfterCancel {
+    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    let log = log.clone();
+    Arc::new(move |party, call_id, listener| {
+        log.add(&format!(
+            "look up after cancel {} {call_id} {}",
+            party.client.id, listener.name
+        ));
+        let answers = Arc::clone(&answers);
+        Box::pin(async move { next_answer(&answers) })
+    })
+}
+
+fn next_answer<T: Clone, E>(answers: &Mutex<VecDeque<Result<T, E>>>) -> Result<T, E> {
+    let mut answers = answers.lock().unwrap();
+    if answers.len() > 1 || matches!(answers.front(), Some(Err(_))) {
+        return answers.pop_front().expect("an answer is programmed");
+    }
+    match answers.front().expect("an answer is programmed") {
+        Ok(only) => Ok(only.clone()),
+        Err(_) => unreachable!("a refusal is answered once"),
     }
 }
