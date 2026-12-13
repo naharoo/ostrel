@@ -360,7 +360,8 @@ impl Transport {
             max_connections: Some(listener.max_connections),
             first_request_bound: Some(FIRST_REQUEST_BOUND),
             http1_idle_bound: Some(
-                listener.keepalive.interval.as_duration() + listener.keepalive.timeout.as_duration(),
+                listener.keepalive.interval.as_duration()
+                    + listener.keepalive.timeout.as_duration(),
             ),
             keepalive: Some(Keepalive {
                 interval: listener.keepalive.interval.as_duration(),

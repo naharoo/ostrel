@@ -487,7 +487,12 @@ async fn starting(
                     },
                 ),
             };
-            let routes = match config.auth.client.as_ref().filter(|_| listener.serves_oauth()) {
+            let routes = match config
+                .auth
+                .client
+                .as_ref()
+                .filter(|_| listener.serves_oauth())
+            {
                 Some(client_config) => routes.merge(oauth_routes(
                     client,
                     clock,

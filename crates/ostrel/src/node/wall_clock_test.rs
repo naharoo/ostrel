@@ -165,10 +165,7 @@ struct Lines(Arc<std::sync::Mutex<Vec<String>>>);
 
 impl Lines {
     fn all(&self) -> Vec<String> {
-        self.0
-            .lock()
-            .map(|lines| lines.clone())
-            .unwrap_or_default()
+        self.0.lock().map(|lines| lines.clone()).unwrap_or_default()
     }
 }
 
@@ -213,7 +210,8 @@ async fn the_refusal_of_a_user_token_is_said_once_in_the_interval_of_the_clock_i
             .finish(),
     );
     let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
-    let users = UserAuth::verified(None).logging_refusals_by(refusal_log(Arc::clone(&clock) as Arc<dyn Clock>));
+    let users = UserAuth::verified(None)
+        .logging_refusals_by(refusal_log(Arc::clone(&clock) as Arc<dyn Clock>));
 
     refuse(&users).await;
     refuse(&users).await;

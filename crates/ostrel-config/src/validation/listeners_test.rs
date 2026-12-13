@@ -630,7 +630,11 @@ fn describes_the_violation_with_both_ways_to_fix_it() {
     );
 }
 
-fn config_with_message_limit(message: ByteSize, request: ByteSize, response: ByteSize) -> ClusterConfig {
+fn config_with_message_limit(
+    message: ByteSize,
+    request: ByteSize,
+    response: ByteSize,
+) -> ClusterConfig {
     let mut grpc = listener("internal", "grpc", "0.0.0.0:7700");
     grpc.max_message_bytes = message;
     let mut config = config_with_listeners(vec![grpc]);
@@ -665,7 +669,9 @@ fn rejects_a_largest_message_below_the_request_cap() {
         violations(&config),
         violation(
             "listeners[0].max_message_bytes",
-            ViolationKind::TooSmallForCaps { least: 3 * 1024 * 1024 }
+            ViolationKind::TooSmallForCaps {
+                least: 3 * 1024 * 1024
+            }
         )
     );
 }
@@ -682,7 +688,9 @@ fn rejects_a_largest_message_below_the_response_cap() {
         violations(&config),
         violation(
             "listeners[0].max_message_bytes",
-            ViolationKind::TooSmallForCaps { least: 3 * 1024 * 1024 }
+            ViolationKind::TooSmallForCaps {
+                least: 3 * 1024 * 1024
+            }
         )
     );
 }

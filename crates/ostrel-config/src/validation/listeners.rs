@@ -173,7 +173,12 @@ pub(super) fn check_default_expose(config: &ClusterConfig, report: &mut Report) 
 #[path = "listeners_test.rs"]
 mod listeners_test;
 
-fn check_message_limit(key: &str, listener: &ListenerConfig, config: &ClusterConfig, report: &mut Report) {
+fn check_message_limit(
+    key: &str,
+    listener: &ListenerConfig,
+    config: &ClusterConfig,
+    report: &mut Report,
+) {
     let key = format!("{key}.max_message_bytes");
     let largest = listener.max_message_bytes.bytes();
     if largest == 0 {

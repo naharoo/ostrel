@@ -1944,15 +1944,14 @@ async fn a_request_that_arrives_within_the_idle_bound_starts_the_bound_again() {
 }
 
 #[tokio::test]
-async fn a_port_with_no_idle_bound_keeps_the_place_of_an_http1_connection_however_far_the_clock_moves() {
+async fn a_port_with_no_idle_bound_keeps_the_place_of_an_http1_connection_however_far_the_clock_moves()
+ {
     let clock = manual();
     let node = Serving::start(bounded(None).0, clock).await;
     let mut idle = TcpStream::connect(node.address).await.expect("connects");
     assert!(requested(&mut idle).await.starts_with("HTTP/1.1 200"));
 
-    clock
-        .advance(IDLE_BOUND * 100)
-        .expect("the clock moves");
+    clock.advance(IDLE_BOUND * 100).expect("the clock moves");
 
     assert!(requested(&mut idle).await.starts_with("HTTP/1.1 200"));
     assert_eq!(node.connections.open(), 1);

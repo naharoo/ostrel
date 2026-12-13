@@ -76,8 +76,9 @@ impl Start<'_> {
     /// by its claims alone.
     pub(super) fn user_auth(&self, configured: Option<TokenIssuers>) -> UserAuth {
         match self {
-            Self::Serve { .. } => UserAuth::verified(configured)
-                .logging_refusals_by(refusal_log(self.local_clock())),
+            Self::Serve { .. } => {
+                UserAuth::verified(configured).logging_refusals_by(refusal_log(self.local_clock()))
+            }
             Self::Dev { .. } | Self::Embedded { .. } => dev::auth::user_auth(configured),
         }
     }

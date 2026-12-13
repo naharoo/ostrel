@@ -36,7 +36,8 @@ struct Running {
 impl Running {
     async fn start() -> Result<Self, Box<dyn Error>> {
         let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
-        let (embedding, bound) = Embedding::on(Arc::clone(&clock) as Arc<dyn ostrel_backend::Clock>);
+        let (embedding, bound) =
+            Embedding::on(Arc::clone(&clock) as Arc<dyn ostrel_backend::Clock>);
         let (stop, stopped) = oneshot::channel::<()>();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -207,7 +208,10 @@ async fn call_unknown_op(address: SocketAddr, token: &str) -> Result<u16, Box<dy
 async fn a_client_token_is_judged_by_the_clock_of_the_node_on_the_http_listener() -> Done {
     let node = Running::start().await?;
     let address = node.http()?;
-    let token = token_request(address).await?.json::<serde_json::Value>().await?["access_token"]
+    let token = token_request(address)
+        .await?
+        .json::<serde_json::Value>()
+        .await?["access_token"]
         .as_str()
         .ok_or("the token endpoint issued no access token")?
         .to_owned();

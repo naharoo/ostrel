@@ -1513,7 +1513,10 @@ async fn a_message_past_the_largest_message_of_the_listener_is_refused() -> Fixt
     .await?;
 
     assert_eq!(answer.code, Code::OutOfRange);
-    assert!(answer.frames()?.is_empty(), "a refused rpc carries no frame");
+    assert!(
+        answer.frames()?.is_empty(),
+        "a refused rpc carries no frame"
+    );
     Ok(())
 }
 

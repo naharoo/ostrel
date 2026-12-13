@@ -14,7 +14,10 @@ fn config_with_request_cap(cap: ByteSize) -> ClusterConfig {
 fn a_listener_that_sets_no_body_limit_takes_the_request_cap() {
     let config = config_with_request_cap(ByteSize::from_kib(7));
 
-    assert_eq!(body_limit(&HttpListenerConfig::default(), &config), 7 * 1024);
+    assert_eq!(
+        body_limit(&HttpListenerConfig::default(), &config),
+        7 * 1024
+    );
 }
 
 #[test]
