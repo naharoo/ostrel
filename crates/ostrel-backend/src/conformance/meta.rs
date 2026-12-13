@@ -44,8 +44,16 @@ pub async fn f114_migrate_sets_the_layout_version_idempotently<F: BackendFactory
     let below_the_first = backend.migrate(0).await;
 
     assert_eq!(before, None, "a new Backend has no layout");
-    assert_eq!(migrated, Some(LAYOUT_VERSION), "migrate writes the layout version");
-    assert_eq!(migrated_again, Some(LAYOUT_VERSION), "migrating again changes nothing");
+    assert_eq!(
+        migrated,
+        Some(LAYOUT_VERSION),
+        "migrate writes the layout version"
+    );
+    assert_eq!(
+        migrated_again,
+        Some(LAYOUT_VERSION),
+        "migrating again changes nothing"
+    );
     assert!(
         matches!(below_the_first, Err(BackendError::Invalid { .. })),
         "layout versions start at 1: {below_the_first:?}"

@@ -262,7 +262,10 @@ async fn migrate_moves_layout_one_to_layout_two_and_writes_nothing_else() {
     backend.migrate(LAYOUT_VERSION).await.unwrap();
 
     assert_eq!(backend.layout_version().await.unwrap(), Some(2));
-    assert_eq!(check_layout(backend.layout_version().await.unwrap()), Ok(()));
+    assert_eq!(
+        check_layout(backend.layout_version().await.unwrap()),
+        Ok(())
+    );
     assert_eq!(stored_keys(&redis).await, ["test:meta:layout"]);
 }
 

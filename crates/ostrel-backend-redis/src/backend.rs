@@ -40,7 +40,7 @@ use crate::error::{ConnectError, RedisBackendError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
 use crate::expiry::{ExpiryAck, ExpiryClaim, ExpiryRelease, acknowledged, released};
 use crate::keys::Keys;
-use crate::layout::{check_migration_target, migration_outcome, parse_layout};
+use crate::layout::{check_migration_target, migration_outcome, migration_source, parse_layout};
 use crate::membership::{Listing, Registering, deregister_args, group_members, leases, renew_args};
 use crate::nodes::{Heartbeat, live_nodes, node_leave_args};
 use crate::notifications::{Notifications, published};
@@ -180,7 +180,7 @@ impl Backend for RedisBackend {
             .run_script(
                 ScriptName::Migrate,
                 &[self.keys.layout()],
-                &ScriptArgs::new().text(to),
+                &ScriptArgs::new().text(to).text(migration_source(to)),
             )
             .await?;
         let previous = previous.as_deref().map(parse_layout).transpose()?;

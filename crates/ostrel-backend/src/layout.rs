@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 /// The data layout this release reads and writes, whatever Backend holds it. A node of layout N must keep working while nodes of layout
 /// N−1 still run, or refuse to start with a clear message.
-pub const LAYOUT_VERSION: u32 = 1;
+pub const LAYOUT_VERSION: u32 = 2;
 
 /// Why a node must not start on the Backend's current layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
