@@ -982,3 +982,167 @@ async fn a_cancel_by_key_without_a_key_or_an_op_asks_the_node_nothing() {
         );
     }
 }
+
+fn cancelling_stops_the_call() -> ostrel_core::call_use_cases::RequestCancelOnListener {
+    Arc::new(|_, id, _, _| {
+        Box::pin(async move {
+            Ok(CancelResult::Stopping {
+                call_id: id,
+                moved: moved(),
+            })
+        })
+    })
+}
+
+#[tokio::test]
+async fn a_call_still_going_on_is_told_without_its_revision_when_the_revision_cannot_be_read() {
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.look_up = looking_up(vec![Ok(running(CallState::Running))], &log);
+    let rig = rig(&the_node(), calls, unreadable());
+
+    let response = rig
+        .call(Method::GET, &call_path(CallId::generate()), &[], b"")
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "deprecation"), None);
+    assert_eq!(json_of(response).await["state"], json!("RUNNING"));
+}
+
+#[tokio::test]
+async fn a_protobuf_status_is_given_whatever_the_revision_of_its_call_when_it_cannot_be_read() {
+    let mut calls = unused_calls();
+    calls.look_up = looking_up(
+        vec![Ok(lookup_of(finished(OutcomeCode::Ok, b"\x0a\x03abc")))],
+        &Log::default(),
+    );
+    let rig = rig(&the_node(), calls, unreadable());
+
+    let response = rig
+        .call(
+            Method::GET,
+            &call_path(CallId::generate()),
+            &[("accept", "application/x-protobuf")],
+            b"",
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "deprecation"), None);
+    let status = CallStatus::decode(bytes_of(response).await.as_slice()).expect("a call status");
+    assert_eq!(status.state(), WireState::Completed);
+    assert_eq!(status.payload, b"\x0a\x03abc".to_vec());
+}
+
+#[tokio::test]
+async fn an_outcome_with_nothing_to_decode_is_told_when_the_revision_cannot_be_read() {
+    let mut calls = unused_calls();
+    calls.look_up = looking_up(
+        vec![Ok(lookup_of(finished(OutcomeCode::ResponderLost, b"")))],
+        &Log::default(),
+    );
+    let rig = rig(&the_node(), calls, unreadable());
+
+    let response = rig
+        .call(Method::GET, &call_path(CallId::generate()), &[], b"")
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        header(&response, "ostrel-outcome"),
+        Some("RESPONDER_LOST".to_owned())
+    );
+    assert_eq!(
+        json_of(response).await["outcome"]["code"],
+        json!("RESPONDER_LOST")
+    );
+}
+
+#[tokio::test]
+async fn a_declared_error_that_cannot_be_told_is_internal_and_keeps_what_the_call_did() {
+    let mut ended = finished(OutcomeCode::AppError, b"");
+    ended.outcome.app_error = Some(AppError {
+        r#type: "acme.orders.v1.OutOfStock".to_owned(),
+        message: "none left".to_owned(),
+        retryable: false,
+        payload: Vec::new(),
+    });
+    let mut calls = unused_calls();
+    calls.look_up = looking_up(vec![Ok(lookup_of(ended))], &Log::default());
+    let rig = rig(&the_node(), calls, unreadable());
+
+    let response = rig
+        .call(Method::GET, &call_path(CallId::generate()), &[], b"")
+        .await;
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        header(&response, "ostrel-outcome"),
+        Some("INTERNAL".to_owned())
+    );
+    assert_eq!(header(&response, "ostrel-attempts"), Some("1".to_owned()));
+}
+
+#[tokio::test]
+async fn a_cancel_that_took_effect_is_never_told_as_a_failure_when_the_revision_cannot_be_read() {
+    let call_id = CallId::generate();
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.cancel_on = cancelling_stops_the_call();
+    calls.look_up_after_cancel =
+        looking_up_after_cancel(vec![Ok(standing_answer(CallState::Running))], &log);
+    let rig = rig(&the_node(), calls, unreadable());
+
+    let response = rig
+        .call(
+            Method::POST,
+            &format!("/v1/calls/{call_id}:cancel"),
+            &[],
+            b"",
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "deprecation"), None);
+    assert_eq!(json_of(response).await["state"], json!("RUNNING"));
+    assert_eq!(
+        log.entries(),
+        vec![format!("look up after cancel {CLIENT} {call_id} public")]
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_that_took_effect_is_never_told_as_a_failure_when_the_revision_cannot_be_read()
+ {
+    let call_id = CallId::generate();
+    let mut calls = unused_calls();
+    calls.cancel_by_key = Arc::new(move |_, _, _, _, _| {
+        Box::pin(async move {
+            Ok(CancelResult::Stopping {
+                call_id,
+                moved: moved(),
+            })
+        })
+    });
+    calls.look_up_after_cancel = looking_up_after_cancel(
+        vec![Ok(standing_answer(CallState::Running))],
+        &Log::default(),
+    );
+    let rig = rig(&the_node(), calls, unreadable());
+
+    let response = rig
+        .call(
+            Method::POST,
+            &format!("/v1/ops/{OP}:cancel"),
+            &[],
+            br#"{"idempotencyKey":"k-1"}"#,
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        json_of(response).await["callId"],
+        json!(call_id.to_string())
+    );
+}
