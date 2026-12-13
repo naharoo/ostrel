@@ -6,7 +6,7 @@ use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{
     Attachment, CallWatch, Finished, Offer, Polled, ProgressFeed, Reported, Waiting, Woken,
 };
-use ostrel_core::cancellation::CancelReason;
+use ostrel_core::cancellation::{CancelReason, Standing};
 use ostrel_core::stream_reader::STREAM_POLL_INTERVAL;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
@@ -38,6 +38,7 @@ pub(crate) struct Client<F> {
     pub(crate) frames: ClientFrames<F>,
     pub(crate) asked: fn(F, Takes) -> Result<Request, ProtocolViolation>,
     pub(crate) stream: Option<CallerStream>,
+    pub(crate) standing: Standing,
 }
 
 /// Whether the caller lists the `broadcast` capability, which is what it takes to be sent a frame per branch of
@@ -194,7 +195,7 @@ async fn converse<F>(
             }
             frame = next_frame(&mut client.frames) => {
                 let asked = client_asked(frame, client.asked, takes);
-                match answer_client(service, party, attachment.call_id(), client.stream.as_mut(), asked, sink).await {
+                match answer_client(service, party, attachment.call_id(), client.standing, client.stream.as_mut(), asked, sink).await {
                     Answered::Go => {}
                     Answered::ReadAgain => poll_due = None,
                     Answered::Over(over) => return over,
@@ -218,13 +219,14 @@ async fn answer_client(
     service: &GatewayService,
     party: &Caller,
     call_id: CallId,
+    standing: Standing,
     stream: Option<&mut CallerStream>,
     asked: ClientAsked,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Answered {
     match asked {
         ClientAsked::Cancel(reason) => {
-            request_cancel(service, party, call_id, reason).await;
+            request_cancel(service, party, call_id, standing, reason).await;
             Answered::ReadAgain
         }
         ClientAsked::Stream(frame) => {
@@ -528,9 +530,10 @@ async fn request_cancel(
     service: &GatewayService,
     party: &Caller,
     call_id: CallId,
+    standing: Standing,
     reason: CancelReason,
 ) {
-    match (service.calls.cancel)(party.clone(), call_id, reason).await {
+    match (service.calls.cancel)(party.clone(), call_id, reason, standing).await {
         Ok(result) => {
             tracing::debug!(?result, %call_id, "a party cancelled the call it waits on");
         }

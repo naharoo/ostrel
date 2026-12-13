@@ -17,6 +17,17 @@ use crate::attachments::CallRefused;
 use crate::attachments::lookup::{internal, rejected};
 use crate::call_authz::{CallAuthz, ScopeRefused, log_refusal};
 
+/// What the party of an accepted call's stream is to the call, which decides who judges a cancel it sends there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// The party made the call: its admission created it. Holding the call's own stream is stronger evidence of
+    /// being the party than any scope key, so the party may always cancel the call from it.
+    MadeTheCall,
+    /// The party attached to a call, or joined one by its idempotency key: it did not make it, so the op's
+    /// cancel rule judges its cancel as it judges any other party's.
+    Attached,
+}
+
 /// Why a cancel by key was refused before any call was named.
 #[derive(Debug, thiserror::Error)]
 pub enum KeyCancelRefused {
@@ -109,6 +120,26 @@ impl<'a> Cancellations<'a> {
             return Ok(CancelResult::NotFound);
         };
         self.cancel_read(party, call_id, &record, reason).await
+    }
+
+    /// A cancel the party of an accepted call's stream sends on that stream, for the call the stream belongs to.
+    /// The party that made the call may always cancel it from there, whatever the op's cancel rule says; any
+    /// other party is judged by the rule as `cancel` judges it. The call is the stream's, never one the party
+    /// names, so nothing here reaches another call.
+    pub async fn cancel_from_stream(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        reason: &CancelReason,
+        standing: Standing,
+    ) -> Result<CancelResult, CallRefused> {
+        match standing {
+            Standing::MadeTheCall => {
+                self.cancel_unruled(call_id, &party.client.id, reason)
+                    .await
+            }
+            Standing::Attached => self.cancel(party, call_id, reason).await,
+        }
     }
 
     /// A standalone cancel by call id of a party on `listener`: a call whose op the listener does not show is

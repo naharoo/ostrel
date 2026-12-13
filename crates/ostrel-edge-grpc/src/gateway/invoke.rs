@@ -4,6 +4,7 @@ use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::attachments::Attachment;
 use ostrel_core::call_log::CallLogContext;
+use ostrel_core::cancellation::Standing;
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, InvokeClientFrame, InvokeServerFrame, invoke_client_frame,
@@ -146,6 +147,11 @@ async fn converse(
             frames,
             asked: asked_of_invoke,
             stream: CallerStream::of(&admitted),
+            standing: if admitted.attached {
+                Standing::Attached
+            } else {
+                Standing::MadeTheCall
+            },
         },
         (branches, progress),
         sink,

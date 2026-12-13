@@ -355,7 +355,7 @@ impl Node {
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
                 look_up_after_cancel: nothing_to_look_up_after_a_cancel(),
-                cancel: Arc::new(|_party, _call_id, _reason| {
+                cancel: Arc::new(|_party, _call_id, _reason, _standing| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
                 cancel_unruled: Arc::new(|_call_id, _by, _reason| {

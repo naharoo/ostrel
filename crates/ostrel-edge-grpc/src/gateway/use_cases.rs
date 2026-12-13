@@ -13,7 +13,7 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
-use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
+use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused, Standing};
 use ostrel_core::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{CallId, OpId};
@@ -62,9 +62,12 @@ pub type LookUpAfterCancel = Arc<
         + Send
         + Sync,
 >;
-/// A cancel the call's own stream sends: the stream was opened through its listener's check.
+/// A cancel the call's own stream sends: the stream was opened through its listener's check. What the party is to
+/// the call says whether the op's cancel rule judges the cancel.
 pub type RequestCancel = Arc<
-    dyn Fn(Caller, CallId, CancelReason) -> Answer<Result<CancelResult, CallRefused>> + Send + Sync,
+    dyn Fn(Caller, CallId, CancelReason, Standing) -> Answer<Result<CancelResult, CallRefused>>
+        + Send
+        + Sync,
 >;
 /// The cancel of a streaming call whose caller left, which the node makes and so no party's cancel rule judges.
 /// It names the Client the call was made by, which the call's record keeps as the one who cancelled it.

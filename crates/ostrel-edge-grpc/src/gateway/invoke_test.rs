@@ -6,6 +6,7 @@ use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{CallRefused, Finished, Polled, Waiting};
+use ostrel_core::cancellation::Standing;
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -710,14 +711,14 @@ fn will_serve_a_cancel(node: &FakeNode, call: AdmittedCall) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_without_the_cancel_rule_judging_it() {
+async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_with_the_standing_of_its_maker() {
     let call_id = CallId::generate();
     let node = FakeNode::new();
     will_serve_a_cancel(&node, admitted_call(call_id));
 
     cancel_on_its_own_stream(&node).await;
 
-    assert_eq!(node.asked().unruled, vec![call_id]);
+    assert_eq!(node.asked().standings, vec![Standing::MadeTheCall]);
     let cancelled = node.asked().cancelled.clone();
     assert_eq!(
         cancelled
@@ -744,8 +745,8 @@ async fn a_party_that_joined_a_call_by_its_key_cancels_it_from_its_stream_as_the
     cancel_on_its_own_stream(&node).await;
 
     assert_eq!(
-        node.asked().unruled,
-        Vec::<CallId>::new(),
+        node.asked().standings,
+        vec![Standing::Attached],
         "it did not make the call, so the rule judges it"
     );
     assert_eq!(node.asked().cancelled.len(), 1);
