@@ -291,7 +291,7 @@ fn stop(code: OutcomeCode, detail_code: &str) -> Next {
     }
 }
 
-fn applied(transition: Transition, what: &str) {
+fn applied(transition: &Transition, what: &str) {
     assert!(
         matches!(transition, Transition::Applied(_)),
         "{what} applies: {transition:?}"
@@ -339,7 +339,7 @@ async fn a_deadline_ends_a_call_nobody_claimed<F: BackendFactory>(
     fixture.clock().set(call.deadline)?;
 
     applied(
-        backend.resolve(deadline_of(call.call_id)).await?,
+        &backend.resolve(deadline_of(call.call_id)).await?,
         "the deadline of a call nobody claimed",
     );
 
@@ -360,7 +360,7 @@ async fn a_queue_expiry_ends_a_call_nobody_claimed<F: BackendFactory>(
     fixture.clock().set(queue_expires_at)?;
 
     applied(
-        backend
+        &backend
             .resolve(queue_expired(
                 &unicast_attempt(call.call_id, 1),
                 OutcomeCode::NoResponders,
@@ -382,7 +382,7 @@ async fn a_failure_ends_an_unclaimed_attempt<F: BackendFactory>(
     backend.admit(call.clone()).await?;
 
     applied(
-        backend
+        &backend
             .resolve(of_unclaimed(
                 fail(OutcomeCode::NoResponders, ""),
                 call.call_id,
@@ -408,7 +408,7 @@ async fn a_wait_that_ended_ends_a_call_with_no_responder<F: BackendFactory>(
     fixture.clock().set(until)?;
 
     applied(
-        backend
+        &backend
             .resolve(wait_expired(call.call_id, Next::Final))
             .await?,
         "the end of a wait",
@@ -426,7 +426,7 @@ async fn a_lost_lease_ends_the_attempt_and_the_call<F: BackendFactory>(
     fixture.clock().set(running.invocation.lease_expires_at)?;
 
     applied(
-        backend
+        &backend
             .resolve(of_attempt(
                 ResolveReason::AttemptLost,
                 &running.attempt(),
@@ -459,7 +459,7 @@ async fn an_ignored_cancel_ends_at_the_stop_grace<F: BackendFactory>(
     fixture.clock().set(later(cancelled_at, STOP_GRACE))?;
 
     applied(
-        backend
+        &backend
             .resolve(of_attempt(
                 ResolveReason::StopGraceExpired,
                 &running.attempt(),
@@ -496,7 +496,7 @@ async fn a_timer_stops_the_attempt_and_its_end_ends_the_call<F: BackendFactory>(
         .set(later(conformance_start(), Duration::from_millis(millis)))?;
 
     applied(
-        backend
+        &backend
             .resolve(of_attempt(timer, &running.attempt(), pending))
             .await?,
         how,
@@ -518,7 +518,7 @@ async fn a_deadline_stops_the_attempt_and_its_end_ends_the_call<F: BackendFactor
     fixture.clock().set(running.call.deadline)?;
 
     applied(
-        backend.resolve(deadline_of(running.call_id())).await?,
+        &backend.resolve(deadline_of(running.call_id())).await?,
         "the deadline of a running call",
     );
     backend

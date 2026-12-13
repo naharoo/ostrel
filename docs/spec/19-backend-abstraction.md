@@ -234,10 +234,16 @@ Key types (abbreviated; full definitions in `ostrel-backend/src/types/`):
 ```rust
 pub struct NewCall {
     pub call_id: CallId, pub op: OpId, pub record: CallRecordInit,   // everything in §11.7 known at admission
+    pub forwarded_token: Option<ForwardedToken>,                     // the raw user token of an op with forward_token, never empty
     pub deadline: Ts, pub dispatch_grace: Duration,                  // Dispatch watchdog at admitted_at + dispatch_grace
     pub dedup: Option<DedupSpec>, pub quotas: Vec<QuotaCheck>,
     pub span_id: SpanId,                                             // the call's span, drawn by the node; stored, never derived
 }
+// ForwardedToken: the token's bytes, whose Debug output is redacted. The Backend keeps it in a field of the call record
+// of its own, beside `record` and never inside it, returns it as `Invocation.forwarded_token` of every claim and as
+// `CallRecord.forwarded_token`, and deletes it in the step that makes the call terminal (a unicast call's completion, a
+// Broadcast's completion, and so every `complete`, `cancel` and `resolve` that ends a call, F347–F354) [SD]. An empty token is
+// `Invalid`. It is no part of what makes two sends of `admit` the same: a send of a call that ended does not bring it back.
 // SpanId: 8 bytes, never all zero (W3C trace context). CallRecord.span_id, AttemptRecord.span_id and
 // Invocation.attempt_span_id are SpanId: every call has the id its admission carried and every attempt the id of its dispatch.
 // An admission that replays a call, or joins one (a dedup attach or conflict), leaves the id stored first [SD].
@@ -269,6 +275,7 @@ pub struct Invocation {
     pub attempt_ref: AttemptRef, pub op: OpId, pub revision: RevisionNumber, pub exchange_pattern: ExchangePattern,
     pub deadline: Ts, pub idempotency_key: Option<String>, pub payload: Bytes /* maybe encrypted */,
     pub metadata: Bytes /* encoded CallMetadata, maybe encrypted */, pub forward: Bytes /* encoded ForwardBlob, maybe encrypted */,
+    pub forwarded_token: Option<ForwardedToken> /* while the call has not ended */,
     pub trace: TraceContext,
     pub lease_expires_at: Ts,
     pub tenant: String, pub declared_errors: Vec<String>,

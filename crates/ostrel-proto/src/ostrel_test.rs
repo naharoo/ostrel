@@ -1185,5 +1185,5 @@ fn a_forward_blob_written_with_the_retired_token_field_decodes_without_it_and_en
         .expect("a retired field is skipped");
 
     assert_eq!(decoded, internal::v1::ForwardBlob::default());
-    assert!(Message::encode_to_vec(&decoded).is_empty());
+    assert_eq!(Message::encode_to_vec(&decoded), Vec::<u8>::new());
 }

@@ -70,15 +70,14 @@ impl Fields {
     /// The forwarded token of a call, which a script sends as empty text for none. A field that is not text is
     /// reported without its value, which may be the token.
     pub(crate) fn forwarded_token(&mut self) -> Result<Option<ForwardedToken>> {
-        match self.next("a forwarded token")? {
-            Value::BulkString(token) if token.is_empty() => Ok(None),
-            Value::BulkString(token) => Ok(Some(ForwardedToken::new(token.into()))),
-            _other => Err(unexpected(
+        let Value::BulkString(token) = self.next("a forwarded token")? else {
+            return Err(unexpected(
                 self.script,
                 "a forwarded token",
                 &Value::SimpleString("<redacted>".to_owned()),
-            )),
-        }
+            ));
+        };
+        Ok((!token.is_empty()).then(|| ForwardedToken::new(token.into())))
     }
 
     pub(crate) fn span_id(&mut self) -> Result<SpanId> {
