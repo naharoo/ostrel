@@ -40,8 +40,9 @@ pub enum JwksCacheError {
     Fetch(JwksFetchError),
 }
 
-/// One issuer's key set, fetched on first use, again once older than `refresh_interval`, and again for an unknown
-/// `kid`, but never twice within `min_refetch_interval`, so tokens with made-up kids cannot flood the issuer.
+/// One issuer's key set, fetched on first use, again once older than `refresh_interval` (by a lookup, unless a
+/// task holds its renewal, see [`JwksCache::refreshed_in_background`]), and again for an unknown `kid`, but never
+/// twice within `min_refetch_interval`, so tokens with made-up kids cannot flood the issuer.
 pub struct JwksCache {
     fetch: FetchKeySet,
     policy: JwksRefreshPolicy,
@@ -53,6 +54,12 @@ pub struct JwksCache {
 /// The right of a task to renew a cache's keys, which it holds while it does.
 pub struct BackgroundRefresh {
     cache: Arc<JwksCache>,
+}
+
+impl Drop for BackgroundRefresh {
+    fn drop(&mut self) {
+        self.cache.lock().refreshed_in_background -= 1;
+    }
 }
 
 /// What a key-set cache can answer a lookup with before it fetches.
@@ -70,6 +77,8 @@ struct CacheState {
     keys: Option<Arc<KeySet>>,
     fetched_at: Option<SystemTime>,
     last_attempt: Option<SystemTime>,
+    /// How many tasks hold the renewal of the keys.
+    refreshed_in_background: usize,
 }
 
 impl JwksRefreshPolicy {
@@ -167,7 +176,10 @@ impl JwksCache {
     /// as long as the returned guard lives, a lookup is served the keys held however old they are, and never
     /// waits on a fetch for their age.
     pub fn refreshed_in_background(self: &Arc<Self>) -> BackgroundRefresh {
-        BackgroundRefresh { cache: Arc::clone(self) }
+        self.lock().refreshed_in_background += 1;
+        BackgroundRefresh {
+            cache: Arc::clone(self),
+        }
     }
 
     /// Runs the fetch and keeps its keys. The caller holds the right to fetch.
@@ -186,9 +198,10 @@ impl JwksCache {
             .as_ref()
             .filter(|keys| keys.contains_kid(kid))
             .map(Arc::clone);
-        let fresh = state
-            .fetched_at
-            .is_some_and(|fetched_at| elapsed(fetched_at, now) < self.policy.refresh_interval);
+        let fresh = state.refreshed_in_background > 0
+            || state
+                .fetched_at
+                .is_some_and(|fetched_at| elapsed(fetched_at, now) < self.policy.refresh_interval);
         let may_fetch = state.last_attempt.is_none_or(|attempted_at| {
             elapsed(attempted_at, now) >= self.policy.min_refetch_interval
         });
