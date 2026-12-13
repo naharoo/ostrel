@@ -133,13 +133,21 @@ fn app_error_document(
     error: &AppError,
     telling: Option<&CallTelling>,
 ) -> Result<Value, DocumentRefused> {
-    let telling = telling.ok_or(DocumentRefused::NoTelling)?;
     Ok(json!({
         "type": error.r#type,
         "message": error.message,
         "retryable": error.retryable,
-        "payload": told(&telling.declared_error_json(error)?)?,
+        "payload": app_error_payload(error, telling)?,
     }))
+}
+
+/// The payload of a declared error, told as JSON of its message type.
+pub fn app_error_payload(
+    error: &AppError,
+    telling: Option<&CallTelling>,
+) -> Result<Value, DocumentRefused> {
+    let telling = telling.ok_or(DocumentRefused::NoTelling)?;
+    told(&telling.declared_error_json(error)?)
 }
 
 fn progress_document(progress: &Progress) -> Value {

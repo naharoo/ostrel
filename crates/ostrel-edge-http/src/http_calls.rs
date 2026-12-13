@@ -21,9 +21,11 @@ use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, CallState, CallStatus, Final, Outcome, OutcomeCode, RejectReason,
 };
 use prost::Message as _;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::call_document::{DocumentRefused, branches_document, broadcast_document};
+use crate::call_document::{
+    DocumentRefused, app_error_payload, branches_document, broadcast_document,
+};
 use crate::edge::{AcceptedCall, CallResponses, ResourceRequest, Served, refusal};
 use crate::negotiation::ResponseForm;
 use crate::prefer::{Prefer, applied_respond_async};
@@ -127,25 +129,27 @@ impl HttpCalls {
             headers,
             ..
         } = call;
-        let mut response = match response_form {
-            ResponseForm::EventStream => refusal(
+        let mut response = match (response_form, Prefer::of(&headers).respond_async) {
+            (ResponseForm::EventStream, _) => refusal(
                 RejectReason::Unsupported,
                 ACCEPT_UNSUPPORTED,
                 "this answer is not an event stream: ask for application/json or application/x-protobuf",
             ),
-            form if Prefer::of(&headers).respond_async => accepted(
+            (form @ (ResponseForm::Json | ResponseForm::Protobuf), true) => accepted(
                 admitted.call_id,
                 form,
                 Some(CallState::Queued),
                 Some(applied_respond_async()),
             ),
-            form => match self.await_call(&admitted).await {
-                Awaited::Finished(finished) => {
-                    self.finished_response(&admitted, form, finished).await
+            (form @ (ResponseForm::Json | ResponseForm::Protobuf), false) => {
+                match self.await_call(&admitted).await {
+                    Awaited::Finished(finished) => {
+                        self.finished_response(&admitted, form, finished).await
+                    }
+                    Awaited::Refused(refused) => refused_response(&refused),
+                    Awaited::Pending => accepted(admitted.call_id, form, None, None),
                 }
-                Awaited::Refused(refused) => refused_response(&refused),
-                Awaited::Pending => accepted(admitted.call_id, form, None, None),
-            },
+            }
         };
         if admitted.deprecated {
             response
@@ -262,11 +266,7 @@ fn told_response(
             app_error_payload: outcome
                 .app_error
                 .as_ref()
-                .map(|error| {
-                    let telling = telling.ok_or(DocumentRefused::NoTelling)?;
-                    let told = telling.declared_error_json(error)?;
-                    serde_json::from_slice::<Value>(&told).map_err(|_| DocumentRefused::NoTelling)
-                })
+                .map(|error| app_error_payload(error, telling))
                 .transpose()?,
             branches: (!branches.is_empty())
                 .then(|| branches_document(branches, telling))

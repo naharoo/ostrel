@@ -40,7 +40,7 @@ async fn a_call_that_finishes_ok_is_answered_with_its_result_told_by_its_revisio
     let mut calls = unused_calls();
     calls.poll = polling(answered(finished(OutcomeCode::Ok, b"abc")), &log);
     let rig = rig(
-        node_admitting(admitted.clone()),
+        &node_admitting(admitted.clone()),
         calls,
         reading(telling(false)),
     );
@@ -70,7 +70,7 @@ async fn an_op_deprecated_where_the_call_was_admitted_says_so_on_every_answer() 
     let log = Log::default();
     let mut calls = unused_calls();
     calls.poll = polling(answered(finished(OutcomeCode::ResponderLost, b"")), &log);
-    let rig = rig(node_admitting(admitted), calls, reading(telling(false)));
+    let rig = rig(&node_admitting(admitted), calls, reading(telling(false)));
 
     let response = rig.call(Method::POST, CREATE, &[], b"{}").await;
 
@@ -83,7 +83,7 @@ async fn a_protobuf_caller_is_answered_with_the_response_bytes_untold() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.poll = polling(answered(finished(OutcomeCode::Ok, b"\x0a\x03abc")), &log);
-    let rig = rig(node_admitting(admitted_call()), calls, unreadable());
+    let rig = rig(&node_admitting(admitted_call()), calls, unreadable());
 
     let response = rig
         .call(
@@ -115,7 +115,7 @@ async fn a_declared_error_is_a_problem_whose_payload_is_told_by_the_revision_of_
     let mut calls = unused_calls();
     calls.poll = polling(answered(ended), &log);
     let rig = rig(
-        node_admitting(admitted_call()),
+        &node_admitting(admitted_call()),
         calls,
         reading(telling(false)),
     );
@@ -144,7 +144,7 @@ async fn a_result_the_node_cannot_read_the_revision_of_is_internal_and_never_an_
     let log = Log::default();
     let mut calls = unused_calls();
     calls.poll = polling(answered(finished(OutcomeCode::Ok, b"abc")), &log);
-    let rig = rig(node_admitting(admitted_call()), calls, unreadable());
+    let rig = rig(&node_admitting(admitted_call()), calls, unreadable());
 
     let response = rig.call(Method::POST, CREATE, &[], b"{}").await;
 
@@ -168,7 +168,7 @@ async fn a_result_that_cannot_be_told_is_internal_as_well() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.poll = polling(answered(finished(OutcomeCode::Ok, b"abc")), &log);
-    let rig = rig(node_admitting(admitted_call()), calls, reading(refusing));
+    let rig = rig(&node_admitting(admitted_call()), calls, reading(refusing));
 
     let response = rig.call(Method::POST, CREATE, &[], b"{}").await;
 
@@ -183,7 +183,7 @@ async fn a_result_that_cannot_be_told_is_internal_as_well() {
 async fn respond_async_answers_202_at_once_naming_the_call_and_the_preference_applied() {
     let admitted = admitted_call();
     let rig = rig(
-        node_admitting(admitted.clone()),
+        &node_admitting(admitted.clone()),
         unused_calls(),
         unreadable(),
     );
@@ -215,7 +215,7 @@ async fn respond_async_answers_202_at_once_naming_the_call_and_the_preference_ap
 async fn respond_async_of_a_protobuf_caller_is_a_call_status_with_the_call_queued() {
     let admitted = admitted_call();
     let rig = rig(
-        node_admitting(admitted.clone()),
+        &node_admitting(admitted.clone()),
         unused_calls(),
         unreadable(),
     );
@@ -254,7 +254,7 @@ async fn a_call_still_running_when_the_sync_wait_ends_is_answered_202_with_its_l
         })],
         &log,
     );
-    let rig = rig(node_admitting(admitted.clone()), calls, unreadable());
+    let rig = rig(&node_admitting(admitted.clone()), calls, unreadable());
     let sent = rig.start(Method::POST, CREATE, &[], b"{}").await;
 
     rig.poll.asked(1).await;
@@ -287,7 +287,7 @@ async fn the_watch_of_a_call_is_opened_before_its_first_read() {
     calls.poll = polling(answered(finished(OutcomeCode::Ok, b"")), &log);
     let admitted = admitted_call();
     let rig = rig(
-        node_admitting(admitted.clone()),
+        &node_admitting(admitted.clone()),
         calls,
         reading(telling(false)),
     );
@@ -315,7 +315,7 @@ async fn a_call_that_is_not_done_is_read_again_when_its_poll_comes_due_and_not_b
         &log,
     );
     let rig = rig(
-        node_admitting(admitted_call()),
+        &node_admitting(admitted_call()),
         calls,
         reading(telling(false)),
     );
@@ -346,7 +346,7 @@ async fn a_call_that_changes_is_read_again_without_waiting_for_its_poll() {
         let told = told.lock().unwrap().take().expect("one watch");
         let events: ostrel_core::attachments::EventStream =
             Box::pin(futures_util::stream::once(async move {
-                let _ = told.await;
+                drop(told.await);
                 ostrel_core::attachments::BackendEvent::CallChanged {
                     call_id,
                     state: ostrel_core::attachments::BackendCallState::Completed,
@@ -363,7 +363,7 @@ async fn a_call_that_changes_is_read_again_without_waiting_for_its_poll() {
         ],
         &log,
     );
-    let rig = rig(node_admitting(admitted), calls, reading(telling(false)));
+    let rig = rig(&node_admitting(admitted), calls, reading(telling(false)));
     let sent = rig.start(Method::POST, CREATE, &[], b"{}").await;
 
     rig.poll.asked(1).await;
@@ -401,7 +401,7 @@ async fn a_call_the_poll_refuses_is_answered_as_the_refusal_says() {
         let log = Log::default();
         let mut calls = unused_calls();
         calls.poll = polling(vec![Err(refusal)], &log);
-        let rig = rig(node_admitting(admitted_call()), calls, unreadable());
+        let rig = rig(&node_admitting(admitted_call()), calls, unreadable());
 
         let response = rig.call(Method::POST, CREATE, &[], b"{}").await;
 
@@ -430,7 +430,7 @@ async fn a_broadcast_is_answered_with_its_outcome_and_the_result_of_each_branch(
     let mut calls = unused_calls();
     calls.poll = polling(answered(ended), &log);
     let rig = rig(
-        node_admitting(admitted_call()),
+        &node_admitting(admitted_call()),
         calls,
         reading(telling(false)),
     );
@@ -473,7 +473,7 @@ async fn a_broadcast_is_answered_to_a_protobuf_caller_as_the_gateway_final_messa
     let log = Log::default();
     let mut calls = unused_calls();
     calls.poll = polling(answered(ended), &log);
-    let rig = rig(node_admitting(admitted), calls, unreadable());
+    let rig = rig(&node_admitting(admitted), calls, unreadable());
 
     let response = rig
         .call(
@@ -506,7 +506,7 @@ async fn a_broadcast_that_ended_incomplete_is_a_problem_listing_its_branches() {
     let mut calls = unused_calls();
     calls.poll = polling(answered(ended), &log);
     let rig = rig(
-        node_admitting(admitted_call()),
+        &node_admitting(admitted_call()),
         calls,
         reading(telling(false)),
     );
@@ -522,7 +522,7 @@ async fn a_broadcast_that_ended_incomplete_is_a_problem_listing_its_branches() {
 #[tokio::test]
 async fn a_caller_that_asks_for_an_event_stream_is_refused_not_acceptable() {
     let rig = rig(
-        node_admitting(admitted_call()),
+        &node_admitting(admitted_call()),
         unused_calls(),
         unreadable(),
     );
@@ -546,11 +546,11 @@ async fn the_poll_is_made_for_the_attachment_of_the_call_the_caller_was_admitted
     let mut calls = unused_calls();
     let recorded = Arc::clone(&seen);
     calls.poll = Arc::new(move |attachment| {
-        recorded.lock().unwrap().push(attachment.clone());
+        recorded.lock().unwrap().push(attachment);
         Box::pin(async { Ok(Waiting::Answered(finished(OutcomeCode::Ok, b""))) })
     });
     let rig = rig(
-        node_admitting(admitted.clone()),
+        &node_admitting(admitted.clone()),
         calls,
         reading(telling(false)),
     );

@@ -63,7 +63,7 @@ async fn a_completed_call_is_told_with_its_result_in_the_revision_of_its_record(
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Ok(lookup_of(finished(OutcomeCode::Ok, b"abc")))], &log);
-    let rig = rig(the_node(), calls, reading_logged(telling(false), &log));
+    let rig = rig(&the_node(), calls, reading_logged(telling(false), &log));
 
     let response = rig.call(Method::GET, &call_path(call_id), &[], b"").await;
 
@@ -99,7 +99,7 @@ async fn a_call_that_ended_badly_is_still_a_200_and_says_so_in_its_body_and_in_t
         vec![Ok(lookup_of(finished(OutcomeCode::ResponderLost, b"")))],
         &log,
     );
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
 
     let response = rig.call(Method::GET, &call_path(call_id), &[], b"").await;
 
@@ -125,7 +125,7 @@ async fn a_declared_error_is_told_in_the_outcome_of_the_status() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Ok(lookup_of(ended))], &log);
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
 
     let response = rig
         .call(Method::GET, &call_path(CallId::generate()), &[], b"")
@@ -144,7 +144,7 @@ async fn a_call_that_goes_on_is_told_by_its_state_and_has_no_outcome_header() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Ok(running(CallState::Running))], &log);
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
 
     let response = rig
         .call(Method::GET, &call_path(CallId::generate()), &[], b"")
@@ -166,7 +166,7 @@ async fn an_op_deprecated_in_the_revision_of_the_call_is_told_on_the_status() {
         let log = Log::default();
         let mut calls = unused_calls();
         calls.look_up = looking_up(vec![Ok(lookup)], &log);
-        let rig = rig(the_node(), calls, reading(telling(true)));
+        let rig = rig(&the_node(), calls, reading(telling(true)));
 
         let response = rig
             .call(Method::GET, &call_path(CallId::generate()), &[], b"")
@@ -182,7 +182,7 @@ async fn a_call_the_party_may_not_have_is_404_and_so_is_an_id_that_is_no_call_id
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Err(CallRefused::NotFound { call_id })], &log);
-    let rig = rig(the_node(), calls, unreadable());
+    let rig = rig(&the_node(), calls, unreadable());
 
     let unknown = rig.call(Method::GET, &call_path(call_id), &[], b"").await;
     let malformed = rig
@@ -214,7 +214,7 @@ async fn a_call_whose_result_expired_is_a_200_whose_outcome_is_result_expired() 
         })],
         &log,
     );
-    let rig = rig(the_node(), calls, unreadable());
+    let rig = rig(&the_node(), calls, unreadable());
 
     let response = rig.call(Method::GET, &call_path(call_id), &[], b"").await;
 
@@ -234,7 +234,7 @@ async fn a_call_the_node_cannot_read_is_internal() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Err(CallRefused::NoFinalOutcome { call_id })], &log);
-    let rig = rig(the_node(), calls, unreadable());
+    let rig = rig(&the_node(), calls, unreadable());
 
     let response = rig.call(Method::GET, &call_path(call_id), &[], b"").await;
 
@@ -255,7 +255,7 @@ async fn a_call_whose_revision_the_node_cannot_read_is_internal_and_never_a_stat
         let log = Log::default();
         let mut calls = unused_calls();
         calls.look_up = looking_up(vec![Ok(lookup)], &log);
-        let rig = rig(the_node(), calls, unreadable());
+        let rig = rig(&the_node(), calls, unreadable());
 
         let response = rig
             .call(Method::GET, &call_path(CallId::generate()), &[], b"")
@@ -278,7 +278,7 @@ async fn a_protobuf_caller_is_given_the_call_status_with_its_payload_untold() {
         vec![Ok(lookup_of(finished(OutcomeCode::Ok, b"\x0a\x03abc")))],
         &log,
     );
-    let rig = rig(the_node(), calls, reading(telling(true)));
+    let rig = rig(&the_node(), calls, reading(telling(true)));
 
     let response = rig
         .call(
@@ -304,7 +304,7 @@ async fn a_protobuf_caller_is_given_the_call_status_with_its_payload_untold() {
 
 #[tokio::test]
 async fn a_status_cannot_be_read_as_an_event_stream() {
-    let rig = rig(the_node(), unused_calls(), unreadable());
+    let rig = rig(&the_node(), unused_calls(), unreadable());
 
     let response = rig
         .call(
@@ -332,7 +332,7 @@ async fn a_wait_ends_with_the_call_when_its_state_changes_and_says_what_wait_it_
         ],
         &log,
     );
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
     let sent = rig
         .start(
             Method::GET,
@@ -364,7 +364,7 @@ async fn a_wait_longer_than_a_minute_is_applied_as_a_minute_and_says_so() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Ok(running(CallState::Running))], &log);
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
     let sent = rig
         .start(
             Method::GET,
@@ -390,7 +390,7 @@ async fn a_wait_that_runs_out_answers_with_the_call_as_it_was_last_read() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Ok(running(CallState::Queued))], &log);
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
     let sent = rig
         .start(
             Method::GET,
@@ -428,7 +428,7 @@ async fn a_change_that_is_not_of_the_state_does_not_end_the_wait() {
         ],
         &log,
     );
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
     let sent = rig
         .start(
             Method::GET,
@@ -459,7 +459,7 @@ async fn a_cancel_requested_while_waiting_ends_the_wait() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Ok(running(CallState::Running)), Ok(cancelled)], &log);
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
     let sent = rig
         .start(
             Method::GET,
@@ -481,7 +481,7 @@ async fn a_call_that_is_done_is_answered_at_once_whatever_the_wait() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Ok(lookup_of(finished(OutcomeCode::Ok, b"")))], &log);
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
 
     let response = rig
         .call(
@@ -506,7 +506,7 @@ async fn a_wait_of_zero_reads_once_and_asks_for_no_wait() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Ok(running(CallState::Running))], &log);
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
 
     let response = rig
         .call(
@@ -527,7 +527,7 @@ async fn a_read_with_no_wait_preferred_reads_once_and_applies_no_preference() {
     let log = Log::default();
     let mut calls = unused_calls();
     calls.look_up = looking_up(vec![Ok(running(CallState::Running))], &log);
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
 
     let response = rig
         .call(Method::GET, &call_path(CallId::generate()), &[], b"")
@@ -548,7 +548,7 @@ async fn a_change_the_watch_announces_is_read_without_waiting_for_the_poll() {
     calls.watch = Arc::new(move |watched| {
         let told = told.lock().unwrap().take().expect("one watch");
         let events: EventStream = Box::pin(futures_util::stream::once(async move {
-            let _ = told.await;
+            drop(told.await);
             BackendEvent::CallChanged {
                 call_id: watched,
                 state: BackendCallState::Completed,
@@ -563,7 +563,7 @@ async fn a_change_the_watch_announces_is_read_without_waiting_for_the_poll() {
         ],
         &log,
     );
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
     let sent = rig
         .start(
             Method::GET,
@@ -593,7 +593,7 @@ async fn a_call_that_turns_unknown_while_waited_on_is_404() {
         ],
         &log,
     );
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
     let sent = rig
         .start(
             Method::GET,
@@ -612,8 +612,8 @@ async fn a_call_that_turns_unknown_while_waited_on_is_404() {
 
 // ---------------------------------------------------------------- cancel by id
 
-fn standing_answer(state: CallState) -> Result<CancelAnswer, CallRefused> {
-    Ok(CancelAnswer::Status(running(state)))
+fn standing_answer(state: CallState) -> CancelAnswer {
+    CancelAnswer::Status(running(state))
 }
 
 #[tokio::test]
@@ -637,8 +637,8 @@ async fn a_cancel_by_id_asks_the_node_to_stop_the_call_and_answers_where_it_stan
         })
     });
     calls.look_up_after_cancel =
-        looking_up_after_cancel(vec![standing_answer(CallState::Running)], &log);
-    let rig = rig(the_node(), calls, reading(telling(false)));
+        looking_up_after_cancel(vec![Ok(standing_answer(CallState::Running))], &log);
+    let rig = rig(&the_node(), calls, reading(telling(false)));
 
     let response = rig
         .call(
@@ -681,7 +681,7 @@ async fn a_cancel_of_a_call_that_finished_answers_with_its_outcome() {
         ))))],
         &log,
     );
-    let rig = rig(the_node(), calls, reading(telling(false)));
+    let rig = rig(&the_node(), calls, reading(telling(false)));
 
     let response = rig
         .call(
@@ -718,7 +718,7 @@ async fn a_party_that_may_cancel_but_not_attach_is_told_the_standing_of_the_call
         }))],
         &log,
     );
-    let rig = rig(the_node(), calls, unreadable());
+    let rig = rig(&the_node(), calls, unreadable());
 
     let response = rig
         .call(
@@ -746,7 +746,7 @@ async fn a_cancel_of_a_call_that_is_not_there_or_not_the_party_s_is_404_and_look
     let call_id = CallId::generate();
     let mut calls = unused_calls();
     calls.cancel_on = Arc::new(|_, _, _, _| Box::pin(async { Ok(CancelResult::NotFound) }));
-    let rig = rig(the_node(), calls, unreadable());
+    let rig = rig(&the_node(), calls, unreadable());
 
     let response = rig
         .call(
@@ -767,7 +767,7 @@ async fn a_cancel_the_node_refuses_is_answered_as_the_refusal_says() {
     let mut calls = unused_calls();
     calls.cancel_on =
         Arc::new(move |_, _, _, _| Box::pin(async move { Err(CallRefused::NotFound { call_id }) }));
-    let rig = rig(the_node(), calls, unreadable());
+    let rig = rig(&the_node(), calls, unreadable());
 
     let response = rig
         .call(
@@ -784,7 +784,7 @@ async fn a_cancel_the_node_refuses_is_answered_as_the_refusal_says() {
 #[tokio::test]
 async fn a_cancel_that_names_no_call_or_a_reason_that_is_not_one_asks_the_node_nothing() {
     let rig = rig(
-        the_node().with_body_limit(2_048),
+        &the_node().with_body_limit(2_048),
         unused_calls(),
         unreadable(),
     );
@@ -858,8 +858,8 @@ async fn a_cancel_by_key_names_the_call_by_the_key_of_the_party_s_own_scope() {
         })
     });
     calls.look_up_after_cancel =
-        looking_up_after_cancel(vec![standing_answer(CallState::Running)], &log);
-    let rig = rig(the_node(), calls, reading(telling(false)));
+        looking_up_after_cancel(vec![Ok(standing_answer(CallState::Running))], &log);
+    let rig = rig(&the_node(), calls, reading(telling(false)));
 
     let response = rig
         .call(
@@ -889,7 +889,7 @@ async fn a_cancel_by_key_that_finds_no_call_in_the_scope_is_404_with_the_detail_
 {
     let mut calls = unused_calls();
     calls.cancel_by_key = Arc::new(|_, _, _, _, _| Box::pin(async { Ok(CancelResult::NotFound) }));
-    let rig = rig(the_node(), calls, unreadable());
+    let rig = rig(&the_node(), calls, unreadable());
 
     let response = rig
         .call(
@@ -912,7 +912,7 @@ async fn a_cancel_by_key_the_node_refuses_is_answered_as_the_refusal_says() {
             let refused = refused();
             Box::pin(async move { Err(refused) })
         });
-        rig(the_node(), calls, unreadable())
+        rig(&the_node(), calls, unreadable())
     };
     let cases: [(fn() -> KeyCancelRefused, StatusCode); 3] = [
         (|| KeyCancelRefused::AnonymousParty, StatusCode::FORBIDDEN),
@@ -947,7 +947,7 @@ async fn a_cancel_by_key_the_node_refuses_is_answered_as_the_refusal_says() {
 
 #[tokio::test]
 async fn a_cancel_by_key_without_a_key_or_an_op_asks_the_node_nothing() {
-    let rig = rig(the_node(), unused_calls(), unreadable());
+    let rig = rig(&the_node(), unused_calls(), unreadable());
 
     let cases = [
         (

@@ -49,7 +49,7 @@ impl Gate {
             });
             gate.registered.notify_one();
             Box::pin(async move {
-                let _ = woken.await;
+                drop(woken.await);
             })
         })
     }
@@ -81,7 +81,7 @@ impl Gate {
             .wake
             .take()
             .expect("the sleep is ended once");
-        let _ = wake.send(());
+        wake.send(()).expect("the sleep is still awaited");
     }
 }
 
@@ -212,7 +212,7 @@ pub(crate) struct Rig {
     pub(crate) hold: Gate,
 }
 
-pub(crate) fn rig(node: Node, calls: CallUseCases, telling: ReadTelling) -> Rig {
+pub(crate) fn rig(node: &Node, calls: CallUseCases, telling: ReadTelling) -> Rig {
     let poll = Gate::default();
     let hold = Gate::default();
     let answers = HttpCalls::new(
@@ -229,11 +229,7 @@ pub(crate) fn rig(node: Node, calls: CallUseCases, telling: ReadTelling) -> Rig 
         },
     );
     let router = node.router_answering(Arc::new(answers), true, false);
-    Rig {
-        router,
-        poll,
-        hold,
-    }
+    Rig { router, poll, hold }
 }
 
 impl Rig {
@@ -314,9 +310,12 @@ pub(crate) fn looking_up(answers: Vec<Result<CallLookup, CallRefused>>, log: &Lo
     let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
     let log = log.clone();
     Arc::new(move |party, call_id, listener| {
-        log.add(&format!("look up {} {call_id} {}", party.client.id, listener.name));
+        log.add(&format!(
+            "look up {} {call_id} {}",
+            party.client.id, listener.name
+        ));
         let answers = Arc::clone(&answers);
-        Box::pin(async move { next_answer(&answers) })
+        Box::pin(async move { next_answer(&mut answers.lock().unwrap()) })
     })
 }
 
@@ -333,12 +332,11 @@ pub(crate) fn looking_up_after_cancel(
             party.client.id, listener.name
         ));
         let answers = Arc::clone(&answers);
-        Box::pin(async move { next_answer(&answers) })
+        Box::pin(async move { next_answer(&mut answers.lock().unwrap()) })
     })
 }
 
-fn next_answer<T: Clone, E>(answers: &Mutex<VecDeque<Result<T, E>>>) -> Result<T, E> {
-    let mut answers = answers.lock().unwrap();
+fn next_answer<T: Clone, E>(answers: &mut VecDeque<Result<T, E>>) -> Result<T, E> {
     if answers.len() > 1 || matches!(answers.front(), Some(Err(_))) {
         return answers.pop_front().expect("an answer is programmed");
     }
