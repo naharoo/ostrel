@@ -213,6 +213,8 @@ async fn respond_async_answers_202_at_once_naming_the_call_and_the_preference_ap
         header(&response, "preference-applied"),
         Some("respond-async".to_owned())
     );
+    assert_eq!(header(&response, "ostrel-outcome"), None);
+    assert_eq!(header(&response, "ostrel-attempts"), None);
     assert_eq!(
         json_of(response).await,
         json!({"callId": admitted.call_id.to_string(), "state": "QUEUED"})
@@ -277,6 +279,12 @@ async fn a_call_still_running_when_the_sync_wait_ends_is_answered_202_with_its_l
         Some(format!("/v1/calls/{}", admitted.call_id))
     );
     assert_eq!(header(&response, "preference-applied"), None);
+    assert_eq!(
+        header(&response, "ostrel-call-id"),
+        Some(admitted.call_id.to_string())
+    );
+    assert_eq!(header(&response, "ostrel-outcome"), None);
+    assert_eq!(header(&response, "ostrel-attempts"), None);
     assert_eq!(
         json_of(response).await,
         json!({"callId": admitted.call_id.to_string()})
@@ -568,5 +576,73 @@ async fn the_poll_is_made_for_the_attachment_of_the_call_the_caller_was_admitted
     assert_eq!(
         *seen.lock().unwrap(),
         vec![ostrel_core::attachments::Attachment::of_caller(&admitted)]
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_ended_as_the_wait_ran_out_is_answered_with_its_result_and_not_202() {
+    let admitted = admitted_call();
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.poll = polling(
+        vec![
+            Ok(Waiting::Poll {
+                after: std::time::Duration::from_secs(1),
+            }),
+            Ok(Waiting::Answered(finished(OutcomeCode::Ok, b"abc"))),
+        ],
+        &log,
+    );
+    let rig = rig(
+        &node_admitting(admitted.clone()),
+        calls,
+        reading(telling(false)),
+    );
+    let sent = rig.start(Method::POST, CREATE, &[], b"{}").await;
+
+    rig.poll.asked(1).await;
+    rig.hold.asked(1).await;
+    rig.hold.end(0);
+    let response = sent.await.expect("the request is answered");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(header(&response, "ostrel-outcome"), Some("OK".to_owned()));
+    assert_eq!(json_of(response).await, json!({"told": 3}));
+    assert_eq!(
+        log.entries(),
+        vec![
+            format!("poll {}", admitted.call_id),
+            format!("poll {}", admitted.call_id),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_call_the_poll_refuses_as_the_wait_ran_out_is_answered_as_the_refusal_says() {
+    let admitted = admitted_call();
+    let mut calls = unused_calls();
+    calls.poll = polling(
+        vec![
+            Ok(Waiting::Poll {
+                after: std::time::Duration::from_secs(1),
+            }),
+            Err(CallRefused::NotFound {
+                call_id: admitted.call_id,
+            }),
+        ],
+        &Log::default(),
+    );
+    let rig = rig(&node_admitting(admitted), calls, unreadable());
+    let sent = rig.start(Method::POST, CREATE, &[], b"{}").await;
+
+    rig.poll.asked(1).await;
+    rig.hold.asked(1).await;
+    rig.hold.end(0);
+    let response = sent.await.expect("the request is answered");
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        header(&response, "ostrel-outcome"),
+        Some("REJECTED".to_owned())
     );
 }
