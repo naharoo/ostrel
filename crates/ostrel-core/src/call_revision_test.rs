@@ -219,3 +219,63 @@ async fn a_revision_the_backend_no_longer_holds_is_unreadable_and_never_replaced
         "{unread:?}"
     );
 }
+
+#[tokio::test]
+async fn a_telling_made_of_the_revision_of_a_call_tells_as_that_revision_does() {
+    let node = node_of_two_revisions().await;
+    let revisions = CallRevisions::new(&node.backend, &node.latest);
+    let revision = revisions
+        .of_call(node.call_id)
+        .await
+        .expect("the call's revision is held");
+
+    let telling = CallTelling::from(revision);
+
+    assert!(telling.deprecated());
+    assert_eq!(
+        json(
+            &telling
+                .result_json(&order_of_revision_one("o-1", "kept"))
+                .expect("the result decodes")
+        ),
+        serde_json::json!({"id": "o-1", "legacy": "kept"})
+    );
+    assert_eq!(
+        json(
+            &telling
+                .declared_error_json(&out_of_stock("sku-1"))
+                .expect("the error decodes")
+        ),
+        serde_json::json!({"sku": "sku-1"})
+    );
+    assert_eq!(
+        telling
+            .declared_error_json(&AppError {
+                r#type: "acme.orders.v1.Nope".to_owned(),
+                ..AppError::default()
+            })
+            .expect_err("the type is not declared"),
+        TellingRefused::UnknownErrorType("acme.orders.v1.Nope".to_owned())
+    );
+}
+
+#[test]
+fn a_telling_made_of_two_functions_tells_as_they_do() {
+    let telling = CallTelling::new(
+        false,
+        |payload| Ok(payload.to_vec()),
+        |error| Ok(error.payload.clone()),
+    );
+
+    assert!(!telling.deprecated());
+    assert_eq!(telling.result_json(b"{}").expect("told"), b"{}".to_vec());
+    assert_eq!(
+        telling
+            .declared_error_json(&AppError {
+                payload: b"{\"a\":1}".to_vec(),
+                ..AppError::default()
+            })
+            .expect("told"),
+        b"{\"a\":1}".to_vec()
+    );
+}
