@@ -310,3 +310,20 @@ async fn an_outcome_that_never_answers_a_request_is_told_as_an_internal_error() 
 
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+#[tokio::test]
+async fn a_retry_time_under_a_millisecond_over_a_whole_second_is_rounded_up_so_a_retry_is_never_early()
+ {
+    let throttled = Outcome {
+        retry_after: Some(prost_types::Duration {
+            seconds: 1,
+            nanos: 1,
+        }),
+        ..outcome(OutcomeCode::Throttled)
+    };
+
+    let response = problem(&throttled, &ProblemExtras::default());
+
+    assert_eq!(header_of(&response, "retry-after").as_deref(), Some("2"));
+    assert_eq!(document(response).await["retryAfterMs"], json!(1_001));
+}
