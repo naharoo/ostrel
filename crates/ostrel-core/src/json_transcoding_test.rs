@@ -294,6 +294,24 @@ fn a_body_of_nothing_but_opening_brackets_is_refused_for_its_depth() {
 }
 
 #[test]
+fn an_escaped_backslash_before_a_closing_quote_ends_the_string_and_the_brackets_after_it_count() {
+    let deep = "[".repeat(MAX_JSON_DEPTH);
+    let json = format!(r#"{{"sku":"a\\","more":{deep}1"#);
+
+    assert_eq!(
+        json_to_protobuf(
+            &descriptor("Stamped"),
+            json.as_bytes(),
+            JsonUnknownFields::Reject
+        )
+        .unwrap_err(),
+        TranscodeError::TooDeep {
+            limit: MAX_JSON_DEPTH
+        }
+    );
+}
+
+#[test]
 fn brackets_inside_a_string_do_not_count_as_depth() {
     let brackets = "[".repeat(MAX_JSON_DEPTH * 2);
     let json = format!(r#"{{"sku":"{brackets}\"{brackets}"}}"#);
