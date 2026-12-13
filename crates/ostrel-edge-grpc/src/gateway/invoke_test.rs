@@ -596,6 +596,30 @@ async fn an_admitted_call_whose_caller_stopped_reading_is_not_waited_on() {
 }
 
 #[tokio::test]
+async fn an_admitted_call_is_never_answered_rejected_whatever_a_second_read_of_its_user_token_would_say()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll(Ok(finished_ok()));
+
+    let mut invoke = invoke(
+        &node,
+        header(CallHeader {
+            on_behalf_of: "a.user.jwt".to_owned(),
+            ..create()
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        accepted_of(invoke.next_frame().await).call_id,
+        call_id.to_string(),
+        "a call the node recorded is told its call id"
+    );
+}
+
+#[tokio::test]
 async fn a_rejected_call_names_what_was_wrong_with_it() {
     let node = FakeNode::new();
     node.will_admit(Err(AdmissionError::Rejected(Rejection::UnknownOp)));
