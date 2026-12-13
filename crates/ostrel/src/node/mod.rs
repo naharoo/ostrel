@@ -15,6 +15,7 @@ pub mod readiness;
 pub mod serving;
 mod start;
 mod startup;
+pub mod tls;
 pub mod use_cases;
 mod wall_clock;
 
@@ -64,11 +65,12 @@ use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
 use self::serving::{
-    BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, serve_port,
+    BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, Transport, serve_port,
 };
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
+use self::tls::TlsProblems;
 use self::wall_clock::{steady_clock, wall_clock, warmup_clock};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
@@ -86,6 +88,8 @@ pub enum StartupAbort {
     Config(#[from] ConfigProblems),
     #[error("{0}")]
     Listeners(Listeners),
+    #[error("{0}")]
+    Tls(#[from] TlsProblems),
     #[error("{0}")]
     ClientAuth(#[from] ClientAuthUnavailable),
     #[error("{0}")]
@@ -230,6 +234,7 @@ async fn starting(
         .into_iter()
         .cloned()
         .collect();
+    let tls_acceptors = tls::acceptors(&served_listeners)?;
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
@@ -460,7 +465,7 @@ async fn starting(
         });
         let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock(clock));
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
-        for listener in &served_listeners {
+        for (listener, tls) in served_listeners.iter().zip(tls_acceptors) {
             unless_asked_to_stop!(checkpoints, StartStep::Listener);
             let bound_listener = start
                 .bind(Port::Listener(&listener.name), &listener.bind)
@@ -490,7 +495,7 @@ async fn starting(
                     (client, clock),
                     config.auth.client.as_ref(),
                 ),
-                listener.max_concurrent_streams_per_connection,
+                Transport::of_listener(listener, tls),
             ));
         }
     }
@@ -503,10 +508,10 @@ async fn starting(
         .transpose()?;
     let data_ports = data_ports
         .into_iter()
-        .map(|(bound_listener, router, streams)| {
+        .map(|(bound_listener, router, transport)| {
             bound_listener
                 .listen()
-                .map(|listener| (listener, router, streams))
+                .map(|listener| (listener, router, transport))
         })
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((control_listener, admin_api)) = control_port {
@@ -520,7 +525,7 @@ async fn starting(
             CONTROL_AND_OPS_STREAM_LIMIT,
         );
     }
-    for (listener, router, max_concurrent_streams) in data_ports {
+    for (listener, router, transport) in data_ports {
         serve_port(
             &mut ports,
             "a data listener",
@@ -528,7 +533,7 @@ async fn starting(
             &served,
             clock.local(),
             router,
-            max_concurrent_streams,
+            transport,
         );
     }
 

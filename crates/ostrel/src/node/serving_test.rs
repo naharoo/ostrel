@@ -842,7 +842,7 @@ impl H2Client {
 /// A node serving every request by announcing it and then waiting for a permit from the test.
 struct Held {
     opened: tokio::sync::mpsc::UnboundedReceiver<()>,
-    release: Arc<tokio::sync::Semaphore>,
+    release: Arc<Semaphore>,
 }
 
 impl Held {
@@ -867,7 +867,7 @@ impl Limited {
     async fn serving(max_concurrent_streams: u32) -> Self {
         let (listener, address) = on_loopback().await;
         let (announce, opened) = tokio::sync::mpsc::unbounded_channel();
-        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
         let router = Router::new().route(
             "/",
             axum::routing::any({
@@ -1385,7 +1385,7 @@ async fn an_error_of_one_connection_is_skipped_without_a_pause() {
 fn transport_with_tls(dir: &std::path::Path, name: &str) -> (Transport, String) {
     let issued = crate::test_support::issued(name);
     let tls = crate::test_support::listener_tls(dir, &issued);
-    let acceptor = tls::acceptor("listeners[0]", &tls).expect("the test's own material loads");
+    let acceptor = crate::node::tls::acceptor("listeners[0]", &tls).expect("the test's own material loads");
     let transport = Transport {
         tls: Some(acceptor),
         ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)

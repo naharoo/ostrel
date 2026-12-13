@@ -47,7 +47,7 @@ fn a_certificate_file_that_does_not_exist_is_refused_at_its_own_key() {
         Some(TlsUnusable::Unreadable {
             key: "listeners[2].tls.cert_file".to_owned(),
             path: missing,
-            kind: std::io::ErrorKind::NotFound,
+            kind: io::ErrorKind::NotFound,
         })
     );
 }
@@ -67,7 +67,7 @@ fn a_key_file_that_does_not_exist_is_refused_at_its_own_key() {
         Some(TlsUnusable::Unreadable {
             key: "listeners[2].tls.key_file".to_owned(),
             path: missing,
-            kind: std::io::ErrorKind::NotFound,
+            kind: io::ErrorKind::NotFound,
         })
     );
 }

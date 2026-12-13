@@ -9,10 +9,6 @@ pub enum ListenerUnsupported {
         "listener `{name}`: an http listener needs the HTTP+SSE edge, which this release does not serve"
     )]
     HttpEdge { name: String },
-    #[error(
-        "listener `{name}`: `tls` needs a terminator this release does not have; put one in front of it"
-    )]
-    Tls { name: String },
 }
 
 /// The Listeners this release serves, or every one of them it cannot.
@@ -31,11 +27,6 @@ pub fn servable(
 }
 
 fn unsupported(listener: &ListenerConfig) -> Option<ListenerUnsupported> {
-    if listener.tls.is_some() {
-        return Some(ListenerUnsupported::Tls {
-            name: listener.name.clone(),
-        });
-    }
     match listener.kind {
         ListenerKind::Grpc => None,
         ListenerKind::Http => Some(ListenerUnsupported::HttpEdge {

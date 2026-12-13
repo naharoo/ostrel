@@ -4,13 +4,14 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Request};
 use hyper::body::Incoming;
+use hyper::rt::{Sleep, Timer};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
@@ -18,7 +19,8 @@ use hyper_util::server::graceful::GracefulShutdown;
 use ostrel_backend::{Clock, wait_on};
 use ostrel_config::HostPort;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio_rustls::TlsAcceptor;
 use tower::Service as _;
 
 use super::drain::Switch;
@@ -154,6 +156,7 @@ impl Connections {
         let mut cut = self.shared.cut.subscribe();
         Tracked {
             io,
+            slot: None,
             shared: Arc::clone(&self.shared),
             cut_seen: false,
             cut: Box::pin(async move {
@@ -181,6 +184,9 @@ impl Default for Connections {
 /// A connection that [`Connections`] counts and can cut.
 pub(super) struct Tracked<Io> {
     io: Io,
+    /// The place the connection holds under its port's `max_connections`, given back before it stops counting
+    /// as open, so that a port with nothing open has every place free.
+    slot: Option<OwnedSemaphorePermit>,
     shared: Arc<Shared>,
     cut_seen: bool,
     cut: Pin<Box<dyn Future<Output = ()> + Send + Sync>>,
@@ -197,6 +203,7 @@ impl<Io> Tracked<Io> {
 
 impl<Io> Drop for Tracked<Io> {
     fn drop(&mut self) {
+        drop(self.slot.take());
         self.shared.open.send_modify(|open| *open -= 1);
     }
 }
@@ -315,6 +322,62 @@ fn warn_if_nagle_stays_on(set: io::Result<()>, address: &SocketAddr) {
 /// control port is bound the same way.
 pub(super) const CONTROL_AND_OPS_STREAM_LIMIT: u32 = 100;
 
+/// What a port does with its connections: the TLS it terminates, how many it holds, and the HTTP/2 PING that
+/// ends a peer that stopped answering.
+#[derive(Clone)]
+pub(super) struct Transport {
+    /// The number of HTTP/2 streams a connection may have open at once.
+    max_concurrent_streams: u32,
+    /// Absent: the port serves plaintext, as a node behind a mesh or an ingress that terminates TLS does.
+    tls: Option<TlsAcceptor>,
+    /// Absent: the port holds as many connections as it is offered.
+    max_connections: Option<u32>,
+    /// Absent: the port sends no PING.
+    keepalive: Option<Keepalive>,
+}
+
+/// The HTTP/2 PING of a port: one after `interval` of silence, and a peer that has not answered `timeout`
+/// after it is cut. Both run on the node's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Keepalive {
+    pub(super) interval: Duration,
+    pub(super) timeout: Duration,
+}
+
+impl Transport {
+    /// The transport of a data Listener, whose connection limit and keepalive its config states.
+    pub(super) fn of_listener(
+        listener: &ostrel_config::ListenerConfig,
+        tls: Option<TlsAcceptor>,
+    ) -> Self {
+        Self {
+            max_concurrent_streams: listener.max_concurrent_streams_per_connection,
+            tls,
+            max_connections: Some(listener.max_connections),
+            keepalive: Some(Keepalive {
+                interval: listener.keepalive.interval.as_duration(),
+                timeout: listener.keepalive.timeout.as_duration(),
+            }),
+        }
+    }
+}
+
+impl From<u32> for Transport {
+    /// Plaintext, no connection limit and no PING, with `max_concurrent_streams` streams for a connection:
+    /// the control port and the ops port.
+    fn from(max_concurrent_streams: u32) -> Self {
+        Self {
+            max_concurrent_streams,
+            tls: None,
+            max_connections: None,
+            keepalive: None,
+        }
+    }
+}
+
+/// How long a client has to complete the TLS handshake of a connection that holds one of the places of its port.
+const TLS_HANDSHAKE_BOUND: Duration = Duration::from_secs(10);
+
 /// Says in the log, from the node's own task, that `listener` starts to be served, and serves `router` on it as
 /// part of `switch`, its connections being counted in `connections`.
 pub(super) fn serve_port(
@@ -324,12 +387,13 @@ pub(super) fn serve_port(
     connections: &Connections,
     clock: &'static dyn Clock,
     router: Router,
-    max_concurrent_streams: u32,
+    transport: impl Into<Transport>,
 ) {
     if let Ok(address) = listener.local_addr() {
         tracing::info!(%address, "this node serves a port");
     }
     let stop = switch.signal();
+    let transport = transport.into();
     switch.run(
         name,
         serving(
@@ -337,7 +401,7 @@ pub(super) fn serve_port(
             connections.clone(),
             clock,
             router,
-            max_concurrent_streams,
+            transport,
             stop,
         ),
     );
@@ -346,32 +410,50 @@ pub(super) fn serve_port(
 /// Serves `router` until `stop`, then lets the connections it still holds close.
 ///
 /// Every request carries the peer address of its connection as a `ConnectInfo<SocketAddr>`, because the Admin
-/// API's audit records and the token endpoint's rate limits both read it. `max_concurrent_streams` is the
-/// number of HTTP/2 streams a connection may have open at once.
+/// API's audit records and the token endpoint's rate limits both read it.
+///
+/// A connection past `max_connections` is closed as it is accepted, before a byte of it is read, and the
+/// connections already open are not touched. The PING of the transport waits on `clock`.
 pub(super) async fn serving(
     listener: tokio::net::TcpListener,
     connections: Connections,
     clock: &'static dyn Clock,
     router: Router,
-    max_concurrent_streams: u32,
+    transport: impl Into<Transport>,
     stop: impl Future<Output = ()> + Send + 'static,
 ) {
+    let transport = transport.into();
+    let places = transport
+        .max_connections
+        .map(|max| Arc::new(Semaphore::new(usize::try_from(max).unwrap_or(usize::MAX))));
     let mut listener = Counting {
         listener,
         connections,
         clock,
     };
     let mut builder = Builder::new(TokioExecutor::new());
-    let _http2 = builder
-        .http2()
-        .max_concurrent_streams(Some(max_concurrent_streams));
+    let mut http2 = builder.http2();
+    let _http2 = http2.max_concurrent_streams(Some(transport.max_concurrent_streams));
+    if let Some(keepalive) = transport.keepalive {
+        let _http2 = http2
+            .timer(ClockTimer::new(clock))
+            .keep_alive_interval(Some(keepalive.interval))
+            .keep_alive_timeout(keepalive.timeout);
+    }
     let draining = GracefulShutdown::new();
     let mut stop = std::pin::pin!(stop);
     loop {
-        let (io, peer) = tokio::select! {
+        let (mut io, peer) = tokio::select! {
             accepted = listener.accept() => accepted,
             () = &mut stop => break,
         };
+        if let Some(places) = &places {
+            let Ok(place) = Arc::clone(places).try_acquire_owned() else {
+                tracing::warn!(%peer, "a connection was refused: the port holds as many as `max_connections` allows");
+                continue;
+            };
+            io.slot = Some(place);
+        }
         let router = router.clone();
         let service = service_fn(move |request: Request<Incoming>| {
             let mut router = router.clone();
@@ -383,9 +465,32 @@ pub(super) async fn serving(
         });
         let watcher = draining.watcher();
         let builder = builder.clone();
+        let acceptor = transport.tls.clone();
         drop(tokio::spawn(async move {
-            let connection = builder.serve_connection(TokioIo::new(io), service);
-            if let Err(error) = watcher.watch(connection).await {
+            let ended = match acceptor {
+                None => watcher.watch(builder.serve_connection(TokioIo::new(io), service)).await,
+                Some(acceptor) => {
+                    let handshake = tokio::select! {
+                        shaken = acceptor.accept(io) => shaken,
+                        () = wait_on(clock, TLS_HANDSHAKE_BOUND) => {
+                            tracing::debug!(%peer, "a client did not complete the TLS handshake in time");
+                            return;
+                        }
+                    };
+                    match handshake {
+                        Ok(secured) => {
+                            watcher
+                                .watch(builder.serve_connection(TokioIo::new(secured), service))
+                                .await
+                        }
+                        Err(error) => {
+                            tracing::debug!(%error, %peer, "a TLS handshake failed");
+                            return;
+                        }
+                    }
+                }
+            };
+            if let Err(error) = ended {
                 tracing::debug!(%error, %peer, "a connection ended with an error");
             }
         }));
@@ -393,6 +498,57 @@ pub(super) async fn serving(
     drop(listener);
     draining.shutdown().await;
 }
+
+/// The timer of a connection's HTTP/2 PING, which reads and waits on the node's clock.
+#[derive(Clone)]
+struct ClockTimer {
+    clock: &'static dyn Clock,
+    origin: Instant,
+    origin_reading: Duration,
+}
+
+impl ClockTimer {
+    fn new(clock: &'static dyn Clock) -> Self {
+        Self {
+            clock,
+            origin: Instant::now(),
+            origin_reading: clock.monotonic_now(),
+        }
+    }
+}
+
+impl Timer for ClockTimer {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Sleep>> {
+        let clock = self.clock;
+        Box::pin(ClockSleep(Mutex::new(Box::pin(wait_on(clock, duration)))))
+    }
+
+    fn sleep_until(&self, deadline: Instant) -> Pin<Box<dyn Sleep>> {
+        self.sleep(deadline.saturating_duration_since(self.now()))
+    }
+
+    fn now(&self) -> Instant {
+        self.origin
+            + self
+                .clock
+                .monotonic_now()
+                .saturating_sub(self.origin_reading)
+    }
+}
+
+/// A wait on the clock, which hyper asks to be `Sync`.
+struct ClockSleep(Mutex<Pin<Box<dyn Future<Output = ()> + Send>>>);
+
+impl Future for ClockSleep {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let wait = self.get_mut().0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        wait.as_mut().poll(cx)
+    }
+}
+
+impl Sleep for ClockSleep {}
 
 #[cfg(test)]
 #[path = "serving_test.rs"]
