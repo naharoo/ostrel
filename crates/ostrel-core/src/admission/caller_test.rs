@@ -69,6 +69,7 @@ async fn a_valid_client_token_identifies_the_client_and_its_tenant() {
             client: orders_app(),
             user: Attributes::default(),
             tenant: "acme".to_owned(),
+            anonymous: false,
         })
     );
 }
@@ -210,6 +211,7 @@ fn a_client_token_on_a_listener_without_client_auth_identifies_its_client() {
             client: orders_app(),
             user: Attributes::default(),
             tenant: "acme".to_owned(),
+            anonymous: false,
         }))
     );
 }
@@ -242,6 +244,7 @@ fn the_metadata_of_an_rpc_on_a_listener_that_requires_client_auth_identifies_its
             client: orders_app(),
             user: Attributes::default(),
             tenant: "acme".to_owned(),
+            anonymous: false,
         }))
     );
 }
@@ -320,6 +323,7 @@ async fn an_open_auth_admits_a_call_without_a_client_token_as_the_client_dev() {
             },
             user: Attributes::default(),
             tenant: String::new(),
+            anonymous: false,
         })
     );
 }
@@ -433,6 +437,7 @@ async fn a_valid_user_token_gives_the_caller_the_attributes_of_the_user() {
             client: orders_app(),
             user: attributes_of("billing-app", None),
             tenant: "acme".to_owned(),
+            anonymous: false,
         })
     );
 }
@@ -999,6 +1004,7 @@ async fn a_listener_without_client_auth_serves_a_caller_that_holds_a_user_token_
             client: anonymous_client(),
             user: attributes_of("orders-app", Some("acme")),
             tenant: "acme".to_owned(),
+            anonymous: false,
         })
     );
 }
@@ -1087,4 +1093,87 @@ async fn a_dev_node_takes_the_subject_of_a_token_it_cannot_verify_as_the_user() 
         .into_iter()
         .collect())
     );
+}
+
+// Who is anonymous.
+
+#[test]
+fn a_caller_that_neither_a_client_nor_a_user_identified_is_anonymous() {
+    let caller = caller_of(None, None, &auth()).unwrap();
+
+    assert_eq!(
+        caller,
+        Caller {
+            client: ClientIdentity::default(),
+            user: Attributes::default(),
+            tenant: String::new(),
+            anonymous: true,
+        }
+    );
+}
+
+#[test]
+fn a_caller_that_only_a_client_identified_is_not_anonymous() {
+    let caller = caller_of(Some(orders_app()), None, &auth()).unwrap();
+
+    assert!(!caller.anonymous);
+}
+
+#[test]
+fn a_caller_that_only_a_user_identified_is_not_anonymous_even_where_the_user_has_no_attribute() {
+    let caller = caller_of(None, Some(Attributes::default()), &auth()).unwrap();
+
+    assert!(!caller.anonymous);
+}
+
+#[tokio::test]
+async fn a_caller_holding_a_client_token_is_not_anonymous_whatever_the_client_id() {
+    let caller = identify_caller(
+        &listener("internal"),
+        Some(&token("orders-app")),
+        None,
+        &auth(),
+        now(),
+    )
+    .await
+    .unwrap();
+
+    assert!(!caller.anonymous);
+}
+
+#[tokio::test]
+async fn a_caller_holding_a_user_token_alone_is_not_anonymous() {
+    let caller = caller_on(
+        &listener("anonymous"),
+        None,
+        Some(&token("orders-app")),
+        &auth_with_users(user_auth()),
+    )
+    .await
+    .unwrap();
+
+    assert!(!caller.anonymous);
+}
+
+#[tokio::test]
+async fn a_caller_the_tokenless_client_of_an_open_auth_stands_for_is_not_anonymous() {
+    let caller = identify_caller(&listener("internal"), None, None, &open_auth(), now())
+        .await
+        .unwrap();
+
+    assert!(!caller.anonymous);
+}
+
+#[test]
+fn the_metadata_of_an_rpc_identifies_a_client_that_is_not_anonymous() {
+    let caller = identify_client_caller(
+        &listener("internal"),
+        Some(&token("orders-app")),
+        &auth(),
+        now(),
+    )
+    .unwrap()
+    .unwrap();
+
+    assert!(!caller.anonymous);
 }

@@ -41,6 +41,7 @@ fn caller(client_id: &str, tenant: &str) -> Caller {
         },
         user: Attributes::default(),
         tenant: tenant.to_owned(),
+        anonymous: false,
     }
 }
 
@@ -107,6 +108,7 @@ fn a_quota_is_held_under_the_key_its_expression_computes_for_the_call() {
                 name: "per-tenant".to_owned(),
                 owner: None,
                 key: "acme".to_owned(),
+                anonymous: false,
                 terms: QuotaTerms::Rate {
                     rate_per_second: 4.0,
                     burst: 8
@@ -117,6 +119,7 @@ fn a_quota_is_held_under_the_key_its_expression_computes_for_the_call() {
                 name: "per-client".to_owned(),
                 owner: None,
                 key: "orders-app".to_owned(),
+                anonymous: false,
                 terms: QuotaTerms::Rate {
                     rate_per_second: 4.0,
                     burst: 8
@@ -143,7 +146,8 @@ fn a_quota_whose_key_is_empty_is_not_applied_to_the_call_and_the_others_are() {
 }
 
 #[test]
-fn a_call_nobody_identified_is_held_to_no_quota_keyed_by_who_calls() {
+fn a_caller_whose_client_and_tenant_are_empty_but_identified_is_held_to_no_quota_keyed_by_who_calls()
+ {
     let applied = resolve(
         &[
             rate("per-tenant", "tenant"),
@@ -419,6 +423,7 @@ mod hash_domains {
             name: name.clone(),
             owner: owner.map(|index| op(OPS[index])),
             key: key.clone(),
+            anonymous: false,
             terms: QuotaTerms::Rate {
                 rate_per_second: 4.0,
                 burst: 8,
@@ -533,4 +538,186 @@ fn a_key_that_computes_to_something_for_a_caller_nobody_identified_is_what_the_w
             .collect::<Vec<_>>(),
         ["anonymous"]
     );
+}
+
+fn anonymous() -> Caller {
+    Caller {
+        client: ClientIdentity::default(),
+        user: Attributes::default(),
+        tenant: String::new(),
+        anonymous: true,
+    }
+}
+
+fn client_only(client_id: &str) -> Caller {
+    caller(client_id, "")
+}
+
+fn user_only(subject: &str) -> Caller {
+    Caller {
+        client: ClientIdentity::default(),
+        user: [(
+            "subject".to_owned(),
+            ostrel_auth::cel::AttributeValue::String(subject.to_owned()),
+        )]
+        .into_iter()
+        .collect(),
+        tenant: String::new(),
+        anonymous: false,
+    }
+}
+
+fn client_and_user(client_id: &str, subject: &str) -> Caller {
+    Caller {
+        client: client_only(client_id).client,
+        ..user_only(subject)
+    }
+}
+
+fn the_only_one(applied: Vec<AppliedQuota>) -> AppliedQuota {
+    assert_eq!(applied.len(), 1, "{applied:?}");
+    applied.into_iter().next().unwrap()
+}
+
+#[test]
+fn a_caller_nobody_identified_is_counted_under_the_one_key_all_such_callers_share_where_its_key_is_empty()
+ {
+    let applied = the_only_one(resolve(&[rate("per-client", "client.id")], &anonymous()).unwrap());
+
+    assert_eq!(applied.key, ANONYMOUS_KEY);
+    assert!(applied.anonymous);
+}
+
+#[test]
+fn two_callers_nobody_identified_share_one_counter() {
+    let first = the_only_one(resolve(&[rate("per-client", "client.id")], &anonymous()).unwrap());
+    let second = the_only_one(resolve(&[rate("per-client", "client.id")], &anonymous()).unwrap());
+
+    assert_eq!(first.key_hash(), second.key_hash());
+}
+
+#[test]
+fn a_caller_nobody_identified_is_counted_apart_from_an_identified_caller_whose_key_spells_the_shared_key()
+ {
+    let spelled = format!("'{ANONYMOUS_KEY}'");
+    let identified =
+        the_only_one(resolve(&[rate("q", &spelled)], &client_only("orders-app")).unwrap());
+    let nobody = the_only_one(resolve(&[rate("q", "client.id")], &anonymous()).unwrap());
+
+    assert_eq!(identified.key, ANONYMOUS_KEY);
+    assert!(!identified.anonymous);
+    assert_ne!(identified.key_hash(), nobody.key_hash());
+}
+
+#[test]
+fn the_exact_check_of_a_caller_nobody_identified_is_held_under_the_shared_counter() {
+    let nobody = resolve(&[rate("per-client", "client.id")], &anonymous()).unwrap();
+    let spelled = resolve(
+        &[rate("per-client", &format!("'{ANONYMOUS_KEY}'"))],
+        &client_only("orders-app"),
+    )
+    .unwrap();
+
+    let (nobody, spelled) = (exact_checks(&nobody), exact_checks(&spelled));
+    assert_eq!((nobody.len(), spelled.len()), (1, 1));
+    assert_ne!(nobody, spelled);
+}
+
+#[test]
+fn a_caller_nobody_identified_keeps_a_key_that_computes_to_something() {
+    let applied = the_only_one(resolve(&[rate("q", "'everyone'")], &anonymous()).unwrap());
+
+    assert_eq!(applied.key, "everyone");
+    assert!(!applied.anonymous);
+}
+
+#[test]
+fn a_caller_nobody_identified_is_still_rejected_where_its_key_cannot_be_computed() {
+    assert!(matches!(
+        resolve(&[rate("q", "user.subject")], &anonymous()),
+        Err(Rejection::QuotaKeyUnresolved(_))
+    ));
+}
+
+#[test]
+fn a_client_alone_whose_key_is_empty_applies_no_quota_where_the_anonymous_caller_does() {
+    assert_eq!(
+        resolve(&[rate("q", "tenant")], &client_only("orders-app")),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        resolve(&[rate("q", "tenant")], &anonymous()).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn a_client_alone_is_counted_by_its_client_id() {
+    let applied =
+        the_only_one(resolve(&[rate("q", "client.id")], &client_only("orders-app")).unwrap());
+
+    assert_eq!(applied.key, "orders-app");
+    assert!(!applied.anonymous);
+}
+
+#[test]
+fn a_user_alone_is_not_anonymous_so_its_quota_keyed_by_the_client_applies_none() {
+    assert_eq!(
+        resolve(&[rate("q", "client.id")], &user_only("alice")),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        resolve(&[rate("q", "tenant")], &user_only("alice")),
+        Ok(Vec::new())
+    );
+}
+
+#[test]
+fn users_alone_are_counted_apart_by_their_subject() {
+    let alice = the_only_one(resolve(&[rate("q", "user.subject")], &user_only("alice")).unwrap());
+    let bob = the_only_one(resolve(&[rate("q", "user.subject")], &user_only("bob")).unwrap());
+    let nobody = the_only_one(resolve(&[rate("q", "tenant")], &anonymous()).unwrap());
+
+    assert_eq!((alice.key.as_str(), alice.anonymous), ("alice", false));
+    assert_ne!(alice.key_hash(), bob.key_hash());
+    assert_ne!(alice.key_hash(), nobody.key_hash());
+    assert_ne!(bob.key_hash(), nobody.key_hash());
+}
+
+#[test]
+fn a_client_with_a_user_reads_both_and_is_not_anonymous() {
+    let who = client_and_user("orders-app", "alice");
+    let applied = resolve(
+        &[
+            rate("per-client", "client.id"),
+            rate("per-user", "user.subject"),
+        ],
+        &who,
+    )
+    .unwrap();
+
+    assert_eq!(
+        applied
+            .iter()
+            .map(|quota| (quota.key.as_str(), quota.anonymous))
+            .collect::<Vec<_>>(),
+        [("orders-app", false), ("alice", false)]
+    );
+}
+
+#[test]
+fn only_an_empty_key_of_a_caller_nobody_identified_is_replaced_never_that_of_an_identified_one() {
+    let keyed_by_the_client = [rate("q", "client.id")];
+
+    let counted: Vec<usize> = [
+        anonymous(),
+        client_only("orders-app"),
+        user_only("alice"),
+        client_and_user("", "alice"),
+    ]
+    .iter()
+    .map(|who| resolve(&keyed_by_the_client, who).unwrap().len())
+    .collect();
+
+    assert_eq!(counted, [1, 1, 0, 0]);
 }

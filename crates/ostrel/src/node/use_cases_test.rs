@@ -223,6 +223,7 @@ fn party() -> Caller {
         },
         user: Attributes::default(),
         tenant: String::new(),
+        anonymous: false,
     }
 }
 

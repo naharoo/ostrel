@@ -773,6 +773,7 @@ pub(crate) fn caller(client_id: &str, tenant: &str) -> Caller {
         },
         user: Attributes::default(),
         tenant: tenant.to_owned(),
+        anonymous: false,
     }
 }
 

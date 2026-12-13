@@ -19,6 +19,10 @@ pub struct Caller {
     pub client: ClientIdentity,
     pub user: Attributes,
     pub tenant: String,
+    /// Whether neither a client nor a user identified this caller. A caller identified by a user token alone
+    /// is not anonymous, and neither is one identified by a client alone; the quota of an anonymous caller is
+    /// counted under one counter all such callers share.
+    pub anonymous: bool,
 }
 
 /// How the node authenticates callers and resolves their tenant.
@@ -73,13 +77,14 @@ pub async fn identify_caller(
     let client = identify_client(listener, client_token, auth, now)?;
     let user = match user_token {
         Some(_) if !listener.accept_user_auth => return Err(Rejection::UserAuthNotAccepted),
-        Some(token) => auth
-            .user_auth
-            .attributes(&BearerToken::new(token.to_owned()), now)
-            .await
-            .map_err(Rejection::UserTokenInvalid)?,
+        Some(token) => Some(
+            auth.user_auth
+                .attributes(&BearerToken::new(token.to_owned()), now)
+                .await
+                .map_err(Rejection::UserTokenInvalid)?,
+        ),
         None if !listener.require_client_auth => return Err(Rejection::UserTokenRequired),
-        None => Attributes::default(),
+        None => None,
     };
     caller_of(client, user, auth)
 }
@@ -95,10 +100,10 @@ pub fn identify_client_caller(
     now: SystemTime,
 ) -> Result<Option<Caller>, Rejection> {
     let client = identify_client(listener, client_token, auth, now)?;
-    if client_token.is_none() && !listener.require_client_auth {
+    if client.is_none() {
         return Ok(None);
     }
-    caller_of(client, Attributes::default(), auth).map(Some)
+    caller_of(client, None, auth).map(Some)
 }
 
 fn identify_client(
@@ -106,29 +111,32 @@ fn identify_client(
     client_token: Option<&str>,
     auth: &CallerAuth,
     now: SystemTime,
-) -> Result<ClientIdentity, Rejection> {
+) -> Result<Option<ClientIdentity>, Rejection> {
     Ok(match client_token {
-        Some(token) => {
+        Some(token) => Some(
             auth.client_auth
                 .validate_access_token(token, now)
                 .map_err(Rejection::ClientTokenInvalid)?
-                .identity
-        }
-        None if listener.require_client_auth => {
+                .identity,
+        ),
+        None if listener.require_client_auth => Some(
             auth.client_auth
                 .tokenless_client(now)
                 .ok_or(Rejection::ClientTokenMissing)?
-                .identity
-        }
-        None => ClientIdentity::default(),
+                .identity,
+        ),
+        None => None,
     })
 }
 
+/// The caller a client and a user, either of which may be unidentified, make up.
 fn caller_of(
-    client: ClientIdentity,
-    user: Attributes,
+    client: Option<ClientIdentity>,
+    user: Option<Attributes>,
     auth: &CallerAuth,
 ) -> Result<Caller, Rejection> {
+    let client = client.unwrap_or_default();
+    let user = user.unwrap_or_default();
     let tenant = auth
         .tenant
         .resolve(&client, &user)
@@ -137,6 +145,7 @@ fn caller_of(
         client,
         user,
         tenant,
+        anonymous: false,
     })
 }
 

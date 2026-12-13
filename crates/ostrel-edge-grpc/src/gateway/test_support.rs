@@ -266,6 +266,7 @@ pub(crate) fn calling_client() -> Caller {
         },
         user: Attributes::default(),
         tenant: String::new(),
+        anonymous: false,
     }
 }
 

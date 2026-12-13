@@ -496,6 +496,7 @@ fn the_caller() -> Caller {
         client: ClientIdentity::default(),
         user: Attributes::default(),
         tenant: String::new(),
+        anonymous: false,
     }
 }
 

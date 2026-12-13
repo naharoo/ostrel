@@ -75,6 +75,7 @@ fn orders_app() -> Caller {
         },
         user: Attributes::default(),
         tenant: "acme".to_owned(),
+        anonymous: false,
     }
 }
 

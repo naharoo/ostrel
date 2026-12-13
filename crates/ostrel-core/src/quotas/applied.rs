@@ -10,6 +10,11 @@ use crate::admission::op_expressions::{CallContext, compile};
 use crate::admission::rejection::Rejection;
 use crate::quotas::definition::{Enforcement, QuotaDefinition, QuotaSource, QuotaTerms};
 
+/// The key of the quota of a caller nobody identified, which every such caller shares. It is for reading in a
+/// log or a debug output only: what keeps it from the counter of an identified caller whose key computes to
+/// the same text is [`AppliedQuota::anonymous`].
+pub const ANONYMOUS_KEY: &str = "<anonymous>";
+
 /// A quota of the call with the key its expression computed for the call.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppliedQuota {
@@ -17,6 +22,9 @@ pub struct AppliedQuota {
     /// The op whose own quota this is; none for a cluster quota, which its ops share.
     pub owner: Option<OpId>,
     pub key: String,
+    /// Whether the call is of a caller nobody identified, whose `key` is [`ANONYMOUS_KEY`]. Such a quota is
+    /// held under a counter that no computed key can name.
+    pub anonymous: bool,
     pub terms: QuotaTerms,
     pub enforcement: Enforcement,
 }
@@ -83,6 +91,7 @@ pub fn resolve_quotas(
                     QuotaSource::Cluster => None,
                 },
                 key,
+                anonymous: false,
                 terms: definition.terms,
                 enforcement: definition.enforcement,
             });

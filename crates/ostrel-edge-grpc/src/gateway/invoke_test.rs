@@ -398,6 +398,7 @@ async fn a_caller_holding_a_user_token_alone_is_admitted_with_it_and_stays_the_c
         .into_iter()
         .collect(),
         tenant: String::new(),
+        anonymous: false,
     };
     node.will_admit_for(user, Ok(admitted_call(call_id)))
         .will_poll(Ok(Waiting::Poll {
