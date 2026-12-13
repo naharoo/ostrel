@@ -531,6 +531,12 @@ listeners:
     kind: http
     bind: 127.0.0.1:0
     require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
 ";
     let path = config_file("serving-http-listener", with_http)?;
     let cli = cli(&path)?;

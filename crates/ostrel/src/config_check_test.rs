@@ -8,6 +8,18 @@ use ostrel_registry::op_policy::{
 
 use super::*;
 
+const LISTENER_ONLY: &str = "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+    require_client_auth: false
+";
+
 const MINIMAL: &str = "\
 cluster:
   name: test-cluster
@@ -18,6 +30,12 @@ listeners:
     kind: grpc
     bind: 127.0.0.1:7700
     require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
 ";
 
 fn config_of(yaml: &str) -> ClusterConfig {
@@ -135,7 +153,7 @@ defaults:
 fn an_expression_of_every_section_is_compiled_against_its_own_environment() {
     assert_eq!(
         problems(&format!(
-            "{MINIMAL}\
+            "{LISTENER_ONLY}\
 tenancy:
   tenant: nonsense
 registry:
@@ -150,6 +168,11 @@ quotas:
     rate_per_second: 10
     burst: 20
 auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
   authz:
     default_call: nonsense
   control:
@@ -226,7 +249,7 @@ defaults:
 fn a_user_token_issuers_attribute_mapping_is_compiled() {
     assert_eq!(
         problems(&format!(
-            "{MINIMAL}\
+            "{LISTENER_ONLY}\
 auth:
   user:
     issuers:
@@ -248,8 +271,13 @@ auth:
 fn a_federation_entrys_expressions_are_compiled() {
     assert_eq!(
         problems(&format!(
-            "{MINIMAL}\
+            "{LISTENER_ONLY}\
 auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
   client:
     issuer: https://ostrel.internal.acme.com
     signing_keys_env: OSTREL_SIGNING_KEYS
@@ -272,8 +300,13 @@ auth:
 #[test]
 fn skipping_the_secrets_leaves_their_references_unread() {
     let yaml = format!(
-        "{MINIMAL}\
+        "{LISTENER_ONLY}\
 auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
   client:
     issuer: https://ostrel.internal.acme.com
     signing_keys_env: OSTREL_SIGNING_KEYS
@@ -297,8 +330,13 @@ auth:
 fn a_limit_on_every_expression_that_cannot_hold_is_a_problem_of_its_own() {
     assert_eq!(
         problems(&format!(
-            "{MINIMAL}\
+            "{LISTENER_ONLY}\
 auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
   cel:
     max_cost: 0
 "
@@ -359,6 +397,12 @@ listeners:
     kind: grpc
     bind: 127.0.0.1:7700
     require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
 ",
         ),
         Secrets::Skip,
@@ -404,6 +448,11 @@ listeners:
     expose: [public]
     require_client_auth: false
 auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
   client:
     issuer: https://ostrel.internal.acme.com
     signing_keys_env: OSTREL_SIGNING_KEYS

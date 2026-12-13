@@ -1,6 +1,6 @@
 # 0261. A listener that takes no client auth and no user auth is a structural violation
 
-- Status: Accepted. Amends [0047](0047-config-structural-validation.md)
+- Status: Accepted. Amends [0047](0047-config-structural-validation.md). Amended by [0271](0271-a-listener-that-takes-user-auth-alone-needs-a-user-issuer-the-config-names.md): a listener that takes user auth alone also needs a user issuer
 - Date: 2026-12-13
 
 ## Context

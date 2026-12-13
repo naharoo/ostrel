@@ -336,7 +336,7 @@ fn rejects_empty_default_expose_label() {
 }
 
 fn without_client_auth(listeners: Vec<ListenerConfig>) -> ClusterConfig {
-    let mut config = config_with_listeners(listeners);
+    let mut config = with_a_user_issuer(config_with_listeners(listeners));
     config.auth.client = None;
     config
 }
@@ -569,11 +569,11 @@ fn accepts_every_other_shape_of_the_two_auth_flags() {
 
 #[test]
 fn reports_each_listener_that_takes_no_auth_at_its_own_index_in_listener_order() {
-    let config = config_with_listeners(vec![
+    let config = with_a_user_issuer(config_with_listeners(vec![
         listener_taking("dead-a", "0.0.0.0:7700", false, false),
         listener_taking("fine", "0.0.0.0:7710", false, true),
         listener_taking("dead-b", "0.0.0.0:7720", false, false),
-    ]);
+    ]));
 
     assert_eq!(
         violations(&config),

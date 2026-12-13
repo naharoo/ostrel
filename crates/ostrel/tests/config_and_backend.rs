@@ -30,6 +30,12 @@ listeners:
     kind: grpc
     bind: 127.0.0.1:7700
     require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
 ";
 
 /// A config whose every section is wrong in its own way, so one run reports all of them.
@@ -69,6 +75,12 @@ listeners:
     kind: grpc
     bind: 127.0.0.1:7700
     require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
 ";
 
 struct Ran {

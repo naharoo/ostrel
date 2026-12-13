@@ -6,10 +6,15 @@ pub(super) fn check_listeners(config: &ClusterConfig, report: &mut Report) {
         report.push("listeners", ViolationKind::Empty);
     }
     let mut names = UniqueNames::default();
+    let trusts_a_user_issuer = config
+        .auth
+        .user
+        .as_ref()
+        .is_some_and(|user| !user.issuers.is_empty());
     for (index, listener) in config.listeners.iter().enumerate() {
         let key = format!("listeners[{index}]");
         names.check(report, format!("{key}.name"), &listener.name);
-        check_listener(&key, listener, report);
+        check_listener(&key, listener, trusts_a_user_issuer, report);
     }
     check_bind_conflicts(config, report);
 }
@@ -30,16 +35,30 @@ pub(super) fn check_client_auth_section(config: &ClusterConfig, report: &mut Rep
     }
 }
 
-fn check_listener(key: &str, listener: &ListenerConfig, report: &mut Report) {
+fn check_listener(
+    key: &str,
+    listener: &ListenerConfig,
+    trusts_a_user_issuer: bool,
+    report: &mut Report,
+) {
     report.non_empty_list(format!("{key}.expose"), &listener.expose);
     for (index, label) in listener.expose.iter().enumerate() {
         report.non_empty(format!("{key}.expose[{index}]"), label);
     }
-    if !listener.require_client_auth && !listener.accept_user_auth {
-        report.push(
-            format!("{key}.accept_user_auth"),
-            ViolationKind::NothingCouldAuthenticate,
-        );
+    if !listener.require_client_auth {
+        if !listener.accept_user_auth {
+            report.push(
+                format!("{key}.accept_user_auth"),
+                ViolationKind::NothingCouldAuthenticate,
+            );
+        } else if !trusts_a_user_issuer {
+            report.push(
+                format!("{key}.accept_user_auth"),
+                ViolationKind::NeedsSection {
+                    section: "auth.user",
+                },
+            );
+        }
     }
     report.positive(format!("{key}.max_connections"), listener.max_connections);
     report.positive(
