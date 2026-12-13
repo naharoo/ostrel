@@ -165,7 +165,7 @@ struct Lines(Arc<std::sync::Mutex<Vec<String>>>);
 
 impl Lines {
     fn all(&self) -> Vec<String> {
-        self.0.lock().map(|lines| lines.clone()).unwrap_or_default()
+        self.0.lock().map_or_default(|lines| lines.clone())
     }
 }
 
@@ -217,7 +217,11 @@ async fn the_refusal_of_a_user_token_is_said_once_in_the_interval_of_the_clock_i
     refuse(&users).await;
     let said_before_the_interval = lines.all().len();
     clock
-        .advance(REFUSAL_LOG_INTERVAL - Duration::from_micros(1))
+        .advance(
+            REFUSAL_LOG_INTERVAL
+                .checked_sub(Duration::from_micros(1))
+                .expect("an interval"),
+        )
         .expect("the clock advances");
     refuse(&users).await;
     let said_just_before_the_interval_ends = lines.all().len();

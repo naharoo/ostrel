@@ -1932,7 +1932,7 @@ async fn a_request_that_arrives_within_the_idle_bound_starts_the_bound_again() {
     assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
     until_a_keepalive_waits(clock, 1).await;
     clock
-        .advance(IDLE_BOUND - A_MICROSECOND)
+        .advance(IDLE_BOUND.checked_sub(A_MICROSECOND).expect("a bound"))
         .expect("the clock moves");
     assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
     until_a_keepalive_waits(clock, 1).await;
@@ -2017,7 +2017,7 @@ fn a_data_listener_idles_an_http1_connection_as_long_as_it_waits_on_a_silent_htt
     let listener = ostrel_config::ListenerConfig {
         name: "public".to_owned(),
         kind: ostrel_config::ListenerKind::Http,
-        bind: ostrel_config::HostPort::all_interfaces(7710),
+        bind: HostPort::all_interfaces(7710),
         tls: None,
         expose: vec!["internal".to_owned()],
         require_client_auth: true,

@@ -449,21 +449,7 @@ pub(super) async fn serving(
         connections,
         clock,
     };
-    let mut builder = Builder::new(TokioExecutor::new());
-    let mut http2 = builder.http2();
-    let _http2 = http2.max_concurrent_streams(Some(transport.max_concurrent_streams));
-    if let Some(keepalive) = transport.keepalive {
-        let _http2 = http2
-            .timer(ClockTimer::new(clock))
-            .keep_alive_interval(Some(keepalive.interval))
-            .keep_alive_timeout(keepalive.timeout);
-    }
-    if let Some(bound) = transport.http1_idle_bound {
-        let _http1 = builder
-            .http1()
-            .timer(ClockTimer::new(clock))
-            .header_read_timeout(bound);
-    }
+    let builder = connection_builder(clock, &transport);
     let draining = GracefulShutdown::new();
     let mut stop = std::pin::pin!(stop);
     let mut refusals = RefusalLog::new(clock);
@@ -543,6 +529,27 @@ pub(super) async fn serving(
     }
     drop(listener);
     draining.shutdown().await;
+}
+
+/// How the connections of a port speak HTTP: the streams HTTP/2 allows, the PING that ends a silent peer and
+/// the wait for the next request of an HTTP/1.1 connection, which run on the node's clock.
+fn connection_builder(clock: &'static dyn Clock, transport: &Transport) -> Builder<TokioExecutor> {
+    let mut builder = Builder::new(TokioExecutor::new());
+    let mut http2 = builder.http2();
+    let _http2 = http2.max_concurrent_streams(Some(transport.max_concurrent_streams));
+    if let Some(keepalive) = transport.keepalive {
+        let _http2 = http2
+            .timer(ClockTimer::new(clock))
+            .keep_alive_interval(Some(keepalive.interval))
+            .keep_alive_timeout(keepalive.timeout);
+    }
+    if let Some(bound) = transport.http1_idle_bound {
+        let _http1 = builder
+            .http1()
+            .timer(ClockTimer::new(clock))
+            .header_read_timeout(bound);
+    }
+    builder
 }
 
 /// The bound on the time a connection holds its place without a request.

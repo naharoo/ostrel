@@ -22,7 +22,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const TOKEN_BURST: usize = 40;
 
 /// Well past the 15 minutes a token of a dev node lives and the skew its expiry is read with.
-const PAST_TOKEN_EXPIRY: Duration = Duration::from_secs(60 * 60);
+const PAST_TOKEN_EXPIRY: Duration = Duration::from_hours(1);
 
 const HTTP_LISTENER: &str = "dev-http";
 
@@ -144,12 +144,12 @@ async fn the_token_budget_a_source_spends_on_the_http_listener_is_spent_on_the_c
         let issued = token_request(http).await?;
         assert_eq!(issued.status().as_u16(), 200, "request {spent}");
     }
-    let refused_here = token_request(http).await?;
-    assert_eq!(refused_here.status().as_u16(), 429);
+    let spent_on_the_listener = token_request(http).await?;
+    assert_eq!(spent_on_the_listener.status().as_u16(), 429);
 
-    let refused_there = token_request(node.control()?).await?;
+    let on_the_control_port = token_request(node.control()?).await?;
 
-    assert_eq!(refused_there.status().as_u16(), 429);
+    assert_eq!(on_the_control_port.status().as_u16(), 429);
     node.stop().await
 }
 
