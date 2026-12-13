@@ -2012,3 +2012,37 @@ async fn a_flood_of_refused_connections_is_logged_once_and_then_counted_each_int
     drop(held);
     node.finish().await;
 }
+
+#[test]
+fn a_data_listener_idles_an_http1_connection_as_long_as_it_waits_on_a_silent_http2_peer() {
+    let listener = ostrel_config::ListenerConfig {
+        name: "public".to_owned(),
+        kind: ostrel_config::ListenerKind::Http,
+        bind: ostrel_config::HostPort::all_interfaces(7710),
+        tls: None,
+        expose: vec!["internal".to_owned()],
+        require_client_auth: true,
+        accept_user_auth: true,
+        serve_oauth: None,
+        max_connections: 10_000,
+        max_concurrent_streams_per_connection: 1_000,
+        keepalive: ostrel_config::KeepaliveConfig {
+            interval: ostrel_config::ConfigDuration::from_secs(7),
+            timeout: ostrel_config::ConfigDuration::from_secs(5),
+        },
+        trusted_proxies: Vec::new(),
+        http: None,
+    };
+
+    let transport = Transport::of_listener(&listener, None);
+
+    assert_eq!(transport.http1_idle_bound, Some(Duration::from_secs(12)));
+}
+
+#[test]
+fn the_control_port_and_the_ops_port_set_no_idle_bound() {
+    assert_eq!(
+        Transport::from(CONTROL_AND_OPS_STREAM_LIMIT).http1_idle_bound,
+        None
+    );
+}

@@ -359,7 +359,9 @@ impl Transport {
             tls,
             max_connections: Some(listener.max_connections),
             first_request_bound: Some(FIRST_REQUEST_BOUND),
-            http1_idle_bound: None,
+            http1_idle_bound: Some(
+                listener.keepalive.interval.as_duration() + listener.keepalive.timeout.as_duration(),
+            ),
             keepalive: Some(Keepalive {
                 interval: listener.keepalive.interval.as_duration(),
                 timeout: listener.keepalive.timeout.as_duration(),
@@ -454,6 +456,12 @@ pub(super) async fn serving(
             .timer(ClockTimer::new(clock))
             .keep_alive_interval(Some(keepalive.interval))
             .keep_alive_timeout(keepalive.timeout);
+    }
+    if let Some(bound) = transport.http1_idle_bound {
+        let _http1 = builder
+            .http1()
+            .timer(ClockTimer::new(clock))
+            .header_read_timeout(bound);
     }
     let draining = GracefulShutdown::new();
     let mut stop = std::pin::pin!(stop);
