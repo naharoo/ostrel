@@ -1,6 +1,6 @@
 # 0266. The Gateway judges a caller with no client token when it reads the call header, and a Session always needs a client token
 
-- Status: Accepted
+- Status: Accepted. Amends [0263](0263-user-tokens-are-verified-at-admission-by-the-issuers-of-auth-user-and-a-public-listener-requires-one.md)
 - Date: 2026-12-13
 
 ## Context

@@ -39,7 +39,8 @@ impl UserAuth {
     }
 
     /// The user auth of a dev node: a token is parsed and its claims are used as they are, with the fixed mapping
-    /// of `subject` from `sub` and no other attribute. Nothing about the token is verified. Only the dev
+    /// of `subject` from `sub`, [`UNVERIFIED_ISSUER`] as `issuer` and no other attribute. Nothing about the
+    /// token is verified. Only the dev
     /// composition path names this.
     pub fn unverified_claims() -> Self {
         Self(Reading::UnverifiedClaims)
@@ -64,6 +65,10 @@ impl UserAuth {
                     attributes.insert(
                         SUBJECT_ATTRIBUTE.to_owned(),
                         AttributeValue::String(subject.to_owned()),
+                    );
+                    attributes.insert(
+                        ISSUER_ATTRIBUTE.to_owned(),
+                        AttributeValue::String(UNVERIFIED_ISSUER.to_owned()),
                     );
                 }
                 Ok(attributes)

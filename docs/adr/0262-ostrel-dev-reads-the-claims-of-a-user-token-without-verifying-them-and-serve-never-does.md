@@ -1,6 +1,6 @@
 # 0262. `ostrel dev` reads the claims of a user token without verifying them, and `serve` never does
 
-- Status: Accepted. Amends [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md)
+- Status: Accepted. Amends [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md). Amended by [0270](0270-a-dev-node-gives-the-user-it-reads-from-an-unverified-token-a-fixed-issuer.md): a dev node gives the user a fixed issuer
 - Date: 2026-12-13
 
 ## Context

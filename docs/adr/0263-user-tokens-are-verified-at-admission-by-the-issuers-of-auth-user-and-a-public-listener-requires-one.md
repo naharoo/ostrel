@@ -1,6 +1,6 @@
 # 0263. User tokens are verified at admission by the issuers of `auth.user`, and a public listener requires one
 
-- Status: Accepted. Amends [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) (the sentence that the data plane rejects every user token)
+- Status: Accepted. Amends [0086](0086-ostrel-dev-a-deliberate-hole-that-config-cannot-open.md) (the sentence that the data plane rejects every user token). Amended by [0266](0266-the-gateway-judges-a-caller-with-no-client-token-when-it-reads-the-call-header-and-a-session-always-needs-a-client-token.md): a caller with no client token is judged when its header is read
 - Date: 2026-12-13
 
 ## Context

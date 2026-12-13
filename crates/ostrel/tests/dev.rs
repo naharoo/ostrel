@@ -532,7 +532,7 @@ async fn a_dev_node_acts_on_behalf_of_the_user_of_a_token_nobody_signed_and_refu
     assert_eq!(
         unsigned,
         Code::NotFound,
-        "the call lookup is reached: the unsigned token was read as the user"
+        "the call lookup is reached: the unsigned token was parsed; that it names a user a call is admitted for is pinned by the testkit node test"
     );
     assert_eq!(not_a_token, Code::Unauthenticated);
     Ok(())
