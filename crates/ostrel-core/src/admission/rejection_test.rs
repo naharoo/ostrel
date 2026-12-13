@@ -783,3 +783,39 @@ fn a_user_attribute_that_cannot_be_delivered_exactly_tells_the_caller_the_code_o
         }
     );
 }
+
+#[test]
+fn a_listener_that_cannot_carry_the_pattern_tells_the_caller_the_code_of_the_refusal() {
+    assert_eq!(
+        AdmissionError::from(Rejection::ListenerUnsupported {
+            exchange_pattern: ExchangePattern::StreamRequest,
+            dispatch: Dispatch::Unicast,
+        })
+        .outcome(),
+        Outcome {
+            detail_code: "PATTERN_UNSUPPORTED".to_owned(),
+            ..rejected(
+                RejectReason::Unsupported,
+                "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch"
+            )
+        }
+    );
+}
+
+#[test]
+fn a_listener_that_cannot_carry_a_pattern_names_a_detail_code_and_an_unrelated_refusal_names_none()
+{
+    assert_eq!(
+        Rejection::ListenerUnsupported {
+            exchange_pattern: ExchangePattern::Channel,
+            dispatch: Dispatch::Unicast,
+        }
+        .detail_code(),
+        "PATTERN_UNSUPPORTED"
+    );
+    assert_eq!(
+        Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption).detail_code(),
+        ""
+    );
+    assert_eq!(Rejection::UnknownOp.detail_code(), "");
+}

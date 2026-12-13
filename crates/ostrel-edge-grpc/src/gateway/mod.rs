@@ -319,3 +319,7 @@ async fn refused_call(rejection: Rejection) -> FrameStream<InvokeServerFrame> {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "unary_refusal_test.rs"]
+mod unary_refusal_test;

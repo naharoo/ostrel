@@ -176,3 +176,24 @@ fn an_expected_op_that_is_not_an_op_id_is_an_invalid_argument_that_names_the_err
         "the op an attach expects is not an op id: OpId is empty"
     );
 }
+
+#[test]
+fn a_refusal_with_a_detail_code_carries_it_in_its_metadata() {
+    let status = rejection_status(&Rejection::UserAuthNotAccepted);
+
+    assert_eq!(
+        status
+            .metadata()
+            .get("ostrel-detail-code")
+            .map(|code| code.to_str().expect("a code is text")),
+        Some("USER_AUTH_NOT_ACCEPTED")
+    );
+    assert_eq!(status.metadata().len(), 1);
+}
+
+#[test]
+fn a_refusal_with_no_detail_code_carries_no_key() {
+    let status = rejection_status(&Rejection::ClientTokenMissing);
+
+    assert!(status.metadata().get("ostrel-detail-code").is_none());
+}
