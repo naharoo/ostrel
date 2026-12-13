@@ -11,7 +11,7 @@ use ostrel_backend::types::{
     StoredResult, Target, check_time_range,
 };
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, OutcomeCode};
 
 use super::call_effects::CallEffects;
 use super::call_snapshot::{CallSnapshot, CallSnapshotError};
@@ -128,6 +128,8 @@ pub(crate) struct StartedAttempt {
     pub(crate) invocation: Invocation,
     pub(crate) attempt_timeout: Option<Duration>,
     pub(crate) progress_interval: Option<Duration>,
+    /// How long the call may go without an item, from its policy; none for no stream or no limit.
+    pub(crate) stream_idle_timeout: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,8 +251,21 @@ impl CallsState {
         Ok(Paged { items, next })
     }
 
+    /// The streaming calls that have not ended with a party on `node`: the node of the caller's stream, or the node
+    /// a live attempt is leased to, by call id. The memory Backend keeps no index of them: a call holds each node
+    /// it names for as long as it has not ended, so the answer is derived from the calls.
+    pub(crate) fn streaming_calls_of(&self, node: &str, now: Ts) -> Vec<CallId> {
+        self.calls
+            .iter()
+            .filter(|(_, stored)| !stored.is_expired(now) && !stored.state().is_terminal())
+            .map(|(call_id, stored)| (call_id, stored.record()))
+            .filter(|(_, record)| is_streaming(record) && holds_party_on(record, node))
+            .map(|(call_id, _)| *call_id)
+            .collect()
+    }
+
     /// The call, unless it has expired by `now`: every read treats an expired call as absent.
-    fn live(&self, call_id: &CallId, now: Ts) -> Option<&Stored> {
+    pub(crate) fn live(&self, call_id: &CallId, now: Ts) -> Option<&Stored> {
         self.calls
             .get(call_id)
             .filter(|stored| !stored.is_expired(now))
@@ -377,6 +392,7 @@ impl CallsState {
             invocation,
             attempt_timeout: branch.snapshot().attempt_timeout,
             progress_interval: branch.snapshot().progress_interval,
+            stream_idle_timeout: branch.snapshot().stream_idle_timeout,
         })
     }
 
@@ -412,6 +428,24 @@ impl CallsState {
             effects: Box::new(effects),
         }
     }
+}
+
+fn is_streaming(record: &CallRecord) -> bool {
+    matches!(
+        ExchangePattern::try_from(record.init.exchange_pattern),
+        Ok(ExchangePattern::RequestStream
+            | ExchangePattern::StreamRequest
+            | ExchangePattern::Channel)
+    )
+}
+
+fn holds_party_on(record: &CallRecord, node: &str) -> bool {
+    record.init.caller_node == node
+        || record
+            .branches
+            .iter()
+            .flat_map(|branch| &branch.attempts)
+            .any(|attempt| attempt.ended_at.is_none() && attempt.node_id.to_string() == node)
 }
 
 fn matches(filter: &CallFilter, summary: &CallSummary) -> bool {

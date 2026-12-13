@@ -11,6 +11,7 @@ fn args() -> ResponderArgs {
         shipping: true,
         broadcast: true,
         notices: true,
+        feed: true,
         token_endpoint: None,
         clock_ahead_ms: 0,
         second_group: None,
@@ -257,6 +258,93 @@ fn a_notices_flag_that_is_neither_true_nor_false_is_refused() {
         ResponderArgs::parse(line),
         Err(ArgsError::NotABoolean {
             flag: "--notices",
+            value: "maybe".to_owned()
+        })
+    );
+}
+
+#[test]
+fn the_manual_clock_a_responder_follows_reads_back_from_the_command_line() {
+    let clock = FollowedClock {
+        file: "/tmp/cluster/clock-offset".to_owned(),
+        token: "launch-1".to_owned(),
+    };
+    let mut line = args().to_args();
+    line.extend(clock.to_args());
+
+    assert_eq!(
+        ResponderArgs::parse_following(line),
+        Ok((args(), Some(clock)))
+    );
+}
+
+#[test]
+fn a_responder_follows_no_manual_clock_when_the_command_line_names_none() {
+    let line = args().to_args();
+
+    assert!(!line.contains(&"--clock-file".to_owned()));
+    assert!(!line.contains(&"--clock-token".to_owned()));
+    assert_eq!(ResponderArgs::parse_following(line), Ok((args(), None)));
+}
+
+#[test]
+fn a_clock_file_without_a_token_to_acknowledge_under_is_refused_and_so_is_a_token_without_a_file() {
+    let mut without_token = args().to_args();
+    without_token.extend(["--clock-file".to_owned(), "/tmp/clock-offset".to_owned()]);
+    let mut without_file = args().to_args();
+    without_file.extend(["--clock-token".to_owned(), "launch-1".to_owned()]);
+
+    assert_eq!(
+        ResponderArgs::parse_following(without_token),
+        Err(ArgsError::Missing("--clock-token"))
+    );
+    assert_eq!(
+        ResponderArgs::parse_following(without_file),
+        Err(ArgsError::Missing("--clock-file"))
+    );
+}
+
+#[test]
+fn a_command_line_that_names_a_manual_clock_is_no_line_of_a_responder_on_the_runtimes_clock() {
+    let mut line = args().to_args();
+    line.extend(
+        FollowedClock {
+            file: "/tmp/clock-offset".to_owned(),
+            token: "launch-1".to_owned(),
+        }
+        .to_args(),
+    );
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::Unknown("--clock-file".to_owned()))
+    );
+}
+
+#[test]
+fn a_responder_serves_no_feed_when_the_command_line_names_none() {
+    let line: Vec<String> = args()
+        .to_args()
+        .into_iter()
+        .take(10)
+        .chain(["--broadcast".to_owned(), "true".to_owned()])
+        .collect();
+
+    assert_eq!(
+        ResponderArgs::parse(line).map(|parsed| parsed.feed),
+        Ok(false)
+    );
+}
+
+#[test]
+fn a_feed_flag_that_is_neither_true_nor_false_is_refused() {
+    let mut line = args().to_args();
+    line.extend(["--feed".to_owned(), "maybe".to_owned()]);
+
+    assert_eq!(
+        ResponderArgs::parse(line),
+        Err(ArgsError::NotABoolean {
+            flag: "--feed",
             value: "maybe".to_owned()
         })
     );

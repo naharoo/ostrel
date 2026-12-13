@@ -12,12 +12,13 @@ use std::time::Duration;
 use ostrel_proto::identifiers::AttemptRef;
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, Id, JoinSet};
-use tokio::time::{Instant, sleep};
 
 use crate::responder::ctx::{Cancelled, Ctx, Progress, ProgressSlot};
 use crate::responder::frames::Invoked;
-use crate::responder::handlers::{Handled, Handler, HandlerFuture};
+use crate::responder::handlers::{Handled, Handler, HandlerFuture, Start};
 use crate::responder::reported::{Failed, Reported};
+use crate::responder::stream::{Outbound, Port, RawIncoming, RawSender, StreamKind};
+use crate::time::{Moment, Time, waits};
 
 /// The shortest time between two progress reports of one attempt.
 const PROGRESS_GAP: Duration = Duration::from_secs(1);
@@ -76,12 +77,14 @@ enum State {
 struct Attempt {
     stop: Stop,
     progress: Arc<ProgressSlot>,
-    last_progress_sent: Option<Instant>,
+    last_progress_sent: Option<Moment>,
     task: Option<AbortHandle>,
     state: State,
     /// Whether the node asked the attempt to stop, which the handler's stop reason may not say when this
     /// runtime's deadline came first.
     cancel_asked: bool,
+    /// The channels of a streaming attempt.
+    port: Option<Arc<Port>>,
 }
 
 pub(crate) struct Attempts {
@@ -89,6 +92,7 @@ pub(crate) struct Attempts {
     tasks: JoinSet<Handled>,
     by_task: HashMap<Id, AttemptRef>,
     progress_wake: Arc<Notify>,
+    time: Time,
 }
 
 fn stop_with(stop: &watch::Sender<Option<Cancelled>>, why: Cancelled) {
@@ -109,6 +113,7 @@ async fn run_until_deadline(
     mut running: HandlerFuture,
     stop: Stop,
     left: Option<Duration>,
+    time: Time,
 ) -> Handled {
     let Some(left) = left else {
         return running.await;
@@ -120,7 +125,7 @@ async fn run_until_deadline(
     tokio::select! {
         biased;
         handled = &mut running => handled,
-        () = sleep(left) => {
+        () = time.sleep(waits::HANDLER_DEADLINE, left) => {
             stop_with(&stop, Cancelled::DeadlinePassed);
             running.await
         }
@@ -128,12 +133,13 @@ async fn run_until_deadline(
 }
 
 impl Attempts {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(time: Time) -> Self {
         Self {
             running: HashMap::new(),
             tasks: JoinSet::new(),
             by_task: HashMap::new(),
             progress_wake: Arc::new(Notify::new()),
+            time,
         }
     }
 
@@ -160,6 +166,7 @@ impl Attempts {
             task,
             state,
             cancel_asked: false,
+            port: None,
         }
     }
 
@@ -176,22 +183,139 @@ impl Attempts {
             payload,
             details,
             time_left,
+            stream,
         } = invoked;
         let attempt = details.attempt.clone();
         if self.running.contains_key(&attempt) {
             return Err(AttemptsError::AlreadyRunning { attempt });
         }
+        if stream.map(|stream| stream.kind) != handler.stream_kind() {
+            return self.report_unrunnable(attempt, Failed::WrongPattern);
+        }
         let mut entry = self.entry(None, State::Running);
+        let start = match stream {
+            None => Start::Unary(payload),
+            Some(stream) => {
+                let (request, first_item) = match stream.kind {
+                    StreamKind::RequestStream => (payload, None),
+                    StreamKind::StreamRequest | StreamKind::Channel => {
+                        (Vec::new(), stream.first_item_carried.then_some(payload))
+                    }
+                };
+                let port = Port::open(
+                    stream,
+                    first_item,
+                    entry.stop.subscribe(),
+                    Arc::clone(&self.progress_wake),
+                );
+                entry.port = Some(Arc::clone(&port));
+                Start::Stream {
+                    request,
+                    incoming: RawIncoming::of(Arc::clone(&port)),
+                    sender: RawSender::of(port),
+                }
+            }
+        };
         let ctx = Ctx::of(details, entry.stop.subscribe(), Arc::clone(&entry.progress));
         let task = self.tasks.spawn(run_until_deadline(
-            handler.call(ctx, payload),
+            handler.call(ctx, start),
             Arc::clone(&entry.stop),
             time_left,
+            self.time.clone(),
         ));
         entry.task = Some(task.clone());
         self.by_task.insert(task.id(), attempt.clone());
         self.running.insert(attempt, entry);
         Ok(())
+    }
+
+    /// The channels of an attempt, or none, with a log, for an attempt nobody runs or one that has no stream.
+    fn port_of(&self, attempt: &AttemptRef) -> Option<&Arc<Port>> {
+        let port = self
+            .running
+            .get(attempt)
+            .and_then(|entry| entry.port.as_ref());
+        if port.is_none() {
+            tracing::debug!(
+                call_id = %attempt.call_id,
+                "a frame of a stream came for an attempt that has no stream"
+            );
+        }
+        port
+    }
+
+    /// An item the caller sent for an attempt.
+    pub(crate) fn stream_item(&mut self, attempt: &AttemptRef, seq: u64, payload: Vec<u8>) {
+        if let Some(port) = self.port_of(attempt) {
+            port.item(seq, payload);
+        }
+    }
+
+    /// What the caller granted for the items of an attempt.
+    pub(crate) fn stream_credits(&mut self, attempt: &AttemptRef, items: u32, bytes: u64) {
+        if let Some(port) = self.port_of(attempt) {
+            port.credits(items, bytes);
+        }
+    }
+
+    /// The caller of an attempt sent nothing more.
+    pub(crate) fn stream_half_close(&mut self, attempt: &AttemptRef, seq: u64) {
+        if let Some(port) = self.port_of(attempt) {
+            port.half_close(seq);
+        }
+    }
+
+    /// The streaming attempts, in a stable order.
+    fn ports(&self) -> Vec<(&AttemptRef, &Arc<Port>)> {
+        let mut ports: Vec<_> = self
+            .running
+            .iter()
+            .filter_map(|(attempt, entry)| entry.port.as_ref().map(|port| (attempt, port)))
+            .collect();
+        ports.sort_by_key(|(attempt, _)| order(attempt));
+        ports
+    }
+
+    /// At most `room` stream frames the attempts owe the node, each attempt's in the order they are due.
+    pub(crate) fn take_stream_frames(&mut self, room: usize) -> Vec<(AttemptRef, Outbound)> {
+        let mut due = Vec::new();
+        for (attempt, port) in self.ports() {
+            let left = room.saturating_sub(due.len());
+            if left == 0 {
+                break;
+            }
+            due.extend(
+                port.take_outbound(left)
+                    .into_iter()
+                    .map(|frame| (attempt.clone(), frame)),
+            );
+        }
+        due
+    }
+
+    /// Whether stream frames wait to be written.
+    pub(crate) fn has_stream_backlog(&self) -> bool {
+        self.ports().iter().any(|(_, port)| port.has_outbound())
+    }
+
+    /// The Session that carried the streams is lost: their handlers are stopped, their channels closed and
+    /// their attempts forgotten, so that none is resumed or heard of again.
+    pub(crate) fn abort_streams(&mut self) {
+        let streams: Vec<AttemptRef> = self
+            .running
+            .iter()
+            .filter(|(_, entry)| entry.port.is_some())
+            .map(|(attempt, _)| attempt.clone())
+            .collect();
+        for attempt in streams {
+            let Some(entry) = self.running.remove(&attempt) else {
+                continue;
+            };
+            stop_with(&entry.stop, Cancelled::SessionLost);
+            if let Some(task) = entry.task {
+                self.by_task.remove(&task.id());
+            }
+        }
     }
 
     /// Records an attempt no handler can run, as the failure it is, to be reported like any other result.
@@ -280,6 +404,9 @@ impl Attempts {
     pub(crate) fn due_results(&mut self) -> Vec<(AttemptRef, Reported)> {
         let mut due = Vec::new();
         for (attempt, entry) in &mut self.running {
+            if entry.port.as_ref().is_some_and(|port| port.has_outbound()) {
+                continue;
+            }
             if let State::Reported {
                 reported,
                 delivery: delivery @ Delivery::Due,
@@ -340,7 +467,10 @@ impl Attempts {
         let Some(entry) = self.running.get_mut(attempt) else {
             return;
         };
-        if matches!(why, Cancelled::Requested { .. }) {
+        if matches!(
+            why,
+            Cancelled::Requested { .. } | Cancelled::StreamEnded { .. }
+        ) {
             entry.cancel_asked = true;
             if matches!(entry.state, State::Held) {
                 entry.state = State::Reported {
@@ -391,12 +521,12 @@ impl Attempts {
 
     /// The progress to send now: at most one report per attempt, and only when the attempt's last was sent
     /// `PROGRESS_GAP` ago.
-    pub(crate) fn due_progress(&mut self, now: Instant) -> Vec<(AttemptRef, Progress)> {
+    pub(crate) fn due_progress(&mut self, now: Moment) -> Vec<(AttemptRef, Progress)> {
         let mut due = Vec::new();
         for (attempt, entry) in &mut self.running {
             let allowed = entry
                 .last_progress_sent
-                .is_none_or(|sent| now.duration_since(sent) >= PROGRESS_GAP);
+                .is_none_or(|sent| now.saturating_duration_since(sent) >= PROGRESS_GAP);
             if matches!(entry.state, State::Running)
                 && allowed
                 && let Some(progress) = entry.progress.take()
@@ -410,7 +540,7 @@ impl Attempts {
     }
 
     /// When the earliest report that is waiting may be sent.
-    pub(crate) fn next_progress_due(&self, now: Instant) -> Option<Instant> {
+    pub(crate) fn next_progress_due(&self, now: Moment) -> Option<Moment> {
         self.running
             .values()
             .filter(|entry| matches!(entry.state, State::Running) && entry.progress.is_waiting())

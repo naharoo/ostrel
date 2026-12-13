@@ -16,6 +16,10 @@ pub enum ArgsError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag names one contract the responder process also serves, read from its own command-line flag"
+)]
 pub struct ResponderArgs {
     pub endpoint: String,
     pub client_id: String,
@@ -30,6 +34,8 @@ pub struct ResponderArgs {
     /// Whether the responder also serves the `Notices` ops of the orders contract, which are Broadcasts a generated
     /// client calls.
     pub notices: bool,
+    /// Whether the responder also serves the `Feed` streaming ops of the orders contract.
+    pub feed: bool,
     /// Where the responder asks for its tokens, when that is not the token endpoint its endpoint serves: a
     /// relay in front of the gateway does not serve one.
     pub token_endpoint: Option<String>,
@@ -45,8 +51,39 @@ pub struct ResponderArgs {
     pub group_label_key: Option<String>,
 }
 
+/// The manual clock of a cluster, as a responder process follows it: the offset file its timers read instead of
+/// the runtime's clock, and the name under which the process acknowledges each move.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowedClock {
+    pub file: String,
+    pub token: String,
+}
+
+impl FollowedClock {
+    /// The command line that [`ResponderArgs::parse_following`] reads back into this clock.
+    pub fn to_args(&self) -> Vec<String> {
+        vec![
+            "--clock-file".to_owned(),
+            self.file.clone(),
+            "--clock-token".to_owned(),
+            self.token.clone(),
+        ]
+    }
+}
+
 impl ResponderArgs {
+    /// The arguments of a responder that runs on the runtime's clock.
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, ArgsError> {
+        match Self::parse_following(args)? {
+            (parsed, None) => Ok(parsed),
+            (_parsed, Some(_clock)) => Err(ArgsError::Unknown("--clock-file".to_owned())),
+        }
+    }
+
+    /// The arguments of a responder and the manual clock it follows, if the command line names one.
+    pub fn parse_following(
+        args: impl IntoIterator<Item = String>,
+    ) -> Result<(Self, Option<FollowedClock>), ArgsError> {
         let mut endpoint = None;
         let mut client_id = None;
         let mut secret = None;
@@ -56,10 +93,13 @@ impl ResponderArgs {
         let mut shipping = false;
         let mut broadcast = false;
         let mut notices = false;
+        let mut feed = false;
         let mut token_endpoint = None;
         let mut clock_ahead_ms = 0;
         let mut second_group = None;
         let mut group_label_key = None;
+        let mut clock_file = None;
+        let mut clock_token = None;
         let mut args = args.into_iter();
         while let Some(flag) = args.next() {
             let value = args
@@ -77,14 +117,23 @@ impl ResponderArgs {
                 "--shipping" => shipping = boolean("--shipping", &value)?,
                 "--broadcast" => broadcast = boolean("--broadcast", &value)?,
                 "--notices" => notices = boolean("--notices", &value)?,
+                "--feed" => feed = boolean("--feed", &value)?,
                 "--token-endpoint" => token_endpoint = Some(value),
                 "--clock-ahead-ms" => clock_ahead_ms = number("--clock-ahead-ms", &value)?,
                 "--second-group" => second_group = Some(value),
                 "--group-label-key" => group_label_key = Some(value),
+                "--clock-file" => clock_file = Some(value),
+                "--clock-token" => clock_token = Some(value),
                 _unknown => return Err(ArgsError::Unknown(flag)),
             }
         }
-        Ok(Self {
+        let clock = match (clock_file, clock_token) {
+            (Some(file), Some(token)) => Some(FollowedClock { file, token }),
+            (None, None) => None,
+            (Some(_), None) => return Err(ArgsError::Missing("--clock-token")),
+            (None, Some(_)) => return Err(ArgsError::Missing("--clock-file")),
+        };
+        let parsed = Self {
             endpoint: endpoint.ok_or(ArgsError::Missing("--endpoint"))?,
             client_id: client_id.ok_or(ArgsError::Missing("--client-id"))?,
             secret: secret.ok_or(ArgsError::Missing("--secret"))?,
@@ -94,11 +143,13 @@ impl ResponderArgs {
             shipping,
             broadcast,
             notices,
+            feed,
             token_endpoint,
             clock_ahead_ms,
             second_group,
             group_label_key,
-        })
+        };
+        Ok((parsed, clock))
     }
 
     /// The command line that [`ResponderArgs::parse`] reads back into these arguments.
@@ -122,6 +173,8 @@ impl ResponderArgs {
             self.broadcast.to_string(),
             "--notices".to_owned(),
             self.notices.to_string(),
+            "--feed".to_owned(),
+            self.feed.to_string(),
         ];
         if let Some(token_endpoint) = &self.token_endpoint {
             args.extend(["--token-endpoint".to_owned(), token_endpoint.clone()]);

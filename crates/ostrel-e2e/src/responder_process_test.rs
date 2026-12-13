@@ -210,3 +210,54 @@ async fn a_line_that_only_starts_like_the_ready_line_is_not_the_ready_line() {
     };
     assert_eq!(seen, vec!["ready o-1".to_owned()]);
 }
+
+#[tokio::test]
+async fn a_responder_that_is_running_is_said_to_be_running() {
+    let responder = echoing();
+
+    assert!(responder.liveness().is_running());
+}
+
+#[tokio::test]
+async fn a_responder_that_was_killed_is_not_running() {
+    let mut responder = echoing();
+    let liveness = responder.liveness();
+
+    responder.kill().await.expect("the responder is killed");
+
+    assert!(!liveness.is_running());
+}
+
+#[tokio::test]
+async fn a_responder_that_ended_on_its_own_is_not_running() {
+    let mut command = Command::new("sh");
+    command.arg("-c").arg("echo started a");
+    let mut responder = ResponderProcess::spawn(command).expect("sh starts");
+    let liveness = responder.liveness();
+    responder
+        .exited_within(GRACE)
+        .await
+        .expect("the process ends on its own");
+
+    assert!(!liveness.is_running());
+}
+
+#[tokio::test]
+async fn a_responder_whose_handle_was_dropped_is_not_running_and_the_liveness_kept_it_alive_for_no_one()
+ {
+    let responder = echoing();
+    let liveness = responder.liveness();
+
+    drop(responder);
+
+    assert!(!liveness.is_running());
+}
+
+#[tokio::test]
+async fn a_responder_whose_process_is_being_waited_for_is_running() {
+    let responder = echoing();
+    let liveness = responder.liveness();
+    let _waiting = responder.child.lock().await;
+
+    assert!(liveness.is_running());
+}

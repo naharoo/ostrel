@@ -11,10 +11,11 @@ use ostrel_proto::ostrel::gateway::v1::session_client_frame as client;
 use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
 
 use crate::client::{RESPONDER_CAPABILITIES, SDK_NAME, SDK_VERSION};
-use crate::codes::RejectReason;
+use crate::codes::{OutcomeCode, RejectReason};
 use crate::responder::credits::CreditsError;
 use crate::responder::ctx::{CallDetails, ForwardedToken, Identity, Progress};
 use crate::responder::reported::Reported;
+use crate::responder::stream::{StreamKind, StreamStart};
 use crate::token::AccessToken;
 
 /// The protocol a responder speaks, which the path of the rpc names too.
@@ -81,6 +82,32 @@ pub(crate) fn result(attempt: &AttemptRef, reported: &Reported) -> wire::Session
     frame(client::Frame::Result(reported.to_wire(attempt)))
 }
 
+/// One item of a stream, which the responder writes to the channel `down`.
+pub(crate) fn stream_item(
+    attempt: &AttemptRef,
+    seq: u64,
+    payload: Vec<u8>,
+) -> wire::SessionClientFrame {
+    frame(client::Frame::Item(wire::SessionItem {
+        r#ref: Some(wire_attempt(attempt)),
+        seq,
+        payload,
+    }))
+}
+
+/// What the responder grants its caller to send on the channel `up`, added to what it granted before.
+pub(crate) fn stream_credits(
+    attempt: &AttemptRef,
+    items: u32,
+    bytes: u64,
+) -> wire::SessionClientFrame {
+    frame(client::Frame::StreamCredits(wire::SessionCredits {
+        r#ref: Some(wire_attempt(attempt)),
+        items,
+        bytes,
+    }))
+}
+
 pub(crate) fn drain() -> wire::SessionClientFrame {
     frame(client::Frame::Drain(wire::Drain {}))
 }
@@ -140,6 +167,29 @@ pub(crate) enum Served {
     },
     /// The node claims no more invocations for the Session, and has sent every one it had claimed.
     Drained,
+    /// One item the caller sent on the channel `up`.
+    StreamItem {
+        attempt: AttemptRef,
+        seq: u64,
+        payload: Vec<u8>,
+    },
+    /// What the caller added to the grant of the channel `down`.
+    StreamCredits {
+        attempt: AttemptRef,
+        items: u32,
+        bytes: u64,
+    },
+    /// The caller sent nothing more on `up`: the marker is numbered `seq`.
+    StreamHalfClose {
+        attempt: AttemptRef,
+        seq: u64,
+    },
+    /// The node ended the stream of the attempt.
+    StreamEnd {
+        attempt: AttemptRef,
+        code: OutcomeCode,
+        detail_code: String,
+    },
 }
 
 /// The state of an attempt, as a node reports it in a `HeartbeatAck`.
@@ -200,6 +250,8 @@ pub(crate) struct Invoked {
     pub(crate) details: CallDetails,
     /// What the attempt has left as the node told it, when the node tells it.
     pub(crate) time_left: Option<Duration>,
+    /// What the invocation says about the channels of a streaming call; none for a unary one.
+    pub(crate) stream: Option<StreamStart>,
 }
 
 /// An invocation the runtime cannot run, and the attempt it can still report as failed when it can tell which
@@ -230,6 +282,8 @@ pub(crate) enum InvocationFault {
     TimeLeftNegative,
     #[error("the invocation names no client identity")]
     NoClient,
+    #[error("the invocation of a request-stream carries no request")]
+    NoRequest,
 }
 
 /// How the node's frames fail to form a session a responder can serve.
@@ -322,12 +376,38 @@ impl Served {
                     .and_then(|wait| Duration::try_from(wait).ok()),
             }),
             Frame::Drained(_) => Ok(Self::Drained),
-            streaming @ (Frame::Item(_)
-            | Frame::StreamCredits(_)
-            | Frame::HalfClose(_)
-            | Frame::StreamEnd(_)) => Err(SessionViolation::UnexpectedFrame {
-                frame: kind(&streaming),
+            Frame::Item(item) => Ok(Self::StreamItem {
+                attempt: attempt_named(item.r#ref.as_ref())?,
+                seq: item.seq,
+                payload: item.payload,
             }),
+            Frame::StreamCredits(credits) => Ok(Self::StreamCredits {
+                attempt: attempt_named(credits.r#ref.as_ref())?,
+                items: credits.items,
+                bytes: credits.bytes,
+            }),
+            Frame::HalfClose(close) => Ok(Self::StreamHalfClose {
+                attempt: attempt_named(close.r#ref.as_ref())?,
+                seq: close.seq,
+            }),
+            Frame::StreamEnd(end) => {
+                let attempt = attempt_named(end.r#ref.as_ref())?;
+                let (code, detail_code) = end.outcome.map_or(
+                    (OutcomeCode::StreamInterrupted, String::new()),
+                    |outcome| {
+                        (
+                            OutcomeCode::from_wire(outcome.code)
+                                .unwrap_or(OutcomeCode::StreamInterrupted),
+                            outcome.detail_code,
+                        )
+                    },
+                );
+                Ok(Self::StreamEnd {
+                    attempt,
+                    code,
+                    detail_code,
+                })
+            }
         }
     }
 }
@@ -446,6 +526,7 @@ fn time_of(timestamp: prost_types::Timestamp) -> Option<SystemTime> {
 }
 
 fn invoked(invocation: wire::Invocation) -> Served {
+    let pattern = invocation.exchange_pattern();
     let named_registration = invocation.reg_id.parse::<RegId>().ok();
     let unreadable = |attempt, fault| {
         Served::UnreadableInvocation(UnreadableInvocation {
@@ -501,12 +582,28 @@ fn invoked(invocation: wire::Invocation) -> Served {
     let Some(client) = invocation.client else {
         return unreadable(Some(attempt), InvocationFault::NoClient);
     };
+    let stream = match StreamKind::of(pattern) {
+        None => None,
+        Some(kind) => {
+            if kind == StreamKind::RequestStream && invocation.payload.is_none() {
+                return unreadable(Some(attempt), InvocationFault::NoRequest);
+            }
+            Some(StreamStart {
+                kind,
+                first_item_carried: kind != StreamKind::RequestStream
+                    && invocation.payload.is_some(),
+                credits: invocation.initial_credits,
+                credit_bytes: invocation.initial_credit_bytes,
+            })
+        }
+    };
     let non_empty = |text: String| Some(text).filter(|text| !text.is_empty());
     Served::Invocation(Box::new(Invoked {
         reg_id,
         op,
         payload: invocation.payload.unwrap_or_default(),
         time_left,
+        stream,
         details: CallDetails {
             attempt,
             deadline,

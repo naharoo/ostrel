@@ -71,8 +71,37 @@ fn a_valid_call_is_parsed_into_the_values_the_backend_uses() {
             pinned_group: None,
             dedup: None,
             group_limits: GroupLimits::default(),
+            stream_idle_timeout: None,
         }
     );
+}
+
+fn streaming_call(idle_timeout_ms: u64) -> NewCall {
+    let mut call = call();
+    call.record.exchange_pattern = ExchangePattern::Channel.into();
+    call.record.policy.as_mut().unwrap().stream = Some(policy_snapshot::Stream {
+        window_items: 8,
+        window_bytes: 4096,
+        max_item_bytes: 1024,
+        max_items: None,
+        idle_timeout_ms,
+        validate_items: true,
+    });
+    call
+}
+
+#[test]
+fn the_idle_timeout_of_a_streaming_policy_is_parsed_once() {
+    let validated = ValidatedCall::try_from(&streaming_call(30_000)).unwrap();
+
+    assert_eq!(validated.stream_idle_timeout, Some(Duration::from_secs(30)));
+}
+
+#[test]
+fn a_streaming_policy_with_an_idle_timeout_of_zero_has_none() {
+    let validated = ValidatedCall::try_from(&streaming_call(0)).unwrap();
+
+    assert_eq!(validated.stream_idle_timeout, None);
 }
 
 #[test]

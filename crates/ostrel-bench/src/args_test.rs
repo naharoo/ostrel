@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::args::{ArgsError, Backends, Options};
+use crate::selection::UnknownBenchmark;
 
 fn parse(args: &[&str]) -> Result<Options, ArgsError> {
     Options::parse(
@@ -14,7 +15,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
     assert_eq!(
         parse(&[]).unwrap(),
         Options {
-            node_binary: "/target/release/ostrel-e2e-node".into(),
+            node_binary: "/target/release/ostrel".into(),
             responder_binary: "/target/release/ostrel-e2e-responder".into(),
             backends: Backends::Both,
             only: Vec::new(),
@@ -24,6 +25,7 @@ fn no_arguments_run_everything_on_both_backends_with_the_binaries_beside_the_har
             runs: 5,
             connections: 20_000,
             responders: 1,
+            profile: None,
         }
     );
 }
@@ -53,6 +55,8 @@ fn every_flag_sets_its_option() {
         "400",
         "--responders",
         "4",
+        "--profile",
+        "/a/profiles",
     ])
     .unwrap();
 
@@ -69,6 +73,7 @@ fn every_flag_sets_its_option() {
             runs: 3,
             connections: 400,
             responders: 4,
+            profile: Some("/a/profiles".into()),
         }
     );
 }
@@ -237,4 +242,23 @@ fn a_responder_count_of_zero_is_refused_with_its_message() {
 #[test]
 fn one_responder_is_a_count() {
     assert_eq!(parse(&["--responders", "1"]).unwrap().responders, 1);
+}
+
+#[test]
+fn an_only_that_names_no_benchmark_is_refused_at_parse_time_with_the_name() {
+    assert_eq!(
+        parse(&["--only", "unary", "--only", "stormy"]),
+        Err(ArgsError::UnknownBenchmark(UnknownBenchmark {
+            name: "stormy".to_owned()
+        }))
+    );
+    assert_eq!(
+        parse(&["--only", "stormy"]).unwrap_err().to_string(),
+        "`stormy` is not a benchmark: unary, storm, watch, retry, claim, branches, waiters, herd, connections, decomposition, streams, stream-window"
+    );
+}
+
+#[test]
+fn an_only_that_names_a_benchmark_is_kept() {
+    assert_eq!(parse(&["--only", "storm"]).unwrap().only, ["storm"]);
 }

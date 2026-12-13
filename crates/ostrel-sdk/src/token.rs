@@ -7,12 +7,11 @@ use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
-
-use tokio::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 
 use crate::config::{ClientId, Credentials};
 use crate::gateway::WallClock;
+use crate::time::{Moment, Time};
 
 /// The only grant Ostrel's token endpoint serves.
 const CLIENT_CREDENTIALS: &str = "client_credentials";
@@ -203,20 +202,35 @@ pub struct ClientTokens {
 
 /// What the renewal of a token is measured by.
 enum RenewalClock {
-    /// The runtime's monotonic clock, read as the wall time it started at plus what it has counted since, so
-    /// that a wall clock that steps cannot move it.
-    Runtime { wall: SystemTime, started: Instant },
     /// A wall clock the caller supplies.
     Given(WallClock),
+    /// A time source's monotonic reading, as the wall time it started at plus what it has counted since.
+    Counted {
+        time: Time,
+        wall: SystemTime,
+        started: Moment,
+    },
 }
 
 impl RenewalClock {
+    /// `time`'s monotonic reading, read as the wall time it reads now plus what it has counted since, so that a
+    /// wall clock that steps cannot move it.
+    fn counted(time: &Time) -> Self {
+        Self::Counted {
+            wall: time.wall(),
+            started: time.now(),
+            time: time.clone(),
+        }
+    }
+
     fn now(&self) -> SystemTime {
         match self {
-            Self::Runtime { wall, started } => {
-                *wall + Instant::now().saturating_duration_since(*started)
-            }
             Self::Given(now) => now(),
+            Self::Counted {
+                time,
+                wall,
+                started,
+            } => *wall + time.now().saturating_duration_since(*started),
         }
     }
 }
@@ -227,24 +241,14 @@ struct HeldToken {
 }
 
 impl ClientTokens {
-    pub fn new(credentials: Credentials, source: TokenSource) -> Self {
-        Self::on(
-            credentials,
-            source,
-            RenewalClock::Runtime {
-                wall: SystemTime::now(),
-                started: Instant::now(),
-            },
-        )
-    }
-
-    /// Tokens that are renewed by `now` instead of the runtime's clock, so that a scenario decides when a
-    /// token is due.
-    pub fn with_clock(credentials: Credentials, source: TokenSource, now: WallClock) -> Self {
-        Self::on(credentials, source, RenewalClock::Given(now))
-    }
-
-    fn on(credentials: Credentials, source: TokenSource, clock: RenewalClock) -> Self {
+    /// The tokens of a client whose renewal is measured by `time`: by the wall reading it was given, and otherwise
+    /// by the wall time it reads now plus what its monotonic reading counts from now, which no step of the wall
+    /// clock moves.
+    pub fn new(credentials: Credentials, source: TokenSource, time: &Time) -> Self {
+        let clock = match time.given_wall() {
+            Some(wall) => RenewalClock::Given(Arc::clone(wall)),
+            None => RenewalClock::counted(time),
+        };
         Self {
             credentials,
             source,

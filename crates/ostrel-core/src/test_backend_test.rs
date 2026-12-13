@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    Admission, AppErrorBlob, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
-    BranchRecord, CallFilter, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, CollectRule,
-    Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec, Event, ExpiryKind,
-    ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, NewCall, Next, NodeInfo, Page,
-    Paged, QuotaCheck, RegFilter, RegRenewal, Registration, Resolve, ResolveReason, ResolveTarget,
-    RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamItem, StreamRef, SweepKind,
-    Target, Transition, WrappedDek, quota_key_hash,
+    Admission, AppErrorBlob, AppendResult, AttemptProgress, AttemptResult, AttemptState,
+    AuditEvent, AuditFilter, BranchRecord, CallFilter, CallSelector, CallState, CallSummary,
+    CancelRequest, CancelResult, Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest,
+    Claimed, CollectRule, Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec, Event,
+    ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, NewCall, Next,
+    NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration, Resolve, ResolveReason,
+    ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamDirection,
+    StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_proto::identifiers::{
@@ -90,30 +90,12 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
         forced: false,
         change_summary: String::new(),
     };
-    let stream = StreamRef {
-        call_id: call_id(),
-        direction: ostrel_backend::types::StreamDirection::Up,
-    };
-
     refuses!(backend, layout_version());
     refuses!(backend, migrate(1));
     refuses!(backend, put_revision(write, Seq::ZERO));
     refuses!(backend, delete_contract(&package, Seq::ZERO));
     refuses!(backend, revisions(&package));
     refuses!(backend, registrations(RegFilter::default(), page()));
-    refuses!(backend, grant(&stream, 0, 0));
-    refuses!(backend, stream_state(&stream));
-    refuses!(
-        backend,
-        append(
-            &stream,
-            StreamItem::Item {
-                seq: 1,
-                payload: Bytes::new(),
-            }
-        )
-    );
-    refuses!(backend, read(&stream, 0, 1));
     refuses!(backend, put_dek(WrappedDek::default()));
     refuses!(backend, dek(&DekId::generate()));
     refuses!(backend, append_audit(AuditEvent::default()));
@@ -6999,4 +6981,449 @@ async fn the_fake_names_the_retry_a_branch_backs_off_for_when_its_attempt_is_sto
             retry_at
         )
     );
+}
+
+/// A call of a streaming op admitted with the policy a channel needs: an idle timeout of thirty seconds.
+fn streaming_call() -> NewCall {
+    let mut call = dispatchable_call();
+    call.record.exchange_pattern = ExchangePattern::Channel.into();
+    call.record.policy.as_mut().unwrap().stream = Some(
+        ostrel_proto::ostrel::internal::v1::policy_snapshot::Stream {
+            window_items: 4,
+            window_bytes: 64,
+            max_item_bytes: 16,
+            max_items: None,
+            idle_timeout_ms: 30_000,
+            validate_items: true,
+        },
+    );
+    call
+}
+
+fn channel(call: &NewCall, direction: StreamDirection) -> StreamRef {
+    StreamRef {
+        call_id: call.call_id,
+        direction,
+    }
+}
+
+fn text_item(seq: u64, text: &'static str) -> StreamItem {
+    StreamItem::Item {
+        seq,
+        payload: Bytes::from_static(text.as_bytes()),
+    }
+}
+
+fn stream_state_of(
+    granted_seq: u64,
+    granted_bytes: u64,
+    last_seq: u64,
+    cum_bytes: u64,
+    closed: bool,
+    call_terminal: bool,
+) -> StreamState {
+    StreamState {
+        granted_seq,
+        granted_bytes,
+        last_seq,
+        cum_bytes,
+        closed,
+        call_terminal,
+    }
+}
+
+#[tokio::test]
+async fn the_fake_judges_an_append_as_the_backends_do_in_one_order() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    let up = channel(&call, StreamDirection::Up);
+    backend.grant(&up, 2, 10).await.unwrap();
+
+    let answers = [
+        backend.append(&up, text_item(2, "gap")).await.unwrap(),
+        backend.append(&up, text_item(1, "abcd")).await.unwrap(),
+        backend.append(&up, text_item(1, "abcd")).await.unwrap(),
+        backend.append(&up, text_item(1, "other")).await.unwrap(),
+        backend.append(&up, text_item(2, "abcdefg")).await.unwrap(),
+        backend.append(&up, text_item(2, "abcdef")).await.unwrap(),
+        backend.append(&up, text_item(3, "")).await.unwrap(),
+        backend
+            .append(&up, StreamItem::End { seq: 3 })
+            .await
+            .unwrap(),
+        backend
+            .append(&up, StreamItem::End { seq: 3 })
+            .await
+            .unwrap(),
+        backend.append(&up, text_item(4, "late")).await.unwrap(),
+    ];
+
+    assert_eq!(
+        answers,
+        [
+            AppendResult::SeqConflict,
+            AppendResult::Ok,
+            AppendResult::Duplicate,
+            AppendResult::SeqConflict,
+            AppendResult::NoCredit,
+            AppendResult::Ok,
+            AppendResult::NoCredit,
+            AppendResult::Ok,
+            AppendResult::Duplicate,
+            AppendResult::Closed,
+        ]
+    );
+    assert_eq!(
+        backend.stream_state(&up).await.unwrap(),
+        stream_state_of(2, 10, 3, 10, true, false)
+    );
+    assert_eq!(
+        backend.read(&up, 2, 10).await.unwrap(),
+        vec![text_item(2, "abcdef"), StreamItem::End { seq: 3 }]
+    );
+    assert_eq!(
+        backend.read(&up, 1, 10).await.unwrap(),
+        vec![text_item(2, "abcdef"), StreamItem::End { seq: 3 }],
+        "a read trims what it passed"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_raises_a_grant_never_lowers_it_and_announces_each_grant_and_item() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    let down = channel(&call, StreamDirection::Down);
+    let before = backend.published().len();
+
+    backend.grant(&down, 5, 100).await.unwrap();
+    backend.grant(&down, 3, 200).await.unwrap();
+    backend.append(&down, text_item(1, "x")).await.unwrap();
+    backend.append(&down, text_item(1, "x")).await.unwrap();
+
+    assert_eq!(
+        backend.stream_state(&down).await.unwrap(),
+        stream_state_of(5, 200, 1, 1, false, false)
+    );
+    let activity = Event::StreamActivity {
+        stream: down.clone(),
+    };
+    assert_eq!(
+        backend.published()[before..],
+        [
+            (Channel::Call(call.call_id), activity.clone()),
+            (Channel::Call(call.call_id), activity.clone()),
+            (Channel::Call(call.call_id), activity),
+        ],
+        "a grant that raises one value, an item; the duplicate publishes none"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_a_call_it_does_not_hold_or_that_has_not_the_channel_as_invalid() {
+    let backend = FakeBackend::new(backend_clock());
+    let plain = dispatchable_call();
+    backend.admit(plain.clone()).await.unwrap();
+    let mut request_stream = streaming_call();
+    request_stream.record.exchange_pattern = ExchangePattern::RequestStream.into();
+    backend.admit(request_stream.clone()).await.unwrap();
+
+    for stream in [
+        channel(&streaming_call(), StreamDirection::Up),
+        channel(&plain, StreamDirection::Up),
+        channel(&request_stream, StreamDirection::Up),
+    ] {
+        assert!(
+            matches!(
+                backend.stream_state(&stream).await,
+                Err(BackendError::Invalid { .. })
+            ),
+            "{stream:?}"
+        );
+        assert!(matches!(
+            backend.grant(&stream, 1, 1).await,
+            Err(BackendError::Invalid { .. })
+        ));
+        assert!(matches!(
+            backend.append(&stream, text_item(1, "x")).await,
+            Err(BackendError::Invalid { .. })
+        ));
+    }
+    let up = channel(&streaming_call(), StreamDirection::Up);
+    assert!(matches!(
+        backend.read(&up, 0, 1).await,
+        Err(BackendError::Invalid { .. })
+    ));
+}
+
+#[tokio::test]
+async fn the_fake_moves_the_idle_entry_of_a_claimed_call_with_each_item() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    let up = channel(&call, StreamDirection::Up);
+    let subject = ExpirySubject::Call(call.call_id);
+    backend.grant(&up, 3, 10).await.unwrap();
+    assert_eq!(backend.expiry_entry(ExpiryKind::StreamIdle, &subject), None);
+
+    backend.append(&up, text_item(1, "a")).await.unwrap();
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::StreamIdle, &subject),
+        None,
+        "an item taken before any responder claimed the call arms no idle entry"
+    );
+    let session = session_id();
+    let responder = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(responder.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+    backend
+        .claim_invocations(claim(responder.reg_id, &session, "c-idle", 4))
+        .await
+        .unwrap();
+    backend.append(&up, text_item(2, "b")).await.unwrap();
+    let first = backend
+        .expiry_entry(ExpiryKind::StreamIdle, &subject)
+        .unwrap()
+        .1;
+    clock.advance(Duration::from_secs(10)).unwrap();
+    backend.append(&up, text_item(3, "c")).await.unwrap();
+    let second = backend
+        .expiry_entry(ExpiryKind::StreamIdle, &subject)
+        .unwrap()
+        .1;
+
+    assert_eq!(
+        second.unix_micros() - first.unix_micros(),
+        10_000_000,
+        "an item moves the entry to now and the idle timeout"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_takes_items_of_a_call_nobody_claimed_with_no_idle_entry_and_drops_the_channels_with_the_call()
+ {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    let up = channel(&call, StreamDirection::Up);
+    let subject = ExpirySubject::Call(call.call_id);
+    backend.grant(&up, 2, 10).await.unwrap();
+    assert_eq!(backend.expiry_entry(ExpiryKind::StreamIdle, &subject), None);
+
+    backend.append(&up, text_item(1, "a")).await.unwrap();
+    assert_eq!(
+        backend.expiry_entry(ExpiryKind::StreamIdle, &subject),
+        None,
+        "an item taken before any responder claimed the call arms no idle entry"
+    );
+    backend.append(&up, text_item(2, "b")).await.unwrap();
+    backend
+        .cancel(CallSelector::CallId(call.call_id), cancel_request())
+        .await
+        .unwrap();
+
+    assert_eq!(backend.expiry_entry(ExpiryKind::StreamIdle, &subject), None);
+    assert_eq!(
+        backend.append(&up, text_item(3, "c")).await.unwrap(),
+        AppendResult::Closed
+    );
+    backend.grant(&up, 9, 99).await.unwrap();
+    assert_eq!(
+        backend.stream_state(&up).await.unwrap(),
+        stream_state_of(2, 10, 2, 2, false, true),
+        "a call that ended keeps its grant and says it ended"
+    );
+
+    clock.advance(Duration::from_secs(59)).unwrap();
+    assert_eq!(backend.sweep(SweepKind::Streams, 10).await.unwrap(), 0);
+    clock.advance(Duration::from_secs(1)).unwrap();
+    assert_eq!(backend.sweep(SweepKind::Streams, 10).await.unwrap(), 1);
+    assert_eq!(
+        backend.stream_state(&up).await.unwrap(),
+        stream_state_of(0, 0, 0, 0, false, true),
+        "a swept channel reads as one nothing touched"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_names_the_streaming_calls_of_the_node_of_a_caller_and_of_a_claimed_attempt() {
+    let backend = FakeBackend::new(backend_clock());
+    let caller = NodeId::generate();
+    let mut streaming = streaming_call();
+    streaming.record.caller_node = caller.to_string();
+    let mut plain = dispatchable_call();
+    plain.record.caller_node = caller.to_string();
+    backend.admit(streaming.clone()).await.unwrap();
+    backend.admit(plain).await.unwrap();
+
+    assert_eq!(
+        backend.streaming_calls_of(&caller).await.unwrap(),
+        vec![streaming.call_id],
+        "the caller's node, for a streaming call alone"
+    );
+
+    let session = session_id();
+    let responder = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(responder.clone()).await.unwrap();
+    backend
+        .dispatch(&streaming.call_id, spec("eu", streaming.deadline))
+        .await
+        .unwrap();
+    let home = NodeId::generate();
+    let request = ClaimRequest {
+        node_id: home,
+        ..claim(responder.reg_id, &session, "c-stream", 4)
+    };
+    backend.claim_invocations(request).await.unwrap();
+
+    assert_eq!(
+        backend.streaming_calls_of(&home).await.unwrap(),
+        vec![streaming.call_id]
+    );
+    backend
+        .cancel(CallSelector::CallId(streaming.call_id), cancel_request())
+        .await
+        .unwrap();
+    assert_eq!(
+        backend.streaming_calls_of(&caller).await.unwrap(),
+        vec![streaming.call_id],
+        "a call that stops is still held until it ends"
+    );
+}
+
+fn stream_end_of(reason: ResolveReason, call: &NewCall) -> Resolve {
+    Resolve {
+        reason,
+        target: ResolveTarget::Call(call.call_id),
+        next: Next::Final,
+    }
+}
+
+fn stream_outcome(
+    call: &NewCall,
+    code: OutcomeCode,
+    detail_code: &str,
+    executed: Executed,
+    attempts: u32,
+) -> Outcome {
+    Outcome {
+        code: code.into(),
+        executed: executed.into(),
+        attempts,
+        call_id: call.call_id.to_string(),
+        detail_code: detail_code.to_owned(),
+        ..Outcome::default()
+    }
+}
+
+/// A streaming call that took one item, so that its idle entry stands `idle_timeout_ms` after it.
+async fn streaming_call_with_an_item(backend: &FakeBackend) -> NewCall {
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    let up = channel(&call, StreamDirection::Up);
+    backend.grant(&up, 2, 10).await.unwrap();
+    backend.append(&up, text_item(1, "a")).await.unwrap();
+    call
+}
+
+#[tokio::test]
+async fn the_fake_leaves_a_stream_nobody_claimed_alone_when_it_is_told_it_is_idle() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let call = streaming_call_with_an_item(&backend).await;
+    clock.advance(Duration::from_secs(60)).unwrap();
+
+    assert_eq!(
+        backend
+            .resolve(stream_end_of(ResolveReason::StreamIdle, &call))
+            .await
+            .unwrap(),
+        Transition::Stale,
+        "an item taken while the call waited armed no idle entry"
+    );
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+#[tokio::test]
+async fn the_fake_interrupts_a_running_stream_by_stopping_its_attempt_with_the_outcome_pending() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    let session = session_id();
+    let responder = registration(RegId::generate(), &session, "eu", vec![create()], 4);
+    backend.register(responder.clone()).await.unwrap();
+    backend
+        .dispatch(&call.call_id, spec("eu", call.deadline))
+        .await
+        .unwrap();
+    let home = NodeId::generate();
+    let request = ClaimRequest {
+        node_id: home,
+        ..claim(responder.reg_id, &session, "c-stream", 4)
+    };
+    backend.claim_invocations(request).await.unwrap();
+    let mut node_events = backend.subscribe(&[Channel::Node(home)]).await.unwrap();
+
+    assert!(matches!(
+        backend
+            .resolve(stream_end_of(ResolveReason::StreamInterrupted, &call))
+            .await
+            .unwrap(),
+        Transition::Applied(_)
+    ));
+
+    assert_eq!(
+        backend.pending_outcome_of(&call.call_id),
+        Some(stream_outcome(
+            &call,
+            OutcomeCode::StreamInterrupted,
+            "",
+            Executed::Unknown,
+            1
+        ))
+    );
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));
+    assert_eq!(
+        next_event(&mut node_events).await,
+        Some(Event::CancelAttempt {
+            attempt: AttemptRef {
+                call_id: call.call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::try_from(1).unwrap(),
+            },
+            reason: "STREAM_INTERRUPTED".to_owned(),
+        }),
+        "the attempt is told to stop for the reason of the end"
+    );
+    assert_eq!(
+        backend
+            .resolve(stream_end_of(ResolveReason::StreamIdle, &call))
+            .await
+            .unwrap(),
+        Transition::Stale,
+        "a call that is ending ends no other way"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_refuses_to_end_a_call_that_is_not_a_stream() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    for reason in [ResolveReason::StreamInterrupted, ResolveReason::StreamIdle] {
+        assert!(
+            matches!(
+                backend.resolve(stream_end_of(reason, &call)).await,
+                Err(BackendError::Invalid { .. })
+            ),
+            "a stream end of a unary call is invalid"
+        );
+    }
 }

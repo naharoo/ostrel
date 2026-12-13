@@ -1156,3 +1156,22 @@ fn a_key_that_does_not_parse_reads_nobody() {
     );
     assert_eq!(key_for_nobody(""), AnonymousCallerKey::ReadsNoCaller);
 }
+
+#[test]
+fn an_expression_reads_the_request_where_it_names_the_variable_and_not_otherwise() {
+    let cases = [
+        ("request.sku == 'a'", true),
+        ("client.id == 'a' && request.quantity < 3", true),
+        ("size(request.sku) > 0", true),
+        ("client.id == 'a'", false),
+        ("tenant + '-' + op", false),
+        ("true", false),
+        ("'request'", false),
+        ("client.labels['request'] == 'a'", false),
+        ("this is not an expression (", true),
+    ];
+
+    for (source, reads) in cases {
+        assert_eq!(compiler().reads_request(source), reads, "{source}");
+    }
+}

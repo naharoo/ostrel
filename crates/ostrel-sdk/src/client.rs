@@ -4,7 +4,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::Duration;
 
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -15,8 +15,8 @@ use ostrel_proto::ostrel::gateway::v1::{
 use crate::backoff::ReconnectBackoff;
 use crate::call::{Call, CallTimeout, CancelReason};
 use crate::config::{Config, ConfigError};
-use crate::conversation::{Conversation, Ended, ProgressReport, Read};
-use crate::gateway::{Following, Gateway, RpcFailed, WallClock};
+use crate::conversation::{AcceptedCall, Conversation, Ended, ProgressReport, Read, StreamRead};
+use crate::gateway::{Following, Gateway, RpcFailed};
 use crate::handle::whole_microseconds;
 use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
 use crate::outcome::{
@@ -26,9 +26,9 @@ use crate::responder::handlers::IntoHandlers;
 use crate::responder::serve::Serve;
 use crate::rpc_code::RpcCode;
 use crate::snapshot::CallSnapshot;
+use crate::time::{Time, waits};
 use crate::token::{ClientTokens, TokenError};
 use crate::transport::{ConnectError, Connection};
-use tokio::time::{Duration, Instant, sleep, sleep_until, timeout};
 
 /// How many times a call with a key is submitted in all, the first time and every one after a break before
 /// acceptance.
@@ -45,11 +45,13 @@ pub const SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The optional features of the Gateway protocol this caller runtime uses, in the `ostrel-capabilities`
 /// metadata of every rpc whose stream is read for one result.
 pub const CAPABILITIES: &str = "attach,cancel_by_key,moved,progress";
+/// The features an rpc lists when it opens the stream of a streaming call.
+pub(crate) const STREAM_CAPABILITIES: &str = "streams";
 /// The features an rpc lists when the handle that reads its stream follows a Broadcast's branches.
 pub(crate) const BROADCAST_CAPABILITIES: &str = "attach,broadcast,cancel_by_key,moved,progress";
 /// The optional features of the Gateway protocol the responder runtime uses, in the `Hello` of a Session and
 /// in the `ostrel-capabilities` metadata of its rpc.
-pub const RESPONDER_CAPABILITIES: [&str; 3] = ["drain_ack", "progress", "resume"];
+pub const RESPONDER_CAPABILITIES: [&str; 4] = ["drain_ack", "progress", "resume", "streams"];
 
 /// The client a caller reaches Ostrel through. Cloning it shares the connection and the access token.
 #[derive(Clone)]
@@ -131,6 +133,24 @@ impl Joined {
     }
 }
 
+/// A streaming call Ostrel accepted, with the stream it is read on and the channel its caller writes to.
+pub(crate) struct Opened {
+    pub(crate) gateway: Arc<Gateway>,
+    pub(crate) conversation: Conversation,
+    pub(crate) up:
+        tokio::sync::mpsc::UnboundedSender<ostrel_proto::ostrel::gateway::v1::InvokeClientFrame>,
+    pub(crate) call: AcceptedCall,
+    /// The length of the first item the header carried, if it carried one.
+    pub(crate) first_item: Option<u64>,
+}
+
+impl Opened {
+    /// The `seq` of the next item the caller sends: the first item of the header is item 1.
+    pub(crate) fn next_seq(&self) -> u64 {
+        if self.first_item.is_some() { 2 } else { 1 }
+    }
+}
+
 /// Whether a status read asks for the result a finished call kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -154,34 +174,23 @@ impl Client {
     /// The client a configuration describes, with its first access token fetched, so a caller learns of a
     /// credential the token endpoint refuses before its first call.
     pub async fn connect(config: &Config) -> Result<Self, ClientError> {
-        Self::connect_on(config, Arc::new(SystemTime::now), None).await
+        Self::connect_with_time(config, Time::runtime()).await
     }
 
-    /// The client [`Client::connect`] makes, which measures every deadline against `now` instead of the system
-    /// clock, and renews its access tokens by it too: a scenario that runs a responder whose clock differs from
-    /// its nodes' says so here.
-    pub async fn connect_with_clock(config: &Config, now: WallClock) -> Result<Self, ClientError> {
-        Self::connect_on(config, Arc::clone(&now), Some(now)).await
-    }
-
-    async fn connect_on(
-        config: &Config,
-        now: WallClock,
-        renewal: Option<WallClock>,
-    ) -> Result<Self, ClientError> {
+    /// The client [`Client::connect`] makes, whose every timer, the waits of its calls and of the Responders
+    /// made from it, the renewal of its tokens and the deadlines it measures read `time` instead of the
+    /// runtime's clock.
+    pub async fn connect_with_time(config: &Config, time: Time) -> Result<Self, ClientError> {
         let connection =
             Connection::to(&config.endpoint, config.certificate_authority.as_deref()).await?;
         let credentials = config.credentials.clone();
-        let source = crate::transport::token_source(&config.token_endpoint);
-        let tokens = match renewal {
-            Some(clock) => ClientTokens::with_clock(credentials, source, clock),
-            None => ClientTokens::new(credentials, source),
-        };
+        let source = crate::transport::token_source_on(&config.token_endpoint, time.clone());
+        let tokens = ClientTokens::new(credentials, source, &time);
         let client = Self::over(Arc::new(Gateway::new(
-            connection.rpcs(),
+            connection.rpcs(&time),
             tokens,
             ReconnectBackoff::uniform(),
-            now,
+            time,
         )));
         client.gateway.authenticate().await?;
         Ok(client)
@@ -252,7 +261,16 @@ impl Client {
     ) -> Option<Result<Attachment, Failure>> {
         let opened = match window {
             None => self.open(call, following).await,
-            Some(window) => timeout(window, self.open(call, following)).await.ok()?,
+            Some(window) => self
+                .gateway
+                .time()
+                .timeout(
+                    waits::RESUBMISSION_WINDOW,
+                    window,
+                    self.open(call, following),
+                )
+                .await
+                .ok()?,
         };
         Some(match opened {
             Ok(stream) => self
@@ -266,7 +284,8 @@ impl Client {
     /// Submits a call the node can recognise, again while it broke before acceptance and the window of
     /// resubmission is open. Every bound is measured on the monotonic clock from the first submission.
     async fn start_keyed(&self, call: Call, following: Following) -> Result<Attachment, Failure> {
-        let started = Instant::now();
+        let time = self.gateway.time();
+        let started = time.now();
         let deadline = call
             .timeout_limit()
             .and_then(|limit| started.checked_add(limit));
@@ -274,7 +293,7 @@ impl Client {
         let mut failures = 0_u32;
         let mut last_break = None;
         loop {
-            let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+            let left = deadline.map(|deadline| deadline.saturating_duration_since(time.now()));
             let (next, left) = match left {
                 None => (call.clone(), None),
                 Some(left) => {
@@ -290,10 +309,15 @@ impl Client {
             let window = (failures > 0)
                 .then_some(window_closes)
                 .flatten()
-                .map(|closes| closes.saturating_duration_since(Instant::now()));
+                .map(|closes| closes.saturating_duration_since(time.now()));
             let submitted = match left {
                 None => self.submit_within(next, following, window).await,
-                Some(left) => timeout(left, self.submit_within(next, following, window))
+                Some(left) => time
+                    .timeout(
+                        waits::CALL_DEADLINE,
+                        left,
+                        self.submit_within(next, following, window),
+                    )
                     .await
                     .map_err(|_elapsed| Failure::interrupted(Interruption::DeadlinePassed))?,
             };
@@ -308,13 +332,17 @@ impl Client {
                     let wait = NonZeroU32::new(failures).map_or(Duration::ZERO, |failures| {
                         self.gateway.backoff().after(failures)
                     });
-                    let resume = Instant::now().checked_add(wait);
+                    let resume = time.now().checked_add(wait);
                     let ends = [deadline, window_closes].into_iter().flatten().min();
                     match (resume, ends) {
-                        (Some(resume), Some(ends)) if resume >= ends => sleep_until(ends).await,
-                        _within_the_bounds => sleep(wait).await,
+                        (Some(resume), Some(ends)) if resume >= ends => {
+                            time.sleep_until(waits::RESUBMISSION_BACKOFF, ends).await;
+                        }
+                        _within_the_bounds => {
+                            time.sleep(waits::RESUBMISSION_BACKOFF, wait).await;
+                        }
                     }
-                    let now = Instant::now();
+                    let now = time.now();
                     if deadline.is_some_and(|deadline| now >= deadline) {
                         return Err(Failure::interrupted(Interruption::DeadlinePassed));
                     }
@@ -377,6 +405,43 @@ impl Client {
             Attachment::Ended(_decided) => Err(Failure::interrupted(Interruption::Protocol(
                 ProtocolViolation::CompletedBeforeAccepted,
             ))),
+        }
+    }
+
+    /// Opens a streaming call and waits for Ostrel to accept it, or answers how it ended before that. A
+    /// streaming call is sent once: it is never submitted again and never re-attached.
+    pub(crate) async fn open_streaming(&self, call: Call) -> Result<Opened, Failure> {
+        let header = call.header();
+        let first_item = header
+            .payload
+            .as_ref()
+            .map(|payload| u64::try_from(payload.len()).unwrap_or(u64::MAX));
+        let link = self
+            .gateway
+            .invoke_streaming(header)
+            .await
+            .map_err(|failed| Failure::interrupted(failed.before_accepted()))?;
+        let mut conversation = Conversation::streaming(link.frames, self.gateway.time().clone());
+        match conversation.read_streaming().await {
+            Ok(StreamRead::Accepted(call)) => Ok(Opened {
+                gateway: Arc::clone(&self.gateway),
+                conversation,
+                up: link.up,
+                call,
+                first_item,
+            }),
+            Ok(StreamRead::Final(Completion::Failed(failure))) => Err(failure),
+            Ok(StreamRead::Final(_ended)) => Err(Failure::interrupted(Interruption::Protocol(
+                ProtocolViolation::CompletedBeforeAccepted,
+            ))),
+            Ok(StreamRead::Item(_item)) => Err(before_accepted(ServerFrameKind::Item)),
+            Ok(StreamRead::Credits(_credits)) => Err(before_accepted(ServerFrameKind::Credits)),
+            Err(Ended::Broken(cause)) => {
+                Err(Failure::interrupted(Interruption::BeforeAccepted { cause }))
+            }
+            Err(Ended::Violated(violation)) => {
+                Err(Failure::interrupted(Interruption::Protocol(violation)))
+            }
         }
     }
 

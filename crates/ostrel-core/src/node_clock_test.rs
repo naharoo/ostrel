@@ -217,6 +217,68 @@ mod forced_refresh_of_a_process {
 }
 
 #[cfg(feature = "test-clock")]
+mod waiting_for_a_forced_refresh {
+    use super::*;
+
+    /// The most a test waits for a blocked thread to return, which only decides how long a failure takes.
+    const FAILURE_BOUND: Duration = Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn a_thread_that_waits_is_parked_until_every_clock_covered_the_request() {
+        let refreshes = Arc::new(Refreshes::new());
+        let remote = backend_clock();
+        let backend = FakeBackend::new(Arc::clone(&remote));
+        let clock = NodeClock::sync_with(Arc::clone(&refreshes), local_clock(), &backend)
+            .await
+            .unwrap();
+        let requested = refreshes.request();
+        let (done, mut covered_at) = tokio::sync::oneshot::channel();
+        let waiting = {
+            let refreshes = Arc::clone(&refreshes);
+            std::thread::spawn(move || {
+                refreshes.wait_refreshed(requested);
+                done.send(refreshes.refreshed())
+                    .expect("the test waits for the answer");
+            })
+        };
+
+        let began = std::time::Instant::now();
+        while refreshes.waiting() == 0 {
+            assert!(
+                covered_at.try_recv().is_err(),
+                "the wait returned before any clock covered the request"
+            );
+            assert!(
+                began.elapsed() < FAILURE_BOUND,
+                "the thread never parked on the request"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(refreshes.refreshed(), 0, "no clock followed yet");
+        let received = tokio::select! {
+            () = clock.follow(&backend, BACKEND_TIME_REFRESH_INTERVAL) => {
+                unreachable!("follow runs until it is dropped")
+            }
+            received = tokio::time::timeout(FAILURE_BOUND, &mut covered_at) => received,
+        };
+
+        let covered_at = received
+            .expect("the wait ended once the request was covered")
+            .expect("the waiting thread reported");
+        waiting.join().expect("the waiting thread did not panic");
+        assert_eq!(covered_at, requested);
+        assert_eq!(refreshes.waiting(), 0, "no thread is left parked");
+    }
+
+    #[test]
+    fn a_wait_for_a_request_that_was_covered_returns_at_once() {
+        let refreshes = Refreshes::new();
+
+        refreshes.wait_refreshed(0);
+    }
+}
+
+#[cfg(feature = "test-clock")]
 mod forced_refresh_of_every_clock_of_a_process {
     use super::*;
 

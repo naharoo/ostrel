@@ -1,9 +1,9 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use crate::time::Moment;
 use ostrel_proto::identifiers::{ContractPackage, GroupName, OpId, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
-use tokio::time::Instant;
 
 use super::*;
 use crate::responder::credits::{CapacityError, CreditsError};
@@ -654,7 +654,7 @@ fn the_handler_of_an_op_is_the_one_of_the_registration_that_serves_it() {
 #[test]
 fn every_registration_waits_for_its_handlers_as_long_as_its_own_drain_timeout() {
     let registrations = held_by_two_contracts();
-    let asked = Instant::now();
+    let asked = Moment::START;
 
     assert_eq!(
         registrations.drain_deadlines(asked),

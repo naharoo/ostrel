@@ -12,6 +12,7 @@ pub mod op_resolution;
 pub mod rejection;
 pub mod request_hash;
 pub mod request_payload;
+pub mod stream_opening;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,7 +21,9 @@ use std::time::Duration;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
-use ostrel_backend::types::{Admission, DedupRecordState, DedupSpec, NewCall, RevisionNumber};
+use ostrel_backend::types::{
+    Admission, DedupRecordState, DedupSpec, NewCall, RevisionNumber, StreamDirection,
+};
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Identity, TraceContext};
@@ -29,7 +32,7 @@ use ostrel_proto::ostrel::internal::v1::{
     CallMetadata, CallRecordInit, ForwardBlob, PolicySnapshot,
 };
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp};
-use ostrel_registry::op_policy::EffectiveOpPolicy;
+use ostrel_registry::op_policy::{EffectiveOpPolicy, EffectiveStream};
 use prost::Message as _;
 use prost_reflect::DynamicMessage;
 
@@ -50,7 +53,11 @@ use crate::admission::op_expressions::{
 use crate::admission::op_resolution::{ResolvedOp, check_listener_support, resolve_op};
 use crate::admission::rejection::{AdmissionError, Rejection};
 use crate::admission::request_hash::request_hash;
-use crate::admission::request_payload::validate_request;
+use crate::admission::request_payload::{ItemChecks, validate_first_item, validate_request};
+use crate::admission::stream_opening::{
+    OpeningFailed, StreamOpening, Window, first_item_limit, request_reader,
+};
+use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
@@ -62,6 +69,7 @@ use crate::quotas::definition::applicable_quotas;
 use crate::quotas::local::{LocalAdmitError, LocalQuotas};
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
+use crate::stream_items::{ItemJudge, ItemRules, Sender};
 use crate::supported_semantics::check_supported_semantics;
 
 /// A call as the edge hands it to the core.
@@ -80,6 +88,8 @@ pub struct AdmissionRequest {
     /// The node that admits the call.
     pub node_id: NodeId,
     pub trace: TraceContext,
+    /// Whether the caller lists the `streams` capability.
+    pub streams: StreamsCapability,
 }
 
 /// A call the Backend admitted.
@@ -106,6 +116,14 @@ pub struct AdmittedCall {
     /// Whether the call this admission created is unicast or a Broadcast with its collect rule. A caller that
     /// joined a call created nothing, and its attachment learns the kind of the call it joined by reading it.
     pub plan: DispatchPlan,
+    /// What the op's exchange pattern is, which says the directions a caller may send items on.
+    pub exchange_pattern: ExchangePattern,
+    /// What the channel the caller sends on was granted when the call was opened, which is what the caller
+    /// counts its credit from. None for a call whose pattern has no such channel and for one that joined a call.
+    pub up_window: Option<Window>,
+    /// The judge of the items the caller sends after the call is admitted, which counts the first item the header
+    /// carried. None for a call whose pattern has no such channel and for one that joined a call.
+    pub up_judge: Option<ItemJudge>,
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -213,7 +231,8 @@ impl<'a> AdmissionPipeline<'a> {
     pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
         let started = self.clock.local_now();
         let mut resolved = None;
-        let answered = Box::pin(self.admit_call(&request, &mut resolved)).await;
+        let mut opening = None;
+        let answered = Box::pin(self.admit_call(&request, &mut resolved, &mut opening)).await;
         let took = self.since(started);
         let admitted = match answered {
             Ok(admitted) => admitted,
@@ -229,6 +248,14 @@ impl<'a> AdmissionPipeline<'a> {
             }
         }
         if !admitted.attached {
+            if let Some(opening) = opening {
+                self.open_streams(&opening, admitted.call_id).await?;
+                if opening.appends_a_first_item()
+                    && let Some(metrics) = &self.metrics
+                {
+                    metrics.stream_item_appended(&admitted.op, StreamDirection::Up);
+                }
+            }
             self.dispatch(&admitted).await;
         }
         Ok(admitted)
@@ -289,6 +316,26 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
+    /// Opens the channels of the streaming call the Backend admitted. A call whose channels are not open is
+    /// never dispatched by this node; the call itself stays admitted, and its caller is told, as for any
+    /// admission the Backend did not confirm, that it may exist.
+    async fn open_streams(
+        &self,
+        opening: &StreamOpening,
+        call_id: CallId,
+    ) -> Result<(), AdmissionError> {
+        let Err(error) = opening.open(self.backend, call_id).await else {
+            return Ok(());
+        };
+        tracing::error!(%call_id, %error, "the channels of an admitted streaming call were not opened");
+        Err(match error {
+            OpeningFailed::Backend(_unconfirmed) => AdmissionError::BackendAmbiguous { call_id },
+            OpeningFailed::FirstItemRefused(_refused) => {
+                AdmissionError::BackendContradicted { call_id }
+            }
+        })
+    }
+
     /// Dispatches the call the Backend admitted, as the reaper of its `Dispatch` watchdog does for a call whose
     /// node did not. A dispatch that fails leaves the call admitted and its watchdog entry in place, so the
     /// caller is still accepted and a reaper on any node finishes the dispatch.
@@ -323,6 +370,7 @@ impl<'a> AdmissionPipeline<'a> {
         &self,
         request: &AdmissionRequest,
         resolved: &mut Option<OpLabels>,
+        opening: &mut Option<StreamOpening>,
     ) -> Result<AdmittedCall, AdmissionError> {
         let admitted_at = self
             .clock
@@ -339,13 +387,10 @@ impl<'a> AdmissionPipeline<'a> {
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
         *resolved = Some(OpLabels::of(&op));
         check_listener_support(&op, &request.listener)?;
-        check_supported_semantics(&op.policy, op.exchange_pattern).map_err(Rejection::from)?;
-        let payload = validate_request(
-            &op.request_schema,
-            request.type_name.as_deref(),
-            request.payload.as_deref(),
-            op.policy.max_request_bytes.value,
-        )?;
+        require_streams(request.streams, Party::Caller, op.exchange_pattern)
+            .map_err(Rejection::from)?;
+        check_supported_semantics(&op.policy).map_err(Rejection::from)?;
+        let payload = checked_payload(&op, request, self.cel)?;
         let metadata =
             validate_metadata(&request.metadata, &self.metadata).map_err(Rejection::from)?;
         let context = CallContext {
@@ -367,11 +412,15 @@ impl<'a> AdmissionPipeline<'a> {
         let quotas = applicable_quotas(&op.id, &policy, &self.cluster_quotas)
             .map_err(Rejection::QuotaDefinition)?;
         let quotas = resolve_quotas(&quotas, &context, self.cel)?;
-        let group_limits = GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
-            .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
+        let group_limits = group_limits_of(&snapshot)?;
+        *opening = StreamOpening::of(
+            op.exchange_pattern,
+            &policy.stream,
+            &request.options,
+            request.payload.as_deref(),
+        );
         let call_id = CallId::generate();
-        let plan = DispatchPlan::of_snapshot(call_id, &snapshot)
-            .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))?;
+        let plan = plan_of(call_id, &snapshot)?;
         let mut new_call = self.new_call(
             request,
             &op,
@@ -385,7 +434,6 @@ impl<'a> AdmissionPipeline<'a> {
             claim.as_ref(),
         );
         new_call.quotas = exact_checks(&quotas);
-        let until_deadline = self.time_left_until(deadline)?;
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
         let answer = match admit_through(
@@ -393,7 +441,7 @@ impl<'a> AdmissionPipeline<'a> {
             self.clock.local(),
             &new_call,
             budget,
-            until_deadline,
+            self.time_left_until(deadline)?,
         )
         .await
         {
@@ -417,6 +465,9 @@ impl<'a> AdmissionPipeline<'a> {
             selection,
             group_limits,
             plan,
+            exchange_pattern: op.exchange_pattern,
+            up_window: opening.as_ref().and_then(StreamOpening::up_window),
+            up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
         };
         self.told_of_the_joined_call(admitted, waits_on, &op).await
     }
@@ -627,7 +678,7 @@ impl<'a> AdmissionPipeline<'a> {
             user_subject: String::new(),
             user_issuer: String::new(),
             idempotency_key: claim.map_or_else(String::new, |claim| claim.key.as_str().to_owned()),
-            request: request.payload.clone().unwrap_or_default(),
+            request: carried_request(op.exchange_pattern, request),
             forward: forward.encode_to_vec(),
             metadata: metadata.encode_to_vec(),
             trace: Some(request.trace.clone()),
@@ -639,6 +690,7 @@ impl<'a> AdmissionPipeline<'a> {
             pinned_group: selection
                 .pinned_group()
                 .map_or_else(String::new, GroupName::to_string),
+            first_item_carried: carries_first_item(op.exchange_pattern, request),
         };
         NewCall {
             call_id,
@@ -703,6 +755,103 @@ fn call_key(
     key_of_call(source, request, tightened.idempotency_key.as_deref())
         .and_then(|key| require_key(op.policy.delivery.value, source, key))
         .map_err(Rejection::IdempotencyKey)
+}
+
+/// The payload of the header as the call's pattern reads it: the request of a call whose caller sends none
+/// of the items, and item 1 of what it sends otherwise.
+fn checked_payload(
+    op: &ResolvedOp,
+    request: &AdmissionRequest,
+    cel: &CelCompiler,
+) -> Result<DynamicMessage, Rejection> {
+    match op.exchange_pattern {
+        ExchangePattern::StreamRequest | ExchangePattern::Channel => {
+            if request.payload.is_none()
+                && let Some(read_by) = request_reader(&op.policy, cel)
+            {
+                return Err(Rejection::FirstItemRequired { read_by });
+            }
+            validate_first_item(
+                &op.request_schema,
+                request.type_name.as_deref(),
+                request.payload.as_deref(),
+                first_item_limit(&op.policy.stream),
+                item_checks(&op.policy.stream),
+            )
+        }
+        ExchangePattern::Unspecified
+        | ExchangePattern::RequestResponse
+        | ExchangePattern::RequestStream => validate_request(
+            &op.request_schema,
+            request.type_name.as_deref(),
+            request.payload.as_deref(),
+            op.policy.max_request_bytes.value,
+        ),
+    }
+}
+
+/// The judge of the items a caller sends after admission: none for a call that joined another or has no `up`
+/// channel; the first item the header carried is counted already.
+fn up_judge_of(op: &ResolvedOp, request: &AdmissionRequest, attached: bool) -> Option<ItemJudge> {
+    if attached
+        || !matches!(
+            op.exchange_pattern,
+            ExchangePattern::StreamRequest | ExchangePattern::Channel
+        )
+    {
+        return None;
+    }
+    let stream = &op.policy.stream;
+    Some(ItemJudge::new(
+        ItemRules {
+            max_item_bytes: stream.max_item_bytes.value.bytes(),
+            max_items: stream.max_items.value.filter(|limit| *limit > 0),
+            validate: stream.validate_items.value,
+            schema: op.request_schema.clone(),
+        },
+        Sender::Caller,
+        u64::from(carries_first_item(op.exchange_pattern, request)),
+    ))
+}
+
+/// The limits of how many attempts each group may run at once, from the policy snapshot.
+fn group_limits_of(snapshot: &PolicySnapshot) -> Result<GroupLimits, Rejection> {
+    GroupLimits::parse(snapshot.group_max_in_flight.as_ref())
+        .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))
+}
+
+/// Whether the header of the call carries item 1 of `up`, which only a caller that sends items has.
+fn carries_first_item(exchange_pattern: ExchangePattern, request: &AdmissionRequest) -> bool {
+    matches!(
+        exchange_pattern,
+        ExchangePattern::StreamRequest | ExchangePattern::Channel
+    ) && request.payload.is_some()
+}
+
+/// How the call dispatches, as its policy snapshot says.
+fn plan_of(call_id: CallId, snapshot: &PolicySnapshot) -> Result<DispatchPlan, Rejection> {
+    DispatchPlan::of_snapshot(call_id, snapshot)
+        .map_err(|error| Rejection::AdmissionInvalid(error.to_string()))
+}
+
+/// How much of its rules the first item of a call is checked for: what its op says of validating items.
+fn item_checks(stream: &EffectiveStream) -> ItemChecks {
+    if stream.validate_items.value {
+        ItemChecks::Validated
+    } else {
+        ItemChecks::Decodes
+    }
+}
+
+/// The request a call's record keeps: the payload of the header where it is the request, and nothing where it
+/// is item 1 of a channel, which the call keeps there.
+fn carried_request(exchange_pattern: ExchangePattern, request: &AdmissionRequest) -> Vec<u8> {
+    match exchange_pattern {
+        ExchangePattern::StreamRequest | ExchangePattern::Channel => Vec::new(),
+        ExchangePattern::Unspecified
+        | ExchangePattern::RequestResponse
+        | ExchangePattern::RequestStream => request.payload.clone().unwrap_or_default(),
+    }
 }
 
 /// The deadline of a call admitted at `admitted_at` with the effective timeout.

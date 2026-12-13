@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ostrel_proto::ostrel::gateway::v1::gateway_server::{Gateway, GatewayServer};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallStatus, CancelResponse, InvokeServerFrame, Outcome, SessionClientFrame, SessionServerFrame,
-    Welcome, cancel_request, invoke_server_frame, session_client_frame, session_server_frame,
+    CallStatus, CancelResponse, InvokeServerFrame, Item, Outcome, SessionClientFrame,
+    SessionServerFrame, Welcome, cancel_request, invoke_server_frame, session_client_frame,
+    session_server_frame,
 };
 use tokio::net::TcpListener;
-use tokio::sync::mpsc::{Receiver, Sender};
+use tokio::sync::mpsc::{Receiver, Sender, unbounded_channel};
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status, Streaming};
@@ -66,6 +67,9 @@ struct FakeNode {
     detached: Sender<()>,
     cancels: Cancels,
     refusing_invoke: Option<tonic::Code>,
+    written_after_the_header:
+        Option<tokio::sync::mpsc::UnboundedSender<invoke_client_frame::Frame>>,
+    ending_session_with: Option<(Status, Mutex<Option<tokio::sync::oneshot::Receiver<()>>>)>,
 }
 
 impl FakeNode {
@@ -82,6 +86,8 @@ impl FakeNode {
                 detached: reports,
                 cancels,
                 refusing_invoke: None,
+                written_after_the_header: None,
+                ending_session_with: None,
             },
             reported,
         )
@@ -92,6 +98,14 @@ impl FakeNode {
         let (mut node, _detaches) = Self::new();
         node.refusing_invoke = Some(code);
         node
+    }
+
+    /// A node that ends its `Session` with `status` after its `Welcome`, once the returned sender is used.
+    fn ending_a_session_with(status: Status) -> (Self, tokio::sync::oneshot::Sender<()>) {
+        let (mut node, _detaches) = Self::new();
+        let (release, released) = tokio::sync::oneshot::channel();
+        node.ending_session_with = Some((status, Mutex::new(Some(released))));
+        (node, release)
     }
 
     fn remember(&self, received: Received) {
@@ -162,8 +176,9 @@ impl Gateway for FakeNode {
             return Err(Status::new(code, "the node answered this status"));
         }
         let detached = self.detached.clone();
+        let written = self.written_after_the_header.clone();
         let (closed, open_until_detached) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move { watch_for_a_detach(frames, detached, closed).await });
+        tokio::spawn(async move { watch_for_a_detach(frames, detached, written, closed).await });
         Ok(Response::new(Box::pin(
             answering(vec![accepted_frame(), responded(b"the response")])
                 .open_until(open_until_detached),
@@ -232,15 +247,25 @@ impl Gateway for FakeNode {
             received.hello_protocol = hello.protocol;
         }
         self.remember(received);
-        Ok(Response::new(Box::pin(AnsweringSession(
-            [SessionServerFrame {
+        Ok(Response::new(Box::pin(AnsweringSession {
+            frames: [SessionServerFrame {
                 frame: Some(session_server_frame::Frame::Welcome(Welcome {
                     session_id: "session-1".to_owned(),
                     ..Welcome::default()
                 })),
             }]
             .into(),
-        ))))
+            then: self.ending_session_with.as_ref().map(|(status, released)| {
+                (
+                    status.clone(),
+                    released
+                        .lock()
+                        .expect("the test's own gate")
+                        .take()
+                        .expect("one session is opened"),
+                )
+            }),
+        })))
     }
 }
 
@@ -261,13 +286,28 @@ fn answering(frames: Vec<invoke_server_frame::Frame>) -> Answering {
     }
 }
 
-struct AnsweringSession(VecDeque<SessionServerFrame>);
+struct AnsweringSession {
+    frames: VecDeque<SessionServerFrame>,
+    then: Option<(Status, tokio::sync::oneshot::Receiver<()>)>,
+}
 
 impl Stream for AnsweringSession {
     type Item = Result<SessionServerFrame, Status>;
 
-    fn poll_next(self: Pin<&mut Self>, _context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        Poll::Ready(self.get_mut().0.pop_front().map(Ok))
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let answering = self.get_mut();
+        if let Some(frame) = answering.frames.pop_front() {
+            return Poll::Ready(Some(Ok(frame)));
+        }
+        let Some((_status, released)) = answering.then.as_mut() else {
+            return Poll::Ready(None);
+        };
+        match Pin::new(released).poll(context) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(_released_or_gone) => {
+                Poll::Ready(answering.then.take().map(|(status, _gate)| Err(status)))
+            }
+        }
     }
 }
 
@@ -304,9 +344,13 @@ impl Stream for Answering {
 async fn watch_for_a_detach(
     mut frames: Streaming<InvokeClientFrame>,
     detached: Sender<()>,
+    written: Option<tokio::sync::mpsc::UnboundedSender<invoke_client_frame::Frame>>,
     closed: tokio::sync::oneshot::Sender<()>,
 ) {
     while let Ok(Some(frame)) = frames.message().await {
+        if let (Some(written), Some(frame)) = (&written, frame.frame.clone()) {
+            let _reported = written.send(frame);
+        }
         if matches!(frame.frame, Some(invoke_client_frame::Frame::Detach(_))) {
             let _reported = detached.send(()).await;
             break;
@@ -352,7 +396,7 @@ async fn connected(address: SocketAddr) -> GatewayRpcs {
     Connection::to(&endpoint, None)
         .await
         .expect("a lazy connection needs no node yet")
-        .rpcs()
+        .rpcs(&Time::runtime())
 }
 
 /// An address that refuses every connection for as long as the returned socket lives: it is bound, so no
@@ -510,10 +554,57 @@ async fn a_session_carries_the_responder_s_hello_the_token_and_the_capabilities_
             method: "Session".to_owned(),
             authorization: "Bearer at-1".to_owned(),
             sdk: format!("{SDK_NAME}/{SDK_VERSION}"),
-            capabilities: "drain_ack,progress,resume".to_owned(),
+            capabilities: "drain_ack,progress,resume,streams".to_owned(),
             hello_sdk: SDK_NAME.to_owned(),
             hello_protocol: "ostrel.gateway.v1".to_owned(),
             ..Received::default()
+        }
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_the_node_ended_with_a_status_is_told_by_the_node_once_the_write_half_closed() {
+    let status = Status::failed_precondition("the node ended this session");
+    let (node, release) = FakeNode::ending_a_session_with(status);
+    let (_received, address) = served(node).await;
+    let rpcs = connected(address).await;
+    let mut session = (rpcs.session)(crate::responder::frames::hello(None), token())
+        .await
+        .expect("the node accepts the session");
+
+    let welcome = crate::test_support::within_real_time(
+        "the Welcome",
+        std::future::poll_fn(|context| session.incoming.as_mut().poll_next(context)),
+    )
+    .await
+    .expect("the node answers")
+    .expect("with a frame");
+    assert_eq!(
+        welcome.frame,
+        Some(session_server_frame::Frame::Welcome(Welcome {
+            session_id: "session-1".to_owned(),
+            ..Welcome::default()
+        }))
+    );
+    assert_eq!(
+        crate::responder::session::told_by_the_node(&mut session.incoming),
+        crate::responder::session::Broken::Closed,
+        "a node that has not ended the session has told nothing"
+    );
+    assert!(!session.outgoing.is_closed());
+
+    release.send(()).expect("the node still holds the gate");
+    crate::test_support::within_real_time(
+        "the write half of the session to close",
+        session.outgoing.closed(),
+    )
+    .await;
+
+    assert_eq!(
+        crate::responder::session::told_by_the_node(&mut session.incoming),
+        crate::responder::session::Broken::Rpc {
+            code: RpcCode::FailedPrecondition,
+            message: "the node ended this session".to_owned()
         }
     );
 }
@@ -633,6 +724,48 @@ async fn an_invoke_that_could_not_connect_proves_the_request_was_never_written_o
             "{link:?}: a refused connection is one no byte of the request reached: {refused:?}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_invoke_of_a_streaming_call_lists_only_streams_and_carries_the_frames_the_caller_writes_after_its_header()
+ {
+    let (mut node, _detaches) = FakeNode::new();
+    let (written, mut after_the_header) = unbounded_channel();
+    node.written_after_the_header = Some(written);
+    let (received, address) = served(node).await;
+    let rpcs = connected(address).await;
+
+    let link = (rpcs.stream)(
+        Call::opening(OP.parse().expect("an op id"))
+            .first_item(b"first".to_vec())
+            .header(),
+        token(),
+    )
+    .await
+    .expect("the node answers");
+    link.up
+        .send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Item(Item {
+                seq: 2,
+                payload: b"second".to_vec(),
+            })),
+        })
+        .expect("the stream is open");
+
+    let asked = one(&received);
+    assert_eq!(asked.method, "Invoke");
+    assert_eq!(asked.capabilities, "streams");
+    assert_eq!(asked.authorization, format!("Bearer {TOKEN}"));
+    assert_eq!(asked.sdk, format!("ostrel-rust/{SDK_VERSION}"));
+    assert_eq!(asked.payload, b"first".to_vec());
+    let next = tokio::time::timeout(NODE_PATIENCE, after_the_header.recv()).await;
+    assert_eq!(
+        next,
+        Ok(Some(invoke_client_frame::Frame::Item(Item {
+            seq: 2,
+            payload: b"second".to_vec()
+        })))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -907,9 +1040,9 @@ async fn client_of(address: SocketAddr) -> Client {
     };
     Client::over(Arc::new(crate::gateway::Gateway::new(
         connected(address).await,
-        ClientTokens::new(credentials, tokens),
+        ClientTokens::new(credentials, tokens, &Time::runtime()),
         crate::backoff::ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
-        Arc::new(std::time::SystemTime::now),
+        Time::runtime(),
     )))
 }
 
@@ -1375,4 +1508,51 @@ async fn the_second_sending_on_a_fresh_connection_carries_the_headers_of_the_fir
         ]
     );
     assert_eq!(identity(&sent[1]), identity(&sent[0]));
+}
+
+mod on_a_time_source {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::manual_time::{ManualTime, poll_now};
+    use crate::time::{Moment, waits};
+
+    #[tokio::test]
+    async fn a_token_endpoint_that_never_answers_is_given_up_on_when_the_source_reaches_the_request_bound()
+     {
+        let silent = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the test's own port");
+        let endpoint: Endpoint = format!(
+            "http://{}/oauth2/token",
+            silent.local_addr().expect("a port")
+        )
+        .parse()
+        .expect("the test's own endpoint");
+        let manual = ManualTime::new();
+        let source = token_source_on(&endpoint, manual.time());
+        let mut asking = pin!((source.ask)(grant()));
+        manual
+            .driven_until_asleep(&mut asking, waits::TOKEN_REQUEST, 1)
+            .await;
+        assert_eq!(
+            manual.due(waits::TOKEN_REQUEST),
+            vec![Moment::START + TOKEN_REQUEST_TIMEOUT]
+        );
+
+        manual.advance(TOKEN_REQUEST_TIMEOUT.saturating_sub(Duration::from_nanos(1)));
+        assert!(poll_now(&mut asking).is_pending());
+        manual.advance(Duration::from_nanos(1));
+
+        let Poll::Ready(Err(error)) = poll_now(&mut asking) else {
+            panic!("the request was not given up on");
+        };
+        assert!(error.is_transient(), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "the token endpoint cannot be reached: the request was not answered in time"
+        );
+        drop(silent);
+    }
 }

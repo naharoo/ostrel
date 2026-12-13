@@ -278,6 +278,7 @@ service Orders {
   rpc Create(CreateOrder) returns (Order) { option (ostrel.op) = { errors: ["acme.orders.v1.OutOfStock"] }; }
   rpc Lookup(CreateOrder) returns (Order);
   rpc Watch(CreateOrder) returns (stream Order);
+  rpc Encrypted(CreateOrder) returns (Order) { option (ostrel.op) = { encrypt_payloads: true }; }
   rpc Slow(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m" }; }
   rpc Patient(CreateOrder) returns (Order) { option (ostrel.op) = { wait_for_responder: "5s" }; }
   rpc Reporting(CreateOrder) returns (Order) { option (ostrel.op) = { progress_interval: "5s" }; }
@@ -343,6 +344,22 @@ pub(crate) fn op(text: &str) -> OpId {
     text.parse().expect("test OpId is valid")
 }
 
+/// A trimmed copy of protovalidate's `buf/validate/validate.proto`, with only the string length rules, that
+/// keeps its names and numbers so that a test contract can state a rule.
+const VALIDATE_FILE: &str = "buf/validate/validate.proto";
+const VALIDATE_PROTO: &str = r#"
+syntax = "proto2";
+package buf.validate;
+import "google/protobuf/descriptor.proto";
+extend google.protobuf.FieldOptions { optional FieldRules field = 1159; }
+message FieldRules {
+  oneof type { StringRules string = 14; }
+}
+message StringRules {
+  optional uint64 min_len = 2;
+}
+"#;
+
 struct InlineFiles(Vec<(String, String)>);
 
 impl FileResolver for InlineFiles {
@@ -362,10 +379,10 @@ fn orders_descriptor_set(
     body: &str,
 ) -> ostrel_proto::canonical_descriptor_set::CanonicalDescriptorSet {
     let mut resolver = ChainFileResolver::new();
-    resolver.add(InlineFiles(vec![(
-        ORDERS_FILE.to_owned(),
-        format!("{ORDERS_HEADER}{body}"),
-    )]));
+    resolver.add(InlineFiles(vec![
+        (ORDERS_FILE.to_owned(), format!("{ORDERS_HEADER}{body}")),
+        (VALIDATE_FILE.to_owned(), VALIDATE_PROTO.to_owned()),
+    ]));
     resolver.add(
         DescriptorSetFileResolver::decode(FILE_DESCRIPTOR_SET)
             .expect("Ostrel's descriptor set decodes"),
@@ -602,6 +619,21 @@ pub(crate) fn authz_defaults_serving_every_client() -> AuthzDefaultRules {
     AuthzDefaultRules::compile(&cel_compiler(), &authz).expect("test authz defaults compile")
 }
 
+/// How long a stream of the test fixtures may take no item.
+pub(crate) const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn streaming_policy(policy: &mut PolicySnapshot) {
+    policy.stream = Some(policy_snapshot::Stream {
+        window_items: 4,
+        window_bytes: 64,
+        max_item_bytes: 16,
+        max_items: None,
+        idle_timeout_ms: u64::try_from(IDLE_TIMEOUT.as_millis())
+            .expect("the idle timeout of a test is a few seconds"),
+        validate_items: true,
+    });
+}
+
 /// The settings of a test call that the lifecycle after its admission reads from its record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CallSettings {
@@ -715,6 +747,22 @@ impl CallFixture {
     ) -> Self {
         let fixture = Self::new_with(settings, tweak).await;
         fixture.enqueue().await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// A call of a channel op that no responder claimed yet, whose stream idles out after `IDLE_TIMEOUT`.
+    pub(crate) async fn admitted_stream(settings: CallSettings) -> Self {
+        let fixture = Self::built(settings, ExchangePattern::Channel, streaming_policy).await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
+    /// A call of a channel op whose attempt a responder claimed and still holds.
+    pub(crate) async fn running_stream(settings: CallSettings) -> Self {
+        let fixture = Self::built(settings, ExchangePattern::Channel, streaming_policy).await;
+        fixture.enqueue().await;
+        fixture.claim("claim-1").await;
         fixture.backend.take_calls();
         fixture
     }
@@ -916,6 +964,14 @@ impl CallFixture {
     }
 
     async fn new_with(settings: CallSettings, tweak: impl FnOnce(&mut PolicySnapshot)) -> Self {
+        Self::built(settings, ExchangePattern::RequestResponse, tweak).await
+    }
+
+    async fn built(
+        settings: CallSettings,
+        pattern: ExchangePattern,
+        tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
         backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
@@ -938,6 +994,7 @@ impl CallFixture {
             .await
             .expect("the test registration is accepted");
         let mut call = new_call(settings, clock.now());
+        call.record.exchange_pattern = pattern.into();
         if let Some(policy) = call.record.policy.as_mut() {
             tweak(policy);
         }

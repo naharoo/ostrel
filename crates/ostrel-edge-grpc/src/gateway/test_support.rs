@@ -26,16 +26,20 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::{
     CallMove, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
 };
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendError, Capacity, ClaimContinuation, GivenUpClaim,
-    HandFedWakes, Invocation, InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered,
+    AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity,
+    ClaimContinuation, ClaimOutcome, Claimed, GivenUpClaim, HandFedWakes, Invocation,
+    InvocationStream, InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered,
     RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance,
-    ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    SpanId, Unauthenticated,
+    ResponderSessions, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
+    SessionTerms, SessionToken, SpanId, StreamUnreadable, Unauthenticated, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
+use ostrel_core::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
+use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
 };
@@ -58,14 +62,16 @@ use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_f
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
-    AuthenticateSession, ClaimInvocations, CompleteAttempt, DeclareInvocationTypes,
-    Deregister as DeregisterUseCase, DrawReportId, NameInstance, RebindAttempts,
-    Register as RegisterUseCase, RenewRegistrations, RenewSessionToken, ReopenQueueWatch,
-    ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
+    AskForClaim, AskForHeartbeat, AuthenticateSession, BeginClaim, BeginHeartbeat, BookResult,
+    DeclareInvocationStream, DeclareInvocationTypes, Deregister as DeregisterUseCase, DrawReportId,
+    FinishClaim, NameInstance, RecordResult, Register as RegisterUseCase, RenewSessionToken,
+    ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
+    TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
-    AttachToCall, CallUseCases, LookUpAfterCancel, PollAttachmentWithProgress,
-    RequestCancelOnListener, WatchCall,
+    AppendEnd, AppendItem, AttachToCall, CallUseCases, CountStreamItem, EndStreamViolating,
+    GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel, PollAttachmentWithProgress,
+    ReadStream, RequestCancelOnListener, TellCredits, WatchCall,
 };
 use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
@@ -227,6 +233,9 @@ pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
         deprecated: false,
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
+        exchange_pattern: ExchangePattern::RequestResponse,
+        up_window: None,
+        up_judge: None,
     }
 }
 
@@ -418,6 +427,10 @@ pub(crate) fn ok_outcome() -> Outcome {
     }
 }
 
+/// A call whose streams the fake node cannot read.
+#[derive(Debug, Clone, Copy)]
+struct StreamRefusal;
+
 /// What the fake use cases answer, in the order they are asked.
 #[derive(Default)]
 struct Programmed {
@@ -446,10 +459,29 @@ struct Programmed {
     claims_stopped_at: VecDeque<Option<ClaimContinuation>>,
     completions: VecDeque<Result<(), ResultRefused>>,
     type_names: BTreeMap<OpId, InvocationTypes>,
+    /// What the node tells of the streams of a claimed call; a call it was told nothing of has none.
+    streams: BTreeMap<CallId, Result<InvocationStream, StreamRefusal>>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
     claim_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// Claims the fake answers as the core does for a registration the Session no longer holds, which the
+    /// booking of the answer refuses, in step with the claims asked.
+    refused_claims: VecDeque<UnknownRegistration>,
+    completion_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// What the next writes into a channel answer, in order; a write past them is taken.
+    write_answers: VecDeque<Result<(), WriteRefused>>,
+    write_gate: Option<Arc<tokio::sync::Semaphore>>,
+    read_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// The grants the next credit grants come back holding, as the total they kept; a grant past them gives back
+    /// the grants it was given.
+    grants_after: VecDeque<ChannelGrants>,
+    /// What the next reads of a channel find, in order; a read past them finds nothing.
+    reads: VecDeque<Result<Batch, ReadFailed>>,
+    /// What the next reads of a grant find, in order; a read past them finds nothing to tell.
+    tells: VecDeque<Result<Forward, ReadFailed>>,
+    heartbeat_gate: Option<Arc<tokio::sync::Semaphore>>,
+    completion_panics: usize,
     /// The registrations that get a queue watch when the node accepts them, with the group and op it watches.
     watched: BTreeMap<RegId, (GroupName, OpId)>,
     /// Those whose reopen is answered with the feed the node's wakes give, unless an answer was programmed.
@@ -476,6 +508,9 @@ pub(crate) struct Asked {
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) looked_up_after_cancel: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
+    pub(crate) interrupted: Vec<CallId>,
+    pub(crate) ended_violating: Vec<(CallId, Outcome)>,
+    pub(crate) counted: Vec<(OpId, ItemDirection)>,
     /// The party, the name of the listener, the op, the key and the reason of each cancel by key.
     pub(crate) cancelled_by_key: Vec<(Caller, String, OpId, String, CancelReason)>,
     /// The listener each attach, look-up and standalone cancel by call id was asked for, in order.
@@ -486,7 +521,11 @@ pub(crate) struct Asked {
     pub(crate) named: usize,
     pub(crate) token_renewals: Vec<String>,
     pub(crate) registered: Vec<RegistrationRequest>,
+    /// What the Session the node registered through listed of `streams`, at each registration, in order.
+    pub(crate) registered_streams: Vec<StreamsCapability>,
     pub(crate) resumed: Vec<ResumeRequest>,
+    /// What the Session the node resumed listed of `streams`, at each resume, in order.
+    pub(crate) resumed_streams: Vec<StreamsCapability>,
     pub(crate) deregistered: Vec<RegId>,
     pub(crate) renewed: usize,
     /// The credits each registration of the Session advertised at each renewal, in order.
@@ -500,9 +539,40 @@ pub(crate) struct Asked {
     pub(crate) claims: Vec<(RegId, Option<PendingClaim>)>,
     /// The op and revision of each invocation the node was asked the types of, in order.
     pub(crate) typed: Vec<(OpId, RevisionNumber)>,
+    /// The call of each invocation the node was asked the streams of, in order.
+    pub(crate) streamed: Vec<CallId>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
+    /// The attempts whose recorded result was booked in the Session, in order.
+    pub(crate) booked_results: Vec<AttemptRef>,
     pub(crate) stopped: Vec<AttemptRef>,
     pub(crate) watched: Vec<CallId>,
+    /// What the node was asked to write into the channels of a call, in the order it was asked.
+    pub(crate) written: Vec<ChannelWrite>,
+    /// How many writes were begun while another was still unanswered.
+    pub(crate) overlapped_writes: usize,
+    /// The reader of each read of a channel the node was asked for, in order.
+    pub(crate) read: Vec<ChannelReader>,
+    /// The forwarder of each read of a grant the node was asked for, in order.
+    pub(crate) told: Vec<CreditForwarder>,
+}
+
+/// One write the caller's conversation asked the node for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ChannelWrite {
+    Item {
+        channel: ChannelWriter,
+        seq: u64,
+        payload: Vec<u8>,
+    },
+    End {
+        channel: ChannelWriter,
+        seq: u64,
+    },
+    Grant {
+        grants: ChannelGrants,
+        items: u32,
+        bytes: u64,
+    },
 }
 
 /// A node whose use cases answer what a test programmed and remember what they were asked.
@@ -554,6 +624,7 @@ pub(crate) struct FakeNode {
     claim_interval: Duration,
     waits: Waits,
     first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
+    writes_in_flight: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Default for FakeNode {
@@ -572,6 +643,7 @@ impl Default for FakeNode {
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
             waits: Waits::on_runtime(),
             first_reading: Arc::default(),
+            writes_in_flight: Arc::default(),
         }
     }
 }
@@ -768,6 +840,30 @@ impl FakeNode {
         }
     }
 
+    /// Resolves once the Session has asked for the recording of `count` results in all.
+    pub(crate) async fn until_completions(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().completed.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the Session asked for {count} recordings of a result, but for only {}",
+                self.asked().completed.len()
+            );
+        }
+    }
+
     /// Resolves once a reopen gave `reg_id` the feed of the node's wakes.
     pub(crate) async fn until_fed(&self, reg_id: RegId) {
         let waiting = async {
@@ -832,6 +928,157 @@ impl FakeNode {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         self.programmed().claim_gate = Some(Arc::clone(&gate));
         ClaimGate(gate)
+    }
+
+    /// Every recording of a result is held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_completions(&self) -> CompletionGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().completion_gate = Some(Arc::clone(&gate));
+        CompletionGate(gate)
+    }
+
+    /// The next write into a channel is refused with `refused`, after the writes programmed before it.
+    pub(crate) fn will_refuse_a_write(&self, refused: WriteRefused) -> &Self {
+        self.programmed().write_answers.push_back(Err(refused));
+        self
+    }
+
+    /// The next grant of credits comes back holding `kept`, which the next grant of the same stream must be given.
+    pub(crate) fn will_keep_grants(&self, kept: ChannelGrants) -> &Self {
+        self.programmed().grants_after.push_back(kept);
+        self
+    }
+
+    /// Every read of a channel is held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_reads(&self) -> ReadGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().read_gate = Some(Arc::clone(&gate));
+        ReadGate(gate)
+    }
+
+    /// Every write into a channel is held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_writes(&self) -> WriteGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().write_gate = Some(Arc::clone(&gate));
+        WriteGate(gate)
+    }
+
+    /// The next read of a channel finds `batch`, after the reads programmed before it.
+    pub(crate) fn will_read(&self, batch: Batch) -> &Self {
+        self.programmed().reads.push_back(Ok(batch));
+        self
+    }
+
+    /// The next read of a channel fails, after the reads programmed before it.
+    pub(crate) fn will_fail_a_read(&self) -> &Self {
+        self.programmed()
+            .reads
+            .push_back(Err(ReadFailed::from(BackendError::Invalid {
+                detail: "the test's read failed".to_owned(),
+            })));
+        self
+    }
+
+    /// The next read of a grant finds `forward`, after the reads programmed before it.
+    pub(crate) fn will_tell(&self, forward: Forward) -> &Self {
+        self.programmed().tells.push_back(Ok(forward));
+        self
+    }
+
+    /// Resolves once the node has been asked for `count` reads of channels in all.
+    pub(crate) async fn until_reads(&self, count: usize) {
+        self.until_asked("reads of channels", count, |asked| asked.read.len())
+            .await;
+    }
+
+    /// Resolves once the node has been asked for `count` reads of grants in all.
+    pub(crate) async fn until_tells(&self, count: usize) {
+        self.until_asked("reads of grants", count, |asked| asked.told.len())
+            .await;
+    }
+
+    async fn until_asked(&self, what: &str, count: usize, counted: impl Fn(&Asked) -> usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if counted(&self.asked()) >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the node was asked for {count} {what}, but for only {}",
+                counted(&self.asked())
+            );
+        }
+    }
+
+    /// Resolves once the node has been asked for `count` writes into channels in all.
+    pub(crate) async fn until_writes(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().written.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the node was asked for {count} writes, but for only {:?}",
+                self.asked().written
+            );
+        }
+    }
+
+    /// Resolves once the node has been asked for `count` cancels of a call in all.
+    pub(crate) async fn until_cancels(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().cancelled.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the node was asked for {count} cancels, but for only {:?}",
+                self.asked().cancelled
+            );
+        }
+    }
+
+    /// Every heartbeat's questions to the Backend are held, once asked, until the returned gate lets one through.
+    pub(crate) fn will_hold_the_heartbeats(&self) -> HeartbeatGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().heartbeat_gate = Some(Arc::clone(&gate));
+        HeartbeatGate(gate)
+    }
+
+    /// The next `times` recordings of a result panic once asked, as a step of the Session that failed would.
+    pub(crate) fn will_panic_in_the_completions(&self, times: usize) -> &Self {
+        self.programmed().completion_panics = times;
+        self
     }
 
     /// Where the node's listener publishes the cancels of its attempts.
@@ -915,6 +1162,20 @@ impl FakeNode {
         self
     }
 
+    /// The node tells `stream` of the call `call_id`.
+    pub(crate) fn will_declare_stream(&self, call_id: CallId, stream: InvocationStream) -> &Self {
+        self.programmed().streams.insert(call_id, Ok(stream));
+        self
+    }
+
+    /// The node cannot read the streams of the call `call_id`.
+    pub(crate) fn will_not_read_the_streams_of(&self, call_id: CallId) -> &Self {
+        self.programmed()
+            .streams
+            .insert(call_id, Err(StreamRefusal));
+        self
+    }
+
     pub(crate) fn will_complete(&self, answer: Result<(), ResultRefused>) -> &Self {
         self.programmed().completions.push_back(answer);
         self
@@ -967,13 +1228,20 @@ impl FakeNode {
             register: self.registering(),
             resume: self.resuming(),
             deregister: self.deregistering(),
-            renew: self.renewing(),
-            rebind: self.rebinding(),
+            begin_heartbeat: self.beginning_heartbeats(),
+            ask_heartbeat: self.asking_for_heartbeats(),
+            finish_heartbeat: Arc::new(|session, begun, asked| {
+                ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
+            }),
             stopped: self.stopping(),
-            claim: self.claiming(),
+            begin_claim: self.beginning_claims(),
+            ask_claim: self.asking_for_claims(),
+            finish_claim: self.finishing_claims(),
             types: self.declaring_types(),
+            streams: self.declaring_streams(),
             time_left: self.telling_time_left(),
-            complete: self.completing(),
+            record_result: self.recording_results(),
+            book_result: self.booking_results(),
             reopen: self.reopening(),
             draw_report_id: Self::drawing_report_ids(),
         }
@@ -1049,6 +1317,9 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().registered.push(request);
+                node.asked()
+                    .registered_streams
+                    .push(session.registrations.streams());
                 let answer = node
                     .programmed()
                     .registers
@@ -1069,6 +1340,9 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().resumed.push(request);
+                node.asked()
+                    .resumed_streams
+                    .push(session.registrations.streams());
                 let answer = node
                     .programmed()
                     .resumes
@@ -1100,42 +1374,49 @@ impl FakeNode {
         })
     }
 
-    fn renewing(&self) -> RenewRegistrations {
+    fn beginning_heartbeats(&self) -> BeginHeartbeat {
         let node = self.clone();
-        Arc::new(move |session| {
-            let node = node.clone();
-            Box::pin(async move {
-                node.asked().renewed += 1;
-                node.asked().advertised.push(
-                    session
-                        .registrations
-                        .renewals()
-                        .into_iter()
-                        .map(|renewal| (renewal.reg_id, renewal.advertised_credits))
-                        .collect(),
-                );
-                let answer = node
-                    .programmed()
-                    .renewals
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(Vec::new()));
-                (session, answer)
-            })
+        Arc::new(move |session, attempts| {
+            node.asked().renewed += 1;
+            node.asked().advertised.push(
+                session
+                    .registrations
+                    .renewals()
+                    .into_iter()
+                    .map(|renewal| (renewal.reg_id, renewal.advertised_credits))
+                    .collect(),
+            );
+            node.asked().rebound.push(attempts.clone());
+            ResponderSessions::begin_heartbeat(
+                &session.instance,
+                &mut session.registrations,
+                &attempts,
+            )
         })
     }
 
-    fn rebinding(&self) -> RebindAttempts {
+    fn asking_for_heartbeats(&self) -> AskForHeartbeat {
         let node = self.clone();
-        Arc::new(move |session, attempts| {
+        Arc::new(move |begun| {
             let node = node.clone();
             Box::pin(async move {
-                node.asked().rebound.push(attempts);
-                let answer = node
-                    .programmed()
-                    .rebindings
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(Vec::new()));
-                (session, answer)
+                let gate = node.programmed().heartbeat_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
+                let mut programmed = node.programmed();
+                let asked = AskedHeartbeat {
+                    leases: programmed
+                        .renewals
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(Vec::new())),
+                    states: programmed
+                        .rebindings
+                        .pop_front()
+                        .unwrap_or_else(|| Ok(Vec::new())),
+                };
+                drop(programmed);
+                (begun, asked)
             })
         })
     }
@@ -1209,23 +1490,44 @@ impl FakeNode {
         })
     }
 
-    fn claiming(&self) -> ClaimInvocations {
+    fn beginning_claims(&self) -> BeginClaim {
         let node = self.clone();
-        Arc::new(move |mut session, reg_id| {
+        Arc::new(move |session, reg_id| {
+            let given_up = session
+                .registrations
+                .give_up_stale_claims(&session.instance.session_id, node.runtime_reading());
+            node.asked().given_up.extend(given_up);
+            session
+                .registrations
+                .claim_began(&reg_id)
+                .map_err(RegistrationError::from)?;
+            let pending = session
+                .registrations
+                .pending_claim(&session.instance.session_id, &reg_id)
+                .ok()
+                .flatten();
+            node.asked().claimed.push(reg_id);
+            node.asked_something.notify_waiters();
+            node.asked().claims.push((reg_id, pending.clone()));
+            if pending.is_none() {
+                session
+                    .registrations
+                    .claim_ended(&reg_id, ClaimOutcome::NotMade);
+            }
+            Ok(pending.map(|pending| BegunClaim {
+                reg_id,
+                session_id: session.instance.session_id.clone(),
+                pending,
+                began: node.runtime_reading(),
+            }))
+        })
+    }
+
+    fn asking_for_claims(&self) -> AskForClaim {
+        let node = self.clone();
+        Arc::new(move |begun| {
             let node = node.clone();
             Box::pin(async move {
-                let given_up = session
-                    .registrations
-                    .give_up_stale_claims(&session.instance.session_id, node.runtime_reading());
-                node.asked().given_up.extend(given_up);
-                let claim = session
-                    .registrations
-                    .pending_claim(&session.instance.session_id, &reg_id)
-                    .ok()
-                    .flatten();
-                node.asked().claimed.push(reg_id);
-                node.asked_something.notify_waiters();
-                node.asked().claims.push((reg_id, claim));
                 let gate = node.programmed().claim_gate.clone();
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
@@ -1240,8 +1542,38 @@ impl FakeNode {
                         programmed.claims_stopped_at.pop_front().flatten(),
                     )
                 };
-                claimed(session, reg_id, answer, stopped_at, node.runtime_reading())
+                let answered = match answer {
+                    Ok(invocations) => Ok(Claimed {
+                        invocations: invocations
+                            .into_iter()
+                            .take(usize::try_from(begun.pending.max.get()).unwrap_or(usize::MAX))
+                            .collect(),
+                        continuation: stopped_at,
+                        passed_over: false,
+                    }),
+                    Err(RegistrationError::Backend(error)) => Err(error),
+                    Err(RegistrationError::UnknownRegistration(unknown)) => {
+                        node.programmed().refused_claims.push_back(unknown);
+                        Ok(Claimed::default())
+                    }
+                    Err(refused @ RegistrationError::ClaimInFlight { .. }) => {
+                        panic!("the fake Backend does not answer {refused}")
+                    }
+                };
+                (begun, answered)
             })
+        })
+    }
+
+    /// What a claim books, which is the core's own rule: the fake only answers a claim the test said the core
+    /// refuses.
+    fn finishing_claims(&self) -> FinishClaim {
+        let node = self.clone();
+        Arc::new(move |session, begun, answered| {
+            if let Some(unknown) = node.programmed().refused_claims.pop_front() {
+                return Err(RegistrationError::UnknownRegistration(unknown));
+            }
+            ResponderSessions::finish_claim(&mut session.registrations, begun, answered)
         })
     }
 
@@ -1320,23 +1652,227 @@ impl FakeNode {
         })
     }
 
-    fn completing(&self) -> CompleteAttempt {
+    fn declaring_streams(&self) -> DeclareInvocationStream {
         let node = self.clone();
-        Arc::new(move |mut session, attempt, reported| {
+        Arc::new(move |claimed| {
+            let node = node.clone();
+            Box::pin(async move {
+                let call_id = claimed.attempt_ref.call_id;
+                node.asked().streamed.push(call_id);
+                match node.programmed().streams.get(&call_id) {
+                    None => Ok(None),
+                    Some(Ok(stream)) => Ok(Some(stream.clone())),
+                    Some(Err(StreamRefusal)) => Err(StreamUnreadable::CallMissing { call_id }),
+                }
+            })
+        })
+    }
+
+    fn booking_results(&self) -> BookResult {
+        let node = self.clone();
+        Arc::new(move |session, attempt, recorded| {
+            node.asked().booked_results.push(attempt.clone());
+            ResponderSessions::book_result(&mut session.registrations, attempt, recorded);
+        })
+    }
+
+    fn recording_results(&self) -> RecordResult {
+        let node = self.clone();
+        Arc::new(move |_session_id, attempt, reported| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().completed.push((attempt.clone(), reported));
-                let answer = node
-                    .programmed()
+                node.asked_something.notify_waiters();
+                let gate = node.programmed().completion_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
+                let panics = {
+                    let mut programmed = node.programmed();
+                    let panics = programmed.completion_panics > 0;
+                    programmed.completion_panics = programmed.completion_panics.saturating_sub(1);
+                    panics
+                };
+                assert!(!panics, "the fake's completion was told to panic");
+                node.programmed()
                     .completions
                     .pop_front()
-                    .expect("the test programmed a completion");
-                if answer.is_ok() {
-                    let _ended = session.registrations.ended(&attempt);
-                }
-                (session, answer)
+                    .expect("the test programmed a completion")
             })
         })
+    }
+
+    fn counting(&self) -> CountStreamItem {
+        let node = self.clone();
+        Arc::new(move |op, direction| {
+            node.asked().counted.push((op.clone(), direction));
+        })
+    }
+
+    fn ending_violating(&self) -> EndStreamViolating {
+        let node = self.clone();
+        Arc::new(move |call_id, outcome| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().ended_violating.push((call_id, outcome));
+                node.asked_something.notify_waiters();
+                Ok(())
+            })
+        })
+    }
+
+    /// Resolves once the node has been asked to end `count` streams for what their items did.
+    pub(crate) async fn until_violations(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().ended_violating.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the node was asked to end {count} streams for their items, but only {:?}",
+                self.asked().ended_violating
+            );
+        }
+    }
+
+    fn interrupting(&self) -> InterruptStream {
+        let node = self.clone();
+        Arc::new(move |call_id| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().interrupted.push(call_id);
+                node.asked_something.notify_waiters();
+                Ok(())
+            })
+        })
+    }
+
+    /// Resolves once the node has been asked to interrupt `count` streams in all.
+    pub(crate) async fn until_interrupts(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().interrupted.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            panic!(
+                "the node was asked to interrupt {count} streams, but only {:?}",
+                self.asked().interrupted
+            );
+        }
+    }
+
+    /// The writes into the channels of a call, which record what they were asked and answer as programmed.
+    fn writing_channels(&self) -> (AppendItem, AppendEnd, GrantCredits) {
+        let writing_items = self.clone();
+        let writing_ends = self.clone();
+        let granting = self.clone();
+        let append_item: AppendItem = Arc::new(move |channel, seq, payload| {
+            let node = writing_items.clone();
+            Box::pin(async move {
+                node.written(ChannelWrite::Item {
+                    channel,
+                    seq,
+                    payload,
+                })
+                .await
+            })
+        });
+        let append_end: AppendEnd = Arc::new(move |channel, seq| {
+            let node = writing_ends.clone();
+            Box::pin(async move { node.written(ChannelWrite::End { channel, seq }).await })
+        });
+        let grant_credits: GrantCredits = Arc::new(move |grants, items, bytes| {
+            let node = granting.clone();
+            Box::pin(async move {
+                let answer = node
+                    .written(ChannelWrite::Grant {
+                        grants: grants.clone(),
+                        items,
+                        bytes,
+                    })
+                    .await;
+                let kept = node.programmed().grants_after.pop_front();
+                (kept.unwrap_or(grants), answer)
+            })
+        });
+        (append_item, append_end, grant_credits)
+    }
+
+    /// The reads of channels and of grants, which record the reader they were asked for and find what was programmed.
+    fn reading_channels(&self) -> (ReadStream, TellCredits) {
+        let reading = self.clone();
+        let telling = self.clone();
+        let read_stream: ReadStream = Arc::new(move |reader| {
+            let node = reading.clone();
+            Box::pin(async move {
+                node.asked().read.push(reader.clone());
+                node.asked_something.notify_waiters();
+                let gate = node.programmed().read_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
+                let found = node.programmed().reads.pop_front().unwrap_or_else(|| {
+                    Ok(Batch {
+                        entries: Vec::new(),
+                        more: false,
+                        gap: false,
+                    })
+                });
+                (reader, found)
+            })
+        });
+        let tell_credits: TellCredits = Arc::new(move |forwarder| {
+            let node = telling.clone();
+            Box::pin(async move {
+                node.asked().told.push(forwarder.clone());
+                node.asked_something.notify_waiters();
+                let found = node.programmed().tells.pop_front().unwrap_or(Ok(Forward {
+                    credits: None,
+                    blocked: false,
+                }));
+                (forwarder, found)
+            })
+        });
+        (read_stream, tell_credits)
+    }
+
+    /// Records a write the conversation asked for and answers it as programmed, once the gate lets it through.
+    async fn written(&self, write: ChannelWrite) -> Result<(), WriteRefused> {
+        use std::sync::atomic::Ordering;
+        if self.writes_in_flight.fetch_add(1, Ordering::SeqCst) > 0 {
+            self.asked().overlapped_writes += 1;
+        }
+        self.asked().written.push(write);
+        self.asked_something.notify_waiters();
+        let gate = self.programmed().write_gate.clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.expect("the gate stays open").forget();
+        }
+        self.writes_in_flight.fetch_sub(1, Ordering::SeqCst);
+        self.programmed()
+            .write_answers
+            .pop_front()
+            .unwrap_or(Ok(()))
     }
 
     fn cancelling_on_listener(&self) -> RequestCancelOnListener {
@@ -1348,6 +1884,7 @@ impl FakeNode {
                 node.asked()
                     .cancelled
                     .push((party.client.id.clone(), call_id, reason));
+                node.asked_something.notify_waiters();
                 node.programmed()
                     .cancels
                     .pop_front()
@@ -1382,8 +1919,18 @@ impl FakeNode {
         let cancelling = self.clone();
         let cancelling_by_key = self.clone();
         let watching = self.watching();
+        let (append_item, append_end, grant_credits) = self.writing_channels();
+        let (read_stream, tell_credits) = self.reading_channels();
         CallUseCases {
             watch: watching,
+            read_stream,
+            tell_credits,
+            interrupt_stream: self.interrupting(),
+            end_stream_violating: self.ending_violating(),
+            count_stream_item: self.counting(),
+            append_item,
+            append_end,
+            grant_credits,
             admit: Arc::new(move |request| {
                 let node = admitting.clone();
                 Box::pin(async move {
@@ -1441,6 +1988,7 @@ impl FakeNode {
                     node.asked()
                         .cancelled
                         .push((party.client.id.clone(), call_id, reason));
+                    node.asked_something.notify_waiters();
                     node.programmed()
                         .cancels
                         .pop_front()
@@ -1484,55 +2032,6 @@ fn resumed(mut session: Session, answer: &Result<Resumed, RegisterError>) -> Ses
         }
     }
     session
-}
-
-/// The invocations a claim answers: at most what the claim may take, each spending one credit, and the
-/// failure of a claim noted as `ResponderSessions::claim` notes it.
-fn claimed(
-    mut session: Session,
-    reg_id: RegId,
-    answer: Result<Vec<Invocation>, RegistrationError>,
-    stopped_at: Option<ClaimContinuation>,
-    now: Duration,
-) -> (Session, Result<Vec<Invocation>, RegistrationError>) {
-    let allowed = session
-        .registrations
-        .pending_claim(&session.instance.session_id, &reg_id)
-        .ok()
-        .flatten()
-        .map_or(0, |pending| pending.max.get());
-    let answer = match answer {
-        Ok(invocations) => {
-            let claimed: Vec<Invocation> = invocations
-                .into_iter()
-                .take(usize::try_from(allowed).unwrap_or(usize::MAX))
-                .collect();
-            session
-                .registrations
-                .claimed(
-                    &reg_id,
-                    claimed
-                        .iter()
-                        .map(|invocation| invocation.attempt_ref.clone()),
-                )
-                .expect("the registration a claim answered is held");
-            session.registrations.continue_from(&reg_id, stopped_at);
-            Ok(claimed)
-        }
-        Err(RegistrationError::Backend(error)) => {
-            let repeated = session
-                .registrations
-                .claim_failed(&reg_id, &error, now, None)
-                .expect("the registration a claim failed for is held");
-            if repeated {
-                Ok(Vec::new())
-            } else {
-                Err(RegistrationError::Backend(error))
-            }
-        }
-        Err(other) => Err(other),
-    };
-    (session, answer)
 }
 
 /// One `Session`: the frames the responder sends, and the frames the node answers with.
@@ -1744,6 +2243,38 @@ impl Drop for Watchdog {
     }
 }
 
+/// Runs the test `body` on a thread of its own, on a runtime of its own with paused time, and fails the test if
+/// it has not ended within the real-time failure bound. A conversation that spins without ever yielding holds
+/// its thread for good, so the bound is kept by the thread that waits for it. The spinning thread is left to
+/// end with the process.
+pub(crate) fn within_real_time_on_a_thread_of_its_own<F>(what: &str, body: fn() -> F)
+where
+    F: Future<Output = ()> + 'static,
+{
+    let (ended, reached) = std::sync::mpsc::channel::<std::thread::Result<()>>();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("a runtime is built");
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            runtime.block_on(body());
+        }));
+        let _sent = ended.send(outcome);
+    });
+    match reached.recv_timeout(REAL_TIME_FAILURE_BOUND) {
+        Ok(Ok(())) => {}
+        Ok(Err(panicked)) => std::panic::resume_unwind(panicked),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("{what} did not end within {REAL_TIME_FAILURE_BOUND:?} of real time")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            panic!("the thread of {what} ended without a result")
+        }
+    }
+}
+
 /// Waits until the conversation reading `client` has ended, which it does after it saw its caller gone. A
 /// failure bound on real time, for a test that does not pause the clock.
 pub(crate) async fn conversation_ended<T>(client: &FrameSink<T>) {
@@ -1845,6 +2376,42 @@ impl ClaimGate {
     }
 }
 
+/// Lets the heartbeats a test held open, one at a time.
+pub(crate) struct HeartbeatGate(Arc<tokio::sync::Semaphore>);
+
+impl HeartbeatGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the recordings of a result a test held open, one at a time.
+pub(crate) struct CompletionGate(Arc<tokio::sync::Semaphore>);
+
+impl CompletionGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the reads of a channel a test held open through, one at a time.
+pub(crate) struct ReadGate(Arc<tokio::sync::Semaphore>);
+
+impl ReadGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the writes into a channel a test held open, one at a time.
+pub(crate) struct WriteGate(Arc<tokio::sync::Semaphore>);
+
+impl WriteGate {
+    pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
 /// Lets the authentications of a Session a test held open through one at a time, and says when one was asked.
 pub(crate) struct AuthenticationGate {
     gate: Arc<tokio::sync::Semaphore>,
@@ -1889,6 +2456,23 @@ pub(crate) struct CallChanges(
 );
 
 impl CallChanges {
+    /// An entry was taken into a stream channel of the call.
+    pub(crate) fn stream_active(&self, call_id: CallId) {
+        self.0
+            .send(ostrel_core::attachments::BackendEvent::StreamActivity {
+                stream: ostrel_core::attachments::BackendStreamRef {
+                    call_id,
+                    direction: ostrel_core::attachments::BackendStreamDirection::Down,
+                },
+            })
+            .expect("the party is still watching");
+    }
+
+    /// Whether the party still holds the watch these changes are announced to.
+    pub(crate) fn is_watching(&self) -> bool {
+        !self.0.is_closed()
+    }
+
     pub(crate) fn changed(&self, call_id: CallId) {
         self.0
             .send(ostrel_core::attachments::BackendEvent::CallChanged {
@@ -1943,3 +2527,62 @@ impl futures_core::Stream for Quiet {
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;
+
+/// The judge of the items of a stream whose message is `Item { string id = 1; }`: at most `max_item_bytes` bytes
+/// each, `max_items` in all, `taken` of them counted already; they are not validated beyond decoding.
+pub(crate) fn item_judge(
+    sender: ostrel_core::stream_items::Sender,
+    max_item_bytes: u64,
+    max_items: Option<u64>,
+    taken: u64,
+) -> ostrel_core::stream_items::ItemJudge {
+    use prost_types::{
+        DescriptorProto, FieldDescriptorProto, FileDescriptorProto, FileDescriptorSet,
+        field_descriptor_proto::{Label, Type},
+    };
+    let message = DescriptorProto {
+        name: Some("Item".to_owned()),
+        field: vec![FieldDescriptorProto {
+            name: Some("id".to_owned()),
+            number: Some(1),
+            label: Some(Label::Optional.into()),
+            r#type: Some(Type::String.into()),
+            json_name: Some("id".to_owned()),
+            ..FieldDescriptorProto::default()
+        }],
+        ..DescriptorProto::default()
+    };
+    let file = FileDescriptorProto {
+        name: Some("items.proto".to_owned()),
+        package: Some("items.v1".to_owned()),
+        message_type: vec![message],
+        syntax: Some("proto3".to_owned()),
+        ..FileDescriptorProto::default()
+    };
+    let pool = prost_reflect::DescriptorPool::from_file_descriptor_set(FileDescriptorSet {
+        file: vec![file],
+    })
+    .expect("the descriptor set is valid");
+    let schema = ostrel_registry::schema_validation::PayloadSchema::new(
+        pool.get_message_by_name("items.v1.Item")
+            .expect("Item is declared"),
+    )
+    .expect("the schema is built");
+    ostrel_core::stream_items::ItemJudge::new(
+        ostrel_core::stream_items::ItemRules {
+            max_item_bytes,
+            max_items,
+            validate: false,
+            schema,
+        },
+        sender,
+        taken,
+    )
+}
+
+/// An encoded `Item` whose id is `id`.
+pub(crate) fn encoded_item(id: &str) -> Vec<u8> {
+    let mut encoded = vec![0x0a, u8::try_from(id.len()).expect("a short id")];
+    encoded.extend_from_slice(id.as_bytes());
+    encoded
+}

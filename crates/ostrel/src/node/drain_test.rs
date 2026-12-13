@@ -32,6 +32,19 @@ fn ends_after(timeout: Duration) -> Instant {
     Instant::now() + timeout + GRACE
 }
 
+fn streams_end<'a>(
+    backend: &'a dyn Backend,
+    clock: &'a NodeClock,
+    node_id: NodeId,
+) -> StreamsEnd<'a> {
+    StreamsEnd {
+        backend,
+        clock: clock.local(),
+        node_id,
+        grace: Duration::from_secs(5),
+    }
+}
+
 fn far_away() -> Instant {
     Instant::now() + Duration::from_secs(3600)
 }
@@ -151,6 +164,7 @@ impl Node {
             retry_queue: ostrel_core::dispatch::retry_timers::retry_timers().1,
             retry_timers: ostrel_core::dispatch::retry_timers::RetryTimers::disconnected(),
             draws: crate::node::draws::Draws::RANDOM,
+            stops: ostrel_core::stop_notices::StopNotices::new(),
         });
         tokio::pin!(loops);
         let mut housekeeping = Housekeeping::new(self.housekeeping, loops.as_mut());
@@ -177,6 +191,7 @@ impl Node {
                 connections: &self.connections,
                 housekeeping: &mut housekeeping,
                 lease: self.lease,
+                streams_end: streams_end(self.backend, self.synced, self.id),
                 timeout,
                 ends_by: ends_after(timeout),
             }) => steps,
@@ -288,6 +303,7 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
         connections: &node.connections,
         housekeeping: &mut housekeeping,
         lease: node.lease,
+        streams_end: streams_end(node.backend, node.synced, node.id),
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -331,6 +347,7 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         connections: &node.connections,
         housekeeping: &mut housekeeping,
         lease: node.lease,
+        streams_end: streams_end(node.backend, node.synced, node.id),
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -566,6 +583,7 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         connections: &node.connections,
         housekeeping: &mut housekeeping,
         lease: node.lease,
+        streams_end: streams_end(node.backend, node.synced, node.id),
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -845,6 +863,7 @@ async fn drained_with<L: Future<Output = ()>>(
             connections: &node.connections,
             housekeeping,
             lease: node.lease,
+            streams_end: streams_end(node.backend, node.synced, node.id),
             timeout: Duration::from_secs(30),
             ends_by: ends_after(Duration::from_secs(30)),
         }),

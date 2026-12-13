@@ -27,8 +27,9 @@ use ostrel_proto::ostrel::gateway::v1::{CancelRequest, GetCallRequest, cancel_re
 
 use crate::support::{
     FIRST_BACKOFF, LEASE_TTL, LONGEST_CALL, Test, accepted, accepted_call_id, cluster_with,
-    create_call, create_header_frame, final_of, outcome_of, recorded, retry_policy, retrying,
-    triple, until_the_retry_reapers_sleep, with_tokens_out_of_reach_of_the_clock,
+    create_call, create_header_frame, dispatches_of, final_of, outcome_of, recorded, retry_policy,
+    retrying, triple, until_the_retry_reapers_sleep, until_the_wake_left_the_calls_alone,
+    with_tokens_out_of_reach_of_the_clock,
 };
 
 /// How long an attempt of these clusters may run.
@@ -130,10 +131,9 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
     stalled
         .event("the first attempt starting", &started, GRACE)
         .await?;
-    let serving = cluster.responder(0, "warehouse", 1)?;
 
     cluster
-        .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::CREATE, 2)
+        .advance_clock_renewing(PAST_THE_ATTEMPT_TIMEOUT, Orders::CREATE, 1)
         .await?;
     stalled
         .event(
@@ -147,6 +147,10 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
         (status.state() == WireState::Backoff).then_some(status)
     })
     .await?;
+    let dispatches_before = dispatches_of(&cluster, 0).await?;
+    let serving = cluster.responder(0, "warehouse", 1)?;
+    serving.until_ready(GRACE).await?;
+    until_the_wake_left_the_calls_alone(&cluster, 0, dispatches_before).await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;
     let started_while_waiting = serving.settled_count(&started).await?;
     cluster

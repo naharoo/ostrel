@@ -13,14 +13,16 @@ use futures_core::Stream;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     Accepted, AppError, AttachHeader, BranchResult, CallHeader, CallStatus, CancelRequest, Final,
-    GetCallRequest, InvokeServerFrame, Keepalive, Moved, Outcome, Progress, invoke_server_frame,
+    GetCallRequest, InvokeClientFrame, InvokeServerFrame, Keepalive, Moved, Outcome, Progress,
+    invoke_client_frame, invoke_server_frame,
 };
-use tokio::sync::mpsc::{Receiver, Sender, channel};
+use tokio::sync::mpsc::{Receiver, Sender, UnboundedReceiver, channel, unbounded_channel};
 use tonic::{Code, Status};
 
 use crate::codes::{Executed, OutcomeCode};
 use crate::conversation::{AcceptedCall, Conversation, ServerFrames};
-use crate::gateway::{Following, GatewayRpcs, Link, Opening, Rpc};
+use crate::gateway::{Following, GatewayRpcs, Link, Opening, Rpc, StreamLink};
+use crate::time::Time;
 use crate::token::{AccessToken, ReadFile};
 
 /// The failure bound of a wait in a paused-time test: generous, and measured on real time outside the paused
@@ -33,7 +35,7 @@ pub(crate) async fn within_real_time<T>(what: &str, wait: impl Future<Output = T
     within(REAL_TIME_FAILURE_BOUND, what, wait).await
 }
 
-async fn within<T>(bound: Duration, what: &str, wait: impl Future<Output = T>) -> T {
+pub(crate) async fn within<T>(bound: Duration, what: &str, wait: impl Future<Output = T>) -> T {
     let (expired, reached) = tokio::sync::oneshot::channel::<()>();
     std::thread::spawn(move || {
         std::thread::sleep(bound);
@@ -196,6 +198,42 @@ pub(crate) struct FakeGateway {
     pub(crate) followings: Mutex<Vec<(&'static str, Following)>>,
     links: Mutex<Vec<Link>>,
     detachments: Mutex<Vec<Receiver<()>>>,
+    streams: Mutex<VecDeque<StreamAnswer>>,
+    stream_headers: Mutex<Vec<CallHeader>>,
+    ups: Mutex<VecDeque<UnboundedReceiver<InvokeClientFrame>>>,
+}
+
+/// What a gateway answers the `Invoke` of a streaming call with.
+pub(crate) enum StreamAnswer {
+    /// A stream the test writes the server frames of.
+    Frames(ServerFrames),
+    /// No stream: the rpc itself failed.
+    Refused(Code, &'static str),
+}
+
+/// The frames a caller wrote to the `Invoke` stream of a streaming call, after its header.
+pub(crate) struct UpFrames(UnboundedReceiver<InvokeClientFrame>);
+
+impl UpFrames {
+    /// The next frame the caller wrote. A caller that wrote none fails the test after the real-time bound.
+    pub(crate) async fn next(&mut self) -> invoke_client_frame::Frame {
+        within_real_time("the caller wrote a frame", self.0.recv())
+            .await
+            .and_then(|frame| frame.frame)
+            .expect("the caller wrote a frame")
+    }
+
+    /// Every frame the caller writes until it drops everything that writes to the stream, which ends it.
+    pub(crate) async fn until_closed(&mut self) -> Vec<invoke_client_frame::Frame> {
+        let mut written = Vec::new();
+        while let Some(frame) = within_real_time("the stream of the caller ended", self.0.recv())
+            .await
+            .and_then(|frame| frame.frame)
+        {
+            written.push(frame);
+        }
+        written
+    }
 }
 
 impl FakeGateway {
@@ -203,6 +241,27 @@ impl FakeGateway {
         let gateway = Self::default();
         *gateway.invokes.lock().expect("the test's own answers") = answers.into();
         Arc::new(gateway)
+    }
+
+    /// A gateway that answers the streaming `Invoke`s a test makes, in order.
+    pub(crate) fn streaming(answers: Vec<StreamAnswer>) -> Arc<Self> {
+        let gateway = Self::default();
+        *locked(&gateway.streams) = answers.into();
+        Arc::new(gateway)
+    }
+
+    /// The headers of the streaming `Invoke`s, in the order they were made.
+    pub(crate) fn stream_headers(&self) -> Vec<CallHeader> {
+        locked(&self.stream_headers).clone()
+    }
+
+    /// The frames written to the next streaming `Invoke` whose frames nobody took yet.
+    pub(crate) fn up_frames(&self) -> UpFrames {
+        UpFrames(
+            locked(&self.ups)
+                .pop_front()
+                .expect("a streaming call was opened"),
+        )
     }
 
     pub(crate) fn attaching(self: &Arc<Self>, answers: Vec<Answer>) -> Arc<Self> {
@@ -254,7 +313,26 @@ impl FakeGateway {
         let attached = Arc::clone(self);
         let cancelled = Arc::clone(self);
         let read = Arc::clone(self);
+        let streamed = Arc::clone(self);
         GatewayRpcs {
+            stream: Arc::new(move |header, token| {
+                let gateway = Arc::clone(&streamed);
+                Box::pin(async move {
+                    locked(&gateway.stream_headers).push(header);
+                    gateway.remember(&token);
+                    match locked(&gateway.streams).pop_front() {
+                        Some(StreamAnswer::Frames(frames)) => {
+                            let (up, written) = unbounded_channel();
+                            locked(&gateway.ups).push_back(written);
+                            Ok(StreamLink { frames, up })
+                        }
+                        Some(StreamAnswer::Refused(code, message)) => {
+                            Err(Status::new(code, message))
+                        }
+                        None => Err(Status::unavailable("no stream answer left")),
+                    }
+                })
+            }),
             invoke: Arc::new(move |header, token, following, link| {
                 let gateway = Arc::clone(&invoked);
                 Box::pin(async move {
@@ -332,7 +410,7 @@ impl FakeGateway {
         };
         let (detach, signals) = channel(1);
         locked(&self.detachments).push(signals);
-        Ok(Conversation::new(frames, detach))
+        Ok(Conversation::new(frames, detach, Time::runtime()))
     }
 
     fn status(&self) -> Result<CallStatus, Status> {
@@ -357,6 +435,20 @@ pub(crate) fn never_written_saying(message: &'static str) -> Status {
 
 pub(crate) fn accepted(call_id: CallId, deadline: SystemTime) -> invoke_server_frame::Frame {
     invoke_server_frame::Frame::Accepted(accepted_frame(call_id, deadline))
+}
+
+/// An `Accepted` of a streaming call that tells the caller the grant of `up` its node counts from.
+pub(crate) fn accepted_granting(
+    call_id: CallId,
+    deadline: SystemTime,
+    up_credits: u32,
+    up_credit_bytes: u64,
+) -> invoke_server_frame::Frame {
+    invoke_server_frame::Frame::Accepted(Accepted {
+        up_credits,
+        up_credit_bytes,
+        ..accepted_frame(call_id, deadline)
+    })
 }
 
 /// An `Accepted` that tells the caller how often the node's keepalives come, as the node wrote it.
@@ -518,6 +610,35 @@ pub(crate) fn declared(type_name: &str) -> invoke_server_frame::Frame {
     })
 }
 
+/// A client of `fake` whose token endpoint issues a token, with the clock of a paused test.
+pub(crate) fn issuing_client(fake: &Arc<FakeGateway>) -> crate::client::Client {
+    use crate::config::{ClientId, ClientSecret, Credentials};
+    use crate::gateway::Gateway as GatewayOfClient;
+    use crate::token::{ClientTokens, EndpointAnswer, TokenSource};
+
+    let source = TokenSource {
+        read_file: no_assertion(),
+        ask: Arc::new(|_form| {
+            Box::pin(async {
+                Ok(EndpointAnswer {
+                    status: 200,
+                    body: br#"{"access_token": "at-1", "expires_in": 900}"#.to_vec(),
+                })
+            })
+        }),
+    };
+    let credentials = Credentials::ClientSecret {
+        client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+        secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+    };
+    crate::client::Client::over(Arc::new(GatewayOfClient::new(
+        fake.rpcs(),
+        ClientTokens::new(credentials, source, &Time::runtime()),
+        crate::backoff::ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
+        Time::runtime().with_wall(|| at(NOW)),
+    )))
+}
+
 /// An rpc no test of the call lifecycle opens a session with.
 fn refused<Request: 'static, Answer: 'static>() -> Rpc<Request, Answer> {
     Arc::new(|_request, _token| {
@@ -538,6 +659,7 @@ pub(crate) fn refusing_every_call() -> GatewayRpcs {
         invoke: Arc::new(|_header, _token, _following, _link| {
             Box::pin(async { Err(Status::unimplemented("this test serves no such rpc")) })
         }),
+        stream: refused(),
         attach: refused_opening(),
         cancel: refused(),
         call_status: refused(),

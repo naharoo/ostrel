@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -10,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_sdk::{
     Call, Client, ClientError, ClientId, ClientSecret, Completion, Config, Credentials, Endpoint,
+    Time, Wait,
 };
 use ostrel_testkit::billing_contract::{Invoices, pb as billing};
 use ostrel_testkit::example_contract::{DESCRIPTOR_SET, PACKAGE};
@@ -18,10 +20,12 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 use crate::armed_loops::{
-    asleep_after, every_instance_asleep_after, exactly_asleep_after, exactly_present,
-    fresh_instances_asleep, instances_all_asleep,
+    Answer, WaitSeen, asleep_after, every_instance_asleep_after, exactly_asleep_after,
+    exactly_present, fresh_instances_asleep, instances_all_asleep, sleeps_of, tally_at_least,
+    wait_seen, wakes_settled,
 };
 use crate::config_options::{ADMIN_SUBJECT, OptionsError, SigningKey};
+use crate::file_time::FileTime;
 use crate::issuer::{Issuer, IssuerError};
 use crate::node::{ExitError, Launch, Node, StartError};
 use crate::node_config::{
@@ -33,11 +37,11 @@ use crate::raw_client::{RawClient, RawError};
 use crate::reaper_passes::{longest_reaper_wait, longest_sweeper_wait, passes_over, sweeps_over};
 use crate::redis::{Limits, Redis, RedisUnavailable, Server};
 use crate::registration_credits::{renewed, served};
-use crate::responder_args::ResponderArgs;
-use crate::responder_process::ResponderProcess;
+use crate::responder_args::{FollowedClock, ResponderArgs};
+use crate::responder_process::{Liveness, ResponderProcess};
 use crate::session_fence::{Dead, Ended, LiveSession, Surviving, the_one_live_session};
 use crate::shared_clock::{
-    CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError,
+    CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError, FileClock,
 };
 use crate::wait::{GRACE, Stalled, bounded, until};
 use ostrel_proto::identifiers::Ts;
@@ -150,6 +154,14 @@ pub struct CliRun {
     pub stderr: String,
 }
 
+/// A responder process that follows the manual clock: the launch it acknowledges the moves under, and whether
+/// its process still runs.
+#[derive(Clone)]
+struct FollowedResponder {
+    launch: String,
+    liveness: Liveness,
+}
+
 /// Nodes, Redis and the issuer of a test, and the directory the config files live in.
 pub struct Cluster {
     pub redis: Redis,
@@ -157,6 +169,10 @@ pub struct Cluster {
     /// The issuer of the client assertions, when the options name a federation.
     pub federated_issuer: Option<Issuer>,
     clock: Option<ClockFile>,
+    /// The clocks of the callers this cluster made on its manual clock, which every move reaches.
+    callers: std::sync::Mutex<Vec<Arc<FileClock>>>,
+    /// The launches of the responder processes that follow the manual clock, which every move is told to.
+    responders: std::sync::Mutex<Vec<FollowedResponder>>,
     pub nodes: Vec<Node>,
     launch: Launch,
     responder_binary: PathBuf,
@@ -210,6 +226,8 @@ impl Cluster {
             issuer,
             federated_issuer,
             clock,
+            callers: std::sync::Mutex::new(Vec::new()),
+            responders: std::sync::Mutex::new(Vec::new()),
             nodes,
             launch,
             responder_binary: options.responder_binary,
@@ -222,7 +240,7 @@ impl Cluster {
     /// deadline of a call it admits among them, are in the new time as well. A node that exited is not waited
     /// for; one that starts later reads the moved clock as it starts. The Backend's own expiries follow at once.
     pub async fn advance_clock(&self, by: Duration) -> Result<(), ClusterError> {
-        let reached = self.move_clock(by)?;
+        let reached = self.move_clock(by).await?;
         self.until_every_node_read_clock(reached).await
     }
 
@@ -239,14 +257,43 @@ impl Cluster {
     }
 
     /// Moves the clock by `by` and answers with the offset it reached, without waiting for any node to read it:
-    /// a node whose Backend command is held cannot.
-    pub fn move_clock(&self, by: Duration) -> Result<Duration, ClusterError> {
+    /// a node whose Backend command is held cannot. The clocks of the callers made on the manual clock move
+    /// before it answers, and it waits for each responder that follows the manual clock, and is still there, to
+    /// acknowledge the move.
+    pub async fn move_clock(&self, by: Duration) -> Result<Duration, ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         clock.advance(by)?;
+        let moved_to = clock.offset()?;
+        for caller in lock(&self.callers).iter() {
+            caller.adopt(moved_to).map_err(ClockFileError::from)?;
+        }
+        let followed = lock(&self.responders).clone();
+        for responder in &followed {
+            // A responder that ended is no one to wait for, however it ended: its probe may refuse, hold no
+            // port, or be held by another process that took the port.
+            clock
+                .until_acknowledged(
+                    "a responder reading the moved clock",
+                    &responder.launch,
+                    moved_to,
+                    || responder.liveness.is_running(),
+                    GRACE,
+                )
+                .await?;
+        }
+        for node in self.nodes.iter().filter(|node| node.pid().is_some()) {
+            clock
+                .nudge_a_node_that_may_be_ending(
+                    node.launch_token(),
+                    || node.pid().is_none(),
+                    GRACE,
+                )
+                .await?;
+        }
         Ok(clock.offset()?)
     }
 
-    /// Answers once every running node has read Backend time with the clock at `reached` or later.
+    /// Answers once every running node has read the clock at `reached` or later.
     pub async fn until_every_node_read_clock(&self, reached: Duration) -> Result<(), ClusterError> {
         let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
         for node in &self.nodes {
@@ -494,6 +541,194 @@ impl Cluster {
         u64::try_from((since_epoch + offset).as_micros()).map_err(io_error)
     }
 
+    /// A client of `node`, authenticated as the cluster's registered client, whose timers (the keepalive silence
+    /// of its calls, the back-offs of its resubmissions and re-attaches, the renewal of its tokens) read the manual
+    /// clock of the cluster: a move of the clock moves them, and `Cluster::until_sdk_asleep` says which are
+    /// asleep.
+    pub async fn client_on_the_manual_clock(&self, node: usize) -> Result<Client, ClusterError> {
+        self.client_through_on_the_manual_clock(&self.node(node).data_endpoint(), node)
+            .await
+    }
+
+    /// As [`Cluster::client_on_the_manual_clock`], of the gateway at `endpoint`, such as a proxy's, which asks
+    /// `node` for its tokens.
+    pub async fn client_through_on_the_manual_clock(
+        &self,
+        endpoint: &str,
+        node: usize,
+    ) -> Result<Client, ClusterError> {
+        let file = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let clock = Arc::new(FileClock::new(file.path())?);
+        lock(&self.callers).push(Arc::clone(&clock));
+        let secret = ClientSecret::try_from(self.secret_of(CLIENT_ID)?).map_err(io_error)?;
+        let client_id: ClientId = CLIENT_ID.parse().map_err(io_error)?;
+        let gateway: Endpoint = endpoint.parse().map_err(io_error)?;
+        let tokens: Endpoint = self.node(node).data_endpoint().parse().map_err(io_error)?;
+        Ok(Client::connect_with_time(
+            &Config::new(gateway, Credentials::ClientSecret { client_id, secret })
+                .with_token_endpoint(tokens.serving_tokens()),
+            Time::new(FileTime::new(clock)),
+        )
+        .await?)
+    }
+
+    /// Answers once exactly `count` timers of the SDK named `wait` (see `ostrel_sdk::time::waits`) are asleep in
+    /// this process, the callers made by [`Cluster::client_on_the_manual_clock`] among them.
+    pub async fn until_sdk_asleep(&self, wait: Wait, count: usize) -> Result<(), ClusterError> {
+        Ok(until(
+            "the SDK's timers asleep on their waits",
+            GRACE,
+            || async move { Self::sdk_asleep(wait, count).then_some(()) },
+        )
+        .await?)
+    }
+
+    /// What the timer of the SDK named `wait` has done in this process.
+    pub fn sdk_wait(wait: Wait) -> WaitSeen {
+        wait_seen(
+            &Answer {
+                loops: ostrel_core::armed_waits::Waits::process().snapshot(),
+                tallies: ostrel_core::armed_waits::Waits::process().tallies(),
+            },
+            wait,
+        )
+    }
+
+    /// Answers once a wait of the SDK's timer `wait` began in this process and either is asleep or ran to its end:
+    /// the state in which a scenario that has moved the clock knows the timer was reached, and whether its own
+    /// next move has to carry it further.
+    pub async fn until_sdk_wait_settled(&self, wait: Wait) -> Result<WaitSeen, ClusterError> {
+        Ok(until(
+            "a timer of the SDK having begun its wait",
+            GRACE,
+            || async move { Some(Self::sdk_wait(wait)).filter(WaitSeen::settled) },
+        )
+        .await?)
+    }
+
+    /// As [`Cluster::until_sdk_wait_settled`], in the responder process `responder`, which follows the manual
+    /// clock.
+    pub async fn until_responder_wait_settled(
+        &self,
+        responder: &ResponderProcess,
+        wait: Wait,
+    ) -> Result<WaitSeen, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let launch = responder.clock_token().ok_or(ClusterError::NoManualClock)?;
+        Ok(until(
+            "a responder's timer having begun its wait",
+            GRACE,
+            || async move {
+                let answer = clock.answer_off_the_runtime(launch).await.ok()?;
+                Some(wait_seen(&answer, wait)).filter(WaitSeen::settled)
+            },
+        )
+        .await?)
+    }
+
+    /// What the timer named `wait` has done in the responder process `responder`, by asking it now.
+    pub async fn responder_wait(
+        &self,
+        responder: &ResponderProcess,
+        wait: Wait,
+    ) -> Result<WaitSeen, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let launch = responder.clock_token().ok_or(ClusterError::NoManualClock)?;
+        Ok(wait_seen(
+            &clock.answer_off_the_runtime(launch).await?,
+            wait,
+        ))
+    }
+
+    /// Whether exactly `count` timers of the SDK named `wait` are asleep in this process now.
+    pub fn sdk_asleep(wait: Wait, count: usize) -> bool {
+        exactly_asleep_after(
+            &ostrel_core::armed_waits::Waits::process().snapshot(),
+            wait.as_str(),
+            count,
+            &BTreeMap::new(),
+        )
+        .is_some()
+    }
+
+    /// Answers once exactly `count` timers named `wait` are asleep in the responder process `responder`, which
+    /// follows the manual clock.
+    pub async fn until_responder_asleep(
+        &self,
+        responder: &ResponderProcess,
+        wait: Wait,
+        count: usize,
+    ) -> Result<(), ClusterError> {
+        Ok(until(
+            "a responder's timers asleep on their waits",
+            GRACE,
+            || async move {
+                self.responder_asleep(responder, wait, count)
+                    .await
+                    .ok()?
+                    .then_some(())
+            },
+        )
+        .await?)
+    }
+
+    /// Whether exactly `count` timers named `wait` are asleep in the responder process `responder` now, by asking
+    /// it.
+    pub async fn responder_asleep(
+        &self,
+        responder: &ResponderProcess,
+        wait: Wait,
+        count: usize,
+    ) -> Result<bool, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let launch = responder.clock_token().ok_or(ClusterError::NoManualClock)?;
+        let answer = clock.answer_off_the_runtime(launch).await?;
+        Ok(exactly_asleep_after(&answer.loops, wait.as_str(), count, &BTreeMap::new()).is_some())
+    }
+
+    /// Starts a responder process of the group `group` that reaches the cluster through `node` and whose timers
+    /// (its Session's heartbeat and silence against the lease, its reconnect back-off, the deadline of its
+    /// handlers) read the manual clock of the cluster, as [`Cluster::client_on_the_manual_clock`] does for a
+    /// caller.
+    pub fn responder_on_the_manual_clock(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        self.responder_on_the_manual_clock_via(
+            &self.node(node).data_endpoint(),
+            &self.node(node).data_endpoint(),
+            group,
+            capacity,
+        )
+    }
+
+    /// As [`Cluster::responder_on_the_manual_clock`], of the gateway at `endpoint`, such as a proxy's, with its
+    /// tokens from the server at `token_server`.
+    pub fn responder_on_the_manual_clock_via(
+        &self,
+        endpoint: &str,
+        token_server: &str,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let file = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let launch = format!("responder-{}", uuid::Uuid::now_v7().simple());
+        let mut args = Self::responder_args(endpoint, group, capacity, false);
+        args.token_endpoint = Some(format!("{token_server}/oauth2/token"));
+        let clock = FollowedClock {
+            file: file.path().display().to_string(),
+            token: launch.clone(),
+        };
+        let process = ResponderProcess::start_following(&self.responder_binary, &args, &clock)?;
+        lock(&self.responders).push(FollowedResponder {
+            launch,
+            liveness: process.liveness(),
+        });
+        Ok(process)
+    }
+
     /// Answers once the loop `label` of `node` sleeps on its wait, with the generation it sleeps at. A loop is
     /// asleep from the moment its wait is registered with the clock until a move reaches it, and a move
     /// acknowledged is a move whose woken loops read as awake, so a loop that reads asleep here has finished
@@ -514,7 +749,11 @@ impl Cluster {
         let token = self.node(node).launch_token();
         Ok(
             until("a node's loop asleep on its wait", GRACE, || async move {
-                asleep_after(&clock.loops(token).ok()?, label, after)
+                asleep_after(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    label,
+                    after,
+                )
             })
             .await?,
         )
@@ -536,7 +775,13 @@ impl Cluster {
         Ok(until(
             "every instance of a node's loop asleep on its wait",
             GRACE,
-            || async move { every_instance_asleep_after(&clock.loops(token).ok()?, kind, after) },
+            || async move {
+                every_instance_asleep_after(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    kind,
+                    after,
+                )
+            },
         )
         .await?)
     }
@@ -555,7 +800,13 @@ impl Cluster {
         Ok(until(
             "an instance of a node's loop that was not there before, asleep on its wait",
             GRACE,
-            || async move { fresh_instances_asleep(&clock.loops(token).ok()?, kind, known) },
+            || async move {
+                fresh_instances_asleep(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    kind,
+                    known,
+                )
+            },
         )
         .await?)
     }
@@ -576,7 +827,14 @@ impl Cluster {
         Ok(until(
             "the wanted number of instances of a node's loop asleep on its wait",
             GRACE,
-            || async move { exactly_asleep_after(&clock.loops(token).ok()?, label, count, after) },
+            || async move {
+                exactly_asleep_after(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    label,
+                    count,
+                    after,
+                )
+            },
         )
         .await?)
     }
@@ -590,6 +848,21 @@ impl Cluster {
     ) -> Result<BTreeMap<String, u64>, ClusterError> {
         self.until_exactly_instances_asleep_after(node, label, count, &BTreeMap::new())
             .await
+    }
+
+    /// Whether each live instance of the loop `label` of `node` sleeps on its wait, read once: an instance that
+    /// lives and does not sleep has no wait armed, or is inside a pass.
+    pub async fn instances_sleeping(
+        &self,
+        node: usize,
+        label: &str,
+    ) -> Result<Vec<bool>, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(sleeps_of(
+            &clock.answer_off_the_runtime(token).await?.loops,
+            label,
+        ))
     }
 
     /// Answers once exactly `count` instances of `label` live on `node`, asleep or not: the open watches of a call
@@ -606,7 +879,12 @@ impl Cluster {
             "the wanted number of instances live on a node",
             GRACE,
             || async move {
-                exactly_present(&clock.loops(token).ok()?, label, count).then_some(())
+                exactly_present(
+                    &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                    label,
+                    count,
+                )
+                .then_some(())
             },
         )
         .await?)
@@ -630,7 +908,11 @@ impl Cluster {
                     if node.pid().is_none() {
                         continue;
                     }
-                    let loops = clock.loops(node.launch_token()).ok()?;
+                    let loops = clock
+                        .answer_off_the_runtime(node.launch_token())
+                        .await
+                        .ok()?
+                        .loops;
                     live += instances_all_asleep(&loops, kind)?;
                 }
                 (live > 0).then_some(())
@@ -638,6 +920,77 @@ impl Cluster {
         )
         .await?;
         Ok(())
+    }
+
+    /// The count of the tally `name` of `node` now: the node is asked, and answers from what it counted after it
+    /// read the ask, so a step that was finished before this call is in it.
+    pub async fn tally(&self, node: usize, name: &str) -> Result<u64, ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let answer = clock
+            .answer_off_the_runtime(self.node(node).launch_token())
+            .await?;
+        Ok(answer.tallies.get(name).copied().unwrap_or(0))
+    }
+
+    /// Answers once the tally `name` of `node` reached `count`.
+    pub async fn until_tally_at_least(
+        &self,
+        node: usize,
+        name: &str,
+        count: u64,
+    ) -> Result<(), ClusterError> {
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(
+            until("a node's tally reaching its count", GRACE, || async move {
+                tally_at_least(
+                    &clock.answer_off_the_runtime(token).await.ok()?,
+                    name,
+                    count,
+                )
+                .then_some(())
+            })
+            .await?,
+        )
+    }
+
+    /// Answers once the wake loop of `node` served or dropped every wake request a registration counted before this
+    /// call. A registration counts its request before it queues it and queues it before it is answered, so a
+    /// scenario that has seen its responder registered on `node` has a request counted, and the served and dropped
+    /// cannot reach the count by a request that was queued first and counted after; a request counted after this
+    /// call is not waited for. A request counted after this read and refused by a full queue counts as settled
+    /// without having been served, so the guarantee holds while the queue of the node is not full.
+    pub async fn until_wakes_served(&self, node: usize) -> Result<(), ClusterError> {
+        let requested = self
+            .tally(node, ostrel_core::armed_waits::WAKES_REQUESTED)
+            .await?;
+        let clock = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let token = self.node(node).launch_token();
+        Ok(until(
+            "the wake loop of a node serving the requests counted",
+            GRACE,
+            || async move {
+                wakes_settled(&clock.answer_off_the_runtime(token).await.ok()?, requested)
+                    .then_some(())
+            },
+        )
+        .await?)
+    }
+
+    /// The number of membership notifications of `op` that the waiters of `node` finished handling.
+    pub async fn membership_handled(&self, node: usize, op: &str) -> Result<u64, ClusterError> {
+        self.tally(node, &membership_handled_name(op)).await
+    }
+
+    /// Answers once the waiters of `node` finished handling `count` membership notifications of `op` in all.
+    pub async fn until_membership_handled(
+        &self,
+        node: usize,
+        op: &str,
+        count: u64,
+    ) -> Result<(), ClusterError> {
+        self.until_tally_at_least(node, &membership_handled_name(op), count)
+            .await
     }
 
     /// As [`Cluster::until_every_instance_asleep_after`] for the first move: every live instance sleeps.
@@ -705,7 +1058,12 @@ impl Cluster {
                     if node.pid().is_none() {
                         return Some(None);
                     }
-                    asleep_after(&clock.loops(token).ok()?, label, *after).map(Some)
+                    asleep_after(
+                        &clock.answer_off_the_runtime(token).await.ok()?.loops,
+                        label,
+                        *after,
+                    )
+                    .map(Some)
                 })
                 .await?,
             );
@@ -1145,6 +1503,19 @@ impl Cluster {
         Ok(ResponderProcess::start(&self.responder_binary, &args)?)
     }
 
+    /// Starts a responder process that also serves the `Feed` streaming ops of the orders contract.
+    pub fn feed_responder(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.feed = true;
+        Ok(ResponderProcess::start(&self.responder_binary, &args)?)
+    }
+
     /// Starts a responder process that reaches the cluster at `endpoint`, such as a proxy's.
     pub fn responder_at(
         &self,
@@ -1205,6 +1576,7 @@ impl Cluster {
             shipping,
             broadcast: false,
             notices: false,
+            feed: false,
             token_endpoint: None,
             clock_ahead_ms: 0,
             second_group: None,
@@ -1417,6 +1789,12 @@ impl Drop for Cluster {
     }
 }
 
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn io_error(error: impl std::fmt::Display) -> ClusterError {
     ClusterError::Io(std::io::Error::other(error.to_string()))
 }
@@ -1488,4 +1866,8 @@ async fn passes_of(
         Err(_unreachable) if node.pid().is_none() => Ok(None),
         Err(unreachable) => Err(ClusterError::from(unreachable)),
     }
+}
+
+fn membership_handled_name(op: &str) -> String {
+    ostrel_core::armed_waits::instance_label(ostrel_core::armed_waits::MEMBERSHIP_HANDLED_KIND, &op)
 }

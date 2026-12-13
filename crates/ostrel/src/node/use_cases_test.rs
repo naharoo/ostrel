@@ -25,6 +25,7 @@ use ostrel_core::attachments::CallRefused;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::CancelReason;
 use ostrel_core::cancellation::CancelResult;
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::responders::{SessionRegistrations, SessionToken};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};
@@ -136,8 +137,7 @@ async fn node_with(client: Arc<ClientAuth>) -> Node {
 /// A node whose Backend and local time are both read from `time`.
 async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
     let config = config();
-    let backend: &'static dyn ostrel_backend::Backend =
-        Box::leak(Box::new(MemoryBackend::new(Arc::clone(&time))));
+    let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(Arc::clone(&time))));
     let clock: &'static NodeClock = Box::leak(Box::new(
         NodeClock::sync(time, backend)
             .await
@@ -201,6 +201,15 @@ async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
             admission,
             attachments,
             cancellations,
+            backend,
+            metrics: Arc::new(ostrel_core::metrics::Metrics::new(
+                NodeId::generate(),
+                false,
+                &ostrel_core::metrics::BuildInfo {
+                    version: "test",
+                    protocol: "ostrel.gateway.v1",
+                },
+            )),
         }),
         responders: responder_use_cases(sessions, &client, Arc::new(SystemTime::now)),
     }
@@ -266,6 +275,7 @@ async fn admitting_a_call_of_an_op_no_contract_declares_is_refused() {
         options: CallOptions::default(),
         node_id: NodeId::generate(),
         trace: TraceContext::default(),
+        streams: StreamsCapability::NotListed,
     })
     .await;
 
@@ -332,10 +342,15 @@ async fn a_session_that_holds_no_registration_renews_nothing() {
         registrations: SessionRegistrations::default(),
     };
 
-    let (_session, renewed) = (node.responders.renew)(session).await;
+    let mut session = session;
+    let begun = (node.responders.begin_heartbeat)(&mut session, Vec::new());
+    let (begun, asked) = (node.responders.ask_heartbeat)(begun).await;
+    let heartbeated = (node.responders.finish_heartbeat)(&mut session, &begun, asked);
 
     assert_eq!(
-        renewed.expect("a session with no registration renews nothing"),
+        heartbeated
+            .expect("a session with no registration renews nothing")
+            .leases,
         Vec::new()
     );
 }
@@ -397,9 +412,9 @@ fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
         exchange_pattern: ExchangePattern::RequestResponse,
         deadline,
         idempotency_key: None,
-        payload: bytes::Bytes::new(),
-        metadata: bytes::Bytes::new(),
-        forward: bytes::Bytes::new(),
+        payload: Bytes::new(),
+        metadata: Bytes::new(),
+        forward: Bytes::new(),
         trace: TraceContext::default(),
         lease_expires_at: deadline,
         tenant: String::new(),

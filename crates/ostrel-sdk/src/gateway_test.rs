@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use ostrel_proto::ostrel::gateway::v1::{CallHeader, CallStatus, CancelRequest, cancel_request};
 use tonic::Code;
 
+use tokio::time::Instant;
+
 use super::*;
 use crate::backoff::ReconnectBackoff;
 use crate::config::{ClientId, ClientSecret, Credentials};
@@ -65,9 +67,9 @@ fn gateway(rpcs: GatewayRpcs, source: TokenSource) -> Gateway {
 fn of_client(rpcs: GatewayRpcs, source: TokenSource, credentials: Credentials) -> Gateway {
     Gateway::new(
         rpcs,
-        ClientTokens::new(credentials, source),
+        ClientTokens::new(credentials, source, &Time::runtime()),
         ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
-        Arc::new(|| at(NOW)),
+        Time::runtime().with_wall(|| at(NOW)),
     )
 }
 
@@ -478,9 +480,13 @@ fn gateway_on_the_test_clock(rpcs: GatewayRpcs) -> Gateway {
     let started = Instant::now();
     Gateway::new(
         rpcs,
-        ClientTokens::new(credentials(), issuing_tokens(&Arc::new(Mutex::new(0)))),
+        ClientTokens::new(
+            credentials(),
+            issuing_tokens(&Arc::new(Mutex::new(0))),
+            &Time::runtime(),
+        ),
         ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
-        Arc::new(move || at(NOW) + started.elapsed()),
+        Time::runtime().with_wall(move || at(NOW) + started.elapsed()),
     )
 }
 
@@ -634,9 +640,13 @@ async fn the_time_left_for_the_second_sending_is_counted_on_the_monotonic_clock(
     let an_hour = Duration::from_secs(3600);
     let gateway = Gateway::new(
         fake.rpcs(),
-        ClientTokens::new(credentials(), issuing_tokens(&Arc::new(Mutex::new(0)))),
+        ClientTokens::new(
+            credentials(),
+            issuing_tokens(&Arc::new(Mutex::new(0))),
+            &Time::runtime(),
+        ),
         ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
-        Arc::new(move || {
+        Time::runtime().with_wall(move || {
             let elapsed = started.elapsed();
             if elapsed < Duration::from_secs(10) {
                 at(NOW) + elapsed

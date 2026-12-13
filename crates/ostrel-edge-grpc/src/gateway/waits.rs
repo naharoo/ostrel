@@ -67,6 +67,9 @@ pub struct Waits {
     pub claim: Wait,
     /// Between the reads of a call a stream waits on, when the call said when to look again.
     pub attachment_poll: Wait,
+    /// Between the reads of the channels of a stream, by the conversation that forwards them, which the
+    /// notifications of the Backend wake sooner.
+    pub stream_poll: Wait,
     /// Held, as an instance named by the call, by a call stream for exactly as long as its watch of the call holds
     /// a live subscription: no sleep is asked of it, and a node on a test clock reads its instances as the marks of
     /// the watches that can wake their party. None where no mark is kept.
@@ -79,6 +82,7 @@ impl Waits {
             keepalive: Wait::on_runtime(),
             claim: Wait::on_runtime(),
             attachment_poll: Wait::on_runtime(),
+            stream_poll: Wait::on_runtime(),
             call_watch: Some(Wait::on_runtime()),
         }
     }

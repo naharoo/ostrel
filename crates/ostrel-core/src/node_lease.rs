@@ -9,6 +9,7 @@ use ostrel_proto::identifiers::NodeId;
 
 use crate::armed_waits::{NODE_LEASE_HEARTBEAT_LABEL, announced};
 use crate::node_clock::wait_on;
+use crate::stream_end::interrupt_streams_of;
 
 /// How often a node renews its own lease.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
@@ -67,12 +68,13 @@ impl<'a> NodeLease<'a> {
 ///
 /// The lost node is named by `lost_node_id`, because `node_id` on a log line is always the logging node.
 ///
-/// There is no transition to make, so the entry is acknowledged. The node's own record is left to the `Nodes`
-/// sweeper, which is all a record every read already treats as absent needs. The registrations of the
-/// responders that were connected to the node are deliberately left to their own leases, because a responder
-/// may have reconnected to another node already. Nothing is announced either: a `MembershipChanged` names one
-/// op, and a node's death changed no op's membership — re-reading one would return the same registrations. The
-/// streaming calls the node held are interrupted where streams are served, which the core loop does not do.
+/// The node's own record is left to the `Nodes` sweeper, which is all a record every read already treats as
+/// absent needs. The registrations of the responders that were connected to the node are deliberately left to
+/// their own leases, because a responder may have reconnected to another node already. Nothing is announced
+/// either: a `MembershipChanged` names one op, and a node's death changed no op's membership. The streaming
+/// calls the node held are interrupted, because a stream is never resumed and its other side must not wait for a
+/// lease; the entry is acknowledged only once every one of them was resolved or found ended, so a Backend
+/// failure part way brings the entry back, and a repeat finds the calls it resolved ended already.
 pub async fn node_lost(
     backend: &dyn Backend,
     entry: &ExpiryId,
@@ -80,6 +82,10 @@ pub async fn node_lost(
     node_id: NodeId,
 ) -> Result<(), BackendError> {
     tracing::info!(lost_node_id = %node_id, "a node stopped heartbeating; the cluster gives up its lease");
+    let interrupted = interrupt_streams_of(backend, &node_id).await?;
+    if interrupted.applied > 0 {
+        tracing::info!(lost_node_id = %node_id, streams = interrupted.applied, "the streams of a lost node were interrupted");
+    }
     backend
         .ack_expired(ExpiryKind::NodeLease, claim_id, std::slice::from_ref(entry))
         .await

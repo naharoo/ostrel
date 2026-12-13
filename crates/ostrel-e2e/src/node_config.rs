@@ -113,6 +113,8 @@ pub struct Extra {
     /// Whether the nodes honour the arm files of a scenario that drops their notifications or holds their Backend
     /// calls; only a scenario that arms one asks.
     pub interference: bool,
+    /// The file the node writes its profile to when it ends, for a node built to profile; unset takes none.
+    pub profile_output: Option<std::path::PathBuf>,
 }
 
 /// Long enough that no delay of a machine reaches it: no scenario has a node give up on a Backend command by the

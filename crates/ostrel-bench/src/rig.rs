@@ -60,7 +60,12 @@ pub(crate) struct Settings {
     pub(crate) retry: Option<RetrySpec>,
     /// The timeout of every op, which is also the longest a caller can give a call.
     pub(crate) op_timeout: Option<std::time::Duration>,
+    /// The file the node writes its profile to when it ends, for a node built to profile.
+    pub(crate) profile: Option<PathBuf>,
 }
+
+/// How long a node is given to drain and write its profile.
+const STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The CPUs of a node: as many as the vCPUs of the Redis it runs against.
 pub(crate) const NODE_CPUS: usize = 2;
@@ -93,6 +98,30 @@ impl Rig {
             Node::Dev(dev) => dev.pid(),
         };
         pid.ok_or_else(|| "the node has exited: its limit cannot be confirmed".into())
+    }
+
+    /// Asks the node to drain and waits for it to exit by itself, which is when a node built to profile writes its
+    /// profile; a node that does not exit successfully within [`STOP_BOUND`] is an error.
+    pub(crate) async fn stop(&mut self) -> Result<(), BenchError> {
+        let status = match &mut self.node {
+            Node::Cluster(cluster) => {
+                let node = cluster
+                    .nodes
+                    .first_mut()
+                    .ok_or("the cluster has no node to stop")?;
+                node.terminate()?;
+                node.exited_within(STOP_BOUND).await?
+            }
+            Node::Dev(dev) => {
+                dev.terminate()?;
+                dev.exited_within(STOP_BOUND).await?
+            }
+        };
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("the node ended with {status} when asked to drain").into())
+        }
     }
 
     /// Limits every thread of the node to its CPUs and reads the limit back from the running process.
@@ -131,6 +160,7 @@ impl Rig {
                         op_timeout: settings.op_timeout,
                         ..ConfigOptions::default()
                     },
+                    profile_output: settings.profile.clone(),
                     ..Extra::default()
                 };
                 let cluster = Cluster::start_limited(cluster_options, Some(REDIS_LIMITS)).await?;
@@ -154,7 +184,12 @@ impl Rig {
                         "a node on the memory Backend takes no retry policy of its own".into(),
                     );
                 }
-                let dev = DevNode::start_with(&options.node_binary, settings.op_timeout).await?;
+                let dev = DevNode::start_profiled(
+                    &options.node_binary,
+                    settings.op_timeout,
+                    settings.profile.as_deref(),
+                )
+                .await?;
                 let http = reqwest::Client::new();
                 for (package, descriptor_set) in contracts() {
                     let pushed = http
@@ -253,7 +288,26 @@ impl Rig {
         group: &str,
         capacity: u32,
     ) -> Result<ResponderProcess, BenchError> {
+        self.responder_serving(group, capacity, false).await
+    }
+
+    /// As [`Rig::responder`], serving the `Feed` ops of the streaming benchmarks too.
+    pub(crate) async fn feed_responder(
+        &self,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, BenchError> {
+        self.responder_serving(group, capacity, true).await
+    }
+
+    async fn responder_serving(
+        &self,
+        group: &str,
+        capacity: u32,
+        feed: bool,
+    ) -> Result<ResponderProcess, BenchError> {
         let responder = match &self.node {
+            Node::Cluster(cluster) if feed => cluster.feed_responder(0, group, capacity)?,
             Node::Cluster(cluster) => cluster.responder(0, group, capacity)?,
             Node::Dev(dev) => ResponderProcess::start(
                 &self.responder_binary,
@@ -267,6 +321,7 @@ impl Rig {
                     shipping: false,
                     broadcast: false,
                     notices: false,
+                    feed,
                     token_endpoint: None,
                     clock_ahead_ms: 0,
                     second_group: None,
@@ -276,6 +331,40 @@ impl Rig {
         };
         responder.until_ready(GRACE * 3).await?;
         Ok(responder)
+    }
+
+    /// How many entries the channel `direction` of the call `call_id` holds in the Backend now, for a rig on Redis.
+    pub(crate) async fn stream_entries(
+        &self,
+        call_id: &str,
+        direction: &str,
+    ) -> Result<Option<u64>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(
+                cluster.redis.stream_entries(call_id, direction).await?,
+            )),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// A field of the hash of the call `call_id` in Redis, for a rig on Redis.
+    pub(crate) async fn call_field(
+        &self,
+        call_id: &str,
+        field: &str,
+    ) -> Result<Option<String>, BenchError> {
+        match &self.node {
+            Node::Cluster(cluster) => Ok(Some(cluster.redis.call_field(call_id, field).await?)),
+            Node::Dev(_) => Ok(None),
+        }
+    }
+
+    /// The resident memory of the node now.
+    pub(crate) fn node_resident_bytes(&self) -> Result<u64, BenchError> {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.node_pid()?))?;
+        Ok(ostrel_bench::connections::resident_bytes_of_status(
+            &status,
+        )?)
     }
 }
 

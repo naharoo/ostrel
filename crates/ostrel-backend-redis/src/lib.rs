@@ -34,6 +34,7 @@ mod resolution;
 mod scripts;
 mod settings;
 mod stored_result;
+mod streams;
 mod sweeping;
 #[cfg(test)]
 mod test_support;

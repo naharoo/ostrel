@@ -11,9 +11,6 @@ use tonic::Status;
 use crate::gateway::session::hello::registration;
 use crate::gateway::status::{AttemptRefError, ProtocolViolation};
 
-/// What the items and credits of a stream need, which the core loop does not serve.
-const STREAMING: &str = "the items and credits of a stream need streaming invocations, which the core loop does not support yet";
-
 /// What one client frame of an open Session asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Asked {
@@ -34,6 +31,23 @@ pub enum Asked {
         result: ReportedResult,
     },
     ReAuth(String),
+    /// An item the responder sends the caller of `attempt`, numbered `seq`.
+    StreamItem {
+        attempt: AttemptRef,
+        seq: u64,
+        payload: Vec<u8>,
+    },
+    /// The end of the items the responder sends the caller of `attempt`, numbered `seq`.
+    StreamHalfClose {
+        attempt: AttemptRef,
+        seq: u64,
+    },
+    /// The credits the responder grants the caller of `attempt` for the items it sends.
+    StreamCredits {
+        attempt: AttemptRef,
+        items: u32,
+        bytes: u64,
+    },
     /// The responder is shutting down and takes no further invocation.
     Drain,
 }
@@ -42,15 +56,12 @@ pub enum Asked {
 #[derive(Debug, PartialEq, Eq)]
 pub enum NotAsked {
     Violated(ProtocolViolation),
-    /// The frame belongs to a streaming invocation.
-    Streaming,
 }
 
 impl NotAsked {
     pub fn status(&self) -> Status {
         match self {
             Self::Violated(violation) => violation.status(),
-            Self::Streaming => Status::unimplemented(STREAMING),
         }
     }
 }
@@ -85,9 +96,20 @@ pub fn asked_of(
         Some(Frame::Result(reported)) => result(reported),
         Some(Frame::Reauth(reauth)) => Ok(Asked::ReAuth(reauth.access_token)),
         Some(Frame::Drain(_)) => Ok(Asked::Drain),
-        Some(Frame::Item(_) | Frame::StreamCredits(_) | Frame::HalfClose(_)) => {
-            Err(NotAsked::Streaming)
-        }
+        Some(Frame::Item(item)) => Ok(Asked::StreamItem {
+            attempt: named_attempt(item.r#ref.as_ref())?,
+            seq: item.seq,
+            payload: item.payload,
+        }),
+        Some(Frame::StreamCredits(credits)) => Ok(Asked::StreamCredits {
+            attempt: named_attempt(credits.r#ref.as_ref())?,
+            items: credits.items,
+            bytes: credits.bytes,
+        }),
+        Some(Frame::HalfClose(half_close)) => Ok(Asked::StreamHalfClose {
+            attempt: named_attempt(half_close.r#ref.as_ref())?,
+            seq: half_close.seq,
+        }),
         Some(Frame::Hello(_)) => Err(ProtocolViolation::SecondHello.into()),
         None => Err(ProtocolViolation::NoSessionFrame.into()),
     }

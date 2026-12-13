@@ -2,12 +2,14 @@
 //! is the example the spec shows.
 
 use std::error::Error;
+use std::pin::Pin;
 use std::time::Duration;
 
+use ostrel_sdk::Stream;
 use ostrel_sdk::identifiers::CallId;
 use ostrel_sdk::{CallError, Client, OutcomeCode};
 use ostrel_testkit::example_contract::{
-    NoticesClient, OrdersClient, OrdersCreateAttachment, OrdersCreateError, pb,
+    FeedClient, NoticesClient, OrdersClient, OrdersCreateAttachment, OrdersCreateError, pb,
 };
 
 #[expect(
@@ -19,6 +21,7 @@ async fn caller(
     order: pb::CreateOrderRequest,
     user_jwt: &str,
     call_id: CallId,
+    watched: pb::CancelOrderRequest,
 ) -> Result<(), Box<dyn Error>> {
     // spec:begin
     let ostrel = Client::from_env().await?;
@@ -70,6 +73,27 @@ async fn caller(
         .on_progress(|report| tracing::info!("{:?}", report.percent()))
         .await;
     tracing::info!("{}", res.is_ok());
+
+    // request-stream: items arrive as the caller takes them, which is what grants the responder credit
+    let feed = FeedClient::new(&ostrel);
+    let mut events = feed.watch(watched).await?; // a Stream of Result<OrderEvent, CallError<_>>
+    while let Some(event) = std::future::poll_fn(|cx| Pin::new(&mut events).poll_next(cx)).await {
+        tracing::info!("{}", event?.status);
+    }
+
+    // stream-request: send awaits credit; close half-closes; the response comes once the responder completes
+    let (mut tx, response) = feed.sync().open().await?;
+    tx.send(pb::OrderEvent::default()).await?;
+    tx.close()?;
+    tracing::info!("{} events", response.await?.events);
+
+    // channel: items both ways, the call ends when the responder completes
+    let (mut tx, mut rx) = feed.chat().open().await?;
+    tx.send(pb::OrderEvent::default()).await?;
+    tx.close()?;
+    while let Some(event) = std::future::poll_fn(|cx| Pin::new(&mut rx).poll_next(cx)).await {
+        tracing::info!("{}", event?.status);
+    }
     // spec:end
     Ok(())
 }

@@ -31,7 +31,7 @@ async fn read_within_the_silence(conversation: &mut Conversation) -> Result<Read
 
 fn reading(frames: ServerFrames) -> Conversation {
     let (detach, _signals) = channel(1);
-    Conversation::new(frames, detach)
+    Conversation::new(frames, detach, Time::runtime())
 }
 
 #[tokio::test(start_paused = true)]
@@ -359,7 +359,7 @@ async fn a_failed_call_completes_the_stream_it_was_read_on() -> Result<(), Ended
 #[tokio::test(start_paused = true)]
 async fn detaching_tells_the_gateway_the_caller_stops_waiting() {
     let (detach, mut signals) = channel(1);
-    let conversation = Conversation::new(carrying(Vec::new()), detach);
+    let conversation = Conversation::new(carrying(Vec::new()), detach, Time::runtime());
 
     conversation.detach().await;
 
@@ -492,5 +492,295 @@ async fn a_final_frame_that_lists_branches_is_read_with_them_in_its_order() {
             Completion::Response(b"one".to_vec()),
             vec![branch_result("west", b"two"), branch_result("east", b"one")]
         ))
+    );
+}
+
+mod on_a_time_source {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::manual_time::{ManualTime, poll_now};
+    use crate::time::{Moment, waits};
+
+    #[tokio::test]
+    async fn a_stream_that_carries_no_frame_is_broken_exactly_when_the_source_reaches_three_default_keepalive_intervals()
+     {
+        let manual = ManualTime::new();
+        let (detach, _signals) = channel(1);
+        let mut conversation = Conversation::new(then_silent(Vec::new()), detach, manual.time());
+        let mut read = pin!(conversation.read());
+        manual
+            .driven_until_asleep(&mut read, waits::KEEPALIVE_SILENCE, 1)
+            .await;
+        let silence = KEEPALIVE_INTERVAL * MISSED_KEEPALIVES;
+        assert_eq!(
+            manual.due(waits::KEEPALIVE_SILENCE),
+            vec![Moment::START + silence]
+        );
+
+        manual.advance(silence.saturating_sub(Duration::from_nanos(1)));
+        assert_eq!(poll_now(&mut read), Poll::Pending);
+        manual.advance(Duration::from_nanos(1));
+
+        assert_eq!(
+            poll_now(&mut read),
+            Poll::Ready(Err(Ended::Broken(StreamBroken::Silent {
+                without_a_frame: silence
+            })))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_frame_restarts_the_silence_from_the_moment_it_was_read() {
+        let manual = ManualTime::new();
+        let one_second = prost_types::Duration {
+            seconds: 1,
+            nanos: 0,
+        };
+        let (detach, _signals) = channel(1);
+        let mut conversation = Conversation::new(
+            then_silent(vec![
+                accepted_every(call_id(), at(1_800_000_030), one_second),
+                keepalive(),
+            ]),
+            detach,
+            manual.time(),
+        );
+        assert!(matches!(conversation.read().await, Ok(Read::Accepted(_))));
+        manual.advance(Duration::from_millis(2_500));
+        let mut read = pin!(conversation.read());
+        manual
+            .driven_until_asleep(&mut read, waits::KEEPALIVE_SILENCE, 1)
+            .await;
+
+        assert_eq!(
+            manual.due(waits::KEEPALIVE_SILENCE),
+            vec![Moment::START + Duration::from_millis(2_500) + Duration::from_secs(3)],
+            "the keepalive that was read at 2.5 s starts a silence of the three intervals Accepted named"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_detach_waits_for_the_gateway_to_close_the_stream_for_exactly_the_grace_and_then_returns()
+     {
+        let manual = ManualTime::new();
+        let (detach, mut signals) = channel(1);
+        let conversation = Conversation::new(then_silent(Vec::new()), detach, manual.time());
+        let mut detaching = pin!(conversation.detach());
+        manual
+            .driven_until_asleep(&mut detaching, waits::DETACH_GRACE, 1)
+            .await;
+        assert_eq!(signals.try_recv(), Ok(()), "the gateway was told first");
+        assert_eq!(
+            manual.due(waits::DETACH_GRACE),
+            vec![Moment::START + DETACH_GRACE]
+        );
+
+        manual.advance(DETACH_GRACE.saturating_sub(Duration::from_nanos(1)));
+        assert_eq!(poll_now(&mut detaching), Poll::Pending);
+        manual.advance(Duration::from_nanos(1));
+
+        assert_eq!(poll_now(&mut detaching), Poll::Ready(()));
+    }
+}
+
+fn streaming_accepted(up_credits: u32, up_credit_bytes: u64) -> Frame {
+    Frame::Accepted(AcceptedFrame {
+        call_id: CALL.to_owned(),
+        deadline: Some(at(1_800_000_030).into()),
+        up_credits,
+        up_credit_bytes,
+        ..AcceptedFrame::default()
+    })
+}
+
+fn item(seq: u64, payload: &[u8]) -> Frame {
+    Frame::Item(Item {
+        seq,
+        payload: payload.to_vec(),
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_caller_reads_the_grant_of_up_the_node_gave_the_call() -> Result<(), Ended> {
+    let mut conversation = reading(carrying(vec![streaming_accepted(16, 65_536)]));
+
+    let StreamRead::Accepted(call) = conversation.read_streaming().await? else {
+        panic!("the first frame is an accepted call");
+    };
+
+    assert_eq!(call.call_id(), call_id());
+    assert_eq!((call.up_credits(), call.up_credit_bytes()), (16, 65_536));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_caller_reads_items_credits_and_the_end_in_the_order_they_came()
+-> Result<(), Ended> {
+    let mut conversation = reading(carrying(vec![
+        streaming_accepted(1, 1),
+        item(1, b"first"),
+        Frame::Credits(Credits { items: 4, bytes: 9 }),
+        item(2, b""),
+        responded(b""),
+    ]));
+
+    assert!(matches!(
+        conversation.read_streaming().await?,
+        StreamRead::Accepted(_)
+    ));
+    assert_eq!(
+        conversation.read_streaming().await?,
+        StreamRead::Item(Item {
+            seq: 1,
+            payload: b"first".to_vec()
+        })
+    );
+    assert_eq!(
+        conversation.read_streaming().await?,
+        StreamRead::Credits(Credits { items: 4, bytes: 9 })
+    );
+    assert_eq!(
+        conversation.read_streaming().await?,
+        StreamRead::Item(Item {
+            seq: 2,
+            payload: Vec::new()
+        })
+    );
+    assert_eq!(
+        conversation.read_streaming().await?,
+        StreamRead::Final(Completion::Response(Vec::new()))
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_caller_reads_how_the_call_ended_as_a_request_response_caller_does()
+-> Result<(), Ended> {
+    let mut conversation = reading(carrying(vec![
+        declared("acme.orders.v1.OutOfStock"),
+        failed(OutcomeCode::StreamInterrupted, Executed::Yes),
+    ]));
+
+    let StreamRead::Final(Completion::Declared(error)) = conversation.read_streaming().await?
+    else {
+        panic!("an app error ends the call with a declared error");
+    };
+    assert_eq!(error.type_name(), "acme.orders.v1.OutOfStock");
+    let StreamRead::Final(Completion::Failed(failure)) = conversation.read_streaming().await?
+    else {
+        panic!("a failed outcome ends the call with a failure");
+    };
+    assert_eq!(failure.code(), OutcomeCode::StreamInterrupted);
+    assert_eq!(failure.executed(), Executed::Yes);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keepalive_is_dropped_between_the_frames_of_a_streaming_call() -> Result<(), Ended> {
+    let mut conversation = reading(carrying(vec![
+        keepalive(),
+        item(1, b"a"),
+        keepalive(),
+        keepalive(),
+        responded(b""),
+    ]));
+
+    assert_eq!(
+        conversation.read_streaming().await?,
+        StreamRead::Item(Item {
+            seq: 1,
+            payload: b"a".to_vec()
+        })
+    );
+    assert_eq!(
+        conversation.read_streaming().await?,
+        StreamRead::Final(Completion::Response(Vec::new()))
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_call_stream_that_is_silent_for_three_keepalive_intervals_is_broken() {
+    let mut conversation = reading(then_silent(vec![streaming_accepted(1, 1)]));
+    assert!(matches!(
+        conversation.read_streaming().await,
+        Ok(StreamRead::Accepted(_))
+    ));
+
+    let ended = within_real_time(
+        "a silent stream is called broken instead of being waited on for ever",
+        conversation.read_streaming(),
+    )
+    .await;
+
+    assert_eq!(
+        ended,
+        Err(Ended::Broken(StreamBroken::Silent {
+            without_a_frame: KEEPALIVE_INTERVAL * MISSED_KEEPALIVES
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_call_stream_that_closes_or_fails_or_moves_is_broken_as_it_ended() {
+    let mut closed = reading(carrying(vec![]));
+    assert_eq!(
+        closed.read_streaming().await,
+        Err(Ended::Broken(StreamBroken::Closed))
+    );
+
+    let (gateway, frames) = call_stream();
+    let mut failing = reading(frames);
+    gateway
+        .fails(Status::unavailable("the node went away"))
+        .await;
+    assert_eq!(
+        failing.read_streaming().await,
+        Err(Ended::Broken(StreamBroken::Rpc {
+            code: RpcCode::Unavailable,
+            message: "the node went away".to_owned()
+        }))
+    );
+
+    let mut moved_away = reading(carrying(vec![moved("DRAINING")]));
+    assert_eq!(
+        moved_away.read_streaming().await,
+        Err(Ended::Broken(StreamBroken::Moved {
+            reason: "DRAINING".to_owned()
+        }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_caller_refuses_the_frames_only_another_kind_of_call_is_sent() {
+    for (frame, kind) in [
+        (progress(), ServerFrameKind::Progress),
+        (
+            branch(branch_result("billing", b"a branch")),
+            ServerFrameKind::Branch,
+        ),
+    ] {
+        let mut conversation = reading(carrying(vec![frame]));
+
+        assert_eq!(
+            conversation.read_streaming().await,
+            Err(Ended::Violated(ProtocolViolation::UnexpectedFrame {
+                frame: kind
+            }))
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_frame_of_a_streaming_call_that_carries_no_frame_breaks_the_protocol() {
+    let (gateway, frames) = call_stream();
+    let mut conversation = reading(frames);
+    gateway.writes_nothing().await;
+
+    assert_eq!(
+        conversation.read_streaming().await,
+        Err(Ended::Violated(ProtocolViolation::EmptyFrame))
     );
 }

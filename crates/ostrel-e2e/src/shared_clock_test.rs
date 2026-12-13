@@ -453,91 +453,280 @@ mod stands_still {
     }
 }
 
-mod published_loops {
+mod probe_of_a_launch {
+    use std::collections::BTreeMap;
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    use crate::armed_loops::Answer;
+    use crate::probe::{ProbeError, serve};
+
     use super::*;
 
-    fn armed(generation: u64, asleep: bool) -> Armed {
-        Armed { generation, asleep }
-    }
-
-    fn slot(label: &str, id: u64) -> Slot {
-        Slot {
-            label: label.to_owned(),
-            id,
+    fn tallied(count: u64) -> Answer {
+        Answer {
+            tallies: BTreeMap::from([("steps".to_owned(), count)]),
+            ..Answer::default()
         }
     }
 
     #[test]
-    fn a_launch_that_published_nothing_has_no_loops() {
+    fn a_launch_that_recorded_no_port_has_none() {
         let (_dir, path) = path();
         let file = ClockFile::create(path).expect("the file is made");
 
-        assert_eq!(file.loops("launch-a"), Ok(BTreeMap::new()));
+        assert_eq!(file.probe_port("launch-a"), Ok(None));
     }
 
     #[test]
-    fn the_loops_a_launch_published_are_read_back_under_its_token_only() {
+    fn the_port_a_launch_recorded_is_read_back_under_its_token_only() {
         let (_dir, path) = path();
         let file = ClockFile::create(path).expect("the file is made");
-        let loops = BTreeMap::from([
-            (slot("reaper:wait", 0), armed(2, true)),
-            (slot("keepalive:c", 3), armed(0, false)),
-        ]);
 
-        file.publish_loops("launch-a", &loops)
-            .expect("the loops are published");
+        file.write_probe_port("launch-a", 41_234)
+            .expect("the port is recorded");
 
-        assert_eq!(file.loops("launch-a"), Ok(loops));
-        assert_eq!(file.loops("launch-b"), Ok(BTreeMap::new()));
+        assert_eq!(file.probe_port("launch-a"), Ok(Some(41_234)));
+        assert_eq!(file.probe_port("launch-b"), Ok(None));
     }
 
     #[test]
-    fn a_later_publication_replaces_the_earlier_one() {
-        let (_dir, path) = path();
-        let file = ClockFile::create(path).expect("the file is made");
-        let first = BTreeMap::from([(slot("a", 0), armed(1, true))]);
-        let later = BTreeMap::from([(slot("b", 0), armed(1, false))]);
-        file.publish_loops("launch-a", &first)
-            .expect("the first is published");
-
-        file.publish_loops("launch-a", &later)
-            .expect("the later is published");
-
-        assert_eq!(file.loops("launch-a"), Ok(later));
-    }
-
-    #[test]
-    fn a_publication_that_is_no_loops_is_an_unreadable_file() {
+    fn a_port_file_that_holds_no_port_is_unreadable() {
         let (_dir, path) = path();
         let file = ClockFile::create(path.clone()).expect("the file is made");
-        std::fs::write(path.with_file_name("clock-loops-launch-a"), "not loops\n")
+        std::fs::write(path.with_file_name("clock-probe-launch-a"), "not a port\n")
             .expect("the file is written");
 
         assert_eq!(
-            file.loops("launch-a"),
+            file.probe_port("launch-a"),
             Err(ClockFileError::Unreadable {
-                content: "not loops\n".to_owned()
+                content: "not a port\n".to_owned()
             })
         );
     }
 
     #[test]
-    fn loops_are_published_only_when_they_changed() {
+    fn a_launch_without_a_probe_cannot_be_asked() {
         let (_dir, path) = path();
         let file = ClockFile::create(path).expect("the file is made");
-        let published_file = file.path().with_file_name("clock-loops-launch-a");
-        let waits = Waits::new();
-        let mut published = None;
-        publish_when_changed(&file, "launch-a", &waits, &mut published).expect("published");
-        assert!(published_file.exists(), "the first set is published");
-        std::fs::remove_file(&published_file).expect("the publication is removed");
 
-        publish_when_changed(&file, "launch-a", &waits, &mut published).expect("published");
+        assert_eq!(
+            file.answer("launch-a"),
+            Err(ClockFileError::NoProbe {
+                token: "launch-a".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn a_launch_with_a_probe_answers_from_a_state_read_after_the_ask() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let steps = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let source = {
+            let steps = Arc::clone(&steps);
+            Arc::new(move || tallied(steps.load(Ordering::SeqCst)))
+        };
+        let probe =
+            serve(&listener, "launch-a", source, Arc::new(|| {})).expect("the probe serves");
+        file.write_probe_port("launch-a", probe.port())
+            .expect("the port is recorded");
+        steps.store(4, Ordering::SeqCst);
+
+        assert_eq!(file.answer("launch-a"), Ok(tallied(4)));
+    }
+
+    #[test]
+    fn a_nudge_of_a_launch_without_a_probe_is_nothing_to_do_and_with_one_reaches_it() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        assert_eq!(file.nudge("launch-a"), Ok(()));
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let (ran, running) = mpsc::channel();
+        let ran = Mutex::new(ran);
+        let advance: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            ran.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .send(())
+                .expect("the test listens");
+        });
+        let probe = serve(&listener, "launch-a", Arc::new(Answer::default), advance)
+            .expect("the probe serves");
+        file.write_probe_port("launch-a", probe.port())
+            .expect("the port is recorded");
+
+        assert_eq!(file.nudge("launch-a"), Ok(()));
+
+        running
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the advance ran");
+    }
+    #[test]
+    fn an_ask_of_a_launch_whose_recorded_port_another_launch_answers_on_is_refused() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let probe = serve(
+            &listener,
+            "launch-b",
+            Arc::new(Answer::default),
+            Arc::new(|| {}),
+        )
+        .expect("the probe serves");
+        file.write_probe_port("launch-a", probe.port())
+            .expect("the port of the other launch is recorded under the dead one");
+
+        assert_eq!(
+            file.answer("launch-a"),
+            Err(ClockFileError::Probe(ProbeError::Refused(
+                "loops launch-a".to_owned()
+            )))
+        );
+    }
+
+    fn refusing_port() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let port = listener.local_addr().expect("an address").port();
+        drop(listener);
+        port
+    }
+
+    #[tokio::test]
+    async fn a_refused_nudge_of_a_node_that_exits_after_the_refusal_is_nothing_to_do() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        file.write_probe_port("launch-a", refusing_port())
+            .expect("the port is recorded");
+        let checks = std::sync::atomic::AtomicU32::new(0);
+        let exits_at_the_third_look = || checks.fetch_add(1, Ordering::SeqCst) >= 2;
+
+        let nudged = file
+            .nudge_a_node_that_may_be_ending(
+                "launch-a",
+                exits_at_the_third_look,
+                Duration::from_secs(30),
+            )
+            .await;
+
+        assert_eq!(nudged, Ok(()));
+        assert_eq!(
+            checks.load(Ordering::SeqCst),
+            3,
+            "the node was looked at until it was gone"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_nudge_of_a_node_that_stays_up_fails_with_the_refusal_once_the_bound_passed()
+    {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        file.write_probe_port("launch-a", refusing_port())
+            .expect("the port is recorded");
+
+        let nudged = file
+            .nudge_a_node_that_may_be_ending("launch-a", || false, Duration::from_millis(100))
+            .await;
 
         assert!(
-            !published_file.exists(),
-            "an unchanged set is not written again"
+            matches!(nudged, Err(ClockFileError::Probe(ProbeError::Io(_)))),
+            "{nudged:?}"
         );
-        assert_eq!(published, Some(BTreeMap::new()));
+    }
+}
+
+mod until_acknowledged {
+    use super::*;
+
+    const MOVED_TO: Duration = Duration::from_secs(5);
+    const WHAT: &str = "a responder reading the moved clock";
+    const BOUND: Duration = Duration::from_millis(200);
+    const FAR: Duration = Duration::from_secs(30);
+
+    #[tokio::test]
+    async fn a_launch_that_acknowledged_the_move_is_waited_for_no_longer() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        file.acknowledge("launch-a", MOVED_TO).expect("recorded");
+
+        let waited = file
+            .until_acknowledged(WHAT, "launch-a", MOVED_TO, || true, FAR)
+            .await;
+
+        assert_eq!(waited, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_process_that_ended_before_it_recorded_its_probe_port_is_not_waited_for() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+
+        let waited = file
+            .until_acknowledged(WHAT, "launch-a", MOVED_TO, || false, FAR)
+            .await;
+
+        assert_eq!(waited, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_process_that_ended_and_whose_port_another_listener_holds_is_not_waited_for() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        let holder = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let port = holder.local_addr().expect("an address").port();
+        let _accepting = tokio::spawn(async move {
+            let mut kept = Vec::new();
+            while let Ok((connection, _from)) = holder.accept().await {
+                kept.push(connection);
+            }
+        });
+        file.write_probe_port("launch-a", port).expect("recorded");
+
+        let waited = file
+            .until_acknowledged(WHAT, "launch-a", MOVED_TO, || false, FAR)
+            .await;
+
+        assert_eq!(waited, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_process_still_running_that_never_acknowledges_fails_at_the_bound_naming_the_wait() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+
+        let waited = file
+            .until_acknowledged(WHAT, "launch-a", MOVED_TO, || true, BOUND)
+            .await;
+
+        assert_eq!(
+            waited,
+            Err(crate::wait::Stalled {
+                what: WHAT,
+                within: BOUND
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_acknowledgement_of_an_earlier_move_does_not_end_the_wait() {
+        let (_dir, path) = path();
+        let file = ClockFile::create(path).expect("the file is made");
+        file.acknowledge("launch-a", Duration::from_micros(4_999_999))
+            .expect("recorded");
+
+        let waited = file
+            .until_acknowledged(WHAT, "launch-a", MOVED_TO, || true, BOUND)
+            .await;
+
+        assert_eq!(
+            waited,
+            Err(crate::wait::Stalled {
+                what: WHAT,
+                within: BOUND
+            })
+        );
     }
 }

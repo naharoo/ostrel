@@ -1,6 +1,7 @@
 //! The pass a node makes over the calls that wait for a Responder, measured in process on Redis with the
 //! dispatch of `ostrel-core`: the waiters of a full node against the lease the pass renews.
 
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -122,6 +123,9 @@ async fn make_wait(
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
         plan: DispatchPlan::Unicast,
+        exchange_pattern: ExchangePattern::RequestResponse,
+        up_window: None,
+        up_judge: None,
     };
     match dispatcher
         .dispatch(&DispatchableCall::admitted(&admitted)?)

@@ -4,6 +4,7 @@ use std::time::Duration;
 use ostrel_proto::ostrel::gateway::v1::{
     CallStatus, Credits, KeySelector, cancel_request, invoke_server_frame::Frame,
 };
+use tokio::time::{Instant, sleep, timeout};
 use tonic::Code;
 
 use super::*;
@@ -62,9 +63,9 @@ fn client(fake: &Arc<FakeGateway>, tokens: TokenSource) -> Client {
     };
     Client::over(Arc::new(Gateway::new(
         fake.rpcs(),
-        ClientTokens::new(credentials, tokens),
+        ClientTokens::new(credentials, tokens, &Time::runtime()),
         ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
-        Arc::new(|| at(NOW)),
+        Time::runtime().with_wall(|| at(NOW)),
     )))
 }
 
@@ -898,9 +899,9 @@ fn client_with_tokens_waiting(
     let started = Instant::now();
     Client::over(Arc::new(Gateway::new(
         fake.rpcs(),
-        ClientTokens::new(credentials, tokens),
+        ClientTokens::new(credentials, tokens, &Time::runtime()),
         ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
-        Arc::new(move || at(NOW) + started.elapsed()),
+        Time::runtime().with_wall(move || at(NOW) + started.elapsed()),
     )))
 }
 
@@ -2210,4 +2211,134 @@ async fn a_resubmission_still_opening_its_stream_when_the_window_closes_is_given
         })
     );
     assert_eq!(fake.headers().len(), 2);
+}
+
+mod on_a_time_source {
+    use std::pin::pin;
+    use std::task::Poll;
+
+    use super::*;
+    use crate::manual_time::{ManualTime, poll_now};
+    use crate::time::{Moment, Time, waits};
+
+    /// The first window of the backoff, which a draw above it is cut to.
+    const BACKOFF: Duration = Duration::from_millis(100);
+
+    fn client_on(fake: &Arc<FakeGateway>, time: Time, wait: Duration) -> Client {
+        let credentials = Credentials::ClientSecret {
+            client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
+            secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
+        };
+        Client::over(Arc::new(Gateway::new(
+            fake.rpcs(),
+            ClientTokens::new(credentials, issuing(), &time),
+            ReconnectBackoff::drawn_by(Arc::new(move |_window| wait)),
+            time,
+        )))
+    }
+
+    fn accepted_after_a_break() -> Vec<Answer> {
+        vec![
+            Answer::Closing(Vec::new()),
+            Answer::Closing(vec![
+                accepted_attaching(call_id(), at(DEADLINE)),
+                responded(b"once"),
+            ]),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_resubmission_waits_its_backoff_on_the_source_and_is_written_when_the_source_reaches_it()
+     {
+        let manual = ManualTime::new();
+        let fake = FakeGateway::answering(accepted_after_a_break());
+        let client = client_on(&fake, manual.time(), BACKOFF);
+        let mut starting = pin!(client.start(keyed()));
+        manual
+            .driven_until_asleep(&mut starting, waits::RESUBMISSION_BACKOFF, 1)
+            .await;
+        assert_eq!(
+            manual.due(waits::RESUBMISSION_BACKOFF),
+            vec![Moment::START + BACKOFF]
+        );
+        assert_eq!(fake.headers().len(), 1);
+
+        manual.advance(BACKOFF.saturating_sub(Duration::from_nanos(1)));
+        assert!(poll_now(&mut starting).is_pending());
+        assert_eq!(
+            fake.headers().len(),
+            1,
+            "not written before the backoff ended"
+        );
+        manual.advance(Duration::from_nanos(1));
+
+        let Poll::Ready(Ok(_attachment)) = poll_now(&mut starting) else {
+            panic!("the resubmission was accepted once the backoff ended");
+        };
+        assert_eq!(fake.headers().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_resubmission_still_opening_when_the_window_closes_is_given_up_with_the_break_the_caller_had()
+     {
+        let manual = ManualTime::new();
+        let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new()), Answer::NeverAnswers]);
+        let client = client_on(&fake, manual.time(), Duration::ZERO);
+        let mut starting = pin!(client.start(keyed()));
+        manual
+            .driven_until_asleep(&mut starting, waits::RESUBMISSION_WINDOW, 1)
+            .await;
+        let closes = Moment::START + Duration::from_secs(60);
+        assert_eq!(manual.due(waits::RESUBMISSION_WINDOW), vec![closes]);
+
+        manual.advance(Duration::from_secs(60).saturating_sub(Duration::from_nanos(1)));
+        assert!(poll_now(&mut starting).is_pending());
+        manual.advance(Duration::from_nanos(1));
+
+        let Poll::Ready(Err(failure)) = poll_now(&mut starting) else {
+            panic!("the window closed on a resubmission that never opened");
+        };
+        assert_eq!(
+            failure.interruption(),
+            Some(&Interruption::BeforeAccepted {
+                cause: StreamBroken::Closed
+            })
+        );
+        assert_eq!(fake.headers().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_keyed_call_whose_resubmission_is_never_answered_ends_when_the_source_reaches_its_timeout()
+     {
+        let manual = ManualTime::new();
+        let fake = FakeGateway::answering(vec![Answer::Closing(Vec::new()), Answer::NeverAnswers]);
+        let client = client_on(&fake, manual.time(), BACKOFF);
+        let limit = CallTimeout::try_from(Duration::from_secs(10)).expect("positive");
+        let mut starting = pin!(client.start(keyed().timeout(limit)));
+        manual
+            .driven_until_asleep(&mut starting, waits::RESUBMISSION_BACKOFF, 1)
+            .await;
+        manual.advance(BACKOFF);
+        manual
+            .driven_until_asleep(&mut starting, waits::CALL_DEADLINE, 1)
+            .await;
+        assert_eq!(
+            manual.due(waits::CALL_DEADLINE),
+            vec![Moment::START + Duration::from_secs(10)],
+            "the second submission is bounded by what is left of the timeout, which ends ten seconds after the first began"
+        );
+
+        manual.advance(
+            Duration::from_secs(10)
+                .saturating_sub(BACKOFF)
+                .saturating_sub(Duration::from_nanos(1)),
+        );
+        assert!(poll_now(&mut starting).is_pending());
+        manual.advance(Duration::from_nanos(1));
+
+        let Poll::Ready(Err(failure)) = poll_now(&mut starting) else {
+            panic!("the timeout passed on a resubmission nobody answered");
+        };
+        assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
+    }
 }

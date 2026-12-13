@@ -6,18 +6,21 @@ use std::sync::Arc;
 
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::responders::{
-    AttemptHeartbeat, AttemptState, BackendChannel, BackendError, FeedTicket, Invocation,
-    InvocationTypes, LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest,
-    Reopened, ReportId, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
-    RevisionNumber, SessionRegistrations, SessionTerms, SessionToken, Unauthenticated,
+    AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendChannel, BackendError, BegunClaim,
+    BegunHeartbeat, Claimed, FeedTicket, Heartbeated, Invocation, InvocationStream,
+    InvocationTypes, RegisterError, Registered, RegistrationError, RegistrationRequest, Reopened,
+    ReportId, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
+    RevisionNumber, SessionId, SessionRegistrations, SessionTerms, SessionToken, StreamUnreadable,
+    Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 
 /// The Session one node keeps for a responder instance: the instance its `Hello` named and the
 /// registrations it holds with their credits.
 ///
-/// Every use case takes it and gives it back, because each of them reads the registrations and writes to
-/// them across a Backend read, and the conversation that serves the Session is its only owner.
+/// The conversation that serves the Session is its only owner. A use case that does not await the Backend
+/// takes it and gives it back; one that does is three steps, of which the conversation runs the first and the
+/// last on it and the middle one, which asks the Backend, on a value of its own.
 pub struct Session {
     pub instance: ResponderInstance,
     pub registrations: SessionRegistrations,
@@ -47,8 +50,6 @@ pub type Resume =
     Arc<dyn Fn(Session, ResumeRequest) -> Answered<Result<Resumed, RegisterError>> + Send + Sync>;
 pub type Deregister =
     Arc<dyn Fn(Session, RegId) -> Answered<Result<(), RegistrationError>> + Send + Sync>;
-pub type RenewRegistrations =
-    Arc<dyn Fn(Session) -> Answered<Result<Vec<(RegId, LeaseState)>, BackendError>> + Send + Sync>;
 /// What the Session is told when the Backend stopped one of the attempts of its node: nothing when the Session
 /// does not hold the attempt.
 pub type StoppedAttempt = Arc<
@@ -59,21 +60,44 @@ pub type StoppedAttempt = Arc<
         + Send
         + Sync,
 >;
-pub type RebindAttempts = Arc<
+/// What a claim of a registration reads from the Session before the Backend is asked, in one synchronous turn:
+/// nothing when the registration has no credit and no claim to repeat.
+pub type BeginClaim =
+    Arc<dyn Fn(&mut Session, RegId) -> Result<Option<BegunClaim>, RegistrationError> + Send + Sync>;
+/// The Backend's answer to a claim, which reads nothing of the Session.
+pub type AskForClaim =
+    Arc<dyn Fn(BegunClaim) -> Answer<(BegunClaim, Result<Claimed, BackendError>)> + Send + Sync>;
+/// What a claim took, booked in the Session in one synchronous turn: the invocations to deliver.
+pub type FinishClaim = Arc<
     dyn Fn(
-            Session,
-            Vec<AttemptHeartbeat>,
-        ) -> Answered<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>
+            &mut Session,
+            &BegunClaim,
+            Result<Claimed, BackendError>,
+        ) -> Result<Vec<Invocation>, RegistrationError>
         + Send
         + Sync,
 >;
-pub type ClaimInvocations = Arc<
-    dyn Fn(Session, RegId) -> Answered<Result<Vec<Invocation>, RegistrationError>> + Send + Sync,
+/// What a heartbeat asks the Backend: the credits each registration advertises and the entries of the pass.
+pub type BeginHeartbeat =
+    Arc<dyn Fn(&mut Session, Vec<AttemptHeartbeat>) -> BegunHeartbeat + Send + Sync>;
+/// The Backend's answers to a heartbeat: the renewal of the leases and the pass of the attempts.
+pub type AskForHeartbeat =
+    Arc<dyn Fn(BegunHeartbeat) -> Answer<(BegunHeartbeat, AskedHeartbeat)> + Send + Sync>;
+/// Both answers of a heartbeat booked in the Session; an answer for the Responder only when both were had.
+pub type FinishHeartbeat = Arc<
+    dyn Fn(&mut Session, &BegunHeartbeat, AskedHeartbeat) -> Result<Heartbeated, BackendError>
+        + Send
+        + Sync,
 >;
 /// The request and response message types of an op in the revision a call was admitted under, empty where the
 /// node cannot read them.
 pub type DeclareInvocationTypes =
     Arc<dyn Fn(OpId, RevisionNumber) -> Answer<InvocationTypes> + Send + Sync>;
+/// The streaming part of a claimed invocation, read from the Backend: none for a call that does not stream,
+/// and an error for a streaming call whose streams the node cannot read, which is not delivered.
+pub type DeclareInvocationStream = Arc<
+    dyn Fn(Invocation) -> Answer<Result<Option<InvocationStream>, StreamUnreadable>> + Send + Sync,
+>;
 /// What an attempt has left at the instant the node reads this, or nothing where the node cannot tell.
 pub type TimeLeftOfInvocation =
     Arc<dyn Fn(&Invocation) -> Option<std::time::Duration> + Send + Sync>;
@@ -83,11 +107,15 @@ pub type ReopenQueueWatch =
     Arc<dyn Fn(FeedTicket, Vec<BackendChannel>) -> Answer<Reopened> + Send + Sync>;
 /// An id for a progress report the node has just received from a responder, drawn once for the report.
 pub type DrawReportId = Arc<dyn Fn() -> ReportId + Send + Sync>;
-pub type CompleteAttempt = Arc<
-    dyn Fn(Session, AttemptRef, ReportedResult) -> Answered<Result<(), ResultRefused>>
+/// Records the result a Session reported in the Backend, which reads nothing of the Session.
+pub type RecordResult = Arc<
+    dyn Fn(SessionId, AttemptRef, ReportedResult) -> Answer<Result<(), ResultRefused>>
         + Send
         + Sync,
 >;
+/// Frees what the attempt of a recorded result held in the Session, where the Backend's answer says it is over.
+pub type BookResult =
+    Arc<dyn Fn(&mut Session, &AttemptRef, &Result<(), ResultRefused>) + Send + Sync>;
 
 /// The Sessions of responders as the gRPC listener drives them: one function per use case, so the listener
 /// holds neither the Backend nor the node's own configuration. The composition root binds each of them to
@@ -102,13 +130,18 @@ pub struct ResponderUseCases {
     pub register: Register,
     pub resume: Resume,
     pub deregister: Deregister,
-    pub renew: RenewRegistrations,
-    pub rebind: RebindAttempts,
+    pub begin_heartbeat: BeginHeartbeat,
+    pub ask_heartbeat: AskForHeartbeat,
+    pub finish_heartbeat: FinishHeartbeat,
     pub stopped: StoppedAttempt,
-    pub claim: ClaimInvocations,
+    pub begin_claim: BeginClaim,
+    pub ask_claim: AskForClaim,
+    pub finish_claim: FinishClaim,
     pub types: DeclareInvocationTypes,
+    pub streams: DeclareInvocationStream,
     pub time_left: TimeLeftOfInvocation,
-    pub complete: CompleteAttempt,
+    pub record_result: RecordResult,
+    pub book_result: BookResult,
     pub draw_report_id: DrawReportId,
     pub reopen: ReopenQueueWatch,
 }

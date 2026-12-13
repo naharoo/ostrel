@@ -891,6 +891,21 @@ fn accepted_carries_the_keepalive_interval_in_field_9() {
 }
 
 #[test]
+fn accepted_carries_the_initial_grant_of_up_in_fields_10_and_11() {
+    let fields: Vec<_> = gateway_field_names("Accepted")
+        .into_iter()
+        .filter(|(number, _name)| *number >= 10)
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            (10, "up_credits".to_owned()),
+            (11, "up_credit_bytes".to_owned())
+        ]
+    );
+}
+
+#[test]
 fn a_heartbeat_carries_only_its_in_flight_attempts() {
     let heartbeat = gateway_message("Heartbeat").expect("Heartbeat is declared");
 
@@ -1107,4 +1122,58 @@ fn a_heartbeat_that_still_carries_the_removed_regs_is_read_as_one_without_them()
     let decoded = gateway::v1::Heartbeat::decode(bytes.as_slice()).expect("regs is skipped");
 
     assert_eq!(decoded, without);
+}
+
+fn gateway_field_names(message: &str) -> Vec<(i32, String)> {
+    let message = gateway_message(message).unwrap_or_else(|| panic!("{message} is declared"));
+    message
+        .field
+        .iter()
+        .map(|field| (field.number(), field.name().to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_call_header_grants_the_bytes_of_its_initial_credits_in_field_15() {
+    assert_eq!(
+        gateway_field("CallHeader", "initial_credit_bytes"),
+        (15, "singular TYPE_UINT64".to_owned())
+    );
+    assert_eq!(
+        gateway_field("CallHeader", "initial_credits"),
+        (11, "singular TYPE_UINT32".to_owned())
+    );
+}
+
+#[test]
+fn an_invocation_carries_the_bytes_of_its_initial_credits_in_field_25() {
+    assert_eq!(
+        gateway_field("Invocation", "initial_credit_bytes"),
+        (25, "singular TYPE_UINT64".to_owned())
+    );
+    assert_eq!(
+        gateway_field("Invocation", "initial_credits"),
+        (15, "singular TYPE_UINT32".to_owned())
+    );
+}
+
+#[test]
+fn a_caller_half_close_carries_the_seq_of_its_end_marker_in_field_1() {
+    assert_eq!(gateway_field_names("HalfClose"), [(1, "seq".to_owned())]);
+    assert_eq!(
+        gateway_field("HalfClose", "seq"),
+        (1, "singular TYPE_UINT64".to_owned())
+    );
+}
+
+#[test]
+fn a_session_half_close_carries_the_seq_of_its_end_marker_in_field_2() {
+    assert_eq!(
+        gateway_field_names("SessionHalfClose"),
+        [(1, "ref".to_owned()), (2, "seq".to_owned())]
+    );
+    assert_eq!(
+        gateway_field("SessionHalfClose", "seq"),
+        (2, "singular TYPE_UINT64".to_owned())
+    );
 }

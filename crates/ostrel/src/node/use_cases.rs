@@ -6,24 +6,67 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use bytes::Bytes;
 use ostrel_auth::client::ClientAuth;
+use ostrel_backend::Backend;
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::attachments::Attachments;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
+use ostrel_core::stream_writer::WriteRefused;
 use ostrel_edge_grpc::gateway::session::use_cases::{
-    CompleteAttempt, DeclareInvocationTypes, NameInstance, ReopenQueueWatch, ResponderUseCases,
-    Session,
+    AskForClaim, AskForHeartbeat, BeginClaim, BeginHeartbeat, BookResult, DeclareInvocationStream,
+    DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance, RecordResult,
+    ReopenQueueWatch, ResponderUseCases, Session,
 };
-use ostrel_edge_grpc::gateway::use_cases::CallUseCases;
+use ostrel_edge_grpc::gateway::use_cases::{
+    CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
+};
 
 /// The parts of a node the call use cases read, which live as long as the process.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct CallParts {
     pub admission: &'static AdmissionPipeline<'static>,
     pub attachments: &'static Attachments<'static>,
     pub cancellations: &'static Cancellations<'static>,
+    pub backend: &'static dyn Backend,
+    pub metrics: Arc<ostrel_core::metrics::Metrics>,
+}
+
+/// The node's count of the items appended to streams.
+fn counting_items(metrics: Arc<ostrel_core::metrics::Metrics>) -> CountStreamItem {
+    Arc::new(move |op, direction| {
+        metrics.stream_item_appended(
+            op,
+            match direction {
+                ItemDirection::Up => ostrel_core::attachments::BackendStreamDirection::Up,
+                ItemDirection::Down => ostrel_core::attachments::BackendStreamDirection::Down,
+            },
+        );
+    })
+}
+
+/// Ends a stream whose item broke its policy with the outcome the node decided.
+fn ending_streams_that_broke_their_policy(backend: &'static dyn Backend) -> EndStreamViolating {
+    Arc::new(move |call_id, outcome| {
+        Box::pin(async move {
+            ostrel_core::stream_end::end_stream_violating(backend, call_id, outcome)
+                .await
+                .map(|_ended| ())
+        })
+    })
+}
+
+/// Ends a stream `STREAM_INTERRUPTED`, as the node does for a stream whose Session it lost.
+fn interrupting_streams(backend: &'static dyn Backend) -> InterruptStream {
+    Arc::new(move |call_id| {
+        Box::pin(async move {
+            ostrel_core::stream_end::interrupt_stream(backend, call_id)
+                .await
+                .map(|_ended| ())
+        })
+    })
 }
 
 /// Binds every use case of the call lifecycle to the node's admission, attachments and cancellations.
@@ -32,6 +75,8 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         admission,
         attachments,
         cancellations,
+        backend,
+        metrics,
     } = parts;
     CallUseCases {
         admit: Arc::new(move |request| Box::pin(admission.admit(request))),
@@ -79,6 +124,36 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
                     .await
             })
         }),
+        append_item: Arc::new(move |channel, seq, payload| {
+            Box::pin(async move { channel.item(backend, seq, Bytes::from(payload)).await })
+        }),
+        append_end: Arc::new(move |channel, seq| {
+            Box::pin(async move { channel.half_close(backend, seq).await })
+        }),
+        read_stream: Arc::new(move |mut reader| {
+            Box::pin(async move {
+                let read = reader.read(backend).await;
+                (reader, read)
+            })
+        }),
+        count_stream_item: counting_items(metrics),
+        end_stream_violating: ending_streams_that_broke_their_policy(backend),
+        interrupt_stream: interrupting_streams(backend),
+        tell_credits: Arc::new(move |mut forwarder| {
+            Box::pin(async move {
+                let told = forwarder.forward(backend).await;
+                (forwarder, told)
+            })
+        }),
+        grant_credits: Arc::new(move |mut grants, items, bytes| {
+            Box::pin(async move {
+                let granted = grants
+                    .add(backend, items, bytes)
+                    .await
+                    .map_err(WriteRefused::from);
+                (grants, granted)
+            })
+        }),
     }
 }
 
@@ -102,6 +177,11 @@ fn declaring_types(sessions: &'static ResponderSessions<'static>) -> DeclareInvo
     })
 }
 
+/// The streaming part of the invocations a Session claimed, as the Backend's channels hold it.
+fn declaring_streams(sessions: &'static ResponderSessions<'static>) -> DeclareInvocationStream {
+    Arc::new(move |claimed| Box::pin(async move { sessions.invocation_stream(&claimed).await }))
+}
+
 /// The subscriptions a Session asks for again when a registration's queue watch is closed.
 fn reopening_queue_watches(sessions: &'static ResponderSessions<'static>) -> ReopenQueueWatch {
     Arc::new(move |ticket, channels| {
@@ -109,21 +189,60 @@ fn reopening_queue_watches(sessions: &'static ResponderSessions<'static>) -> Reo
     })
 }
 
-/// The result a Session reports for one of its attempts, recorded and freed of the capacity the attempt held.
-fn completing_attempts(sessions: &'static ResponderSessions<'static>) -> CompleteAttempt {
-    Arc::new(move |mut session: Session, attempt, reported| {
+/// The result a Session reports for one of its attempts, recorded in the Backend.
+fn recording_results(sessions: &'static ResponderSessions<'static>) -> RecordResult {
+    Arc::new(move |session_id, attempt, reported| {
         Box::pin(async move {
-            let completed = sessions
-                .complete(
-                    &session.instance,
-                    &mut session.registrations,
-                    &attempt,
-                    reported,
-                )
-                .await;
-            (session, completed)
+            sessions
+                .record_result(&session_id, &attempt, reported)
+                .await
         })
     })
+}
+
+/// What the Backend answered a result freed in the Session, where the answer says the attempt is over.
+fn booking_results() -> BookResult {
+    Arc::new(|session: &mut Session, attempt, recorded| {
+        ResponderSessions::book_result(&mut session.registrations, attempt, recorded);
+    })
+}
+
+/// The three steps of a claim: what it asks, the Backend's answer, and what it booked.
+fn claiming(
+    sessions: &'static ResponderSessions<'static>,
+) -> (BeginClaim, AskForClaim, FinishClaim) {
+    let begin: BeginClaim = Arc::new(move |session: &mut Session, reg_id| {
+        sessions.begin_claim(&session.instance, &mut session.registrations, &reg_id)
+    });
+    let ask: AskForClaim = Arc::new(move |begun| {
+        Box::pin(async move {
+            let answered = sessions.ask_claim(&begun).await;
+            (begun, answered)
+        })
+    });
+    let finish: FinishClaim = Arc::new(|session: &mut Session, begun, answered| {
+        ResponderSessions::finish_claim(&mut session.registrations, begun, answered)
+    });
+    (begin, ask, finish)
+}
+
+/// The three steps of a heartbeat: what it asks, the Backend's answers, and what it booked.
+fn heartbeating(
+    sessions: &'static ResponderSessions<'static>,
+) -> (BeginHeartbeat, AskForHeartbeat, FinishHeartbeat) {
+    let begin: BeginHeartbeat = Arc::new(|session: &mut Session, attempts| {
+        ResponderSessions::begin_heartbeat(&session.instance, &mut session.registrations, &attempts)
+    });
+    let ask: AskForHeartbeat = Arc::new(move |begun| {
+        Box::pin(async move {
+            let asked = sessions.ask_heartbeat(&begun).await;
+            (begun, asked)
+        })
+    });
+    let finish: FinishHeartbeat = Arc::new(|session: &mut Session, begun, asked| {
+        ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
+    });
+    (begin, ask, finish)
 }
 
 /// The instance of a Session, named when its `Hello` is read.
@@ -140,6 +259,8 @@ pub fn responder_use_cases(
     let authenticating = Arc::clone(client_auth);
     let authenticating_now = Arc::clone(&now);
     let renewing = Arc::clone(client_auth);
+    let (begin_claim, ask_claim, finish_claim) = claiming(sessions);
+    let (begin_heartbeat, ask_heartbeat, finish_heartbeat) = heartbeating(sessions);
     ResponderUseCases {
         terms: sessions.terms(),
         authenticate: Arc::new(move |token| {
@@ -177,22 +298,6 @@ pub fn responder_use_cases(
                 (session, deregistered)
             })
         }),
-        renew: Arc::new(move |mut session: Session| {
-            Box::pin(async move {
-                let renewed = sessions
-                    .renew(&session.instance, &mut session.registrations)
-                    .await;
-                (session, renewed)
-            })
-        }),
-        rebind: Arc::new(move |mut session: Session, attempts| {
-            Box::pin(async move {
-                let rebound = sessions
-                    .heartbeat_attempts(&session.instance, &mut session.registrations, &attempts)
-                    .await;
-                (session, rebound)
-            })
-        }),
         stopped: Arc::new(move |mut session: Session, attempt| {
             Box::pin(async move {
                 let told = sessions
@@ -201,19 +306,19 @@ pub fn responder_use_cases(
                 (session, told)
             })
         }),
-        claim: Arc::new(move |mut session: Session, reg_id| {
-            Box::pin(async move {
-                let claimed = sessions
-                    .claim(&session.instance, &mut session.registrations, &reg_id)
-                    .await;
-                (session, claimed)
-            })
-        }),
         types: declaring_types(sessions),
+        streams: declaring_streams(sessions),
         time_left: Arc::new(move |claimed| sessions.time_left(claimed)),
         reopen: reopening_queue_watches(sessions),
         draw_report_id: Arc::new(move || sessions.draw_report_id()),
-        complete: completing_attempts(sessions),
+        record_result: recording_results(sessions),
+        book_result: booking_results(),
+        begin_claim,
+        ask_claim,
+        finish_claim,
+        begin_heartbeat,
+        ask_heartbeat,
+        finish_heartbeat,
     }
 }
 

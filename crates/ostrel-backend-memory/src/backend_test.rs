@@ -3,9 +3,13 @@ use std::sync::Mutex as TestMutex;
 use std::time::Duration;
 
 use ostrel_backend::conformance::call_every_method;
-use ostrel_backend::types::{DedupRecordState, QuotaCheck, ResolveReason, ResolveTarget, Target};
+use ostrel_backend::types::{
+    DedupRecordState, QuotaCheck, ResolveReason, ResolveTarget, StreamDirection, Target, Transition,
+};
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
 use super::*;
 use crate::UnsupportedFeature;
@@ -113,16 +117,7 @@ async fn now_never_goes_back_when_the_clock_does() {
 #[tokio::test]
 async fn only_the_methods_beyond_the_core_loop_fail_as_not_implemented_naming_them() {
     let (backend, _clock) = manual_clock_backend();
-    let beyond_the_core_loop = [
-        "grant",
-        "stream_state",
-        "append",
-        "read",
-        "put_dek",
-        "dek",
-        "append_audit",
-        "audit",
-    ];
+    let beyond_the_core_loop = ["put_dek", "dek", "append_audit", "audit"];
 
     let not_implemented: Vec<&str> = call_every_method(&backend)
         .await
@@ -328,22 +323,18 @@ async fn a_completed_call_is_read_at_backend_time_and_absent_once_expired() {
 }
 
 #[tokio::test]
-async fn resolving_a_stream_beyond_the_core_loop_fails_naming_the_unsupported_feature() {
+async fn resolving_the_stream_of_a_call_nobody_admitted_is_stale() {
     let (backend, _clock) = manual_clock_backend();
 
-    let streamed = backend
+    let resolved = backend
         .resolve(Resolve {
             reason: ResolveReason::StreamIdle,
             target: ResolveTarget::Call(CallId::generate()),
             next: Next::Final,
         })
-        .await
-        .unwrap_err();
+        .await;
 
-    assert_eq!(
-        unsupported_feature(&streamed),
-        Some(UnsupportedFeature::Streams)
-    );
+    assert_eq!(resolved.unwrap(), Transition::Stale);
 }
 
 #[tokio::test]
@@ -443,4 +434,140 @@ async fn an_admit_over_its_quota_is_throttled_and_makes_no_call() {
         "{answer:?}"
     );
     assert_eq!(backend.call(&second.call_id).await.unwrap(), None);
+}
+
+fn streaming_call(idle_timeout_ms: u64, result_retention_ms: u64) -> NewCall {
+    let mut call = new_call(&create(), ts(5_000));
+    call.record.exchange_pattern = ExchangePattern::Channel.into();
+    let policy = call.record.policy.as_mut().unwrap();
+    policy.result_retention_ms = result_retention_ms;
+    policy.stream = Some(policy_snapshot::Stream {
+        window_items: 8,
+        window_bytes: 4096,
+        max_item_bytes: 1024,
+        max_items: None,
+        idle_timeout_ms,
+        validate_items: true,
+    });
+    call
+}
+
+fn up(call: &NewCall) -> StreamRef {
+    StreamRef {
+        call_id: call.call_id,
+        direction: StreamDirection::Up,
+    }
+}
+
+fn item(seq: u64, text: &'static str) -> StreamItem {
+    StreamItem::Item {
+        seq,
+        payload: bytes::Bytes::from_static(text.as_bytes()),
+    }
+}
+
+fn cancel_of(call: &NewCall) -> (CallSelector, CancelRequest) {
+    (
+        CallSelector::CallId(call.call_id),
+        CancelRequest {
+            reason: "stop".to_owned(),
+            by: "client-a".to_owned(),
+        },
+    )
+}
+
+#[tokio::test]
+async fn a_read_trims_the_entries_before_its_seq_and_the_last_entry_stays_a_duplicate() {
+    let (backend, _clock) = manual_clock_backend();
+    let call = streaming_call(30_000, 1_000_000);
+    backend.admit(call.clone()).await.unwrap();
+    backend.grant(&up(&call), 4, 100).await.unwrap();
+    for (seq, text) in [(1, "a"), (2, "b"), (3, "c"), (4, "d")] {
+        backend.append(&up(&call), item(seq, text)).await.unwrap();
+    }
+    let state = backend.stream_state(&up(&call)).await.unwrap();
+
+    assert_eq!(
+        backend.read(&up(&call), 3, 10).await.unwrap(),
+        vec![item(3, "c"), item(4, "d")]
+    );
+    assert_eq!(
+        backend.read(&up(&call), 1, 10).await.unwrap(),
+        vec![item(3, "c"), item(4, "d")],
+        "what a read passed is trimmed"
+    );
+    assert_eq!(
+        backend.read(&up(&call), 5, 10).await.unwrap(),
+        Vec::new(),
+        "a read past the last entry trims every entry"
+    );
+    assert_eq!(
+        backend.append(&up(&call), item(4, "d")).await.unwrap(),
+        AppendResult::Duplicate,
+        "the last entry is a duplicate though it was trimmed"
+    );
+    assert_eq!(
+        backend.append(&up(&call), item(4, "other")).await.unwrap(),
+        AppendResult::SeqConflict,
+        "and another payload of its seq is a conflict"
+    );
+    assert_eq!(
+        backend.stream_state(&up(&call)).await.unwrap(),
+        state,
+        "trimming changes no count"
+    );
+}
+
+#[tokio::test]
+async fn the_channels_of_a_call_that_is_gone_are_swept_at_once_and_its_state_is_invalid() {
+    let (backend, _clock) = manual_clock_backend();
+    let call = streaming_call(30_000, 0);
+    backend.admit(call.clone()).await.unwrap();
+    backend.grant(&up(&call), 1, 10).await.unwrap();
+    backend.append(&up(&call), item(1, "a")).await.unwrap();
+    let (selector, request) = cancel_of(&call);
+    backend.cancel(selector, request).await.unwrap();
+
+    assert_eq!(backend.call(&call.call_id).await.unwrap(), None);
+    assert!(
+        matches!(
+            backend.stream_state(&up(&call)).await,
+            Err(BackendError::Invalid { .. })
+        ),
+        "a call that is gone has no channel to read"
+    );
+    assert_eq!(
+        backend.sweep(SweepKind::Streams, 10).await.unwrap(),
+        1,
+        "the channel of a call nobody can read any more is deleted at once, not a minute after"
+    );
+    assert_eq!(backend.sweep(SweepKind::Streams, 10).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_policy_without_an_idle_timeout_gives_an_append_no_idle_entry() {
+    let (backend, clock) = manual_clock_backend();
+    let call = streaming_call(0, 1_000_000);
+    backend.admit(call.clone()).await.unwrap();
+    backend.grant(&up(&call), 1, 10).await.unwrap();
+
+    assert_eq!(
+        backend.append(&up(&call), item(1, "a")).await.unwrap(),
+        AppendResult::Ok
+    );
+
+    clock.advance(Duration::from_hours(24)).unwrap();
+    assert_eq!(
+        backend
+            .claim_expired(
+                ClaimId::generate(),
+                ExpiryKind::StreamIdle,
+                10,
+                Duration::from_secs(30)
+            )
+            .await
+            .unwrap(),
+        Vec::new(),
+        "a call with no idle timeout never goes idle"
+    );
 }

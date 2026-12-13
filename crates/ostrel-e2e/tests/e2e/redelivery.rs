@@ -16,7 +16,7 @@ use prost::Message as _;
 
 use crate::support::{
     LEASE_TTL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with, create_call,
-    on_a_manual_clock, outcome_of, recorded, retry_policy, retrying, summed, triple,
+    dispatches_of, on_a_manual_clock, outcome_of, recorded, retry_policy, retrying, summed, triple,
     until_backing_off, until_the_responder_served, until_the_retry_timers_sleep,
     with_tokens_out_of_reach_of_the_clock,
 };
@@ -166,9 +166,13 @@ async fn a_call_whose_redeliveries_are_used_up_waits_in_backoff_before_its_next_
         .advance_clock(LEASE_TTL + Duration::from_secs(1))
         .await?;
     until_backing_off(&cluster, call_id).await?;
+    let dispatches_before = dispatches_of(&cluster, 2).await?;
     let mut third = cluster.responder(2, "warehouse", 1)?;
     third.until_ready(GRACE).await?;
     until_the_responder_served(
+        &cluster,
+        2,
+        dispatches_before,
         &caller,
         create_call(&Behaviour::Answer.order_id("served-first"), LONGEST_CALL)?,
     )

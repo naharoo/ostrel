@@ -13,6 +13,7 @@ use super::heartbeat::{AttemptHeartbeat, ProgressReport};
 use super::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket};
 use super::queue_watch::{QueueWatch, Reopened};
 use super::settings::Capacity;
+use crate::capabilities::StreamsCapability;
 
 /// The registrations of one Session, each with the credits its responder granted and the attempts the node
 /// claimed for it. A node keeps one of these per Session: credits are node-local, and this is the only place
@@ -31,6 +32,8 @@ pub struct SessionRegistrations {
     /// The registration `next_wake` woke last, after which the next one is looked for, so that a registration
     /// that always has a call queued cannot starve the wakes of the others.
     last_woken: Option<RegId>,
+    /// Whether the responder's `Hello` listed the `streams` capability, which a registration of a streaming op needs.
+    streams: StreamsCapability,
 }
 
 #[derive(Debug)]
@@ -53,6 +56,8 @@ struct HeldRegistration {
     /// starting at the head of each queue, whether that claim is the next of the same turn or the first of the
     /// following one. A claim that fails drops it, so a continuation the Backend refuses is tried once.
     carried: Option<ClaimContinuation>,
+    /// Whether a claim of the registration has begun and has not ended: the Backend may be answering it.
+    claiming: bool,
 }
 
 /// A claim the Backend did not answer in a way that says what it took.
@@ -95,6 +100,17 @@ pub struct Granted {
     pub refused: u32,
 }
 
+/// Why a registration could not begin a claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ClaimRefused {
+    #[error(transparent)]
+    Unknown(UnknownRegistration),
+    /// A claim of the registration has begun and has not ended: a second one would carry the same claim id, which
+    /// the Backend replays instead of claiming more.
+    #[error("the claim of registration {reg_id} is already in flight")]
+    InFlight { reg_id: RegId },
+}
+
 /// A Session frame named a registration its Session does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the Session holds no registration {reg_id}")]
@@ -103,6 +119,18 @@ pub struct UnknownRegistration {
 }
 
 impl SessionRegistrations {
+    /// The registrations of a Session whose responder lists, or not, the `streams` capability.
+    pub fn listing(streams: StreamsCapability) -> Self {
+        Self {
+            streams,
+            ..Self::default()
+        }
+    }
+
+    pub fn streams(&self) -> StreamsCapability {
+        self.streams
+    }
+
     /// How many registrations the Session holds, which `responders.max_registrations_per_session` caps.
     pub fn count(&self) -> usize {
         self.held.values().filter(|held| !held.released).count()
@@ -130,6 +158,7 @@ impl SessionRegistrations {
                 released: false,
                 queues: None,
                 carried: None,
+                claiming: false,
             });
     }
 
@@ -144,11 +173,15 @@ impl SessionRegistrations {
     }
 
     /// The registration is about to claim, which is the claim the wake it holds is for.
-    pub fn claim_began(&self, reg_id: &RegId) {
-        let repeating = self
-            .held
-            .get(reg_id)
-            .is_some_and(|held| held.unanswered.is_some());
+    pub fn claim_began(&mut self, reg_id: &RegId) -> Result<(), ClaimRefused> {
+        let held = self
+            .claim_entry_mut(reg_id)
+            .map_err(ClaimRefused::Unknown)?;
+        if held.claiming {
+            return Err(ClaimRefused::InFlight { reg_id: *reg_id });
+        }
+        held.claiming = true;
+        let repeating = held.unanswered.is_some();
         if let Some(enrollment) = self.enrollment_of(reg_id) {
             if repeating {
                 enrollment.claim_repeated();
@@ -156,12 +189,20 @@ impl SessionRegistrations {
                 enrollment.claim_began();
             }
         }
+        Ok(())
     }
 
-    /// The registration's claim ended with `outcome`, which says whom it wakes next.
-    pub fn claim_ended(&self, reg_id: &RegId, outcome: ClaimOutcome) {
+    /// The registration's claim ended with `outcome`, which says whom it wakes next. A registration the responder
+    /// gave up while the claim was in flight is let go once nothing of it is owed any more.
+    pub fn claim_ended(&mut self, reg_id: &RegId, outcome: ClaimOutcome) {
         if let Some(enrollment) = self.enrollment_of(reg_id) {
             enrollment.claim_ended(outcome);
+        }
+        if let Some(held) = self.held.get_mut(reg_id) {
+            held.claiming = false;
+            if held.released && held.unanswered.is_none() {
+                self.held.remove(reg_id);
+            }
         }
     }
 
@@ -228,11 +269,12 @@ impl SessionRegistrations {
     /// Gives the registration up. The attempts it claimed keep running on the Session, which still holds them
     /// as re-homed ones: a stop of one reaches the responder at once, and its end frees nothing of the
     /// registration. A claim of it whose answer is unknown outlives it, to be repeated until the Backend
-    /// answers: it may have claimed invocations that only the repeat returns.
+    /// answers: it may have claimed invocations that only the repeat returns. So does a claim in flight, whose
+    /// answer is booked and delivered as any claim's is.
     pub fn release(&mut self, reg_id: &RegId) -> Result<(), UnknownRegistration> {
         let held = self.entry_mut(reg_id)?;
         let running = std::mem::take(&mut held.in_flight);
-        if held.unanswered.is_some() {
+        if held.unanswered.is_some() || held.claiming {
             held.released = true;
             held.credits = 0;
             held.queues = None;
@@ -306,18 +348,19 @@ impl SessionRegistrations {
         }))
     }
 
-    /// Notes that the Backend failed a claim of the registration that carried `continuation`, tried at the
-    /// monotonic reading `now`. Only
-    /// an error that says the claim was not applied says it took nothing. A lost answer, and an internal
-    /// failure, which the Redis adapter reports for a script that failed after it wrote and which a script
-    /// does not roll back, leave the answer unknown, from the first try of the claim on. Whether the claim was
-    /// already unknown before this failure.
-    pub fn claim_failed(
+    /// Notes that the Backend failed a claim of the registration that asked for `max` invocations and carried
+    /// `continuation`, tried at the monotonic reading `now`. Only an error that says the claim was not applied says
+    /// it took nothing. A lost answer, and an internal failure, which the Redis adapter reports for a script that
+    /// failed after it wrote and which a script does not roll back, leave the answer unknown, from the first try of
+    /// the claim on, and its repeat asks for `max` whatever the credits became meanwhile: the Backend may have
+    /// claimed that many. Whether the claim was already unknown before this failure.
+    pub fn claim_failed_asking_for(
         &mut self,
         reg_id: &RegId,
         error: &BackendError,
         now: Duration,
         continuation: Option<ClaimContinuation>,
+        max: NonZeroU32,
     ) -> Result<bool, UnknownRegistration> {
         let held = self.claim_entry_mut(reg_id)?;
         let was_unanswered = held.unanswered.is_some();
@@ -325,7 +368,7 @@ impl SessionRegistrations {
         match error {
             BackendError::Ambiguous { .. } | BackendError::Internal { .. } => {
                 if held.unanswered.is_none() {
-                    held.unanswered = NonZeroU32::new(held.credits).map(|max| UnansweredClaim {
+                    held.unanswered = Some(UnansweredClaim {
                         max,
                         continuation,
                         first_tried: now,

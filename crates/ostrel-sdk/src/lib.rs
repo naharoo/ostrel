@@ -46,6 +46,9 @@ mod resubmission;
 mod rpc_code;
 mod runtime_range;
 pub mod snapshot;
+mod stream_credit;
+mod streaming;
+pub mod time;
 pub mod token;
 mod transport;
 
@@ -62,7 +65,7 @@ pub use crate::config::{
     Credentials, Endpoint, EndpointError, Settings, UnknownAuthMethod,
 };
 pub use crate::conversation::{AcceptedCall, ProgressReport};
-pub use crate::gateway::{RpcFailed, WallClock};
+pub use crate::gateway::RpcFailed;
 pub use crate::handle::{
     BranchResult, BranchStream, BroadcastHandle, CallHandle, CancelError, Collected,
     ProgressObserver,
@@ -81,9 +84,14 @@ pub use crate::responder::handlers::{
 pub use crate::responder::labels::{InstanceLabels, InstanceLabelsError};
 pub use crate::responder::registration::RegistrationError;
 pub use crate::responder::serve::{Ready, Serve, ServeError};
+pub use crate::responder::stream::{
+    Incoming, IncomingError, RawIncoming, RawSender, Sender, StreamKind,
+};
 pub use crate::rpc_code::RpcCode;
 pub use crate::runtime_range::require_runtime;
 pub use crate::snapshot::{CallSnapshot, CallState};
+pub use crate::streaming::{ItemSender, ItemStream, ResponseWait, SendError, StreamEnded};
+pub use crate::time::{Moment, Sleep, Time, TimeSource, Wait};
 pub use crate::token::TokenError;
 pub use crate::transport::ConnectError;
 pub use futures_core::Stream;
@@ -95,5 +103,7 @@ pub use ostrel_proto::identifiers;
 /// The checked literals a generated stub builds its op ids with.
 pub use ostrel_proto::{content_hash, op_id};
 
+#[cfg(test)]
+mod manual_time;
 #[cfg(test)]
 mod test_support;

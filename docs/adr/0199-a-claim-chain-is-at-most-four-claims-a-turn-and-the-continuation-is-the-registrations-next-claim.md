@@ -1,6 +1,6 @@
 # 0199. A claim chain is at most four claims a turn, and the continuation is the registration's next claim
 
-- Status: Accepted
+- Status: Accepted. Amended by [0233](0233-a-use-case-that-awaits-the-backend-is-three-steps-and-only-the-first-and-last-touch-the-sessions-state.md)
 - Date: 2026-12-09
 
 ## Context

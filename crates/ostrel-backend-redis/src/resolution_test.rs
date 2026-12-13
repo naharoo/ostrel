@@ -3,7 +3,7 @@ use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
-use crate::error::{RedisBackendError, UnsupportedFeature};
+use crate::error::RedisBackendError;
 use crate::outcomes::{DecidedOutcomeError, encoded_details};
 use crate::test_support::{CREATE, MOVED_ADMITTED_AT, MOVED_GROUP, create, moved_group, ts};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -531,25 +531,46 @@ fn the_failure_of_a_branch_is_sent_with_its_branch_and_its_continuation() {
 }
 
 #[test]
-fn resolutions_beyond_the_core_loop_are_unsupported() {
-    let beyond = [
-        (
-            of_call(ResolveReason::StreamInterrupted, Next::Final),
-            UnsupportedFeature::Streams,
-        ),
-        (
-            of_call(ResolveReason::StreamIdle, Next::Final),
-            UnsupportedFeature::Streams,
-        ),
-    ];
+fn a_stream_end_brings_its_outcome_and_the_reason_its_attempts_stop_for() {
+    assert_eq!(
+        args_of(&of_call(ResolveReason::StreamIdle, Next::Final)),
+        expected_args(
+            "stream_idle",
+            ("", ""),
+            ("DEADLINE_EXCEEDED", &details("IDLE_TIMEOUT"), ""),
+            "IDLE_TIMEOUT"
+        )
+    );
+    assert_eq!(
+        args_of(&of_call(ResolveReason::StreamInterrupted, Next::Final)),
+        expected_args(
+            "stream_interrupted",
+            ("", ""),
+            ("STREAM_INTERRUPTED", &details(""), ""),
+            "STREAM_INTERRUPTED"
+        )
+    );
+}
 
-    for (resolve, feature) in beyond {
-        let error = Resolving::new(&resolve).unwrap_err();
-
-        assert_eq!(error, ResolveError::Unsupported { feature }, "{resolve:?}");
+#[test]
+fn a_stream_end_takes_a_call_and_no_continuation_but_final() {
+    for (reason, name) in [
+        (ResolveReason::StreamInterrupted, "StreamInterrupted"),
+        (ResolveReason::StreamIdle, "StreamIdle"),
+    ] {
         assert_eq!(
-            internal(&BackendError::from(error)),
-            &RedisBackendError::Unsupported { feature }
+            Resolving::new(&of_attempt(reason.clone(), Next::Final)).unwrap_err(),
+            ResolveError::WrongTarget {
+                reason: name,
+                expected: "a call"
+            }
+        );
+        assert_eq!(
+            Resolving::new(&of_call(reason, Next::RetryAt(ts(9)))).unwrap_err(),
+            ResolveError::WrongContinuation {
+                reason: name,
+                expected: "Next::Final"
+            }
         );
     }
 }

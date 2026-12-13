@@ -3,28 +3,29 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use futures_core::Stream;
+use ostrel_proto::ostrel::gateway::v1::InvokeClientFrame;
 use ostrel_proto::ostrel::gateway::v1::{
     AttachHeader, CallHeader, CallStatus, CancelRequest, GetCallRequest, SessionClientFrame,
     SessionServerFrame,
 };
-use tokio::sync::mpsc::Sender;
-use tokio::time::{Duration, Instant};
+use tokio::sync::mpsc::{Sender, UnboundedSender};
 use tonic::{Code, Status};
 
 use crate::rpc_code::RpcCode;
 
 use crate::backoff::ReconnectBackoff;
-use crate::conversation::Conversation;
+use crate::conversation::{Conversation, ServerFrames};
 use crate::outcome::{Interruption, ProtocolViolation, StreamBroken};
 use crate::resubmission::proves_never_written;
 use crate::snapshot::CallSnapshot;
+use crate::time::Time;
 use crate::token::{AccessToken, ClientTokens, TokenError};
 
 /// Reads the current time; `SystemTime::now` in production.
-pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
+pub(crate) type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// One rpc on the gateway, as the call lifecycle asks for it.
 pub(crate) type Rpc<Request, Answer> = Arc<
@@ -56,6 +57,16 @@ pub(crate) type Invoking = Arc<
         + Sync,
 >;
 
+/// An rpc that opens the `Invoke` stream of a streaming call: the frames the server writes, and where the
+/// caller writes its own after the header.
+pub(crate) type Streaming = Rpc<CallHeader, StreamLink>;
+
+/// The open `Invoke` stream of a streaming call.
+pub(crate) struct StreamLink {
+    pub(crate) frames: ServerFrames,
+    pub(crate) up: UnboundedSender<InvokeClientFrame>,
+}
+
 /// Which connection an `Invoke` is written on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Link {
@@ -80,6 +91,7 @@ pub(crate) enum Following {
 #[derive(Clone)]
 pub(crate) struct GatewayRpcs {
     pub(crate) invoke: Invoking,
+    pub(crate) stream: Streaming,
     pub(crate) attach: Opening<AttachHeader>,
     pub(crate) cancel: Rpc<CancelRequest, CallStatus>,
     pub(crate) call_status: Rpc<GetCallRequest, CallStatus>,
@@ -145,7 +157,7 @@ pub(crate) struct Gateway {
     rpcs: GatewayRpcs,
     tokens: ClientTokens,
     backoff: ReconnectBackoff,
-    now: WallClock,
+    time: Time,
     /// Guards the one renewal of a token the gateway refused, so two racing rpcs renew once.
     renewing: Mutex<()>,
 }
@@ -155,19 +167,23 @@ impl Gateway {
         rpcs: GatewayRpcs,
         tokens: ClientTokens,
         backoff: ReconnectBackoff,
-        now: WallClock,
+        time: Time,
     ) -> Self {
         Self {
             rpcs,
             tokens,
             backoff,
-            now,
+            time,
             renewing: Mutex::new(()),
         }
     }
 
+    pub(crate) fn time(&self) -> &Time {
+        &self.time
+    }
+
     pub(crate) fn now(&self) -> SystemTime {
-        (self.now)()
+        self.time.wall()
     }
 
     pub(crate) fn backoff(&self) -> &ReconnectBackoff {
@@ -188,14 +204,17 @@ impl Gateway {
         header: CallHeader,
         following: Following,
     ) -> Result<Conversation, RpcFailed> {
-        let started = Instant::now();
+        let started = self.time.now();
         let mut renewed = false;
         let first = self
             .invoke_on(header.clone(), following, Link::Shared, &mut renewed)
             .await;
         match first {
             Err(Attempt::Refused(status)) if proves_never_written(&status) => {
-                match Self::with_time_left(header, started) {
+                match Self::with_time_left(
+                    header,
+                    self.time.now().saturating_duration_since(started),
+                ) {
                     Some(header) => self
                         .invoke_on(header, following, Link::Fresh, &mut renewed)
                         .await
@@ -221,20 +240,28 @@ impl Gateway {
         .await
     }
 
-    /// `header` with its timeout cut to what is left of it since `started`, or nothing once none is left. The
+    /// `header` with its timeout cut to what is left of it after `spent`, or nothing once none is left. The
     /// time is counted on the monotonic clock, so no step of the wall clock lengthens it, and what is left is
     /// never above the timeout the caller gave.
-    fn with_time_left(mut header: CallHeader, started: Instant) -> Option<CallHeader> {
+    fn with_time_left(mut header: CallHeader, spent: Duration) -> Option<CallHeader> {
         if let Some(timeout) = header
             .timeout
             .and_then(|timeout| Duration::try_from(timeout).ok())
         {
-            let left = timeout
-                .checked_sub(started.elapsed())
-                .filter(|left| !left.is_zero())?;
+            let left = timeout.checked_sub(spent).filter(|left| !left.is_zero())?;
             header.timeout = Some(prost_types::Duration::try_from(left).ok()?);
         }
         Some(header)
+    }
+
+    /// Opens the `Invoke` stream of a streaming call. It is sent once: a streaming call is never submitted
+    /// again, and the token is renewed once if the gateway refuses it.
+    pub(crate) async fn invoke_streaming(
+        &self,
+        header: CallHeader,
+    ) -> Result<StreamLink, RpcFailed> {
+        self.authenticated(|token| (self.rpcs.stream)(header.clone(), token))
+            .await
     }
 
     /// Opens an `Attach` stream on the call the header names.

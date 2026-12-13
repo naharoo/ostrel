@@ -114,8 +114,8 @@ pub trait Backend: Send + Sync + 'static {
         // stopped and passes that continuation in the registration's next claim, in the same turn or the next, so a wake or a poll does
         // not restart at the head while a chain is unfinished; a claim made with none starts at the head [SD]. A chain ends when a
         // claim answers no continuation or fills the credits; a claim that fails drops the continuation, and a claim whose answer is
-        // unknown is repeated with its own continuation and goes on from the one it then answers; a turn makes at most
-        // `CLAIM_CHAIN_BOUND` claims [SD]. Within one chain no entry is read twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
+        // unknown is repeated with its own continuation and goes on from the one it then answers; the node goes on from the
+        // continuation with the registration's next claim. Within one chain no entry is read twice. The continuation is part of the request's identity: a replay returns the same answer, continuation included, and
         // the same claim_id with another continuation, or none, is a conflict of the claim id; `passed_over` says whether the claim passed over a queued invocation, not yet past its queue expiry, that only the claim's Session is kept from (`avoid_session`, for a second), which another registration of the group may take, and is false for an empty queue, an expired entry, an entry only another group may claim and an entry a group limit holds back; a replay answers it as the first send did [SD]; a continuation that is garbled, was
         // handed out for another registration, or names a queue the registration does not serve (an op it does not serve, or
         // the queue of another group), is Invalid and nothing is written [SD].
@@ -141,7 +141,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn resolve(&self, r: Resolve) -> Result<Transition>;
         // node/reaper-produced outcomes, each with core-computed Next:
         // Resolve::{AttemptLost, AttemptTimedOut, ProgressMissed, QueueExpired{outcome}, QueueReselected{group, queue_expires_at}, WaitExpired, Deadline,
-        //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, Fail{outcome}}
+        //           StopGraceExpired, CollectSatisfied, StreamInterrupted, StreamIdle, StreamViolated{outcome}, Fail{outcome}}
         //   Fail of an attempt no responder has claimed targets the call and the attempt number the failing party read
         //   (ResolveTarget::Unclaimed): applied only to the current attempt of an ADMITTED, WAITING or BACKOFF call while
         //   Backend time is before its deadline, and for a WAITING call once Backend time has reached its `wait_until`,
@@ -201,8 +201,10 @@ pub trait Backend: Send + Sync + 'static {
     async fn stream_state(&self, s: &StreamRef) -> Result<StreamState>;
         // {granted_seq, granted_bytes, last_seq, cum_bytes, closed: bool, call_terminal: bool}
     async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult>;
-        // AppendResult::Ok | Duplicate | NoCredit | SeqConflict | Closed ; refreshes STREAM_IDLE expiry
+        // AppendResult::Ok | Duplicate | NoCredit | SeqConflict | Closed ; refreshes STREAM_IDLE expiry once the call has been claimed (an item taken before the claim arms no entry, F345) [SD]
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>>;  // MAY trim < from_seq
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>>;
+        // the streaming calls not terminal with a party on the node (caller's node or a live attempt's), by call id; ADR 0241
 
     // ── expiry (§22) ──────────────────────────────────────────────────────
     async fn claim_expired(&self, claim_id: ClaimId, kind: ExpiryKind, batch: u32, claim_ttl: Duration) -> Result<Vec<Expired>>;

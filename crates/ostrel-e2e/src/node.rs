@@ -43,6 +43,11 @@ pub(crate) fn chaos_dir_of(launch: &Launch) -> Option<&Path> {
     launch.extra.interference.then_some(launch.dir.as_path())
 }
 
+/// The file the node writes its profile to, or none where the launch asks for none.
+pub(crate) fn profile_output_of(launch: &Launch) -> Option<&Path> {
+    launch.extra.profile_output.as_deref()
+}
+
 /// Why a node did not start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -247,6 +252,9 @@ impl Node {
             command
                 .env(CHAOS_DIR_VAR, dir)
                 .env(LAUNCH_TOKEN_VAR, &launch_token);
+        }
+        if let Some(path) = profile_output_of(launch) {
+            command.env(ostrel::profiling::OUTPUT_VAR, path);
         }
         if launch.extra.options.manual_clock {
             command

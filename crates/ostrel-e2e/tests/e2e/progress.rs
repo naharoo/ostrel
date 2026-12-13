@@ -39,8 +39,8 @@ use crate::session::{
 use crate::support::{
     FIRST_BACKOFF, HEARTBEAT_THAT_RENEWS, LEASE_TTL, LONGEST_CALL,
     TOKENS_OUT_OF_REACH_OF_THE_CLOCK, Test, accepted, accepted_call_id, attach_header_frame,
-    cluster_with, create_call, issue_call, options, outcome_of, recorded, retry_policy, retrying,
-    triple,
+    cluster_with, create_call, dispatches_of, issue_call, options, outcome_of, recorded,
+    retry_policy, retrying, triple, until_the_wake_left_the_calls_alone,
 };
 
 const PROGRESS_INTERVAL: Duration = Duration::from_mins(10);
@@ -252,10 +252,9 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
     stalled
         .event("the first attempt starting", &started, GRACE)
         .await?;
-    let serving = cluster.responder(0, "warehouse", 1)?;
 
     cluster
-        .advance_clock_renewing(PAST_THE_INTERVAL, Orders::CREATE, 2)
+        .advance_clock_renewing(PAST_THE_INTERVAL, Orders::CREATE, 1)
         .await?;
     stalled
         .event(
@@ -269,6 +268,10 @@ async fn a_silent_attempt_the_policy_retries_is_retried_after_the_backoff_and_th
         (status.state() == WireState::Backoff).then_some(status)
     })
     .await?;
+    let dispatches_before = dispatches_of(&cluster, 0).await?;
+    let serving = cluster.responder(0, "warehouse", 1)?;
+    serving.until_ready(GRACE).await?;
+    until_the_wake_left_the_calls_alone(&cluster, 0, dispatches_before).await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;
     let started_while_waiting = serving.settled_count(&started).await?;
     cluster

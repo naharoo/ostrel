@@ -73,8 +73,11 @@ fn start_call_listing(
                 BranchFrames::Wanted => Attachment::of_broadcast(call_id, deadline()),
                 BranchFrames::Declined => Attachment::new(call_id, deadline()),
             },
-            Box::pin(frames),
-            asked_of_invoke,
+            Client {
+                frames: Box::pin(frames),
+                asked: asked_of_invoke,
+                stream: None,
+            },
             (branches, progress),
             &sink,
         )
@@ -437,7 +440,7 @@ async fn an_accepted_request_response_call_refuses_every_other_frame() {
             payload: b"an item".to_vec(),
         }),
         invoke_client_frame::Frame::Credits(Credits { items: 1, bytes: 0 }),
-        invoke_client_frame::Frame::HalfClose(HalfClose {}),
+        invoke_client_frame::Frame::HalfClose(HalfClose { seq: 0 }),
         invoke_client_frame::Frame::Header(CallHeader::default()),
     ];
 

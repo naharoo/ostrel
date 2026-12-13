@@ -658,3 +658,126 @@ async fn every_subscription_reports_what_it_delivers_in_the_order_it_is_read() {
         vec![stop_notice(first), stop_notice(second), changed(first)]
     );
 }
+
+/// Pauses the first call it is asked about until the test ends the pause.
+#[derive(Default)]
+struct PausesTheFirstCall {
+    asked: Mutex<usize>,
+    ended: std::sync::atomic::AtomicBool,
+}
+
+impl Interference for PausesTheFirstCall {
+    fn delivers(&self, _event: &Event) -> bool {
+        true
+    }
+
+    fn holds(&self, _method: &'static str) -> bool {
+        false
+    }
+
+    fn pauses(&self, _method: &'static str) -> Option<String> {
+        let mut asked = self.asked.lock().expect("not poisoned");
+        *asked += 1;
+        (*asked == 1).then(|| "first".to_owned())
+    }
+
+    fn still_paused(&self, pause: &str) -> bool {
+        pause == "first" && !self.ended.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn holds_claims(&self, _kind: ExpiryKind) -> bool {
+        false
+    }
+
+    fn lost_claim(&self, _kind: ExpiryKind, _entries: usize) {}
+}
+
+#[tokio::test]
+async fn a_paused_call_goes_on_to_the_backend_once_its_pause_ended_and_the_call_after_it_passes_at_once()
+ {
+    let interference = Arc::new(PausesTheFirstCall::default());
+    let backend = ChaosBackend::new(
+        Box::new(memory()),
+        Arc::clone(&interference) as Arc<dyn Interference>,
+    );
+    let paused_call = CallId::generate();
+    let passing_call = CallId::generate();
+
+    let mut paused = Box::pin(backend.call(&paused_call));
+    assert!(
+        paused.as_mut().now_or_never().is_none(),
+        "the first call is paused"
+    );
+    let after_it = backend
+        .call(&passing_call)
+        .now_or_never()
+        .expect("the call after the paused one answered at once");
+    assert!(matches!(after_it, Ok(None)), "{after_it:?}");
+    interference
+        .ended
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let answered = tokio::time::timeout(FAILURE_BOUND, paused)
+        .await
+        .expect("the paused call went on once its pause ended");
+
+    assert!(matches!(answered, Ok(None)), "{answered:?}");
+}
+
+/// Fails every call of one method and passes the others.
+struct FailsOnly(&'static str);
+
+impl Interference for FailsOnly {
+    fn delivers(&self, _event: &Event) -> bool {
+        true
+    }
+
+    fn holds(&self, _method: &'static str) -> bool {
+        false
+    }
+
+    fn fails(&self, method: &'static str) -> bool {
+        method == self.0
+    }
+
+    fn holds_claims(&self, _kind: ExpiryKind) -> bool {
+        false
+    }
+
+    fn lost_claim(&self, _kind: ExpiryKind, _entries: usize) {}
+}
+
+fn node_info() -> NodeInfo {
+    NodeInfo {
+        node_id: NodeId::generate(),
+        version: "1.0.0".to_owned(),
+        started_at: Ts::try_from(1_700_000_000_000_000_i64).expect("a time"),
+    }
+}
+
+#[tokio::test]
+async fn a_call_the_interference_fails_answers_ambiguous_and_the_backend_applies_nothing() {
+    let backend = ChaosBackend::new(Box::new(memory()), Arc::new(FailsOnly("node_heartbeat")));
+
+    let failed = backend
+        .node_heartbeat(&node_info(), Duration::from_secs(15))
+        .await;
+    let known = backend.nodes().await.expect("the Backend answers");
+
+    assert!(
+        matches!(failed, Err(BackendError::Ambiguous { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(known, Vec::new(), "the failed heartbeat reached nothing");
+}
+
+#[tokio::test]
+async fn a_call_of_another_method_than_the_one_the_interference_fails_answers_as_the_backend_does()
+{
+    let backend = ChaosBackend::new(Box::new(memory()), Arc::new(FailsOnly("grant")));
+    let call_id = CallId::generate();
+
+    let answered = backend.call(&call_id).await;
+
+    assert!(matches!(answered, Ok(None)), "{answered:?}");
+}

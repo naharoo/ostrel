@@ -4,9 +4,10 @@ use std::num::NonZeroU32;
 use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
-    Admission, AppErrorBlob, AttemptProgress, AttemptState, CallFilter, CallSelector, CallState,
-    CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, Made, NewCall, Page, Paged,
-    ResolveReason, ResolveTarget, StateFilter, Transition,
+    Admission, AppErrorBlob, AppendResult, AttemptProgress, AttemptState, CallFilter, CallSelector,
+    CallState, CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, Made, NewCall,
+    Page, Paged, ResolveReason, ResolveTarget, StateFilter, StreamDirection, StreamItem, StreamRef,
+    Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
@@ -362,6 +363,11 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "result",
         "branch_results",
         "dedup_record",
+        "grant",
+        "stream_state",
+        "append",
+        "read",
+        "streaming_calls_of",
         "claim_expired",
         "release_expired",
         "ack_expired",
@@ -385,7 +391,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 8);
+    assert_eq!(called.len() - implemented.len(), 4);
 }
 
 const ORDERS: &str = "acme.orders.v1";
@@ -3432,4 +3438,132 @@ async fn a_claim_gives_the_attempt_the_span_id_of_its_dispatch_and_the_call_keep
     let stored = backend.call(&call.call_id).await.unwrap().unwrap();
     assert_eq!(stored.span_id, call.span_id);
     assert_eq!(stored.branches[0].attempts[0].span_id, dispatched);
+}
+
+/// An entry of a Redis Stream as XRANGE replies: its id and its field and value pairs.
+type StreamEntry = (String, Vec<(String, Vec<u8>)>);
+
+fn streaming_call() -> NewCall {
+    let mut call = sample_call();
+    call.record.exchange_pattern = ExchangePattern::Channel.into();
+    call.record.policy.as_mut().unwrap().stream = Some(
+        ostrel_proto::ostrel::internal::v1::policy_snapshot::Stream {
+            window_items: 8,
+            window_bytes: 4096,
+            max_item_bytes: 1024,
+            max_items: None,
+            idle_timeout_ms: 30_000,
+            validate_items: true,
+        },
+    );
+    call
+}
+
+fn up(call: &NewCall) -> StreamRef {
+    StreamRef {
+        call_id: call.call_id,
+        direction: StreamDirection::Up,
+    }
+}
+
+fn item(seq: u64, text: &'static str) -> StreamItem {
+    StreamItem::Item {
+        seq,
+        payload: Bytes::from_static(text.as_bytes()),
+    }
+}
+
+#[tokio::test]
+async fn an_item_is_stored_under_the_id_0_and_its_seq_and_the_grant_and_counts_in_the_call_hash() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend.grant(&up(&call), 3, 100).await.unwrap();
+
+    backend.append(&up(&call), item(1, "one")).await.unwrap();
+    backend.append(&up(&call), item(2, "two")).await.unwrap();
+    backend
+        .append(&up(&call), StreamItem::End { seq: 3 })
+        .await
+        .unwrap();
+
+    let mut admin = redis.admin().await;
+    let stream = format!("{PREFIX}call:{}:s:up", call.call_id);
+    let entries: Vec<StreamEntry> = redis::cmd("XRANGE")
+        .arg(&stream)
+        .arg("-")
+        .arg("+")
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            ("0-1".to_owned(), vec![("p".to_owned(), b"one".to_vec())]),
+            ("0-2".to_owned(), vec![("p".to_owned(), b"two".to_vec())]),
+            ("0-3".to_owned(), vec![("e".to_owned(), b"1".to_vec())]),
+        ]
+    );
+    let fields: Vec<Option<String>> = redis::cmd("HMGET")
+        .arg(format!("{PREFIX}call:{}", call.call_id))
+        .arg("s:up:gseq")
+        .arg("s:up:gbytes")
+        .arg("s:up:last")
+        .arg("s:up:bytes")
+        .arg("s:up:closed")
+        .arg("stream_idle")
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        fields,
+        ["3", "100", "3", "6", "1", "30000000"].map(|field| Some(field.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_read_trims_the_entries_before_its_seq_and_the_last_entry_stays_a_duplicate() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend.grant(&up(&call), 4, 100).await.unwrap();
+    for (seq, text) in [(1, "a"), (2, "b"), (3, "c"), (4, "d")] {
+        backend.append(&up(&call), item(seq, text)).await.unwrap();
+    }
+    let stream = format!("{PREFIX}call:{}:s:up", call.call_id);
+    let mut admin = redis.admin().await;
+
+    assert_eq!(
+        backend.read(&up(&call), 3, 10).await.unwrap(),
+        vec![item(3, "c"), item(4, "d")]
+    );
+    let left: Vec<String> = redis::cmd("XRANGE")
+        .arg(&stream)
+        .arg("-")
+        .arg("+")
+        .query_async::<Vec<StreamEntry>>(&mut admin)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(id, _fields)| id)
+        .collect();
+    assert_eq!(left, ["0-3", "0-4"], "a read trims what it passed");
+    assert_eq!(backend.read(&up(&call), 5, 10).await.unwrap(), Vec::new());
+    let length: u64 = redis::cmd("XLEN")
+        .arg(&stream)
+        .query_async(&mut admin)
+        .await
+        .unwrap();
+    assert_eq!(length, 0, "a read past the last entry trims every entry");
+    assert_eq!(
+        backend.append(&up(&call), item(4, "d")).await.unwrap(),
+        AppendResult::Duplicate,
+        "the last entry is a duplicate though it was trimmed"
+    );
+    assert_eq!(
+        backend.append(&up(&call), item(4, "other")).await.unwrap(),
+        AppendResult::SeqConflict
+    );
 }

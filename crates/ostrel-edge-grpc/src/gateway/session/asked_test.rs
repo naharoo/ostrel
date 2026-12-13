@@ -472,47 +472,82 @@ fn a_session_frame_that_carries_no_frame_is_refused() {
 }
 
 #[test]
-fn the_item_of_a_stream_needs_streaming_invocations() {
+fn the_item_of_a_stream_asks_for_an_item_for_the_caller_of_the_attempt() {
     let attempt = attempt_of(CallId::generate());
 
-    let refusal = asked(Frame::Item(SessionItem {
+    let asked = asked(Frame::Item(SessionItem {
         r#ref: Some(wire_attempt(&attempt)),
-        seq: 1,
+        seq: 7,
         payload: b"an item".to_vec(),
-    }))
-    .expect_err("streams are not served yet");
+    }));
 
     assert_eq!(
-        refused(&refusal.status()),
-        (
-            Code::Unimplemented,
-            "the items and credits of a stream need streaming invocations, which the core loop does not support yet"
-        )
+        asked,
+        Ok(Asked::StreamItem {
+            attempt,
+            seq: 7,
+            payload: b"an item".to_vec()
+        })
     );
 }
 
 #[test]
-fn the_credits_of_a_stream_need_streaming_invocations() {
+fn the_credits_of_a_stream_ask_for_credits_for_the_caller_of_the_attempt() {
     let attempt = attempt_of(CallId::generate());
 
-    let refusal = asked(Frame::StreamCredits(SessionCredits {
+    let asked = asked(Frame::StreamCredits(SessionCredits {
         r#ref: Some(wire_attempt(&attempt)),
         items: 4,
-        bytes: 0,
-    }))
-    .expect_err("streams are not served yet");
+        bytes: 900,
+    }));
 
-    assert_eq!(refusal.status().code(), Code::Unimplemented);
+    assert_eq!(
+        asked,
+        Ok(Asked::StreamCredits {
+            attempt,
+            items: 4,
+            bytes: 900
+        })
+    );
 }
 
 #[test]
-fn the_half_close_of_a_stream_needs_streaming_invocations() {
+fn the_half_close_of_a_stream_asks_for_its_end_as_the_responder_numbered_it() {
     let attempt = attempt_of(CallId::generate());
 
-    let refusal = asked(Frame::HalfClose(SessionHalfClose {
+    let asked = asked(Frame::HalfClose(SessionHalfClose {
         r#ref: Some(wire_attempt(&attempt)),
-    }))
-    .expect_err("streams are not served yet");
+        seq: 3,
+    }));
 
-    assert_eq!(refusal.status().code(), Code::Unimplemented);
+    assert_eq!(asked, Ok(Asked::StreamHalfClose { attempt, seq: 3 }));
+}
+
+#[test]
+fn a_stream_frame_that_names_no_attempt_is_refused() {
+    let frames = [
+        Frame::Item(SessionItem {
+            r#ref: None,
+            seq: 1,
+            payload: Vec::new(),
+        }),
+        Frame::StreamCredits(SessionCredits {
+            r#ref: None,
+            items: 1,
+            bytes: 0,
+        }),
+        Frame::HalfClose(SessionHalfClose {
+            r#ref: None,
+            seq: 1,
+        }),
+    ];
+    for frame in frames {
+        let refusal = asked(frame.clone()).expect_err("a stream frame names its attempt");
+
+        assert_eq!(
+            refusal,
+            NotAsked::Violated(ProtocolViolation::NoAttempt),
+            "{frame:?}"
+        );
+    }
 }

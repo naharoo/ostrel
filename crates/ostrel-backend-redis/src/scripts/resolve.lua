@@ -40,6 +40,28 @@ local function retry_unclaimed()
   return {'applied', moved()}
 end
 
+-- The end of a stream: a call that streams and is not ending already ends as a failure of the call does, its attempts
+-- stopping for the reason the reaper gave. An idle end applies only while the call's `StreamIdle` entry is the one that
+-- came due, due now or held by a claim, so an item that moved it after a reaper claimed it keeps the call going. The
+-- entry goes with the end.
+if kind == 'stream_idle' or kind == 'stream_interrupted' or kind == 'stream_violated' then
+  if call.dispatched or not streams(call.pattern) then
+    return {'invalid', 'call ' .. call_id .. ' is not a streaming call, which ' .. kind .. ' resolutions end'}
+  end
+  if call.pending then
+    return {'stale'}
+  end
+  if kind == 'stream_idle' then
+    local due = redis.call('ZSCORE', keys.expiry('StreamIdle'), call_id)
+    if not due or (tonumber(due) > now and redis.call('HEXISTS', keys.expiry_holders('StreamIdle'), call_id) == 0) then
+      return {'stale'}
+    end
+  end
+  redis.call('ZREM', keys.expiry('StreamIdle'), call_id)
+  release_hold('StreamIdle', call_id)
+  return end_call(false)
+end
+
 if kind == 'deadline' then
   if now < call.deadline or call.deadline_applied then
     return {'stale'}

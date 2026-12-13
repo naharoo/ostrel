@@ -271,20 +271,29 @@ impl Backend for MemoryBackend {
         Ok(state.dedup.record(&RecordKey::named(op, scope, key), now))
     }
 
-    async fn grant(&self, _s: &StreamRef, _granted_seq: u64, _granted_bytes: u64) -> Result<()> {
-        not_implemented("grant")
+    async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.grant_stream(s, granted_seq, granted_bytes, now)?)
     }
 
-    async fn stream_state(&self, _s: &StreamRef) -> Result<StreamState> {
-        not_implemented("stream_state")
+    async fn stream_state(&self, s: &StreamRef) -> Result<StreamState> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.stream_state(s, now)?)
     }
 
-    async fn append(&self, _s: &StreamRef, _item: StreamItem) -> Result<AppendResult> {
-        not_implemented("append")
+    async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.append_stream(s, item, now)?)
     }
 
-    async fn read(&self, _s: &StreamRef, _from_seq: u64, _max: u32) -> Result<Vec<StreamItem>> {
-        not_implemented("read")
+    async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.read_stream(s, from_seq, max, now)?)
+    }
+
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.calls.streaming_calls_of(&node_id.to_string(), now))
     }
 
     async fn claim_expired(

@@ -125,12 +125,28 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Result<Option<Vec<BranchResult>>>;
     async fn dedup_record(&self, op: &OpId, scope: &str, key: &str) -> Result<Option<DedupRecord>>;
 
-    /// Raises the grant to the given cumulative values; never lowers it.
+    /// Raises the grant to the given cumulative values; never lowers it: each value becomes the larger of the
+    /// stored one and the given one, independently. Publishes `StreamActivity` on `Call(call_id)` every time, a
+    /// grant that raises nothing as well. A call that ended keeps its grant: the grant is `Ok`, changes nothing
+    /// and publishes nothing. `Invalid` for a call that is unknown, is not a streaming call or has no such
+    /// channel (a request-stream has no `up`, a stream-request no `down`).
     async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()>;
+    /// What the channel holds, as a channel nothing touched does for one that took nothing; `Invalid` as `grant`.
     async fn stream_state(&self, s: &StreamRef) -> Result<StreamState>;
+    /// Takes the entry if its call has not ended, its channel is open, its seq is the last plus one and, for an
+    /// item, the grant covers it: `Ok`. The last entry sent again is `Duplicate` and any other seq `SeqConflict`,
+    /// whatever the credit; an end marker needs none; a call that ended and any other entry of a closed channel is
+    /// `Closed`; an item the grant does not cover is `NoCredit`. Only an entry that is taken writes, moves the
+    /// call's `StreamIdle` entry and publishes `StreamActivity`. `Invalid` as `grant`.
     async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult>;
-    /// May trim items before `from_seq`.
+    /// Up to `max` entries from `from_seq`; may trim the entries before it (both adapters do). `Invalid` for a
+    /// `from_seq` or a `max` of 0 and as `grant`.
     async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>>;
+    /// The streaming calls that are not terminal and have a party on the node: the node holding the caller's
+    /// stream, or the node an attempt is leased to now (a re-homed attempt names its new node alone), by call id,
+    /// ascending. A call leaves the answer of every node in the step that makes it terminal, so what a reaper
+    /// reads for a node that died drains as it ends each call.
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>>;
 
     /// Returns up to `batch` due entries of `kind`, hiding each for `claim_ttl` while a reaper handles it. Idempotent
     /// by `claim_id` within `kind`, so that a reaper can repeat the claim after a lost answer and give it up: while the claim is live a replay returns the entries the claim still holds, earliest due first,

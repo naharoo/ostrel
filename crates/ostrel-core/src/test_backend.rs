@@ -49,6 +49,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 
+mod streams;
 #[cfg(test)]
 #[path = "test_backend_test.rs"]
 mod test_backend_test;
@@ -166,6 +167,26 @@ pub(crate) enum FakeCall {
     },
     /// A method the fake does not implement.
     Refused(&'static str),
+    Grant {
+        stream: StreamRef,
+        granted_seq: u64,
+        granted_bytes: u64,
+    },
+    StreamState {
+        stream: StreamRef,
+    },
+    Append {
+        stream: StreamRef,
+        item: StreamItem,
+    },
+    Read {
+        stream: StreamRef,
+        from_seq: u64,
+        max: u32,
+    },
+    StreamingCallsOf {
+        node_id: NodeId,
+    },
     Subscribe(Vec<Channel>),
     Unsubscribe(Vec<Channel>),
     Notify {
@@ -207,6 +228,11 @@ pub(crate) enum FailingMethod {
     Now,
     DedupRecord,
     Nodes,
+    Grant,
+    Append,
+    StreamState,
+    Read,
+    StreamingCallsOf,
 }
 
 /// How the fake answers one `admit`.
@@ -671,6 +697,8 @@ struct FakeState {
     subscriptions: Vec<Subscription>,
     /// The subscriptions `end_subscriptions` ended, to tell when their subscribers let go of the stream.
     ended_subscriptions: Vec<Subscription>,
+    /// The stream channels of the streaming calls.
+    channels: streams::FakeChannels,
 }
 
 struct Subscription {
@@ -1357,11 +1385,8 @@ impl FakeBackend {
                 drop(state);
                 return self.refused("sweep of revisions beyond a retention it is not given");
             }
-            SweepKind::Dedup
-            | SweepKind::Streams
-            | SweepKind::Deks
-            | SweepKind::Audit
-            | SweepKind::Quotas => 0,
+            SweepKind::Streams => streams::sweep(&mut state, now, limit),
+            SweepKind::Dedup | SweepKind::Deks | SweepKind::Audit | SweepKind::Quotas => 0,
         };
         Ok(u64::try_from(swept).unwrap_or(u64::MAX))
     }
@@ -1998,6 +2023,9 @@ impl FakeBackend {
         if let Some(why) = refusal_of(resolve) {
             drop(state);
             return self.refused(why);
+        }
+        if let Some(ended) = streams::resolve_end_of(&mut state, resolve, now) {
+            return ended;
         }
         if let Some(reselected) = resolve_reselection(&mut state, resolve, now) {
             return reselected;
@@ -3820,6 +3848,7 @@ fn forget_call_entries(state: &mut FakeState, call_id: CallId, attempt: AttemptR
     for entry in [
         (ExpiryKind::Dispatch, ExpirySubject::Call(call_id)),
         (ExpiryKind::CallDeadline, ExpirySubject::Call(call_id)),
+        (ExpiryKind::StreamIdle, ExpirySubject::Call(call_id)),
         (ExpiryKind::Queue, ExpirySubject::Attempt(attempt.clone())),
         (
             ExpiryKind::AttemptLease,
@@ -4474,20 +4503,59 @@ impl Backend for FakeBackend {
             .cloned())
     }
 
-    async fn grant(&self, _s: &StreamRef, _granted_seq: u64, _granted_bytes: u64) -> Result<()> {
-        self.refused("grant")
+    async fn grant(&self, s: &StreamRef, granted_seq: u64, granted_bytes: u64) -> Result<()> {
+        self.record(FakeCall::Grant {
+            stream: s.clone(),
+            granted_seq,
+            granted_bytes,
+        });
+        if failing(&mut self.state(), FailingMethod::Grant) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        streams::grant(&mut self.state(), s, granted_seq, granted_bytes)
     }
 
-    async fn stream_state(&self, _s: &StreamRef) -> Result<StreamState> {
-        self.refused("stream_state")
+    async fn stream_state(&self, s: &StreamRef) -> Result<StreamState> {
+        self.record(FakeCall::StreamState { stream: s.clone() });
+        if failing(&mut self.state(), FailingMethod::StreamState) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        streams::stream_state(&self.state(), s)
     }
 
-    async fn append(&self, _s: &StreamRef, _item: StreamItem) -> Result<AppendResult> {
-        self.refused("append")
+    async fn append(&self, s: &StreamRef, item: StreamItem) -> Result<AppendResult> {
+        self.record(FakeCall::Append {
+            stream: s.clone(),
+            item: item.clone(),
+        });
+        if failing(&mut self.state(), FailingMethod::Append) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let now = self.clock.now();
+        streams::append(&mut self.state(), s, item, now)
     }
 
-    async fn read(&self, _s: &StreamRef, _from_seq: u64, _max: u32) -> Result<Vec<StreamItem>> {
-        self.refused("read")
+    async fn read(&self, s: &StreamRef, from_seq: u64, max: u32) -> Result<Vec<StreamItem>> {
+        self.record(FakeCall::Read {
+            stream: s.clone(),
+            from_seq,
+            max,
+        });
+        if failing(&mut self.state(), FailingMethod::Read) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        streams::read(&mut self.state(), s, from_seq, max)
+    }
+
+    async fn streaming_calls_of(&self, node_id: &NodeId) -> Result<Vec<CallId>> {
+        self.record(FakeCall::StreamingCallsOf { node_id: *node_id });
+        if failing(&mut self.state(), FailingMethod::StreamingCallsOf) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        Ok(streams::streaming_calls_of(
+            &self.state(),
+            &node_id.to_string(),
+        ))
     }
 
     async fn claim_expired(

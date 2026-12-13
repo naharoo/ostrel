@@ -43,6 +43,7 @@ fn options(timeout: Option<prost_types::Duration>) -> CallOptions {
         max_attempts: None,
         target_group: None,
         idempotency_key: None,
+        ..CallOptions::default()
     }
 }
 

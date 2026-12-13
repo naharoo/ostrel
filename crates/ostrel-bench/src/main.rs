@@ -7,7 +7,9 @@ use ostrel_bench::affinity;
 use ostrel_bench::args::{Backends, Options};
 use ostrel_bench::connections::{HELD_CALL_TIMEOUT, Held, capacity_line};
 use ostrel_bench::cpu_plan::{self, QuotaReading, Sharing, quota_reading_of};
+use ostrel_bench::profile;
 use ostrel_bench::samples::{Aggregate, Row, aggregate, by_name};
+use ostrel_bench::selection::{runs_once, to_run};
 use ostrel_bench::table::{progress_line, render_runs, run_notes};
 
 mod benches;
@@ -16,6 +18,7 @@ mod decompose;
 mod held_connections;
 mod herd;
 mod rig;
+mod stream_benches;
 mod waiter_pass;
 
 use rig::{Backend, BenchError, NODE_CPUS, Rig, Settings};
@@ -27,11 +30,6 @@ enum Measured {
     Rows(Vec<Row>),
     Held(Held),
     Told(Vec<String>),
-}
-
-/// The benchmarks that measure a capacity or a cost and not a latency: they run once whatever `--runs` says.
-fn runs_once(name: &str) -> bool {
-    matches!(name, "connections" | "decomposition")
 }
 
 #[tokio::main]
@@ -72,18 +70,6 @@ fn cpu_header(plan: &cpu_plan::CpuPlan) -> Result<String, BenchError> {
     })
 }
 
-const BENCHMARKS: [&str; 9] = [
-    "unary",
-    "watch",
-    "retry",
-    "claim",
-    "branches",
-    "waiters",
-    "herd",
-    "connections",
-    "decomposition",
-];
-
 /// Why a benchmark is not run on `backend`, if it is not.
 fn skipped(backend: Backend, name: &str) -> Option<&'static str> {
     match (backend, name) {
@@ -118,7 +104,7 @@ async fn runs_of(
     for run in 1..=runs {
         writeln!(out, "{}", progress_line(backend.name(), name, run, runs))?;
         out.flush()?;
-        match measure(backend, name, options, node_cpus, run == 1).await {
+        match measure(backend, name, options, node_cpus, run).await {
             Ok(Measured::Rows(measured)) => rows.push(measured),
             Ok(Measured::Held(measured)) => held.push(measured),
             Ok(Measured::Told(measured)) => told.push(measured),
@@ -132,7 +118,7 @@ async fn runs_of(
     }
     Ok(match name {
         "connections" => Runs::Held(held),
-        "decomposition" => Runs::Told(told),
+        "decomposition" | "stream-window" => Runs::Told(told),
         _else => Runs::Rows(rows),
     })
 }
@@ -171,6 +157,9 @@ async fn run() -> Result<(), BenchError> {
         .map(std::path::Path::to_path_buf)
         .ok_or("the harness has no directory")?;
     let options = Options::parse(std::env::args().skip(1), &binaries)?;
+    if let Some(directory) = &options.profile {
+        std::fs::create_dir_all(directory)?;
+    }
     let plan = plan_cpus()?;
     let node_cpus = plan.nodes.first().cloned().unwrap_or_default();
     let backends: &[Backend] = match options.backends {
@@ -184,10 +173,7 @@ async fn run() -> Result<(), BenchError> {
     let mut rows: Vec<Aggregate> = Vec::new();
     let mut closing_lines: Vec<String> = Vec::new();
     for &backend in backends {
-        for name in BENCHMARKS {
-            if !options.only.is_empty() && !options.only.iter().any(|only| only == name) {
-                continue;
-            }
+        for name in to_run(&options.only) {
             if let Some(reason) = skipped(backend, name) {
                 writeln!(out, "[{}] {name}: skipped, {reason}", backend.name())?;
                 continue;
@@ -220,8 +206,9 @@ async fn measure(
     name: &str,
     options: &Options,
     node_cpus: &[usize],
-    first_run: bool,
+    run: usize,
 ) -> Result<Measured, BenchError> {
+    let first_run = run == 1;
     if matches!(name, "claim" | "branches" | "waiters" | "herd") {
         let redis = ostrel_e2e::redis::Redis::start_limited(
             ostrel_e2e::redis::Server::Redis,
@@ -251,23 +238,38 @@ async fn measure(
     let settings = Settings {
         retry: (name == "retry").then(benches::retry_policy),
         op_timeout: (name == "connections").then_some(HELD_CALL_TIMEOUT),
+        profile: options
+            .profile
+            .as_deref()
+            .map(|directory| profile::file_of(directory, backend.name(), name, run)),
     };
-    let rig = Rig::start(backend, options, settings, node_cpus).await?;
+    let profiled = settings.profile.is_some();
+    let mut rig = Rig::start(backend, options, settings, node_cpus).await?;
     if let (true, Some(limits)) = (first_run, rig.redis_limits().await?) {
         writeln!(
             std::io::stdout(),
             "redis cgroup (cpu.max, memory.max): {limits}"
         )?;
     }
-    let mut responder = rig.responder("bench", benches::RESPONDER_CAPACITY).await?;
+    let mut responder = if matches!(name, "streams" | "stream-window") {
+        rig.feed_responder("bench", benches::RESPONDER_CAPACITY)
+            .await?
+    } else {
+        rig.responder("bench", benches::RESPONDER_CAPACITY).await?
+    };
     let mut more_responders = Vec::new();
-    if name == "unary" {
+    if matches!(name, "unary" | "storm") {
         for _ in 1..options.responders {
             more_responders.push(rig.responder("bench", benches::RESPONDER_CAPACITY).await?);
         }
     }
     let measured = match name {
         "unary" => Measured::Rows(benches::unary(&rig, options.calls).await?),
+        "storm" => Measured::Rows(benches::storm(&rig, options.calls).await?),
+        "streams" => Measured::Rows(stream_benches::streams(&rig).await?),
+        "stream-window" => Measured::Told(vec![
+            stream_benches::slow_consumer(&rig, backend.name()).await?,
+        ]),
         "connections" => Measured::Held(
             held_connections::connections(&rig, &mut responder, options.connections).await?,
         ),
@@ -295,6 +297,9 @@ async fn measure(
         _retry => Measured::Rows(benches::retry(&rig.client).await?),
     };
     rig.confirm_limit()?;
+    if profiled {
+        rig.stop().await?;
+    }
     drop(more_responders);
     Ok(measured)
 }

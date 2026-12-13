@@ -37,6 +37,22 @@ pub fn instance_label(kind: &str, id: &impl Display) -> String {
     format!("{kind}:{id}")
 }
 
+/// The name `<kind>:<id>`, formatted only where it is used: a build without `test-clock` never formats it.
+pub fn labelled<'a>(kind: &'a str, id: &'a (impl Display + Sync)) -> impl Display + Sync + 'a {
+    Labelled { kind, id }
+}
+
+struct Labelled<'a, T> {
+    kind: &'a str,
+    id: &'a T,
+}
+
+impl<T: Display> Display for Labelled<'_, T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}:{}", self.kind, self.id)
+    }
+}
+
 /// Registers a loop instance named `label` in the set of the process until the value returned is dropped. Two
 /// instances of one label are two entries.
 pub fn instance(label: &(dyn Display + Sync)) -> Instance {
@@ -81,6 +97,9 @@ pub const QUEUE_WAKE_HOLD_LABEL: &str = "queue-wake-hold";
 /// The kind of the loops that time one retry each: an instance is `retry-timer:<call id>/<branch>`.
 pub const RETRY_TIMER_KIND: &str = "retry-timer";
 
+/// The label of the wait a draining node makes for the grace its streams are given before they are interrupted.
+pub const STREAM_DRAIN_GRACE_LABEL: &str = "stream-drain-grace";
+
 /// The label of the loops that send an open call stream its `Keepalive` frames.
 pub const KEEPALIVE_LABEL: &str = "keepalive";
 
@@ -90,9 +109,37 @@ pub const SESSION_CLAIM_LABEL: &str = "session-claim";
 /// The label of the loops that read again a call a stream waits on.
 pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";
 
+/// The label of the loops that read the channels of a stream again between the notifications that wake them: an
+/// instance is `stream-poll:<call id>`.
+pub const STREAM_POLL_LABEL: &str = "stream-poll";
+
 /// The label of the marks of the call streams whose watch of their call holds a live subscription: an instance is
 /// `call-watch:<call id>`, which exists exactly as long as the subscription does.
 pub const CALL_WATCH_LABEL: &str = "call-watch";
+
+/// The label of the loop that serves the requests of registrations to dispatch the calls waiting for their ops.
+pub const WAKE_LOOP_LABEL: &str = "wake-queue";
+
+/// The tally of the wake requests a registration queued.
+pub const WAKES_REQUESTED: &str = "wakes-requested";
+
+/// The tally of the wake requests the full queue refused.
+pub const WAKES_DROPPED: &str = "wakes-dropped";
+
+/// The tally of the wake requests the wake loop served.
+pub const WAKES_SERVED: &str = "wakes-served";
+
+/// The kind of the tallies of membership notifications the waiters handled: `membership-handled:<op>`.
+pub const MEMBERSHIP_HANDLED_KIND: &str = "membership-handled";
+
+/// Adds one to the tally `name` of the process: a step that has no loop to announce says it happened. Without the
+/// `test-clock` feature nothing is counted.
+pub fn tally(name: &(dyn Display + Sync)) {
+    #[cfg(feature = "test-clock")]
+    Waits::process().tally(&name.to_string());
+    #[cfg(not(feature = "test-clock"))]
+    let _ = name;
+}
 
 /// Awaits `wait`, announced as the one loop `label` in the set of the process. Without the `test-clock` feature it
 /// only awaits `wait`. A loop that has instances announces through its [`Instance`].
@@ -148,6 +195,7 @@ mod announcing {
     pub struct Waits {
         loops: Loops,
         instances: AtomicU64,
+        tallies: Mutex<BTreeMap<String, u64>>,
     }
 
     impl Waits {
@@ -164,6 +212,16 @@ mod announcing {
         /// Every loop announced so far, by entry.
         pub fn snapshot(&self) -> BTreeMap<Slot, Armed> {
             lock(&self.loops).clone()
+        }
+
+        /// Adds one to the tally `name`.
+        pub fn tally(&self, name: &str) {
+            *lock(&self.tallies).entry(name.to_owned()).or_default() += 1;
+        }
+
+        /// Every tally with its count.
+        pub fn tallies(&self) -> BTreeMap<String, u64> {
+            lock(&self.tallies).clone()
         }
 
         /// Registers a loop instance named `label`, which has an entry of its own until the value returned is

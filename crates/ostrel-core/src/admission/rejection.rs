@@ -18,6 +18,7 @@ use ostrel_registry::schema_validation::PayloadError;
 use crate::admission::custom_metadata::MetadataViolation;
 use crate::admission::idempotency_key::KeyError;
 use crate::attachments::result_expired_outcome;
+use crate::capabilities::StreamsNotListed;
 use crate::policy_snapshot::UnrepresentableDuration;
 use crate::quotas::definition::QuotaDefinitionError;
 use crate::supported_semantics::UnsupportedFeature;
@@ -49,7 +50,13 @@ pub enum Rejection {
         dispatch: Dispatch,
     },
     NotYetSupported(UnsupportedFeature),
+    /// A streaming op asked of a caller that does not list the `streams` capability.
+    StreamsNotListed(StreamsNotListed),
     PayloadMissing,
+    /// A stream-request or channel whose header carries no first item, though its call rules read the request.
+    FirstItemRequired {
+        read_by: String,
+    },
     Payload(PayloadError),
     Metadata(MetadataViolation),
     PermissionDenied(Denial),
@@ -93,12 +100,13 @@ impl Rejection {
             | Self::PolicyUnrepresentable(_)
             | Self::QuotaDefinition(_)
             | Self::AdmissionInvalid(_) => RejectReason::PolicyInvalid,
-            Self::ListenerUnsupported { .. } | Self::NotYetSupported(_) => {
-                RejectReason::Unsupported
-            }
+            Self::ListenerUnsupported { .. }
+            | Self::NotYetSupported(_)
+            | Self::StreamsNotListed(_) => RejectReason::Unsupported,
             Self::Payload(PayloadError::TooLarge { .. }) => RejectReason::PayloadTooLarge,
             Self::TenantUnresolved(_)
             | Self::PayloadMissing
+            | Self::FirstItemRequired { .. }
             | Self::Payload(_)
             | Self::Metadata(_)
             | Self::TimeoutNotPositive
@@ -135,6 +143,8 @@ impl Rejection {
                 format!("the op's {} is out of range", unrepresentable.field.path())
             }
             Self::NotYetSupported(feature) => feature.to_string(),
+            Self::StreamsNotListed(missing) => missing.to_string(),
+            Self::FirstItemRequired { read_by } => first_item_required(read_by),
             Self::ListenerUnsupported {
                 exchange_pattern,
                 dispatch,
@@ -205,7 +215,9 @@ impl fmt::Display for Rejection {
                 dispatch.as_str_name()
             ),
             Self::NotYetSupported(feature) => write!(f, "{feature}"),
+            Self::StreamsNotListed(missing) => write!(f, "{missing}"),
             Self::PayloadMissing => f.write_str("the call has no request payload"),
+            Self::FirstItemRequired { read_by } => f.write_str(&first_item_required(read_by)),
             Self::Payload(error) => write!(f, "{error}"),
             Self::Metadata(violation) => write!(f, "{violation}"),
             Self::PermissionDenied(_) => f.write_str("permission denied"),
@@ -244,6 +256,12 @@ impl fmt::Display for Rejection {
     }
 }
 
+fn first_item_required(read_by: &str) -> String {
+    format!(
+        "the header carries no first item, which the op's {read_by} reads: send the first item as the header payload"
+    )
+}
+
 /// How a call ended before or at its admission.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum AdmissionError {
@@ -280,6 +298,12 @@ pub enum AdmissionError {
 impl From<UnsupportedFeature> for Rejection {
     fn from(feature: UnsupportedFeature) -> Self {
         Self::NotYetSupported(feature)
+    }
+}
+
+impl From<StreamsNotListed> for Rejection {
+    fn from(missing: StreamsNotListed) -> Self {
+        Self::StreamsNotListed(missing)
     }
 }
 

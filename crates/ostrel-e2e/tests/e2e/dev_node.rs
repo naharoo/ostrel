@@ -49,6 +49,7 @@ async fn a_dev_node_warns_before_it_listens_and_serves_a_call_from_a_caller_and_
             shipping: false,
             broadcast: false,
             notices: false,
+            feed: false,
             token_endpoint: None,
             clock_ahead_ms: 0,
             second_group: None,

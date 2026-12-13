@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use ostrel_core::responders::InvocationTypes;
+use ostrel_core::responders::{InvocationStream, InvocationTypes};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Identity, TraceContext, session_server_frame::Frame,
@@ -16,10 +16,15 @@ fn delivered(claimed: &Invocation) -> wire::Invocation {
 }
 
 fn delivered_with(claimed: &Invocation, time_left: Option<Duration>) -> wire::Invocation {
-    let Some(Frame::Invocation(invocation)) =
-        invocation(claimed, reg_id(), &InvocationTypes::default(), time_left)
-            .expect("the call's own data decodes")
-            .frame
+    let Some(Frame::Invocation(invocation)) = invocation(
+        claimed,
+        reg_id(),
+        &InvocationTypes::default(),
+        None,
+        time_left,
+    )
+    .expect("the call's own data decodes")
+    .frame
     else {
         panic!("an invocation frame");
     };
@@ -72,6 +77,7 @@ fn an_invocation_delivers_the_attempt_the_op_and_the_request_of_the_call_it_clai
             stream: None,
             reg_id: reg_id().to_string(),
             time_left: None,
+            initial_credit_bytes: 0,
         }
     );
 }
@@ -119,7 +125,7 @@ fn an_invocation_whose_call_forwards_an_unreadable_token_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed, reg_id(), &InvocationTypes::default(), None),
+        invocation(&claimed, reg_id(), &InvocationTypes::default(), None, None),
         Err(UnreadableInvocation::ForwardedToken)
     );
 }
@@ -132,7 +138,7 @@ fn an_invocation_whose_calls_custom_metadata_does_not_decode_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed, reg_id(), &InvocationTypes::default(), None),
+        invocation(&claimed, reg_id(), &InvocationTypes::default(), None, None),
         Err(UnreadableInvocation::Metadata)
     );
 }
@@ -145,7 +151,7 @@ fn an_invocation_whose_calls_identities_do_not_decode_is_refused() {
     };
 
     assert_eq!(
-        invocation(&claimed, reg_id(), &InvocationTypes::default(), None),
+        invocation(&claimed, reg_id(), &InvocationTypes::default(), None, None),
         Err(UnreadableInvocation::Identities)
     );
 }
@@ -224,6 +230,7 @@ fn an_invocation_delivers_the_request_and_response_types_it_is_given() {
         reg_id(),
         &types,
         None,
+        None,
     )
     .expect("the call's own data decodes")
     .frame
@@ -246,6 +253,7 @@ fn an_invocation_given_no_types_delivers_empty_ones() {
         &claimed(attempt_of(CallId::generate())),
         reg_id(),
         &InvocationTypes::default(),
+        None,
         None,
     )
     .expect("the call's own data decodes")
@@ -291,4 +299,159 @@ fn an_invocation_given_no_time_left_leaves_the_field_unset_for_a_peer_that_does_
     let claimed = claimed(attempt_of(CallId::generate()));
 
     assert_eq!(delivered_with(&claimed, None).time_left, None);
+}
+
+fn streaming(pattern: ExchangePattern, call_id: CallId) -> Invocation {
+    Invocation {
+        exchange_pattern: pattern,
+        ..claimed(attempt_of(call_id))
+    }
+}
+
+fn stream_read() -> InvocationStream {
+    InvocationStream {
+        window_items: 4,
+        window_bytes: 100,
+        max_item_bytes: 20,
+        max_items: None,
+        initial_credits: 2,
+        initial_credit_bytes: 30,
+        first_item: None,
+        down_judge: None,
+    }
+}
+
+fn delivered_streaming(claimed: &Invocation, stream: &InvocationStream) -> wire::Invocation {
+    let Some(Frame::Invocation(invocation)) = invocation(
+        claimed,
+        reg_id(),
+        &InvocationTypes::default(),
+        Some(stream),
+        None,
+    )
+    .expect("the call's own data decodes")
+    .frame
+    else {
+        panic!("an invocation frame");
+    };
+    invocation
+}
+
+#[test]
+fn an_invocation_of_a_request_stream_delivers_its_request_its_limits_and_the_grant_of_down() {
+    let claimed = streaming(ExchangePattern::RequestStream, CallId::generate());
+
+    let delivered = delivered_streaming(&claimed, &stream_read());
+
+    assert_eq!(
+        (
+            delivered.exchange_pattern(),
+            delivered.payload,
+            delivered.initial_credits,
+            delivered.initial_credit_bytes,
+            delivered.stream,
+        ),
+        (
+            ExchangePattern::RequestStream,
+            Some(b"the request".to_vec()),
+            2,
+            30,
+            Some(wire::StreamLimits {
+                window_items: 4,
+                window_bytes: 100,
+                max_item_bytes: 20,
+                max_items: 0,
+            }),
+        )
+    );
+}
+
+#[test]
+fn the_payload_of_an_invocation_of_a_stream_request_is_the_first_item_the_node_read() {
+    let claimed = streaming(ExchangePattern::StreamRequest, CallId::generate());
+    let stream = InvocationStream {
+        initial_credits: 0,
+        initial_credit_bytes: 0,
+        max_items: Some(7),
+        first_item: Some(b"item one".to_vec().into()),
+        ..stream_read()
+    };
+
+    let delivered = delivered_streaming(&claimed, &stream);
+
+    assert_eq!(
+        (
+            delivered.payload,
+            delivered.initial_credits,
+            delivered.initial_credit_bytes,
+            delivered.stream,
+        ),
+        (
+            Some(b"item one".to_vec()),
+            0,
+            0,
+            Some(wire::StreamLimits {
+                window_items: 4,
+                window_bytes: 100,
+                max_item_bytes: 20,
+                max_items: 7,
+            }),
+        )
+    );
+}
+
+#[test]
+fn an_empty_first_item_is_a_payload_and_no_first_item_is_none() {
+    for pattern in [ExchangePattern::StreamRequest, ExchangePattern::Channel] {
+        let claimed = streaming(pattern, CallId::generate());
+        let empty = InvocationStream {
+            first_item: Some(Vec::new().into()),
+            ..stream_read()
+        };
+
+        assert_eq!(
+            delivered_streaming(&claimed, &empty).payload,
+            Some(Vec::new()),
+            "{pattern:?} with an empty item"
+        );
+        assert_eq!(
+            delivered_streaming(&claimed, &stream_read()).payload,
+            None,
+            "{pattern:?} with none"
+        );
+    }
+}
+
+#[test]
+fn a_channel_delivers_the_grant_of_down_and_the_first_item_of_up() {
+    let claimed = streaming(ExchangePattern::Channel, CallId::generate());
+    let stream = InvocationStream {
+        first_item: Some(b"hello".to_vec().into()),
+        ..stream_read()
+    };
+
+    let delivered = delivered_streaming(&claimed, &stream);
+
+    assert_eq!(
+        (
+            delivered.payload,
+            delivered.initial_credits,
+            delivered.initial_credit_bytes,
+        ),
+        (Some(b"hello".to_vec()), 2, 30)
+    );
+}
+
+#[test]
+fn an_invocation_of_a_unary_call_delivers_no_stream_and_no_credits() {
+    let delivered = delivered(&claimed(attempt_of(CallId::generate())));
+
+    assert_eq!(
+        (
+            delivered.initial_credits,
+            delivered.initial_credit_bytes,
+            delivered.stream
+        ),
+        (0, 0, None)
+    );
 }

@@ -1,10 +1,13 @@
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use std::time::Duration;
 
 use ostrel_core::admission::{AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_proto::identifiers::{CallId, Ts};
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{
+    BranchResult, Credits, Executed, Item, Outcome, OutcomeCode,
+};
 
 use super::*;
 
@@ -24,6 +27,9 @@ fn admitted() -> AdmittedCall {
         deprecated: true,
         selection: GroupSelection::Any,
         group_limits: GroupLimits::default(),
+        exchange_pattern: ExchangePattern::RequestResponse,
+        up_window: None,
+        up_judge: None,
     }
 }
 
@@ -67,9 +73,57 @@ fn accepted_carries_what_the_admission_decided() {
                     seconds: 2,
                     nanos: 500_000_000
                 }),
+                up_credits: 0,
+                up_credit_bytes: 0,
             }))
         }
     );
+}
+
+fn up_credits_of(frame: &InvokeServerFrame) -> (u32, u64) {
+    match &frame.frame {
+        Some(Frame::Accepted(accepted)) => (accepted.up_credits, accepted.up_credit_bytes),
+        other => panic!("the frame is no Accepted: {other:?}"),
+    }
+}
+
+#[test]
+fn accepted_tells_the_caller_the_grant_of_up_its_node_counts_from() {
+    let streaming = AdmittedCall {
+        exchange_pattern: ExchangePattern::Channel,
+        up_window: Some(ostrel_core::admission::stream_opening::Window {
+            items: 16,
+            bytes: 65_536,
+        }),
+        ..admitted()
+    };
+
+    let frame = accepted(&streaming, Duration::from_secs(30));
+
+    assert_eq!(up_credits_of(&frame), (16, 65_536));
+}
+
+#[test]
+fn accepted_saturates_a_window_of_items_the_wire_cannot_hold() {
+    let streaming = AdmittedCall {
+        exchange_pattern: ExchangePattern::StreamRequest,
+        up_window: Some(ostrel_core::admission::stream_opening::Window {
+            items: u64::from(u32::MAX) + 1,
+            bytes: 7,
+        }),
+        ..admitted()
+    };
+
+    let frame = accepted(&streaming, Duration::from_secs(30));
+
+    assert_eq!(up_credits_of(&frame), (u32::MAX, 7));
+}
+
+#[test]
+fn accepted_of_a_call_with_no_up_channel_tells_no_grant() {
+    let frame = accepted(&admitted(), Duration::from_secs(30));
+
+    assert_eq!(up_credits_of(&frame), (0, 0));
 }
 
 #[test]
@@ -106,6 +160,8 @@ fn accepted_says_when_a_call_joined_an_existing_one() {
                 seconds: 2,
                 nanos: 500_000_000
             }),
+            up_credits: 0,
+            up_credit_bytes: 0,
         }))
     );
 }
@@ -139,6 +195,8 @@ fn an_attachment_joins_an_existing_call_with_its_own_deadline() {
                     seconds: 2,
                     nanos: 500_000_000
                 }),
+                up_credits: 0,
+                up_credit_bytes: 0,
             }))
         }
     );
@@ -320,4 +378,30 @@ fn a_progress_frame_carries_the_report_unchanged() {
             }
         );
     }
+}
+
+#[test]
+fn an_item_frame_carries_the_seq_and_the_payload_of_the_item() {
+    assert_eq!(
+        item_frame(7, b"abc".to_vec()),
+        InvokeServerFrame {
+            frame: Some(Frame::Item(Item {
+                seq: 7,
+                payload: b"abc".to_vec()
+            }))
+        }
+    );
+}
+
+#[test]
+fn a_credits_frame_carries_the_items_and_the_bytes_granted() {
+    assert_eq!(
+        credits_frame(3, 40),
+        InvokeServerFrame {
+            frame: Some(Frame::Credits(Credits {
+                items: 3,
+                bytes: 40
+            }))
+        }
+    );
 }

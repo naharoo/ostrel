@@ -5,7 +5,6 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use redis::Value;
 
 use crate::continuation::Continuation;
-use crate::error::{RedisBackendError, UnsupportedFeature};
 use crate::moved::moved;
 use crate::outcomes::{DecidedOutcome, DecidedOutcomeError};
 use crate::reply::Fields;
@@ -16,12 +15,11 @@ use crate::scripts::{ScriptArgs, ScriptName};
 const DEADLINE: &str = "DEADLINE";
 const ATTEMPT_TIMEOUT: &str = "ATTEMPT_TIMEOUT";
 const PROGRESS_TIMEOUT: &str = "PROGRESS_TIMEOUT";
+const IDLE_TIMEOUT: &str = "IDLE_TIMEOUT";
 
 /// Why the Redis Backend refuses a resolution before looking at its target.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ResolveError {
-    #[error("resolving needs {feature}, which the Redis backend does not support yet")]
-    Unsupported { feature: UnsupportedFeature },
     #[error(
         "the Backend decides a Collect Policy itself, in the step that ends the branch that decides it"
     )]
@@ -42,6 +40,8 @@ pub(crate) enum ResolveError {
     ReselectedBranch { branch: Branch },
     #[error(transparent)]
     ReselectionTime(#[from] ostrel_backend::types::BeyondTimeRange),
+    #[error("a violated stream ends REJECTED or RESPONDER_FAILED, not {code}")]
+    NotAViolationOutcome { code: &'static str },
     #[error("a queue expiry ends its attempt OVERLOADED or NO_RESPONDERS, not {code}")]
     NotAQueueExpiryOutcome { code: &'static str },
     #[error(transparent)]
@@ -53,13 +53,11 @@ pub(crate) enum ResolveError {
 impl From<ResolveError> for BackendError {
     fn from(error: ResolveError) -> Self {
         match error {
-            ResolveError::Unsupported { feature } => {
-                RedisBackendError::Unsupported { feature }.into()
-            }
             ResolveError::CollectIsTheBackends
             | ResolveError::WrongTarget { .. }
             | ResolveError::WrongContinuation { .. }
             | ResolveError::NotAQueueExpiryOutcome { .. }
+            | ResolveError::NotAViolationOutcome { .. }
             | ResolveError::ReselectedBranch { .. }
             | ResolveError::ReselectionTime(_)
             | ResolveError::Outcome(_)
@@ -85,6 +83,55 @@ enum Resolution {
     QueueExpired(AttemptRef, DecidedOutcome, Continuation),
     Reselect(AttemptRef, GroupName, Ts),
     WaitExpired(CallId, Continuation),
+    StreamEnded(CallId, StreamEnd, DecidedOutcome),
+}
+
+/// Why a stream ends, which decides its outcome and the reason its attempts are told to stop for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamEnd {
+    /// No item for the idle timeout of the call's policy.
+    Idle,
+    /// A node under either side died or drained, or the Session carrying the stream dropped.
+    Interrupted,
+    /// An item broke the stream's policy, which the core ended with an outcome of this code.
+    Violated(OutcomeCode),
+}
+
+impl StreamEnd {
+    /// The outcome the reason fixes; a violation's is the core's, which the reason carries.
+    fn outcome(self) -> Outcome {
+        match self {
+            Self::Idle => Outcome {
+                code: OutcomeCode::DeadlineExceeded.into(),
+                detail_code: IDLE_TIMEOUT.to_owned(),
+                ..Outcome::default()
+            },
+            Self::Interrupted => Outcome {
+                code: OutcomeCode::StreamInterrupted.into(),
+                ..Outcome::default()
+            },
+            Self::Violated(code) => Outcome {
+                code: code.into(),
+                ..Outcome::default()
+            },
+        }
+    }
+
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Idle => "stream_idle",
+            Self::Interrupted => "stream_interrupted",
+            Self::Violated(_) => "stream_violated",
+        }
+    }
+
+    fn stop_reason(self) -> &'static str {
+        match self {
+            Self::Idle => IDLE_TIMEOUT,
+            Self::Interrupted => OutcomeCode::StreamInterrupted.as_str_name(),
+            Self::Violated(code) => code.as_str_name(),
+        }
+    }
 }
 
 /// What follows an attempt that is stopped for a timer: the call's pending outcome, or the retry that makes the
@@ -166,6 +213,7 @@ impl Resolving {
             }
             Resolution::Reselect(attempt, ..) => ("reselect", attempt.call_id, Some(attempt)),
             Resolution::WaitExpired(call_id, _) => ("wait_expired", *call_id, None),
+            Resolution::StreamEnded(call_id, end, _) => (end.kind(), *call_id, None),
         };
         let args = ScriptArgs::new().text(kind).text(call_id);
         let args = match (attempt, &self.0) {
@@ -196,9 +244,10 @@ impl Resolving {
     /// What follows: the continuation the core sent, or for a resolution that takes none the one it implies.
     fn continuation(&self) -> Continuation {
         match &self.0 {
-            Resolution::Deadline(_) | Resolution::StopGraceEnded(_) | Resolution::Reselect(..) => {
-                Continuation::Final
-            }
+            Resolution::Deadline(_)
+            | Resolution::StopGraceEnded(_)
+            | Resolution::Reselect(..)
+            | Resolution::StreamEnded(..) => Continuation::Final,
             Resolution::FailCall(_, _, continuation)
             | Resolution::FailUnclaimed(_, _, _, continuation)
             | Resolution::FailBranch(_, _, _, _, continuation)
@@ -218,7 +267,8 @@ impl Resolving {
             | Resolution::FailCall(call_id, ..)
             | Resolution::FailUnclaimed(call_id, ..)
             | Resolution::FailBranch(call_id, ..)
-            | Resolution::WaitExpired(call_id, _) => *call_id,
+            | Resolution::WaitExpired(call_id, _)
+            | Resolution::StreamEnded(call_id, ..) => *call_id,
             Resolution::AttemptLost(attempt, _)
             | Resolution::StopGraceEnded(attempt)
             | Resolution::FailAttempt(attempt, ..)
@@ -258,7 +308,8 @@ impl Resolving {
             | Resolution::FailUnclaimed(_, _, outcome, _)
             | Resolution::FailBranch(_, _, _, outcome, _)
             | Resolution::FailAttempt(_, outcome, _)
-            | Resolution::QueueExpired(_, outcome, _) => (Some(outcome.code()), outcome.details()),
+            | Resolution::QueueExpired(_, outcome, _)
+            | Resolution::StreamEnded(_, _, outcome) => (Some(outcome.code()), outcome.details()),
             Resolution::AttemptTimedOut(_, followed) | Resolution::ProgressMissed(_, followed) => {
                 followed.outcome().map_or((None, &[]), |outcome| {
                     (Some(outcome.code()), outcome.details())
@@ -281,7 +332,8 @@ impl Resolving {
             | Resolution::AttemptTimedOut(..)
             | Resolution::ProgressMissed(..)
             | Resolution::QueueExpired(..)
-            | Resolution::Reselect(..) => None,
+            | Resolution::Reselect(..)
+            | Resolution::StreamEnded(..) => None,
         }
     }
 
@@ -291,6 +343,7 @@ impl Resolving {
             Resolution::FailCall(_, outcome, _)
             | Resolution::FailUnclaimed(_, _, outcome, _)
             | Resolution::FailBranch(_, _, _, outcome, _) => Some(outcome.code().as_str_name()),
+            Resolution::StreamEnded(_, end, _) => Some(end.stop_reason()),
             Resolution::AttemptTimedOut(..) => Some(ATTEMPT_TIMEOUT),
             Resolution::ProgressMissed(..) => Some(PROGRESS_TIMEOUT),
             Resolution::AttemptLost(..)
@@ -314,6 +367,7 @@ enum Reason {
     QueueExpired(Outcome),
     QueueReselected(GroupName, Ts),
     WaitExpired,
+    StreamEnded(StreamEnd, Outcome),
 }
 
 enum Target {
@@ -325,7 +379,6 @@ enum Target {
 
 impl Reason {
     fn of(reason: &ResolveReason) -> Result<Self, ResolveError> {
-        let unsupported = |feature| Err(ResolveError::Unsupported { feature });
         match reason {
             ResolveReason::AttemptLost => Ok(Self::AttemptLost),
             ResolveReason::AttemptTimedOut => Ok(Self::AttemptTimedOut),
@@ -340,8 +393,25 @@ impl Reason {
             } => Ok(Self::QueueReselected(group.clone(), *queue_expires_at)),
             ResolveReason::WaitExpired => Ok(Self::WaitExpired),
             ResolveReason::CollectSatisfied => Err(ResolveError::CollectIsTheBackends),
-            ResolveReason::StreamInterrupted | ResolveReason::StreamIdle => {
-                unsupported(UnsupportedFeature::Streams)
+            ResolveReason::StreamInterrupted => Ok(Self::StreamEnded(
+                StreamEnd::Interrupted,
+                StreamEnd::Interrupted.outcome(),
+            )),
+            ResolveReason::StreamIdle => Ok(Self::StreamEnded(
+                StreamEnd::Idle,
+                StreamEnd::Idle.outcome(),
+            )),
+            ResolveReason::StreamViolated { outcome } => {
+                let code = DecidedOutcome::parse(outcome)?.code();
+                if !matches!(code, OutcomeCode::Rejected | OutcomeCode::ResponderFailed) {
+                    return Err(ResolveError::NotAViolationOutcome {
+                        code: code.as_str_name(),
+                    });
+                }
+                Ok(Self::StreamEnded(
+                    StreamEnd::Violated(code),
+                    outcome.clone(),
+                ))
             }
         }
     }
@@ -357,9 +427,16 @@ impl Reason {
             Self::QueueExpired(_) => "QueueExpired",
             Self::QueueReselected(..) => "QueueReselected",
             Self::WaitExpired => "WaitExpired",
+            Self::StreamEnded(StreamEnd::Idle, _) => "StreamIdle",
+            Self::StreamEnded(StreamEnd::Interrupted, _) => "StreamInterrupted",
+            Self::StreamEnded(StreamEnd::Violated(_), _) => "StreamViolated",
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one flat table of the reasons and the targets and continuations each takes"
+    )]
     fn resolution(self, target: Target, next: &Next) -> Result<Resolution, ResolveError> {
         let reason = self.name();
         let wrong_target = |expected| ResolveError::WrongTarget { reason, expected };
@@ -447,8 +524,16 @@ impl Reason {
                 call_id,
                 continuation(takes_final_or_retry, FINAL_OR_RETRY)?,
             )),
+            (Self::StreamEnded(end, outcome), Target::Call(call_id)) => {
+                final_only()?;
+                Ok(Resolution::StreamEnded(
+                    call_id,
+                    end,
+                    DecidedOutcome::parse(&outcome)?,
+                ))
+            }
             (
-                Self::Deadline | Self::WaitExpired,
+                Self::Deadline | Self::WaitExpired | Self::StreamEnded(..),
                 Target::Attempt(_) | Target::Branch(..) | Target::Unclaimed(..),
             ) => Err(wrong_target(A_CALL)),
             (

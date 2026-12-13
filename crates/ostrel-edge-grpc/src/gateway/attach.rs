@@ -14,8 +14,11 @@ use tonic::Status;
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
-use crate::gateway::accepted_call::{self, BranchFrames, Given, Open, ProgressFrames, Request};
+use crate::gateway::accepted_call::{
+    self, BranchFrames, Client, Given, Open, ProgressFrames, Request,
+};
 use crate::gateway::authentication::AuthenticatedCaller;
+use crate::gateway::caller_stream::Takes;
 use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
 };
@@ -56,7 +59,7 @@ pub(crate) async fn serve(
 }
 
 /// What a client frame of an attachment asks for: a cancel or a detach and nothing else.
-fn asked_of_attach(frame: AttachClientFrame) -> Result<Request, ProtocolViolation> {
+fn asked_of_attach(frame: AttachClientFrame, _takes: Takes) -> Result<Request, ProtocolViolation> {
     match frame.frame {
         Some(attach_client_frame::Frame::Cancel(cancel)) => {
             Ok(Request::Cancel(parse_cancel_reason(&cancel.reason)?))
@@ -152,8 +155,11 @@ async fn wait(
                 service,
                 &party,
                 attachment,
-                frames,
-                asked_of_attach,
+                Client {
+                    frames,
+                    asked: asked_of_attach,
+                    stream: None,
+                },
                 (branches, progress),
                 sink,
             )

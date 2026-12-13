@@ -4,6 +4,7 @@ use std::time::Duration;
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{CallRefused, Finished, Polled, Waiting};
+use ostrel_core::capabilities::StreamsCapability;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Credits, Detach, InvokeClientFrame, InvokeServerFrame, Item,
@@ -44,6 +45,22 @@ async fn invoke_listing(
     branches: BranchFrames,
     progress: ProgressFrames,
 ) -> Invoke {
+    invoke_listing_streams(
+        node,
+        first,
+        (branches, progress),
+        StreamsCapability::NotListed,
+    )
+    .await
+}
+
+/// A call whose caller lists, or not, the `streams` capability too.
+async fn invoke_listing_streams(
+    node: &FakeNode,
+    first: InvokeClientFrame,
+    (branches, progress): (BranchFrames, ProgressFrames),
+    streams: StreamsCapability,
+) -> Invoke {
     let (client, frames) = frame_channel::<InvokeClientFrame>();
     client.send(first).await.expect("the conversation reads");
     let server = serve(
@@ -51,6 +68,7 @@ async fn invoke_listing(
         authenticated_client().await,
         branches,
         progress,
+        streams,
         Box::pin(frames),
     )
     .await;
@@ -66,6 +84,7 @@ async fn invoke_without_frames(node: &FakeNode) -> Status {
         authenticated_client().await,
         BranchFrames::Declined,
         ProgressFrames::Declined,
+        StreamsCapability::NotListed,
         Box::pin(frames),
     )
     .await
@@ -182,6 +201,7 @@ async fn an_invoke_whose_client_stream_fails_carries_the_failure() {
         authenticated_client().await,
         BranchFrames::Declined,
         ProgressFrames::Declined,
+        StreamsCapability::NotListed,
         Box::pin(frames),
     )
     .await
@@ -230,6 +250,8 @@ async fn the_call_header_becomes_the_admission_the_core_decides_on() {
             ]),
             trace: Some(trace.clone()),
             type_name: "acme.orders.v1.CreateRequest".to_owned(),
+            initial_credits: 7,
+            initial_credit_bytes: 4096,
             ..CallHeader::default()
         }),
     )
@@ -273,6 +295,8 @@ async fn the_call_header_becomes_the_admission_the_core_decides_on() {
     assert_eq!(request.options.max_attempts, Some(3));
     assert_eq!(request.options.target_group.as_deref(), Some("eu"));
     assert_eq!(request.options.idempotency_key.as_deref(), Some("order-17"));
+    assert_eq!(request.options.initial_credits, 7);
+    assert_eq!(request.options.initial_credit_bytes, 4096);
 }
 
 #[tokio::test]
@@ -296,6 +320,8 @@ async fn a_header_that_sets_no_option_leaves_the_ops_policy() {
     assert_eq!(request.options.max_attempts, Some(0));
     assert_eq!(request.options.target_group, None);
     assert_eq!(request.options.idempotency_key, None);
+    assert_eq!(request.options.initial_credits, 0);
+    assert_eq!(request.options.initial_credit_bytes, 0);
     assert_eq!(request.type_name, None);
     assert_eq!(request.metadata, BTreeMap::new());
 }
@@ -743,6 +769,8 @@ async fn a_caller_that_joined_a_call_is_sent_an_accepted_with_every_value_of_tha
                 seconds: 1,
                 nanos: 500_000_000
             }),
+            up_credits: 0,
+            up_credit_bytes: 0,
         }
     );
 }
@@ -799,4 +827,30 @@ async fn a_caller_that_lists_progress_is_sent_the_report_of_its_call_between_its
     );
     let last = invoke.next_frame().await;
     assert!(matches!(last.frame, Some(Frame::Final(_))), "{last:?}");
+}
+
+#[tokio::test]
+async fn a_call_is_admitted_with_the_streams_capability_its_caller_lists() {
+    for streams in [StreamsCapability::Listed, StreamsCapability::NotListed] {
+        let node = FakeNode::new();
+        node.will_admit(Err(AdmissionError::Rejected(Rejection::UnknownOp)));
+
+        let mut invoke = invoke_listing_streams(
+            &node,
+            header(create()),
+            (BranchFrames::Declined, ProgressFrames::Declined),
+            streams,
+        )
+        .await;
+        invoke.next_frame().await;
+
+        assert_eq!(
+            node.asked()
+                .admitted
+                .iter()
+                .map(|request| request.streams)
+                .collect::<Vec<_>>(),
+            [streams]
+        );
+    }
 }

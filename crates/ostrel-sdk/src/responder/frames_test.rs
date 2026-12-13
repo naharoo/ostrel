@@ -7,12 +7,14 @@ use ostrel_proto::ostrel::gateway::v1::session_server_frame::Frame;
 
 use super::*;
 use crate::client::{SDK_NAME, SDK_VERSION};
+use crate::codes::OutcomeCode;
 use crate::responder::attributes::AttributeValue;
 use crate::responder::ctx::{ForwardedToken, Identity, Progress};
 use crate::responder::reported::Reported;
+use crate::responder::stream::StreamKind;
 use crate::responder::test_support::{
-    CALL, DEADLINE, HEARTBEAT_INTERVAL, LEASE_TTL, OTHER_CALL, REG, REG_BILLING, SESSION, attempt,
-    cancel, cancel_requested_state, go_away, gone_state, invocation_frame, result_ack,
+    CALL, CREATE, DEADLINE, HEARTBEAT_INTERVAL, LEASE_TTL, OTHER_CALL, REG, REG_BILLING, SESSION,
+    attempt, cancel, cancel_requested_state, go_away, gone_state, invocation_frame, result_ack,
     running_state, welcome, wire_attempt,
 };
 use crate::test_support::at;
@@ -53,7 +55,8 @@ fn a_hello_names_the_sdk_the_protocol_and_the_capabilities_and_carries_no_labels
             capabilities: vec![
                 "drain_ack".to_owned(),
                 "progress".to_owned(),
-                "resume".to_owned()
+                "resume".to_owned(),
+                "streams".to_owned()
             ],
             resume: None,
         })
@@ -766,28 +769,259 @@ fn a_frame_that_carries_no_frame_is_a_violation() {
     );
 }
 
-#[test]
-fn a_frame_of_a_stream_is_a_violation_for_a_responder_that_serves_unary_ops() {
-    for (frame, name) in [
-        (Frame::Item(wire::SessionItem::default()), "an item"),
-        (
-            Frame::StreamCredits(wire::SessionCredits::default()),
-            "stream credits",
-        ),
-        (
-            Frame::HalfClose(wire::SessionHalfClose::default()),
-            "a half-close",
-        ),
-        (Frame::StreamEnd(wire::StreamEnd::default()), "a stream end"),
-    ] {
-        let violation = served(frame).expect_err("no stream was ever registered");
+fn session_attempt() -> wire::AttemptRef {
+    wire_attempt(&attempt(CALL, 1))
+}
 
-        assert_eq!(violation, SessionViolation::UnexpectedFrame { frame: name });
+#[test]
+fn an_item_of_a_stream_is_read_with_its_attempt_its_number_and_its_bytes() {
+    let frame = Frame::Item(wire::SessionItem {
+        r#ref: Some(session_attempt()),
+        seq: 7,
+        payload: b"seven".to_vec(),
+    });
+
+    assert_eq!(
+        served(frame),
+        Ok(Served::StreamItem {
+            attempt: attempt(CALL, 1),
+            seq: 7,
+            payload: b"seven".to_vec()
+        })
+    );
+}
+
+#[test]
+fn the_credits_of_a_stream_are_read_with_their_items_and_bytes() {
+    let frame = Frame::StreamCredits(wire::SessionCredits {
+        r#ref: Some(session_attempt()),
+        items: 3,
+        bytes: 900,
+    });
+
+    assert_eq!(
+        served(frame),
+        Ok(Served::StreamCredits {
+            attempt: attempt(CALL, 1),
+            items: 3,
+            bytes: 900
+        })
+    );
+}
+
+#[test]
+fn a_half_close_is_read_with_the_number_of_its_marker() {
+    let frame = Frame::HalfClose(wire::SessionHalfClose {
+        r#ref: Some(session_attempt()),
+        seq: 4,
+    });
+
+    assert_eq!(
+        served(frame),
+        Ok(Served::StreamHalfClose {
+            attempt: attempt(CALL, 1),
+            seq: 4
+        })
+    );
+}
+
+#[test]
+fn the_end_of_a_stream_is_read_with_the_code_and_detail_code_of_its_outcome() {
+    let frame = Frame::StreamEnd(wire::StreamEnd {
+        r#ref: Some(session_attempt()),
+        outcome: Some(wire::Outcome {
+            code: wire::OutcomeCode::StreamInterrupted.into(),
+            detail_code: "SEQ_GAP".to_owned(),
+            ..wire::Outcome::default()
+        }),
+    });
+
+    assert_eq!(
+        served(frame),
+        Ok(Served::StreamEnd {
+            attempt: attempt(CALL, 1),
+            code: OutcomeCode::StreamInterrupted,
+            detail_code: "SEQ_GAP".to_owned()
+        })
+    );
+}
+
+#[test]
+fn the_end_of_a_stream_that_names_no_outcome_or_one_no_code_has_is_read_as_an_interruption_with_no_detail()
+ {
+    for outcome in [
+        None,
+        Some(wire::Outcome {
+            code: 999,
+            ..wire::Outcome::default()
+        }),
+    ] {
+        let frame = Frame::StreamEnd(wire::StreamEnd {
+            r#ref: Some(session_attempt()),
+            outcome,
+        });
+
         assert_eq!(
-            violation.to_string(),
-            format!("the session carried {name}, which a responder of unary ops never receives")
+            served(frame),
+            Ok(Served::StreamEnd {
+                attempt: attempt(CALL, 1),
+                code: OutcomeCode::StreamInterrupted,
+                detail_code: String::new()
+            })
         );
     }
+}
+
+#[test]
+fn a_frame_of_a_stream_that_names_no_attempt_or_one_that_is_none_is_a_violation() {
+    let frames = |named: Option<wire::AttemptRef>| {
+        [
+            Frame::Item(wire::SessionItem {
+                r#ref: named.clone(),
+                ..wire::SessionItem::default()
+            }),
+            Frame::StreamCredits(wire::SessionCredits {
+                r#ref: named.clone(),
+                ..wire::SessionCredits::default()
+            }),
+            Frame::HalfClose(wire::SessionHalfClose {
+                r#ref: named.clone(),
+                ..wire::SessionHalfClose::default()
+            }),
+            Frame::StreamEnd(wire::StreamEnd {
+                r#ref: named,
+                outcome: None,
+            }),
+        ]
+    };
+    for frame in frames(None) {
+        assert_eq!(served(frame), Err(SessionViolation::NoAttempt));
+    }
+    let nonsense = wire::AttemptRef {
+        call_id: "nonsense".to_owned(),
+        branch: String::new(),
+        attempt: 1,
+    };
+    for frame in frames(Some(nonsense)) {
+        assert_eq!(
+            served(frame),
+            Err(SessionViolation::AttemptUnreadable {
+                attempt: "nonsense//1".to_owned()
+            })
+        );
+    }
+}
+
+#[test]
+fn an_item_is_written_with_its_attempt_its_number_and_its_bytes() {
+    assert_eq!(
+        written(stream_item(&attempt(CALL, 2), 5, b"five".to_vec())),
+        Written::Item(wire::SessionItem {
+            r#ref: Some(wire_attempt(&attempt(CALL, 2))),
+            seq: 5,
+            payload: b"five".to_vec()
+        })
+    );
+}
+
+#[test]
+fn credits_are_written_with_their_attempt_their_items_and_their_bytes() {
+    assert_eq!(
+        written(stream_credits(&attempt(CALL, 2), 1, 33)),
+        Written::StreamCredits(wire::SessionCredits {
+            r#ref: Some(wire_attempt(&attempt(CALL, 2))),
+            items: 1,
+            bytes: 33
+        })
+    );
+}
+
+fn streaming_invocation(
+    pattern: wire::ExchangePattern,
+    payload: Option<&[u8]>,
+) -> wire::Invocation {
+    wire::Invocation {
+        exchange_pattern: pattern.into(),
+        payload: payload.map(<[u8]>::to_vec),
+        initial_credits: 8,
+        initial_credit_bytes: 4096,
+        ..invocation_frame(CALL, 1, CREATE, b"")
+    }
+}
+
+#[test]
+fn an_invocation_of_each_streaming_pattern_tells_its_kind_its_grant_and_whether_it_carries_item_one()
+ {
+    for (pattern, kind, payload, carried) in [
+        (
+            wire::ExchangePattern::RequestStream,
+            StreamKind::RequestStream,
+            Some(b"the request".as_slice()),
+            false,
+        ),
+        (
+            wire::ExchangePattern::StreamRequest,
+            StreamKind::StreamRequest,
+            Some(b"item 1".as_slice()),
+            true,
+        ),
+        (
+            wire::ExchangePattern::StreamRequest,
+            StreamKind::StreamRequest,
+            None,
+            false,
+        ),
+        (
+            wire::ExchangePattern::Channel,
+            StreamKind::Channel,
+            Some(b"".as_slice()),
+            true,
+        ),
+        (
+            wire::ExchangePattern::Channel,
+            StreamKind::Channel,
+            None,
+            false,
+        ),
+    ] {
+        let invoked = invoked(streaming_invocation(pattern, payload));
+
+        assert_eq!(
+            invoked.stream,
+            Some(StreamStart {
+                kind,
+                first_item_carried: carried,
+                credits: 8,
+                credit_bytes: 4096
+            }),
+            "{pattern:?} {payload:?}"
+        );
+        assert_eq!(invoked.payload, payload.unwrap_or_default().to_vec());
+    }
+}
+
+#[test]
+fn an_invocation_of_a_unary_op_or_of_no_pattern_tells_no_stream() {
+    for pattern in [
+        wire::ExchangePattern::RequestResponse,
+        wire::ExchangePattern::Unspecified,
+    ] {
+        assert_eq!(
+            invoked(streaming_invocation(pattern, Some(b"x"))).stream,
+            None
+        );
+    }
+}
+
+#[test]
+fn an_invocation_of_a_request_stream_with_no_request_cannot_be_run() {
+    let unreadable = unreadable(streaming_invocation(
+        wire::ExchangePattern::RequestStream,
+        None,
+    ));
+
+    assert_eq!(unreadable.fault, InvocationFault::NoRequest);
+    assert_eq!(unreadable.attempt, Some(attempt(CALL, 1)));
 }
 
 #[test]

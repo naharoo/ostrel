@@ -6,7 +6,6 @@ use tokio::time::{Duration, advance};
 
 use super::*;
 use crate::config::ClientSecret;
-use crate::gateway::WallClock;
 
 const ASSERTION_FILE: &str = "/var/run/secrets/ostrel/token";
 const CLIENT: &str = "legacy-batch";
@@ -142,7 +141,7 @@ fn federated_credentials(client_id: Option<&str>) -> Credentials {
 }
 
 fn tokens(credentials: Credentials, endpoint: &Arc<FakeEndpoint>) -> ClientTokens {
-    ClientTokens::new(credentials, Arc::clone(endpoint).source())
+    ClientTokens::new(credentials, Arc::clone(endpoint).source(), &Time::runtime())
 }
 
 fn fields(form: &TokenForm) -> Vec<(&'static str, String)> {
@@ -657,17 +656,17 @@ impl SetClock {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) -= by;
     }
 
-    fn wall_clock(self: &Arc<Self>) -> WallClock {
+    fn time(self: &Arc<Self>) -> Time {
         let clock = Arc::clone(self);
-        Arc::new(move || *clock.0.lock().unwrap_or_else(PoisonError::into_inner))
+        Time::runtime().with_wall(move || *clock.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
 fn tokens_on(clock: &Arc<SetClock>, endpoint: &Arc<FakeEndpoint>) -> ClientTokens {
-    ClientTokens::with_clock(
+    ClientTokens::new(
         client_secret_credentials(),
         Arc::clone(endpoint).source(),
-        clock.wall_clock(),
+        &clock.time(),
     )
 }
 
@@ -744,4 +743,69 @@ async fn a_token_fetched_on_a_given_clock_is_kept_for_its_own_lifetime_from_that
     clock.moves_by(Duration::from_secs(1));
     assert_eq!(tokens.token().await?.expose(), "at-3", "20s of 30s");
     Ok(())
+}
+
+mod on_a_time_source {
+    use super::*;
+    use crate::manual_time::ManualTime;
+
+    #[tokio::test]
+    async fn a_client_on_a_time_source_renews_when_the_source_has_counted_two_thirds_of_the_lifetime()
+    -> Result<(), TokenError> {
+        let endpoint = Arc::new(
+            FakeEndpoint::default()
+                .answering(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]),
+        );
+        let manual = ManualTime::new();
+        let tokens = ClientTokens::new(
+            client_secret_credentials(),
+            Arc::clone(&endpoint).source(),
+            &manual.time(),
+        );
+
+        assert_eq!(tokens.token().await?.expose(), "at-1");
+        manual.advance(Duration::from_secs(600).saturating_sub(Duration::from_nanos(1)));
+        assert_eq!(
+            tokens.token().await?.expose(),
+            "at-1",
+            "one nanosecond short of 600s"
+        );
+        assert_eq!(endpoint.grants().len(), 1);
+
+        manual.advance(Duration::from_nanos(1));
+        assert_eq!(tokens.token().await?.expose(), "at-2", "600s of 900s");
+        assert_eq!(endpoint.grants().len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_client_on_a_time_source_with_a_given_wall_reading_renews_by_that_reading_alone()
+    -> Result<(), TokenError> {
+        let endpoint = Arc::new(
+            FakeEndpoint::default()
+                .answering(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]),
+        );
+        let manual = ManualTime::new();
+        let clock = SetClock::at_the_epoch();
+        let time = manual.time().with_wall({
+            let clock = Arc::clone(&clock);
+            move || *clock.0.lock().unwrap_or_else(PoisonError::into_inner)
+        });
+        let tokens = ClientTokens::new(
+            client_secret_credentials(),
+            Arc::clone(&endpoint).source(),
+            &time,
+        );
+
+        assert_eq!(tokens.token().await?.expose(), "at-1");
+        manual.advance(Duration::from_secs(3_600));
+        assert_eq!(
+            tokens.token().await?.expose(),
+            "at-1",
+            "the source counted an hour and the wall reading did not move"
+        );
+        clock.moves_by(Duration::from_secs(600));
+        assert_eq!(tokens.token().await?.expose(), "at-2");
+        Ok(())
+    }
 }

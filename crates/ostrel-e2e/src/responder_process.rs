@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use tokio::io::AsyncWriteExt as _;
@@ -10,7 +11,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex;
 
 use crate::node::{ExitError, Logs};
-use crate::responder_args::ResponderArgs;
+use crate::responder_args::{FollowedClock, ResponderArgs};
 use crate::wait::{GRACE, Stalled, bounded, until};
 
 /// What a scenario asked of a responder's log that it did not show.
@@ -59,11 +60,30 @@ pub enum ReadyError {
     NotReached { within: Duration, seen: Vec<String> },
 }
 
+/// Whether a responder process is still running, which a handle of it does not keep alive: the process is
+/// killed when its [`ResponderProcess`] is dropped.
+#[derive(Debug, Clone)]
+pub struct Liveness(Weak<Mutex<Child>>);
+
+impl Liveness {
+    /// A process whose handle is busy being killed or waited for is still running: those calls end, and release
+    /// it, only when the process is gone.
+    pub fn is_running(&self) -> bool {
+        let Some(child) = self.0.upgrade() else {
+            return false;
+        };
+        child
+            .try_lock()
+            .map_or(true, |mut child| matches!(child.try_wait(), Ok(None)))
+    }
+}
+
 /// A responder process, killed when this value is dropped.
 pub struct ResponderProcess {
-    child: Child,
+    child: Arc<Mutex<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
     fences: AtomicU64,
+    clock_token: Option<String>,
     pub events: Logs,
 }
 
@@ -72,6 +92,30 @@ impl ResponderProcess {
         let mut command = Command::new(binary);
         command.args(args.to_args());
         Self::spawn(command)
+    }
+
+    /// As [`ResponderProcess::start`], for a responder whose timers follow the manual clock `clock`.
+    pub fn start_following(
+        binary: &Path,
+        args: &ResponderArgs,
+        clock: &FollowedClock,
+    ) -> std::io::Result<Self> {
+        let mut command = Command::new(binary);
+        command.args(args.to_args()).args(clock.to_args());
+        let mut process = Self::spawn(command)?;
+        process.clock_token = Some(clock.token.clone());
+        Ok(process)
+    }
+
+    /// The name under which the process acknowledges the moves of the cluster's manual clock and answers asks
+    /// about its timers, if it follows that clock.
+    pub fn clock_token(&self) -> Option<&str> {
+        self.clock_token.as_deref()
+    }
+
+    /// A handle that says whether the process is still running, which does not keep it alive.
+    pub fn liveness(&self) -> Liveness {
+        Liveness(Arc::downgrade(&self.child))
     }
 
     /// Starts a responder that is the process `command` describes, which answers a line `fence <token>` on its
@@ -92,9 +136,10 @@ impl ResponderProcess {
         }
         let stdin = child.stdin.take();
         Ok(Self {
-            child,
+            child: Arc::new(Mutex::new(child)),
             stdin: Mutex::new(stdin),
             fences: AtomicU64::new(0),
+            clock_token: None,
             events,
         })
     }
@@ -249,8 +294,10 @@ impl ResponderProcess {
 
     /// Ends the responder with `SIGKILL`.
     pub async fn kill(&mut self) -> std::io::Result<ExitStatus> {
-        self.child.kill().await?;
-        let status = self.child.wait().await?;
+        let mut child = self.child.lock().await;
+        child.kill().await?;
+        let status = child.wait().await?;
+        drop(child);
         self.events
             .completed_after_exit(status, GRACE)
             .await
@@ -261,6 +308,8 @@ impl ResponderProcess {
     pub fn terminate(&self) -> std::io::Result<()> {
         let pid = self
             .child
+            .try_lock()
+            .map_err(|_ending| std::io::Error::other("the responder is already being ended"))?
             .id()
             .ok_or_else(|| std::io::Error::other("the responder has already exited"))?;
         let sent = std::process::Command::new("kill")
@@ -273,7 +322,11 @@ impl ResponderProcess {
     }
 
     pub async fn exited_within(&mut self, within: Duration) -> Result<ExitStatus, ExitError> {
-        let ended = bounded("the responder exiting", within, self.child.wait()).await?;
+        let child = Arc::clone(&self.child);
+        let ended = bounded("the responder exiting", within, async move {
+            child.lock().await.wait().await
+        })
+        .await?;
         let status = ended.map_err(|_unwaitable| Stalled {
             what: "the responder exiting",
             within,

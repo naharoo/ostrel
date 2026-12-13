@@ -39,8 +39,7 @@ pub(crate) struct Sweeping {
 }
 
 impl Sweeping {
-    /// None for a kind the Redis Backend never stores, as it refuses the calls that would create it: stream
-    /// channels. It does not store DEKs or audit events yet either. Revision retention is a
+    /// None for a kind the Redis Backend does not store yet: DEKs and audit events. Revision retention is a
     /// registry setting `sweep` is not given, so sweeping revisions is unsupported.
     pub(crate) fn new(
         kind: SweepKind,
@@ -63,7 +62,8 @@ impl Sweeping {
             }),
             SweepKind::Dedup => sweeping(ScriptName::SweepDedup, args),
             SweepKind::Quotas => sweeping(ScriptName::SweepQuotas, args),
-            SweepKind::Streams | SweepKind::Deks | SweepKind::Audit => Ok(None),
+            SweepKind::Streams => sweeping(ScriptName::SweepStreams, args),
+            SweepKind::Deks | SweepKind::Audit => Ok(None),
         }
     }
 
