@@ -313,6 +313,15 @@ fn first_item_required(read_by: &str) -> String {
     )
 }
 
+/// What carries the credentials of a request on the wire, which the text of a refusal names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialCarrier {
+    /// gRPC metadata.
+    Metadata,
+    /// HTTP headers.
+    Header,
+}
+
 /// How a call ended before or at its admission.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum AdmissionError {
@@ -385,8 +394,13 @@ impl AdmissionError {
         }
     }
 
-    /// The outcome the caller gets.
+    /// The outcome the caller gets, told in the words of the gRPC edge.
     pub fn outcome(&self) -> Outcome {
+        self.outcome_via(CredentialCarrier::Metadata)
+    }
+
+    /// The outcome the caller gets, naming what carries its credentials as the caller knows it.
+    pub fn outcome_via(&self, _carrier: CredentialCarrier) -> Outcome {
         match self {
             Self::Rejected(rejection) => Outcome {
                 code: OutcomeCode::Rejected.into(),

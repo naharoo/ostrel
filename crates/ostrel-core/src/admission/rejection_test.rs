@@ -819,3 +819,51 @@ fn a_listener_that_cannot_carry_a_pattern_names_a_detail_code_and_an_unrelated_r
     );
     assert_eq!(Rejection::UnknownOp.detail_code(), "");
 }
+
+#[test]
+fn a_bearer_refusal_names_the_header_to_a_caller_that_sends_headers_and_the_metadata_to_one_that_sends_metadata()
+ {
+    let refusals = [
+        (
+            Rejection::AuthorizationNotText,
+            "the authorization metadata is not text",
+            "the authorization header is not text",
+        ),
+        (
+            Rejection::AuthorizationNotABearerToken,
+            "the authorization metadata carries no bearer token",
+            "the authorization header carries no bearer token",
+        ),
+    ];
+
+    for (rejection, in_metadata, in_a_header) in refusals {
+        let refusal = AdmissionError::from(rejection);
+        assert_eq!(refusal.outcome().detail, in_metadata);
+        assert_eq!(
+            refusal.outcome_via(CredentialCarrier::Metadata).detail,
+            in_metadata
+        );
+        assert_eq!(
+            refusal.outcome_via(CredentialCarrier::Header).detail,
+            in_a_header
+        );
+        assert_eq!(
+            refusal.outcome_via(CredentialCarrier::Header).reject_reason,
+            i32::from(RejectReason::Unauthenticated)
+        );
+    }
+}
+
+#[test]
+fn a_refusal_that_names_no_carrier_reads_the_same_through_either() {
+    let refusal = AdmissionError::from(Rejection::ClientTokenMissing);
+
+    assert_eq!(
+        refusal.outcome_via(CredentialCarrier::Header),
+        refusal.outcome_via(CredentialCarrier::Metadata)
+    );
+    assert_eq!(
+        refusal.outcome_via(CredentialCarrier::Header).detail,
+        "the client access token is missing"
+    );
+}
