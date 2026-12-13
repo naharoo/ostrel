@@ -67,9 +67,9 @@ use crate::breaking_changes::{
 };
 use crate::contract_descriptor::ElementPath;
 use crate::contract_ops::{ContractOp, OptionsError, read_contract_ops};
-use crate::latest_revisions::{LatestRevisions, Snapshot};
+use crate::latest_revisions::{LatestRevisions, LoadedRevision, Snapshot};
 use crate::op_policy::CapsExceeded;
-use crate::semantic_rules::SemanticRuleErrors;
+use crate::semantic_rules::{SemanticRule, SemanticRuleErrors};
 use crate::servability::UnservableLabel;
 
 error_list!(
@@ -325,7 +325,7 @@ impl ContractPipeline {
         Ok(CheckReport {
             content_hash: validated.linked.canonical().content_hash().clone(),
             previous: latest.map(|latest| latest.meta().revision),
-            warnings: validated.warnings.clone(),
+            warnings: newly_unencrypted(&validated.warnings, latest),
             removed_ops: verdict.removed_ops,
             forced_changes: verdict.forced_changes,
         })
@@ -346,6 +346,34 @@ fn revision_write(
         forced: checked.is_forced(),
         change_summary: checked.change_summary(),
     }
+}
+
+/// The warnings of a push, without `FORWARD_TOKEN_UNENCRYPTED` for an op that already forwarded its token in the
+/// latest revision: the push warns of an op that newly forwards it, and the node warned of the others at startup.
+fn newly_unencrypted(
+    warnings: &[PushWarning],
+    latest: Option<&Arc<LoadedRevision>>,
+) -> Vec<PushWarning> {
+    let already: Vec<String> = latest
+        .into_iter()
+        .flat_map(|revision| revision.ops())
+        .filter(|op| op.policy().is_some_and(|policy| policy.forward_token.value))
+        .map(|op| format!("{}#", op.id()))
+        .collect();
+    warnings
+        .iter()
+        .filter(|warning| match warning {
+            PushWarning::Semantic(violation)
+                if violation.rule == SemanticRule::ForwardTokenUnencrypted =>
+            {
+                !already
+                    .iter()
+                    .any(|op| violation.path.as_str().starts_with(op))
+            }
+            PushWarning::Semantic(_) | PushWarning::ValidateRuleIgnored(_) => true,
+        })
+        .cloned()
+        .collect()
 }
 
 /// The `buf.validate` rules the ops' payloads ignore, each once, in element path order.

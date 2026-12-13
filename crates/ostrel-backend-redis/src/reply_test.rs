@@ -246,3 +246,24 @@ fn a_forwarded_token_that_is_not_text_is_reported_without_its_value() {
         assert!(!error.to_string().contains("secret"), "{error}");
     }
 }
+
+#[test]
+fn printing_the_fields_of_a_reply_shows_no_value_of_it() {
+    let reply = fields(vec![text("a-forwarded-user-token"), Value::Int(7)]);
+
+    let printed = format!("{reply:?}");
+
+    assert!(!printed.contains("a-forwarded-user-token"), "{printed}");
+    assert!(!printed.contains('7'), "{printed}");
+    assert!(printed.contains("Members"), "the script is named: {printed}");
+    assert!(printed.contains("remaining: 2"), "{printed}");
+}
+
+#[test]
+fn printing_the_nested_fields_of_a_reply_shows_no_value_of_them() {
+    let mut reply = fields(vec![Value::Array(vec![text("a-forwarded-user-token")])]);
+
+    let nested = reply.nested().unwrap();
+
+    assert!(!format!("{nested:?}").contains("a-forwarded-user-token"));
+}

@@ -124,10 +124,6 @@ fn check_for(
 }
 
 /// The errors and the warnings of `body`.
-fn outcome(body: &str) -> (Vec<Described>, Vec<Described>) {
-    outcome_for(body, true)
-}
-
 fn outcome_for(body: &str, payload_encryption: bool) -> (Vec<Described>, Vec<Described>) {
     match check_for(body, payload_encryption) {
         Ok(warnings) => (Vec::new(), owned(&warnings)),

@@ -83,7 +83,20 @@ impl LatestRevisions {
     /// The valid ops of the latest revisions whose effective `forward_token` is true while the cluster has no
     /// payload encryption provider, in package and declaration order.
     pub fn unencrypted_token_forwarders(&self) -> Vec<OpId> {
-        Vec::new()
+        if self.rules.has_payload_encryption() {
+            return Vec::new();
+        }
+        let snapshot = self.snapshot();
+        snapshot
+            .contracts
+            .values()
+            .flat_map(|revision| revision.ops())
+            .filter(|op| {
+                op.validity().is_valid()
+                    && op.policy().is_some_and(|policy| policy.forward_token.value)
+            })
+            .map(|op| op.id().clone())
+            .collect()
     }
 
     /// How many revisions older than the latest the node holds for calls that snapshotted them.

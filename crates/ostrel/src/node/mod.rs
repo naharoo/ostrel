@@ -72,7 +72,7 @@ use self::startup::{Checkpoints, Started, Taken, ended};
 use self::wall_clock::{steady_clock, wall_clock, warmup_clock};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
-use crate::config_check::ConfigProblems;
+use crate::config_check::{self, ConfigProblems};
 use crate::dev::auth::DevAuthUnavailable;
 use crate::dev::settings::{DevRefused, DevSettings};
 use crate::telemetry;
@@ -280,18 +280,16 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();
-    let rules: &'static Arc<ContractRules> = Box::leak(Box::new(Arc::new(ContractRules::new(
-        checked.policy,
-        checked.cel,
-        config.listeners.clone(),
-        config.quotas.clone(),
-    ))));
+    let rules: &'static Arc<ContractRules> = Box::leak(Box::new(Arc::new(
+        config_check::contract_rules(&config, checked.policy, checked.cel, &checked.tenant),
+    )));
     let latest: &'static LatestRevisions =
         Box::leak(Box::new(LatestRevisions::new(Arc::clone(rules))));
     let synced = latest.sync(backend).await?;
     for failed in &synced.failed {
         tracing::error!(%failed, "a contract revision this node holds no longer loads");
     }
+    telemetry::warn_about_unencrypted_token_forwarding(&latest.unencrypted_token_forwarders());
     unless_asked_to_stop!(checkpoints, StartStep::Housekeeping);
 
     let cel: &'static CelCompiler = rules.cel();

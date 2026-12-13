@@ -72,7 +72,14 @@ pub fn warn_about_unsupported(observability: &ObservabilityConfig) {
 
 /// Says in the log, once for each op, that the user token it forwards is kept unencrypted in the Backend until
 /// the call ends, because the cluster has no payload encryption provider.
-pub fn warn_about_unencrypted_token_forwarding(_ops: &[OpId]) {}
+pub fn warn_about_unencrypted_token_forwarding(ops: &[OpId]) {
+    for op in ops {
+        tracing::warn!(
+            %op,
+            "this op forwards the user token of each call and the cluster has no crypto.payload_encryption provider, so the token is kept unencrypted in the Backend until the call ends"
+        );
+    }
+}
 
 #[cfg(test)]
 #[path = "telemetry_test.rs"]

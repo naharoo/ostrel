@@ -16,7 +16,7 @@ use crate::contract_descriptor::test_support::{ORDERS_FILE, op, orders_pool, pac
 use crate::contract_ops::{OptionsError, read_contract_ops};
 use crate::latest_revisions::LatestRevisions;
 use crate::pipeline::test_support::{
-    CLUSTER_YAML, V1, V1_ADDITIVE, V1_BREAKING, V1_WITHOUT_CANCEL, acme_team, admin,
+    CLUSTER_YAML, V1, V1_ADDITIVE, V1_BREAKING, V1_WITHOUT_CANCEL, acme_team, admin, config,
     encrypting_rules_of, forced, orders_set, orders_team, pipeline, request, rules, rules_of,
     stranger,
 };
@@ -43,7 +43,7 @@ impl Cluster {
 
     /// A cluster that has a payload encryption provider.
     fn encrypting() -> Self {
-        let config = crate::pipeline::test_support::config();
+        let config = config();
         Self {
             backend: FakeBackend::new(),
             revisions: LatestRevisions::new(encrypting_rules_of(&config)),
@@ -601,7 +601,7 @@ async fn the_semantic_rules_come_before_cel() {
     assert_eq!(
         (errors.errors()[0].rule, errors),
         (
-            crate::semantic_rules::SemanticRule::BroadcastRequiresUnary,
+            SemanticRule::BroadcastRequiresUnary,
             expected
         )
     );

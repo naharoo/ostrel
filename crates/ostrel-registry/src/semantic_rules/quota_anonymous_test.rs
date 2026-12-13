@@ -270,8 +270,8 @@ fn a_key_that_reads_a_tenant_the_cluster_gives_a_caller_nobody_identified_is_no_
             .iter()
             .map(|(rule, _, _)| *rule)
             .collect::<Vec<_>>(),
-        [SemanticRule::QuotaKeyAnonymous; 2],
-        "the empty tenant is still the shared counter of edge-a and mixed"
+        [SemanticRule::QuotaKeyAnonymous; 3],
+        "the empty tenant is still the shared counter of edge-a, mixed and edge-b"
     );
 }
 
@@ -286,7 +286,7 @@ fn a_key_that_fails_for_the_tenant_the_cluster_gives_a_caller_nobody_identified_
             .iter()
             .map(|(_, _, message)| message.contains("is rejected with `QUOTA_KEY_UNRESOLVED`"))
             .collect::<Vec<_>>(),
-        [true, true]
+        [true, true, true]
     );
 }
 
@@ -295,5 +295,5 @@ fn a_cluster_that_gives_a_caller_nobody_identified_no_tenant_warns_of_no_quota_k
     let by_client = policy(&["public"], vec![quota_keyed("per-client", "client.id")]);
 
     assert_eq!(found_for(&by_client, &listeners(), None), []);
-    assert_eq!(found_for(&by_client, &listeners(), Some("")).len(), 2);
+    assert_eq!(found_for(&by_client, &listeners(), Some("")).len(), 3);
 }

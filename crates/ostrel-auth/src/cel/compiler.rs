@@ -193,7 +193,7 @@ impl CelCompiler {
     /// How the quota key `source` reads for a caller nobody identified, evaluated the way a call evaluates its
     /// key, with the tenant the cluster's `tenancy.tenant` gives such a caller. An expression that does not
     /// parse reads nobody.
-    pub fn anonymous_caller_key(&self, source: &str, _tenant: &str) -> AnonymousCallerKey {
+    pub fn anonymous_caller_key(&self, source: &str, tenant: &str) -> AnonymousCallerKey {
         let Ok(program) = self.runtime.compile(source) else {
             return AnonymousCallerKey::ReadsNoCaller;
         };
@@ -211,7 +211,7 @@ impl CelCompiler {
         }
         let environment = CelEnvironment::QuotaKey(RequestSchema::Unavailable);
         match self.compile::<String>(environment, source) {
-            Ok(key) => key.for_nobody(),
+            Ok(key) => key.for_nobody(tenant),
             Err(_unchecked) => AnonymousCallerKey::Undetermined,
         }
     }
@@ -450,15 +450,15 @@ impl<T: ExpressionResult> CompiledExpression<T> {
         }
     }
 
-    /// Evaluates with the empty identities of a caller nobody identified, for a key that reads nothing else.
-    fn for_nobody(&self) -> AnonymousCallerKey
+    /// Evaluates with the empty identities and the `tenant` of a caller nobody identified, for a key that reads nothing else.
+    fn for_nobody(&self, tenant: &str) -> AnonymousCallerKey
     where
         T: AsRef<str>,
     {
         let bindings = vec![
             ("client", client_value(&ClientIdentity::default())),
             ("user", attributes_value(&Attributes::default())),
-            ("tenant", Value::from("")),
+            ("tenant", Value::from(tenant)),
         ];
         match self.execute(bindings) {
             Ok(key) if key.as_ref().is_empty() => AnonymousCallerKey::SharedCounter,

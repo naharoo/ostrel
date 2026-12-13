@@ -44,6 +44,11 @@ impl ContractRules {
         }
     }
 
+    /// Whether the cluster has a payload encryption provider.
+    pub fn has_payload_encryption(&self) -> bool {
+        self.payload_encryption
+    }
+
     /// The tenant the cluster's `tenancy.tenant` gives a caller nobody identified, or none where it cannot
     /// resolve one. A cluster is taken to give such a caller the empty tenant until told otherwise.
     #[must_use]
