@@ -27,8 +27,8 @@ pub enum TlsUnusable {
     NoPrivateKey { key: String, path: PathBuf },
     #[error("{key}: the private key does not belong to the certificate")]
     KeyMismatch { key: String },
-    /// The files hold PEM and are not made of anything a node can serve with, for a reason only TLS library
-    /// knows: `key` is the file at fault where the library says which, and the section otherwise.
+    /// The TLS library refused the material for a reason this node cannot tell further: `key` is the file at
+    /// fault where the library says which, and the section of the Listener otherwise, and `reason` is its words.
     #[error("{key}: {reason}")]
     Rejected { key: String, reason: String },
 }
@@ -82,15 +82,44 @@ pub fn acceptor(listener: &str, tls: &ListenerTls) -> Result<TlsAcceptor, TlsUnu
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(|_unsupported| TlsUnusable::KeyMismatch {
-            key: key_key.clone(),
+        .map_err(|error| TlsUnusable::Rejected {
+            key: format!("{listener}.tls"),
+            reason: error.to_string(),
         })?;
     let mut config = builder
         .with_no_client_auth()
         .with_single_cert(chain, key)
-        .map_err(|_mismatch| TlsUnusable::KeyMismatch { key: key_key })?;
+        .map_err(|error| why_rejected(listener, &error))?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
+/// What can be told of why the TLS library refused a certificate and key: that the key is not the certificate's,
+/// that the certificate cannot be parsed, or that the key is of no kind the library loads. Anything else is
+/// said in the library's words, at the section, since the file at fault is not known.
+fn why_rejected(listener: &str, error: &rustls::Error) -> TlsUnusable {
+    let at = |file: &str| format!("{listener}.tls.{file}");
+    match error {
+        rustls::Error::InconsistentKeys(rustls::InconsistentKeys::KeyMismatch) => {
+            TlsUnusable::KeyMismatch {
+                key: at("key_file"),
+            }
+        }
+        rustls::Error::InvalidCertificate(_) | rustls::Error::NoCertificatesPresented => {
+            TlsUnusable::Rejected {
+                key: at("cert_file"),
+                reason: error.to_string(),
+            }
+        }
+        rustls::Error::General(_) => TlsUnusable::Rejected {
+            key: at("key_file"),
+            reason: error.to_string(),
+        },
+        _ => TlsUnusable::Rejected {
+            key: format!("{listener}.tls"),
+            reason: error.to_string(),
+        },
+    }
 }
 
 fn certificates(key: &str, path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsUnusable> {
