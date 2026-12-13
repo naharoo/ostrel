@@ -466,3 +466,20 @@ async fn a_failure_of_the_issuers_keys_is_said_though_a_refusal_of_another_kind_
     assert!(lines[0].starts_with("INFO "), "{lines:?}");
     assert!(lines[1].starts_with("WARN "), "{lines:?}");
 }
+
+#[tokio::test]
+async fn a_refusal_right_after_the_one_said_for_the_second_interval_is_not_said() {
+    let said = Said::default();
+    let _logging = tracing::subscriber::set_default(said.clone());
+    let clock = Moved::default();
+    let auth = throttled(&clock);
+    refuse_forged(&auth).await;
+    clock.forward(REFUSAL_LOG_INTERVAL);
+    refuse_forged(&auth).await;
+
+    clock.forward(Duration::from_secs(1));
+    refuse_forged(&auth).await;
+
+    let lines = said.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+}
