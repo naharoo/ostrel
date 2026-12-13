@@ -25,14 +25,20 @@ message Confirmation {
   string note = 2;
 }
 
+message Refused {
+  string reason = 1;
+}
+
 service Bookings {
   // An op whose key the caller gives in a header.
   rpc Book(Booking) returns (Confirmation) {
     option (ostrel.op) = { idempotency: { key_header: true } };
   }
 
-  // An op with no key, which the scenarios hold open.
-  rpc Hold(Booking) returns (Confirmation);
+  // An op with no key and one declared error, which the scenarios hold open.
+  rpc Hold(Booking) returns (Confirmation) {
+    option (ostrel.op) = { errors: ["acme.forms.v1.Refused"] };
+  }
 
   // An op only the `private` label exposes.
   rpc Audit(Booking) returns (Confirmation) {

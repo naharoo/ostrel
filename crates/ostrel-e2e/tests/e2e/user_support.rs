@@ -38,7 +38,7 @@ impl<'a> Users<'a> {
     }
 }
 
-fn user_auth_lines(idp: &Issuer, required: &[&str]) -> Vec<String> {
+pub(crate) fn user_auth_lines(idp: &Issuer, required: &[&str]) -> Vec<String> {
     vec![format!(
         "  user:\n    issuers:\n      - name: idp\n        issuer: {issuer}\n        jwks_uri: {jwks}\n        audiences: [{USER_AUDIENCE}]\n        attributes:\n          subject: claims.sub\n          tenant: claims.tenant\n        required_attributes: [{required}]",
         issuer = idp.issuer(),
