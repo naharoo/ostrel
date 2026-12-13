@@ -5,7 +5,7 @@ use ostrel_core::attachments::{
 };
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
-    BranchResult, CallState as WireState, Executed, OutcomeCode, Progress,
+    BranchResult, CallState as WireState, Executed, OutcomeCode, Progress, RejectReason,
 };
 use tonic::Code;
 
@@ -388,4 +388,23 @@ fn a_completed_broadcast_reports_no_branches_when_the_result_is_not_asked_for() 
     .expect("a completed Broadcast has a status");
 
     assert_eq!(status.branches, Vec::<BranchResult>::new());
+}
+
+#[test]
+fn a_refusal_that_carries_a_detail_code_keeps_it_in_the_status() {
+    let outcome = Outcome {
+        code: OutcomeCode::Rejected.into(),
+        reject_reason: RejectReason::Unauthenticated.into(),
+        detail: "the listener does not accept user tokens".to_owned(),
+        detail_code: "USER_AUTH_NOT_ACCEPTED".to_owned(),
+        ..Outcome::default()
+    };
+
+    let status = refusal_status(CallStatusRefused::Rejected(Box::new(outcome)));
+
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(
+        status.metadata().get("ostrel-detail-code").map(|code| code.to_str().expect("text")),
+        Some("USER_AUTH_NOT_ACCEPTED")
+    );
 }

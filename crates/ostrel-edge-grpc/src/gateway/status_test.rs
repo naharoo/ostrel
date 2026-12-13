@@ -1,5 +1,6 @@
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_proto::identifiers::{CallId, IdError};
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
 
 use super::*;
 
@@ -196,4 +197,37 @@ fn a_refusal_with_no_detail_code_carries_no_key() {
     let status = rejection_status(&Rejection::ClientTokenMissing);
 
     assert!(status.metadata().get("ostrel-detail-code").is_none());
+}
+
+#[test]
+fn an_outcome_that_refuses_with_a_detail_code_carries_it_as_a_rejection_does() {
+    let outcome = Outcome {
+        code: OutcomeCode::Rejected.into(),
+        reject_reason: RejectReason::Unauthenticated.into(),
+        detail: "the listener does not accept user tokens".to_owned(),
+        detail_code: "USER_AUTH_NOT_ACCEPTED".to_owned(),
+        ..Outcome::default()
+    };
+
+    let status = outcome_status(&outcome);
+
+    assert_eq!(
+        status.metadata().get("ostrel-detail-code").map(|code| code.to_str().expect("text")),
+        Some("USER_AUTH_NOT_ACCEPTED")
+    );
+    assert_eq!(status.metadata().len(), 1);
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(status.message(), "the listener does not accept user tokens");
+}
+
+#[test]
+fn an_outcome_that_refuses_with_no_detail_code_carries_no_key() {
+    let outcome = Outcome {
+        code: OutcomeCode::Rejected.into(),
+        reject_reason: RejectReason::NotFound.into(),
+        detail: "unknown op".to_owned(),
+        ..Outcome::default()
+    };
+
+    assert!(outcome_status(&outcome).metadata().is_empty());
 }
