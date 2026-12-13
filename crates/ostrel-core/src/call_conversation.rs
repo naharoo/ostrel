@@ -1,0 +1,553 @@
+//! The conversation of the party of an accepted call, as an event source each listener frames for itself: the
+//! watch opened while reading, the reads of the call, the branches sent before the outcome, the progress
+//! reports, the keepalive, the reaction to a drain and the cancel of a caller that left.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::time::Duration;
+
+use ostrel_proto::identifiers::CallId;
+use ostrel_proto::ostrel::gateway::v1::{BranchResult, Outcome, Progress};
+
+use crate::admission::caller::Caller;
+use crate::attachments::{
+    Attachment, CallWatch, Finished, Offer, Polled, ProgressFeed, Reported, Waiting, Woken,
+};
+use crate::call_use_cases::CallUseCases;
+use crate::cancellation::{CallRole, CancelReason};
+use crate::drain::DrainSignal;
+use crate::stream_reader::STREAM_POLL_INTERVAL;
+use crate::waits::{Sleeping, Wait, Waits};
+
+/// Whether the party lists the `broadcast` capability, which is what it takes to be sent a result per branch of
+/// a Broadcast as the branch ends. A party that does not is sent the final result alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BranchFrames {
+    Wanted,
+    Declined,
+}
+
+/// Whether the party lists the `progress` capability, which is what it takes to be sent the call's latest
+/// progress report. A party that does not is never sent one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressFrames {
+    Wanted,
+    Declined,
+}
+
+/// Whether what the party is sent can still reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Open {
+    Yes,
+    No,
+}
+
+/// Why a stream is forwarded: something told the conversation of activity, or the poll came due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    Woken,
+    Due,
+}
+
+impl Cause {
+    /// The cause that carries both: a wake and a poll that came due together are one pass, and a pass for a wake
+    /// reads the grant too.
+    pub fn merged(self, other: Self) -> Self {
+        if self == Self::Woken || other == Self::Woken {
+            Self::Woken
+        } else {
+            Self::Due
+        }
+    }
+}
+
+/// What a drain of the channel the Responder wrote found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drained {
+    /// Every item was forwarded, so the final result may follow.
+    Complete,
+    /// A read failed or the channel holds a gap: items are missing.
+    Incomplete,
+    /// The party is gone.
+    Gone,
+}
+
+/// How the conversation with the party of an accepted call ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Over {
+    /// The party has its outcome, or the node moved it: the call is not its to cancel.
+    Settled,
+    /// The party detached, closed its stream, broke it, or was failed by the node. A streaming call cannot be
+    /// attached again, so nobody waits for it any more.
+    PartyLeft,
+}
+
+/// What the conversation does after it answered something the party sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answered {
+    Go,
+    /// The call changed or may have: read it again before waiting on.
+    ReadAgain,
+    Over(Over),
+}
+
+/// What the party of an accepted call sent, as far as the conversation itself acts on it. `Other` is what only
+/// the listener reads: the frames of a stream, and a frame the protocol does not allow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked<Other> {
+    Cancel(CancelReason),
+    /// The party stopped waiting: it detached, closed its stream, or its connection broke. The call itself
+    /// is not affected.
+    Gone,
+    Other(Other),
+}
+
+/// Where the results of the branches of a Broadcast that ended while the call goes on are sent to the party.
+pub trait BranchSink: Send {
+    /// Sends the party the result of a branch.
+    fn branch(&mut self, result: BranchResult) -> impl Future<Output = Open> + Send;
+}
+
+/// The party of an accepted call as its listener reaches it: what it is sent, and what it sends.
+pub trait PartyLink: BranchSink {
+    /// What the party sends that only its listener acts on.
+    type Other: Send;
+
+    /// Sends the party the latest progress report of its call.
+    fn progress(&mut self, report: Progress) -> impl Future<Output = Open> + Send;
+
+    /// Tells the party the node is still answering.
+    fn keepalive(&mut self) -> impl Future<Output = Open> + Send;
+
+    /// Ends the conversation with the result the call finished with.
+    fn end_finished(&mut self, finished: Finished) -> impl Future<Output = ()> + Send;
+
+    /// Ends the conversation with the outcome of a question about the call that was refused.
+    fn end_refused(&mut self, outcome: Outcome) -> impl Future<Output = ()> + Send;
+
+    /// Ends the conversation because the node is draining and the call goes on elsewhere.
+    fn end_moved(&mut self) -> impl Future<Output = ()> + Send;
+
+    /// Ends the conversation because the items the Responder wrote could not all be read before the call
+    /// ended.
+    fn end_items_not_forwarded(&mut self) -> impl Future<Output = ()> + Send;
+
+    /// What the party sends next. It is dropped, unread, when something else is ready first, so it holds no
+    /// state beyond what it has read.
+    fn next_asked(&mut self) -> impl Future<Output = Asked<Self::Other>> + Send;
+
+    /// Does what the party asked that only the listener acts on.
+    fn answer_other(&mut self, other: Self::Other) -> impl Future<Output = Answered> + Send;
+
+    /// Whether the call has a stream the party sends or reads.
+    fn streaming(&self) -> bool;
+
+    /// Sends the party what the Responder wrote to its stream since the last time. Whether the party can
+    /// still be reached; a call with no stream is open.
+    fn forward_stream(&mut self, cause: Cause) -> impl Future<Output = Open> + Send;
+
+    /// Whether the channels of the stream are read again at the poll.
+    fn stream_polls(&self) -> bool;
+
+    /// Sends the party every item the Responder wrote, which is all of them once the Responder has its result.
+    /// A call with no stream has nothing to send.
+    fn drain_stream(&mut self) -> impl Future<Output = Drained> + Send;
+}
+
+/// What the conversation of an accepted call reads and waits on, which the node owns.
+#[derive(Clone, Copy)]
+pub struct Seams<'a> {
+    pub calls: &'a CallUseCases,
+    pub waits: &'a Waits,
+    pub drain: &'a DrainSignal,
+    pub keepalive_interval: Duration,
+}
+
+/// Reads the call for the party waiting on it until it has its outcome, serving what the party sends
+/// meanwhile: a cancel or a detach, a keepalive every interval, and a move when the node starts draining. The
+/// final result is the last thing it sends in every case.
+pub async fn converse_until_settled<L: PartyLink>(
+    seams: Seams<'_>,
+    party: &Caller,
+    attachment: Attachment,
+    role: CallRole,
+    frames: (BranchFrames, ProgressFrames),
+    link: &mut L,
+) {
+    let call_id = attachment.call_id();
+    let streaming = link.streaming();
+    let over = converse(seams, party, attachment, role, frames, link).await;
+    if streaming && over == Over::PartyLeft {
+        cancel_of_departed_caller(seams, party, call_id).await;
+    }
+}
+
+/// The reason a streaming call is cancelled with when its caller left without cancelling it.
+#[expect(
+    clippy::expect_used,
+    reason = "the reason is a constant short text, which a cancel reason always takes"
+)]
+fn caller_detached() -> CancelReason {
+    CancelReason::try_from(CALLER_DETACHED.to_owned())
+        .expect("the reason of a detach is a short text")
+}
+
+/// What the cancel of a streaming call whose caller left is named, as the Responder is told.
+const CALLER_DETACHED: &str = "CALLER_DETACHED";
+
+/// Serves the party of an accepted call until the call settles or the party leaves.
+async fn converse<L: PartyLink>(
+    seams: Seams<'_>,
+    party: &Caller,
+    attachment: Attachment,
+    role: CallRole,
+    (branches, progress): (BranchFrames, ProgressFrames),
+    link: &mut L,
+) -> Over {
+    let streaming = link.streaming();
+    let keepalive_wait = seams.waits.keepalive.for_instance(attachment.call_id());
+    let poll_wait = seams
+        .waits
+        .attachment_poll
+        .for_instance(attachment.call_id());
+    let mut stream_poll = StreamPoll::of(seams.waits, attachment.call_id());
+    let mut keepalive_due = keepalive_wait.sleep(seams.keepalive_interval);
+    let mut drain = seams.drain.clone();
+    let mut sent = Sent {
+        given: Given::of(branches),
+        feed: Feed::of(progress),
+    };
+    let Some(watch) = open_watch_while_reading(seams, &attachment, &mut sent, link).await else {
+        return Over::Settled;
+    };
+    let mut watch = match &seams.waits.call_watch {
+        Some(call_watch) => {
+            watch.marked_while_subscribed(|| call_watch.for_instance(attachment.call_id()))
+        }
+        None => watch,
+    };
+    let mut poll_due = None;
+    let initial = stream_poll.forward(link, Cause::Woken);
+    if let Open::No = initial.await {
+        return Over::PartyLeft;
+    }
+    loop {
+        if poll_due.is_none() {
+            poll_due = match read(seams, &attachment, &mut sent, link).await {
+                Read::Answered => return Over::Settled,
+                Read::Again { after } => Some(poll_wait.sleep(after)),
+            };
+        }
+        tokio::select! {
+            () = async {
+                match poll_due.as_mut() {
+                    Some(due) => due.await,
+                    None => std::future::pending().await,
+                }
+            } => poll_due = None,
+            () = stream_poll.due() => {
+                let due = stream_poll.forward(link, Cause::Due);
+                if let Open::No = due.await {
+                    return Over::PartyLeft;
+                }
+            }
+            woken = watch.woken() => match woken {
+                Woken::Call => poll_due = None,
+                Woken::Stream => {
+                    let woken = stream_poll.forward(link, Cause::Woken);
+                    if let Open::No = woken.await {
+                        return Over::PartyLeft;
+                    }
+                }
+            },
+            () = drain.drained(), if !streaming => {
+                link.end_moved().await;
+                return Over::Settled;
+            }
+            () = &mut keepalive_due => {
+                keepalive_due = keepalive_wait.sleep(seams.keepalive_interval);
+                poll_due = None;
+                if let Open::No = link.keepalive().await {
+                    return Over::PartyLeft;
+                }
+            }
+            asked = link.next_asked() => {
+                match answer(seams, party, attachment.call_id(), role, asked, link).await {
+                    Answered::Go => {}
+                    Answered::ReadAgain => poll_due = None,
+                    Answered::Over(over) => return over,
+                }
+            }
+        }
+    }
+}
+
+/// Does what the party asked: a cancel is asked of the node, anything else is left to the listener.
+async fn answer<L: PartyLink>(
+    seams: Seams<'_>,
+    party: &Caller,
+    call_id: CallId,
+    role: CallRole,
+    asked: Asked<L::Other>,
+    link: &mut L,
+) -> Answered {
+    match asked {
+        Asked::Cancel(reason) => {
+            request_cancel(seams, party, call_id, role, reason).await;
+            Answered::ReadAgain
+        }
+        Asked::Other(other) => link.answer_other(other).await,
+        Asked::Gone => Answered::Over(Over::PartyLeft),
+    }
+}
+
+/// Opens the watch of the call and reads it meanwhile, so the bound on opening a watch never delays an answer
+/// that is already there. None where the read answered the party. The loop that follows reads once more, which
+/// closes the window between the first read and the open watch.
+async fn open_watch_while_reading<L: PartyLink>(
+    seams: Seams<'_>,
+    attachment: &Attachment,
+    sent: &mut Sent,
+    link: &mut L,
+) -> Option<CallWatch> {
+    let mut opening = std::pin::pin!((seams.calls.watch)(attachment.call_id()));
+    let mut reading = std::pin::pin!(read(seams, attachment, sent, link));
+    let mut opened = None;
+    let mut first_read_done = false;
+    while opened.is_none() || !first_read_done {
+        tokio::select! {
+            watch = &mut opening, if opened.is_none() => opened = Some(watch),
+            read = &mut reading, if !first_read_done => match read {
+                Read::Answered => return None,
+                Read::Again { .. } => first_read_done = true,
+            },
+        }
+    }
+    opened
+}
+
+/// What one read of the attachment's call left to do.
+enum Read {
+    /// The party has its answer and the conversation is over.
+    Answered,
+    Again {
+        after: Duration,
+    },
+}
+
+/// The groups of the branches this conversation sent, kept for as long as it lives and so lost with it: an
+/// attachment that moves to another node, or attaches again, is sent the ended branches from the start. `None`
+/// for a party that is not sent branches.
+pub struct Given(Option<BTreeSet<String>>);
+
+impl Given {
+    pub fn of(branches: BranchFrames) -> Self {
+        Self(match branches {
+            BranchFrames::Wanted => Some(BTreeSet::new()),
+            BranchFrames::Declined => None,
+        })
+    }
+
+    /// The branches of a finished call this conversation owes its party before the final result: every one for
+    /// a party that is sent branches, as it was given none, and none for one that is not.
+    pub fn owed_by(&self, finished: &Finished) -> Vec<BranchResult> {
+        self.0
+            .as_ref()
+            .map_or_else(Vec::new, |sent| finished.unsent_branches(sent))
+    }
+}
+
+/// What this conversation has sent its party: the branches and the progress reports.
+struct Sent {
+    given: Given,
+    feed: Feed,
+}
+
+/// The progress reports of a conversation, none for a party that is not sent them.
+struct Feed(Option<ProgressFeed>);
+
+impl Feed {
+    fn of(progress: ProgressFrames) -> Self {
+        Self(match progress {
+            ProgressFrames::Wanted => Some(ProgressFeed::new()),
+            ProgressFrames::Declined => None,
+        })
+    }
+}
+
+/// Reads the call once for the party, and sends it the branches the read says it is owed before anything the
+/// read answers with, so that no branch is sent after the final result and every branch the final result
+/// carries was sent before it.
+async fn read<L: PartyLink>(
+    seams: Seams<'_>,
+    attachment: &Attachment,
+    sent: &mut Sent,
+    link: &mut L,
+) -> Read {
+    let polled = if let Some(given) = &sent.given.0 {
+        (seams.calls.poll_branches)(attachment.clone(), given.clone()).await
+    } else if sent.feed.0.is_some() {
+        (seams.calls.poll_progress)(attachment.clone()).await
+    } else {
+        (seams.calls.poll)(attachment.clone())
+            .await
+            .map(|waiting| Polled {
+                branches: Vec::new(),
+                waiting,
+                progress: None,
+            })
+    };
+    let Polled {
+        branches,
+        waiting,
+        progress,
+    } = match polled {
+        Ok(polled) => polled,
+        Err(refused) => {
+            link.end_refused(refused.outcome()).await;
+            return Read::Answered;
+        }
+    };
+    if let Open::No = send_branches(&mut sent.given, branches, link).await {
+        return Read::Answered;
+    }
+    match waiting {
+        Waiting::Answered(finished) => {
+            match link.drain_stream().await {
+                Drained::Complete => {}
+                Drained::Incomplete => {
+                    link.end_items_not_forwarded().await;
+                    return Read::Answered;
+                }
+                Drained::Gone => return Read::Answered,
+            }
+            link.end_finished(finished).await;
+            Read::Answered
+        }
+        Waiting::Poll { after } => match send_progress(&mut sent.feed, progress, link).await {
+            Err(Closed) => Read::Answered,
+            Ok(held_for) => Read::Again {
+                after: held_for.map_or(after, |opens_in| after.min(opens_in)),
+            },
+        },
+    }
+}
+
+/// The poll of the stream of a call, which makes a pass over its channels due when the notifications that wake it
+/// were lost.
+struct StreamPoll {
+    wait: Wait,
+    due: Option<Sleeping>,
+}
+
+impl StreamPoll {
+    fn of(waits: &Waits, call_id: CallId) -> Self {
+        Self {
+            wait: waits.stream_poll.for_instance(call_id),
+            due: None,
+        }
+    }
+
+    /// Ready once the poll is due, and then no more until a pass armed it again.
+    async fn due(&mut self) {
+        match self.due.as_mut() {
+            Some(due) => {
+                due.await;
+                self.due = None;
+            }
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Forwards the stream of the call, if it has one, and arms the poll that follows. Whether the stream is still
+    /// open to the party.
+    async fn forward<L: PartyLink>(&mut self, link: &mut L, cause: Cause) -> Open {
+        if !link.streaming() {
+            return Open::Yes;
+        }
+        let open = link.forward_stream(cause).await;
+        self.due = link
+            .stream_polls()
+            .then(|| self.wait.sleep(STREAM_POLL_INTERVAL));
+        open
+    }
+}
+
+/// The party can no longer be reached.
+struct Closed;
+
+/// Sends the report the wake found if the feed owes it, marking it sent only after it was. How long the window
+/// holds back a report that changed, so the conversation reads the call again when it opens.
+async fn send_progress<L: PartyLink>(
+    feed: &mut Feed,
+    found: Option<Reported>,
+    link: &mut L,
+) -> Result<Option<Duration>, Closed> {
+    let Some(feed) = feed.0.as_mut() else {
+        return Ok(None);
+    };
+    match feed.offer(found.as_ref()) {
+        Offer::Nothing => Ok(None),
+        Offer::Hold { opens_in } => Ok(Some(opens_in)),
+        Offer::Send(report) => {
+            if let Open::No = link.progress(report).await {
+                return Err(Closed);
+            }
+            if let Some(found) = &found {
+                feed.sent(found);
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// Sends the branches in the order given, each marked as given once it was sent. Whether the party can still be
+/// reached.
+pub async fn send_branches<S: BranchSink>(
+    given: &mut Given,
+    branches: Vec<BranchResult>,
+    sink: &mut S,
+) -> Open {
+    for result in branches {
+        let group = result.group.clone();
+        if let Open::No = sink.branch(result).await {
+            return Open::No;
+        }
+        if let Some(sent) = given.0.as_mut() {
+            sent.insert(group);
+        }
+    }
+    Open::Yes
+}
+
+/// Cancels the streaming call whose caller left. The node does it, so the cancel rule of the op, which an
+/// anonymous or scope-less caller no rule names, does not stand in its way.
+async fn cancel_of_departed_caller(seams: Seams<'_>, party: &Caller, call_id: CallId) {
+    match (seams.calls.cancel_unruled)(call_id, party.client.id.clone(), caller_detached()).await {
+        Ok(result) => {
+            tracing::debug!(?result, %call_id, "the call whose caller left was cancelled");
+        }
+        Err(refused) => {
+            tracing::warn!(reason = %refused, %call_id, "the call whose caller left could not be cancelled");
+        }
+    }
+}
+
+/// Asks that the call stop. The party keeps waiting for the outcome: a cancelled call answers every party
+/// attached to it, which this conversation's own reads deliver.
+async fn request_cancel(
+    seams: Seams<'_>,
+    party: &Caller,
+    call_id: CallId,
+    role: CallRole,
+    reason: CancelReason,
+) {
+    match (seams.calls.cancel)(party.clone(), call_id, reason, role).await {
+        Ok(result) => {
+            tracing::debug!(?result, %call_id, "a party cancelled the call it waits on");
+        }
+        Err(refused) => {
+            tracing::warn!(reason = %refused, %call_id, "a cancel from a call's own stream failed");
+        }
+    }
+}

@@ -16,7 +16,7 @@ use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
 use crate::gateway::accepted_call::{
-    self, BranchFrames, Client, Given, Open, ProgressFrames, Request,
+    self, BranchFrameSink, BranchFrames, Client, Given, Open, ProgressFrames, Request,
 };
 use crate::gateway::authentication::AuthenticatedCaller;
 use crate::gateway::caller_stream::Takes;
@@ -140,7 +140,13 @@ async fn wait(
         Ok(Attached::Finished(finished)) => {
             let mut given = Given::of(branches);
             let owed = given.owed_by(&finished);
-            if let Open::No = accepted_call::send_branches(&mut given, owed, sink).await {
+            if let Open::No = ostrel_core::call_conversation::send_branches(
+                &mut given,
+                owed,
+                &mut BranchFrameSink(sink),
+            )
+            .await
+            {
                 return;
             }
             sink.end_with(finished_frame(finished)).await;

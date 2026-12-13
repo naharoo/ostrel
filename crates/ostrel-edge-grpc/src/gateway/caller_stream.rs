@@ -2,6 +2,7 @@
 //! credits it grants, written to the channels of the call one frame at a time.
 
 use ostrel_core::admission::AdmittedCall;
+use ostrel_core::call_conversation::{Cause, Drained, Open};
 use std::sync::Arc;
 
 use ostrel_core::stream_items::ItemJudge;
@@ -11,10 +12,9 @@ use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, InvokeServerFrame};
 
 use crate::gateway::GatewayService;
-use crate::gateway::accepted_call::Open;
 use crate::gateway::frame_stream::FrameSink;
 use crate::gateway::frames::{credits_frame, item_frame};
-use crate::gateway::stream_forward::{Cause, StreamForward};
+use crate::gateway::stream_forward::StreamForward;
 use crate::gateway::use_cases::ItemDirection;
 
 /// The frames a call takes from its caller besides a cancel and a detach.
@@ -58,17 +58,6 @@ pub(crate) enum StreamFrame {
     Item { seq: u64, payload: Vec<u8> },
     HalfClose { seq: u64 },
     Credits { items: u32, bytes: u64 },
-}
-
-/// What a drain of the channel the Responder wrote found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Drained {
-    /// Every item was forwarded, so the `Final` frame may follow.
-    Complete,
-    /// A read failed or the channel holds a gap: items are missing.
-    Incomplete,
-    /// The caller is gone.
-    Gone,
 }
 
 /// The channels of one streaming call as its caller's conversation writes them and forwards them.

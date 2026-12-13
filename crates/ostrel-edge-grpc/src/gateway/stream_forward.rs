@@ -2,28 +2,10 @@
 //! credits it granted on what this client sends. The caller's `Invoke` and the Responder's Session both forward
 //! this way, each writing the frames it turns the result into.
 
+pub(crate) use ostrel_core::call_conversation::Cause;
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, Credits, StreamItem};
 
 use crate::gateway::use_cases::{ReadStream, TellCredits};
-
-/// Why a stream is forwarded: something told the conversation of activity, or the poll came due.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cause {
-    Woken,
-    Due,
-}
-
-impl Cause {
-    /// The cause that carries both: a wake and a poll that came due together are one pass, and a pass for a wake
-    /// reads the grant too.
-    pub(crate) fn merged(self, other: Self) -> Self {
-        if self == Self::Woken || other == Self::Woken {
-            Self::Woken
-        } else {
-            Self::Due
-        }
-    }
-}
 
 /// What one pass over a stream found, to be written to the client in this order: the entries, then the credits.
 #[derive(Debug, Default, PartialEq, Eq)]
