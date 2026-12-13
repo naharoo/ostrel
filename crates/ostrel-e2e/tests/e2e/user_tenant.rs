@@ -158,7 +158,9 @@ async fn a_tenant_resolved_from_a_user_attribute_reaches_the_call_record_the_res
         let tenants = tenants_logged(&cluster, &seen.call_id).await?;
         assert!(!tenants.is_empty(), "no line of the call was logged");
         assert!(
-            tenants.iter().all(|logged| logged.as_deref() == Some(tenant)),
+            tenants
+                .iter()
+                .all(|logged| logged.as_deref() == Some(tenant)),
             "the logs of a call of {tenant}: {tenants:?}"
         );
     }

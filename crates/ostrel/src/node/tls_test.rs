@@ -176,7 +176,10 @@ fn a_key_of_a_kind_the_node_cannot_load_is_not_called_a_mismatch() {
         "{refused:?}"
     );
     assert!(
-        !refused.expect("refused").to_string().contains("does not belong"),
+        !refused
+            .expect("refused")
+            .to_string()
+            .contains("does not belong"),
         "a key of a kind the node cannot load was said to belong to another certificate"
     );
 }
@@ -239,7 +242,8 @@ fn the_acceptors_of_several_listeners_line_up_with_them_and_none_is_made_for_one
 }
 
 #[test]
-fn every_listener_whose_material_cannot_be_used_is_reported_at_once_in_the_order_of_the_listeners() {
+fn every_listener_whose_material_cannot_be_used_is_reported_at_once_in_the_order_of_the_listeners()
+{
     let dir = tempfile::tempdir().expect("a directory");
     let good = tls_in(dir.path(), "good");
     let other = issued("b.test");

@@ -261,7 +261,8 @@ async fn an_unverified_path_applies_the_mapping_of_the_configured_issuer_the_tok
 }
 
 #[tokio::test]
-async fn an_unverified_path_maps_an_expired_token_of_a_configured_issuer_whose_audience_is_not_its_own() {
+async fn an_unverified_path_maps_an_expired_token_of_a_configured_issuer_whose_audience_is_not_its_own()
+ {
     let old = unsigned(&json!({
         "iss": IDP, "sub": "ann", "aud": "someone-else", "tenant": "globex", "exp": 1,
     }));
@@ -282,7 +283,8 @@ async fn an_unverified_path_maps_an_expired_token_of_a_configured_issuer_whose_a
 }
 
 #[tokio::test]
-async fn an_unverified_path_refuses_a_token_of_a_configured_issuer_that_maps_no_required_attribute() {
+async fn an_unverified_path_refuses_a_token_of_a_configured_issuer_that_maps_no_required_attribute()
+{
     let without_subject = unsigned(&json!({"iss": IDP, "tenant": "globex"}));
 
     assert_eq!(
@@ -296,7 +298,8 @@ async fn an_unverified_path_refuses_a_token_of_a_configured_issuer_that_maps_no_
 }
 
 #[tokio::test]
-async fn an_unverified_path_with_configured_issuers_gives_the_fixed_mapping_to_a_token_none_of_them_names() {
+async fn an_unverified_path_with_configured_issuers_gives_the_fixed_mapping_to_a_token_none_of_them_names()
+ {
     let auth = configured_dev_user_auth();
 
     for claims in [

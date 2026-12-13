@@ -63,7 +63,9 @@ impl UserAuth {
                 .inspect_err(|error| log_refusal(issuers, token, error)),
             Reading::UnverifiedClaims(configured) => {
                 let jws = UnverifiedJws::parse(token.expose())?;
-                if let Some(mapped) = configured.attributes_as_claimed(jws.claims_without_verification()) {
+                if let Some(mapped) =
+                    configured.attributes_as_claimed(jws.claims_without_verification())
+                {
                     return mapped;
                 }
                 let mut attributes = Attributes::default();

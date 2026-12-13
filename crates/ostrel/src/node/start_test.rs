@@ -715,7 +715,8 @@ async fn a_dev_start_reads_the_claims_of_a_user_token_nobody_signed_and_warms_no
 }
 
 #[tokio::test]
-async fn a_dev_start_gives_a_token_of_a_configured_issuer_the_issuer_the_config_names_and_any_other_the_fixed_one() {
+async fn a_dev_start_gives_a_token_of_a_configured_issuer_the_issuer_the_config_names_and_any_other_the_fixed_one()
+ {
     let settings = DevSettings::built_in();
     let mut banner = Vec::new();
     let start = Start::Dev {

@@ -266,11 +266,11 @@ fn the_user_auth_of_a_config_file_is_kept_and_not_reported_as_ignored() {
         ]
     );
     assert_eq!(
-        settings
-            .config
-            .auth
-            .user
-            .map(|user| user.issuers.into_iter().map(|issuer| issuer.issuer).collect::<Vec<_>>()),
+        settings.config.auth.user.map(|user| user
+            .issuers
+            .into_iter()
+            .map(|issuer| issuer.issuer)
+            .collect::<Vec<_>>()),
         Some(vec!["https://users.acme.com".to_owned()])
     );
 }
