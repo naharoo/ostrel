@@ -1376,6 +1376,7 @@ pub(crate) fn group() -> GroupName {
 pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
+        forwarded_token: None,
         call_id,
         op: op(CREATE),
         record: CallRecordInit {

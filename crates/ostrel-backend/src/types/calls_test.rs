@@ -352,6 +352,7 @@ fn admitted(call_id: CallId) -> NewCall {
             request: b"request".to_vec(),
             ..CallRecordInit::default()
         },
+        forwarded_token: None,
         deadline: later(),
         dispatch_grace: Duration::from_secs(5),
         dedup: None,

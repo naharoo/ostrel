@@ -722,6 +722,7 @@ impl<'a> AdmissionPipeline<'a> {
             call_id,
             op: op.id.clone(),
             record,
+            forwarded_token: None,
             deadline,
             dispatch_grace: self.housekeeping.dispatch_grace.as_duration(),
             dedup: claim.map(|claim| claim.dedup),

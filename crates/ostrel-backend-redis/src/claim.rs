@@ -197,6 +197,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
         payload: Bytes::from(record.request),
         metadata: Bytes::from(record.metadata),
         forward: Bytes::from(record.forward),
+        forwarded_token: None,
         trace: record.trace.unwrap_or_default(),
         lease_expires_at,
         tenant: record.tenant,

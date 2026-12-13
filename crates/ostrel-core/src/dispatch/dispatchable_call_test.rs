@@ -64,6 +64,7 @@ fn snapshot(mode: Mode, wait_for_responder_ms: u64) -> PolicySnapshot {
 
 fn record(call_id: CallId, policy: Option<PolicySnapshot>) -> CallRecord {
     CallRecord {
+        forwarded_token: None,
         init: CallRecordInit {
             call_id: call_id.to_string(),
             op_id: CREATE.to_owned(),

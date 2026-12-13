@@ -8,6 +8,7 @@ use crate::state::test_support::{attempt, claim_request, create, registration, t
 
 fn invocation() -> Invocation {
     Invocation {
+        forwarded_token: None,
         attempt_ref: attempt(CallId::generate(), 1),
         op: create(),
         revision: RevisionNumber::FIRST,

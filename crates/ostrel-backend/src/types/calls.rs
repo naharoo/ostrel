@@ -13,6 +13,7 @@ use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 
 use super::contracts::RevisionNumber;
+use super::forwarded_token::ForwardedToken;
 use super::moved::{Made, Moved};
 use super::opaque_id::{ClaimContinuation, ClaimId, SessionId};
 use super::report_id::ReportId;
@@ -24,6 +25,11 @@ pub struct NewCall {
     pub call_id: CallId,
     pub op: OpId,
     pub record: CallRecordInit,
+    /// The raw user token of a call whose op forwards it. The Backend keeps it in a field of the call record of
+    /// its own, never inside `record`, hands it to every claimed invocation and deletes it when the call becomes
+    /// terminal. It is not part of what makes two sends the same admission: a send of a call that ended does not
+    /// bring it back.
+    pub forwarded_token: Option<ForwardedToken>,
     pub deadline: Ts,
     /// How long after admission the call's `Dispatch` watchdog is due (`housekeeping.dispatch_grace`).
     pub dispatch_grace: Duration,
@@ -44,6 +50,7 @@ impl NewCall {
             call_id,
             op,
             record,
+            forwarded_token: _,
             deadline,
             dispatch_grace,
             dedup,
@@ -267,6 +274,8 @@ pub struct Invocation {
     pub payload: Bytes,
     pub metadata: Bytes,
     pub forward: Bytes,
+    /// The user token of a call whose op forwards it, while the call has not ended.
+    pub forwarded_token: Option<ForwardedToken>,
     pub trace: TraceContext,
     pub lease_expires_at: Ts,
     pub tenant: String,
@@ -611,6 +620,8 @@ impl CallState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallRecord {
     pub init: CallRecordInit,
+    /// The user token the call was admitted with, present until the call is terminal.
+    pub forwarded_token: Option<ForwardedToken>,
     pub dedup: Option<DedupRef>,
     pub admitted_at: Ts,
     pub deadline: Ts,

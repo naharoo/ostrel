@@ -451,6 +451,7 @@ pub(crate) fn register() -> Register {
 /// the identities its caller was authenticated as.
 pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
     Invocation {
+        forwarded_token: None,
         attempt_ref: attempt,
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
         revision: RevisionNumber::try_from(3).expect("a revision number"),

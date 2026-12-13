@@ -77,6 +77,7 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
             reply.finish()?;
             Ok(Some(CallRecord {
                 init,
+                forwarded_token: None,
                 dedup,
                 admitted_at,
                 deadline,

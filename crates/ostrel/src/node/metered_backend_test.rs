@@ -133,6 +133,7 @@ fn new_call(admitted_at: Ts) -> NewCall {
 fn new_call_of(admitted_at: Ts, pattern: ExchangePattern, dispatch: Dispatch) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
+        forwarded_token: None,
         call_id,
         op: op(),
         record: CallRecordInit {

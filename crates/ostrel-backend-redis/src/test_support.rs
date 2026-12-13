@@ -191,6 +191,7 @@ pub(crate) fn sample_call() -> NewCall {
             }),
             ..CallRecordInit::default()
         },
+        forwarded_token: None,
         deadline: ts(61_000_000),
         dispatch_grace: Duration::from_secs(5),
         dedup: None,

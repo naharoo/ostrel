@@ -174,6 +174,7 @@ fn call_reply_with(
 fn record_of(record: &CallRecordInit, state: CallState, branch: BranchRecord) -> CallRecord {
     CallRecord {
         init: record.clone(),
+        forwarded_token: None,
         dedup: None,
         admitted_at: ts(1_000),
         deadline: ts(61_000_000),

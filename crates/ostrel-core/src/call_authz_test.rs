@@ -72,6 +72,7 @@ fn caller(client_id: &str, tenant: &str) -> Caller {
 /// A running call of `op` that `client_id` made in `scope`.
 fn record(call_id: CallId, op: &str, client_id: &str, scope: &str) -> CallRecord {
     CallRecord {
+        forwarded_token: None,
         init: CallRecordInit {
             call_id: call_id.to_string(),
             op_id: op.to_owned(),

@@ -71,6 +71,7 @@ fn new_call() -> NewCall {
     let call_id = CallId::generate();
     let op = op("acme.orders.v1.Orders/Create");
     NewCall {
+        forwarded_token: None,
         call_id,
         op: op.clone(),
         record: CallRecordInit {

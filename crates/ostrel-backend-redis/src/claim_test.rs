@@ -170,6 +170,7 @@ fn a_claimed_invocation_carries_its_call_and_the_claims_lease() {
             payload: Bytes::from_static(b"request"),
             metadata: Bytes::from_static(b"metadata"),
             forward: Bytes::from_static(b"forward"),
+            forwarded_token: None,
             trace: TraceContext {
                 traceparent: "traceparent".to_owned(),
                 tracestate: String::new(),

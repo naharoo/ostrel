@@ -399,6 +399,7 @@ async fn a_session_that_carries_a_token_no_client_issued_is_not_authenticated_un
 /// A claimed invocation whose deadlines are the given instants, which only the time left reads.
 fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
     Invocation {
+        forwarded_token: None,
         attempt_ref: AttemptRef {
             call_id: CallId::generate(),
             branch: Branch::Unicast,

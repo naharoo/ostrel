@@ -67,6 +67,7 @@ pub(crate) fn call_of(
 ) -> Result<NewCall, BenchError> {
     let call_id = CallId::generate();
     Ok(NewCall {
+        forwarded_token: None,
         call_id,
         op: op.clone(),
         record: CallRecordInit {

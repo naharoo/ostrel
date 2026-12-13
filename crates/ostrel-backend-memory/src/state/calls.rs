@@ -627,6 +627,7 @@ fn invocation(
         payload: Bytes::from(record.request.clone()),
         metadata: Bytes::from(record.metadata.clone()),
         forward: Bytes::from(record.forward.clone()),
+        forwarded_token: None,
         trace: record.trace.clone().unwrap_or_default(),
         lease_expires_at: attempt.lease_expires_at,
         tenant: record.tenant.clone(),

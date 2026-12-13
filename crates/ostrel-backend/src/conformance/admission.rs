@@ -40,6 +40,7 @@ fn admitted_branch() -> BranchRecord {
 fn admitted_record(call: &NewCall, admitted_at: Ts) -> CallRecord {
     CallRecord {
         init: call.record.clone(),
+        forwarded_token: call.forwarded_token.clone(),
         dedup: None,
         admitted_at,
         deadline: call.deadline,

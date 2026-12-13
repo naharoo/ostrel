@@ -6,6 +6,7 @@ mod capabilities;
 mod contracts;
 mod dedup;
 mod expiry;
+mod forwarded_token;
 mod group_limits;
 mod listing;
 mod membership;
@@ -38,6 +39,7 @@ pub use contracts::{
 };
 pub use dedup::{DedupTerms, RecordEffect, dedup_hash};
 pub use expiry::{Expired, ExpiredError, ExpiryKind, ExpirySubject, ExpirySubjectKind, SweepKind};
+pub use forwarded_token::ForwardedToken;
 pub use group_limits::{GroupLimits, GroupLimitsError};
 pub use listing::{AuditFilter, Page, Paged};
 pub use membership::{

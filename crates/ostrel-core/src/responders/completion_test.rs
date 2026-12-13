@@ -51,6 +51,7 @@ fn session(name: &str) -> SessionId {
 fn new_call(max_attempts: u32, max_response_bytes: u64) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
+        forwarded_token: None,
         call_id,
         op: CREATE.parse().expect("the test op id is valid"),
         record: CallRecordInit {

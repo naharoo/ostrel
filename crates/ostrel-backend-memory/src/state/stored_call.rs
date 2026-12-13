@@ -273,6 +273,7 @@ impl StoredCall {
     pub(crate) fn new(admitted: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
         let record = CallRecord {
             init: admitted.record.clone(),
+            forwarded_token: None,
             dedup: admitted.dedup.map(|spec| DedupRef {
                 scope_hash: spec.scope_hash,
                 key_hash: spec.key_hash,

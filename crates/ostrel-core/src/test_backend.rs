@@ -2123,6 +2123,7 @@ impl FakeBackend {
         }
         let stored = state.admitted.get(call_id)?;
         Some(CallRecord {
+            forwarded_token: None,
             init: stored.call.record.clone(),
             dedup: None,
             admitted_at: stored.admitted_at,
@@ -3602,6 +3603,7 @@ fn start_attempt(
         .and_then(|policy| policy.attempt_timeout_ms)
         .map(Duration::from_millis);
     let invocation = Invocation {
+        forwarded_token: None,
         attempt_ref: attempt.clone(),
         op: stored.call.op.clone(),
         revision: RevisionNumber::try_from(record.revision)
