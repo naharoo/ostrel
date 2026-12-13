@@ -13,6 +13,7 @@ pub mod rejection;
 pub mod request_hash;
 pub mod request_payload;
 pub mod stream_opening;
+mod user_identity;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -57,6 +58,7 @@ use crate::admission::request_payload::{ItemChecks, validate_first_item, validat
 use crate::admission::stream_opening::{
     OpeningFailed, StreamOpening, Window, first_item_limit, request_reader,
 };
+use crate::admission::user_identity::{UserKey, user_identity};
 use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::retry_timers::RetryTimers;
@@ -670,9 +672,10 @@ impl<'a> AdmissionPipeline<'a> {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
             }),
-            user: None,
+            user: user_identity(&caller.user),
             token: Vec::new(),
         };
+        let user = UserKey::of(&caller.user);
         let record = CallRecordInit {
             call_id: call_id.to_string(),
             op_id: op.id.to_string(),
@@ -684,8 +687,8 @@ impl<'a> AdmissionPipeline<'a> {
             tenant: caller.tenant.clone(),
             scope,
             client_id: caller.client.id.clone(),
-            user_subject: String::new(),
-            user_issuer: String::new(),
+            user_subject: user.subject.to_owned(),
+            user_issuer: user.issuer.to_owned(),
             idempotency_key: claim.map_or_else(String::new, |claim| claim.key.as_str().to_owned()),
             request: carried_request(op.exchange_pattern, request),
             forward: forward.encode_to_vec(),

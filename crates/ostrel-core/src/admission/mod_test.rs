@@ -5235,9 +5235,14 @@ async fn a_call_made_on_behalf_of_a_user_records_who_the_user_is() {
     assert_eq!(call.record.user_subject, "orders-app");
     assert_eq!(call.record.user_issuer, USER_ISSUER);
     assert_eq!(call.record.tenant, "acme");
-    let user = forwarded(&call).user.expect("the user reaches the invocation");
+    let user = forwarded(&call)
+        .user
+        .expect("the user reaches the invocation");
     assert_eq!(user.id, "orders-app");
-    assert_eq!(forwarded(&call).client.expect("the client").id, "orders-app");
+    assert_eq!(
+        forwarded(&call).client.expect("the client").id,
+        "orders-app"
+    );
 }
 
 #[tokio::test]
