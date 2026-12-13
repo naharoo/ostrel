@@ -191,8 +191,9 @@ impl CelCompiler {
     }
 
     /// How the quota key `source` reads for a caller nobody identified, evaluated the way a call evaluates its
-    /// key. An expression that does not parse reads nobody.
-    pub fn anonymous_caller_key(&self, source: &str) -> AnonymousCallerKey {
+    /// key, with the tenant the cluster's `tenancy.tenant` gives such a caller. An expression that does not
+    /// parse reads nobody.
+    pub fn anonymous_caller_key(&self, source: &str, _tenant: &str) -> AnonymousCallerKey {
         let Ok(program) = self.runtime.compile(source) else {
             return AnonymousCallerKey::ReadsNoCaller;
         };

@@ -28,6 +28,7 @@ pub enum SemanticRule {
     QuotaDefinition,
     RedeliveriesAloOnly,
     TokenForward,
+    ForwardTokenUnencrypted,
     QuotaKeyAnonymous,
     QuotaNameCluster,
 }
@@ -43,7 +44,7 @@ pub enum Severity {
 
 impl SemanticRule {
     /// Every rule, in the order of the rule table.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::AloRequiresUnary,
         Self::AloRequiresIdempotency,
         Self::IdempotencyRequiresUnary,
@@ -69,6 +70,7 @@ impl SemanticRule {
         Self::QuotaDefinition,
         Self::RedeliveriesAloOnly,
         Self::TokenForward,
+        Self::ForwardTokenUnencrypted,
         Self::QuotaKeyAnonymous,
         Self::QuotaNameCluster,
     ];
@@ -101,6 +103,7 @@ impl SemanticRule {
             Self::QuotaDefinition => "QUOTA_DEFINITION",
             Self::RedeliveriesAloOnly => "REDELIVERIES_ALO_ONLY",
             Self::TokenForward => "TOKEN_FORWARD",
+            Self::ForwardTokenUnencrypted => "FORWARD_TOKEN_UNENCRYPTED",
             Self::QuotaKeyAnonymous => "QUOTA_KEY_ANONYMOUS",
             Self::QuotaNameCluster => "QUOTA_NAME_CLUSTER",
         }
@@ -111,6 +114,7 @@ impl SemanticRule {
             Self::StreamOptionsStreamingOnly
             | Self::RedeliveriesAloOnly
             | Self::TokenForward
+            | Self::ForwardTokenUnencrypted
             | Self::QuotaKeyAnonymous
             | Self::QuotaNameCluster => Severity::Warning,
             Self::AloRequiresUnary

@@ -1,6 +1,6 @@
 # 0268. A caller is anonymous only when neither a client nor a user identified it
 
-- Status: Accepted
+- Status: Accepted. Confirmed by the maintainer on 2026-12-13.
 - Date: 2026-12-13
 
 ## Context

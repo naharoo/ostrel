@@ -13,7 +13,7 @@ use ostrel_backend::types::{
     Channel, ContractChange, ContractChanges, Event, EventStream, RevisionNumber, Seq,
 };
 use ostrel_backend::{Backend, BackendError, Clock, instant_after};
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_proto::identifiers::{ContractPackage, OpId};
 
 use crate::ContractRules;
 use older::{CAPACITY, OlderRevisions};
@@ -78,6 +78,12 @@ impl LatestRevisions {
             .values()
             .map(|revision| revision.invalid_op_count())
             .sum()
+    }
+
+    /// The valid ops of the latest revisions whose effective `forward_token` is true while the cluster has no
+    /// payload encryption provider, in package and declaration order.
+    pub fn unencrypted_token_forwarders(&self) -> Vec<OpId> {
+        Vec::new()
     }
 
     /// How many revisions older than the latest the node holds for calls that snapshotted them.

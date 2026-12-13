@@ -577,3 +577,39 @@ fn a_config_whose_listeners_all_need_client_auth_is_no_warning() {
 fn a_config_without_quotas_is_no_warning() {
     assert_eq!(warnings(OPEN_LISTENERS), Vec::<String>::new());
 }
+
+#[test]
+fn a_cluster_quota_keyed_by_the_tenant_warns_of_nothing_where_the_config_gives_a_caller_nobody_identified_one()
+ {
+    let public = format!(
+        "{OPEN_LISTENERS}tenancy:\n  tenant: \"'public'\"\nquotas:\n{}",
+        quota("by-tenant", "tenant")
+    );
+    let default_tenancy = format!("{OPEN_LISTENERS}quotas:\n{}", quota("by-tenant", "tenant"));
+
+    assert_eq!(warnings(&public), Vec::<String>::new());
+    assert_eq!(
+        warnings(&default_tenancy),
+        [
+            anonymous(0, "by-tenant", "edge-a"),
+            anonymous(0, "by-tenant", "edge-b")
+        ],
+        "the same quota warns where the tenant of such a caller is empty"
+    );
+}
+
+#[test]
+fn a_cluster_quota_warns_of_nothing_where_the_tenant_of_a_caller_nobody_identified_cannot_be_resolved()
+ {
+    let unresolvable = format!(
+        "{OPEN_LISTENERS}tenancy:\n  tenant: \"user.subject\"\nquotas:\n{}",
+        quota("per-client", "client.id")
+    );
+    let resolvable = format!(
+        "{OPEN_LISTENERS}quotas:\n{}",
+        quota("per-client", "client.id")
+    );
+
+    assert_eq!(warnings(&unresolvable), Vec::<String>::new());
+    assert_eq!(warnings(&resolvable).len(), 2);
+}

@@ -485,10 +485,16 @@ async fn an_offline_check_refuses_a_contract_whose_package_is_not_the_one_it_nam
 }
 
 fn config_path(scratch: &Scratch) -> PathBuf {
+    config_path_with(scratch, "")
+}
+
+/// The config of [`config_path`] with `extra` sections after it.
+fn config_path_with(scratch: &Scratch, extra: &str) -> PathBuf {
     let path = scratch.file("offline.yaml");
     std::fs::write(
         &path,
-        "\
+        format!(
+            "\
 cluster:
   name: test-cluster
 backend:
@@ -504,7 +510,8 @@ auth:
       - name: corp
         issuer: https://idp.acme.com
         audiences: [ostrel-api]
-",
+{extra}"
+        ),
     )
     .expect("the config is written");
     path
@@ -550,5 +557,95 @@ fn an_acceptance_that_only_checked_is_printed_with_its_hash_alone() {
             line: "sha256:abc: no change".to_owned(),
             warnings: vec![],
         }
+    );
+}
+
+fn tokens_proto() -> PathBuf {
+    contracts().join("acme/tokens/v1/tokens.proto")
+}
+
+const ENCRYPTING: &str = "crypto:\n  payload_encryption:\n    provider: static\n    static:\n      keys_env: OSTREL_TEST_KEYS\n";
+
+async fn offline_warnings(extra_config: &str) -> Vec<String> {
+    let scratch = Scratch::new();
+    offline(
+        &config_path_with(&scratch, extra_config),
+        "acme.tokens.v1",
+        &descriptor_set(&[tokens_proto()], &proto_paths()).expect("the contract compiles"),
+        &nothing(),
+    )
+    .await
+    .expect("the contract holds")
+    .warnings
+}
+
+fn warnings_coded(warnings: &[String], code: &str) -> Vec<String> {
+    warnings
+        .iter()
+        .filter(|warning| warning.contains(&format!(": {code}: ")))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn an_offline_check_of_an_op_that_forwards_its_token_warns_where_the_config_has_no_encryption_provider()
+ {
+    let warnings = offline_warnings("").await;
+
+    assert_eq!(
+        warnings_coded(&warnings, "FORWARD_TOKEN_UNENCRYPTED"),
+        [
+            "warning: acme.tokens.v1.Tokens/Forward#ostrel.op.forward_token: FORWARD_TOKEN_UNENCRYPTED: `forward_token` keeps the user token of each call unencrypted in the Backend until the call ends, because the cluster has no `crypto.payload_encryption` provider"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_offline_check_of_an_op_that_forwards_its_token_does_not_warn_where_the_config_has_a_provider()
+ {
+    let warnings = offline_warnings(ENCRYPTING).await;
+
+    assert_eq!(
+        warnings_coded(&warnings, "FORWARD_TOKEN_UNENCRYPTED"),
+        Vec::<String>::new()
+    );
+    assert!(
+        !warnings_coded(&warnings, "QUOTA_KEY_ANONYMOUS").is_empty(),
+        "the contract was still checked and its other warning raised: {warnings:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_offline_check_reads_the_tenant_the_config_gives_a_caller_nobody_identified() {
+    let default_tenancy = offline_warnings("").await;
+    let public_tenancy = offline_warnings("tenancy:\n  tenant: \"'public'\"\n").await;
+
+    assert_eq!(
+        warnings_coded(&default_tenancy, "QUOTA_KEY_ANONYMOUS").len(),
+        1,
+        "{default_tenancy:?}"
+    );
+    assert_eq!(
+        warnings_coded(&public_tenancy, "QUOTA_KEY_ANONYMOUS"),
+        Vec::<String>::new()
+    );
+    assert!(
+        !warnings_coded(&public_tenancy, "FORWARD_TOKEN_UNENCRYPTED").is_empty(),
+        "the other warning is still raised, so the contract was checked: {public_tenancy:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_offline_check_warns_of_no_quota_key_where_the_tenant_of_a_caller_nobody_identified_cannot_be_resolved()
+ {
+    let warnings = offline_warnings("tenancy:\n  tenant: \"user.subject\"\n").await;
+
+    assert_eq!(
+        warnings_coded(&warnings, "QUOTA_KEY_ANONYMOUS"),
+        Vec::<String>::new()
+    );
+    assert!(
+        !warnings_coded(&warnings, "FORWARD_TOKEN_UNENCRYPTED").is_empty(),
+        "{warnings:?}"
     );
 }

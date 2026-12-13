@@ -489,3 +489,45 @@ fn an_event_cannot_forge_the_attributes_of_a_user_with_a_field_of_its_own() {
         "{lines:?}"
     );
 }
+
+#[test]
+fn each_op_that_forwards_its_token_unencrypted_is_warned_of_once_by_name() {
+    let ops = [
+        op(),
+        "acme.orders.v1.Orders/Cancel".parse().expect("an op id"),
+    ];
+
+    let lines = logged(|| warn_about_unencrypted_token_forwarding(&ops));
+
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| (line["level"].clone(), line["op"].clone()))
+            .collect::<Vec<_>>(),
+        [
+            (json!("WARN"), json!("acme.orders.v1.Orders/Create")),
+            (json!("WARN"), json!("acme.orders.v1.Orders/Cancel"))
+        ]
+    );
+    assert_eq!(
+        lines[0]["msg"],
+        "this op forwards the user token of each call and the cluster has no crypto.payload_encryption provider, so the token is kept unencrypted in the Backend until the call ends"
+    );
+}
+
+#[test]
+fn no_op_that_forwards_its_token_means_no_warning() {
+    let lines = logged(|| {
+        warn_about_unencrypted_token_forwarding(&[]);
+        tracing::info!("the logger is live");
+    });
+
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| line["msg"].clone())
+            .collect::<Vec<_>>(),
+        [json!("the logger is live")]
+    );
+}

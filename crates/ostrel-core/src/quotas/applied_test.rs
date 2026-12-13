@@ -486,7 +486,7 @@ fn a_key_that_computes_to_nothing_for_a_caller_nobody_identified_is_what_the_war
         "has(user.subject) ? user.subject : client.id",
     ] {
         assert_eq!(
-            cel_compiler().anonymous_caller_key(key),
+            cel_compiler().anonymous_caller_key(key, ""),
             AnonymousCallerKey::SharedCounter,
             "key `{key}`"
         );
@@ -506,7 +506,7 @@ fn a_key_that_cannot_be_computed_for_a_caller_nobody_identified_is_what_the_warn
         "client.id + '/' + user.subject",
     ] {
         assert_eq!(
-            cel_compiler().anonymous_caller_key(key),
+            cel_compiler().anonymous_caller_key(key, ""),
             AnonymousCallerKey::Rejected,
             "key `{key}`"
         );
@@ -525,7 +525,7 @@ fn a_key_that_computes_to_something_for_a_caller_nobody_identified_is_what_the_w
 {
     let key = "has(user.subject) ? user.subject : 'anonymous'";
     assert_eq!(
-        cel_compiler().anonymous_caller_key(key),
+        cel_compiler().anonymous_caller_key(key, ""),
         AnonymousCallerKey::Applied
     );
 

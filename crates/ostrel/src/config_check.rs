@@ -294,7 +294,7 @@ fn cluster_quota_warnings(config: &ClusterConfig, cel: &CelCompiler) -> Vec<Conf
         .iter()
         .enumerate()
         .filter_map(|(index, quota)| {
-            let clause = cel.anonymous_caller_key(quota.key.as_str()).warning()?;
+            let clause = cel.anonymous_caller_key(quota.key.as_str(), "").warning()?;
             Some((index, quota, clause))
         })
         .flat_map(|(index, quota, clause)| {

@@ -59,6 +59,19 @@ pub(crate) fn rules_of(config: &ClusterConfig) -> Arc<ContractRules> {
     ))
 }
 
+/// [`rules_of`] for a cluster that has a payload encryption provider.
+pub(crate) fn encrypting_rules_of(config: &ClusterConfig) -> Arc<ContractRules> {
+    Arc::new(
+        ContractRules::new(
+            ClusterPolicy::from_config(config).expect("test cluster policy is valid"),
+            cel_compiler(),
+            config.listeners.clone(),
+            config.quotas.clone(),
+        )
+        .with_payload_encryption(true),
+    )
+}
+
 pub(crate) fn rules() -> Arc<ContractRules> {
     rules_of(&config())
 }

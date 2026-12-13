@@ -1,7 +1,7 @@
 //! The logs a node and every subcommand write.
 
 use ostrel_config::{LogsConfig, ObservabilityConfig};
-use ostrel_proto::identifiers::NodeId;
+use ostrel_proto::identifiers::{NodeId, OpId};
 use tracing::Subscriber;
 use tracing::subscriber::SetGlobalDefaultError;
 use tracing_subscriber::filter::LevelFilter;
@@ -69,6 +69,10 @@ pub fn warn_about_unsupported(observability: &ObservabilityConfig) {
         );
     }
 }
+
+/// Says in the log, once for each op, that the user token it forwards is kept unencrypted in the Backend until
+/// the call ends, because the cluster has no payload encryption provider.
+pub fn warn_about_unencrypted_token_forwarding(_ops: &[OpId]) {}
 
 #[cfg(test)]
 #[path = "telemetry_test.rs"]

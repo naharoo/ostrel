@@ -13,6 +13,7 @@ pub(super) fn violations(
     op: &ResolvedOp<'_>,
     listeners: &[ListenerConfig],
     cel: &CelCompiler,
+    _anonymous_tenant: Option<&str>,
 ) -> Vec<SemanticViolation> {
     let policy = op.policy();
     let quotas = &policy.quotas;
@@ -20,7 +21,7 @@ pub(super) fn violations(
     for (quota, clause) in quotas
         .value
         .iter()
-        .filter_map(|quota| Some((quota, cel.anonymous_caller_key(&quota.key).warning()?)))
+        .filter_map(|quota| Some((quota, cel.anonymous_caller_key(&quota.key, "").warning()?)))
     {
         for label in &policy.expose.value {
             for listener in listeners
