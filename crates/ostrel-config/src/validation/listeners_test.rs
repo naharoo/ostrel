@@ -1,3 +1,4 @@
+use super::MESSAGE_FRAMING_BYTES;
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
     ByteSize, ClusterConfig, Condition, ConfigDuration, CorsConfig, HostPort, HttpListenerConfig,
@@ -695,6 +696,7 @@ fn rejects_a_largest_message_below_the_response_cap() {
     );
 }
 
+
 #[test]
 fn accepts_a_largest_message_exactly_the_larger_cap() {
     let config = config_with_message_limit(
@@ -702,6 +704,70 @@ fn accepts_a_largest_message_exactly_the_larger_cap() {
         ByteSize::from_mib(1),
         ByteSize::from_mib(3),
     );
+
+    assert_eq!(violations(&config), Vec::new());
+}
+
+#[test]
+fn rejects_a_largest_message_exactly_the_larger_cap() {
+    let config = config_with_message_limit(
+        ByteSize::from_mib(3),
+        ByteSize::from_mib(1),
+        ByteSize::from_mib(3),
+    );
+
+    assert_eq!(
+        violations(&config),
+        violation(
+            "listeners[0].max_message_bytes",
+            ViolationKind::TooSmallForCaps {
+                least: 3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES
+            }
+        )
+    );
+}
+
+#[test]
+fn rejects_a_largest_message_one_byte_short_of_the_larger_cap_and_its_framing() {
+    let config = config_with_message_limit(
+        ByteSize::from_bytes(3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES - 1),
+        ByteSize::from_mib(3),
+        ByteSize::from_mib(1),
+    );
+
+    assert_eq!(
+        violations(&config),
+        violation(
+            "listeners[0].max_message_bytes",
+            ViolationKind::TooSmallForCaps {
+                least: 3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES
+            }
+        )
+    );
+}
+
+#[test]
+fn accepts_a_largest_message_of_the_larger_cap_and_its_framing() {
+    for (request, response) in [
+        (ByteSize::from_mib(3), ByteSize::from_mib(1)),
+        (ByteSize::from_mib(1), ByteSize::from_mib(3)),
+    ] {
+        let config = config_with_message_limit(
+            ByteSize::from_bytes(3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES),
+            request,
+            response,
+        );
+
+        assert_eq!(violations(&config), Vec::new());
+    }
+}
+
+#[test]
+fn a_largest_message_is_not_checked_on_an_http_listener() {
+    let mut http = listener("web", "http", "0.0.0.0:8080");
+    http.max_message_bytes = ByteSize::from_bytes(0);
+    let mut config = config_with_listeners(vec![http]);
+    config.caps.max_request_bytes = ByteSize::from_mib(64);
 
     assert_eq!(violations(&config), Vec::new());
 }
