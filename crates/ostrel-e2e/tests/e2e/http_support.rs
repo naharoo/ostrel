@@ -202,14 +202,19 @@ impl HoldingResponder {
         Ok(Self { session })
     }
 
-    /// The next invocation the node hands this Responder.
+    /// The next invocation the node hands this Responder; the acknowledgements of its results and the
+    /// cancellations of its attempts, which a scenario does not read, come first or after it as the node
+    /// orders them.
     pub(crate) async fn invocation(&mut self) -> Result<Invocation, Box<dyn Error>> {
         loop {
             let handed = next_frame(&mut self.session).await?;
             if let session_server_frame::Frame::Invocation(invocation) = handed {
                 return Ok(invocation);
             }
-            if !matches!(handed, session_server_frame::Frame::ResultAck(_)) {
+            if !matches!(
+                handed,
+                session_server_frame::Frame::ResultAck(_) | session_server_frame::Frame::Cancel(_)
+            ) {
                 return Err(format!("the session was handed {handed:?}, not an invocation").into());
             }
         }
