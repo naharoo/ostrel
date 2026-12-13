@@ -198,7 +198,7 @@ fn the_metadata_of_an_rpc_on_a_listener_without_client_auth_identifies_nobody_ye
 }
 
 #[test]
-fn a_client_token_on_a_listener_without_client_auth_is_judged_and_still_identifies_nobody_yet() {
+fn a_client_token_on_a_listener_without_client_auth_identifies_its_client() {
     assert_eq!(
         identify_client_caller(
             &listener("anonymous"),
@@ -206,7 +206,11 @@ fn a_client_token_on_a_listener_without_client_auth_is_judged_and_still_identifi
             &auth(),
             now()
         ),
-        Ok(None)
+        Ok(Some(Caller {
+            client: orders_app(),
+            user: Attributes::default(),
+            tenant: "acme".to_owned(),
+        }))
     );
 }
 

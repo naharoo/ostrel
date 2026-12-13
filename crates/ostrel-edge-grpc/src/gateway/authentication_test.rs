@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderValue};
-use ostrel_auth::cel::{AttributeValue, ClientIdentity};
+use ostrel_auth::cel::{AttributeValue, Attributes, ClientIdentity};
 use ostrel_auth::jwt::{JwsError, JwsMalformation};
 use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_core::admission::rejection::Rejection;
@@ -223,6 +223,23 @@ async fn a_deferred_rpc_that_names_a_user_acts_as_that_user_alone() {
         party.user.get("subject"),
         Some(&AttributeValue::String(USER.to_owned()))
     );
+}
+
+#[tokio::test]
+async fn a_request_that_names_no_user_acts_as_its_client_on_a_listener_that_requires_no_client_auth()
+ {
+    let authentication = public_authentication();
+    let authenticated = authentication
+        .authenticate(&bearer().await)
+        .expect("a valid token authenticates");
+
+    let party = authentication
+        .party(&authenticated, "")
+        .await
+        .expect("a client token alone re-attaches, gets and cancels");
+
+    assert_eq!(party.client.id, CLIENT);
+    assert_eq!(party.user, Attributes::default());
 }
 
 #[tokio::test]
