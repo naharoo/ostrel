@@ -9,7 +9,6 @@ publish.workspace = true
 [dependencies]
 axum = { workspace = true, features = ["json", "tokio"] }
 base64 = { workspace = true }
-bytes = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core" }
@@ -18,11 +17,8 @@ percent-encoding = { workspace = true }
 prost-types = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 
 [dev-dependencies]
-prost = { workspace = true }
-prost-reflect = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
 tower = { workspace = true, features = ["util"] }
 

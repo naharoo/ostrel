@@ -17,3 +17,8 @@
 ## Consequences
 
 A deep body costs a scan and a refusal. Unknown fields of a binary payload are kept in the hash, and JSON never carries them: an HTTP and a gRPC caller of different schemas hash differently, which is recorded in the milestone's risks and not closed here.
+
+## Amendment (2026-12-13, the review of stage 2 of M5a)
+
+1. **Decision 2 was untrue as written.** It said messages of the well-known types are "judged by the reader", but the reader was built with `deny_unknown_fields(false)`, and in the locked `prost-reflect` that flag also decides the name of an enum value and the members of a well-known type. With it off the reader judged nothing: under `REJECT`, `{"level":"URGNET"}` was admitted with `level` at its default, hashed and delivered to the Responder as though the caller had meant the default, and an unknown member of an `Any` was dropped.
+2. **What it is now.** The reader's `deny_unknown_fields` is `true` wherever the policy is `REJECT` or `UNSPECIFIED` and `false` only under `IGNORE`. The walk against the message still lists every unknown key with its path first; what the walk cannot see, the name of an enum value that the message does not have and an unknown member of a well-known type, is refused by the reader as `INVALID_ARGUMENT` naming the offending value or member. Under `IGNORE` an unknown enum name leaves the field at its default and an unknown member of a well-known type is dropped, as the policy says. The claim of decision 2 is now true, and is tested in both directions.

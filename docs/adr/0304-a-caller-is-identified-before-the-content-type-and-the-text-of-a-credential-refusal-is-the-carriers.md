@@ -17,3 +17,8 @@
 ## Consequences
 
 An unauthenticated caller learns nothing of what the edge accepts. The token of a caller is verified twice (once by the edge, once by the admission); the key caches make the second a signature check.
+
+## Amendment (2026-12-13, the review of stage 2 of M5a)
+
+1. **A credential header the caller got wrong refuses the request on every route.** `Ostrel-On-Behalf-Of` on a listener that requires client auth that is not exactly one `Bearer <token>` (malformed, empty, or sent twice) is `400` on `invoke` and on the four call-resource routes alike; it was read as "no user" outside `invoke`, so a cancel by key whose user token was mangled acted in the scope of the client alone. A header the caller got wrong never widens what a request can reach. An `Authorization` that is sent twice is `400` on both kinds of listener, before any token is judged.
+2. **On a listener that does not require client auth `Ostrel-On-Behalf-Of` is not read**, whatever it holds: the code answered `400` to a malformed one, against decision 2.

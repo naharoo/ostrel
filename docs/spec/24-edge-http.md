@@ -26,7 +26,7 @@ Request headers (all optional):
 | `traceparent`, `tracestate`, `baggage` | W3C trace context |
 | `<allowed prefix>*` | custom metadata ([§23.3](23-edge-grpc.md) rule 5), e.g. `X-Ostrel-Meta-Region` |
 
-On a listener with `require_client_auth: false`, `Authorization` carries the user JWT whatever its issuer; a client access token is not told apart from it [SD] ([ADR 0297](../adr/0297-authorization-without-client-auth-carries-the-user-token-and-dedup-parity-is-pinned-with-client-auth.md)). Authentication is judged before the content type, so a request with no token is `401` whatever its content type [SD], and a refusal of a credential names the `authorization` *header* [SD] ([ADR 0304](../adr/0304-a-caller-is-identified-before-the-content-type-and-the-text-of-a-credential-refusal-is-the-carriers.md)). On such a listener `Ostrel-On-Behalf-Of` is not read [SD]. A header that is sent twice where a call takes one value is `400` [SD].
+On a listener with `require_client_auth: false`, `Authorization` carries the user JWT whatever its issuer; a client access token is not told apart from it [SD] ([ADR 0297](../adr/0297-authorization-without-client-auth-carries-the-user-token-and-dedup-parity-is-pinned-with-client-auth.md)). Authentication is judged before the content type, so a request with no token is `401` whatever its content type [SD], and a refusal of a credential names the `authorization` *header* [SD] ([ADR 0304](../adr/0304-a-caller-is-identified-before-the-content-type-and-the-text-of-a-credential-refusal-is-the-carriers.md)). On such a listener `Ostrel-On-Behalf-Of` is not read, whatever it holds [SD]. On a listener that requires client auth an `Ostrel-On-Behalf-Of` that is not exactly one `Bearer <token>` is `400` on every route, and is never read as no user [SD]. A header that is sent twice where a call takes one value (`Authorization` and `Content-Type` included) is `400`; `Accept` is a list, and its lines are read as one [SD].
 
 Response headers: `Ostrel-Call-Id`, `Ostrel-Outcome` (code), `Ostrel-Attempts`, `Deprecation` (if deprecated), `Retry-After` and `RateLimit-Policy`/`RateLimit` (IETF httpapi ratelimit headers draft) on 429/503 [SD], `Preference-Applied` when `Prefer` honoured.
 
@@ -97,6 +97,7 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 | `REJECTED/PAYLOAD_TOO_LARGE` | 413 |
 | `REJECTED/UNSUPPORTED` | 415 (unsupported content type; `detailCode: CONTENT_TYPE_UNSUPPORTED`) or 400 (exchange pattern not supported on HTTP; `detailCode: PATTERN_UNSUPPORTED`) |
 | `REJECTED/UNSUPPORTED` with `detailCode: ACCEPT_UNSUPPORTED`: an `Accept` that cannot be met, also a `REQUEST_STREAM` op called without `Accept: text/event-stream` | 406 [SD] |
+| `REJECTED/UNSUPPORTED` with `detailCode: METHOD_NOT_ALLOWED`: a route that does not take the method, answered with `Allow` | 405 [SD] |
 | `REJECTED/INCOMPATIBLE_CONTRACT`, `REJECTED/SDK_UNSUPPORTED` | 502 [SD] (neither is produced by a call made over HTTP) |
 | `STREAM_INTERRUPTED` | none: it reaches an HTTP caller only as the `outcome` of an SSE `final` event, since a stream is not readable through `/v1/calls` [SD] |
 | `REJECTED/POLICY_INVALID` | 503 |
@@ -112,7 +113,7 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 | `INCOMPLETE` | 502 [SD] (problem+json with a `branches` array of per-branch outcomes/results) |
 | `INTERNAL` | 500 |
 
-An `UNSUPPORTED` rejection with no detail code is `400` [SD]. One mapping, from the outcome, serves every rejection and every outcome ([ADR 0306](../adr/0306-every-outcome-is-told-to-an-http-caller-by-one-status-mapping.md)). The detail code of a rejection decides between the rows of `REJECTED/UNSUPPORTED` ([ADR 0296](../adr/0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md)).
+An `UNSUPPORTED` rejection with no detail code is `400` [SD]. One mapping, from the outcome, serves every rejection and every outcome [SD] ([ADR 0306](../adr/0306-every-outcome-is-told-to-an-http-caller-by-one-status-mapping.md)). The detail code of a rejection decides between the rows of `REJECTED/UNSUPPORTED` ([ADR 0296](../adr/0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md)).
 
 Error bodies are RFC 9457 `application/problem+json`:
 
