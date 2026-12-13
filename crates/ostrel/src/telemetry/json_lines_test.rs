@@ -173,7 +173,7 @@ fn a_user_attribute_whose_name_is_never_logged_is_written_without_its_value() {
 
 #[test]
 fn a_text_attribute_of_a_user_is_cut_to_the_limit_of_a_value_a_token_chose() {
-    let limit = ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS;
+    let limit = MAX_SHOWN_CHARACTERS;
     let at_the_limit = "x".repeat(limit);
     let over_it = "y".repeat(limit + 1);
 
@@ -190,7 +190,7 @@ fn a_text_attribute_of_a_user_is_cut_to_the_limit_of_a_value_a_token_chose() {
 
 #[test]
 fn a_list_attribute_of_a_user_is_cut_in_its_entries_and_in_their_number() {
-    let limit = ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS;
+    let limit = MAX_SHOWN_CHARACTERS;
     let long = "z".repeat(limit + 1);
     let cut_long = format!("{}…", "z".repeat(limit));
     let exactly: Vec<String> = (0..MAX_LOGGED_LIST_ENTRIES)
@@ -206,7 +206,7 @@ fn a_list_attribute_of_a_user_is_cut_in_its_entries_and_in_their_number() {
     }));
 
     assert_eq!(line["user.exactly"], json!(exactly));
-    let mut expected = exactly.clone();
+    let mut expected = exactly;
     expected.push("…".to_owned());
     assert_eq!(line["user.one_more"], json!(expected));
     assert_eq!(line["user.long_entries"], json!([cut_long]));

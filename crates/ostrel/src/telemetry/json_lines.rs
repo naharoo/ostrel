@@ -245,7 +245,7 @@ fn cut(value: Value) -> Value {
             }
             Value::Array(shown)
         }
-        other => other,
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_)) => other,
     }
 }
 
