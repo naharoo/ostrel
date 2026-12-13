@@ -422,6 +422,27 @@ fn setup_error_messages_name_the_issuer_and_the_problem() {
 }
 
 #[test]
+fn an_unknown_issuer_is_named_escaped_and_cut_so_that_a_token_cannot_forge_or_flood_a_log_line() {
+    let forged = IssuedTokenError::UnknownIssuer {
+        issuer: "https://evil.example\nINFO ostrel: forged\u{1b}[31m".to_owned(),
+    }
+    .to_string();
+    let flood = IssuedTokenError::UnknownIssuer {
+        issuer: "i".repeat(10_000),
+    }
+    .to_string();
+
+    assert_eq!(
+        forged,
+        r#"no token issuer trusts issuer "https://evil.example\nINFO ostrel: forged\u{1b}[31m""#
+    );
+    assert_eq!(
+        flood,
+        format!(r#"no token issuer trusts issuer "{}"…"#, "i".repeat(64))
+    );
+}
+
+#[test]
 fn issued_token_error_messages_say_why_the_token_is_refused() {
     assert_eq!(
         [
