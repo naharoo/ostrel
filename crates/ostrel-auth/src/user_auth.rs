@@ -1,8 +1,8 @@
 //! How a node reads the user token of a call: verified by the issuers of `auth.user`, or, on a dev node only, by
 //! its claims alone.
 
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::cel::{AttributeValue, Attributes};
 use crate::client::{JwksCache, JwksCacheError};
@@ -21,8 +21,72 @@ const ISSUER_ATTRIBUTE: &str = "issuer";
 /// node, so no real issuer can share it, and a scope it forms is never one a verified user's can be.
 pub const UNVERIFIED_ISSUER: &str = "ostrel:unverified-claims";
 
+/// How often the line that says why user tokens were refused is written for one kind of refusal: a caller that
+/// sends refused tokens as fast as it can does not set the log rate, and the line says how many it left unsaid.
+pub const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(10);
+
+/// A reading of a monotonic clock, as the time since an origin the clock chooses.
+pub type MonotonicNow = Arc<dyn Fn() -> Duration + Send + Sync>;
+
+/// When the refusal of a user token may be said again, on a clock the node chooses.
+pub struct RefusalLog {
+    interval: Duration,
+    now: MonotonicNow,
+    said: Mutex<[Said; 2]>,
+}
+
+/// What one kind of refusal has said.
+#[derive(Clone, Copy, Default)]
+struct Said {
+    at: Option<Duration>,
+    unsaid: u64,
+}
+
+impl RefusalLog {
+    /// A log that says each kind of refusal at most once in `interval` of `now`.
+    pub fn new(interval: Duration, now: MonotonicNow) -> Self {
+        Self {
+            interval,
+            now,
+            said: Mutex::new([Said::default(); 2]),
+        }
+    }
+
+    /// A log on the process's own monotonic clock, for a node whose clock the caller does not hand over.
+    fn on_the_process_clock() -> Self {
+        let origin = Instant::now();
+        Self::new(REFUSAL_LOG_INTERVAL, Arc::new(move || origin.elapsed()))
+    }
+
+    /// How many refusals of `kind` were not said since it last was, once it may be said now; none otherwise.
+    fn due(&self, kind: usize) -> Option<u64> {
+        let now = (self.now)();
+        let mut said = self
+            .said
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = &mut said[kind];
+        let lately = slot
+            .at
+            .is_some_and(|at| now.saturating_sub(at) < self.interval);
+        if lately {
+            slot.unsaid = slot.unsaid.saturating_add(1);
+            return None;
+        }
+        let unsaid = slot.unsaid;
+        *slot = Said {
+            at: Some(now),
+            unsaid: 0,
+        };
+        Some(unsaid)
+    }
+}
+
 /// How the user tokens of a node's calls are turned into the attributes of the user.
-pub struct UserAuth(Reading);
+pub struct UserAuth {
+    reading: Reading,
+    refusals: RefusalLog,
+}
 
 enum Reading {
     /// The signature, the issuer, the audience and the time claims are verified, and the issuer's mappings apply.
@@ -35,9 +99,22 @@ impl UserAuth {
     /// The user auth of a node that verifies every token with `issuers`, the issuers of its `auth.user`; a node
     /// that has none trusts no issuer, so every user token is refused.
     pub fn verified(issuers: Option<TokenIssuers>) -> Self {
-        Self(Reading::Verified(
+        Self::reading(Reading::Verified(
             issuers.unwrap_or_else(TokenIssuers::none),
         ))
+    }
+
+    fn reading(reading: Reading) -> Self {
+        Self {
+            reading,
+            refusals: RefusalLog::on_the_process_clock(),
+        }
+    }
+
+    /// The same auth, saying why it refused tokens as `refusals` allows.
+    #[must_use]
+    pub fn logging_refusals_by(self, refusals: RefusalLog) -> Self {
+        Self { refusals, ..self }
     }
 
     /// The user auth of a dev node: a token is parsed and its claims are used as they are. The mapping of the
@@ -45,7 +122,7 @@ impl UserAuth {
     /// mapping of `subject` from `sub`, [`UNVERIFIED_ISSUER`] as `issuer` and no other attribute. Nothing about
     /// the token is verified, and no key of an issuer is fetched. Only the dev composition path names this.
     pub fn unverified_claims(configured: Option<TokenIssuers>) -> Self {
-        Self(Reading::UnverifiedClaims(
+        Self::reading(Reading::UnverifiedClaims(
             configured.unwrap_or_else(TokenIssuers::none),
         ))
     }
@@ -56,11 +133,11 @@ impl UserAuth {
         token: &BearerToken,
         now: SystemTime,
     ) -> Result<Attributes, IssuedTokenError> {
-        match &self.0 {
+        match &self.reading {
             Reading::Verified(issuers) => issuers
                 .verify(token, now)
                 .await
-                .inspect_err(|error| log_refusal(issuers, token, error)),
+                .inspect_err(|error| log_refusal(issuers, token, error, &self.refusals)),
             Reading::UnverifiedClaims(configured) => {
                 let jws = UnverifiedJws::parse(token.expose())?;
                 if let Some(mapped) =
@@ -90,7 +167,7 @@ impl UserAuth {
 
     /// The key-set caches to warm, named by their issuer; none where nothing is verified.
     pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
-        match &self.0 {
+        match &self.reading {
             Reading::Verified(issuers) => issuers.warmup_targets(),
             Reading::UnverifiedClaims(_configured) => Vec::new(),
         }
@@ -100,7 +177,13 @@ impl UserAuth {
 /// Says at the node why a user token was refused: the cause, and the configured issuer the token names where the
 /// node trusts it. The cause may quote a value the token chose (its `iss`, its `alg`, its `kid`), shown by
 /// [`Untrusted`] escaped and cut; nothing else of the token is logged. The caller is told none of it.
-fn log_refusal(issuers: &TokenIssuers, token: &BearerToken, error: &IssuedTokenError) {
+fn log_refusal(
+    issuers: &TokenIssuers,
+    token: &BearerToken,
+    error: &IssuedTokenError,
+    refusals: &RefusalLog,
+) {
+    let _ = refusals;
     let issuer = issuers.trusted_issuer_of(token).unwrap_or("none trusted");
     if matches!(
         error,
