@@ -12,7 +12,8 @@ use prost::Message as _;
 use serde_json::json;
 
 use crate::http_calls_support::{
-    Log, MAX_SYNC_WAIT, finished, polling, reading, reading_logged, rig, telling, unreadable, unused_calls,
+    Log, MAX_SYNC_WAIT, finished, polling, reading, reading_logged, rig, telling, unreadable,
+    unused_calls,
 };
 use crate::test_support::{Node, admitted_call, calling_client, header, json_of};
 
