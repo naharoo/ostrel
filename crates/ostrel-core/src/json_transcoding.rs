@@ -39,7 +39,8 @@ pub fn json_to_protobuf(
         }
     }
     let mut reader = serde_json::Deserializer::from_slice(json);
-    let options = DeserializeOptions::new().deny_unknown_fields(false);
+    let options =
+        DeserializeOptions::new().deny_unknown_fields(unknown_fields != JsonUnknownFields::Ignore);
     let decoded = DynamicMessage::deserialize_with_options(message.clone(), &mut reader, &options)
         .map_err(|error| TranscodeError::Invalid(error.to_string()))?;
     reader
@@ -98,7 +99,8 @@ fn check_depth(json: &[u8]) -> Result<(), TranscodeError> {
 }
 
 /// The paths of the keys of `value` that `message` has no field for, in document order. A message of a
-/// well-known type reads its JSON by rules of its own, which the reader judges.
+/// well-known type reads its JSON by rules of its own, which the reader judges; so does the name of an enum
+/// value, which the reader refuses wherever the policy does not ignore unknown fields.
 fn collect_unknown(
     message: &MessageDescriptor,
     value: &serde_json::Value,
