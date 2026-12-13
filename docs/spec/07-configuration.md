@@ -67,14 +67,14 @@ listeners:                           # REQUIRED, ≥1 data listener
   - name: string                     # unique
     kind: grpc | http
     bind: "host:port"
-    tls: { cert_file: path, key_file: path }   # optional; omit when mesh/ingress terminates TLS
+    tls: { cert_file: path, key_file: path }   # optional; omit when mesh/ingress terminates TLS; [SD] loaded at start and refused naming its key where unusable, ALPN h2 and http/1.1, no client certificate asked (ADR 0282)
     expose: [label]                  # visibility labels this listener serves; [SD] default ["internal"]
     require_client_auth: bool        # [SD] true; a listener that requires it needs the `auth.client` section (config check)
     accept_user_auth: bool           # [SD] true; off: a call that carries a user token is `REJECTED/UNAUTHENTICATED`, `detail_code: USER_AUTH_NOT_ACCEPTED`, before the token is verified; off together with `require_client_auth: false` is refused by config check at this key, since nothing could authenticate [SD]; on together with `require_client_auth: false` is refused at this key where `auth.user` names no issuer, since no user token could verify [SD]
     serve_oauth: bool                # serve /oauth2/token + /.well-known/* on this port; [SD] true for grpc kind
-    max_connections: int             # [SD] 10000
+    max_connections: int             # [SD] 10000; a connection past it is closed as it is accepted, before a byte of it is read, and the open ones are untouched [SD] (ADR 0283)
     max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc); streams one connection may have open, a stream past it is refused (§23.3)
-    keepalive: { interval: duration, timeout: duration }
+    keepalive: { interval: duration, timeout: duration }   # [SD] the HTTP/2 PING of the listener's connections, on the node's Clock (ADR 0284)
     trusted_proxies: [cidr]          # proxies whose X-Forwarded-For names the client: audit/logs, token endpoint per-IP limit (§25.2.1)
     http:                            # kind: http only
       sse_keepalive_interval: duration           # [SD] 15s
