@@ -148,3 +148,130 @@ fn a_refusal_names_the_key_and_the_file_and_never_the_contents() {
         "no content of the file is shown: {message}"
     );
 }
+
+/// A P-521 key, which the TLS library of this node cannot load.
+const P521_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MIHuAgEAMBAGByqGSM49AgEGBSuBBAAjBIHWMIHTAgEBBEIAg7H97fJdh1BFBf9W
+FMx2M6ySS78cIJy/Gum59TGwfIUn7tmppkzX7OqxzerEEJl2zYNWf+P28GfalrCL
+GrkPtqGhgYkDgYYABAG1lojtVdAp5iKpBTrxJYnABXRSSsK9GxP3RicBl7TDgFfX
+THb/HADh5BrgqWIpbxRBZk+L4Cd5pv61iuqEcaI+YAGpBWf3Z682uF38o/uNMpSu
+6+Sl/4REA04isHCd7Pdcx2n5mHWekXwcGVdYQWpss/TGh5eRh0/S1j9fYyyI8thW
+ag==
+-----END PRIVATE KEY-----
+";
+
+#[test]
+fn a_key_of_a_kind_the_node_cannot_load_is_not_called_a_mismatch() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let material = issued("ostrel.test");
+    let tls = tls(
+        written(dir.path(), "cert.pem", &material.cert_pem),
+        written(dir.path(), "key.pem", P521_KEY),
+    );
+
+    let refused = acceptor(KEY, &tls).err();
+
+    assert!(
+        matches!(&refused, Some(TlsUnusable::Rejected { key, .. }) if key == "listeners[2].tls.key_file"),
+        "{refused:?}"
+    );
+    assert!(
+        !refused.expect("refused").to_string().contains("does not belong"),
+        "a key of a kind the node cannot load was said to belong to another certificate"
+    );
+}
+
+#[test]
+fn a_certificate_that_is_pem_and_not_a_certificate_is_refused_at_the_certificate_file() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let material = issued("ostrel.test");
+    let tls = tls(
+        written(
+            dir.path(),
+            "cert.pem",
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        ),
+        written(dir.path(), "key.pem", &material.key_pem),
+    );
+
+    let refused = acceptor(KEY, &tls).err();
+
+    assert!(
+        matches!(&refused, Some(TlsUnusable::Rejected { key, .. }) if key == "listeners[2].tls.cert_file"),
+        "{refused:?}"
+    );
+}
+
+/// The `tls` of a listener whose files, of a certificate that holds, are in a directory of their own.
+fn tls_in(dir: &Path, name: &str) -> ListenerTls {
+    let own = dir.join(name);
+    std::fs::create_dir(&own).expect("the test's own directory");
+    crate::test_support::listener_tls(&own, &issued(&format!("{name}.test")))
+}
+
+fn listener_with(tls: Option<ListenerTls>) -> ostrel_config::ListenerConfig {
+    let mut listener = crate::dev::settings::DevSettings::built_in()
+        .config
+        .listeners
+        .remove(0);
+    listener.tls = tls;
+    listener
+}
+
+#[test]
+fn the_acceptors_of_several_listeners_line_up_with_them_and_none_is_made_for_one_without_tls() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let first = tls_in(dir.path(), "a");
+    let last = tls_in(dir.path(), "b");
+    let listeners = [
+        listener_with(Some(first)),
+        listener_with(None),
+        listener_with(None),
+        listener_with(Some(last)),
+    ];
+
+    let made = acceptors(&listeners).expect("every listener's material loads");
+
+    assert_eq!(
+        made.iter().map(Option::is_some).collect::<Vec<_>>(),
+        [true, false, false, true]
+    );
+}
+
+#[test]
+fn every_listener_whose_material_cannot_be_used_is_reported_at_once_in_the_order_of_the_listeners() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let good = tls_in(dir.path(), "good");
+    let other = issued("b.test");
+    let mismatched = ListenerTls {
+        cert_file: written(dir.path(), "cert.pem", &issued("c.test").cert_pem),
+        key_file: written(dir.path(), "key.pem", &other.key_pem),
+    };
+    let missing = dir.path().join("absent.pem");
+    let absent = ListenerTls {
+        cert_file: missing.clone(),
+        key_file: written(dir.path(), "other-key.pem", &other.key_pem),
+    };
+    let listeners = [
+        listener_with(Some(absent)),
+        listener_with(Some(good)),
+        listener_with(None),
+        listener_with(Some(mismatched)),
+    ];
+
+    let refused = acceptors(&listeners).err();
+
+    assert_eq!(
+        refused,
+        Some(TlsProblems(vec![
+            TlsUnusable::Unreadable {
+                key: "listeners[0].tls.cert_file".to_owned(),
+                path: missing,
+                kind: io::ErrorKind::NotFound,
+            },
+            TlsUnusable::KeyMismatch {
+                key: "listeners[3].tls.key_file".to_owned(),
+            },
+        ]))
+    );
+}

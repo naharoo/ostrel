@@ -27,6 +27,10 @@ pub enum TlsUnusable {
     NoPrivateKey { key: String, path: PathBuf },
     #[error("{key}: the private key does not belong to the certificate")]
     KeyMismatch { key: String },
+    /// The files hold PEM and are not made of anything a node can serve with, for a reason only TLS library
+    /// knows: `key` is the file at fault where the library says which, and the section otherwise.
+    #[error("{key}: {reason}")]
+    Rejected { key: String, reason: String },
 }
 
 /// Every Listener whose TLS material cannot be used, so that an operator fixes them in one go.
