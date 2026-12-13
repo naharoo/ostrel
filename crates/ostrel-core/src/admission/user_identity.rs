@@ -36,7 +36,7 @@ pub(crate) fn user_identity(user: &Attributes) -> Result<Option<Identity>, Rejec
         return Ok(None);
     }
     let mut fields = BTreeMap::new();
-    for (name, value) in user.iter() {
+    for (name, value) in user {
         let value = wire_value(value).ok_or_else(|| Rejection::UserAttributeNotRepresentable {
             attribute: name.clone(),
         })?;
