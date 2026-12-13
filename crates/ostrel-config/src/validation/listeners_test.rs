@@ -1,7 +1,7 @@
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
     ByteSize, ClusterConfig, Condition, ConfigDuration, CorsConfig, HostPort, HttpListenerConfig,
-    ListenerConfig, ListenerKind, ViolationKind,
+    ListenerConfig, ListenerKind, UserTokens, ViolationKind,
 };
 
 fn listener(name: &str, kind: &str, bind: &str) -> ListenerConfig {
@@ -508,6 +508,40 @@ fn rejects_a_listener_that_takes_user_auth_alone_where_the_config_trusts_no_user
             [needs_user_auth_section("listeners[0].accept_user_auth")]
         );
     }
+}
+
+#[test]
+fn does_not_ask_for_a_user_issuer_of_a_node_that_reads_user_tokens_unverified() {
+    let config =
+        config_with_listeners(vec![listener_taking("public", "0.0.0.0:7700", false, true)]);
+
+    assert_eq!(
+        config.validate_for(UserTokens::ReadUnverified),
+        Ok(()),
+        "no issuer is trusted and none is needed where no token is verified"
+    );
+    assert_eq!(
+        violations(&config),
+        [needs_user_auth_section("listeners[0].accept_user_auth")],
+        "a node that verifies them still asks"
+    );
+}
+
+#[test]
+fn a_node_that_reads_user_tokens_unverified_still_refuses_a_listener_nobody_could_authenticate_on()
+{
+    let config = config_with_listeners(vec![listener_taking("dead", "0.0.0.0:7700", false, false)]);
+
+    assert_eq!(
+        config
+            .validate_for(UserTokens::ReadUnverified)
+            .unwrap_err()
+            .violations()
+            .iter()
+            .map(|violation| (violation.key().to_owned(), violation.kind().clone()))
+            .collect::<Vec<_>>(),
+        [nothing_could_authenticate("listeners[0].accept_user_auth")]
+    );
 }
 
 #[test]

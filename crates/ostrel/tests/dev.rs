@@ -539,6 +539,45 @@ async fn a_dev_node_acts_on_behalf_of_the_user_of_a_token_nobody_signed_and_refu
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_whose_settings_file_names_a_public_listener_starts_and_acts_on_behalf_of_the_user_of_a_token_nobody_signed()
+-> Ok {
+    let yaml = production().replace(
+        "    bind: 127.0.0.1:0\ncontrol:",
+        "    bind: 127.0.0.1:0\n    require_client_auth: false\ncontrol:",
+    );
+    assert_ne!(yaml, production(), "the listener is made public");
+    let path = config_file("public-listener", &yaml)?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = Vec::new();
+
+    let (served, (unsigned, not_a_token)) = running(
+        &cli,
+        &secrets,
+        &mut banner,
+        &Captured::default(),
+        |ports| async move {
+            let unsigned = get_call_on_behalf_of(ports.data, None, UNSIGNED_USER_TOKEN).await?;
+            let not_a_token = get_call_on_behalf_of(ports.data, None, "not-a-jwt").await?;
+            Ok((unsigned, not_a_token))
+        },
+    )
+    .await?;
+
+    assert!(
+        served.is_ok(),
+        "a dev node on a file with a public listener starts: {served:?}"
+    );
+    assert_eq!(
+        unsigned,
+        Code::NotFound,
+        "the call lookup is reached on behalf of the user the unsigned token names, with no client token"
+    );
+    assert_eq!(not_a_token, Code::Unauthenticated);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_dev_control_port_accepts_any_bearer_token_and_refuses_a_request_with_none() -> Ok {
     let path = config_file("control", &production())?;
     let cli = dev_cli(&path)?;
