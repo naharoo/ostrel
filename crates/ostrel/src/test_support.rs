@@ -41,3 +41,30 @@ pub(crate) fn with_logger<T>(
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;
+
+/// A certificate and the private key it belongs to, for a host name, made for one test.
+pub(crate) struct Issued {
+    pub(crate) cert_pem: String,
+    pub(crate) key_pem: String,
+}
+
+pub(crate) fn issued(name: &str) -> Issued {
+    let issued = rcgen::generate_simple_self_signed(vec![name.to_owned()])
+        .expect("a certificate for the test's own authority");
+    Issued {
+        cert_pem: issued.cert.pem(),
+        key_pem: issued.signing_key.serialize_pem(),
+    }
+}
+
+/// The `tls` of a Listener, whose files are written into `dir`.
+pub(crate) fn listener_tls(dir: &std::path::Path, issued: &Issued) -> ostrel_config::ListenerTls {
+    let cert_file = dir.join("cert.pem");
+    let key_file = dir.join("key.pem");
+    std::fs::write(&cert_file, &issued.cert_pem).expect("the test writes its own file");
+    std::fs::write(&key_file, &issued.key_pem).expect("the test writes its own file");
+    ostrel_config::ListenerTls {
+        cert_file,
+        key_file,
+    }
+}

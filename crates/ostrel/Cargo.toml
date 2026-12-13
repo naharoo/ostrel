@@ -42,17 +42,21 @@ prost-types = { workspace = true }
 protox = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 ring = { workspace = true }
+rustls = { workspace = true, features = ["ring", "tls12"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { workspace = true }
 tracing = { workspace = true }
 tower = { workspace = true }
 tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+rcgen = { workspace = true }
+tempfile = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
 ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
