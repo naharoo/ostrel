@@ -656,6 +656,50 @@ async fn a_serve_node_refuses_a_client_id_nobody_registered_and_a_caller_without
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_serve_node_refuses_the_user_token_nobody_signed_that_a_dev_node_acts_on_behalf_of() -> Ok {
+    let yaml = serve_config("")
+        .replace(
+            "    bind: 127.0.0.1:0\ncontrol:",
+            "    bind: 127.0.0.1:0\n    require_client_auth: false\ncontrol:",
+        )
+        .replace(
+            "auth:\n",
+            "auth:\n  user:\n    issuers:\n      - name: corp\n        issuer: https://idp.acme.com\n        jwks_uri: http://127.0.0.1:1/keys\n        audiences: [ostrel-api]\n        attributes: { subject: claims.sub }\n",
+        );
+    let path = config_file("serve-unsigned-user", &yaml)?;
+    let cli = serve_cli(&path)?;
+    let keys = format!(
+        r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
+    );
+    let secrets = SecretSource {
+        env_var: &|name| (name == SIGNING_KEYS_VAR).then(|| keys.clone().into()),
+        read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let node = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let unsigned = get_call_on_behalf_of(ports.data, None, UNSIGNED_USER_TOKEN).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(unsigned)
+    };
+
+    let (served, probed) = tokio::join!(Box::pin(node), probing);
+
+    assert!(served.is_ok());
+    assert_eq!(
+        probed?,
+        Code::Unauthenticated,
+        "a dev node answers NotFound to this same call, because it reads the claims of the token and trusts them"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
     let secrets = SecretSource {
         env_var: &|_| None,
@@ -705,6 +749,15 @@ const PERMISSIVE_NAMES: [&str; 4] = [
     "claims_without_verification",
 ];
 
+/// The dev module's wrappers of the constructors above: the closed `Start` of a node picks them for a dev or an
+/// embedded start, and nothing else outside the dev module names them.
+const DEV_AUTH_WRAPPERS: [&str; 3] = [
+    "dev::auth::user_auth",
+    "dev::auth::client_auth",
+    "dev::auth::control_auth",
+];
+const START_MODULE: &str = "ostrel/src/node/start.rs";
+
 /// The embedded dev node is started from a test's process: only the node that implements it and the testkit
 /// that embeds it name its entry point.
 const EMBEDDED_ENTRY: [&str; 2] = ["node::embedding", "dev_embedded"];
@@ -728,9 +781,11 @@ fn offenders_of(files: &[(String, String)]) -> Vec<String> {
         let may_embed = EMBEDDERS
             .iter()
             .any(|crate_dir| relative.starts_with(crate_dir));
+        let may_pick = may_open || relative == START_MODULE;
         let forbidden = PERMISSIVE_NAMES
             .iter()
             .filter(|_| !may_open)
+            .chain(DEV_AUTH_WRAPPERS.iter().filter(|_| !may_pick))
             .chain(EMBEDDED_ENTRY.iter().filter(|_| !may_embed));
         for name in forbidden {
             if text.contains(name) {
@@ -824,6 +879,28 @@ fn the_defining_modules_the_dev_module_and_test_code_may_name_the_permissive_con
     ];
 
     assert_eq!(offenders_of(&files), Vec::<String>::new());
+}
+
+#[test]
+fn a_dev_wrapper_of_a_permissive_constructor_named_outside_the_dev_module_and_the_start_is_an_offender() {
+    let files = [
+        file("ostrel/src/node/mod.rs", "let users = dev::auth::user_auth();"),
+        file(
+            "ostrel-testkit/src/node.rs",
+            "ostrel::dev::auth::control_auth()",
+        ),
+        file("ostrel/src/node/start.rs", "dev::auth::user_auth()"),
+        file("ostrel/src/node/mod.rs", "use crate::dev::auth::DevAuthUnavailable;"),
+        file("ostrel/src/dev/auth.rs", "dev::auth::client_auth"),
+    ];
+
+    assert_eq!(
+        offenders_of(&files),
+        vec![
+            "ostrel/src/node/mod.rs: dev::auth::user_auth".to_owned(),
+            "ostrel-testkit/src/node.rs: dev::auth::control_auth".to_owned(),
+        ]
+    );
 }
 
 #[test]

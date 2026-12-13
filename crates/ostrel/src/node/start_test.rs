@@ -632,6 +632,10 @@ fn configured_user_issuers() -> Option<TokenIssuers> {
     .user_tokens
 }
 
+/// A well-formed token (an algorithm every issuer may accept, a `kid`, a signature of the right length, an
+/// audience and an expiry far ahead) of an issuer no config of these tests trusts, naming the user `ann`.
+const TOKEN_OF_AN_ISSUER_NOBODY_TRUSTS: &str = "eyJhbGciOiJFZERTQSIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2V2aWwuZXhhbXBsZSIsInN1YiI6ImFubiIsImF1ZCI6Im9zdHJlbC1hcGkiLCJleHAiOjQxMDI0NDQ4MDB9.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
 #[tokio::test]
 async fn a_serve_start_verifies_user_tokens_with_the_issuers_its_config_names() {
     let cli = serve_cli("/unused.yaml");
@@ -639,14 +643,17 @@ async fn a_serve_start_verifies_user_tokens_with_the_issuers_its_config_names() 
 
     let refused = users
         .attributes(
-            &BearerToken::new(UNSIGNED_USER_TOKEN.to_owned()),
+            &BearerToken::new(TOKEN_OF_AN_ISSUER_NOBODY_TRUSTS.to_owned()),
             SystemTime::UNIX_EPOCH,
         )
         .await;
 
-    assert!(
-        matches!(refused, Err(IssuedTokenError::Jws(_))),
-        "a token nobody signed is refused by the issuer its iss names: {refused:?}"
+    assert_eq!(
+        refused,
+        Err(IssuedTokenError::UnknownIssuer {
+            issuer: "https://evil.example".to_owned()
+        }),
+        "a well-formed token of an issuer the config does not name is refused by verification, not by its shape"
     );
     assert_eq!(users.warmup_targets().len(), 1);
 }
@@ -707,13 +714,26 @@ async fn an_embedded_start_reads_user_claims_unverified_like_a_dev_start() {
 
     let users = start.user_auth(None);
 
-    assert!(
+    assert_eq!(
         users
             .attributes(
-                &BearerToken::new(UNSIGNED_USER_TOKEN.to_owned()),
+                &BearerToken::new(TOKEN_OF_AN_ISSUER_NOBODY_TRUSTS.to_owned()),
                 SystemTime::UNIX_EPOCH
             )
-            .await
-            .is_ok()
+            .await,
+        Ok([
+            (
+                "subject".to_owned(),
+                ostrel_auth::cel::AttributeValue::String("ann".to_owned())
+            ),
+            (
+                "issuer".to_owned(),
+                ostrel_auth::cel::AttributeValue::String(
+                    ostrel_auth::user_auth::UNVERIFIED_ISSUER.to_owned()
+                )
+            ),
+        ]
+        .into_iter()
+        .collect())
     );
 }

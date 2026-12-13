@@ -43,7 +43,7 @@ pub fn client_auth(
 }
 
 /// User auth that reads the claims of a token nobody signed: the user is whoever its `sub` names.
-pub fn user_auth() -> UserAuth {
+pub(crate) fn user_auth() -> UserAuth {
     UserAuth::unverified_claims()
 }
 
