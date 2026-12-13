@@ -1,6 +1,6 @@
 # 0268. A caller is anonymous only when neither a client nor a user identified it
 
-- Status: Accepted. Confirmed by the maintainer on 2026-12-13.
+- Status: Accepted. Confirmed by the maintainer on 2026-12-13. Amends [0203](0203-a-quota-keyed-by-who-calls-warns-where-a-listener-takes-callers-nobody-identified.md). Amended by [0278](0278-the-anonymous-key-warning-describes-the-caller-a-listener-without-client-auth-admits.md): the wording of the warning
 - Date: 2026-12-13
 
 ## Context

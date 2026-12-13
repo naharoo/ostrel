@@ -145,17 +145,17 @@ const CALLER_VARIABLES: [&str; 3] = ["client", "user", "tenant"];
 /// The variables of a call that differ from call to call whoever calls.
 const CALL_VARIABLES: [&str; 3] = ["request", "op", "now"];
 
-/// How a quota key reads for a caller nobody identified, whose `client`, `user` and `tenant` are empty.
+/// How a quota key reads for a caller that no client identified and whose user token gives no attribute the key
+/// reads: the one a listener that requires no client auth admits, whose `client` and `user` are empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnonymousCallerKey {
     /// The key names none of `client`, `user` and `tenant`, so who calls does not change it.
     ReadsNoCaller,
-    /// The key computes to the empty string, and a caller nobody identified is counted under the one counter all
-    /// such callers share.
-    SharedCounter,
+    /// The key computes to the empty string, so the quota is left out of the calls of such a caller.
+    LeftOut,
     /// The key cannot be computed, and a call whose quota key cannot be computed is rejected.
     Rejected,
-    /// The key computes to something, so the quota applies to all such callers together.
+    /// The key computes to something, so the quota applies to such a caller under that key.
     Applied,
     /// The key also reads the request, the op or the time, so what it computes is known only per call.
     Undetermined,
@@ -167,14 +167,14 @@ impl AnonymousCallerKey {
     pub fn warning(self) -> Option<&'static str> {
         match self {
             Self::ReadsNoCaller | Self::Applied => None,
-            Self::SharedCounter => Some(
-                "is keyed by who calls: its key is empty for a caller nobody identified, so all such callers are counted under one counter shared by them",
+            Self::LeftOut => Some(
+                "is keyed by who calls: its key is empty for a caller that no client identified and whose user token gives no attribute the key reads, so the quota is left out of that caller's calls",
             ),
             Self::Rejected => Some(
-                "is keyed by who calls: its key cannot be computed for a caller nobody identified, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`",
+                "is keyed by who calls: its key cannot be computed for a caller that no client identified and whose user token gives no attribute the key reads, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`",
             ),
             Self::Undetermined => Some(
-                "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so all such callers are counted under one counter shared by them, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call",
+                "is keyed by who calls and by the call: for a caller that no client identified and whose user token gives no attribute the key reads, its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call",
             ),
         }
     }
@@ -461,7 +461,7 @@ impl<T: ExpressionResult> CompiledExpression<T> {
             ("tenant", Value::from(tenant)),
         ];
         match self.execute(bindings) {
-            Ok(key) if key.as_ref().is_empty() => AnonymousCallerKey::SharedCounter,
+            Ok(key) if key.as_ref().is_empty() => AnonymousCallerKey::LeftOut,
             Ok(_) => AnonymousCallerKey::Applied,
             Err(_) => AnonymousCallerKey::Rejected,
         }

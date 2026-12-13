@@ -1061,7 +1061,7 @@ fn key_for_nobody_of_tenant(source: &str, tenant: &str) -> AnonymousCallerKey {
 fn a_key_reads_the_tenant_the_cluster_gives_a_caller_nobody_identified() {
     assert_eq!(
         key_for_nobody_of_tenant("tenant", ""),
-        AnonymousCallerKey::SharedCounter
+        AnonymousCallerKey::LeftOut
     );
     assert_eq!(
         key_for_nobody_of_tenant("tenant", "public"),
@@ -1097,7 +1097,7 @@ fn a_key_that_computes_to_nothing_for_a_caller_nobody_identified_leaves_the_quot
     ] {
         assert_eq!(
             key_for_nobody(source),
-            AnonymousCallerKey::SharedCounter,
+            AnonymousCallerKey::LeftOut,
             "`{source}`"
         );
     }
@@ -1207,7 +1207,7 @@ fn an_expression_reads_the_request_where_it_names_the_variable_and_not_otherwise
 #[test]
 fn no_warning_for_a_key_tells_an_operator_that_callers_nobody_identified_share_a_counter() {
     for kind in [
-        AnonymousCallerKey::SharedCounter,
+        AnonymousCallerKey::LeftOut,
         AnonymousCallerKey::Rejected,
         AnonymousCallerKey::Undetermined,
     ] {
@@ -1215,6 +1215,6 @@ fn no_warning_for_a_key_tells_an_operator_that_callers_nobody_identified_share_a
         assert!(!warning.contains("shared by them"), "{warning}");
         assert!(!warning.contains("nobody identified"), "{warning}");
     }
-    let left_out = AnonymousCallerKey::SharedCounter.warning().expect("a warning");
+    let left_out = AnonymousCallerKey::LeftOut.warning().expect("a warning");
     assert!(left_out.contains("the quota is left out of that caller's calls"), "{left_out}");
 }
