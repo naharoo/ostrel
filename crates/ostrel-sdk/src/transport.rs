@@ -428,3 +428,7 @@ async fn post(
 #[cfg(test)]
 #[path = "transport_test.rs"]
 mod transport_test;
+
+#[cfg(test)]
+#[path = "transport_tls_test.rs"]
+mod transport_tls_test;
