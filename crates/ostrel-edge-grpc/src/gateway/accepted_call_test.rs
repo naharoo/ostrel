@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_core::attachments::{Attachment, CallRefused, Finished, Polled, Reported, Waiting};
-use ostrel_core::cancellation::{CancelReason, CallRole};
+use ostrel_core::cancellation::{CallRole, CancelReason};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, CallHeader, CancelCall, Credits, Detach, Executed, HalfClose, InvokeClientFrame,

@@ -24,7 +24,7 @@ use ostrel_core::attachments::{
     Waiting,
 };
 use ostrel_core::cancellation::{
-    CallMove, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved, CallRole,
+    CallMove, CallRole, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
 };
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};

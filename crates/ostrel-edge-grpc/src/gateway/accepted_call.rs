@@ -6,7 +6,7 @@ use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{
     Attachment, CallWatch, Finished, Offer, Polled, ProgressFeed, Reported, Waiting, Woken,
 };
-use ostrel_core::cancellation::{CancelReason, CallRole};
+use ostrel_core::cancellation::{CallRole, CancelReason};
 use ostrel_core::stream_reader::STREAM_POLL_INTERVAL;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};

@@ -558,8 +558,7 @@ async fn a_party_attached_to_a_call_is_judged_by_the_cancel_rule_when_it_cancels
 }
 
 #[tokio::test]
-async fn the_role_of_the_maker_reaches_no_other_cancel_an_anonymous_party_asks_by_id_or_by_key()
-{
+async fn the_role_of_the_maker_reaches_no_other_cancel_an_anonymous_party_asks_by_id_or_by_key() {
     let fixture = CallFixture::running(CallSettings::default()).await;
     let cel = cel_compiler();
     let defaults = authz_defaults();

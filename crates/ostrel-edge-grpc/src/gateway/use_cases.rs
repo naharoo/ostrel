@@ -13,7 +13,7 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
-use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused, CallRole};
+use ostrel_core::cancellation::{CallRole, CancelReason, CancelResult, KeyCancelRefused};
 use ostrel_core::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{CallId, OpId};
