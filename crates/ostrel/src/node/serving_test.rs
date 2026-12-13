@@ -2031,6 +2031,7 @@ fn a_data_listener_idles_an_http1_connection_as_long_as_it_waits_on_a_silent_htt
             timeout: ostrel_config::ConfigDuration::from_secs(5),
         },
         trusted_proxies: Vec::new(),
+        max_message_bytes: ostrel_config::ByteSize::from_mib(32),
         http: None,
     };
 

@@ -629,3 +629,71 @@ fn describes_the_violation_with_both_ways_to_fix_it() {
         "no caller could authenticate: set `accept_user_auth` or `require_client_auth` on the listener"
     );
 }
+
+fn config_with_message_limit(message: ByteSize, request: ByteSize, response: ByteSize) -> ClusterConfig {
+    let mut grpc = listener("internal", "grpc", "0.0.0.0:7700");
+    grpc.max_message_bytes = message;
+    let mut config = config_with_listeners(vec![grpc]);
+    config.caps.max_request_bytes = request;
+    config.caps.max_response_bytes = response;
+    config
+}
+
+#[test]
+fn rejects_a_zero_largest_message() {
+    let config = config_with_message_limit(
+        ByteSize::from_bytes(0),
+        ByteSize::from_mib(1),
+        ByteSize::from_mib(1),
+    );
+
+    assert_eq!(
+        violations(&config),
+        violation("listeners[0].max_message_bytes", ViolationKind::NotPositive)
+    );
+}
+
+#[test]
+fn rejects_a_largest_message_below_the_request_cap() {
+    let config = config_with_message_limit(
+        ByteSize::from_mib(2),
+        ByteSize::from_mib(3),
+        ByteSize::from_mib(1),
+    );
+
+    assert_eq!(
+        violations(&config),
+        violation(
+            "listeners[0].max_message_bytes",
+            ViolationKind::TooSmallForCaps { least: 3 * 1024 * 1024 }
+        )
+    );
+}
+
+#[test]
+fn rejects_a_largest_message_below_the_response_cap() {
+    let config = config_with_message_limit(
+        ByteSize::from_mib(2),
+        ByteSize::from_mib(1),
+        ByteSize::from_mib(3),
+    );
+
+    assert_eq!(
+        violations(&config),
+        violation(
+            "listeners[0].max_message_bytes",
+            ViolationKind::TooSmallForCaps { least: 3 * 1024 * 1024 }
+        )
+    );
+}
+
+#[test]
+fn accepts_a_largest_message_exactly_the_larger_cap() {
+    let config = config_with_message_limit(
+        ByteSize::from_mib(3),
+        ByteSize::from_mib(1),
+        ByteSize::from_mib(3),
+    );
+
+    assert_eq!(violations(&config), Vec::new());
+}

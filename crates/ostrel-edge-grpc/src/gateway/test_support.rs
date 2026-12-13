@@ -103,6 +103,7 @@ pub(crate) fn listener() -> ListenerConfig {
         max_concurrent_streams_per_connection: 1_000,
         keepalive: KeepaliveConfig::default(),
         trusted_proxies: Vec::new(),
+        max_message_bytes: ostrel_config::ByteSize::from_mib(32),
         http: None,
     }
 }

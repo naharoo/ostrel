@@ -177,6 +177,7 @@ fn listener() -> ListenerConfig {
         max_concurrent_streams_per_connection: 1_000,
         keepalive: KeepaliveConfig::default(),
         trusted_proxies: Vec::new(),
+        max_message_bytes: ostrel_config::ByteSize::from_mib(32),
         http: None,
     }
 }
@@ -1475,4 +1476,70 @@ fn nothing_to_look_up_after_a_cancel() -> LookUpAfterCancel {
     Arc::new(|_party, call_id, _listener| {
         Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
     })
+}
+
+/// The service of `node` on a listener whose largest message is `largest` bytes.
+fn on_a_listener_taking(node: Node, largest: u64) -> Fixture<GatewayService> {
+    let mut service = node.service()?;
+    service.authentication = CallerAuthentication::new(
+        ListenerConfig {
+            max_message_bytes: ostrel_config::ByteSize::from_bytes(largest),
+            ..listener()
+        },
+        caller_auth()?,
+        Arc::new(|| at(NOW)),
+    );
+    Ok(service)
+}
+
+fn a_call_of_a_kilobyte() -> CallHeader {
+    CallHeader {
+        payload: Some(vec![b'x'; 1024]),
+        ..create()
+    }
+}
+
+#[tokio::test]
+async fn a_message_past_the_largest_message_of_the_listener_is_refused() -> Fixture<()> {
+    let token = access_token().await?;
+    let node = Node::default();
+
+    let answer = call(
+        on_a_listener_taking(node, 512)?,
+        "Invoke",
+        &[header(a_call_of_a_kilobyte())],
+        Some(&token),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::OutOfRange);
+    assert!(answer.frames()?.is_empty(), "a refused rpc carries no frame");
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_same_message_within_the_largest_message_of_the_listener_is_taken() -> Fixture<()> {
+    let call_id = CallId::generate();
+    let token = access_token().await?;
+    let node = Node {
+        admit: Some(Ok(admitted_call(call_id)?)),
+        poll: Some(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "the response".into(),
+            branches: Vec::new(),
+        })),
+        look_up: None,
+        ..Node::default()
+    };
+
+    let answer = call(
+        on_a_listener_taking(node, 2048)?,
+        "Invoke",
+        &[header(a_call_of_a_kilobyte())],
+        Some(&token),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::Ok);
+    Ok(())
 }
