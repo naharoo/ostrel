@@ -15,19 +15,29 @@ pub const MAX_JSON_DEPTH: usize = 64;
 pub enum TranscodeError {
     #[error("the JSON nests deeper than {limit} levels")]
     TooDeep { limit: usize },
+    #[error("the JSON nests deeper than the message can hold")]
+    TooDeepToHold,
     #[error("the body is not the JSON of the message: {0}")]
     Invalid(String),
     #[error("the JSON names fields the message does not have: {}", .0.join(", "))]
     UnknownFields(Vec<String>),
 }
 
+/// What an empty body reads as, so that a call with no body is the same call in JSON as it is in protobuf.
+const EMPTY_MESSAGE: &[u8] = b"{}";
+
+/// The decoder's own refusal of a message nested past its recursion limit, which a `Struct` reaches in half
+/// the levels of JSON that the bracket scan allows.
+const DECODER_RECURSION_LIMIT: &str = "recursion limit reached";
+
 /// The protobuf encoding of the message the `json` body spells, under the op's policy for the keys it does not
-/// know.
+/// know. An empty body spells the empty message.
 pub fn json_to_protobuf(
     message: &MessageDescriptor,
     json: &[u8],
     unknown_fields: JsonUnknownFields,
 ) -> Result<Vec<u8>, TranscodeError> {
+    let json = if json.is_empty() { EMPTY_MESSAGE } else { json };
     check_depth(json)?;
     if unknown_fields != JsonUnknownFields::Ignore {
         let document: serde_json::Value = serde_json::from_slice(json)
@@ -42,7 +52,14 @@ pub fn json_to_protobuf(
     let options =
         DeserializeOptions::new().deny_unknown_fields(unknown_fields != JsonUnknownFields::Ignore);
     let decoded = DynamicMessage::deserialize_with_options(message.clone(), &mut reader, &options)
-        .map_err(|error| TranscodeError::Invalid(error.to_string()))?;
+        .map_err(|error| {
+            let detail = error.to_string();
+            if detail.contains(DECODER_RECURSION_LIMIT) {
+                TranscodeError::TooDeepToHold
+            } else {
+                TranscodeError::Invalid(detail)
+            }
+        })?;
     reader
         .end()
         .map_err(|error| TranscodeError::Invalid(error.to_string()))?;

@@ -240,9 +240,8 @@ impl fmt::Display for Rejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ClientTokenMissing => f.write_str("the client access token is missing"),
-            Self::AuthorizationNotText => f.write_str("the authorization metadata is not text"),
-            Self::AuthorizationNotABearerToken => {
-                f.write_str("the authorization metadata carries no bearer token")
+            Self::AuthorizationNotText | Self::AuthorizationNotABearerToken => {
+                f.write_str(&self.detail_via(CredentialCarrier::Unspecified))
             }
             Self::ClientTokenInvalid(_) => f.write_str("the client access token is not valid"),
             Self::UserTokenRequired => f.write_str("a user token is required"),
@@ -333,6 +332,8 @@ pub enum CredentialCarrier {
     Metadata,
     /// HTTP headers.
     Header,
+    /// None of them: where a refusal is written down by something that is not the caller's answer.
+    Unspecified,
 }
 
 impl CredentialCarrier {
@@ -340,6 +341,7 @@ impl CredentialCarrier {
         match self {
             Self::Metadata => "metadata",
             Self::Header => "header",
+            Self::Unspecified => "credential",
         }
     }
 }
