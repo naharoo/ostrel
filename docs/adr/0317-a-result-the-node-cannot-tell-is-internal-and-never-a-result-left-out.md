@@ -1,6 +1,6 @@
 # 0317. A result the node cannot tell is `INTERNAL`, and never a result left out
 
-- Status: Accepted
+- Status: Accepted; amended by [0325](0325-a-status-of-a-call-needs-its-revision-only-where-it-tells-a-result-or-a-declared-error.md)
 - Date: 2026-12-14
 
 ## Context

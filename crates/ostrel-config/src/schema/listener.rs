@@ -32,7 +32,8 @@ pub struct ListenerConfig {
     /// Networks of proxies whose `X-Forwarded-For` names the client.
     #[serde(default)]
     pub trusted_proxies: Vec<Cidr>,
-    /// The largest message a gRPC Listener decodes or encodes, framing included.
+    /// The largest message a `grpc` Listener decodes or encodes, which holds the larger payload cap and the
+    /// framing of its message. An `http` Listener limits a body by `http.max_body_bytes` and ignores this.
     #[serde(default = "default_max_message_bytes")]
     pub max_message_bytes: ByteSize,
     /// Settings of an `http` Listener; absent means their defaults.

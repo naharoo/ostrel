@@ -14,6 +14,7 @@ mod timing;
 pub use auth::{
     MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS, MAX_TOKEN_RATE_PER_SECOND, token_limit_violations,
 };
+pub use listeners::MESSAGE_FRAMING_BYTES;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -78,7 +79,7 @@ pub enum ViolationKind {
     #[error("must be at most {limit}")]
     TooLarge { limit: u64 },
     #[error(
-        "must be at least {least} bytes, the larger of `caps.max_request_bytes` and `caps.max_response_bytes`"
+        "must be at least {least} bytes, the larger of `caps.max_request_bytes` and `caps.max_response_bytes` and the framing of a message"
     )]
     TooSmallForCaps { least: u64 },
     #[error("must be between 0 and 1")]

@@ -75,7 +75,7 @@ listeners:                           # REQUIRED, ≥1 data listener
     max_connections: int             # [SD] 10000; a connection past it is closed as it is accepted, before a byte of it is read, and the open ones are untouched [SD] (ADR 0283); a connection holds its place only until its first request arrives, 30 s after its TLS handshake or its accept [SD] (ADR 0287)
     max_concurrent_streams_per_connection: int   # [SD] 1000 (grpc); streams one connection may have open, a stream past it is refused (§23.3)
     keepalive: { interval: duration, timeout: duration }   # [SD] the HTTP/2 PING of the listener's connections, and the longest an HTTP/1.1 connection waits for its next request, `interval` + `timeout`, on the node's Clock (ADR 0284, ADR 0320)
-    max_message_bytes: size          # [SD] 32MiB; the largest gRPC message of a grpc listener, at least the larger of caps.max_request_bytes and caps.max_response_bytes (ADR 0321)
+    max_message_bytes: size          # [SD] 32MiB; the largest gRPC message of a grpc listener (ignored on http), at least the larger of caps.max_request_bytes and caps.max_response_bytes plus the framing of a message (ADR 0321, ADR 0326)
     trusted_proxies: [cidr]          # proxies whose X-Forwarded-For names the client: audit/logs, token endpoint per-IP limit (§25.2.1)
     http:                            # kind: http only
       sse_keepalive_interval: duration           # [SD] 15s

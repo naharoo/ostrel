@@ -671,7 +671,7 @@ fn rejects_a_largest_message_below_the_request_cap() {
         violation(
             "listeners[0].max_message_bytes",
             ViolationKind::TooSmallForCaps {
-                least: 3 * 1024 * 1024
+                least: 3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES
             }
         )
     );
@@ -690,22 +690,10 @@ fn rejects_a_largest_message_below_the_response_cap() {
         violation(
             "listeners[0].max_message_bytes",
             ViolationKind::TooSmallForCaps {
-                least: 3 * 1024 * 1024
+                least: 3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES
             }
         )
     );
-}
-
-
-#[test]
-fn accepts_a_largest_message_exactly_the_larger_cap() {
-    let config = config_with_message_limit(
-        ByteSize::from_mib(3),
-        ByteSize::from_mib(1),
-        ByteSize::from_mib(3),
-    );
-
-    assert_eq!(violations(&config), Vec::new());
 }
 
 #[test]

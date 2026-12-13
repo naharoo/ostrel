@@ -1,6 +1,6 @@
 # 0293. The result of a call resource is decoded with the call's own revision, and a found call is always HTTP 200
 
-- Status: Accepted
+- Status: Accepted; amended by [0325](0325-a-status-of-a-call-needs-its-revision-only-where-it-tells-a-result-or-a-declared-error.md)
 - Date: 2026-12-13
 
 ## Context

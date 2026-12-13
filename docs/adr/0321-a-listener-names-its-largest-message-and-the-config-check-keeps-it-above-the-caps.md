@@ -1,6 +1,6 @@
 # 0321. A listener names its largest message, and the config check keeps it above the caps
 
-- Status: Accepted
+- Status: Accepted; amended by [0326](0326-the-largest-message-of-a-grpc-listener-holds-the-larger-cap-and-its-framing.md)
 - Date: 2026-12-14
 
 ## Context
