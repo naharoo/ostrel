@@ -231,13 +231,24 @@ impl<'a> AdmissionPipeline<'a> {
 
     /// Admits the call, or ends it with the outcome of the step that refused it.
     pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
+        self.admit_identified(request)
+            .await
+            .map(|(_caller, admitted)| admitted)
+    }
+
+    /// Admits the call as [`AdmissionPipeline::admit`] does, with the caller the admission identified. The edge
+    /// acts for that caller, so a call that is recorded never depends on reading the caller's tokens again.
+    pub async fn admit_identified(
+        &self,
+        request: AdmissionRequest,
+    ) -> Result<(Caller, AdmittedCall), AdmissionError> {
         let started = self.clock.local_now();
         let mut resolved = None;
         let mut opening = None;
         let answered = Box::pin(self.admit_call(&request, &mut resolved, &mut opening)).await;
         let took = self.since(started);
-        let admitted = match answered {
-            Ok(admitted) => admitted,
+        let (caller, admitted) = match answered {
+            Ok(identified) => identified,
             Err(refusal) => {
                 self.refusal_observed(&request, resolved, &refusal, took);
                 return Err(refusal);
@@ -260,7 +271,7 @@ impl<'a> AdmissionPipeline<'a> {
             }
             self.dispatch(&admitted).await;
         }
-        Ok(admitted)
+        Ok((caller, admitted))
     }
 
     /// Observes the admission `refusal` ended and, where the call may not exist, counts it under the outcome
@@ -388,7 +399,7 @@ impl<'a> AdmissionPipeline<'a> {
         request: &AdmissionRequest,
         resolved: &mut Option<OpLabels>,
         opening: &mut Option<StreamOpening>,
-    ) -> Result<AdmittedCall, AdmissionError> {
+    ) -> Result<(Caller, AdmittedCall), AdmissionError> {
         let admitted_at = self
             .clock
             .backend_now()
@@ -480,7 +491,10 @@ impl<'a> AdmissionPipeline<'a> {
             up_window: opening.as_ref().and_then(StreamOpening::up_window),
             up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
         };
-        self.told_of_the_joined_call(admitted, waits_on, &op).await
+        let admitted = self
+            .told_of_the_joined_call(admitted, waits_on, &op)
+            .await?;
+        Ok((caller, admitted))
     }
 
     /// Replaces what `admitted` says of the call with what the call it joined was admitted under, as its

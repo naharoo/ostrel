@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use ostrel_auth::cel::AttributeValue;
+use ostrel_auth::cel::{AttributeValue, ClientIdentity};
 use ostrel_core::admission::AdmittedCall;
+use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{CallRefused, Finished, Polled, Waiting};
 use ostrel_core::capabilities::StreamsCapability;
@@ -384,11 +385,21 @@ async fn invoke_without_a_client(node: &FakeNode, first: InvokeClientFrame) -> I
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_caller_holding_a_user_token_alone_is_admitted_with_it_and_stays_that_user_for_its_cancel()
+async fn a_caller_holding_a_user_token_alone_is_admitted_with_it_and_stays_the_caller_admission_identified_for_its_cancel()
  {
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_admit(Ok(admitted_call(call_id)))
+    let user = Caller {
+        client: ClientIdentity::default(),
+        user: [(
+            "subject".to_owned(),
+            AttributeValue::String(USER.to_owned()),
+        )]
+        .into_iter()
+        .collect(),
+        tenant: String::new(),
+    };
+    node.will_admit_for(user, Ok(admitted_call(call_id)))
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))

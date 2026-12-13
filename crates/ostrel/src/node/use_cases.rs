@@ -79,7 +79,7 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         metrics,
     } = parts;
     CallUseCases {
-        admit: Arc::new(move |request| Box::pin(admission.admit(request))),
+        admit: Arc::new(move |request| Box::pin(admission.admit_identified(request))),
         attach: Arc::new(move |party, call_id, timeout, expected_op, listener| {
             Box::pin(async move {
                 attachments

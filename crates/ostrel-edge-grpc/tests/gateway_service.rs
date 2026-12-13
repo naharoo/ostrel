@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use axum::body::{Body, HttpBody};
 use axum::http::{HeaderMap, Request, header};
 use ostrel_auth::authz::AuthzDefaultRules;
-use ostrel_auth::cel::{CelCompiler, CelLimits, ClientIdentity};
+use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits, ClientIdentity};
 use ostrel_auth::client::{
     AccessTokenSettings, AccessTokens, AuthenticatedClient, ClientAuth, ClientRegistry,
     ClientSecret, Federation, JwksRefreshPolicy, SigningKeySet, TokenEndpointLimits, TokenRequest,
@@ -26,7 +26,7 @@ use ostrel_config::{
     ClientSecretMethod, ConfigDuration, HostPort, KeepaliveConfig, ListenerConfig, ListenerKind,
     SdkConfig, SecretRef, SecretSource, TenancyConfig,
 };
-use ostrel_core::admission::caller::CallerAuth;
+use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{
@@ -286,7 +286,11 @@ impl Node {
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
                     let answer = admit.clone();
-                    Box::pin(async move { answer.unwrap_or(Err(AdmissionError::Unavailable)) })
+                    Box::pin(async move {
+                        answer
+                            .unwrap_or(Err(AdmissionError::Unavailable))
+                            .map(|admitted| (the_caller(), admitted))
+                    })
                 }),
                 attach: Arc::new(move |_party, call_id, _timeout, _expected_op, _listener| {
                     let answer = attach.clone();
@@ -463,6 +467,14 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
         }),
         draw_report_id: Arc::new(|| ReportId::from_nonzero(NonZeroU64::MIN)),
     })
+}
+
+fn the_caller() -> Caller {
+    Caller {
+        client: ClientIdentity::default(),
+        user: Attributes::default(),
+        tenant: String::new(),
+    }
 }
 
 fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {

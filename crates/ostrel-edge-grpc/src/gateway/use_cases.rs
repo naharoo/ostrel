@@ -21,8 +21,12 @@ use ostrel_proto::identifiers::{CallId, OpId};
 /// What a use case answers once it has read the Backend.
 type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-pub type Admit =
-    Arc<dyn Fn(AdmissionRequest) -> Answer<Result<AdmittedCall, AdmissionError>> + Send + Sync>;
+/// An admission of a call, which answers the caller it identified along with the call it admitted.
+pub type Admit = Arc<
+    dyn Fn(AdmissionRequest) -> Answer<Result<(Caller, AdmittedCall), AdmissionError>>
+        + Send
+        + Sync,
+>;
 /// An attach of a party on a listener, which only shows it the calls of the ops that listener exposes.
 pub type AttachToCall = Arc<
     dyn Fn(

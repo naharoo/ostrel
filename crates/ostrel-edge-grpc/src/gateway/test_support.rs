@@ -500,7 +500,7 @@ struct Programmed {
     /// of the invocations below until a test sets it.
     now: Option<Ts>,
     time_unreadable: bool,
-    admits: VecDeque<Result<AdmittedCall, AdmissionError>>,
+    admits: VecDeque<Result<(Caller, AdmittedCall), AdmissionError>>,
     attaches: VecDeque<Result<Attached, CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
     branch_polls: VecDeque<Result<Polled, CallRefused>>,
@@ -738,8 +738,20 @@ impl FakeNode {
         self.keepalive_interval
     }
 
+    /// The next admission identifies [`calling_client`] as the caller.
     pub(crate) fn will_admit(&self, answer: Result<AdmittedCall, AdmissionError>) -> &Self {
-        self.programmed().admits.push_back(answer);
+        self.will_admit_for(calling_client(), answer)
+    }
+
+    /// The next admission identifies `caller` as the caller, whatever tokens the request carries.
+    pub(crate) fn will_admit_for(
+        &self,
+        caller: Caller,
+        answer: Result<AdmittedCall, AdmissionError>,
+    ) -> &Self {
+        self.programmed()
+            .admits
+            .push_back(answer.map(|admitted| (caller, admitted)));
         self
     }
 
