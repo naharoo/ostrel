@@ -34,15 +34,42 @@ fn logged(cluster: &Cluster) -> Vec<Value> {
         .collect()
 }
 
-/// What a call of one user shows of its tenant in each of the three places.
+/// What a call of one user shows of its tenant in the call record and in the `Invocation` its Responder got.
 struct Seen {
+    call_id: String,
     record: String,
     responder: String,
-    logged: Vec<String>,
+}
+
+/// The tenant of every log line that names `call_id`, `None` for one that carries none. It reads them once the
+/// call's `a call watch is open` line is there, which the node writes for every call it serves, and a later
+/// line of the call is read only if it was written by then: a call has no line that says its logging is over,
+/// so callers read after the call, and after whatever else the node has served since.
+async fn tenants_logged(
+    cluster: &Cluster,
+    call_id: &str,
+) -> Result<Vec<Option<String>>, Box<dyn std::error::Error>> {
+    let lines_of_the_call = || -> Vec<Value> {
+        logged(cluster)
+            .into_iter()
+            .filter(|line| line["call_id"] == call_id)
+            .collect()
+    };
+    until("the line that says a call watch is open", GRACE, || {
+        let open = lines_of_the_call()
+            .iter()
+            .any(|line| line["msg"] == "a call watch is open");
+        std::future::ready(open.then_some(()))
+    })
+    .await?;
+    Ok(lines_of_the_call()
+        .iter()
+        .map(|line| line["tenant"].as_str().map(str::to_owned))
+        .collect())
 }
 
 /// Makes a call of `Passports::GREET` for the user holding `token`, serves it from `session`, and reads the
-/// tenant of the call from the call record, from the invocation and from the log lines that name the call.
+/// tenant of the call from the call record and from the invocation.
 async fn tenant_seen_by(
     cluster: &Cluster,
     session: &mut Session,
@@ -66,24 +93,10 @@ async fn tenant_seen_by(
     assert_eq!(done.outcome.ok_or("no outcome")?.code(), WireCode::Ok);
     let call_id = id.to_string();
     let record = cluster.redis.call_field(&call_id, "tenant").await?;
-    let logged = until(
-        "a log line of the call that names its tenant",
-        GRACE,
-        || {
-            let lines = logged(cluster);
-            let tenants: Vec<String> = lines
-                .iter()
-                .filter(|line| line["call_id"] == call_id.as_str())
-                .filter_map(|line| line["tenant"].as_str().map(str::to_owned))
-                .collect();
-            std::future::ready((!tenants.is_empty()).then_some(tenants))
-        },
-    )
-    .await?;
     Ok(Seen {
+        call_id,
         record,
         responder: tenant,
-        logged,
     })
 }
 
@@ -139,20 +152,15 @@ async fn a_tenant_resolved_from_a_user_attribute_reaches_the_call_record_the_res
 
     assert_eq!(with_a_tenant.record, USER_TENANT, "the call record");
     assert_eq!(with_a_tenant.responder, USER_TENANT, "the Responder");
-    assert!(
-        with_a_tenant
-            .logged
-            .iter()
-            .all(|tenant| tenant == USER_TENANT),
-        "the logs: {:?}",
-        with_a_tenant.logged
-    );
     assert_eq!(without.record, CLIENT_TENANT, "the call record");
     assert_eq!(without.responder, CLIENT_TENANT, "the Responder");
-    assert!(
-        without.logged.iter().all(|tenant| tenant == CLIENT_TENANT),
-        "the logs: {:?}",
-        without.logged
-    );
+    for (seen, tenant) in [(&with_a_tenant, USER_TENANT), (&without, CLIENT_TENANT)] {
+        let tenants = tenants_logged(&cluster, &seen.call_id).await?;
+        assert!(!tenants.is_empty(), "no line of the call was logged");
+        assert!(
+            tenants.iter().all(|logged| logged.as_deref() == Some(tenant)),
+            "the logs of a call of {tenant}: {tenants:?}"
+        );
+    }
     Ok(())
 }
