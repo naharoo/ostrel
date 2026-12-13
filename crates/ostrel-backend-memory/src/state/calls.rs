@@ -7,8 +7,8 @@ use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptRecord, BranchTarget, CallFilter, CallRecord, CallState, CallSummary, CollectRule,
-    Cursor, DispatchSpec, Invocation, Moved, NewCall, Page, Paged, QueueGroup, SpanId,
-    StoredResult, Target, check_time_range,
+    Cursor, DispatchSpec, ForwardedToken, Invocation, Moved, NewCall, Page, Paged, QueueGroup,
+    SpanId, StoredResult, Target, check_time_range,
 };
 use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, OutcomeCode};
@@ -167,6 +167,18 @@ impl CallsState {
         self.live(&attempt_ref.call_id, now)
             .and_then(|stored| stored.engine(&attempt_ref.branch))
             .is_some_and(|branch| branch.holds_group_place(attempt_ref, now))
+    }
+
+    /// The token of the call an attempt belongs to as the call holds it now: none once the call has ended.
+    pub(crate) fn forwarded_token_of(
+        &self,
+        attempt_ref: &AttemptRef,
+        now: Ts,
+    ) -> Option<ForwardedToken> {
+        self.live(&attempt_ref.call_id, now)?
+            .engine(&attempt_ref.branch)?
+            .forwarded_token()
+            .cloned()
     }
 
     /// How many attempts of the call's op its policy lets `group` run at once, if it limits it.
@@ -627,7 +639,7 @@ fn invocation(
         payload: Bytes::from(record.request.clone()),
         metadata: Bytes::from(record.metadata.clone()),
         forward: Bytes::from(record.forward.clone()),
-        forwarded_token: admitted.forwarded_token.clone(),
+        forwarded_token: stored.forwarded_token().cloned(),
         trace: record.trace.clone().unwrap_or_default(),
         lease_expires_at: attempt.lease_expires_at,
         tenant: record.tenant.clone(),

@@ -297,7 +297,7 @@ impl StoredBroadcast {
         let Phase::Head(head) = &self.phase else {
             return Vec::new();
         };
-        let forwarded_token = head.admitted().forwarded_token.clone();
+        let forwarded_token = head.forwarded_token().cloned();
         let mut base = head.record();
         base.state = CallState::Queued;
         base.collect = Some(rule);

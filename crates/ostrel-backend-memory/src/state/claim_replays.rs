@@ -61,7 +61,12 @@ impl ClaimReplaysState {
         }
     }
 
-    pub(crate) fn remember(&mut self, request: ClaimRequest, claimed: Claimed, now: Ts) {
+    /// Keeps what `request` was answered, without the forwarded token of its invocations: a replay is given the
+    /// token of the call as it stands then, so this cache never outlives a call's token.
+    pub(crate) fn remember(&mut self, request: ClaimRequest, mut claimed: Claimed, now: Ts) {
+        for invocation in &mut claimed.invocations {
+            invocation.forwarded_token = None;
+        }
         self.claims.insert(
             request.claim_id.clone(),
             ClaimReplay {

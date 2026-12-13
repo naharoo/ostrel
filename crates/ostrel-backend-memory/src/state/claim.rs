@@ -57,8 +57,12 @@ impl State {
             Some(continuation) => decode(continuation, &request.reg_id)?,
             None => Positions::default(),
         };
-        if let Some(invocations) = self.claim_replays.replay(&request, now)? {
-            return Ok(invocations);
+        if let Some(mut replayed) = self.claim_replays.replay(&request, now)? {
+            for invocation in &mut replayed.invocations {
+                invocation.forwarded_token =
+                    self.calls.forwarded_token_of(&invocation.attempt_ref, now);
+            }
+            return Ok(replayed);
         }
         let held = self
             .membership
