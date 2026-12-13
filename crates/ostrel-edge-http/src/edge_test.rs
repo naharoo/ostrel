@@ -560,7 +560,7 @@ async fn the_status_of_every_problem_the_edge_answers_is_the_status_of_its_respo
                 Method::POST,
                 CREATE,
                 &[("authorization", &bearer)],
-                &vec![b' '; MAX_BODY + 1],
+                &[b' '; MAX_BODY + 1],
             ),
         )
         .await,
