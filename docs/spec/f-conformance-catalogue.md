@@ -179,3 +179,6 @@ F351 a forwarded token is gone once a resolution ends the call: its deadline, th
 F352 a forwarded token is gone once the interruption, the idleness or the violation of a stream ends its call, for a call whose attempt stops and for one nobody claimed.
 F353 a Broadcast hands its token to the invocation of every branch, holds it while any branch runs, after the collect is decided and while a cancel stops the branches, and deletes it when the call becomes terminal, whether by its last branch, a cancel or its deadline before the dispatch.
 F354 a call that ended stays without its token when its result, its admission or a cancel is sent again, and no claim hands out an invocation of it.
+F355 a claim sent again with its own claim id hands out the invocations of its first send, with the call's token while the call runs and with none once it has ended, however the call ended; with `call`, the operations of the port whose results can hold a token.
+F356 the same for the claims of each branch of a Broadcast under the collect rules `All` and `FirstOk`: the token while the branches run, none once the call ended.
+F357 an admission that attached to a held Dedup Record, or conflicted with it, stores no call and so no token, answers as a replay when sent again, and leaves the token of the call that holds the record deleted with that call.

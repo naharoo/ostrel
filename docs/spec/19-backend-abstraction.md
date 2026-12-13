@@ -242,7 +242,8 @@ pub struct NewCall {
 // ForwardedToken: the token's bytes, whose Debug output is redacted. The Backend keeps it in a field of the call record
 // of its own, beside `record` and never inside it, returns it as `Invocation.forwarded_token` of every claim and as
 // `CallRecord.forwarded_token`, and deletes it in the step that makes the call terminal (a unicast call's completion, a
-// Broadcast's completion, and so every `complete`, `cancel` and `resolve` that ends a call, F347–F354) [SD]. An empty token is
+// Broadcast's completion, and so every `complete`, `cancel` and `resolve` that ends a call, F347–F354) [SD]; once the call is
+// terminal no operation of the port returns it, a claim sent again included, F355–F357 [SD]. An empty token is
 // `Invalid`. It is no part of what makes two sends of `admit` the same: a send of a call that ended does not bring it back.
 // SpanId: 8 bytes, never all zero (W3C trace context). CallRecord.span_id, AttemptRecord.span_id and
 // Invocation.attempt_span_id are SpanId: every call has the id its admission carried and every attempt the id of its dispatch.
