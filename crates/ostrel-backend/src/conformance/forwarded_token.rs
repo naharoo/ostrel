@@ -7,6 +7,7 @@ use bytes::Bytes;
 use ostrel_proto::identifiers::{AttemptRef, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
+use super::dedup::{attached, conflicting, idempotent, in_flight};
 use super::retrying::{
     by_id, cancel_request, claim_one, deadline_of, fail, of_unclaimed, queue_expired, wait_expired,
 };
@@ -20,8 +21,8 @@ use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
 use crate::types::{
-    AttemptResult, CallState, CancelResult, ForwardedToken, NewCall, Next, Resolve, ResolveReason,
-    ResolveTarget, Transition,
+    Admission, AttemptResult, CallState, CancelResult, ClaimRequest, ForwardedToken, Invocation,
+    Made, NewCall, Next, Resolve, ResolveReason, ResolveTarget, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -97,6 +98,183 @@ pub(crate) async fn assert_ended_without_it<B: Backend>(
         "{how}: the ending leaves the call's init as it was"
     );
     Ok(())
+}
+
+/// What `claim`, sent again, hands out: the invocations of `attempts`, which are those of its first send.
+async fn replayed<B: Backend>(
+    backend: &FaultyBackend<B>,
+    claim: &ClaimRequest,
+    attempts: &[AttemptRef],
+    when: &str,
+) -> Result<Vec<Invocation>, ConformanceError> {
+    let claimed = backend.claim_invocations(claim.clone()).await?;
+    let handed_out: Vec<AttemptRef> = claimed
+        .invocations
+        .iter()
+        .map(|invocation| invocation.attempt_ref.clone())
+        .collect();
+    assert_eq!(
+        handed_out, attempts,
+        "{when}: a claim sent again hands out the invocations of its first send"
+    );
+    Ok(claimed.invocations)
+}
+
+/// A claim sent again while its call runs hands out the invocations with the call's token.
+pub(crate) async fn assert_replay_carries_token<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call: &NewCall,
+    claim: &ClaimRequest,
+    attempts: &[AttemptRef],
+    when: &str,
+) -> Result<(), ConformanceError> {
+    for invocation in replayed(backend, claim, attempts, when).await? {
+        assert_eq!(
+            invocation.forwarded_token,
+            Some(token_of(call.call_id)),
+            "{when}: the invocation a claim sent again hands out carries the token of its running call"
+        );
+    }
+    Ok(())
+}
+
+/// A claim sent again after its call ended hands out the invocations with no token: the token is unreachable
+/// through every port operation that can return one, `call` and `claim_invocations`, once the call is terminal.
+pub(crate) async fn assert_replay_carries_none<B: Backend>(
+    backend: &FaultyBackend<B>,
+    claim: &ClaimRequest,
+    attempts: &[AttemptRef],
+    when: &str,
+) -> Result<(), ConformanceError> {
+    for invocation in replayed(backend, claim, attempts, when).await? {
+        assert_eq!(
+            invocation.forwarded_token, None,
+            "{when}: the invocation a claim sent again hands out holds no token of its ended call"
+        );
+    }
+    Ok(())
+}
+
+pub async fn f355_a_claim_sent_again_hands_out_the_token_while_its_call_runs_and_none_once_the_call_ended<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for (how, result) in [
+        ("an OK", ok_result("order 42")),
+        ("a declared error that does not retry", app_error(false)),
+        (
+            "a failure",
+            AttemptResult::Failed {
+                detail: "handler crashed".to_owned(),
+                detail_code: "HANDLER_CRASHED".to_owned(),
+            },
+        ),
+        ("an acknowledged cancel", AttemptResult::Cancelled),
+    ] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let running = run(&fixture, token_call(conformance_start())).await?;
+        let attempts = [running.attempt()];
+        assert_replay_carries_token(backend, &running.call, &running.claim(), &attempts, how)
+            .await?;
+
+        backend
+            .complete(&running.attempt(), result, Next::Final)
+            .await?;
+
+        assert_ended_without_it(backend, &running.call, how).await?;
+        assert_replay_carries_none(backend, &running.claim(), &attempts, how).await?;
+    }
+
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let running = run(&fixture, token_call(conformance_start())).await?;
+    let attempts = [running.attempt()];
+    fixture.clock().set(running.invocation.lease_expires_at)?;
+    applied(
+        &backend
+            .resolve(of_attempt(
+                ResolveReason::AttemptLost,
+                &running.attempt(),
+                Next::Final,
+            ))
+            .await?,
+        "a lost lease",
+    );
+    assert_ended_without_it(backend, &running.call, "a lost lease").await?;
+    assert_replay_carries_none(backend, &running.claim(), &attempts, "a lost lease").await
+}
+
+pub async fn f357_an_admission_that_attached_to_a_held_dedup_record_or_conflicted_with_it_stores_no_call_and_no_token<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let held = run(
+        &fixture,
+        with_token(idempotent(conformance_start(), "request-a")),
+    )
+    .await?;
+    let attaching = with_token(idempotent(conformance_start(), "request-a"));
+    let conflicting_call = with_token(idempotent(conformance_start(), "request-b"));
+
+    let attach_answer = backend.admit(attaching.clone()).await?;
+    let conflict_answer = backend.admit(conflicting_call.clone()).await?;
+    assert_eq!(attach_answer, attached(&held.call, in_flight()));
+    assert_eq!(conflict_answer, conflicting(&held.call));
+
+    for (what, call) in [("attached", &attaching), ("conflicting", &conflicting_call)] {
+        assert_eq!(
+            backend.call(&call.call_id).await?,
+            None,
+            "an admission that {what} stores no call, and so no token"
+        );
+    }
+    assert_held(backend, &held.call, "while the holder of the record runs").await?;
+
+    backend
+        .complete(&held.attempt(), ok_result("order 42"), Next::Final)
+        .await?;
+    assert_ended_without_it(backend, &held.call, "the holder's result").await?;
+    assert_replay_carries_none(
+        backend,
+        &held.claim(),
+        &[held.attempt()],
+        "the holder's result",
+    )
+    .await?;
+    for (what, call, admission) in [
+        ("attached", &attaching, &attach_answer),
+        ("conflicting", &conflicting_call, &conflict_answer),
+    ] {
+        assert_eq!(
+            backend.call(&call.call_id).await?,
+            None,
+            "after the holder ended, the call that {what} still does not exist"
+        );
+        let again = backend.admit(call.clone()).await?;
+        assert!(
+            same_answer(&again, admission),
+            "the {what} admission sent again is answered as a replay: {again:?}"
+        );
+    }
+    Ok(())
+}
+
+fn same_answer(again: &Admission, first: &Admission) -> bool {
+    matches!(
+        (again, first),
+        (
+            Admission::Attached { call_id: a, made: Made::Replay, .. },
+            Admission::Attached { call_id: b, .. }
+        ) | (
+            Admission::Conflict { call_id: a, made: Made::Replay },
+            Admission::Conflict { call_id: b, .. }
+        ) if a == b
+    )
 }
 
 pub async fn f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none<

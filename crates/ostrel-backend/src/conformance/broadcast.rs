@@ -6,7 +6,10 @@ mod branch_results;
 mod forwarded_token;
 mod progress;
 
-pub use self::forwarded_token::f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_when_the_call_becomes_terminal;
+pub use self::forwarded_token::{
+    f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_when_the_call_becomes_terminal,
+    f356_a_claim_of_a_branch_sent_again_hands_out_the_token_while_the_broadcast_runs_and_none_once_it_ended,
+};
 
 pub use self::branch_deadline::{
     f316_at_the_call_deadline_the_pending_end_of_another_attempt_of_a_branch_that_is_no_result_becomes_deadline_exceeded,
@@ -62,9 +65,9 @@ use super::{
 };
 use crate::types::{
     Admission, AttemptMove, AttemptPhase, AttemptResult, BranchRecord, CallMove, CallRecord,
-    CallState, CancelResult, Channel, ClaimId, Claimed, CollectRule, Completion, DecidedOutcome,
-    DedupRecordState, DispatchSpec, Event, EventStream, ExpiryKind, ExpirySubject, Invocation,
-    Made, Moved, NewCall, Next, Registration, ResolveReason, Target, Transition,
+    CallState, CancelResult, Channel, ClaimId, ClaimRequest, Claimed, CollectRule, Completion,
+    DecidedOutcome, DedupRecordState, DispatchSpec, Event, EventStream, ExpiryKind, ExpirySubject,
+    Invocation, Made, Moved, NewCall, Next, Registration, ResolveReason, Target, Transition,
 };
 use crate::{Backend, BackendError};
 
@@ -184,6 +187,19 @@ impl Fleet {
         }
     }
 
+    fn claim_id(name: &str, label: &str) -> String {
+        format!("claim-{name}-{label}")
+    }
+
+    /// The first claim of the responder of group `name`, as its node sends it again after a lost reply.
+    fn first_claim(&self, name: &str) -> Result<ClaimRequest, ConformanceError> {
+        Ok(claim_request(
+            self.responder(name)?,
+            &Self::claim_id(name, "first"),
+            1,
+        ))
+    }
+
     async fn claim<B: Backend>(
         &self,
         backend: &FaultyBackend<B>,
@@ -193,7 +209,7 @@ impl Fleet {
         claim_one(
             backend,
             self.responder(name)?,
-            &format!("claim-{name}-{label}"),
+            &Self::claim_id(name, label),
             ATTEMPT_LEASE_TTL,
         )
         .await?

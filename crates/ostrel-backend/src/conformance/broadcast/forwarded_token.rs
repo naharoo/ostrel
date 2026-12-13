@@ -3,12 +3,13 @@
 use super::{Fleet, broadcast_call, start_call};
 use crate::Backend;
 use crate::conformance::forwarded_token::{
-    assert_ended_without_it, assert_held, token_of, with_token,
+    assert_ended_without_it, assert_held, assert_replay_carries_none, assert_replay_carries_token,
+    token_of, with_token,
 };
 use crate::conformance::retrying::{by_id, cancel_request, deadline_of};
 use crate::conformance::scenarios::{ok_result, record_of};
 use crate::conformance::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
-use crate::types::{AttemptResult, CallState, CollectRule, Next, Transition};
+use crate::types::{AttemptResult, CallState, CollectRule, Completion, Next, Transition};
 
 async fn started<F: BackendFactory>(
     fixture: &ConformanceFixture<F::Backend>,
@@ -26,6 +27,57 @@ async fn started<F: BackendFactory>(
     }
     assert_held(fixture.backend(), &fleet.call, "both branches claimed").await?;
     Ok(fleet)
+}
+
+pub async fn f356_a_claim_of_a_branch_sent_again_hands_out_the_token_while_the_broadcast_runs_and_none_once_it_ended<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for rule in [CollectRule::All, CollectRule::FirstOk] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let fleet = started::<F>(&fixture, rule).await?;
+        for name in ["eu", "us"] {
+            assert_replay_carries_token(
+                backend,
+                &fleet.call,
+                &fleet.first_claim(name)?,
+                &[fleet.attempt(name, 1)],
+                "while both branches run",
+            )
+            .await?;
+        }
+
+        fleet.finish(backend, "eu", ok_result("e")).await?;
+        let last = if rule == CollectRule::All {
+            fleet.finish(backend, "us", ok_result("u")).await?
+        } else {
+            backend
+                .complete(
+                    &fleet.attempt("us", 1),
+                    AttemptResult::Cancelled,
+                    Next::Final,
+                )
+                .await?
+        };
+        assert!(
+            matches!(last, Completion::Accepted { .. }),
+            "the last branch ends: {last:?}"
+        );
+
+        assert_ended_without_it(backend, &fleet.call, "the last branch ending").await?;
+        for name in ["eu", "us"] {
+            assert_replay_carries_none(
+                backend,
+                &fleet.first_claim(name)?,
+                &[fleet.attempt(name, 1)],
+                "once the broadcast ended",
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 pub async fn f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_when_the_call_becomes_terminal<

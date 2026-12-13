@@ -108,6 +108,7 @@ pub use broadcast::{
     f317_at_the_call_deadline_the_pending_end_of_another_attempt_of_a_branch_that_is_a_produced_result_stays,
     f318_one_microsecond_before_the_call_deadline_the_end_of_the_stopping_attempt_ends_the_branch_with_the_end_of_another_attempt,
     f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_when_the_call_becomes_terminal,
+    f356_a_claim_of_a_branch_sent_again_hands_out_the_token_while_the_broadcast_runs_and_none_once_it_ended,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
@@ -410,6 +411,8 @@ pub use forwarded_token::{
     f350_a_forwarded_token_is_deleted_when_a_cancel_ends_the_call_at_once_or_the_responder_acknowledges_it,
     f351_a_forwarded_token_is_deleted_when_a_resolution_ends_the_call,
     f354_an_ended_call_stays_without_its_token_when_its_admission_its_result_or_its_ending_is_sent_again,
+    f355_a_claim_sent_again_hands_out_the_token_while_its_call_runs_and_none_once_the_call_ended,
+    f357_an_admission_that_attached_to_a_held_dedup_record_or_conflicted_with_it_stores_no_call_and_no_token,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -877,6 +880,9 @@ macro_rules! run_conformance {
             f352_a_forwarded_token_is_deleted_when_a_stream_resolution_ends_the_call,
             f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_when_the_call_becomes_terminal,
             f354_an_ended_call_stays_without_its_token_when_its_admission_its_result_or_its_ending_is_sent_again,
+            f355_a_claim_sent_again_hands_out_the_token_while_its_call_runs_and_none_once_the_call_ended,
+            f356_a_claim_of_a_branch_sent_again_hands_out_the_token_while_the_broadcast_runs_and_none_once_it_ended,
+            f357_an_admission_that_attached_to_a_held_dedup_record_or_conflicted_with_it_stores_no_call_and_no_token,
             f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt_it_holds_until_they_end,
             f62_sweep_of_streams_removes_only_the_channels_of_calls_that_ended_a_minute_ago,
             f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call,
