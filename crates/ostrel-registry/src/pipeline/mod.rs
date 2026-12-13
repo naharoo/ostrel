@@ -38,6 +38,7 @@ mod request;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -348,17 +349,20 @@ fn revision_write(
     }
 }
 
-/// The warnings of a push, without `FORWARD_TOKEN_UNENCRYPTED` for an op that already forwarded its token in the
-/// latest revision: the push warns of an op that newly forwards it, and the node warned of the others at startup.
+/// The warnings of a push, without `FORWARD_TOKEN_UNENCRYPTED` for an op the node already warned of: one that is
+/// valid in the latest revision and forwards its token there, as a node at startup counts it. An op that
+/// forwarded its token while invalid was warned of by nobody, so the push that makes it valid warns.
 fn newly_unencrypted(
     warnings: &[PushWarning],
     latest: Option<&Arc<LoadedRevision>>,
 ) -> Vec<PushWarning> {
-    let already: Vec<String> = latest
+    let already: HashSet<String> = latest
         .into_iter()
         .flat_map(|revision| revision.ops())
-        .filter(|op| op.policy().is_some_and(|policy| policy.forward_token.value))
-        .map(|op| format!("{}#", op.id()))
+        .filter(|op| {
+            op.validity().is_valid() && op.policy().is_some_and(|policy| policy.forward_token.value)
+        })
+        .map(|op| op.id().to_string())
         .collect();
     warnings
         .iter()
@@ -366,9 +370,12 @@ fn newly_unencrypted(
             PushWarning::Semantic(violation)
                 if violation.rule == SemanticRule::ForwardTokenUnencrypted =>
             {
-                !already
-                    .iter()
-                    .any(|op| violation.path.as_str().starts_with(op))
+                let op = violation
+                    .path
+                    .as_str()
+                    .split_once('#')
+                    .map_or(violation.path.as_str(), |(op, _)| op);
+                !already.contains(op)
             }
             PushWarning::Semantic(_) | PushWarning::ValidateRuleIgnored(_) => true,
         })

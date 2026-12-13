@@ -193,7 +193,9 @@ fn a_list_attribute_of_a_user_is_cut_in_its_entries_and_in_their_number() {
     let limit = ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS;
     let long = "z".repeat(limit + 1);
     let cut_long = format!("{}…", "z".repeat(limit));
-    let exactly: Vec<String> = (0..MAX_LOGGED_LIST_ENTRIES).map(|n| format!("t{n}")).collect();
+    let exactly: Vec<String> = (0..MAX_LOGGED_LIST_ENTRIES)
+        .map(|n| format!("t{n}"))
+        .collect();
     let mut one_more = exactly.clone();
     one_more.push("last".to_owned());
 

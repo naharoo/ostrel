@@ -251,10 +251,7 @@ fn cut(value: Value) -> Value {
 
 fn cut_text(text: &str) -> String {
     let mut characters = text.chars();
-    let mut shown: String = characters
-        .by_ref()
-        .take(MAX_SHOWN_CHARACTERS)
-        .collect();
+    let mut shown: String = characters.by_ref().take(MAX_SHOWN_CHARACTERS).collect();
     if characters.next().is_some() {
         shown.push_str(CUT_MARK);
     }

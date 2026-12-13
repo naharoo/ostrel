@@ -1216,5 +1216,8 @@ fn no_warning_for_a_key_tells_an_operator_that_callers_nobody_identified_share_a
         assert!(!warning.contains("nobody identified"), "{warning}");
     }
     let left_out = AnonymousCallerKey::LeftOut.warning().expect("a warning");
-    assert!(left_out.contains("the quota is left out of that caller's calls"), "{left_out}");
+    assert!(
+        left_out.contains("the quota is left out of that caller's calls"),
+        "{left_out}"
+    );
 }
