@@ -1,6 +1,6 @@
 # 0267. A forwarded token is a field of the call record of its own, and the Backend deletes it when the call becomes terminal
 
-- Status: Accepted. Amended by [0273](0273-the-memory-adapter-keeps-a-forwarded-token-in-one-place-and-no-port-operation-returns-it-once-the-call-is-terminal.md): the memory adapter keeps the token in one place and the property pinned is that no port operation returns it once the call is terminal
+- Status: Accepted. Amended by [0273](0273-the-memory-adapter-keeps-a-forwarded-token-in-one-place-and-no-port-operation-returns-it-once-the-call-is-terminal.md): the memory adapter keeps the token in one place and the property pinned is that no port operation returns it once the call is terminal, [0291](0291-the-consequences-of-adrs-0267-0268-0271-0273-and-0280-are-corrected-here-and-not-in-place.md)
 - Date: 2026-12-13
 
 ## Context
@@ -28,7 +28,7 @@ The conformance codes F347 to F354 pin the behaviour on every adapter: the token
 - The deletion is as atomic as the ending: there is no window in which a terminal call holds a token, and no ending the core can forget.
 - While a call lives, the token sits unencrypted in the Backend, in a hash field of its own: visible to anyone who can read the Redis keyspace, to replicas and to an append-only file, and a script argument is visible in the slow log and `MONITOR` as a request payload already is. The node says so at startup (decision 6 of M4, not this ADR); Milestone M7 encrypts this one field with the payload envelope, which this shape allows because the token is one value with one reader.
 - `CallRecord.forwarded_token` makes the token readable through `Backend::call`. The core and the control plane never copy it into anything they show, log or return; the type's `Debug` keeps an accidental print safe.
-- A token that outlives its call comes from a copy the ending does not clear, or from an ending that does not go through the step the adapters clear in. The conformance codes enumerate the ending reasons of the port, so a new reason or a new terminal path needs a code of its own; [0273](0273-the-memory-adapter-keeps-a-forwarded-token-in-one-place-and-no-port-operation-returns-it-once-the-call-is-terminal.md) adds the other half, that no port operation returns the token once the call is terminal, which F347 to F354 did not pin.
+- A token that outlives its call could only come from an ending that does not go through the step the adapters clear in. The conformance codes enumerate the ending reasons of the port; a new reason or a new terminal path needs a code of its own.
 - The Backend never learns the token's content, expiry or issuer: it is bytes with a lifetime.
 
 ## Alternatives considered

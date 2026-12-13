@@ -1,6 +1,6 @@
 # 0268. A caller is anonymous only when neither a client nor a user identified it
 
-- Status: Accepted. Confirmed by the maintainer on 2026-12-13. Amends [0203](0203-a-quota-keyed-by-who-calls-warns-where-a-listener-takes-callers-nobody-identified.md). Amended by [0278](0278-the-anonymous-key-warning-describes-the-caller-a-listener-without-client-auth-admits.md): the wording of the warning
+- Status: Accepted. Confirmed by the maintainer on 2026-12-13. Amends [0203](0203-a-quota-keyed-by-who-calls-warns-where-a-listener-takes-callers-nobody-identified.md). Amended by [0278](0278-the-anonymous-key-warning-describes-the-caller-a-listener-without-client-auth-admits.md): the wording of the warning, [0291](0291-the-consequences-of-adrs-0267-0268-0271-0273-and-0280-are-corrected-here-and-not-in-place.md)
 - Date: 2026-12-13
 
 ## Context
@@ -24,7 +24,7 @@ The `QUOTA_KEY_ANONYMOUS` warning ([ADR 0203](0203-a-quota-keyed-by-who-calls-wa
 ## Consequences
 
 - No caller identified by a user token is ever counted as anonymous; tests put the anonymous, client-only, user-only and client-and-user callers side by side so that none can cover for another.
-- Admission today refuses a call that carries neither a client token nor a user token on a listener that requires no client auth (`UserTokenRequired`), and every other listener identifies a client, so no call reaches the quota stage as anonymous yet. The rule is built, tested at the quota and at identification, and waits for a path that admits such a caller.
+- Admission today refuses a call that carries neither a client token nor a user token on a listener that requires no client auth (`UserTokenRequired`), and every other listener identifies a client, so no call reaches the quota stage as anonymous yet. The rule is built, tested at the quota and at identification, and waits for a path that admits such a caller. The maintainer should confirm that this narrowing of decision 3 is what was meant.
 - The warning wording changes for every `config check` and push that raised it before.
 
 ## Alternatives considered

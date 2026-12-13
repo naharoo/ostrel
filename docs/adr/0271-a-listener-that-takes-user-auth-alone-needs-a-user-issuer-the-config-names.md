@@ -1,6 +1,6 @@
 # 0271. A listener that takes user auth alone needs a user issuer the config names
 
-- Status: Accepted. Amended by [0274](0274-a-dev-node-validates-its-config-as-one-that-reads-user-tokens-unverified.md): a dev node is not asked for a user issuer. Amends [0261](0261-a-listener-that-takes-no-client-auth-and-no-user-auth-is-a-structural-violation.md)
+- Status: Accepted. Amended by [0274](0274-a-dev-node-validates-its-config-as-one-that-reads-user-tokens-unverified.md): a dev node is not asked for a user issuer. Amends [0261](0261-a-listener-that-takes-no-client-auth-and-no-user-auth-is-a-structural-violation.md), [0291](0291-the-consequences-of-adrs-0267-0268-0271-0273-and-0280-are-corrected-here-and-not-in-place.md)
 - Date: 2026-12-13
 
 ## Context
@@ -14,5 +14,5 @@
 ## Consequences
 
 - Every config with a listener that takes user auth alone names at least one user issuer; `config check` and the node's startup agree, as they do for 0261 and 0201.
-- A dev node keeps the listeners of its settings file and replaces `auth.user` with none, so the rule would have refused a file that started before it; [0274](0274-a-dev-node-validates-its-config-as-one-that-reads-user-tokens-unverified.md) says a dev node reads user tokens unverified and is not asked for an issuer.
+- A dev node ignores `auth.user` and builds its own listener, so the rule does not touch it.
 - The message says the config "does not have" the section, which is slightly off for a section that is present with an empty `issuers` list; the key says where to look, and the case is rare.
