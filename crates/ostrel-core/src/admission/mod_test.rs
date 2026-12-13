@@ -5344,3 +5344,80 @@ async fn two_users_of_one_client_claiming_one_key_do_not_share_a_dedup_record() 
     assert_ne!(hashes[0], hashes[1], "the dedup scopes differ");
     assert!(hashes.iter().all(Option::is_some), "each call claims a key");
 }
+
+// The user token an op forwards.
+
+fn forwarding_fixture(op: &str, user_token: Option<&str>) -> impl Future<Output = Fixture> {
+    let user_token = user_token.map(str::to_owned);
+    async move {
+        let mut fixture = keyed_fixture(op, stamped()).await;
+        fixture.user_auth = crate::test_support::user_auth();
+        fixture.request.user_token = user_token;
+        fixture
+    }
+}
+
+#[tokio::test]
+async fn an_op_that_forwards_the_token_stores_the_callers_user_token_beside_the_record_and_not_in_it()
+ {
+    let token = access_token("orders-app", system_time(start()));
+    let fixture = forwarding_fixture("Forwarding", Some(&token)).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let call = stored_call(&fixture);
+    assert_eq!(
+        call.forwarded_token,
+        Some(ostrel_backend::types::ForwardedToken::new(
+            bytes::Bytes::from(token.clone().into_bytes())
+        )),
+        "the raw token the caller presented"
+    );
+    assert_eq!(
+        forwarded(&call).token,
+        Vec::<u8>::new(),
+        "the forward blob carries no token"
+    );
+    let record = prost::Message::encode_to_vec(&call.record);
+    assert!(
+        !record
+            .windows(token.len())
+            .any(|window| window == token.as_bytes()),
+        "no part of the call record holds the token"
+    );
+    assert!(
+        call.record
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.forward_token),
+        "the snapshot says the op forwards it"
+    );
+}
+
+#[tokio::test]
+async fn an_op_that_does_not_forward_the_token_stores_none() {
+    let token = access_token("orders-app", system_time(start()));
+    let fixture = forwarding_fixture("Plain", Some(&token)).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(stored_call(&fixture).forwarded_token, None);
+}
+
+#[tokio::test]
+async fn an_op_that_forwards_the_token_of_a_call_with_no_user_stores_none() {
+    let fixture = forwarding_fixture("Forwarding", None).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(stored_call(&fixture).forwarded_token, None);
+}
