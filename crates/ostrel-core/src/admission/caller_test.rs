@@ -14,7 +14,7 @@ use ostrel_config::{CelExpression, ListenerConfig, TenancyConfig};
 use super::*;
 use crate::admission::CallerAuth;
 use crate::test_support::{
-    LOCAL_START_MICROS, access_token, authz_defaults, cel_compiler, client_auth, fetching,
+    LOCAL_START_MICROS, access_token, logging, authz_defaults, cel_compiler, client_auth, fetching,
     listener, no_user_auth, open_client_auth, system_time, tenant_expression, test_key_set,
     unreachable_keys, user_auth, user_auth_of, user_issuer,
 };
@@ -756,6 +756,99 @@ async fn a_user_token_whose_issuer_keys_cannot_be_fetched_is_refused() {
         )))
     );
     assert_eq!(fetches.load(Ordering::SeqCst), 1);
+}
+
+// The node's log says why a user token was refused; the caller's detail never does.
+
+const TRUSTED_ISSUER: &str = "https://ostrel.internal.acme.com";
+
+fn forged(token: &str) -> String {
+    let (signing_input, _signature) = token.rsplit_once('.').unwrap();
+    format!("{signing_input}.{}", "A".repeat(86))
+}
+
+fn users_whose_keys_are_down() -> Arc<UserAuth> {
+    user_auth_of(vec![(
+        user_issuer(),
+        fetching(Err(unreachable_keys()), Arc::default()),
+    )])
+}
+
+/// The line the node logged for the user token refused, and what the caller is told.
+async fn refusal_logged(
+    user_token: &str,
+    users: Arc<UserAuth>,
+    now: SystemTime,
+) -> (String, String) {
+    let (logs, _logger) = logging();
+    let refused = refused_user_token(user_token, users, now).await;
+    let Err(rejection) = refused else {
+        panic!("the user token was admitted: {refused:?}");
+    };
+    let line = logs
+        .line_with("the user token was refused")
+        .expect("the refusal of a user token is logged");
+    (line, rejection.to_string())
+}
+
+#[tokio::test]
+async fn the_reason_a_user_token_was_refused_is_logged_with_its_issuer_and_the_caller_is_told_none_of_it() {
+    let valid = token("billing-app");
+    let expired = (&valid, user_auth(), now() + Duration::from_hours(2));
+    let unknown_issuer = (&valid, no_user_auth(), now());
+    let signature = (&forged(&valid), user_auth(), now());
+    let keys_down = (&valid, users_whose_keys_are_down(), now());
+    let refusals = [
+        (
+            expired,
+            IssuedTokenError::Claims(ClaimError::Expired),
+            Some(TRUSTED_ISSUER),
+            "INFO",
+        ),
+        (
+            unknown_issuer,
+            IssuedTokenError::UnknownIssuer {
+                issuer: TRUSTED_ISSUER.to_owned(),
+            },
+            None,
+            "INFO",
+        ),
+        (
+            signature,
+            IssuedTokenError::Jws(JwsError::Signature(SignatureError::Invalid)),
+            Some(TRUSTED_ISSUER),
+            "INFO",
+        ),
+        (
+            keys_down,
+            IssuedTokenError::Keys(JwksCacheError::Fetch(unreachable_keys())),
+            Some(TRUSTED_ISSUER),
+            "WARN",
+        ),
+    ];
+
+    let mut told = Vec::new();
+    for ((offered, users, at), reason, trusted, level) in refusals {
+        let (line, detail) = refusal_logged(offered, users, at).await;
+
+        assert!(line.contains(&format!("reason={reason}")), "{reason}: {line}");
+        assert!(line.contains(level), "{reason}: {line}");
+        if let Some(issuer) = trusted {
+            assert!(
+                line.contains(&format!("issuer={issuer}")),
+                "{reason}: {line}"
+            );
+        }
+        for part in offered.split('.') {
+            assert!(!line.contains(part), "the log line carries a part of the token: {line}");
+        }
+        told.push(detail);
+    }
+    assert_eq!(
+        told,
+        vec!["the user token is not valid"; 4],
+        "the caller is told the same of every refusal"
+    );
 }
 
 // The key-set cache of an issuer.
