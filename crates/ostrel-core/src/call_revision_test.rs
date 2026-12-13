@@ -6,9 +6,7 @@ use prost_reflect::{DescriptorPool, DynamicMessage, Value};
 
 use super::*;
 use crate::test_backend::FailingMethod;
-use crate::test_support::{
-    CREATE, CallFixture, ORDERS_CONTRACT, op, orders_revision,
-};
+use crate::test_support::{CREATE, CallFixture, ORDERS_CONTRACT, op, orders_revision};
 
 /// The contract as its latest revision has it: `Order` has no `legacy` field and `Create` is not deprecated.
 fn the_latest_contract() -> String {
