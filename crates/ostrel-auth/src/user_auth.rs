@@ -174,8 +174,9 @@ impl UserAuth {
     }
 }
 
-/// Says at the node why a user token was refused: the cause, and the configured issuer the token names where the
-/// node trusts it. The cause may quote a value the token chose (its `iss`, its `alg`, its `kid`), shown by
+/// Says at the node why a user token was refused, at most once in [`REFUSAL_LOG_INTERVAL`] for each kind of
+/// refusal, with how many it left unsaid: the cause, and the configured issuer the token names where the node
+/// trusts it. The cause may quote a value the token chose (its `iss`, its `alg`, its `kid`), shown by
 /// [`Untrusted`] escaped and cut; nothing else of the token is logged. The caller is told none of it.
 fn log_refusal(
     issuers: &TokenIssuers,
@@ -183,15 +184,18 @@ fn log_refusal(
     error: &IssuedTokenError,
     refusals: &RefusalLog,
 ) {
-    let _ = refusals;
-    let issuer = issuers.trusted_issuer_of(token).unwrap_or("none trusted");
-    if matches!(
+    let keys_unavailable = matches!(
         error,
         IssuedTokenError::Keys(JwksCacheError::Fetch(_) | JwksCacheError::KeysUnavailable)
-    ) {
-        tracing::warn!(%issuer, reason = %error, "the user token was refused: the keys of its issuer are unavailable");
+    );
+    let Some(refusals_not_said) = refusals.due(usize::from(keys_unavailable)) else {
+        return;
+    };
+    let issuer = issuers.trusted_issuer_of(token).unwrap_or("none trusted");
+    if keys_unavailable {
+        tracing::warn!(%issuer, reason = %error, refusals_not_said, "the user token was refused: the keys of its issuer are unavailable");
     } else {
-        tracing::info!(%issuer, reason = %error, "the user token was refused");
+        tracing::info!(%issuer, reason = %error, refusals_not_said, "the user token was refused");
     }
 }
 

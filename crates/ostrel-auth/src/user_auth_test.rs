@@ -434,7 +434,7 @@ async fn the_refusal_that_follows_the_interval_is_said_with_how_many_were_left_u
 
     let lines = said.0.lock().unwrap().clone();
     assert_eq!(lines.len(), 3, "{lines:?}");
-    assert!(!lines[0].contains("not said"), "{lines:?}");
+    assert!(lines[0].contains("[not said: 0]"), "{lines:?}");
     assert!(lines[1].contains("[not said: 2]"), "{lines:?}");
     assert!(lines[2].contains("[not said: 0]"), "{lines:?}");
 }
