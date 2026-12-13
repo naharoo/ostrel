@@ -21,9 +21,13 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// The burst of the token endpoint's limits in the config of a dev node.
 const TOKEN_BURST: usize = 40;
 
+/// Well past the 15 minutes a token of a dev node lives and the skew its expiry is read with.
+const PAST_TOKEN_EXPIRY: Duration = Duration::from_secs(60 * 60);
+
 const HTTP_LISTENER: &str = "dev-http";
 
 struct Running {
+    clock: Arc<ManualClock>,
     ports: BoundPorts,
     stop: oneshot::Sender<()>,
     node: std::thread::JoinHandle<Result<(), StartupAbort>>,
@@ -32,7 +36,7 @@ struct Running {
 impl Running {
     async fn start() -> Result<Self, Box<dyn Error>> {
         let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
-        let (embedding, bound) = Embedding::on(clock);
+        let (embedding, bound) = Embedding::on(Arc::clone(&clock) as Arc<dyn ostrel_backend::Clock>);
         let (stop, stopped) = oneshot::channel::<()>();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -46,7 +50,12 @@ impl Running {
         let ports = tokio::time::timeout(PATIENCE, bound)
             .await
             .map_err(|_stalled| "the node did not report its ports in time")??;
-        Ok(Self { ports, stop, node })
+        Ok(Self {
+            clock,
+            ports,
+            stop,
+            node,
+        })
     }
 
     async fn stop(self) -> Done {
@@ -175,5 +184,37 @@ async fn the_token_budget_a_source_spends_on_the_grpc_listener_is_spent_on_the_h
     let refused = token_request(node.http()?).await?;
 
     assert_eq!(refused.status().as_u16(), 429);
+    node.stop().await
+}
+
+/// The call a client token is judged on, which no op exists for: a token the node accepts is answered 404 as an
+/// unknown op, and one it refuses is answered 401.
+async fn call_unknown_op(address: SocketAddr, token: &str) -> Result<u16, Box<dyn Error>> {
+    Ok(reqwest::Client::new()
+        .post(format!(
+            "http://{address}/v1/ops/acme.nothing.v1.Nothing/Call"
+        ))
+        .bearer_auth(token)
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await?
+        .status()
+        .as_u16())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_token_is_judged_by_the_clock_of_the_node_on_the_http_listener() -> Done {
+    let node = Running::start().await?;
+    let address = node.http()?;
+    let token = token_request(address).await?.json::<serde_json::Value>().await?["access_token"]
+        .as_str()
+        .ok_or("the token endpoint issued no access token")?
+        .to_owned();
+    assert_eq!(call_unknown_op(address, &token).await?, 404);
+
+    node.clock.advance(PAST_TOKEN_EXPIRY)?;
+
+    assert_eq!(call_unknown_op(address, &token).await?, 401);
     node.stop().await
 }
