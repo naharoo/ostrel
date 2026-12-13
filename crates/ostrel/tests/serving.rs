@@ -1121,3 +1121,110 @@ async fn the_control_and_ops_ports_advertise_one_hundred_concurrent_streams_what
     assert_eq!(probed?, (Some(7), Some(100), Some(100)));
     Ok(())
 }
+
+fn certificate_files(name: &str) -> Result<(PathBuf, PathBuf, String), Box<dyn Error>> {
+    let issued = rcgen::generate_simple_self_signed(vec![name.to_owned()])?;
+    let id = uuid::Uuid::now_v7();
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let cert = tmp.join(format!("serving-{id}-cert.pem"));
+    let key = tmp.join(format!("serving-{id}-key.pem"));
+    std::fs::write(&cert, issued.cert.pem())?;
+    std::fs::write(&key, issued.signing_key.serialize_pem())?;
+    Ok((cert, key, issued.cert.pem()))
+}
+
+fn with_tls_on_the_first_listener(yaml: &str, cert: &Path, key: &Path) -> String {
+    yaml.replacen(
+        "    kind: grpc\n    bind: 127.0.0.1:0\n",
+        &format!(
+            "    kind: grpc\n    bind: 127.0.0.1:0\n    tls:\n      cert_file: {}\n      key_file: {}\n",
+            cert.display(),
+            key.display()
+        ),
+        1,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_listener_names_tls_files_it_cannot_load_refuses_to_start_naming_the_key() -> Ok {
+    let (cert, _key, _pem) = certificate_files("ostrel.test")?;
+    let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-such-key.pem");
+    let yaml = with_tls_on_the_first_listener(&config(), &cert, &missing);
+    let path = config_file("serving-bad-tls", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+
+    let aborted = Box::pin(serve(&cli, &secrets, std::future::pending())).await;
+
+    assert!(
+        matches!(aborted, Err(StartupAbort::Tls(_))),
+        "a listener that cannot load its TLS material is no start"
+    );
+    assert_eq!(
+        aborted.err().map(|abort| abort.to_string()),
+        Some(format!(
+            "listeners[0].tls.key_file: cannot read `{}`: entity not found",
+            missing.display()
+        ))
+    );
+    Ok(())
+}
+
+/// Everything the node at `address` sends to a client that opens a plaintext HTTP/2 connection, until it
+/// ends the connection.
+async fn sent_to_a_plaintext_http2_client(
+    address: &str,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let mut client = tokio::net::TcpStream::connect(address).await?;
+    client.write_all(H2_PREFACE).await?;
+    client
+        .write_all(&[0, 0, 0, FRAME_SETTINGS, 0, 0, 0, 0, 0])
+        .await?;
+    let mut received = Vec::new();
+    tokio::time::timeout(FAILURE_BOUND, client.read_to_end(&mut received))
+        .await
+        .map_err(|_elapsed| "the node never ended the connection of a client that spoke no TLS")??;
+    Ok(received)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_serves_tls_on_the_listener_that_names_it_and_plaintext_on_the_one_that_does_not() -> Ok {
+    let (cert, key, _pem) = certificate_files("ostrel.test")?;
+    let yaml = with_tls_on_the_first_listener(
+        &config_with_second_listener("127.0.0.1:0"),
+        &cert,
+        &key,
+    );
+    let path = config_file("serving-tls-and-plain", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        let bound = addresses_of(&logs.lines(), BOUND);
+        let with_tls = bound.get(2).ok_or("no first listener")?;
+        let without = bound.get(3).ok_or("no second listener")?;
+        let secured = sent_to_a_plaintext_http2_client(with_tls).await;
+        let plain = advertised_streams(without).await;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((secured?, plain?))
+    };
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+    served?;
+
+    let (secured, plain) = probed?;
+    assert!(
+        secured.get(3) != Some(&FRAME_SETTINGS),
+        "the listener with TLS answered a plaintext client with HTTP/2: {secured:?}"
+    );
+    assert_eq!(plain, Some(1000), "the listener without TLS serves plaintext");
+    Ok(())
+}
