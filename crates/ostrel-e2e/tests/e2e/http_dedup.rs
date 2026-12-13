@@ -97,25 +97,26 @@ async fn over_http_and_read(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_duplicate_over_http_in_json_and_in_protobuf_attaches_to_the_call_a_grpc_caller_opened_and_a_different_request_does_not()
 -> Test {
-    let cluster = cluster_of_forms(&Web::of_clients())
-    .await?;
+    let cluster = cluster_of_forms(&Web::of_clients()).await?;
     let mut responder = HoldingResponder::serving(&cluster, &SERVED_OPS, 4).await?;
     let url = web_url(&cluster)?;
     let token = client_token(&cluster).await?;
     let grpc = cluster.raw_client(0).await?;
 
-    let (mut original, call_id, attached) = over_grpc(
-        &grpc,
-        header_of(booking("b-1").encode_to_vec(), KEY),
-    )
-    .await?;
+    let (mut original, call_id, attached) =
+        over_grpc(&grpc, header_of(booking("b-1").encode_to_vec(), KEY)).await?;
     let invocation = responder.invocation().await?;
     let as_json = over_http(&url, &token, JSON, booking_json("b-1").into_bytes(), KEY).await?;
-    let as_protobuf = over_http(&url, &token, PROTOBUF, booking("b-1").encode_to_vec(), KEY).await?;
+    let as_protobuf =
+        over_http(&url, &token, PROTOBUF, booking("b-1").encode_to_vec(), KEY).await?;
     let different = over_http(&url, &token, JSON, booking_json("b-2").into_bytes(), KEY).await?;
     let before_the_result = responder.frames_so_far().await?;
     responder
-        .confirm(invocation.r#ref.as_ref().ok_or("no attempt")?, "b-1", "booked")
+        .confirm(
+            invocation.r#ref.as_ref().ok_or("no attempt")?,
+            "b-1",
+            "booked",
+        )
         .await?;
     let done = final_of(&mut original).await?;
     let cached = over_http_and_read(&url, &token, booking_json("b-1").into_bytes(), KEY).await?;
@@ -223,13 +224,16 @@ struct Spelling {
     name: &'static str,
     binary: pb::Booking,
     json: String,
+    /// A JSON request that differs from the first only in the value of the field the spelling is about.
+    other: String,
 }
 
-fn spelled(name: &'static str, binary: pb::Booking, json: &str) -> Spelling {
+fn spelled(name: &'static str, binary: pb::Booking, json: &str, other: &str) -> Spelling {
     Spelling {
         name,
         binary,
         json: json.to_owned(),
+        other: other.to_owned(),
     }
 }
 
@@ -245,41 +249,69 @@ fn the_spellings() -> Vec<Spelling> {
     vec![
         spelled(
             "a double that has no short binary form",
-            pb::Booking { amount: 0.1, ..plain() },
+            pb::Booking {
+                amount: 0.1,
+                ..plain()
+            },
             r#"{"bookingId":"b-1","amount":0.1}"#,
+            r#"{"bookingId":"b-1","amount":0.2}"#,
         ),
         spelled(
             "a double too large for an integer",
-            pb::Booking { amount: 1e300, ..plain() },
+            pb::Booking {
+                amount: 1e300,
+                ..plain()
+            },
             r#"{"bookingId":"b-1","amount":1e300}"#,
+            r#"{"bookingId":"b-1","amount":2e300}"#,
         ),
         spelled(
             "negative zero",
-            pb::Booking { amount: -0.0, ..plain() },
+            pb::Booking {
+                amount: -0.0,
+                ..plain()
+            },
             r#"{"bookingId":"b-1","amount":-0.0}"#,
+            r#"{"bookingId":"b-1","amount":1.5}"#,
         ),
         spelled(
             "not a number",
-            pb::Booking { amount: f64::NAN, ..plain() },
+            pb::Booking {
+                amount: f64::NAN,
+                ..plain()
+            },
             r#"{"bookingId":"b-1","amount":"NaN"}"#,
-        ),
-        spelled(
-            "infinity",
-            pb::Booking { amount: f64::INFINITY, ..plain() },
             r#"{"bookingId":"b-1","amount":"Infinity"}"#,
         ),
         spelled(
+            "infinity",
+            pb::Booking {
+                amount: f64::INFINITY,
+                ..plain()
+            },
+            r#"{"bookingId":"b-1","amount":"Infinity"}"#,
+            r#"{"bookingId":"b-1","amount":"-Infinity"}"#,
+        ),
+        spelled(
             "a Timestamp with a fraction",
-            pb::Booking { at: Some(timestamp(500_000_000)), ..plain() },
+            pb::Booking {
+                at: Some(timestamp(500_000_000)),
+                ..plain()
+            },
             r#"{"bookingId":"b-1","at":"2026-01-02T03:04:05.500Z"}"#,
+            r#"{"bookingId":"b-1","at":"2026-01-02T03:04:05.250Z"}"#,
         ),
         spelled(
             "a negative Duration with a fraction",
             pb::Booking {
-                hold: Some(prost_types::Duration { seconds: -1, nanos: -500_000_000 }),
+                hold: Some(prost_types::Duration {
+                    seconds: -1,
+                    nanos: -500_000_000,
+                }),
                 ..plain()
             },
             r#"{"bookingId":"b-1","hold":"-1.5s"}"#,
+            r#"{"bookingId":"b-1","hold":"-2.5s"}"#,
         ),
         spelled(
             "an Any that holds a Timestamp",
@@ -291,11 +323,13 @@ fn the_spellings() -> Vec<Spelling> {
                 ..plain()
             },
             r#"{"bookingId":"b-1","extra":{"@type":"type.googleapis.com/google.protobuf.Timestamp","value":"2026-01-02T03:04:05Z"}}"#,
+            r#"{"bookingId":"b-1","extra":{"@type":"type.googleapis.com/google.protobuf.Timestamp","value":"2026-01-02T03:04:06Z"}}"#,
         ),
         spelled(
             "fields written with their defaults",
             plain(),
             r#"{"bookingId":"b-1","amount":0,"blob":""}"#,
+            r#"{"bookingId":"b-1","amount":1}"#,
         ),
     ]
 }
@@ -303,7 +337,8 @@ fn the_spellings() -> Vec<Spelling> {
 /// The mutation that fails it: the JSON form of a Timestamp is transcoded to a different message than the
 /// binary form carries, so the duplicate is an `IDEMPOTENCY_CONFLICT`.
 #[tokio::test(flavor = "multi_thread")]
-async fn every_spelling_of_a_request_in_json_hashes_as_its_binary_form_so_the_duplicate_attaches() -> Test {
+async fn every_spelling_of_a_request_in_json_hashes_as_its_binary_form_so_the_duplicate_attaches()
+-> Test {
     let cluster = cluster_of_forms(&Web::of_clients()).await?;
     let _responder = HoldingResponder::serving(&cluster, &SERVED_OPS, 1).await?;
     let url = web_url(&cluster)?;
@@ -321,9 +356,20 @@ async fn every_spelling_of_a_request_in_json_hashes_as_its_binary_form_so_the_du
         if (duplicate.status, duplicate.call_id().ok()) != (202, Some(call_id.as_str())) {
             diverged.push(format!("{}: {duplicate:?}", spelling.name));
         }
+        let other = over_http(&url, &token, JSON, spelling.other.into_bytes(), &key).await?;
+        if other.status != 409 {
+            diverged.push(format!(
+                "{} is not told from another value: {other:?}",
+                spelling.name
+            ));
+        }
     }
 
-    assert!(diverged.is_empty(), "the JSON form of a request hashes as another request than its binary form:\n{}", diverged.join("\n"));
+    assert!(
+        diverged.is_empty(),
+        "the JSON form of a request hashes as another request than its binary form:\n{}",
+        diverged.join("\n")
+    );
     Ok(())
 }
 

@@ -9,8 +9,8 @@ use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::raw_client::RawClient;
 use ostrel_proto::ostrel::gateway::v1::{
-    AppError, AttemptRef, Invocation, Register, Result as WireResult, SessionClientFrame, result as wire_result,
-    session_client_frame, session_server_frame,
+    AppError, AttemptRef, Invocation, Register, Result as WireResult, SessionClientFrame,
+    result as wire_result, session_client_frame, session_server_frame,
 };
 use ostrel_testkit::forms_contract::{self, Bookings, pb};
 use prost::Message as _;
@@ -97,13 +97,11 @@ impl<'a> Web<'a> {
 }
 
 fn http_listener(web: &Web<'_>) -> String {
-    let limit = web
-        .body_limit
-        .map_or_else(String::new, |limit| format!("\n      max_body_bytes: {limit}"));
+    let limit = web.body_limit.map_or_else(String::new, |limit| {
+        format!("\n      max_body_bytes: {limit}")
+    });
     let cors = if web.cors {
-        format!(
-            "\n      cors:\n        allowed_origins: [\"{SITE}\"]\n        max_age: 10m"
-        )
+        format!("\n      cors:\n        allowed_origins: [\"{SITE}\"]\n        max_age: 10m")
     } else {
         String::new()
     };
@@ -195,7 +193,8 @@ impl HoldingResponder {
         credits: u32,
     ) -> Result<Self, Box<dyn Error>> {
         let mut session = open(&cluster.raw_client(0).await?).await?;
-        let Answer::Registered(registered) = register(&mut session, forms_registration(ops)).await?
+        let Answer::Registered(registered) =
+            register(&mut session, forms_registration(ops)).await?
         else {
             return Err("the registration of the forms Responder was refused".into());
         };
@@ -210,7 +209,9 @@ impl HoldingResponder {
                 session_server_frame::Frame::Invocation(invocation) => return Ok(invocation),
                 session_server_frame::Frame::ResultAck(_) => {}
                 other => {
-                    return Err(format!("the session was handed {other:?}, not an invocation").into());
+                    return Err(
+                        format!("the session was handed {other:?}, not an invocation").into(),
+                    );
                 }
             }
         }
@@ -348,7 +349,10 @@ impl Request {
     }
 
     pub(crate) fn body(mut self, content_type: &str, body: Vec<u8>) -> Self {
-        self.builder = self.builder.header(header::CONTENT_TYPE, content_type).body(body);
+        self.builder = self
+            .builder
+            .header(header::CONTENT_TYPE, content_type)
+            .body(body);
         self
     }
 

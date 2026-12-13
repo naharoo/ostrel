@@ -16,7 +16,11 @@ use crate::support::{Test, accepted_call_id};
 
 const UNKNOWN_OP: &str = "acme.forms.v1.Bookings/Missing";
 
-async fn post_to(url: &str, token: &str, op: &str) -> Result<HttpAnswer, Box<dyn std::error::Error>> {
+async fn post_to(
+    url: &str,
+    token: &str,
+    op: &str,
+) -> Result<HttpAnswer, Box<dyn std::error::Error>> {
     Request::post(&format!("{url}/v1/ops/{op}"))
         .bearer(token)
         .body(JSON, booking_json("b-1").into_bytes())
@@ -83,7 +87,10 @@ async fn an_op_the_http_listener_does_not_expose_is_not_found_as_an_op_nobody_ha
         ),
         (Some("REJECTED"), Some("NOT_FOUND"))
     );
-    assert_eq!(unexposed.header("content-type"), Some("application/problem+json"));
+    assert_eq!(
+        unexposed.header("content-type"),
+        Some("application/problem+json")
+    );
     assert_eq!(invocation.op, Bookings::AUDIT);
     assert_eq!(
         resource.status, 404,
