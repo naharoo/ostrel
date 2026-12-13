@@ -18,10 +18,17 @@ pub enum DocumentRefused {
     Telling(#[from] TellingRefused),
 }
 
-/// Whether a status of a call can only be read with the revision its call ran under: every one that names an
-/// op, which is where its deprecation is told as well.
-pub fn needs_telling(status: &CallStatus) -> bool {
-    !status.op.is_empty()
+/// Whether the JSON document of a status holds something only the revision its call ran under can tell: the
+/// result of a call that ended `OK`, a declared error, or the same of a branch. A status that holds none is a
+/// document whatever the revision, which at most tells whether the op is deprecated.
+pub fn document_needs_telling(status: &CallStatus) -> bool {
+    let told = |outcome: &Outcome| outcome.code() == OutcomeCode::Ok || outcome.app_error.is_some();
+    status.outcome.as_ref().is_some_and(|outcome| {
+        told(outcome) && (outcome.app_error.is_some() || status.state() == CallState::Completed)
+    }) || status
+        .branches
+        .iter()
+        .any(|branch| branch.outcome.as_ref().is_some_and(told))
 }
 
 /// The document of a call's status. The payload is never in it: the result of a call that ended `OK` is,

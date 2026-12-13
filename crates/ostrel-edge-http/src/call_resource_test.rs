@@ -55,8 +55,6 @@ fn the_node() -> Node {
     Node::default()
 }
 
-// ---------------------------------------------------------------- GET /v1/calls/{id}
-
 #[tokio::test]
 async fn a_completed_call_is_told_with_its_result_in_the_revision_of_its_record() {
     let call_id = CallId::generate();
@@ -246,27 +244,24 @@ async fn a_call_the_node_cannot_read_is_internal() {
 }
 
 #[tokio::test]
-async fn a_call_whose_revision_the_node_cannot_read_is_internal_and_never_a_status_without_its_result()
+async fn a_result_the_revision_of_its_call_cannot_tell_is_internal_and_never_a_status_without_its_result()
  {
-    for lookup in [
-        running(CallState::Running),
-        lookup_of(finished(OutcomeCode::Ok, b"abc")),
-    ] {
-        let log = Log::default();
-        let mut calls = unused_calls();
-        calls.look_up = looking_up(vec![Ok(lookup)], &log);
-        let rig = rig(&the_node(), calls, unreadable());
+    let mut calls = unused_calls();
+    calls.look_up = looking_up(
+        vec![Ok(lookup_of(finished(OutcomeCode::Ok, b"abc")))],
+        &Log::default(),
+    );
+    let rig = rig(&the_node(), calls, unreadable());
 
-        let response = rig
-            .call(Method::GET, &call_path(CallId::generate()), &[], b"")
-            .await;
+    let response = rig
+        .call(Method::GET, &call_path(CallId::generate()), &[], b"")
+        .await;
 
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(
-            header(&response, "ostrel-outcome"),
-            Some("INTERNAL".to_owned())
-        );
-    }
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        header(&response, "ostrel-outcome"),
+        Some("INTERNAL".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -317,8 +312,6 @@ async fn a_status_cannot_be_read_as_an_event_stream() {
 
     assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
 }
-
-// ---------------------------------------------------------------- Prefer: wait
 
 #[tokio::test]
 async fn a_wait_ends_with_the_call_when_its_state_changes_and_says_what_wait_it_applied() {
@@ -610,8 +603,6 @@ async fn a_call_that_turns_unknown_while_waited_on_is_404() {
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
-// ---------------------------------------------------------------- cancel by id
-
 fn standing_answer(state: CallState) -> CancelAnswer {
     CancelAnswer::Status(running(state))
 }
@@ -834,8 +825,6 @@ async fn a_cancel_that_names_no_call_or_a_reason_that_is_not_one_asks_the_node_n
         );
     }
 }
-
-// ---------------------------------------------------------------- cancel by key
 
 #[tokio::test]
 async fn a_cancel_by_key_names_the_call_by_the_key_of_the_party_s_own_scope() {

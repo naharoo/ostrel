@@ -22,7 +22,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use prost::Message as _;
 use serde_json::{Map, Value};
 
-use crate::call_document::{call_document, needs_telling};
+use crate::call_document::{call_document, document_needs_telling};
 use crate::edge::{ResourceRequest, refusal};
 use crate::http_calls::{HttpCalls, TellingOf};
 use crate::negotiation::{ResponseForm, response_form};
@@ -238,16 +238,20 @@ impl HttpCalls {
             }
             Err(CallStatusRefused::Internal) => return internal(call_id, None),
         };
-        let telling = if needs_telling(&status) {
+        let must_tell = form == ResponseForm::Json && document_needs_telling(&status);
+        let telling = if status.op.is_empty() {
+            None
+        } else {
             match (self.telling)(TellingOf::Call(call_id)).await {
                 Ok(telling) => Some(telling),
                 Err(unread) => {
                     tracing::warn!(%call_id, reason = %unread, "the revision a call ran under cannot be read");
-                    return internal(call_id, status.outcome.as_ref());
+                    if must_tell {
+                        return internal(call_id, status.outcome.as_ref());
+                    }
+                    None
                 }
             }
-        } else {
-            None
         };
         let (content_type, body) = match form {
             ResponseForm::Json => match call_document(&status, telling.as_ref()) {

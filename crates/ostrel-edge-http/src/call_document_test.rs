@@ -243,16 +243,44 @@ fn a_status_that_needs_a_telling_and_has_none_is_refused_as_unread() {
 }
 
 #[test]
-fn a_telling_is_needed_by_every_status_that_names_an_op() {
-    assert!(needs_telling(&completed(outcome(OutcomeCode::Ok), b"")));
-    assert!(needs_telling(&CallStatus {
+fn only_a_result_a_declared_error_or_a_branch_of_either_needs_a_telling() {
+    let mut declared = outcome(OutcomeCode::AppError);
+    declared.app_error = Some(AppError {
+        r#type: "acme.orders.v1.OutOfStock".to_owned(),
+        ..AppError::default()
+    });
+    let branch = |code| BranchResult {
+        group: "eu".to_owned(),
+        outcome: Some(outcome(code)),
+        payload: Vec::new(),
+    };
+
+    assert!(document_needs_telling(&completed(
+        outcome(OutcomeCode::Ok),
+        b""
+    )));
+    assert!(document_needs_telling(&completed(declared, b"")));
+    assert!(document_needs_telling(&CallStatus {
+        branches: vec![branch(OutcomeCode::Ok)],
+        ..completed(outcome(OutcomeCode::ResponderLost), b"")
+    }));
+    assert!(!document_needs_telling(&CallStatus {
         op: "acme.orders.v1.Orders/Create".to_owned(),
         state: CallState::Running.into(),
         ..CallStatus::default()
     }));
-    assert!(!needs_telling(&CallStatus {
+    assert!(!document_needs_telling(&completed(
+        outcome(OutcomeCode::ResponderLost),
+        b""
+    )));
+    assert!(!document_needs_telling(&CallStatus {
+        outcome: Some(outcome(OutcomeCode::Ok)),
         state: CallState::Running.into(),
         ..CallStatus::default()
+    }));
+    assert!(!document_needs_telling(&CallStatus {
+        branches: vec![branch(OutcomeCode::ResponderLost)],
+        ..completed(outcome(OutcomeCode::ResponderLost), b"")
     }));
 }
 
