@@ -255,7 +255,10 @@ fn printing_the_fields_of_a_reply_shows_no_value_of_it() {
 
     assert!(!printed.contains("a-forwarded-user-token"), "{printed}");
     assert!(!printed.contains('7'), "{printed}");
-    assert!(printed.contains("Members"), "the script is named: {printed}");
+    assert!(
+        printed.contains("Members"),
+        "the script is named: {printed}"
+    );
     assert!(printed.contains("remaining: 2"), "{printed}");
 }
 

@@ -600,10 +600,7 @@ async fn the_semantic_rules_come_before_cel() {
     };
     assert_eq!(
         (errors.errors()[0].rule, errors),
-        (
-            SemanticRule::BroadcastRequiresUnary,
-            expected
-        )
+        (SemanticRule::BroadcastRequiresUnary, expected)
     );
 }
 

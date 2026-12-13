@@ -1,6 +1,6 @@
 # 0203. A quota keyed by who calls warns where a Listener takes callers nobody identified
 
-- Status: Accepted. Amended by [0268](0268-a-caller-is-anonymous-only-when-neither-a-client-nor-a-user-identified-it.md)
+- Status: Accepted. Amended by [0268](0268-a-caller-is-anonymous-only-when-neither-a-client-nor-a-user-identified-it.md) and [0269](0269-the-unencrypted-forward-token-warning-is-a-rule-of-its-own-and-the-anonymous-key-warning-reads-the-resolved-tenant.md)
 - Date: 2026-12-09
 
 ## Context
