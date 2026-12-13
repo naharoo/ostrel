@@ -2046,3 +2046,31 @@ fn the_control_port_and_the_ops_port_set_no_idle_bound() {
         None
     );
 }
+
+/// The header read timeout of hyper starts when the connection is first read, so the one bound a listener sets for
+/// the idle gap of an HTTP/1.1 connection is also the bound of its first request when it is shorter than
+/// `FIRST_REQUEST_BOUND`.
+#[tokio::test]
+async fn a_first_request_whose_header_is_incomplete_is_ended_at_the_idle_bound_when_that_is_shorter_than_the_first_request_bound()
+ {
+    let clock = manual();
+    let shorter = Duration::from_secs(5);
+    let node = Serving::start(idling_at_most(shorter), clock).await;
+    let mut slow = TcpStream::connect(node.address).await.expect("connects");
+    slow.write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n")
+        .await
+        .expect("a part of the request is sent");
+    until_a_keepalive_waits(clock, 2).await;
+
+    clock
+        .advance(shorter.checked_sub(A_MICROSECOND).expect("a bound"))
+        .expect("the clock moves");
+    assert_eq!(node.connections.open(), 1, "the place is still held");
+    clock.advance(A_MICROSECOND).expect("the clock moves");
+    tokio::time::timeout(PATIENCE, node.connections.none_open())
+        .await
+        .expect("the place is given back when the clock reaches the idle bound");
+
+    assert_eq!(ends_without_an_answer(&mut slow).await, Vec::<u8>::new());
+    node.finish().await;
+}
