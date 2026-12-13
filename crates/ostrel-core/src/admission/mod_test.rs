@@ -5492,3 +5492,60 @@ async fn two_users_of_one_client_are_counted_apart_by_a_quota_keyed_by_the_subje
         ]
     );
 }
+
+fn user_auth_whose_users_have_the_uid(uid: &str) -> Arc<ostrel_auth::user_auth::UserAuth> {
+    let mut issuer = crate::test_support::user_issuer();
+    issuer
+        .attributes
+        .insert("uid".to_owned(), ostrel_config::CelExpression::new(uid));
+    crate::test_support::user_auth_of(vec![(
+        issuer,
+        crate::test_support::fetching(Ok(crate::test_support::test_key_set()), Arc::default()),
+    )])
+}
+
+#[tokio::test]
+async fn a_user_attribute_a_value_cannot_hold_exactly_rejects_the_call_and_creates_none() {
+    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    fixture.user_auth = user_auth_whose_users_have_the_uid("9007199254740993");
+    fixture.backend.take_calls();
+
+    let outcome = refusal_of(&fixture).await;
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            detail_code: "USER_ATTRIBUTE_NOT_REPRESENTABLE".to_owned(),
+            ..rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                "the user attribute `uid` is an integer that cannot be delivered to a Responder exactly"
+            )
+        }
+    );
+    assert_eq!(fixture.backend.take_calls(), Vec::new(), "nothing is written");
+    assert_eq!(fixture.backend.admitted(), Vec::new(), "no call exists");
+}
+
+#[tokio::test]
+async fn a_user_attribute_a_value_holds_exactly_is_admitted_and_delivered() {
+    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    fixture.user_auth = user_auth_whose_users_have_the_uid("9007199254740992");
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let user = forwarded(&stored_call(&fixture))
+        .user
+        .expect("the user reaches the invocation");
+    assert_eq!(
+        user.attributes
+            .expect("attributes")
+            .fields
+            .get("uid")
+            .and_then(|value| value.kind.clone()),
+        Some(prost_types::value::Kind::NumberValue(9_007_199_254_740_992.0))
+    );
+}
