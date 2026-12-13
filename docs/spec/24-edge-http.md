@@ -96,7 +96,7 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 | `REJECTED/NOT_FOUND` | 404 |
 | `REJECTED/PAYLOAD_TOO_LARGE` | 413 |
 | `REJECTED/UNSUPPORTED` | 415 (unsupported content type; `detailCode: CONTENT_TYPE_UNSUPPORTED`) or 400 (exchange pattern not supported on HTTP; `detailCode: PATTERN_UNSUPPORTED`) |
-| `Accept` that cannot be met (also a `REQUEST_STREAM` op called without `Accept: text/event-stream`) | 406 [SD] |
+| `REJECTED/UNSUPPORTED` with `detailCode: ACCEPT_UNSUPPORTED`: an `Accept` that cannot be met, also a `REQUEST_STREAM` op called without `Accept: text/event-stream` | 406 [SD] |
 | `REJECTED/INCOMPATIBLE_CONTRACT`, `REJECTED/SDK_UNSUPPORTED` | 502 [SD] (neither is produced by a call made over HTTP) |
 | `STREAM_INTERRUPTED` | none: it reaches an HTTP caller only as the `outcome` of an SSE `final` event, since a stream is not readable through `/v1/calls` [SD] |
 | `REJECTED/POLICY_INVALID` | 503 |
@@ -112,7 +112,7 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 | `INCOMPLETE` | 502 [SD] (problem+json with a `branches` array of per-branch outcomes/results) |
 | `INTERNAL` | 500 |
 
-The detail code of a rejection decides between the rows of `REJECTED/UNSUPPORTED` ([ADR 0296](../adr/0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md), [ADR 0299](../adr/0299-stream-interrupted-reaches-an-http-caller-only-as-an-sse-final-event.md)).
+The detail code of a rejection decides between the rows of `REJECTED/UNSUPPORTED` ([ADR 0296](../adr/0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md)).
 
 Error bodies are RFC 9457 `application/problem+json`:
 

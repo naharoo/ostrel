@@ -17,3 +17,6 @@ pub const PATTERN_UNSUPPORTED: &str = "PATTERN_UNSUPPORTED";
 
 /// A request body arrived in a content type the listener does not read.
 pub const CONTENT_TYPE_UNSUPPORTED: &str = "CONTENT_TYPE_UNSUPPORTED";
+
+/// A request asked for a response media type the listener cannot produce.
+pub const ACCEPT_UNSUPPORTED: &str = "ACCEPT_UNSUPPORTED";
