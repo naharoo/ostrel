@@ -49,7 +49,9 @@ fn no_user_has_an_empty_key_and_no_identity() {
 
 #[test]
 fn an_identity_names_the_subject_and_carries_every_attribute() {
-    let identity = user_identity(&user()).expect("the user is representable").expect("a user has an identity");
+    let identity = user_identity(&user())
+        .expect("the user is representable")
+        .expect("a user has an identity");
 
     assert_eq!(identity.id, "alice");
     let mut fields: Vec<(String, Value)> = identity

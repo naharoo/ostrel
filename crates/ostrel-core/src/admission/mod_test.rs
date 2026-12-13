@@ -5497,7 +5497,7 @@ fn user_auth_whose_users_have_the_uid(uid: &str) -> Arc<ostrel_auth::user_auth::
     let mut issuer = crate::test_support::user_issuer();
     issuer
         .attributes
-        .insert("uid".to_owned(), ostrel_config::CelExpression::new(uid));
+        .insert("uid".to_owned(), CelExpression::new(uid));
     crate::test_support::user_auth_of(vec![(
         issuer,
         crate::test_support::fetching(Ok(crate::test_support::test_key_set()), Arc::default()),
@@ -5523,7 +5523,11 @@ async fn a_user_attribute_a_value_cannot_hold_exactly_rejects_the_call_and_creat
             )
         }
     );
-    assert_eq!(fixture.backend.take_calls(), Vec::new(), "nothing is written");
+    assert_eq!(
+        fixture.backend.take_calls(),
+        Vec::new(),
+        "nothing is written"
+    );
     assert_eq!(fixture.backend.admitted(), Vec::new(), "no call exists");
 }
 
@@ -5546,6 +5550,8 @@ async fn a_user_attribute_a_value_holds_exactly_is_admitted_and_delivered() {
             .fields
             .get("uid")
             .and_then(|value| value.kind.clone()),
-        Some(prost_types::value::Kind::NumberValue(9_007_199_254_740_992.0))
+        Some(prost_types::value::Kind::NumberValue(
+            9_007_199_254_740_992.0
+        ))
     );
 }

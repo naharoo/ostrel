@@ -1,5 +1,7 @@
 //! The user of a call as its record and its invocation carry it.
 
+use std::collections::{BTreeMap, HashMap};
+
 use ostrel_auth::cel::{AttributeValue, Attributes};
 use ostrel_proto::ostrel::gateway::v1::Identity;
 use prost_types::value::Kind;
@@ -33,15 +35,17 @@ pub(crate) fn user_identity(user: &Attributes) -> Result<Option<Identity>, Rejec
     if subject.is_empty() {
         return Ok(None);
     }
+    let mut fields = BTreeMap::new();
+    for (name, value) in user.iter() {
+        let value = wire_value(value).ok_or_else(|| Rejection::UserAttributeNotRepresentable {
+            attribute: name.clone(),
+        })?;
+        fields.insert(name.clone(), value);
+    }
     Ok(Some(Identity {
         id: subject.to_owned(),
-        attributes: Some(Struct {
-            fields: user
-                .iter()
-                .map(|(name, value)| (name.clone(), wire_value(value)))
-                .collect(),
-        }),
-        labels: std::collections::HashMap::new(),
+        attributes: Some(Struct { fields }),
+        labels: HashMap::new(),
     }))
 }
 
@@ -53,11 +57,12 @@ fn text<'a>(user: &'a Attributes, name: &str) -> &'a str {
     }
 }
 
-fn wire_value(value: &AttributeValue) -> Value {
+/// The `Value` that carries `value` exactly, none for an integer it cannot carry exactly.
+fn wire_value(value: &AttributeValue) -> Option<Value> {
     let kind = match value {
         AttributeValue::String(text) => Kind::StringValue(text.clone()),
         AttributeValue::Bool(flag) => Kind::BoolValue(*flag),
-        AttributeValue::Int(number) => Kind::NumberValue(number_of(*number)),
+        AttributeValue::Int(number) => Kind::NumberValue(exact_double(*number)?),
         AttributeValue::StringList(items) => Kind::ListValue(ListValue {
             values: items
                 .iter()
@@ -67,17 +72,22 @@ fn wire_value(value: &AttributeValue) -> Value {
                 .collect(),
         }),
     };
-    Value { kind: Some(kind) }
+    Some(Value { kind: Some(kind) })
 }
 
-/// A protobuf `Value` holds numbers as doubles, so an integer attribute past 2^53 is rounded: it reaches the
-/// Responder as another number (a row of `DEFERRED.md`).
+/// 2^63, the first double above every `i64`, which a cast back to `i64` would otherwise saturate to `i64::MAX`.
+const FIRST_DOUBLE_ABOVE_I64: f64 = 9_223_372_036_854_775_808.0;
+
+/// A protobuf `Value` holds numbers as doubles: the double that is `number`, none where converting it back would
+/// give another number.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "protobuf `Value` has only doubles"
+    clippy::cast_possible_truncation,
+    reason = "the round trip below is the check that neither cast lost anything"
 )]
-fn number_of(number: i64) -> f64 {
-    number as f64
+fn exact_double(number: i64) -> Option<f64> {
+    let double = number as f64;
+    (double < FIRST_DOUBLE_ABOVE_I64 && double as i64 == number).then_some(double)
 }
 
 #[cfg(test)]
