@@ -195,7 +195,7 @@ async fn an_invalid_bearer_token_is_audited_as_denied_with_the_cause_the_answer_
     assert!(audited.contains("action=\"control.denied\""), "{audited}");
     assert!(audited.contains("outcome=\"denied\""), "{audited}");
     assert!(
-        audited.contains("no token issuer trusts issuer `https://login.other.example`"),
+        audited.contains(r#"no token issuer trusts issuer \"https://login.other.example\""#),
         "{audited}"
     );
     assert!(audited.contains("subject=\"\""), "{audited}");

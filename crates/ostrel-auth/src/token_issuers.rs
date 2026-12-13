@@ -12,6 +12,7 @@ use crate::cel::{
     CompiledExpression, Variables,
 };
 use crate::client::{FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy};
+use crate::untrusted::Untrusted;
 use crate::jwt::{ClaimError, ClaimRules, JwsAlgorithm, JwsError, UnverifiedJws, VerifiedJws};
 
 /// The validated `iss`, set on every token's attributes.
@@ -68,7 +69,7 @@ pub enum IssuedTokenError {
     Jws(#[from] JwsError),
     #[error("the token has no `iss`")]
     MissingIssuer,
-    #[error("no token issuer trusts issuer `{issuer}`")]
+    #[error("no token issuer trusts issuer {}", Untrusted::new(issuer))]
     UnknownIssuer { issuer: String },
     #[error(transparent)]
     Keys(JwksCacheError),

@@ -8,6 +8,8 @@ use crate::cel::{AttributeValue, Attributes};
 use crate::client::{JwksCache, JwksCacheError};
 use crate::jwt::UnverifiedJws;
 use crate::token_issuers::{BearerToken, IssuedTokenError, TokenIssuers};
+#[cfg(doc)]
+use crate::untrusted::Untrusted;
 
 /// The attribute a dev node maps the claim `sub` to.
 const SUBJECT_ATTRIBUTE: &str = "subject";
@@ -88,8 +90,9 @@ impl UserAuth {
     }
 }
 
-/// Says at the node why a user token was refused: the cause and the issuer the token names where the node trusts
-/// it, never the token or a part of it. The caller is told none of it.
+/// Says at the node why a user token was refused: the cause, and the configured issuer the token names where the
+/// node trusts it. The cause may quote a value the token chose (its `iss`, its `alg`, its `kid`), shown by
+/// [`Untrusted`] escaped and cut; nothing else of the token is logged. The caller is told none of it.
 fn log_refusal(issuers: &TokenIssuers, token: &BearerToken, error: &IssuedTokenError) {
     let issuer = issuers.trusted_issuer_of(token).unwrap_or("none trusted");
     if matches!(

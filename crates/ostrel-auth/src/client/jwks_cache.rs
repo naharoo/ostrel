@@ -7,6 +7,7 @@ use ostrel_config::JwksConfig;
 
 use super::jwks_fetcher::JwksFetchError;
 use crate::jwt::KeySet;
+use crate::untrusted::Untrusted;
 
 /// One fetch of an issuer's key set.
 pub type KeySetFetch = Pin<Box<dyn Future<Output = Result<KeySet, JwksFetchError>> + Send>>;
@@ -32,7 +33,7 @@ pub enum JwksRefreshPolicyError {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JwksCacheError {
-    #[error("the issuer has no key with kid {kid:?}")]
+    #[error("the issuer has no key with kid {:?}", kid.as_deref().map(Untrusted::new))]
     UnknownKey { kid: Option<String> },
     #[error("the issuer's keys could not be fetched yet")]
     KeysUnavailable,

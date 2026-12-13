@@ -2,6 +2,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
 
+use crate::untrusted::Untrusted;
+
 /// The registered-claim rules every verified JWT must satisfy for one issuer and audience.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClaimRules<'a> {
@@ -18,7 +20,7 @@ pub enum ClaimError {
     MissingClaim { claim: &'static str },
     #[error("the `{claim}` claim has the wrong type or range")]
     InvalidClaim { claim: &'static str },
-    #[error("issued by `{found}`, not by the expected issuer")]
+    #[error("issued by {}, not by the expected issuer", Untrusted::new(found))]
     IssuerMismatch { found: String },
     #[error("not issued for this audience")]
     AudienceMismatch,

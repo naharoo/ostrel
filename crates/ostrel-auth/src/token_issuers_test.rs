@@ -458,7 +458,7 @@ fn issued_token_error_messages_say_why_the_token_is_refused() {
         ],
         [
             "the token has no `iss`",
-            "no token issuer trusts issuer `https://evil.example`",
+            "no token issuer trusts issuer \"https://evil.example\"",
             "the token maps to no `repository` attribute, which is required",
         ]
     );
