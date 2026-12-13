@@ -66,6 +66,7 @@ use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
+use crate::json_transcoding::json_to_protobuf;
 use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{NodeClock, instant_after, system_time};
 use crate::policy_snapshot::policy_snapshot;
@@ -444,6 +445,8 @@ impl<'a> AdmissionPipeline<'a> {
         require_streams(request.streams, Party::Caller, op.exchange_pattern)
             .map_err(Rejection::from)?;
         check_supported_semantics(&op.policy).map_err(Rejection::from)?;
+        let transcoded = transcoded_request(&op, request)?;
+        let request = transcoded.as_ref().unwrap_or(request);
         let payload = checked_payload(&op, request, self.cel)?;
         let metadata =
             validate_metadata(&request.metadata, &self.metadata).map_err(Rejection::from)?;
@@ -813,6 +816,29 @@ fn call_key(
     key_of_call(source, request, tightened.idempotency_key.as_deref())
         .and_then(|key| require_key(op.policy.delivery.value, source, key))
         .map_err(Rejection::IdempotencyKey)
+}
+
+/// The request with its payload as protobuf, where the caller wrote it as JSON. The JSON is read by the
+/// descriptors of the revision the admission resolved, which is also the revision the call is recorded under, so
+/// that the same request hashes the same whichever edge it came by.
+fn transcoded_request(
+    op: &ResolvedOp,
+    request: &AdmissionRequest,
+) -> Result<Option<AdmissionRequest>, Rejection> {
+    let (PayloadForm::Json, Some(json)) = (request.payload_form, &request.payload) else {
+        return Ok(None);
+    };
+    let protobuf = json_to_protobuf(
+        op.request_schema.message(),
+        json,
+        op.policy.json_unknown_fields.value,
+    )
+    .map_err(Rejection::JsonPayload)?;
+    Ok(Some(AdmissionRequest {
+        payload: Some(protobuf),
+        payload_form: PayloadForm::Protobuf,
+        ..request.clone()
+    }))
 }
 
 /// The payload of the header as the call's pattern reads it: the request of a call whose caller sends none

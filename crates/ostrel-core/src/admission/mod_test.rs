@@ -5702,7 +5702,7 @@ async fn the_limit_of_the_op_is_measured_on_the_protobuf_the_json_becomes() {
         rejected(
             OutcomeCode::Rejected,
             RejectReason::PayloadTooLarge,
-            "the request is 6 bytes, over the limit of 4 bytes"
+            "payload is 6 bytes, over the limit of 4 bytes"
         )
     );
 }

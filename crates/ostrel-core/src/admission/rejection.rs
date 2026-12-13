@@ -23,6 +23,7 @@ use crate::admission::custom_metadata::MetadataViolation;
 use crate::admission::idempotency_key::KeyError;
 use crate::attachments::result_expired_outcome;
 use crate::capabilities::StreamsNotListed;
+use crate::json_transcoding::TranscodeError;
 use crate::policy_snapshot::UnrepresentableDuration;
 use crate::quotas::definition::QuotaDefinitionError;
 use crate::supported_semantics::UnsupportedFeature;
@@ -69,6 +70,8 @@ pub enum Rejection {
         read_by: String,
     },
     Payload(PayloadError),
+    /// A JSON body that is not the JSON of the op's request message.
+    JsonPayload(TranscodeError),
     Metadata(MetadataViolation),
     PermissionDenied(Denial),
     TimeoutNotPositive,
@@ -126,6 +129,7 @@ impl Rejection {
             | Self::PayloadMissing
             | Self::FirstItemRequired { .. }
             | Self::Payload(_)
+            | Self::JsonPayload(_)
             | Self::Metadata(_)
             | Self::TimeoutNotPositive
             | Self::TimeoutUnderAMillisecond
@@ -198,6 +202,7 @@ impl Rejection {
             | Self::SdkUnsupported
             | Self::OpInvalid
             | Self::PayloadMissing
+            | Self::JsonPayload(_)
             | Self::PermissionDenied(_)
             | Self::TimeoutNotPositive
             | Self::TimeoutUnderAMillisecond
@@ -260,6 +265,7 @@ impl fmt::Display for Rejection {
             Self::PayloadMissing => f.write_str("the call has no request payload"),
             Self::FirstItemRequired { read_by } => f.write_str(&first_item_required(read_by)),
             Self::Payload(error) => write!(f, "{error}"),
+            Self::JsonPayload(error) => write!(f, "{error}"),
             Self::Metadata(violation) => write!(f, "{violation}"),
             Self::PermissionDenied(_) => f.write_str("permission denied"),
             Self::TimeoutNotPositive => f.write_str("the caller's timeout is not positive"),
