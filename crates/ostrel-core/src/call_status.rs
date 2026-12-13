@@ -10,7 +10,7 @@ use crate::wire_time::timestamp;
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallStatusRefused {
     /// The question is refused with this outcome, which a party the call is not visible to gets as well.
-    Rejected(Outcome),
+    Rejected(Box<Outcome>),
     /// The node could not answer, and the party is told no more than that.
     Internal,
 }
@@ -121,7 +121,7 @@ fn refused_status(call_id: CallId, refused: &CallRefused) -> Result<CallStatus, 
             ..CallStatus::default()
         }),
         CallRefused::NotFound { .. } | CallRefused::Deadline { .. } => {
-            Err(CallStatusRefused::Rejected(refused.outcome()))
+            Err(CallStatusRefused::Rejected(Box::new(refused.outcome())))
         }
         CallRefused::OtherOp { .. }
         | CallRefused::OpNotAnOpId { .. }

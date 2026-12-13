@@ -52,6 +52,7 @@ pub enum Cause {
 impl Cause {
     /// The cause that carries both: a wake and a poll that came due together are one pass, and a pass for a wake
     /// reads the grant too.
+    #[must_use]
     pub fn merged(self, other: Self) -> Self {
         if self == Self::Woken || other == Self::Woken {
             Self::Woken

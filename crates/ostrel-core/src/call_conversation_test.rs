@@ -62,20 +62,20 @@ impl Link {
 }
 
 impl BranchSink for Link {
-    async fn branch(&mut self, result: BranchResult) -> Open {
-        self.record(Event::Branch(result.group))
+    fn branch(&mut self, result: BranchResult) -> impl Future<Output = Open> + Send {
+        std::future::ready(self.record(Event::Branch(result.group)))
     }
 }
 
 impl PartyLink for Link {
     type Other = ();
 
-    async fn progress(&mut self, _report: Progress) -> Open {
-        self.record(Event::Progress)
+    fn progress(&mut self, _report: Progress) -> impl Future<Output = Open> + Send {
+        std::future::ready(self.record(Event::Progress))
     }
 
-    async fn keepalive(&mut self) -> Open {
-        self.record(Event::Keepalive)
+    fn keepalive(&mut self) -> impl Future<Output = Open> + Send {
+        std::future::ready(self.record(Event::Keepalive))
     }
 
     async fn end_finished(&mut self, finished: Finished) {
@@ -101,24 +101,24 @@ impl PartyLink for Link {
         }
     }
 
-    async fn answer_other(&mut self, (): ()) -> Answered {
-        Answered::Go
+    fn answer_other(&mut self, (): ()) -> impl Future<Output = Answered> + Send {
+        std::future::ready(Answered::Go)
     }
 
     fn streaming(&self) -> bool {
         self.streaming
     }
 
-    async fn forward_stream(&mut self, _cause: Cause) -> Open {
-        Open::Yes
+    fn forward_stream(&mut self, _cause: Cause) -> impl Future<Output = Open> + Send {
+        std::future::ready(Open::Yes)
     }
 
     fn stream_polls(&self) -> bool {
         false
     }
 
-    async fn drain_stream(&mut self) -> Drained {
-        self.drained
+    fn drain_stream(&mut self) -> impl Future<Output = Drained> + Send {
+        std::future::ready(self.drained)
     }
 }
 

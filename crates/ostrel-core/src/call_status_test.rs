@@ -119,7 +119,7 @@ fn a_running_call_asked_without_its_result_keeps_no_branch_and_reports_its_state
     assert_eq!(status.state, i32::from(WireState::Running));
     assert!(status.cancel_requested);
     assert_eq!(status.deadline, Some(timestamp(deadline())));
-    assert!(status.branches.is_empty());
+    assert_eq!(status.branches, Vec::new());
 }
 
 #[test]
