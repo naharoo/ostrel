@@ -2284,11 +2284,13 @@ dependencies = [
  "ostrel-core",
  "ostrel-proto",
  "percent-encoding",
+ "prost",
  "prost-types",
  "serde_json",
  "thiserror",
  "tokio",
  "tower",
+ "tracing",
 ]
 
 [[package]]

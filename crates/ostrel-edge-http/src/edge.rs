@@ -328,7 +328,7 @@ fn outcome_of(refused: &AdmissionError) -> Outcome {
 }
 
 /// A refusal the edge makes before any call exists.
-fn refusal(reason: RejectReason, detail_code: &str, detail: &str) -> Response {
+pub(crate) fn refusal(reason: RejectReason, detail_code: &str, detail: &str) -> Response {
     problem(
         &Outcome {
             code: OutcomeCode::Rejected.into(),

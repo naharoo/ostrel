@@ -123,7 +123,7 @@ pub(crate) fn polling(
         Box::pin(async move {
             log.add(&format!("poll {}", attachment.call_id()));
             let mut answers = answers.lock().unwrap();
-            let next = if answers.len() > 1 {
+            let next = if answers.len() > 1 || matches!(answers.front(), Some(Err(_))) {
                 answers.pop_front()
             } else {
                 answers.front().map(|only| match only {

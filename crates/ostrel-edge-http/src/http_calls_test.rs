@@ -461,15 +461,19 @@ async fn a_broadcast_is_answered_to_a_protobuf_caller_as_the_gateway_final_messa
         }),
         payload: b"12".to_vec(),
     }];
+    let admitted = admitted_call();
     let expected = Final {
-        outcome: Some(ended.outcome.clone()),
+        outcome: Some(Outcome {
+            call_id: admitted.call_id.to_string(),
+            ..ended.outcome.clone()
+        }),
         payload: Vec::new(),
         branches: ended.branches.clone(),
     };
     let log = Log::default();
     let mut calls = unused_calls();
     calls.poll = polling(answered(ended), &log);
-    let rig = rig(node_admitting(admitted_call()), calls, unreadable());
+    let rig = rig(node_admitting(admitted), calls, unreadable());
 
     let response = rig
         .call(
@@ -551,7 +555,7 @@ async fn the_poll_is_made_for_the_attachment_of_the_call_the_caller_was_admitted
         reading(telling(false)),
     );
 
-    let _ = rig.call(Method::POST, CREATE, &[], b"{}").await;
+    drop(rig.call(Method::POST, CREATE, &[], b"{}").await);
 
     assert_eq!(
         *seen.lock().unwrap(),
