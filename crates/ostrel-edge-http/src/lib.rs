@@ -1,5 +1,6 @@
 //! The HTTP and server-sent events listener, with JSON transcoding of gateway calls.
 
+pub mod cors;
 pub mod negotiation;
 pub mod oauth;
 pub mod request_headers;
