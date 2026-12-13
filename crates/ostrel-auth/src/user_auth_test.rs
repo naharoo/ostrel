@@ -147,7 +147,7 @@ fn a_verified_user_auth_without_issuers_warms_nothing() {
 
 #[tokio::test]
 async fn an_unverified_path_takes_the_subject_from_sub_of_a_token_nobody_signed() {
-    let auth = UserAuth::unverified_claims();
+    let auth = UserAuth::unverified_claims(None);
 
     assert_eq!(
         auth.attributes(&unsigned(&claims()), at(NOW)).await,
@@ -157,7 +157,7 @@ async fn an_unverified_path_takes_the_subject_from_sub_of_a_token_nobody_signed(
 
 #[tokio::test]
 async fn an_unverified_path_reads_a_token_whose_signature_is_wrong() {
-    let auth = UserAuth::unverified_claims();
+    let auth = UserAuth::unverified_claims(None);
     let genuine = signed(&claims());
     let (signing_input, _signature) = genuine.expose().rsplit_once('.').unwrap();
     let token = BearerToken::new(format!("{signing_input}.AAAA"));
@@ -167,7 +167,7 @@ async fn an_unverified_path_reads_a_token_whose_signature_is_wrong() {
 
 #[tokio::test]
 async fn an_unverified_path_reads_an_expired_token_from_an_issuer_nobody_trusts() {
-    let auth = UserAuth::unverified_claims();
+    let auth = UserAuth::unverified_claims(None);
     let old = unsigned(&json!({"iss": "https://nobody", "sub": "bob", "exp": 1}));
 
     assert_eq!(auth.attributes(&old, at(NOW)).await, Ok(dev_user("bob")));
@@ -175,7 +175,7 @@ async fn an_unverified_path_reads_an_expired_token_from_an_issuer_nobody_trusts(
 
 #[tokio::test]
 async fn an_unverified_path_maps_the_subject_and_the_fixed_issuer_and_nothing_else() {
-    let auth = UserAuth::unverified_claims();
+    let auth = UserAuth::unverified_claims(None);
 
     let attributes = auth
         .attributes(&unsigned(&claims()), at(NOW))
@@ -192,7 +192,7 @@ async fn an_unverified_path_maps_the_subject_and_the_fixed_issuer_and_nothing_el
 
 #[tokio::test]
 async fn an_unverified_path_gives_the_fixed_issuer_whatever_issuer_the_token_names() {
-    let auth = UserAuth::unverified_claims();
+    let auth = UserAuth::unverified_claims(None);
 
     for iss in [json!(IDP), json!("https://nobody"), json!(7)] {
         let attributes = auth
@@ -206,7 +206,7 @@ async fn an_unverified_path_gives_the_fixed_issuer_whatever_issuer_the_token_nam
 
 #[tokio::test]
 async fn an_unverified_path_gives_no_subject_to_a_token_without_a_string_sub() {
-    let auth = UserAuth::unverified_claims();
+    let auth = UserAuth::unverified_claims(None);
 
     for claims in [json!({"iss": IDP}), json!({"iss": IDP, "sub": 42})] {
         assert_eq!(
@@ -219,7 +219,7 @@ async fn an_unverified_path_gives_no_subject_to_a_token_without_a_string_sub() {
 
 #[tokio::test]
 async fn an_unverified_path_still_refuses_what_is_not_a_token() {
-    let auth = UserAuth::unverified_claims();
+    let auth = UserAuth::unverified_claims(None);
 
     assert_eq!(
         auth.attributes(&BearerToken::new("not-a-jwt".to_owned()), at(NOW))
@@ -232,5 +232,87 @@ async fn an_unverified_path_still_refuses_what_is_not_a_token() {
 
 #[test]
 fn an_unverified_path_warms_nothing() {
-    assert_eq!(UserAuth::unverified_claims().warmup_targets().len(), 0);
+    assert_eq!(UserAuth::unverified_claims(None).warmup_targets().len(), 0);
+}
+
+// The unverified path of a dev node whose config names issuers: their mappings apply, their checks do not.
+
+fn configured_dev_user_auth() -> UserAuth {
+    UserAuth::unverified_claims(Some(trusted()))
+}
+
+#[tokio::test]
+async fn an_unverified_path_applies_the_mapping_of_the_configured_issuer_the_token_names() {
+    let issuers = trusted();
+
+    let attributes = configured_dev_user_auth()
+        .attributes(&unsigned(&claims()), at(NOW))
+        .await;
+
+    assert_eq!(
+        attributes,
+        issuers.verify(&signed(&claims()), at(NOW)).await,
+        "the user a dev node reads is the one production verifies"
+    );
+    assert_eq!(
+        attributes.unwrap().get("tenant"),
+        Some(&AttributeValue::String("globex".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn an_unverified_path_maps_an_expired_token_of_a_configured_issuer_whose_audience_is_not_its_own() {
+    let old = unsigned(&json!({
+        "iss": IDP, "sub": "ann", "aud": "someone-else", "tenant": "globex", "exp": 1,
+    }));
+
+    let attributes = configured_dev_user_auth()
+        .attributes(&old, at(NOW))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        attributes.get("tenant"),
+        Some(&AttributeValue::String("globex".to_owned()))
+    );
+    assert_eq!(
+        attributes.get("issuer_name"),
+        Some(&AttributeValue::String("idp".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn an_unverified_path_refuses_a_token_of_a_configured_issuer_that_maps_no_required_attribute() {
+    let without_subject = unsigned(&json!({"iss": IDP, "tenant": "globex"}));
+
+    assert_eq!(
+        configured_dev_user_auth()
+            .attributes(&without_subject, at(NOW))
+            .await,
+        Err(IssuedTokenError::MissingRequiredAttribute {
+            attribute: "subject".to_owned()
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_unverified_path_with_configured_issuers_gives_the_fixed_mapping_to_a_token_none_of_them_names() {
+    let auth = configured_dev_user_auth();
+
+    for claims in [
+        json!({"iss": "https://nobody", "sub": "bob"}),
+        json!({"sub": "bob"}),
+        json!({"iss": 7, "sub": "bob"}),
+    ] {
+        assert_eq!(
+            auth.attributes(&unsigned(&claims), at(NOW)).await,
+            Ok(dev_user("bob")),
+            "{claims}"
+        );
+    }
+}
+
+#[test]
+fn an_unverified_path_with_configured_issuers_still_warms_nothing() {
+    assert_eq!(configured_dev_user_auth().warmup_targets().len(), 0);
 }

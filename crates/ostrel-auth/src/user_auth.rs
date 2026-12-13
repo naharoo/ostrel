@@ -28,7 +28,7 @@ enum Reading {
     /// The signature, the issuer, the audience and the time claims are verified, and the issuer's mappings apply.
     Verified(TokenIssuers),
     /// Nothing is verified; see [`UserAuth::unverified_claims`].
-    UnverifiedClaims,
+    UnverifiedClaims(TokenIssuers),
 }
 
 impl UserAuth {
@@ -44,8 +44,10 @@ impl UserAuth {
     /// of `subject` from `sub`, [`UNVERIFIED_ISSUER`] as `issuer` and no other attribute. Nothing about the
     /// token is verified. Only the dev
     /// composition path names this.
-    pub fn unverified_claims() -> Self {
-        Self(Reading::UnverifiedClaims)
+    pub fn unverified_claims(configured: Option<TokenIssuers>) -> Self {
+        Self(Reading::UnverifiedClaims(
+            configured.unwrap_or_else(TokenIssuers::none),
+        ))
     }
 
     /// The attributes of the user `token` names, or why it is refused.
@@ -59,7 +61,7 @@ impl UserAuth {
                 .verify(token, now)
                 .await
                 .inspect_err(|error| log_refusal(issuers, token, error)),
-            Reading::UnverifiedClaims => {
+            Reading::UnverifiedClaims(_configured) => {
                 let jws = UnverifiedJws::parse(token.expose())?;
                 let mut attributes = Attributes::default();
                 if let Some(subject) = jws
@@ -85,7 +87,7 @@ impl UserAuth {
     pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
         match &self.0 {
             Reading::Verified(issuers) => issuers.warmup_targets(),
-            Reading::UnverifiedClaims => Vec::new(),
+            Reading::UnverifiedClaims(_configured) => Vec::new(),
         }
     }
 }

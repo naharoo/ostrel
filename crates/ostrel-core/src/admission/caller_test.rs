@@ -1074,7 +1074,7 @@ async fn a_listener_without_client_auth_that_accepts_no_user_auth_serves_nobody(
 
 #[tokio::test]
 async fn a_dev_node_takes_the_subject_of_a_token_it_cannot_verify_as_the_user() {
-    let dev = auth_with_users(Arc::new(UserAuth::unverified_claims()));
+    let dev = auth_with_users(Arc::new(UserAuth::unverified_claims(None)));
 
     let caller = caller_on(
         &listener("internal"),

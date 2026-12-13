@@ -76,7 +76,7 @@ impl Start<'_> {
     pub(super) fn user_auth(&self, configured: Option<TokenIssuers>) -> UserAuth {
         match self {
             Self::Serve { .. } => UserAuth::verified(configured),
-            Self::Dev { .. } | Self::Embedded { .. } => dev::auth::user_auth(),
+            Self::Dev { .. } | Self::Embedded { .. } => dev::auth::user_auth(configured),
         }
     }
 

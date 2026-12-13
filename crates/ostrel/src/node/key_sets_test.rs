@@ -60,7 +60,7 @@ fn the_key_sets_of_the_user_issuers_are_warmed_with_the_rest() {
 #[test]
 fn a_node_that_reads_user_claims_unverified_warms_no_user_key_set() {
     let checked = checked();
-    let users = UserAuth::unverified_claims();
+    let users = UserAuth::unverified_claims(None);
 
     let targets = warmed_key_sets(&checked.federation, checked.control.as_ref(), &users);
 

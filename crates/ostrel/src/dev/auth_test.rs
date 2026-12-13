@@ -170,7 +170,7 @@ async fn the_dev_user_auth_reads_a_token_nobody_signed_as_the_user_its_sub_names
         "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5hY21lLmNvbSIsInN1YiI6ImFubiJ9.".to_owned(),
     );
 
-    let attributes = user_auth().attributes(&unsigned, SystemTime::now()).await;
+    let attributes = user_auth(None).attributes(&unsigned, SystemTime::now()).await;
 
     assert_eq!(
         attributes.map(|attributes| attributes.get("subject").cloned()),
