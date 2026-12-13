@@ -54,11 +54,17 @@ fn unsigned(claims: &Value) -> BearerToken {
     BearerToken::new(unsigned_token(&json!({"alg": "none"}), claims))
 }
 
-fn subject_only(subject: &str) -> Attributes {
-    [(
-        "subject".to_owned(),
-        AttributeValue::String(subject.to_owned()),
-    )]
+fn dev_user(subject: &str) -> Attributes {
+    [
+        (
+            "subject".to_owned(),
+            AttributeValue::String(subject.to_owned()),
+        ),
+        (
+            "issuer".to_owned(),
+            AttributeValue::String(UNVERIFIED_ISSUER.to_owned()),
+        ),
+    ]
     .into_iter()
     .collect()
 }
@@ -145,7 +151,7 @@ async fn an_unverified_path_takes_the_subject_from_sub_of_a_token_nobody_signed(
 
     assert_eq!(
         auth.attributes(&unsigned(&claims()), at(NOW)).await,
-        Ok(subject_only("ann"))
+        Ok(dev_user("ann"))
     );
 }
 
@@ -156,10 +162,7 @@ async fn an_unverified_path_reads_a_token_whose_signature_is_wrong() {
     let (signing_input, _signature) = genuine.expose().rsplit_once('.').unwrap();
     let token = BearerToken::new(format!("{signing_input}.AAAA"));
 
-    assert_eq!(
-        auth.attributes(&token, at(NOW)).await,
-        Ok(subject_only("ann"))
-    );
+    assert_eq!(auth.attributes(&token, at(NOW)).await, Ok(dev_user("ann")));
 }
 
 #[tokio::test]
@@ -167,14 +170,11 @@ async fn an_unverified_path_reads_an_expired_token_from_an_issuer_nobody_trusts(
     let auth = UserAuth::unverified_claims();
     let old = unsigned(&json!({"iss": "https://nobody", "sub": "bob", "exp": 1}));
 
-    assert_eq!(
-        auth.attributes(&old, at(NOW)).await,
-        Ok(subject_only("bob"))
-    );
+    assert_eq!(auth.attributes(&old, at(NOW)).await, Ok(dev_user("bob")));
 }
 
 #[tokio::test]
-async fn an_unverified_path_maps_nothing_but_the_subject() {
+async fn an_unverified_path_maps_the_subject_and_the_fixed_issuer_and_nothing_else() {
     let auth = UserAuth::unverified_claims();
 
     let attributes = auth
@@ -182,9 +182,26 @@ async fn an_unverified_path_maps_nothing_but_the_subject() {
         .await
         .unwrap();
 
-    assert_eq!(attributes.iter().count(), 1);
+    assert_eq!(attributes.iter().count(), 2);
     assert_eq!(attributes.get("tenant"), None);
-    assert_eq!(attributes.get("issuer"), None);
+    assert_eq!(
+        attributes.get("issuer"),
+        Some(&AttributeValue::String(UNVERIFIED_ISSUER.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn an_unverified_path_gives_the_fixed_issuer_whatever_issuer_the_token_names() {
+    let auth = UserAuth::unverified_claims();
+
+    for iss in [json!(IDP), json!("https://nobody"), json!(7)] {
+        let attributes = auth
+            .attributes(&unsigned(&json!({"iss": iss, "sub": "ann"})), at(NOW))
+            .await
+            .unwrap();
+
+        assert_eq!(attributes, dev_user("ann"), "{iss}");
+    }
 }
 
 #[tokio::test]

@@ -12,6 +12,13 @@ use crate::token_issuers::{BearerToken, IssuedTokenError, TokenIssuers};
 /// The attribute a dev node maps the claim `sub` to.
 const SUBJECT_ATTRIBUTE: &str = "subject";
 
+/// The attribute a dev node gives every user it reads, for the issuer the default dedup scope names.
+const ISSUER_ATTRIBUTE: &str = "issuer";
+
+/// The issuer of every user a dev node reads from an unverified token. No token issuer is configured on a dev
+/// node, so no real issuer can share it, and a scope it forms is never one a verified user's can be.
+pub const UNVERIFIED_ISSUER: &str = "ostrel:unverified-claims";
+
 /// How the user tokens of a node's calls are turned into the attributes of the user.
 pub struct UserAuth(Reading);
 

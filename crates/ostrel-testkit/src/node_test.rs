@@ -12,8 +12,10 @@ use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_sdk::{
-    CallError, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError, RejectReason,
+    Attachment, Call, CallError, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError,
+    RejectReason,
 };
+use prost::Message as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tonic::Code;
 use tonic::transport::Channel;
@@ -437,6 +439,36 @@ async fn a_client_of_any_client_id_is_admitted_and_so_is_a_caller_with_no_token(
         tokenless,
         Some(Code::NotFound),
         "a caller without a token reaches the call lookup as the client dev"
+    );
+    node.shutdown().await?;
+    Ok(())
+}
+
+/// A user token nobody signed, which names the user `ann`.
+const UNSIGNED_USER_TOKEN: &str =
+    "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5hY21lLmNvbSIsInN1YiI6ImFubiJ9.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_accepts_a_call_made_on_behalf_of_the_user_of_a_token_nobody_signed()
+-> TestResult {
+    let node = Node::start().await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+    let call = Call::of(
+        Orders::CANCEL.parse()?,
+        pb::CancelOrderRequest {
+            order_id: "o-1".to_owned(),
+        }
+        .encode_to_vec(),
+    )
+    .on_behalf_of(UNSIGNED_USER_TOKEN.parse()?);
+
+    let started = within("the call being accepted", PATIENCE, client.start(call)).await?;
+
+    let attachment = started.map_err(|failure| failure.to_string())?;
+    assert!(
+        matches!(attachment, Attachment::Running(_)),
+        "the node did not accept the call: {attachment:?}"
     );
     node.shutdown().await?;
     Ok(())
