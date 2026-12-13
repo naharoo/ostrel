@@ -104,12 +104,13 @@ pub async fn f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and
 >(
     factory: &F,
 ) -> Result<(), ConformanceError> {
+    let queued = ConformanceFixture::new(factory).await?;
+    let call = token_call(conformance_start());
+    super::scenarios::queue(queued.backend(), &call).await?;
+    assert_held(queued.backend(), &call, "queued").await?;
+
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
-    let call = token_call(conformance_start());
-    super::scenarios::queue(backend, &call).await?;
-    assert_held(backend, &call, "queued").await?;
-
     let running = run(&fixture, token_call(conformance_start())).await?;
     assert_eq!(
         running.invocation.forwarded_token,

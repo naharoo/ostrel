@@ -113,7 +113,10 @@ impl StoredBroadcast {
     pub(crate) fn new(admitted: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
         let head = StoredCall::new(admitted.clone(), snapshot.clone(), now);
         Self {
-            admitted,
+            admitted: NewCall {
+                forwarded_token: None,
+                ..admitted
+            },
             snapshot,
             phase: Phase::Head(Box::new(head)),
         }
@@ -294,6 +297,7 @@ impl StoredBroadcast {
         let Phase::Head(head) = &self.phase else {
             return Vec::new();
         };
+        let forwarded_token = head.admitted().forwarded_token.clone();
         let mut base = head.record();
         base.state = CallState::Queued;
         base.collect = Some(rule);
@@ -304,7 +308,10 @@ impl StoredBroadcast {
             .map(|target| {
                 let group = &target.group;
                 let mut branch = StoredCall::new_branch(
-                    self.admitted.clone(),
+                    NewCall {
+                        forwarded_token: forwarded_token.clone(),
+                        ..self.admitted.clone()
+                    },
                     self.snapshot.clone(),
                     Branch::Group(group.clone()),
                     attempt.get() - 1,
@@ -931,6 +938,7 @@ impl Dispatched {
                 payload: Vec::new(),
                 branches: decided.results.clone(),
             });
+            self.base.forwarded_token = None;
             self.completed = Some(Done {
                 at: now,
                 expires_at: None,

@@ -273,7 +273,7 @@ impl StoredCall {
     pub(crate) fn new(admitted: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
         let record = CallRecord {
             init: admitted.record.clone(),
-            forwarded_token: None,
+            forwarded_token: admitted.forwarded_token.clone(),
             dedup: admitted.dedup.map(|spec| DedupRef {
                 scope_hash: spec.scope_hash,
                 key_hash: spec.key_hash,
@@ -893,6 +893,8 @@ impl StoredCall {
         self.branch.state = CallState::Completed;
         self.branch.pending_outcome = None;
         self.branch.outcome = Some(outcome.clone());
+        self.admitted.forwarded_token = None;
+        self.record.forwarded_token = None;
         self.completed_at = Some(now);
         self.result_size = size;
         self.record.expires_at = self.expiry_after_completion(now);
