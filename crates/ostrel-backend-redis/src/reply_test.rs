@@ -247,6 +247,68 @@ fn a_forwarded_token_that_is_not_text_is_reported_without_its_value() {
     }
 }
 
+const SECRET: &str = "eyJhbGciOiJSUzI1NiJ9.the-secret-payload.the-secret-signature";
+
+#[test]
+fn a_string_found_where_something_else_belongs_is_described_by_its_length_and_never_its_contents() {
+    let wrong_readers: [fn(&mut Fields) -> BackendError; 3] = [
+        |reply| reply.int().unwrap_err(),
+        |reply| reply.nested().unwrap_err(),
+        |reply| reply.ts().unwrap_err(),
+    ];
+    for read in wrong_readers {
+        let mut reply = fields(vec![text(SECRET)]);
+
+        let error = read(&mut reply);
+
+        let described = format!("bulk-string(<{} bytes>)", SECRET.len());
+        let RedisBackendError::UnexpectedReply { found, .. } = unexpected_reply(&error) else {
+            panic!("an unexpected reply: {error:?}");
+        };
+        assert_eq!(found, &described);
+        assert!(!error.to_string().contains("secret"), "{error}");
+    }
+}
+
+#[test]
+fn a_field_left_over_is_described_by_its_length_and_never_its_contents() {
+    let reply = fields(vec![text(SECRET)]);
+
+    let error = reply.finish().unwrap_err();
+
+    assert_unexpected(
+        &error,
+        "no more fields",
+        &format!("bulk-string(<{} bytes>)", SECRET.len()),
+    );
+    assert!(!error.to_string().contains("secret"), "{error}");
+}
+
+#[test]
+fn text_that_cannot_be_read_as_what_it_should_be_is_described_by_its_length_and_never_its_contents()
+{
+    let mut reply = fields(vec![text(SECRET)]);
+
+    let error = reply.parse::<u32>().unwrap_err();
+
+    assert_unexpected(
+        &error,
+        "u32",
+        &format!("bulk-string(<{} bytes>)", SECRET.len()),
+    );
+    assert!(!error.to_string().contains("secret"), "{error}");
+}
+
+#[test]
+fn a_nested_value_is_described_by_its_kind_and_size_and_a_status_by_its_length() {
+    let mut reply = fields(vec![Value::Array(vec![text(SECRET), text("b")])]);
+
+    let error = reply.int().unwrap_err();
+
+    assert_unexpected(&error, "an integer", "array(<2 items>)");
+    assert!(!error.to_string().contains("secret"), "{error}");
+}
+
 #[test]
 fn printing_the_fields_of_a_reply_shows_no_value_of_it() {
     let reply = fields(vec![text("a-forwarded-user-token"), Value::Int(7)]);
