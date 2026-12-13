@@ -330,3 +330,6 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0314](0314-the-json-reader-denies-unknown-fields-as-the-policy-says.md) | The JSON reader denies unknown fields as the policy says | Accepted |
 | [0315](0315-a-json-body-that-nests-deeper-than-the-message-can-hold-is-refused-as-too-deep-to-hold.md) | A JSON body that nests deeper than the message can hold is refused as `TooDeepToHold` | Accepted |
 | [0316](0316-the-keys-unavailable-refusal-is-a-kind-for-each-issuer.md) | The keys of an issuer being unavailable are a kind for each issuer | Accepted |
+| [0317](0317-a-result-the-node-cannot-tell-is-internal-and-never-a-result-left-out.md) | A result the node cannot tell is `INTERNAL`, and never a result left out | Accepted |
+| [0318](0318-the-call-answers-name-the-wait-they-applied-and-the-deprecation-of-the-op.md) | The call answers name the wait they applied and the deprecation of the op | Accepted |
+| [0319](0319-prefer-is-read-as-one-list-and-a-wait-ends-when-the-call-changes-state.md) | `Prefer` is read as one list, and a wait ends when the call changes state | Accepted |
