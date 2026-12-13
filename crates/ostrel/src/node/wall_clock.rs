@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use ostrel_auth::client::WarmupClock;
+use ostrel_auth::user_auth::{REFUSAL_LOG_INTERVAL, RefusalLog};
+use ostrel_backend::Clock;
 use ostrel_core::node_clock::{NodeClock, instant_after, system_time};
 
 /// Reads the node's local clock as a system time, which is what every access token is checked against: a
@@ -35,6 +37,12 @@ pub(super) fn warmup_clock(clock: &'static NodeClock) -> WarmupClock {
             })
         }),
     }
+}
+
+/// The log of the refusals of user tokens, whose interval runs on the node's monotonic reading.
+pub(super) fn refusal_log(_clock: Arc<dyn Clock>) -> RefusalLog {
+    let origin = std::time::Instant::now();
+    RefusalLog::new(REFUSAL_LOG_INTERVAL, Arc::new(move || origin.elapsed()))
 }
 
 #[cfg(test)]
