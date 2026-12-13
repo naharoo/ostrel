@@ -1546,3 +1546,81 @@ async fn the_same_message_within_the_largest_message_of_the_listener_is_taken() 
     assert_eq!(answer.code, Code::Ok);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_message_the_node_would_send_past_the_largest_message_of_the_listener_is_not_sent()
+-> Fixture<()> {
+    let call_id = CallId::generate();
+    let token = access_token().await?;
+    let node = Node {
+        admit: Some(Ok(admitted_call(call_id)?)),
+        poll: Some(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: vec![b'y'; 1024].into(),
+            branches: Vec::new(),
+        })),
+        look_up: None,
+        ..Node::default()
+    };
+
+    let answer = call(
+        on_a_listener_taking(node, 512)?,
+        "Invoke",
+        &[header(create())],
+        Some(&token),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::OutOfRange);
+    assert!(
+        answer.message.ends_with("the limit is: 512 bytes"),
+        "{}",
+        answer.message
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_of_exactly_the_largest_message_of_the_listener_is_taken_and_one_byte_more_is_not()
+-> Fixture<()> {
+    let token = access_token().await?;
+    let frame = header(CallHeader {
+        payload: Some(vec![b'x'; 400]),
+        ..create()
+    });
+    let exact = u64::try_from(prost::Message::encoded_len(&frame))?;
+
+    let at_the_limit = call(
+        on_a_listener_taking(answering_ok(), exact)?,
+        "Invoke",
+        std::slice::from_ref(&frame),
+        Some(&token),
+    )
+    .await?;
+    let past_the_limit = call(
+        on_a_listener_taking(answering_ok(), exact - 1)?,
+        "Invoke",
+        std::slice::from_ref(&frame),
+        Some(&token),
+    )
+    .await?;
+
+    assert_eq!(at_the_limit.code, Code::Ok);
+    assert_eq!(past_the_limit.code, Code::OutOfRange);
+    Ok(())
+}
+
+fn answering_ok() -> Node {
+    Node {
+        admit: Some(Ok(
+            admitted_call(CallId::generate()).expect("an admitted call")
+        )),
+        poll: Some(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "the response".into(),
+            branches: Vec::new(),
+        })),
+        look_up: None,
+        ..Node::default()
+    }
+}
