@@ -21,6 +21,10 @@ pub fn edge_waits(clock: &'static NodeClock) -> Waits {
 
 /// The waits of the HTTP edge's call answers, on the node's clock and announcing nothing.
 pub fn http_waits(clock: &'static NodeClock) -> HttpWaits {
+    http_waits_on(clock, false)
+}
+
+pub(super) fn http_waits_on(clock: &'static NodeClock, _announcing: bool) -> HttpWaits {
     HttpWaits {
         poll: on_the_clock(clock, None),
         hold: on_the_clock(clock, None),

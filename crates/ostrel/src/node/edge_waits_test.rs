@@ -9,7 +9,7 @@ use ostrel_core::node_clock::NodeClock;
 use ostrel_edge_grpc::gateway::waits::{Wait, Waits};
 use ostrel_proto::identifiers::Ts;
 
-use super::{edge_waits, edge_waits_on};
+use super::{edge_waits, edge_waits_on, http_waits_on};
 
 const SLEEP: Duration = Duration::from_secs(10);
 
@@ -270,4 +270,69 @@ async fn a_node_that_announces_instances_names_them_and_marks_open_watches() {
     assert!(waits.call_watch.is_some(), "the mark of an open watch");
     drop(sleeping);
     drop(held);
+}
+
+async fn http_waits_that(
+    announcing: bool,
+    local: &Arc<ManualClock>,
+) -> ostrel_edge_http::http_calls::HttpWaits {
+    let backend = MemoryBackend::new(Arc::clone(local) as Arc<dyn Clock>);
+    let clock: &'static NodeClock = Box::leak(Box::new(
+        NodeClock::sync(Arc::clone(local) as Arc<dyn Clock>, &backend)
+            .await
+            .unwrap(),
+    ));
+    http_waits_on(clock, announcing)
+}
+
+#[tokio::test]
+async fn the_hold_and_the_poll_of_an_http_request_sleep_under_the_label_of_their_call_until_they_end()
+ {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = http_waits_that(true, &local).await;
+
+    for (kind, wait) in [("http-hold", &waits.hold), ("http-poll", &waits.poll)] {
+        let id = format!("edge_waits_test_http_{kind}");
+        let label = format!("{kind}:{id}");
+        let instance = wait.for_instance(&id);
+        let mut sleeping = instance.sleep(SLEEP);
+
+        assert_eq!(poll_once(&mut sleeping), Poll::Pending);
+
+        assert_eq!(
+            entries_of(&label),
+            vec![Armed {
+                generation: 1,
+                asleep: true
+            }],
+            "the {kind} of a call is asleep under its own label"
+        );
+        drop(sleeping);
+        drop(instance);
+        assert_eq!(
+            entries_of(&label),
+            Vec::new(),
+            "the entry of a {kind} that ended is gone"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_node_that_announces_no_instances_names_none_of_the_waits_of_an_http_request() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = http_waits_that(false, &local).await;
+
+    for (kind, wait) in [("http-hold", &waits.hold), ("http-poll", &waits.poll)] {
+        let id = format!("edge_waits_test_http_quiet_{kind}");
+        let instance = wait.for_instance(&id);
+        let mut sleeping = instance.sleep(SLEEP);
+
+        assert_eq!(poll_once(&mut sleeping), Poll::Pending);
+
+        assert_eq!(entries_of(&format!("{kind}:{id}")), Vec::new());
+    }
 }
