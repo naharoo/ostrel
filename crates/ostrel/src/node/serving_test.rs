@@ -1819,7 +1819,7 @@ async fn a_plaintext_connection_that_sends_nothing_gives_its_place_back_at_the_f
 
     frees_the_place_at(clock, &node, Duration::from_secs(30)).await;
 
-    assert!(ends_without_an_answer(&mut silent).await.is_empty());
+    assert_eq!(ends_without_an_answer(&mut silent).await, Vec::<u8>::new());
     let mut next = TcpStream::connect(node.address).await.expect("connects");
     assert!(requested(&mut next).await.starts_with("HTTP/1.1 200"));
     drop((silent, next));
@@ -1840,7 +1840,7 @@ async fn an_http1_connection_that_sends_no_complete_header_gives_its_place_back_
 
     frees_the_place_at(clock, &node, Duration::from_secs(30)).await;
 
-    assert!(ends_without_an_answer(&mut slow).await.is_empty());
+    assert_eq!(ends_without_an_answer(&mut slow).await, Vec::<u8>::new());
     node.finish().await;
 }
 
@@ -1888,7 +1888,7 @@ async fn a_tcp_client_that_never_starts_the_tls_handshake_gives_its_place_back_a
 
     frees_the_place_at(clock, &node, Duration::from_secs(10)).await;
 
-    assert!(ends_without_an_answer(&mut silent).await.is_empty());
+    assert_eq!(ends_without_an_answer(&mut silent).await, Vec::<u8>::new());
     let tcp = TcpStream::connect(node.address).await.expect("connects");
     let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
     let mut tls = connector_trusting(&cert_pem.expect("a certificate"))

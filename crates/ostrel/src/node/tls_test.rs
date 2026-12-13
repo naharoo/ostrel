@@ -212,7 +212,7 @@ fn tls_in(dir: &Path, name: &str) -> ListenerTls {
     crate::test_support::listener_tls(&own, &issued(&format!("{name}.test")))
 }
 
-fn listener_with(tls: Option<ListenerTls>) -> ostrel_config::ListenerConfig {
+fn listener_with(tls: Option<ListenerTls>) -> ListenerConfig {
     let mut listener = crate::dev::settings::DevSettings::built_in()
         .config
         .listeners

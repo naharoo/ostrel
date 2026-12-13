@@ -97,6 +97,10 @@ pub fn acceptor(listener: &str, tls: &ListenerTls) -> Result<TlsAcceptor, TlsUnu
 /// What can be told of why the TLS library refused a certificate and key: that the key is not the certificate's,
 /// that the certificate cannot be parsed, or that the key is of no kind the library loads. Anything else is
 /// said in the library's words, at the section, since the file at fault is not known.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "rustls::Error is non-exhaustive, and the causes this node cannot tell apart are reported as the library's words"
+)]
 fn why_rejected(listener: &str, error: &rustls::Error) -> TlsUnusable {
     let at = |file: &str| format!("{listener}.tls.{file}");
     match error {
