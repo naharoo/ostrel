@@ -3,10 +3,10 @@
 use ostrel_core::attachments::{CallLookup, CallRefused, CancelAnswer};
 use ostrel_core::call_status::{self, CallStatusRefused};
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{CallStatus, Outcome};
+use ostrel_proto::ostrel::gateway::v1::CallStatus;
 use tonic::Status;
 
-use crate::gateway::status::{INTERNAL_DETAIL, code_of};
+use crate::gateway::status::{INTERNAL_DETAIL, outcome_status};
 
 /// Where the call a party asked about stands, or the status its question is refused with.
 pub fn call_status(
@@ -28,13 +28,9 @@ pub fn cancel_status(
 
 fn refusal_status(refused: CallStatusRefused) -> Status {
     match refused {
-        CallStatusRefused::Rejected(outcome) => rejected(&outcome),
+        CallStatusRefused::Rejected(outcome) => outcome_status(&outcome),
         CallStatusRefused::Internal => Status::internal(INTERNAL_DETAIL),
     }
-}
-
-fn rejected(outcome: &Outcome) -> Status {
-    Status::new(code_of(outcome.reject_reason()), outcome.detail.clone())
 }
 
 #[cfg(test)]

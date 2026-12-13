@@ -11,8 +11,8 @@ use ostrel_core::stream_writer::WriteRefused;
 use ostrel_proto::identifiers::{
     AttemptNumberError, CallId, GroupNameError, IdError, OpId, OpIdError,
 };
-use ostrel_proto::ostrel::gateway::v1::RejectReason;
-use tonic::metadata::MetadataValue;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
+use tonic::metadata::{Ascii, MetadataValue};
 use tonic::{Code, Status};
 
 /// What a client gets instead of anything the node knows about a record or a write it could not read or
@@ -191,12 +191,29 @@ pub fn parse_cancel_reason(reason: &str) -> Result<CancelReason, ProtocolViolati
 /// The status of a refusal an RPC answers before, or instead of, the frames of a call. `Invoke` and `Attach`
 /// carry a refusal of an admitted op in a `Final` frame and complete `OK` instead.
 pub fn rejection_status(rejection: &Rejection) -> Status {
-    let mut status = Status::new(code_of(rejection.reason()), rejection.detail());
-    let detail_code = rejection.detail_code();
-    if !detail_code.is_empty() {
-        status
-            .metadata_mut()
-            .insert(DETAIL_CODE, MetadataValue::from_static(detail_code));
+    refusal_status(
+        rejection.reason(),
+        rejection.detail(),
+        rejection.detail_code(),
+    )
+}
+
+/// The status of a refusal the core answered as an outcome, which carries the same detail code
+/// [`rejection_status`] does.
+pub fn outcome_status(outcome: &Outcome) -> Status {
+    refusal_status(
+        outcome.reject_reason(),
+        outcome.detail.clone(),
+        &outcome.detail_code,
+    )
+}
+
+fn refusal_status(reason: RejectReason, detail: String, detail_code: &str) -> Status {
+    let mut status = Status::new(code_of(reason), detail);
+    if !detail_code.is_empty()
+        && let Ok(value) = detail_code.parse::<MetadataValue<Ascii>>()
+    {
+        status.metadata_mut().insert(DETAIL_CODE, value);
     }
     status
 }

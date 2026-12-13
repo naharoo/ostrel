@@ -8,7 +8,7 @@ use tonic::Status;
 
 use crate::gateway::GatewayService;
 use crate::gateway::call_status::cancel_status;
-use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, code_of, parse_cancel_reason};
+use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, outcome_status, parse_cancel_reason};
 
 /// The capability a caller lists to cancel by key.
 pub(super) const CAPABILITY: &str = "cancel_by_key";
@@ -52,13 +52,7 @@ pub(super) async fn serve(
         }
         Ok(CancelResult::NotFound) => Err(Status::not_found(UNKNOWN_CALL)),
         Err(KeyCancelRefused::Backend(_)) => Err(Status::internal(INTERNAL_DETAIL)),
-        Err(refused) => {
-            let outcome = refused.outcome();
-            Err(Status::new(
-                code_of(outcome.reject_reason()),
-                outcome.detail,
-            ))
-        }
+        Err(refused) => Err(outcome_status(&refused.outcome())),
     }
 }
 

@@ -5,7 +5,7 @@ use ostrel_core::attachments::{
 };
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
-    BranchResult, CallState as WireState, Executed, OutcomeCode, Progress, RejectReason,
+    BranchResult, CallState as WireState, Executed, Outcome, OutcomeCode, Progress, RejectReason,
 };
 use tonic::Code;
 
