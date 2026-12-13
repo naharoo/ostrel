@@ -1,6 +1,6 @@
 # 0306. Every outcome is told to an HTTP caller by one status mapping
 
-- Status: Accepted
+- Status: Accepted; amended by [0313](0313-a-route-that-does-not-take-the-method-is-405-by-the-one-mapping.md)
 - Date: 2026-12-13
 
 ## Context
@@ -18,8 +18,3 @@
 ## Consequences
 
 Adding a code or a reason changes one `match`, and the compiler names every place that must follow.
-
-## Amendment (2026-12-13, the review of stage 2 of M5a)
-
-1. **A route that does not take the method is `405` by this mapping.** The edge had set the status of that response after the problem document was built, so the document said `"status": 400` and the table did not hold the row. It is now `REJECTED/UNSUPPORTED` with the detail code `METHOD_NOT_ALLOWED` (`ostrel_proto::detail_code`), which `status_of` maps to `405`; the edge adds `Allow`. A test holds the invariant that the `status` member of every problem document the edge answers equals the HTTP status of its response.
-2. **Decision 5 named the wrong reason.** The edge does hold the name of the quota that refused (`AdmissionError::Throttled { quota, .. }`); what it lacks is the quota's window and limit, which the headers of the IETF draft carry. The deferral stands.

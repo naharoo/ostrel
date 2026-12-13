@@ -1,6 +1,6 @@
 # 0308. The refusal of a user token is said once in an interval for each kind, with the count it left unsaid
 
-- Status: Accepted
+- Status: Accepted; amended by [0316](0316-the-keys-unavailable-refusal-is-a-kind-for-each-issuer.md)
 - Date: 2026-12-13
 
 ## Context
@@ -16,7 +16,3 @@
 ## Consequences
 
 The log volume of refused tokens is bounded by the number of kinds and the interval. The composition root wires the node's clock in the stage that builds it.
-
-## Amendment (2026-12-13, the review of stage 2 of M5a)
-
-1. **The keys of an issuer being unavailable are a kind for each issuer.** One slot shared by every issuer hid the outage of a second issuer inside the interval and counted it under the first issuer's name. The slot is now kept for each issuer the node trusts (the issuers are configured, so the number of slots is bounded), and a refusal of a token no trusted issuer names is the kind of a token that is refused.

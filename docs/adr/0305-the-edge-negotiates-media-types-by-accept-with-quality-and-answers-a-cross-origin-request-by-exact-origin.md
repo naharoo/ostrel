@@ -1,6 +1,6 @@
 # 0305. The edge negotiates media types by `Accept` with quality, and answers a cross-origin request by exact origin
 
-- Status: Accepted
+- Status: Accepted; amended by [0312](0312-a-header-a-call-takes-once-is-read-once-and-accept-is-a-list.md)
 - Date: 2026-12-13
 
 ## Context
@@ -18,8 +18,3 @@
 ## Consequences
 
 Browsers and `curl` get the answers they expect, and a streaming op cannot be called by a client that cannot read a stream. A listener without `http.cors` answers no preflight and treats `OPTIONS` as any other request.
-
-## Amendment (2026-12-13, the review of stage 2 of M5a)
-
-1. **A header a call takes once is read once, in one place.** `Content-Type` sent twice is `400`, not read as its first value, and so is `Authorization` ([ADR 0304](0304-a-caller-is-identified-before-the-content-type-and-the-text-of-a-credential-refusal-is-the-carriers.md)); the option and trace headers already were. All of them are read through `request_headers::once`. A doubled `Content-Type` is judged after the caller is identified, so an unauthenticated caller still learns nothing.
-2. **`Accept` is a list**, so several `Accept` lines are read as one list and are not refused.
