@@ -5212,3 +5212,81 @@ async fn a_public_listener_takes_a_caller_with_a_user_token_alone_to_authorizati
     assert_eq!(refused, unauthenticated("a user token is required", ""));
     assert_eq!(without.backend.take_calls(), Vec::new());
 }
+
+// The user on the call record and in its dedup scope.
+
+const USER_ISSUER: &str = "https://ostrel.internal.acme.com";
+
+fn forwarded(call: &NewCall) -> ForwardBlob {
+    <ForwardBlob as prost::Message>::decode(call.record.forward.as_slice())
+        .expect("the call record carries an encoded forward blob")
+}
+
+#[tokio::test]
+async fn a_call_made_on_behalf_of_a_user_records_who_the_user_is() {
+    let fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let call = stored_call(&fixture);
+    assert_eq!(call.record.user_subject, "orders-app");
+    assert_eq!(call.record.user_issuer, USER_ISSUER);
+    assert_eq!(call.record.tenant, "acme");
+    let user = forwarded(&call).user.expect("the user reaches the invocation");
+    assert_eq!(user.id, "orders-app");
+    assert_eq!(forwarded(&call).client.expect("the client").id, "orders-app");
+}
+
+#[tokio::test]
+async fn a_call_made_by_a_client_alone_records_no_user() {
+    let fixture = fixture().await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let call = stored_call(&fixture);
+    assert_eq!(call.record.user_subject, "");
+    assert_eq!(call.record.user_issuer, "");
+    assert_eq!(forwarded(&call).user, None);
+}
+
+#[tokio::test]
+async fn two_users_of_one_client_claiming_one_key_do_not_share_a_dedup_record() {
+    let mut fixture = keyed_fixture("Reserve", reservation("res-1")).await;
+    fixture.user_auth = crate::test_support::user_auth();
+    fixture.request.user_token = Some(access_token("orders-app", system_time(start())));
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the first user's call is admitted");
+    fixture.request.user_token = Some(access_token("billing-app", system_time(start())));
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the second user's call is admitted");
+
+    let stored = fixture.backend.admitted();
+    assert_eq!(stored.len(), 2, "each user's call is written");
+    let scopes: Vec<&str> = stored
+        .iter()
+        .map(|(call, _)| call.record.scope.as_str())
+        .collect();
+    assert_eq!(
+        scopes,
+        vec![
+            "user:https://ostrel.internal.acme.com|orders-app",
+            "user:https://ostrel.internal.acme.com|billing-app"
+        ]
+    );
+    let hashes: Vec<_> = stored
+        .iter()
+        .map(|(call, _)| call.dedup.as_ref().map(|spec| spec.scope_hash))
+        .collect();
+    assert_ne!(hashes[0], hashes[1], "the dedup scopes differ");
+    assert!(hashes.iter().all(Option::is_some), "each call claims a key");
+}
