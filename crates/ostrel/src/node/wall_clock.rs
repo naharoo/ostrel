@@ -39,10 +39,10 @@ pub(super) fn warmup_clock(clock: &'static NodeClock) -> WarmupClock {
     }
 }
 
-/// The log of the refusals of user tokens, whose interval runs on the node's monotonic reading.
-pub(super) fn refusal_log(_clock: Arc<dyn Clock>) -> RefusalLog {
-    let origin = std::time::Instant::now();
-    RefusalLog::new(REFUSAL_LOG_INTERVAL, Arc::new(move || origin.elapsed()))
+/// The log of the refusals of user tokens, whose interval runs on the node's monotonic reading, so that a clock a
+/// test moves moves it.
+pub(super) fn refusal_log(clock: Arc<dyn Clock>) -> RefusalLog {
+    RefusalLog::new(REFUSAL_LOG_INTERVAL, Arc::new(move || clock.monotonic_now()))
 }
 
 #[cfg(test)]

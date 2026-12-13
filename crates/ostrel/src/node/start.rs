@@ -17,6 +17,7 @@ use super::draws::Draws;
 use super::embedding::{Embedding, Port};
 use super::serving::{BindFailed, Bound, bound};
 use super::startup::StartStep;
+use super::wall_clock::refusal_log;
 use crate::backend::{self, BackendOpenError, OpenedBackend};
 use crate::cli::Cli;
 use crate::config_check::{self, CheckedConfig, Secrets};
@@ -75,7 +76,8 @@ impl Start<'_> {
     /// by its claims alone.
     pub(super) fn user_auth(&self, configured: Option<TokenIssuers>) -> UserAuth {
         match self {
-            Self::Serve { .. } => UserAuth::verified(configured),
+            Self::Serve { .. } => UserAuth::verified(configured)
+                .logging_refusals_by(refusal_log(self.local_clock())),
             Self::Dev { .. } | Self::Embedded { .. } => dev::auth::user_auth(configured),
         }
     }
