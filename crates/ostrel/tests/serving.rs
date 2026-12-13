@@ -216,6 +216,95 @@ async fn backend_holding_subscriptions()
     Ok((decorate, hold))
 }
 
+/// The contract of `acme.tokens.v1`, whose one op forwards the user token of each call.
+const FORWARDING_PACKAGE: &str = "acme.tokens.v1";
+const FORWARDING_OP: &str = "acme.tokens.v1.Tokens/Forward";
+const FORWARDING_WARNING: &str = "this op forwards the user token of each call and the cluster has no crypto.payload_encryption provider, so the token is kept unencrypted in the Backend until the call ends";
+
+/// A migrated in-memory Backend that already holds the contract of [`FORWARDING_PACKAGE`], as a Backend that
+/// another node pushed it to does, and the decoration that gives it to a node.
+async fn backend_holding_the_forwarding_contract() -> Result<DecorateBackend, Box<dyn Error>> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiled = ostrel::contract::descriptor_set(
+        &[manifest.join("tests/contracts/acme/tokens/v1/tokens.proto")],
+        &[manifest.join("tests/contracts"), manifest.join("../../proto")],
+    )?;
+    let canonical = ostrel_proto::canonical_descriptor_set::canonicalize(&compiled)?;
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    memory
+        .put_revision(
+            ostrel_backend::types::RevisionWrite {
+                package: FORWARDING_PACKAGE.parse()?,
+                content_hash: canonical.content_hash().clone(),
+                descriptor_set: bytes::Bytes::from(canonical.into_bytes()),
+                pushed_by: "another-node".to_owned(),
+                forced: false,
+                change_summary: String::new(),
+            },
+            ostrel_backend::types::Seq::ZERO,
+        )
+        .await?;
+    Ok(Box::new(move |_opened| Box::new(memory)))
+}
+
+/// Starts a node on `decorate`, waits until it says it is ready and stops it; every line it logged.
+async fn lines_logged_by_a_node_on(decorate: DecorateBackend) -> Result<Captured, Box<dyn Error>> {
+    let path = config_file("serving-token-warning", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve_decorated(&cli, &secrets, decorate, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+    probed?;
+    served?;
+    Ok(logs)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_started_on_a_backend_that_holds_a_contract_whose_op_forwards_the_token_warns_of_that_op_once()
+-> Ok {
+    let decorate = backend_holding_the_forwarding_contract().await?;
+
+    let logs = lines_logged_by_a_node_on(decorate).await?;
+
+    let warned: Vec<_> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| says(line, FORWARDING_WARNING))
+        .collect();
+    assert_eq!(warned.len(), 1, "one warning, for the one op: {warned:?}");
+    assert_eq!(warned[0]["op"], FORWARDING_OP);
+    assert_eq!(warned[0]["level"], "WARN");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_started_on_a_backend_with_no_contract_warns_of_no_op_forwarding_the_token() -> Ok {
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let decorate: DecorateBackend = Box::new(move |_opened| Box::new(memory));
+
+    let logs = lines_logged_by_a_node_on(decorate).await?;
+
+    assert!(
+        logs.lines()
+            .iter()
+            .all(|line| !says(line, FORWARDING_WARNING)),
+        "no op forwards a token on this node"
+    );
+    Ok(())
+}
+
 /// Reads `/readyz` until the only condition it names as failing is `contracts_loaded`, which is every other
 /// startup step done; fails at `FAILURE_BOUND` saying what it last saw, and at once on a node that is ready.
 async fn until_only_contracts_are_missing(url: &str) -> Result<(), Box<dyn Error>> {
