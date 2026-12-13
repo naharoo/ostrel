@@ -11,3 +11,9 @@ pub const USER_AUTH_NOT_ACCEPTED: &str = "USER_AUTH_NOT_ACCEPTED";
 
 /// A call's user holds an integer attribute that the `Value` of an `Invocation` cannot carry exactly.
 pub const USER_ATTRIBUTE_NOT_REPRESENTABLE: &str = "USER_ATTRIBUTE_NOT_REPRESENTABLE";
+
+/// A call asked a listener for an exchange pattern or a dispatch it cannot carry.
+pub const PATTERN_UNSUPPORTED: &str = "PATTERN_UNSUPPORTED";
+
+/// A request body arrived in a content type the listener does not read.
+pub const CONTENT_TYPE_UNSUPPORTED: &str = "CONTENT_TYPE_UNSUPPORTED";

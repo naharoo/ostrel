@@ -321,11 +321,14 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
                 fixture.request.op = "acme.orders.v1.Orders/Upload".to_owned();
                 fixture.request.listener = listener("internal-http");
             }),
-            rejected(
-                OutcomeCode::Rejected,
-                RejectReason::Unsupported,
-                "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
-            ),
+            Outcome {
+                detail_code: "PATTERN_UNSUPPORTED".to_owned(),
+                ..rejected(
+                    OutcomeCode::Rejected,
+                    RejectReason::Unsupported,
+                    "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
+                )
+            },
             Vec::new(),
         ),
         (

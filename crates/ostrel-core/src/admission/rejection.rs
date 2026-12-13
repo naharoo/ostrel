@@ -8,7 +8,9 @@ use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
 use ostrel_auth::tenancy::TenantUnresolved;
 use ostrel_auth::token_issuers::IssuedTokenError;
-use ostrel_proto::detail_code::{USER_ATTRIBUTE_NOT_REPRESENTABLE, USER_AUTH_NOT_ACCEPTED};
+use ostrel_proto::detail_code::{
+    PATTERN_UNSUPPORTED, USER_ATTRIBUTE_NOT_REPRESENTABLE, USER_AUTH_NOT_ACCEPTED,
+};
 use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -144,6 +146,8 @@ impl Rejection {
             USER_AUTH_NOT_ACCEPTED
         } else if matches!(self, Self::UserAttributeNotRepresentable { .. }) {
             USER_ATTRIBUTE_NOT_REPRESENTABLE
+        } else if matches!(self, Self::ListenerUnsupported { .. }) {
+            PATTERN_UNSUPPORTED
         } else {
             ""
         }

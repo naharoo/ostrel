@@ -12,11 +12,15 @@ use ostrel_proto::identifiers::{
     AttemptNumberError, CallId, GroupNameError, IdError, OpId, OpIdError,
 };
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
+use tonic::metadata::MetadataValue;
 use tonic::{Code, Status};
 
 /// What a client gets instead of anything the node knows about a record or a write it could not read or
 /// carry out; the node logs the rest with the call or the Session it was about.
 pub const INTERNAL_DETAIL: &str = "internal error";
+
+/// The metadata key a refusal of a unary RPC carries the detail code of its rejection in.
+pub const DETAIL_CODE: &str = "ostrel-detail-code";
 
 /// A client frame the gateway protocol does not allow. It is the client's own mistake, never a call's
 /// outcome, so it fails the RPC instead of ending it with a `Final` frame.
@@ -187,7 +191,14 @@ pub fn parse_cancel_reason(reason: &str) -> Result<CancelReason, ProtocolViolati
 /// The status of a refusal an RPC answers before, or instead of, the frames of a call. `Invoke` and `Attach`
 /// carry a refusal of an admitted op in a `Final` frame and complete `OK` instead.
 pub fn rejection_status(rejection: &Rejection) -> Status {
-    Status::new(code_of(rejection.reason()), rejection.detail())
+    let mut status = Status::new(code_of(rejection.reason()), rejection.detail());
+    let detail_code = rejection.detail_code();
+    if !detail_code.is_empty() {
+        status
+            .metadata_mut()
+            .insert(DETAIL_CODE, MetadataValue::from_static(detail_code));
+    }
+    status
 }
 
 /// The status code of a reject reason.
