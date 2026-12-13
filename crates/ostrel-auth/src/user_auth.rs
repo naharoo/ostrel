@@ -1,6 +1,7 @@
 //! How a node reads the user token of a call: verified by the issuers of `auth.user`, or, on a dev node only, by
 //! its claims alone.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -35,11 +36,18 @@ pub struct RefusalLog {
     said: Mutex<SaidByKind>,
 }
 
-/// What each kind of refusal has said: a token that is refused, and the keys of its issuer being unavailable.
+/// What each kind of refusal has said: a token that is refused, and the keys of each issuer being unavailable,
+/// which an operator reads as that issuer's outage and so is said for each issuer on its own.
 #[derive(Default)]
 struct SaidByKind {
     token: Said,
-    keys_unavailable: Said,
+    keys_unavailable: HashMap<String, Said>,
+}
+
+/// The kind of a refusal, which decides what it shares a line with.
+enum Refusal<'a> {
+    Token,
+    KeysUnavailable { issuer: &'a str },
 }
 
 /// What one kind of refusal has said.
@@ -66,16 +74,18 @@ impl RefusalLog {
     }
 
     /// How many refusals of the kind were not said since it last was, once it may be said now; none otherwise.
-    fn due(&self, keys_unavailable: bool) -> Option<u64> {
+    fn due(&self, refusal: &Refusal<'_>) -> Option<u64> {
         let now = (self.now)();
         let mut said = self
             .said
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let slot = if keys_unavailable {
-            &mut said.keys_unavailable
-        } else {
-            &mut said.token
+        let slot = match refusal {
+            Refusal::Token => &mut said.token,
+            Refusal::KeysUnavailable { issuer } => said
+                .keys_unavailable
+                .entry((*issuer).to_owned())
+                .or_default(),
         };
         let lately = slot
             .at
@@ -186,7 +196,7 @@ impl UserAuth {
 }
 
 /// Says at the node why a user token was refused, at most once in [`REFUSAL_LOG_INTERVAL`] for each kind of
-/// refusal, with how many it left unsaid: the cause, and the configured issuer the token names where the node
+/// refusal (and, for unavailable keys, each issuer), with how many it left unsaid: the cause, and the configured issuer the token names where the node
 /// trusts it. The cause may quote a value the token chose (its `iss`, its `alg`, its `kid`), shown by
 /// [`Untrusted`] escaped and cut; nothing else of the token is logged. The caller is told none of it.
 fn log_refusal(
@@ -199,10 +209,15 @@ fn log_refusal(
         error,
         IssuedTokenError::Keys(JwksCacheError::Fetch(_) | JwksCacheError::KeysUnavailable)
     );
-    let Some(refusals_not_said) = refusals.due(keys_unavailable) else {
+    let issuer = issuers.trusted_issuer_of(token).unwrap_or("none trusted");
+    let refusal = if keys_unavailable {
+        Refusal::KeysUnavailable { issuer }
+    } else {
+        Refusal::Token
+    };
+    let Some(refusals_not_said) = refusals.due(&refusal) else {
         return;
     };
-    let issuer = issuers.trusted_issuer_of(token).unwrap_or("none trusted");
     if keys_unavailable {
         tracing::warn!(%issuer, reason = %error, refusals_not_said, "the user token was refused: the keys of its issuer are unavailable");
     } else {
