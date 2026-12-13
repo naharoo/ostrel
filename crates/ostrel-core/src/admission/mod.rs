@@ -13,16 +13,19 @@ pub mod rejection;
 pub mod request_hash;
 pub mod request_payload;
 pub mod stream_opening;
+mod user_identity;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::{
-    Admission, DedupRecordState, DedupSpec, NewCall, RevisionNumber, StreamDirection,
+    Admission, DedupRecordState, DedupSpec, ForwardedToken, NewCall, RevisionNumber,
+    StreamDirection,
 };
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
 use ostrel_proto::identifiers::{CallId, GroupName, NodeId, OpId, Ts};
@@ -57,6 +60,7 @@ use crate::admission::request_payload::{ItemChecks, validate_first_item, validat
 use crate::admission::stream_opening::{
     OpeningFailed, StreamOpening, Window, first_item_limit, request_reader,
 };
+use crate::admission::user_identity::{UserKey, user_identity};
 use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::retry_timers::RetryTimers;
@@ -71,6 +75,22 @@ use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
 use crate::supported_semantics::check_supported_semantics;
+
+/// The user token of a call whose effective Op Policy forwards it: the one the caller presented, none for a call
+/// with no user.
+fn forwarded_token(
+    snapshot: &PolicySnapshot,
+    request: &AdmissionRequest,
+) -> Option<ForwardedToken> {
+    if !snapshot.forward_token {
+        return None;
+    }
+    request
+        .user_token
+        .as_deref()
+        .filter(|token| !token.is_empty())
+        .map(|token| ForwardedToken::new(Bytes::copy_from_slice(token.as_bytes())))
+}
 
 /// A call as the edge hands it to the core.
 #[derive(Clone)]
@@ -229,13 +249,24 @@ impl<'a> AdmissionPipeline<'a> {
 
     /// Admits the call, or ends it with the outcome of the step that refused it.
     pub async fn admit(&self, request: AdmissionRequest) -> Result<AdmittedCall, AdmissionError> {
+        self.admit_identified(request)
+            .await
+            .map(|(_caller, admitted)| admitted)
+    }
+
+    /// Admits the call as [`AdmissionPipeline::admit`] does, with the caller the admission identified. The edge
+    /// acts for that caller, so a call that is recorded never depends on reading the caller's tokens again.
+    pub async fn admit_identified(
+        &self,
+        request: AdmissionRequest,
+    ) -> Result<(Caller, AdmittedCall), AdmissionError> {
         let started = self.clock.local_now();
         let mut resolved = None;
         let mut opening = None;
         let answered = Box::pin(self.admit_call(&request, &mut resolved, &mut opening)).await;
         let took = self.since(started);
-        let admitted = match answered {
-            Ok(admitted) => admitted,
+        let (caller, admitted) = match answered {
+            Ok(identified) => identified,
             Err(refusal) => {
                 self.refusal_observed(&request, resolved, &refusal, took);
                 return Err(refusal);
@@ -258,7 +289,7 @@ impl<'a> AdmissionPipeline<'a> {
             }
             self.dispatch(&admitted).await;
         }
-        Ok(admitted)
+        Ok((caller, admitted))
     }
 
     /// Observes the admission `refusal` ended and, where the call may not exist, counts it under the outcome
@@ -366,24 +397,33 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
-    async fn admit_call(
+    async fn identify(
         &self,
         request: &AdmissionRequest,
-        resolved: &mut Option<OpLabels>,
-        opening: &mut Option<StreamOpening>,
-    ) -> Result<AdmittedCall, AdmissionError> {
-        let admitted_at = self
-            .clock
-            .backend_now()
-            .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
-        let now = system_time(self.clock.local_wall_now());
-        let caller = identify_caller(
+        now: std::time::SystemTime,
+    ) -> Result<Caller, Rejection> {
+        identify_caller(
             &request.listener,
             request.client_token.as_deref(),
             request.user_token.as_deref(),
             &self.auth,
             now,
-        )?;
+        )
+        .await
+    }
+
+    async fn admit_call(
+        &self,
+        request: &AdmissionRequest,
+        resolved: &mut Option<OpLabels>,
+        opening: &mut Option<StreamOpening>,
+    ) -> Result<(Caller, AdmittedCall), AdmissionError> {
+        let admitted_at = self
+            .clock
+            .backend_now()
+            .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
+        let now = system_time(self.clock.local_wall_now());
+        let caller = self.identify(request, now).await?;
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
         *resolved = Some(OpLabels::of(&op));
         check_listener_support(&op, &request.listener)?;
@@ -432,7 +472,7 @@ impl<'a> AdmissionPipeline<'a> {
             deadline,
             &selection,
             claim.as_ref(),
-        );
+        )?;
         new_call.quotas = exact_checks(&quotas);
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
@@ -469,7 +509,10 @@ impl<'a> AdmissionPipeline<'a> {
             up_window: opening.as_ref().and_then(StreamOpening::up_window),
             up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
         };
-        self.told_of_the_joined_call(admitted, waits_on, &op).await
+        let admitted = self
+            .told_of_the_joined_call(admitted, waits_on, &op)
+            .await?;
+        Ok((caller, admitted))
     }
 
     /// Replaces what `admitted` says of the call with what the call it joined was admitted under, as its
@@ -649,7 +692,7 @@ impl<'a> AdmissionPipeline<'a> {
         deadline: Ts,
         selection: &GroupSelection,
         claim: Option<&Claim>,
-    ) -> NewCall {
+    ) -> Result<NewCall, Rejection> {
         let forward = ForwardBlob {
             client: Some(Identity {
                 id: caller.client.id.clone(),
@@ -661,9 +704,9 @@ impl<'a> AdmissionPipeline<'a> {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
             }),
-            user: None,
-            token: Vec::new(),
+            user: user_identity(&caller.user)?,
         };
+        let user = UserKey::of(&caller.user);
         let record = CallRecordInit {
             call_id: call_id.to_string(),
             op_id: op.id.to_string(),
@@ -675,8 +718,8 @@ impl<'a> AdmissionPipeline<'a> {
             tenant: caller.tenant.clone(),
             scope,
             client_id: caller.client.id.clone(),
-            user_subject: String::new(),
-            user_issuer: String::new(),
+            user_subject: user.subject.to_owned(),
+            user_issuer: user.issuer.to_owned(),
             idempotency_key: claim.map_or_else(String::new, |claim| claim.key.as_str().to_owned()),
             request: carried_request(op.exchange_pattern, request),
             forward: forward.encode_to_vec(),
@@ -692,16 +735,17 @@ impl<'a> AdmissionPipeline<'a> {
                 .map_or_else(String::new, GroupName::to_string),
             first_item_carried: carries_first_item(op.exchange_pattern, request),
         };
-        NewCall {
+        Ok(NewCall {
             call_id,
             op: op.id.clone(),
             record,
+            forwarded_token: forwarded_token(snapshot, request),
             deadline,
             dispatch_grace: self.housekeeping.dispatch_grace.as_duration(),
             dedup: claim.map(|claim| claim.dedup),
             quotas: Vec::new(),
             span_id: self.span_ids.draw(),
-        }
+        })
     }
 }
 

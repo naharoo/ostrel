@@ -15,6 +15,9 @@ const WHAT_IS_OPEN: &str = "\
 - An op that defines no authorization rule allows every call, every responder
   registration and every cancel.
 - The control port accepts any bearer token, as an admin.
+- A user token is read without checking its signature, its expiry or its
+  issuer: whoever sends one is the user its `sub` names, or the user the
+  `auth.user` issuer its `iss` names maps its claims to.
 - The Backend is in memory and belongs to this process: nothing survives a
   restart, and no second node can share it.
 ";

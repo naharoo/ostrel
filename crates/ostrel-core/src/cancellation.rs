@@ -17,6 +17,17 @@ use crate::attachments::CallRefused;
 use crate::attachments::lookup::{internal, rejected};
 use crate::call_authz::{CallAuthz, ScopeRefused, log_refusal};
 
+/// What the party of an accepted call's stream is to the call, which decides who judges a cancel it sends there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallRole {
+    /// The party made the call: its admission created it. Holding the call's own stream is stronger evidence of
+    /// being the party than any scope key, so the party may always cancel the call from it.
+    MadeTheCall,
+    /// The party attached to a call, or joined one by its idempotency key: it did not make it, so the op's
+    /// cancel rule judges its cancel as it judges any other party's.
+    Attached,
+}
+
 /// Why a cancel by key was refused before any call was named.
 #[derive(Debug, thiserror::Error)]
 pub enum KeyCancelRefused {
@@ -111,6 +122,23 @@ impl<'a> Cancellations<'a> {
         self.cancel_read(party, call_id, &record, reason).await
     }
 
+    /// A cancel the party of an accepted call's stream sends on that stream, for the call the stream belongs to.
+    /// The party that made the call may always cancel it from there, whatever the op's cancel rule says; any
+    /// other party is judged by the rule as `cancel` judges it. The call is the stream's, never one the party
+    /// names, so nothing here reaches another call.
+    pub async fn cancel_from_stream(
+        &self,
+        party: &Caller,
+        call_id: CallId,
+        reason: &CancelReason,
+        role: CallRole,
+    ) -> Result<CancelResult, CallRefused> {
+        match role {
+            CallRole::MadeTheCall => self.cancel_unruled(call_id, &party.client.id, reason).await,
+            CallRole::Attached => self.cancel(party, call_id, reason).await,
+        }
+    }
+
     /// A standalone cancel by call id of a party on `listener`: a call whose op the listener does not show is
     /// answered `NotFound` as a call that does not exist is, and nothing is cancelled. A cancel sent on a
     /// call's own stream needs no such check, the stream having been opened through the listener's.
@@ -134,6 +162,28 @@ impl<'a> Cancellations<'a> {
             return Ok(CancelResult::NotFound);
         }
         self.cancel_read(party, call_id, &record, reason).await
+    }
+
+    /// Cancels the call `call_id` because the caller of its stream left, which is the node acting and not the
+    /// caller: no cancel rule is asked, so a caller no rule can name (an anonymous one) is not left running a
+    /// streaming call nobody waits for. `by` is the principal the record keeps, the Client the call was made
+    /// by.
+    pub async fn cancel_unruled(
+        &self,
+        call_id: CallId,
+        by: &str,
+        reason: &CancelReason,
+    ) -> Result<CancelResult, CallRefused> {
+        self.backend
+            .cancel(
+                CallSelector::CallId(call_id),
+                CancelRequest {
+                    reason: reason.as_str().to_owned(),
+                    by: by.to_owned(),
+                },
+            )
+            .await
+            .map_err(CallRefused::Backend)
     }
 
     /// Cancels the call whose record was read, if the op's cancel rule lets `party` cancel it.

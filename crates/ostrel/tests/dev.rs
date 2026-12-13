@@ -472,6 +472,15 @@ async fn a_dev_node_issues_a_token_to_any_client_id_and_lets_a_caller_without_on
 /// The code `GetCall` answers for a call that does not exist, which is the code of whoever got far enough
 /// to ask.
 async fn get_call(port: u16, token: Option<&str>) -> Result<Code, Box<dyn Error>> {
+    get_call_on_behalf_of(port, token, "").await
+}
+
+/// The same, for a call asked about on behalf of the user `on_behalf_of` names.
+async fn get_call_on_behalf_of(
+    port: u16,
+    token: Option<&str>,
+    on_behalf_of: &str,
+) -> Result<Code, Box<dyn Error>> {
     let channel = Channel::from_shared(format!("http://127.0.0.1:{port}"))?
         .connect()
         .await?;
@@ -479,7 +488,7 @@ async fn get_call(port: u16, token: Option<&str>) -> Result<Code, Box<dyn Error>
     let mut request = tonic::Request::new(GetCallRequest {
         call_id: "c_01890000-0000-7000-8000-000000000000".to_owned(),
         include_result: false,
-        on_behalf_of: String::new(),
+        on_behalf_of: on_behalf_of.to_owned(),
     });
     if let Some(token) = token {
         request.metadata_mut().insert(
@@ -492,6 +501,80 @@ async fn get_call(port: u16, token: Option<&str>) -> Result<Code, Box<dyn Error>
         .await
         .err()
         .map_or(Code::Ok, |status| status.code()))
+}
+
+/// A user token nobody signed, which names the user `ann`.
+const UNSIGNED_USER_TOKEN: &str =
+    "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5hY21lLmNvbSIsInN1YiI6ImFubiJ9.";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_acts_on_behalf_of_the_user_of_a_token_nobody_signed_and_refuses_what_is_no_token()
+-> Ok {
+    let path = config_file("unverified-user", &production())?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = Vec::new();
+
+    let (served, (unsigned, not_a_token)) = running(
+        &cli,
+        &secrets,
+        &mut banner,
+        &Captured::default(),
+        |ports| async move {
+            let unsigned = get_call_on_behalf_of(ports.data, None, UNSIGNED_USER_TOKEN).await?;
+            let not_a_token = get_call_on_behalf_of(ports.data, None, "not-a-jwt").await?;
+            Ok((unsigned, not_a_token))
+        },
+    )
+    .await?;
+
+    assert!(served.is_ok());
+    assert_eq!(
+        unsigned,
+        Code::NotFound,
+        "the call lookup is reached: the unsigned token was parsed; that it names a user a call is admitted for is pinned by the testkit node test"
+    );
+    assert_eq!(not_a_token, Code::Unauthenticated);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dev_node_whose_settings_file_names_a_public_listener_starts_and_acts_on_behalf_of_the_user_of_a_token_nobody_signed()
+-> Ok {
+    let yaml = production().replace(
+        "    bind: 127.0.0.1:0\ncontrol:",
+        "    bind: 127.0.0.1:0\n    require_client_auth: false\ncontrol:",
+    );
+    assert_ne!(yaml, production(), "the listener is made public");
+    let path = config_file("public-listener", &yaml)?;
+    let cli = dev_cli(&path)?;
+    let secrets = recording!(Asked::new());
+    let mut banner = Vec::new();
+
+    let (served, (unsigned, not_a_token)) = running(
+        &cli,
+        &secrets,
+        &mut banner,
+        &Captured::default(),
+        |ports| async move {
+            let unsigned = get_call_on_behalf_of(ports.data, None, UNSIGNED_USER_TOKEN).await?;
+            let not_a_token = get_call_on_behalf_of(ports.data, None, "not-a-jwt").await?;
+            Ok((unsigned, not_a_token))
+        },
+    )
+    .await?;
+
+    assert!(
+        served.is_ok(),
+        "a dev node on a file with a public listener starts: {served:?}"
+    );
+    assert_eq!(
+        unsigned,
+        Code::NotFound,
+        "the call lookup is reached on behalf of the user the unsigned token names, with no client token"
+    );
+    assert_eq!(not_a_token, Code::Unauthenticated);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -611,6 +694,68 @@ async fn a_serve_node_refuses_a_client_id_nobody_registered_and_a_caller_without
     Ok(())
 }
 
+#[tokio::test]
+async fn a_serve_node_refuses_the_user_token_nobody_signed_that_a_dev_node_acts_on_behalf_of() -> Ok
+{
+    let yaml = serve_config("")
+        .replace(
+            "    bind: 127.0.0.1:0\ncontrol:",
+            "    bind: 127.0.0.1:0\n    require_client_auth: false\ncontrol:",
+        )
+        .replace(
+            "auth:\n",
+            "auth:\n  user:\n    issuers:\n      - name: corp\n        issuer: https://idp.acme.com\n        jwks_uri: http://127.0.0.1:1/keys\n        audiences: [ostrel-api]\n        attributes: { subject: claims.sub }\n",
+        );
+    let path = config_file("serve-unsigned-user", &yaml)?;
+    let cli = serve_cli(&path)?;
+    let keys = format!(
+        r#"{{"keys":[{{"kid":"sk-1","status":"active","jwk":{{"kty":"EC","crv":"P-256","x":"{P256_X}","y":"{P256_Y}","d":"{P256_D}"}}}}]}}"#
+    );
+    let secrets = SecretSource {
+        env_var: &|name| (name == SIGNING_KEYS_VAR).then(|| keys.clone().into()),
+        read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let _logging = tracing::subscriber::set_default(logger_of(&logs));
+    let node = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    });
+    let probing = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let unsigned = get_call_on_behalf_of(ports.data, None, UNSIGNED_USER_TOKEN).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(unsigned)
+    };
+
+    let (served, probed) = tokio::join!(Box::pin(node), probing);
+
+    assert!(served.is_ok());
+    assert_eq!(
+        probed?,
+        Code::Unauthenticated,
+        "a dev node answers NotFound to this same call, because it reads the claims of the token and trusts them"
+    );
+    let refusals: Vec<_> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| ports::says(line, "the user token was refused"))
+        .collect();
+    assert_eq!(
+        refusals.len(),
+        1,
+        "the one refusal of the one call is logged: {refusals:?}"
+    );
+    let refusal = &refusals[0];
+    assert_eq!(
+        refusal["reason"], "`alg: none` is never accepted",
+        "refused for what the test names, not for any other reason"
+    );
+    assert_eq!(refusal["issuer"], "https://idp.acme.com");
+    assert_eq!(refusal["level"], "INFO");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
     let secrets = SecretSource {
@@ -647,12 +792,28 @@ async fn a_serve_config_cannot_ask_for_dev_mode() -> Ok {
 }
 
 /// Where each permissive name may appear: in the module that defines it, in the dev module, in test code.
-const DEFINING_MODULES: [&str; 3] = [
+const DEFINING_MODULES: [&str; 5] = [
     "ostrel-auth/src/client/client_auth.rs",
     "ostrel-auth/src/control/auth.rs",
+    "ostrel-auth/src/jwt/jws.rs",
+    "ostrel-auth/src/user_auth.rs",
     "ostrel-config/src/schema/auth.rs",
 ];
-const PERMISSIVE_NAMES: [&str; 2] = ["open_to_anyone", "allow_all"];
+const PERMISSIVE_NAMES: [&str; 4] = [
+    "open_to_anyone",
+    "allow_all",
+    "unverified_claims",
+    "claims_without_verification",
+];
+
+/// The dev module's wrappers of the constructors above: the closed `Start` of a node picks them for a dev or an
+/// embedded start, and nothing else outside the dev module names them.
+const DEV_AUTH_WRAPPERS: [&str; 3] = [
+    "dev::auth::user_auth",
+    "dev::auth::client_auth",
+    "dev::auth::control_auth",
+];
+const START_MODULE: &str = "ostrel/src/node/start.rs";
 
 /// The embedded dev node is started from a test's process: only the node that implements it and the testkit
 /// that embeds it name its entry point.
@@ -677,9 +838,11 @@ fn offenders_of(files: &[(String, String)]) -> Vec<String> {
         let may_embed = EMBEDDERS
             .iter()
             .any(|crate_dir| relative.starts_with(crate_dir));
+        let may_pick = may_open || relative == START_MODULE;
         let forbidden = PERMISSIVE_NAMES
             .iter()
             .filter(|_| !may_open)
+            .chain(DEV_AUTH_WRAPPERS.iter().filter(|_| !may_pick))
             .chain(EMBEDDED_ENTRY.iter().filter(|_| !may_embed));
         for name in forbidden {
             if text.contains(name) {
@@ -735,18 +898,73 @@ fn a_permissive_constructor_named_in_any_crate_outside_the_dev_module_is_an_offe
 }
 
 #[test]
+fn a_constructor_that_reads_user_claims_unverified_named_outside_the_dev_module_is_an_offender() {
+    let files = [
+        file("ostrel/src/node/start.rs", "UserAuth::unverified_claims()"),
+        file(
+            "ostrel-core/src/admission/caller.rs",
+            "jws.claims_without_verification()",
+        ),
+        file("ostrel/src/config_check.rs", "UserAuth::verified(issuers)"),
+    ];
+
+    assert_eq!(
+        offenders_of(&files),
+        vec![
+            "ostrel/src/node/start.rs: unverified_claims".to_owned(),
+            "ostrel-core/src/admission/caller.rs: claims_without_verification".to_owned(),
+        ]
+    );
+}
+
+#[test]
 fn the_defining_modules_the_dev_module_and_test_code_may_name_the_permissive_constructors() {
     let files = [
         file("ostrel-auth/src/client/client_auth.rs", "fn open_to_anyone"),
         file("ostrel-auth/src/control/auth.rs", "fn open_to_anyone"),
         file("ostrel-config/src/schema/auth.rs", "fn allow_all"),
         file("ostrel/src/dev/auth.rs", "ClientAuth::open_to_anyone(t)"),
+        file("ostrel/src/dev/auth.rs", "UserAuth::unverified_claims()"),
+        file("ostrel-auth/src/user_auth.rs", "fn unverified_claims"),
+        file(
+            "ostrel-auth/src/jwt/jws.rs",
+            "fn claims_without_verification",
+        ),
         file("ostrel-auth/src/authz/rule_test.rs", "allow_all()"),
         file("ostrel-core/src/test_support.rs", "open_to_anyone(t)"),
         file("ostrel-core/src/test_support/auth.rs", "open_to_anyone(t)"),
     ];
 
     assert_eq!(offenders_of(&files), Vec::<String>::new());
+}
+
+#[test]
+fn a_dev_wrapper_of_a_permissive_constructor_named_outside_the_dev_module_and_the_start_is_an_offender()
+ {
+    let files = [
+        file(
+            "ostrel/src/node/mod.rs",
+            "let users = dev::auth::user_auth();",
+        ),
+        file(
+            "ostrel-testkit/src/node.rs",
+            "ostrel::dev::auth::control_auth()",
+        ),
+        file("ostrel/src/node/start.rs", "dev::auth::user_auth()"),
+        file(
+            "ostrel/src/node/mod.rs",
+            "use crate::dev::auth::DevAuthUnavailable;",
+        ),
+        file("ostrel/src/dev/auth.rs", "dev::auth::client_auth"),
+    ];
+
+    assert_eq!(
+        offenders_of(&files),
+        vec![
+            "ostrel/src/node/mod.rs: dev::auth::user_auth".to_owned(),
+            "ostrel-testkit/src/node.rs: dev::auth::control_auth".to_owned(),
+        ]
+    );
 }
 
 #[test]

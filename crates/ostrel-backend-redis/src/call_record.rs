@@ -74,9 +74,11 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
             let collect = collect_rule(reply.nested()?)?;
             let decided_outcome = decided_outcome(reply.nested()?, &init.call_id)?;
             let span_id = reply.span_id()?;
+            let forwarded_token = reply.forwarded_token()?;
             reply.finish()?;
             Ok(Some(CallRecord {
                 init,
+                forwarded_token,
                 dedup,
                 admitted_at,
                 deadline,
@@ -167,7 +169,7 @@ fn dedup_ref(mut fields: Fields) -> Result<Option<DedupRef>> {
 
 pub(crate) fn state(fields: &mut Fields) -> Result<CallState> {
     let name = fields.text()?;
-    call_state(&name).ok_or_else(|| fields.unexpected("a call state", &text_value(&name)))
+    call_state(&name).ok_or_else(|| fields.unexpected_word("a call state", &name))
 }
 
 /// Reads `branch, state, current_attempt, retries, redeliveries, [outcome], [attempt…], [pending outcome],
@@ -232,7 +234,7 @@ fn dispatched_attempt(mut row: Fields) -> Result<DispatchedAttempt> {
     let text = row.text()?;
     let span_id = text
         .parse()
-        .map_err(|_malformed| row.unexpected("a span id", &text_value(&text)))?;
+        .map_err(|_malformed| row.unexpected_word("a span id", &text))?;
     row.finish()?;
     Ok(DispatchedAttempt { attempt, span_id })
 }
@@ -245,7 +247,7 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let reg_id = row.parse()?;
     let session = row.text()?;
     let session_id = SessionId::try_from(session.as_str())
-        .map_err(|_empty| row.unexpected("a session id", &text_value(&session)))?;
+        .map_err(|_empty| row.unexpected_word("a session id", &session))?;
     let node_id = row.parse()?;
     let mut label_fields = row.nested()?;
     let mut labels = BTreeMap::new();
@@ -337,10 +339,6 @@ fn optional_ts(mut fields: Fields) -> Result<Option<Ts>> {
     let at = fields.ts()?;
     fields.finish()?;
     Ok(Some(at))
-}
-
-pub(crate) fn text_value(text: &str) -> Value {
-    Value::BulkString(text.as_bytes().to_vec())
 }
 
 #[cfg(test)]

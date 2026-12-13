@@ -68,7 +68,7 @@ pub enum RawError {
 pub struct RawClient {
     channel: Channel,
     token: String,
-    bearer: MetadataValue<Ascii>,
+    bearer: Option<MetadataValue<Ascii>>,
 }
 
 impl RawClient {
@@ -88,7 +88,42 @@ impl RawClient {
         Ok(Self {
             channel: channel.connect_lazy(),
             token: token.to_owned(),
-            bearer,
+            bearer: Some(bearer),
+        })
+    }
+
+    /// A client that sends no `authorization` at all: a caller that holds no client token, which a listener
+    /// that requires no client auth serves by the user token of the call's header.
+    pub fn without_credentials(endpoint: &str) -> Result<Self, RawError> {
+        let channel = tonic::transport::Endpoint::from_shared(endpoint.to_owned())
+            .map_err(|_unparsable| RawError::Endpoint(endpoint.to_owned()))?;
+        Ok(Self {
+            channel: channel.connect_lazy(),
+            token: String::new(),
+            bearer: None,
+        })
+    }
+
+    /// As [`RawClient::without_credentials`], over TLS to a listener whose certificate the authority in the PEM
+    /// file `authority` signed.
+    pub fn without_credentials_over_tls(
+        endpoint: &str,
+        authority: &std::path::Path,
+    ) -> Result<Self, RawError> {
+        let pem = std::fs::read(authority)
+            .map_err(|_unreadable| RawError::Endpoint(authority.display().to_string()))?;
+        let channel = tonic::transport::Endpoint::from_shared(endpoint.to_owned())
+            .and_then(|channel| {
+                channel.tls_config(
+                    tonic::transport::ClientTlsConfig::new()
+                        .ca_certificate(tonic::transport::Certificate::from_pem(pem)),
+                )
+            })
+            .map_err(|_unusable| RawError::Endpoint(endpoint.to_owned()))?;
+        Ok(Self {
+            channel: channel.connect_lazy(),
+            token: String::new(),
+            bearer: None,
         })
     }
 
@@ -153,7 +188,9 @@ impl RawClient {
     fn request<T>(&self, message: T, capabilities: &str) -> Request<T> {
         let mut request = Request::new(message);
         let metadata = request.metadata_mut();
-        metadata.insert("authorization", self.bearer.clone());
+        if let Some(bearer) = &self.bearer {
+            metadata.insert("authorization", bearer.clone());
+        }
         if let Ok(sdk) = MetadataValue::try_from(format!("{SDK_NAME}/{SDK_VERSION}")) {
             metadata.insert("ostrel-sdk", sdk);
         }

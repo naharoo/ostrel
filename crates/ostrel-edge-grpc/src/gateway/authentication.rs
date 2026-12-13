@@ -4,7 +4,7 @@ use std::fmt;
 use std::time::SystemTime;
 
 use ostrel_config::ListenerConfig;
-use ostrel_core::admission::caller::{Caller, CallerAuth, identify_caller};
+use ostrel_core::admission::caller::{Caller, CallerAuth, identify_caller, identify_client_caller};
 use ostrel_core::admission::rejection::Rejection;
 use tonic::Status;
 use tonic::metadata::MetadataMap;
@@ -28,9 +28,10 @@ pub struct CallerAuthentication {
     now: WallClock,
 }
 
-/// The Client an RPC authenticated as, with the access token the admission of its call reads again.
+/// The Client an RPC authenticated as, with the access token the admission of its call reads again. A
+/// Listener that requires no client auth identifies nobody from the metadata alone.
 pub struct AuthenticatedCaller {
-    caller: Caller,
+    caller: Option<Caller>,
     client_token: Option<String>,
 }
 
@@ -54,13 +55,13 @@ impl CallerAuthentication {
     }
 
     /// The Client the RPC's metadata authenticates, or the status it is refused with before any frame of it
-    /// is read.
+    /// is read. A Listener that requires no client auth leaves the judgement of an RPC that carries no client
+    /// token to [`CallerAuthentication::party`], which runs once the header that names the user is read.
     pub fn authenticate(&self, metadata: &MetadataMap) -> Result<AuthenticatedCaller, Status> {
         let client_token = bearer_token(metadata)?;
-        let caller = identify_caller(
+        let caller = identify_client_caller(
             &self.listener,
             client_token.as_deref(),
-            None,
             &self.auth,
             (self.now)(),
         )
@@ -71,15 +72,32 @@ impl CallerAuthentication {
         })
     }
 
+    /// The Client a Responder Session's RPC authenticates. A Session carries no call header and so no user token
+    /// to stand for it: wherever the Listener requires no client auth, a Session still needs its client token.
+    pub fn authenticate_session(
+        &self,
+        metadata: &MetadataMap,
+    ) -> Result<AuthenticatedCaller, Status> {
+        let authenticated = self.authenticate(metadata)?;
+        if authenticated.client_token.is_none() && !self.listener.require_client_auth {
+            return Err(rejection_status(&Rejection::ClientTokenMissing));
+        }
+        Ok(authenticated)
+    }
+
     /// The party the RPC acts for: the Client it authenticated as, with the user the request names. A
-    /// request that names none acts as its Client alone.
-    pub fn party(
+    /// request that names none acts as its Client alone, which a Listener that requires no client auth does
+    /// not accept.
+    pub async fn party(
         &self,
         authenticated: &AuthenticatedCaller,
         on_behalf_of: &str,
     ) -> Result<Caller, Rejection> {
         if on_behalf_of.is_empty() {
-            return Ok(authenticated.caller.clone());
+            return authenticated
+                .caller
+                .clone()
+                .ok_or(Rejection::UserTokenRequired);
         }
         identify_caller(
             &self.listener,
@@ -88,6 +106,7 @@ impl CallerAuthentication {
             &self.auth,
             (self.now)(),
         )
+        .await
     }
 }
 
@@ -101,8 +120,8 @@ impl fmt::Debug for AuthenticatedCaller {
 }
 
 impl AuthenticatedCaller {
-    pub fn caller(&self) -> &Caller {
-        &self.caller
+    pub fn caller(&self) -> Option<&Caller> {
+        self.caller.as_ref()
     }
 
     pub fn client_token(&self) -> Option<&str> {

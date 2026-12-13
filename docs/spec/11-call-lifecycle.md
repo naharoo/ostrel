@@ -7,7 +7,7 @@ On receiving a call (gRPC `CallHeader`, HTTP request), the node performs, in ord
 | # | Step | Failure outcome |
 |---|---|---|
 | 1 | Authenticate client token (if listener requires) | `REJECTED/UNAUTHENTICATED` |
-| 2 | Authenticate on-behalf-of user token (if present, or if listener has `require_client_auth: false`) and compute **attributes** and **tenant** ([§25](25-auth.md)) | `REJECTED/UNAUTHENTICATED` |
+| 2 | Authenticate on-behalf-of user token (if present, or if listener has `require_client_auth: false`) and compute **attributes** and **tenant** ([§25](25-auth.md)); a listener with `accept_user_auth: false` refuses a call that carries a user token before verifying it (`detail_code: USER_AUTH_NOT_ACCEPTED`) [SD], and a listener with `require_client_auth: false` refuses a call with no user token [SD] | `REJECTED/UNAUTHENTICATED` |
 | 3 | Resolve op in the latest revision; check op is VALID and exposed on this listener (`expose` ∩ listener labels ≠ ∅) | `REJECTED/NOT_FOUND` (also used for not-exposed, to avoid leaking op existence) [SD] or `REJECTED/POLICY_INVALID` |
 | 4 | Check exchange pattern/dispatch supported by this listener | `REJECTED/UNSUPPORTED` |
 | 5 | Size limit of the first payload; decode & validate ([§9.12](09-registry.md)) | `REJECTED/PAYLOAD_TOO_LARGE`, `REJECTED/INVALID_ARGUMENT` |

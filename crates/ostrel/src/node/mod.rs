@@ -7,6 +7,7 @@ pub mod draws;
 pub mod edge_waits;
 pub mod embedding;
 pub mod housekeeping;
+mod key_sets;
 pub mod listeners;
 pub mod metered_backend;
 pub mod ops_port;
@@ -14,6 +15,7 @@ pub mod readiness;
 pub mod serving;
 mod start;
 mod startup;
+pub mod tls;
 pub mod use_cases;
 mod wall_clock;
 
@@ -24,7 +26,6 @@ use std::sync::Arc;
 use axum::Router;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
-use ostrel_auth::control::ControlAuth;
 use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
@@ -59,19 +60,21 @@ use self::drain::{DrainOf, Housekeeping, Stopper, StreamsEnd, Switch, drain};
 use self::draws::Draws;
 use self::edge_waits::edge_waits;
 use self::embedding::Port;
+use self::key_sets::warmed_key_sets;
 use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
 use self::serving::{
-    BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, serve_port,
+    BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, Transport, serve_port,
 };
 use self::start::Start;
 pub use self::startup::StartStep;
 use self::startup::{Checkpoints, Started, Taken, ended};
+use self::tls::TlsProblems;
 use self::wall_clock::{steady_clock, wall_clock, warmup_clock};
 use crate::backend::BackendOpenError;
 use crate::cli::Cli;
-use crate::config_check::ConfigProblems;
+use crate::config_check::{self, ConfigProblems};
 use crate::dev::auth::DevAuthUnavailable;
 use crate::dev::settings::{DevRefused, DevSettings};
 use crate::telemetry;
@@ -85,6 +88,8 @@ pub enum StartupAbort {
     Config(#[from] ConfigProblems),
     #[error("{0}")]
     Listeners(Listeners),
+    #[error("{0}")]
+    Tls(#[from] TlsProblems),
     #[error("{0}")]
     ClientAuth(#[from] ClientAuthUnavailable),
     #[error("{0}")]
@@ -217,20 +222,19 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::Config);
 
     let checked = start.config(secrets)?;
-    let warmup = JwksWarmup::new(
-        checked
-            .federation
-            .warmup_targets()
-            .into_iter()
-            .chain(checked.control.iter().flat_map(ControlAuth::warmup_targets))
-            .collect(),
-    );
+    let users = Arc::new(start.user_auth(checked.user_tokens));
+    let warmup = JwksWarmup::new(warmed_key_sets(
+        &checked.federation,
+        checked.control.as_ref(),
+        &users,
+    ));
     let config = checked.config;
     let served_listeners: Vec<ListenerConfig> = servable(&config.listeners)
         .map_err(|unsupported| StartupAbort::Listeners(Listeners(unsupported)))?
         .into_iter()
         .cloned()
         .collect();
+    let tls_acceptors = tls::acceptors(&served_listeners)?;
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
     let client = start.client_auth(&config, secrets, checked.federation)?;
@@ -281,18 +285,16 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();
-    let rules: &'static Arc<ContractRules> = Box::leak(Box::new(Arc::new(ContractRules::new(
-        checked.policy,
-        checked.cel,
-        config.listeners.clone(),
-        config.quotas.clone(),
-    ))));
+    let rules: &'static Arc<ContractRules> = Box::leak(Box::new(Arc::new(
+        config_check::contract_rules(&config, checked.policy, checked.cel, &checked.tenant),
+    )));
     let latest: &'static LatestRevisions =
         Box::leak(Box::new(LatestRevisions::new(Arc::clone(rules))));
     let synced = latest.sync(backend).await?;
     for failed in &synced.failed {
         tracing::error!(%failed, "a contract revision this node holds no longer loads");
     }
+    telemetry::warn_about_unencrypted_token_forwarding(&latest.unencrypted_token_forwarders());
     unless_asked_to_stop!(checkpoints, StartStep::Housekeeping);
 
     let cel: &'static CelCompiler = rules.cel();
@@ -303,6 +305,7 @@ async fn starting(
             checked.tenant,
             authz_defaults.clone(),
         )
+        .with_user_auth(Arc::clone(&users))
     });
 
     let warming = warmup.start(warmup_clock(clock));
@@ -462,7 +465,7 @@ async fn starting(
         });
         let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock(clock));
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
-        for listener in &served_listeners {
+        for (listener, tls) in served_listeners.iter().zip(tls_acceptors) {
             unless_asked_to_stop!(checkpoints, StartStep::Listener);
             let bound_listener = start
                 .bind(Port::Listener(&listener.name), &listener.bind)
@@ -482,6 +485,7 @@ async fn starting(
                 claim_interval: config.housekeeping.poll_interval.as_duration(),
                 stops: stops.clone(),
                 waits: edge_waits(clock),
+                logged_user_attributes: config.observability.log_user_attributes.clone(),
             };
             data_ports.push((
                 bound_listener,
@@ -491,7 +495,7 @@ async fn starting(
                     (client, clock),
                     config.auth.client.as_ref(),
                 ),
-                listener.max_concurrent_streams_per_connection,
+                Transport::of_listener(listener, tls),
             ));
         }
     }
@@ -504,10 +508,10 @@ async fn starting(
         .transpose()?;
     let data_ports = data_ports
         .into_iter()
-        .map(|(bound_listener, router, streams)| {
+        .map(|(bound_listener, router, transport)| {
             bound_listener
                 .listen()
-                .map(|listener| (listener, router, streams))
+                .map(|listener| (listener, router, transport))
         })
         .collect::<Result<Vec<_>, _>>()?;
     if let Some((control_listener, admin_api)) = control_port {
@@ -521,7 +525,7 @@ async fn starting(
             CONTROL_AND_OPS_STREAM_LIMIT,
         );
     }
-    for (listener, router, max_concurrent_streams) in data_ports {
+    for (listener, router, transport) in data_ports {
         serve_port(
             &mut ports,
             "a data listener",
@@ -529,7 +533,7 @@ async fn starting(
             &served,
             clock.local(),
             router,
-            max_concurrent_streams,
+            transport,
         );
     }
 

@@ -35,7 +35,7 @@ fn parcel(parcel_id: &str) -> Vec<u8> {
     .encode_to_vec()
 }
 
-fn header_frame(header: CallHeader) -> InvokeClientFrame {
+pub(crate) fn header_frame(header: CallHeader) -> InvokeClientFrame {
     InvokeClientFrame {
         frame: Some(invoke_client_frame::Frame::Header(header)),
     }
@@ -43,7 +43,7 @@ fn header_frame(header: CallHeader) -> InvokeClientFrame {
 
 /// The outcome the node ends `header`'s call with, which must be the only frame it writes besides keepalives,
 /// and which must have written nothing: the nodes admitted and ended no call, and Redis holds no key of one.
-async fn refused(
+pub(crate) async fn refused(
     cluster: &Cluster,
     raw: &RawClient,
     header: CallHeader,
@@ -73,7 +73,7 @@ async fn refused(
     Ok(outcome)
 }
 
-fn rejection(outcome: &Outcome) -> (WireCode, WireExecuted, WireReason, &str) {
+pub(crate) fn rejection(outcome: &Outcome) -> (WireCode, WireExecuted, WireReason, &str) {
     (
         outcome.code(),
         outcome.executed(),
@@ -132,7 +132,7 @@ async fn a_call_with_a_token_the_node_cannot_verify_is_refused_unauthenticated_b
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_call_on_behalf_of_a_user_is_rejected_unauthenticated_since_a_node_of_this_release_takes_no_user_token()
+async fn a_call_on_behalf_of_a_user_no_issuer_of_the_node_trusts_is_rejected_unauthenticated_and_nothing_is_written()
 -> Test {
     let cluster = cluster_serving_shipping(2).await?;
     let raw = cluster.raw_client(0).await?;
@@ -156,6 +156,43 @@ async fn a_call_on_behalf_of_a_user_is_rejected_unauthenticated_since_a_node_of_
             ""
         )
     );
+    assert_eq!(outcome.detail, "the user token is not valid");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_on_behalf_of_a_user_on_a_listener_that_accepts_no_user_auth_is_told_so_before_its_token_is_read()
+-> Test {
+    let cluster = cluster_serving_shipping_with(ClusterOptions {
+        extra: Extra {
+            listener_accept_user_auth: Some(false),
+            ..Extra::default()
+        },
+        ..options(2)
+    })
+    .await?;
+    let raw = cluster.raw_client(0).await?;
+
+    let outcome = refused(
+        &cluster,
+        &raw,
+        CallHeader {
+            on_behalf_of: "header.payload.signature".to_owned(),
+            ..call_header(Shipments::DISPATCH, parcel("p-1"))
+        },
+    )
+    .await?;
+
+    assert_eq!(
+        rejection(&outcome),
+        (
+            WireCode::Rejected,
+            WireExecuted::No,
+            WireReason::Unauthenticated,
+            "USER_AUTH_NOT_ACCEPTED"
+        )
+    );
+    assert_eq!(outcome.detail, "the listener does not accept user tokens");
     Ok(())
 }
 

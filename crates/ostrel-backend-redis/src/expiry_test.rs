@@ -305,7 +305,7 @@ fn an_unknown_claim_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "claim_expired",
             expected: "a known reply tag",
-            found: "bulk-string('\"nothing\"')".to_owned(),
+            found: "\"nothing\"".to_owned(),
         }
     );
 }
@@ -354,7 +354,7 @@ fn an_unknown_ack_reply_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "ack_expired",
             expected: "a known reply tag",
-            found: "bulk-string('\"nothing\"')".to_owned(),
+            found: "\"nothing\"".to_owned(),
         }
     );
 }

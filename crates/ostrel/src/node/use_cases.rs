@@ -79,7 +79,7 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
         metrics,
     } = parts;
     CallUseCases {
-        admit: Arc::new(move |request| Box::pin(admission.admit(request))),
+        admit: Arc::new(move |request| Box::pin(admission.admit_identified(request))),
         attach: Arc::new(move |party, call_id, timeout, expected_op, listener| {
             Box::pin(async move {
                 attachments
@@ -107,8 +107,15 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
                     .await
             })
         }),
-        cancel: Arc::new(move |party, call_id, reason| {
-            Box::pin(async move { cancellations.cancel(&party, call_id, &reason).await })
+        cancel: Arc::new(move |party, call_id, reason, role| {
+            Box::pin(async move {
+                cancellations
+                    .cancel_from_stream(&party, call_id, &reason, role)
+                    .await
+            })
+        }),
+        cancel_unruled: Arc::new(move |call_id, by, reason| {
+            Box::pin(async move { cancellations.cancel_unruled(call_id, &by, &reason).await })
         }),
         cancel_on: Arc::new(move |party, call_id, reason, listener| {
             Box::pin(async move {

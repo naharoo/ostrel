@@ -24,7 +24,7 @@ use ostrel_core::attachments::{
     Waiting,
 };
 use ostrel_core::cancellation::{
-    CallMove, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
+    CallMove, CallRole, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
 };
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
@@ -69,9 +69,10 @@ use crate::gateway::session::use_cases::{
     TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
-    AppendEnd, AppendItem, AttachToCall, CallUseCases, CountStreamItem, EndStreamViolating,
-    GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel, PollAttachmentWithProgress,
-    ReadStream, RequestCancelOnListener, TellCredits, WatchCall,
+    AppendEnd, AppendItem, AttachToCall, CallUseCases, CancelUnruled, CountStreamItem,
+    EndStreamViolating, GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel,
+    PollAttachmentWithProgress, ReadStream, RequestCancel, RequestCancelOnListener, TellCredits,
+    WatchCall,
 };
 use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
@@ -195,6 +196,68 @@ pub(crate) fn authentication() -> CallerAuthentication {
     CallerAuthentication::new(listener(), caller_auth(), fixed_clock())
 }
 
+/// The authentication of a listener that requires no client auth: its callers hold a user token, and the
+/// issuer of the fixtures' tokens is the one issuer it trusts, so [`access_token`] is also a user token.
+pub(crate) fn public_authentication() -> CallerAuthentication {
+    CallerAuthentication::new(
+        ListenerConfig {
+            require_client_auth: false,
+            ..listener()
+        },
+        caller_auth().with_user_auth(trusting_the_fixture_issuer()),
+        fixed_clock(),
+    )
+}
+
+/// The authentication of the fixtures' listener, which also trusts the issuer of the fixtures' tokens for users.
+pub(crate) fn authentication_trusting_users() -> CallerAuthentication {
+    CallerAuthentication::new(
+        listener(),
+        caller_auth().with_user_auth(trusting_the_fixture_issuer()),
+        fixed_clock(),
+    )
+}
+
+/// The subject of the user a fixture token names: the token is issued for [`CLIENT`], and the user issuer reads
+/// its `sub`.
+pub(crate) const USER: &str = CLIENT;
+
+fn trusting_the_fixture_issuer() -> Arc<ostrel_auth::user_auth::UserAuth> {
+    let issuer = ostrel_config::TokenIssuer {
+        name: "idp".to_owned(),
+        issuer: crate::oauth::test_support::ISSUER.to_owned(),
+        jwks_uri: None,
+        audiences: vec!["ostrel-prod".to_owned()],
+        algorithms: vec![ostrel_config::SigningAlgorithm::Es256],
+        clock_skew: ostrel_config::ConfigDuration::from_secs(30),
+        attributes: [(
+            "subject".to_owned(),
+            ostrel_config::CelExpression::new("claims.sub"),
+        )]
+        .into(),
+        required_attributes: vec!["subject".to_owned()],
+    };
+    let keys =
+        ostrel_auth::jwt::KeySet::from_jwks_document(client_auth().jwks().to_string().as_bytes())
+            .expect("the fixture's signing keys publish a key set");
+    let fetch: ostrel_auth::client::FetchKeySet = Arc::new(move || {
+        let keys = keys.clone();
+        Box::pin(async move { Ok(keys) })
+    });
+    Arc::new(ostrel_auth::user_auth::UserAuth::verified(Some(
+        ostrel_auth::token_issuers::TokenIssuers::new(
+            vec![(issuer, fetch)],
+            &cel_compiler(),
+            ostrel_auth::client::JwksRefreshPolicy::new(
+                Duration::from_mins(10),
+                Duration::from_secs(30),
+            )
+            .expect("the refresh policy is valid"),
+        )
+        .expect("the fixture's user issuers are valid"),
+    )))
+}
+
 /// [`CLIENT`] as the party of a call.
 pub(crate) fn calling_client() -> Caller {
     Caller {
@@ -204,6 +267,7 @@ pub(crate) fn calling_client() -> Caller {
         },
         user: Attributes::default(),
         tenant: String::new(),
+        anonymous: false,
     }
 }
 
@@ -312,14 +376,13 @@ pub(crate) fn attempt_of(call_id: CallId) -> AttemptRef {
 }
 
 /// The identities a call's `ForwardBlob` delivers to its responder.
-pub(crate) fn forwarded(user: Option<Identity>, token: Vec<u8>) -> Bytes {
+pub(crate) fn forwarded(user: Option<Identity>) -> Bytes {
     ForwardBlob {
         client: Some(Identity {
             id: CLIENT.to_owned(),
             ..Identity::default()
         }),
         user,
-        token,
     }
     .encode_to_vec()
     .into()
@@ -389,6 +452,7 @@ pub(crate) fn register() -> Register {
 /// the identities its caller was authenticated as.
 pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
     Invocation {
+        forwarded_token: None,
         attempt_ref: attempt,
         op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
         revision: RevisionNumber::try_from(3).expect("a revision number"),
@@ -403,7 +467,7 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
         }
         .encode_to_vec()
         .into(),
-        forward: forwarded(None, Vec::new()),
+        forward: forwarded(None),
         trace: TraceContext {
             traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
             ..TraceContext::default()
@@ -438,7 +502,7 @@ struct Programmed {
     /// of the invocations below until a test sets it.
     now: Option<Ts>,
     time_unreadable: bool,
-    admits: VecDeque<Result<AdmittedCall, AdmissionError>>,
+    admits: VecDeque<Result<(Caller, AdmittedCall), AdmissionError>>,
     attaches: VecDeque<Result<Attached, CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
     branch_polls: VecDeque<Result<Polled, CallRefused>>,
@@ -508,6 +572,12 @@ pub(crate) struct Asked {
     pub(crate) looked_up: Vec<(String, CallId)>,
     pub(crate) looked_up_after_cancel: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
+    /// The calls the node itself cancelled because their caller left, in order; each is also in `cancelled`.
+    pub(crate) unruled: Vec<CallId>,
+    /// What the party was to the call in each cancel its call's own stream sent, in order.
+    pub(crate) roles: Vec<CallRole>,
+    /// The user attributes of the party of each standalone cancel by call id, in order.
+    pub(crate) cancelling_users: Vec<Attributes>,
     pub(crate) interrupted: Vec<CallId>,
     pub(crate) ended_violating: Vec<(CallId, Outcome)>,
     pub(crate) counted: Vec<(OpId, ItemDirection)>,
@@ -623,6 +693,7 @@ pub(crate) struct FakeNode {
     keepalive_interval: Duration,
     claim_interval: Duration,
     waits: Waits,
+    logged_user_attributes: Vec<String>,
     first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
     writes_in_flight: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -642,6 +713,7 @@ impl Default for FakeNode {
                 .as_duration(),
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
             waits: Waits::on_runtime(),
+            logged_user_attributes: Vec::new(),
             first_reading: Arc::default(),
             writes_in_flight: Arc::default(),
         }
@@ -669,13 +741,33 @@ impl FakeNode {
         }
     }
 
+    /// A node whose log lines of a call carry the attributes of its user that `names` name.
+    pub(crate) fn logging_user_attributes(names: &[&str]) -> Self {
+        Self {
+            logged_user_attributes: names.iter().map(|name| (*name).to_owned()).collect(),
+            ..Self::default()
+        }
+    }
+
     /// The interval at which this node's open call streams carry a `Keepalive`.
     pub(crate) fn keepalive_interval(&self) -> Duration {
         self.keepalive_interval
     }
 
+    /// The next admission identifies [`calling_client`] as the caller.
     pub(crate) fn will_admit(&self, answer: Result<AdmittedCall, AdmissionError>) -> &Self {
-        self.programmed().admits.push_back(answer);
+        self.will_admit_for(calling_client(), answer)
+    }
+
+    /// The next admission identifies `caller` as the caller, whatever tokens the request carries.
+    pub(crate) fn will_admit_for(
+        &self,
+        caller: Caller,
+        answer: Result<AdmittedCall, AdmissionError>,
+    ) -> &Self {
+        self.programmed()
+            .admits
+            .push_back(answer.map(|admitted| (caller, admitted)));
         self
     }
 
@@ -1203,10 +1295,18 @@ impl FakeNode {
 
     /// The Gateway service of this node, with a fake for every use case of the call lifecycle.
     pub(crate) fn service(&self) -> GatewayService {
+        self.service_authenticating(authentication())
+    }
+
+    /// The Gateway service of this node, authenticating the callers of its Listener with `authentication`.
+    pub(crate) fn service_authenticating(
+        &self,
+        authentication: CallerAuthentication,
+    ) -> GatewayService {
         GatewayService {
             calls: self.use_cases(),
             responders: self.responder_use_cases(),
-            authentication: CallerAuthentication::new(listener(), caller_auth(), fixed_clock()),
+            authentication,
             drain: self.drain.signal(),
             stops: self.stops.clone(),
             sdks: support_window(),
@@ -1214,6 +1314,7 @@ impl FakeNode {
             keepalive_interval: self.keepalive_interval,
             claim_interval: self.claim_interval,
             waits: self.waits.clone(),
+            logged_user_attributes: self.logged_user_attributes.clone(),
         }
     }
 
@@ -1884,6 +1985,7 @@ impl FakeNode {
                 node.asked()
                     .cancelled
                     .push((party.client.id.clone(), call_id, reason));
+                node.asked().cancelling_users.push(party.user.clone());
                 node.asked_something.notify_waiters();
                 node.programmed()
                     .cancels
@@ -1910,13 +2012,50 @@ impl FakeNode {
         })
     }
 
+    /// The cancel the call's own stream sends, with what its party is to the call.
+    fn cancelling_from_stream(&self) -> RequestCancel {
+        let node = self.clone();
+        Arc::new(move |party, call_id, reason, role| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked()
+                    .cancelled
+                    .push((party.client.id.clone(), call_id, reason));
+                node.asked().roles.push(role);
+                node.asked().cancelling_users.push(party.user.clone());
+                node.asked_something.notify_waiters();
+                node.programmed()
+                    .cancels
+                    .pop_front()
+                    .expect("the test programmed a cancel")
+            })
+        })
+    }
+
+    /// A cancel no cancel rule judged: recorded with the cancels, and told apart from them in
+    /// [`Asked::unruled`].
+    fn cancelling_unruled(&self) -> CancelUnruled {
+        let node = self.clone();
+        Arc::new(move |call_id, by, reason| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().cancelled.push((by, call_id, reason));
+                node.asked().unruled.push(call_id);
+                node.asked_something.notify_waiters();
+                node.programmed()
+                    .cancels
+                    .pop_front()
+                    .expect("the test programmed a cancel")
+            })
+        })
+    }
+
     fn use_cases(&self) -> CallUseCases {
         let admitting = self.clone();
         let attaching = self.attaching();
         let polling = self.clone();
         let reading_branches = self.clone();
         let looking_up = self.clone();
-        let cancelling = self.clone();
         let cancelling_by_key = self.clone();
         let watching = self.watching();
         let (append_item, append_end, grant_credits) = self.writing_channels();
@@ -1982,19 +2121,8 @@ impl FakeNode {
                 })
             }),
             look_up_after_cancel: self.looking_up_after_cancel(),
-            cancel: Arc::new(move |party, call_id, reason| {
-                let node = cancelling.clone();
-                Box::pin(async move {
-                    node.asked()
-                        .cancelled
-                        .push((party.client.id.clone(), call_id, reason));
-                    node.asked_something.notify_waiters();
-                    node.programmed()
-                        .cancels
-                        .pop_front()
-                        .expect("the test programmed a cancel")
-                })
-            }),
+            cancel: self.cancelling_from_stream(),
+            cancel_unruled: self.cancelling_unruled(),
             cancel_on: self.cancelling_on_listener(),
             cancel_by_key: Arc::new(move |party, op, key, reason, listener| {
                 let node = cancelling_by_key.clone();

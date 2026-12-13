@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_auth::cel::CelCompiler;
+use ostrel_auth::cel::{AttributeValue, CelCompiler};
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
     Admission, AppendResult, CallRecord, CallState, DedupRecordState, DedupSpec, DispatchSpec,
@@ -54,6 +54,7 @@ struct Fixture {
     clock: NodeClock,
     cel: CelCompiler,
     request: AdmissionRequest,
+    user_auth: Arc<ostrel_auth::user_auth::UserAuth>,
 }
 
 async fn fixture() -> Fixture {
@@ -84,6 +85,7 @@ async fn fixture() -> Fixture {
         clock,
         cel: cel_compiler(),
         request,
+        user_auth: crate::test_support::no_user_auth(),
     }
 }
 
@@ -100,7 +102,8 @@ fn pipeline(fixture: &Fixture) -> AdmissionPipeline<'_> {
         &fixture.backend,
         &fixture.latest,
         &fixture.clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
+            .with_user_auth(Arc::clone(&fixture.user_auth)),
         &fixture.cel,
         &config().metadata,
         &housekeeping(),
@@ -1767,6 +1770,7 @@ async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixtu
         clock,
         cel: cel_compiler(),
         request,
+        user_auth: crate::test_support::no_user_auth(),
     }
 }
 
@@ -3056,7 +3060,8 @@ fn pipeline_with<'a>(fixture: &'a Fixture, quotas: &[QuotaConfig]) -> AdmissionP
         &fixture.backend,
         &fixture.latest,
         &fixture.clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
+            .with_user_auth(Arc::clone(&fixture.user_auth)),
         &fixture.cel,
         &config().metadata,
         &housekeeping(),
@@ -5036,4 +5041,517 @@ fn judge_schema(
             .expect("the message is declared"),
     )
     .expect("the schema is built")
+}
+
+// User tokens at admission.
+
+async fn user_fixture(user_token: &str) -> Fixture {
+    let mut fixture = fixture().await;
+    fixture.user_auth = crate::test_support::user_auth();
+    fixture.request.user_token = Some(user_token.to_owned());
+    fixture
+}
+
+fn unauthenticated(detail: &str, detail_code: &str) -> Outcome {
+    Outcome {
+        detail_code: detail_code.to_owned(),
+        ..rejected(OutcomeCode::Rejected, RejectReason::Unauthenticated, detail)
+    }
+}
+
+#[tokio::test]
+async fn a_call_made_on_behalf_of_a_verified_user_is_admitted() {
+    let fixture = user_fixture(&access_token("billing-app", system_time(start()))).await;
+
+    let admitted = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+    assert!(admitted.is_ok(), "{admitted:?}");
+}
+
+/// One refusal of a user token: what the token is, what changes the node, and the outcome.
+type UserTokenCase = (&'static str, String, Box<dyn Fn(&mut Fixture)>, Outcome);
+
+#[tokio::test]
+async fn every_refusal_of_a_user_token_is_unauthenticated_and_writes_nothing() {
+    let issued = |client_id: &str, at: Ts| access_token(client_id, system_time(at));
+    let an_hour_ago = Ts::try_from(LOCAL_START_MICROS - 3_600_000_000).unwrap();
+    let in_an_hour = Ts::try_from(LOCAL_START_MICROS + 3_600_000_000).unwrap();
+    let genuine = issued("billing-app", start());
+    let forged = format!("{}.{}", genuine.rsplit_once('.').unwrap().0, "A".repeat(86));
+    let cases: Vec<UserTokenCase> = vec![
+        (
+            "an expired token",
+            issued("billing-app", an_hour_ago),
+            Box::new(|_| {}),
+            unauthenticated("the user token is not valid", ""),
+        ),
+        (
+            "a token that is not valid yet",
+            issued("billing-app", in_an_hour),
+            Box::new(|_| {}),
+            unauthenticated("the user token is not valid", ""),
+        ),
+        (
+            "a token of an issuer nobody trusts",
+            genuine.clone(),
+            Box::new(|fixture: &mut Fixture| {
+                fixture.user_auth = crate::test_support::no_user_auth();
+            }),
+            unauthenticated("the user token is not valid", ""),
+        ),
+        (
+            "a token whose signature does not verify",
+            forged,
+            Box::new(|_| {}),
+            unauthenticated("the user token is not valid", ""),
+        ),
+        (
+            "a token that is not a jwt",
+            "not-a-jwt".to_owned(),
+            Box::new(|_| {}),
+            unauthenticated("the user token is not valid", ""),
+        ),
+        (
+            "a token missing a required attribute",
+            genuine.clone(),
+            Box::new(|fixture: &mut Fixture| {
+                let mut needs_tenant = crate::test_support::user_issuer();
+                needs_tenant.required_attributes.push("tenant".to_owned());
+                fixture.user_auth = crate::test_support::user_auth_of(vec![(
+                    needs_tenant,
+                    crate::test_support::fetching(
+                        Ok(crate::test_support::test_key_set()),
+                        Arc::default(),
+                    ),
+                )]);
+            }),
+            unauthenticated("the user token is not valid", ""),
+        ),
+        (
+            "a token whose issuer's keys cannot be fetched",
+            genuine.clone(),
+            Box::new(|fixture: &mut Fixture| {
+                fixture.user_auth = crate::test_support::user_auth_of(vec![(
+                    crate::test_support::user_issuer(),
+                    crate::test_support::fetching(
+                        Err(crate::test_support::unreachable_keys()),
+                        Arc::default(),
+                    ),
+                )]);
+            }),
+            unauthenticated("the user token is not valid", ""),
+        ),
+        (
+            "a token on a listener that accepts no user auth",
+            genuine,
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.listener.accept_user_auth = false;
+            }),
+            unauthenticated(
+                "the listener does not accept user tokens",
+                "USER_AUTH_NOT_ACCEPTED",
+            ),
+        ),
+    ];
+
+    for (what, user_token, change, expected) in cases {
+        let mut fixture = user_fixture(&user_token).await;
+        change(&mut fixture);
+        fixture.backend.take_calls();
+
+        let outcome = refusal_of(&fixture).await;
+
+        assert_eq!(outcome, expected, "{what}");
+        assert_eq!(
+            fixture.backend.take_calls(),
+            Vec::new(),
+            "{what} writes nothing to the backend"
+        );
+        assert_eq!(
+            fixture.backend.admitted(),
+            Vec::new(),
+            "{what} creates no call record"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_user_token_is_judged_before_the_op_is_looked_up() {
+    let mut fixture = user_fixture("not-a-jwt").await;
+    fixture.request.op = "acme.orders.v1.Orders/Teleport".to_owned();
+
+    assert_eq!(
+        refusal_of(&fixture).await,
+        unauthenticated("the user token is not valid", "")
+    );
+}
+
+#[tokio::test]
+async fn a_public_listener_takes_a_caller_with_a_user_token_alone_to_authorization_and_refuses_one_with_none()
+ {
+    let mut with = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    with.request.listener = listener("anonymous");
+    with.request.client_token = None;
+    let mut without = fixture().await;
+    without.user_auth = crate::test_support::user_auth();
+    without.request.listener = listener("anonymous");
+    without.request.client_token = None;
+    without.backend.take_calls();
+
+    let reached_authorization = refusal_of(&with).await;
+    let refused = refusal_of(&without).await;
+
+    assert_eq!(
+        reached_authorization,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::PermissionDenied,
+            "permission denied"
+        ),
+        "the default rule of the test cluster allows only the client orders-app, which a user token alone is not"
+    );
+    assert_eq!(refused, unauthenticated("a user token is required", ""));
+    assert_eq!(without.backend.take_calls(), Vec::new());
+}
+
+// The user on the call record and in its dedup scope.
+
+const USER_ISSUER: &str = "https://ostrel.internal.acme.com";
+
+fn forwarded(call: &NewCall) -> ForwardBlob {
+    <ForwardBlob as prost::Message>::decode(call.record.forward.as_slice())
+        .expect("the call record carries an encoded forward blob")
+}
+
+#[tokio::test]
+async fn a_call_made_on_behalf_of_a_user_records_who_the_user_is() {
+    let fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let call = stored_call(&fixture);
+    assert_eq!(call.record.user_subject, "orders-app");
+    assert_eq!(call.record.user_issuer, USER_ISSUER);
+    assert_eq!(call.record.tenant, "acme");
+    let user = forwarded(&call)
+        .user
+        .expect("the user reaches the invocation");
+    assert_eq!(user.id, "orders-app");
+    assert_eq!(
+        forwarded(&call).client.expect("the client").id,
+        "orders-app"
+    );
+}
+
+#[tokio::test]
+async fn the_caller_admit_identified_returns_is_the_one_the_admission_judged_the_users_attributes_included()
+ {
+    for subject in ["orders-app", "billing-app"] {
+        let fixture = user_fixture(&access_token(subject, system_time(start()))).await;
+
+        let (caller, admitted) = pipeline(&fixture)
+            .admit_identified(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+
+        assert_eq!(
+            caller.client.id, "orders-app",
+            "the client of the client token"
+        );
+        assert_eq!(
+            caller.user.get("subject"),
+            Some(&AttributeValue::String(subject.to_owned())),
+            "the user the token names, not an empty one"
+        );
+        assert_eq!(
+            caller.user.get("issuer"),
+            Some(&AttributeValue::String(USER_ISSUER.to_owned()))
+        );
+        assert_eq!(caller.tenant, "acme");
+        assert!(!caller.anonymous);
+        let call = stored_call(&fixture);
+        assert_eq!(
+            (
+                call.record.user_subject.as_str(),
+                call.record.client_id.as_str()
+            ),
+            (subject, "orders-app"),
+            "the stored call names the party the returned caller is"
+        );
+        assert_eq!(call.call_id, admitted.call_id);
+    }
+}
+
+#[tokio::test]
+async fn a_call_made_by_a_client_alone_records_no_user() {
+    let fixture = fixture().await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let call = stored_call(&fixture);
+    assert_eq!(call.record.user_subject, "");
+    assert_eq!(call.record.user_issuer, "");
+    assert_eq!(forwarded(&call).user, None);
+}
+
+#[tokio::test]
+async fn two_users_with_one_subject_at_two_issuers_do_not_share_a_dedup_record() {
+    let other_issuer = "https://idp.other.example";
+    let mut fixture = keyed_fixture("Reserve", reservation("res-1")).await;
+    fixture.user_auth = crate::test_support::user_auth_of(vec![
+        (
+            crate::test_support::user_issuer(),
+            crate::test_support::fetching(Ok(crate::test_support::test_key_set()), Arc::default()),
+        ),
+        (
+            crate::test_support::user_issuer_named(other_issuer),
+            crate::test_support::fetching(Ok(crate::test_support::test_key_set()), Arc::default()),
+        ),
+    ]);
+    fixture.request.user_token = Some(access_token("orders-app", system_time(start())));
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the first issuer's user's call is admitted");
+    fixture.request.user_token = Some(crate::test_support::access_token_of_issuer(
+        other_issuer,
+        "orders-app",
+        system_time(start()),
+    ));
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the second issuer's user's call is admitted");
+
+    let stored = fixture.backend.admitted();
+    assert_eq!(stored.len(), 2, "each issuer's call is written");
+    let scopes: Vec<&str> = stored
+        .iter()
+        .map(|(call, _)| call.record.scope.as_str())
+        .collect();
+    assert_eq!(
+        scopes,
+        vec![
+            "user:https://ostrel.internal.acme.com|orders-app",
+            "user:https://idp.other.example|orders-app"
+        ]
+    );
+    let hashes: Vec<_> = stored
+        .iter()
+        .map(|(call, _)| call.dedup.as_ref().map(|spec| spec.scope_hash))
+        .collect();
+    assert_ne!(hashes[0], hashes[1], "the dedup scopes differ");
+}
+
+#[tokio::test]
+async fn two_users_of_one_client_claiming_one_key_do_not_share_a_dedup_record() {
+    let mut fixture = keyed_fixture("Reserve", reservation("res-1")).await;
+    fixture.user_auth = crate::test_support::user_auth();
+    fixture.request.user_token = Some(access_token("orders-app", system_time(start())));
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the first user's call is admitted");
+    fixture.request.user_token = Some(access_token("billing-app", system_time(start())));
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the second user's call is admitted");
+
+    let stored = fixture.backend.admitted();
+    assert_eq!(stored.len(), 2, "each user's call is written");
+    let scopes: Vec<&str> = stored
+        .iter()
+        .map(|(call, _)| call.record.scope.as_str())
+        .collect();
+    assert_eq!(
+        scopes,
+        vec![
+            "user:https://ostrel.internal.acme.com|orders-app",
+            "user:https://ostrel.internal.acme.com|billing-app"
+        ]
+    );
+    let hashes: Vec<_> = stored
+        .iter()
+        .map(|(call, _)| call.dedup.as_ref().map(|spec| spec.scope_hash))
+        .collect();
+    assert_ne!(hashes[0], hashes[1], "the dedup scopes differ");
+    assert!(hashes.iter().all(Option::is_some), "each call claims a key");
+}
+
+// The user token an op forwards.
+
+fn forwarding_fixture(op: &str, user_token: Option<&str>) -> impl Future<Output = Fixture> {
+    let user_token = user_token.map(str::to_owned);
+    async move {
+        let mut fixture = keyed_fixture(op, stamped()).await;
+        fixture.user_auth = crate::test_support::user_auth();
+        fixture.request.user_token = user_token;
+        fixture
+    }
+}
+
+#[tokio::test]
+async fn an_op_that_forwards_the_token_stores_the_callers_user_token_beside_the_record_and_not_in_it()
+ {
+    let token = access_token("orders-app", system_time(start()));
+    let fixture = forwarding_fixture("Forwarding", Some(&token)).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let call = stored_call(&fixture);
+    assert_eq!(
+        call.forwarded_token,
+        Some(ForwardedToken::new(Bytes::from(token.clone().into_bytes()))),
+        "the raw token the caller presented"
+    );
+    let record = prost::Message::encode_to_vec(&call.record);
+    assert!(
+        !record
+            .windows(token.len())
+            .any(|window| window == token.as_bytes()),
+        "no part of the call record holds the token"
+    );
+    assert!(
+        call.record
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.forward_token),
+        "the snapshot says the op forwards it"
+    );
+}
+
+#[tokio::test]
+async fn an_op_that_does_not_forward_the_token_stores_none() {
+    let token = access_token("orders-app", system_time(start()));
+    let fixture = forwarding_fixture("Plain", Some(&token)).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(stored_call(&fixture).forwarded_token, None);
+}
+
+#[tokio::test]
+async fn an_op_that_forwards_the_token_of_a_call_with_no_user_stores_none() {
+    let fixture = forwarding_fixture("Forwarding", None).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(stored_call(&fixture).forwarded_token, None);
+}
+
+#[tokio::test]
+async fn two_users_of_one_client_are_counted_apart_by_a_quota_keyed_by_the_subject() {
+    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    let quotas = [cluster_quota(
+        "per-user",
+        QuotaKind::Rate,
+        "user.subject",
+        QuotaMode::Exact,
+        5,
+    )];
+    pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the first user's call is admitted");
+    fixture.request.user_token = Some(access_token("billing-app", system_time(start())));
+    pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the second user's call is admitted");
+
+    let sent = sent_quotas(&fixture);
+
+    let held_under: Vec<_> = sent
+        .iter()
+        .map(|checks| match checks.as_slice() {
+            [ostrel_backend::types::QuotaCheck::Rate { key_hash, .. }] => *key_hash,
+            other => panic!("one rate quota is sent per call: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        held_under,
+        [
+            ostrel_backend::types::quota_key_hash("c8:per-user", "orders-app"),
+            ostrel_backend::types::quota_key_hash("c8:per-user", "billing-app"),
+        ]
+    );
+}
+
+fn user_auth_whose_users_have_the_uid(uid: &str) -> Arc<ostrel_auth::user_auth::UserAuth> {
+    let mut issuer = crate::test_support::user_issuer();
+    issuer
+        .attributes
+        .insert("uid".to_owned(), CelExpression::new(uid));
+    crate::test_support::user_auth_of(vec![(
+        issuer,
+        crate::test_support::fetching(Ok(crate::test_support::test_key_set()), Arc::default()),
+    )])
+}
+
+#[tokio::test]
+async fn a_user_attribute_a_value_cannot_hold_exactly_rejects_the_call_and_creates_none() {
+    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    fixture.user_auth = user_auth_whose_users_have_the_uid("9007199254740993");
+    fixture.backend.take_calls();
+
+    let outcome = refusal_of(&fixture).await;
+
+    assert_eq!(
+        outcome,
+        Outcome {
+            detail_code: "USER_ATTRIBUTE_NOT_REPRESENTABLE".to_owned(),
+            ..rejected(
+                OutcomeCode::Rejected,
+                RejectReason::InvalidArgument,
+                "the user attribute `uid` is an integer that cannot be delivered to a Responder exactly"
+            )
+        }
+    );
+    assert_eq!(
+        fixture.backend.take_calls(),
+        Vec::new(),
+        "nothing is written"
+    );
+    assert_eq!(fixture.backend.admitted(), Vec::new(), "no call exists");
+}
+
+#[tokio::test]
+async fn a_user_attribute_a_value_holds_exactly_is_admitted_and_delivered() {
+    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    fixture.user_auth = user_auth_whose_users_have_the_uid("9007199254740992");
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let user = forwarded(&stored_call(&fixture))
+        .user
+        .expect("the user reaches the invocation");
+    assert_eq!(
+        user.attributes
+            .expect("attributes")
+            .fields
+            .get("uid")
+            .and_then(|value| value.kind.clone()),
+        Some(prost_types::value::Kind::NumberValue(
+            9_007_199_254_740_992.0
+        ))
+    );
 }

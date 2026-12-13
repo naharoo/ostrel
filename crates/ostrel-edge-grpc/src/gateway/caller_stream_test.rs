@@ -43,12 +43,18 @@ fn waiting_for_an_hour(node: &FakeNode) {
 }
 
 async fn streaming(node: &FakeNode, call: AdmittedCall) -> Streaming {
+    streaming_naming(node, call, "").await
+}
+
+/// A streaming `Invoke` whose header names `on_behalf_of` as the user token it acts for.
+async fn streaming_naming(node: &FakeNode, call: AdmittedCall, on_behalf_of: &str) -> Streaming {
     waiting_for_an_hour(node);
     node.will_admit(Ok(call));
     let (client, frames) = frame_channel::<InvokeClientFrame>();
     client
         .send(frame(invoke_client_frame::Frame::Header(CallHeader {
             op: "acme.orders.v1.Orders/Create".to_owned(),
+            on_behalf_of: on_behalf_of.to_owned(),
             ..CallHeader::default()
         })))
         .await
@@ -897,6 +903,11 @@ async fn a_streaming_caller_that_detaches_cancels_its_call_as_detached() {
             vec![(call_id, "CALLER_DETACHED".to_owned())],
             "{pattern:?}"
         );
+        assert_eq!(
+            node.asked().unruled,
+            vec![call_id],
+            "{pattern:?}: the node cancels it, no party's rule judges the cancel"
+        );
         assert!(
             streaming.next().await.is_none(),
             "{pattern:?}: the stream closes with no final frame"
@@ -920,7 +931,35 @@ async fn a_streaming_caller_that_closes_its_stream_cancels_its_call_as_detached(
             vec![(call_id, "CALLER_DETACHED".to_owned())],
             "{pattern:?}"
         );
+        assert_eq!(
+            node.asked().unruled,
+            vec![call_id],
+            "{pattern:?}: the node cancels it, no party's rule judges the cancel"
+        );
     }
+}
+
+#[tokio::test]
+async fn an_admitted_streaming_call_is_accepted_and_cancelled_when_its_caller_leaves_whatever_a_second_read_of_the_user_token_would_say()
+ {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let streaming = streaming_naming(
+        &node,
+        call_of(ExchangePattern::Channel, call_id),
+        "a.user.jwt",
+    )
+    .await;
+    node.will_cancel(Ok(cancel_stopping(call_id)));
+
+    drop(streaming.client);
+    node.until_cancels(1).await;
+
+    assert_eq!(
+        cancelled_calls(&node),
+        vec![(call_id, "CALLER_DETACHED".to_owned())]
+    );
+    assert_eq!(node.asked().unruled, vec![call_id]);
 }
 
 #[tokio::test]

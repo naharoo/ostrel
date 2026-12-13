@@ -38,6 +38,7 @@ mod request;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -67,9 +68,9 @@ use crate::breaking_changes::{
 };
 use crate::contract_descriptor::ElementPath;
 use crate::contract_ops::{ContractOp, OptionsError, read_contract_ops};
-use crate::latest_revisions::{LatestRevisions, Snapshot};
+use crate::latest_revisions::{LatestRevisions, LoadedRevision, Snapshot};
 use crate::op_policy::CapsExceeded;
-use crate::semantic_rules::SemanticRuleErrors;
+use crate::semantic_rules::{SemanticRule, SemanticRuleErrors};
 use crate::servability::UnservableLabel;
 
 error_list!(
@@ -325,7 +326,7 @@ impl ContractPipeline {
         Ok(CheckReport {
             content_hash: validated.linked.canonical().content_hash().clone(),
             previous: latest.map(|latest| latest.meta().revision),
-            warnings: validated.warnings.clone(),
+            warnings: newly_unencrypted(&validated.warnings, latest),
             removed_ops: verdict.removed_ops,
             forced_changes: verdict.forced_changes,
         })
@@ -346,6 +347,40 @@ fn revision_write(
         forced: checked.is_forced(),
         change_summary: checked.change_summary(),
     }
+}
+
+/// The warnings of a push, without `FORWARD_TOKEN_UNENCRYPTED` for an op the node already warned of: one that is
+/// valid in the latest revision and forwards its token there, as a node at startup counts it. An op that
+/// forwarded its token while invalid was warned of by nobody, so the push that makes it valid warns.
+fn newly_unencrypted(
+    warnings: &[PushWarning],
+    latest: Option<&Arc<LoadedRevision>>,
+) -> Vec<PushWarning> {
+    let already: HashSet<String> = latest
+        .into_iter()
+        .flat_map(|revision| revision.ops())
+        .filter(|op| {
+            op.validity().is_valid() && op.policy().is_some_and(|policy| policy.forward_token.value)
+        })
+        .map(|op| op.id().to_string())
+        .collect();
+    warnings
+        .iter()
+        .filter(|warning| match warning {
+            PushWarning::Semantic(violation)
+                if violation.rule == SemanticRule::ForwardTokenUnencrypted =>
+            {
+                let op = violation
+                    .path
+                    .as_str()
+                    .split_once('#')
+                    .map_or(violation.path.as_str(), |(op, _)| op);
+                !already.contains(op)
+            }
+            PushWarning::Semantic(_) | PushWarning::ValidateRuleIgnored(_) => true,
+        })
+        .cloned()
+        .collect()
 }
 
 /// The `buf.validate` rules the ops' payloads ignore, each once, in element path order.

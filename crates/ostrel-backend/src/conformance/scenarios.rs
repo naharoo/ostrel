@@ -13,7 +13,7 @@ use super::{ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::Backend;
 use crate::types::{
     AppErrorBlob, AttemptRecord, AttemptResult, BranchRecord, CallRecord, CallState, ClaimId,
-    ExpiryKind, ExpirySubject, Invocation, NewCall, Registration, StoppingMark,
+    ClaimRequest, ExpiryKind, ExpirySubject, Invocation, NewCall, Registration, StoppingMark,
 };
 
 /// The group every scenario queues its calls for.
@@ -66,6 +66,15 @@ impl Running {
     pub(crate) fn attempt(&self) -> AttemptRef {
         unicast_attempt(self.call.call_id, 1)
     }
+
+    /// The claim that handed out the invocation, as its node sends it again after a lost reply.
+    pub(crate) fn claim(&self) -> ClaimRequest {
+        claim_request(&self.responder, &claim_id_of(self.call.call_id), 1)
+    }
+}
+
+fn claim_id_of(call_id: CallId) -> String {
+    format!("claim-of-{call_id}")
 }
 
 /// Queues `call` and has a new responder of its op in [`GROUP`], on a node of its own, claim it.
@@ -82,9 +91,8 @@ pub(crate) async fn run<B: Backend>(
     );
     backend.register(responder.clone()).await?;
     queue(backend, &call).await?;
-    let claim_id = format!("claim-of-{}", call.call_id);
     let mut claimed = backend
-        .claim_invocations(claim_request(&responder, &claim_id, 1))
+        .claim_invocations(claim_request(&responder, &claim_id_of(call.call_id), 1))
         .await?;
     let invocation = claimed.invocations.pop().ok_or(ConformanceError::Setup {
         what: "the responder claims the queued call",

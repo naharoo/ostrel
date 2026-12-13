@@ -28,6 +28,7 @@ fn op_id() -> OpId {
 /// A unicast call of one branch, in `state`, with a 30 s timeout.
 fn record(call_id: CallId, state: CallState) -> CallRecord {
     CallRecord {
+        forwarded_token: None,
         init: CallRecordInit {
             call_id: call_id.to_string(),
             op_id: op_id().to_string(),

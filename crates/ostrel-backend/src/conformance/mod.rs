@@ -33,6 +33,7 @@ mod fault_tolerance;
 mod faults;
 mod faulty_backend;
 mod fixture;
+mod forwarded_token;
 mod group_concurrency;
 mod invocation_fields;
 mod membership;
@@ -106,6 +107,9 @@ pub use broadcast::{
     f316_at_the_call_deadline_the_pending_end_of_another_attempt_of_a_branch_that_is_no_result_becomes_deadline_exceeded,
     f317_at_the_call_deadline_the_pending_end_of_another_attempt_of_a_branch_that_is_a_produced_result_stays,
     f318_one_microsecond_before_the_call_deadline_the_end_of_the_stopping_attempt_ends_the_branch_with_the_end_of_another_attempt,
+    f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_when_the_call_becomes_terminal,
+    f356_a_claim_of_a_branch_sent_again_hands_out_the_token_while_the_broadcast_runs_and_none_once_it_ended,
+    f358_a_claim_of_a_branch_that_ended_hands_out_no_token_while_another_branch_still_runs,
 };
 pub use call_listing::{
     f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_call_id,
@@ -401,6 +405,16 @@ pub use expiry_claims::{
     f307_a_claim_repeated_one_microsecond_before_its_hold_ends_leaves_the_entries_due_for_another_claim_at_that_instant,
     f333_an_acknowledgement_by_a_claim_whose_hold_lapsed_leaves_the_entry_another_claim_took,
 };
+pub use forwarded_token::{
+    f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
+    f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
+    f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,
+    f350_a_forwarded_token_is_deleted_when_a_cancel_ends_the_call_at_once_or_the_responder_acknowledges_it,
+    f351_a_forwarded_token_is_deleted_when_a_resolution_ends_the_call,
+    f354_an_ended_call_stays_without_its_token_when_its_admission_its_result_or_its_ending_is_sent_again,
+    f355_a_claim_sent_again_hands_out_the_token_while_its_call_runs_and_none_once_the_call_ended,
+    f357_an_admission_that_attached_to_a_held_dedup_record_or_conflicted_with_it_stores_no_call_and_is_answered_the_same_when_sent_again,
+};
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
     f207_an_invocation_of_a_call_without_them_carries_none_of_them,
@@ -455,6 +469,7 @@ pub use streams::{
     f344_the_stream_violated_resolve_refuses_a_target_a_continuation_an_outcome_and_a_call_it_does_not_end,
     f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_claim_arms_it_from_the_claim,
     f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted,
+    f352_a_forwarded_token_is_deleted_when_a_stream_resolution_ends_the_call,
 };
 pub use superseding::{
     f35_a_late_completion_of_an_older_attempt_wins_if_it_is_first,
@@ -858,6 +873,18 @@ macro_rules! run_conformance {
             f344_the_stream_violated_resolve_refuses_a_target_a_continuation_an_outcome_and_a_call_it_does_not_end,
             f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_claim_arms_it_from_the_claim,
             f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted,
+            f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
+            f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
+            f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,
+            f350_a_forwarded_token_is_deleted_when_a_cancel_ends_the_call_at_once_or_the_responder_acknowledges_it,
+            f351_a_forwarded_token_is_deleted_when_a_resolution_ends_the_call,
+            f352_a_forwarded_token_is_deleted_when_a_stream_resolution_ends_the_call,
+            f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_when_the_call_becomes_terminal,
+            f354_an_ended_call_stays_without_its_token_when_its_admission_its_result_or_its_ending_is_sent_again,
+            f355_a_claim_sent_again_hands_out_the_token_while_its_call_runs_and_none_once_the_call_ended,
+            f356_a_claim_of_a_branch_sent_again_hands_out_the_token_while_the_broadcast_runs_and_none_once_it_ended,
+            f357_an_admission_that_attached_to_a_held_dedup_record_or_conflicted_with_it_stores_no_call_and_is_answered_the_same_when_sent_again,
+            f358_a_claim_of_a_branch_that_ended_hands_out_no_token_while_another_branch_still_runs,
             f94_the_streaming_calls_of_a_node_are_those_whose_caller_or_attempt_it_holds_until_they_end,
             f62_sweep_of_streams_removes_only_the_channels_of_calls_that_ended_a_minute_ago,
             f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call,

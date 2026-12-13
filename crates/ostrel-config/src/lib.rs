@@ -15,6 +15,7 @@ mod duration;
 mod host_port;
 mod key_prefix;
 mod load;
+mod never_logged;
 mod op_glob;
 mod parsed;
 mod proto_enum;
@@ -32,6 +33,7 @@ pub use duration::{ConfigDuration, DurationError, format_duration, parse_duratio
 pub use host_port::{HostPort, HostPortError};
 pub use key_prefix::{KeyPrefix, KeyPrefixError};
 pub use load::{LoadError, load_cluster_config};
+pub use never_logged::is_never_logged;
 pub use op_glob::{OpGlob, OpGlobError};
 pub use schema::*;
 pub use secret::{
@@ -39,6 +41,6 @@ pub use secret::{
 };
 pub use validation::{
     Condition, ConfigViolations, MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS,
-    MAX_TOKEN_RATE_PER_SECOND, Violation, ViolationKind, token_limit_violations,
+    MAX_TOKEN_RATE_PER_SECOND, UserTokens, Violation, ViolationKind, token_limit_violations,
 };
 pub use yaml::{Location, ParseError};

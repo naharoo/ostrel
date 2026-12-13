@@ -28,12 +28,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 testcontainers = { workspace = true }
 thiserror = { workspace = true }
-tonic = { workspace = true, features = ["channel", "codegen", "router", "server"] }
+tonic = { workspace = true, features = ["channel", "codegen", "router", "server", "tls-ring"] }
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 uuid = { workspace = true }
 
 [dev-dependencies]
 futures-util = { workspace = true }
+rcgen = { workspace = true }
 ostrel-backend-memory = { path = "../ostrel-backend-memory" }
 ostrel-config = { path = "../ostrel-config" }
 tokio = { workspace = true, features = ["test-util"] }
@@ -57,6 +58,10 @@ path = "../../examples/m2/demo.rs"
 [[example]]
 name = "m3_demo"
 path = "../../examples/m3/demo.rs"
+
+[[example]]
+name = "m4_demo"
+path = "../../examples/m4/demo.rs"
 
 [[test]]
 name = "e2e"

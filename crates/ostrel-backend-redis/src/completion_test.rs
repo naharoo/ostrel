@@ -281,7 +281,7 @@ fn an_unknown_completion_reply_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "a known reply tag",
-            found: "bulk-string('\"lost\"')".to_owned(),
+            found: "\"lost\"".to_owned(),
         }
     );
 }
@@ -297,7 +297,7 @@ fn a_completion_reply_with_more_fields_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "no more fields",
-            found: "bulk-string('\"extra\"')".to_owned(),
+            found: "bulk-string(<5 bytes>)".to_owned(),
         }
     );
 }

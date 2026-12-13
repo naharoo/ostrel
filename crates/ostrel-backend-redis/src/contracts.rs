@@ -155,7 +155,7 @@ fn forced(row: &mut Fields) -> Result<bool> {
     match text.as_str() {
         FORCED => Ok(true),
         NOT_FORCED => Ok(false),
-        _ => Err(row.unexpected("a forced flag", &Value::BulkString(text.into_bytes()))),
+        _ => Err(row.unexpected_word("a forced flag", &text)),
     }
 }
 

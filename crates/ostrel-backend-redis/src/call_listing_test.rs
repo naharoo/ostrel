@@ -271,17 +271,17 @@ fn a_listing_reply_the_adapter_does_not_know_is_unexpected() {
         (
             Value::Array(vec![text(FIRST)]),
             "an array",
-            "bulk-string('\"c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01\"')",
+            "bulk-string(<38 bytes>)",
         ),
         (
             Value::Array(vec![row(FIRST, "PAUSED", Vec::new())]),
             "a call state",
-            "bulk-string('\"PAUSED\"')",
+            "\"PAUSED\"",
         ),
         (
             Value::Array(vec![row("c_x", "QUEUED", Vec::new())]),
             "a call id",
-            "bulk-string('\"c_x\"')",
+            "\"c_x\"",
         ),
     ];
 

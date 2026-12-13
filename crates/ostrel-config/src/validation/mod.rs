@@ -83,6 +83,10 @@ pub enum ViolationKind {
     NotLowercase,
     #[error("must be an absolute http:// or https:// URL")]
     InvalidUrl,
+    #[error(
+        "names a value that is never logged: a name ending in payload, token, secret, password, authorization, bearer, credentials, api_key or private_key"
+    )]
+    NeverLogged,
     #[error("duplicates `{first_key}`")]
     Duplicate { first_key: String },
     #[error("overlaps the address of `{other_key}`")]
@@ -112,6 +116,10 @@ pub enum ViolationKind {
     NotAllowed { when: Condition },
     #[error("needs the `{section}` section, which the config does not have")]
     NeedsSection { section: &'static str },
+    #[error(
+        "no caller could authenticate: set `accept_user_auth` or `require_client_auth` on the listener"
+    )]
+    NothingCouldAuthenticate,
     #[error("label `{label}` is served by no listener")]
     UnservedLabel { label: String },
     #[error("`{name}` names no entry of `{target}`")]
@@ -151,15 +159,30 @@ impl fmt::Display for Condition {
     }
 }
 
+/// How a node reads the user tokens its listeners accept, which decides whether the config must name the
+/// issuers that verify them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserTokens {
+    /// Verified by the issuers of `auth.user`: a listener that takes user auth alone needs one.
+    VerifiedByIssuers,
+    /// Read for their claims as they are, as a dev node does: no issuer is trusted and none is needed.
+    ReadUnverified,
+}
+
 impl ClusterConfig {
     /// Checks every structural rule and reports all violations together. CEL expressions are not
     /// compiled and secret references are not resolved here.
     pub fn validate(&self) -> Result<(), ConfigViolations> {
+        self.validate_for(UserTokens::VerifiedByIssuers)
+    }
+
+    /// [`Self::validate`] for a node that reads user tokens as `user_tokens` says.
+    pub fn validate_for(&self, user_tokens: UserTokens) -> Result<(), ConfigViolations> {
         let mut report = Report::default();
         report.non_empty("cluster.name", &self.cluster.name);
         timing::check_node(&self.node, &mut report);
         backend::check(&self.backend, &mut report);
-        listeners::check_listeners(self, &mut report);
+        listeners::check_listeners(self, user_tokens, &mut report);
         listeners::check_client_auth_section(self, &mut report);
         control::check(&self.control, &mut report);
         timing::check_responders(&self.responders, &mut report);

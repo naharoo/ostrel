@@ -19,12 +19,15 @@ end
 -- `call_id, branch, attempt, deadline, record, span id` of a claimed attempt; the record is false if the call is
 -- gone. The span id is that of the attempt's dispatch; it is empty only when the call is gone.
 local function invocation_row(call_id, branch, attempt)
-  local call = redis.call('HMGET', keys.call(call_id), 'deadline', 'init', attempt_field(branch, attempt))
+  local call = redis.call('HMGET', keys.call(call_id), 'deadline', 'init', attempt_field(branch, attempt), 'forwarded_token',
+    branch_field(branch, 'state'))
   local span = ''
   if call[3] then
     span = cjson.decode(call[3]).span
   end
-  return {call_id, branch, attempt, tonumber(call[1]), call[2], span}
+  -- The token stays with the call until the whole call ends, but a branch that ended has no use for it.
+  local token = call[5] == 'COMPLETED' and '' or call[4] or ''
+  return {call_id, branch, attempt, tonumber(call[1]), call[2], span, token}
 end
 
 local claim_key = keys.claim(claim_id)

@@ -205,7 +205,7 @@ fn an_unknown_wait_reply_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "wait",
             expected: "a known reply tag",
-            found: "bulk-string('\"queued\"')".to_owned(),
+            found: "\"queued\"".to_owned(),
         }
     );
 }

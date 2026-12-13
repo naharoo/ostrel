@@ -8,7 +8,7 @@ use ostrel_proto::identifiers::{AttemptRef, CallId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use redis::Value;
 
-use crate::call_record::{state, text_value};
+use crate::call_record::state;
 use crate::outcomes::{call_outcome, read_outcome};
 use crate::reply::Fields;
 
@@ -123,7 +123,7 @@ fn phase(row: &mut Fields) -> Result<AttemptPhase> {
         "RUNNING" => Ok(AttemptPhase::Running),
         "STOPPING" => Ok(AttemptPhase::Stopping),
         "ENDED" => Ok(AttemptPhase::Ended),
-        _ => Err(row.unexpected("an attempt phase", &text_value(&name))),
+        _ => Err(row.unexpected_word("an attempt phase", &name)),
     }
 }
 

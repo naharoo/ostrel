@@ -56,6 +56,7 @@ async fn claimed_call_carrying(
 fn invocation_of(call_id: CallId, pattern: ExchangePattern) -> Invocation {
     let now = backend_clock().now();
     Invocation {
+        forwarded_token: None,
         attempt_ref: ostrel_proto::identifiers::AttemptRef {
             call_id,
             branch: Branch::Unicast,

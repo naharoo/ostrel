@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
-use crate::{Backend, BackendError};
+use crate::{Backend, BackendError, LAYOUT_VERSION};
 
 pub async fn f1_now_is_monotonic_non_decreasing<F: BackendFactory>(
     factory: &F,
@@ -37,22 +37,30 @@ pub async fn f114_migrate_sets_the_layout_version_idempotently<F: BackendFactory
     let backend = fixture.backend();
 
     let before = backend.layout_version().await?;
-    backend.migrate(1).await?;
+    backend.migrate(LAYOUT_VERSION).await?;
     let migrated = backend.layout_version().await?;
-    backend.migrate(1).await?;
+    backend.migrate(LAYOUT_VERSION).await?;
     let migrated_again = backend.layout_version().await?;
     let below_the_first = backend.migrate(0).await;
 
     assert_eq!(before, None, "a new Backend has no layout");
-    assert_eq!(migrated, Some(1), "migrate writes the layout version");
-    assert_eq!(migrated_again, Some(1), "migrating again changes nothing");
+    assert_eq!(
+        migrated,
+        Some(LAYOUT_VERSION),
+        "migrate writes the layout version"
+    );
+    assert_eq!(
+        migrated_again,
+        Some(LAYOUT_VERSION),
+        "migrating again changes nothing"
+    );
     assert!(
         matches!(below_the_first, Err(BackendError::Invalid { .. })),
         "layout versions start at 1: {below_the_first:?}"
     );
     assert_eq!(
         backend.layout_version().await?,
-        Some(1),
+        Some(LAYOUT_VERSION),
         "a rejected migration keeps the layout"
     );
     Ok(())

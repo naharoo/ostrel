@@ -9,3 +9,5 @@ pub mod tenancy;
 #[cfg(test)]
 mod test_support;
 pub mod token_issuers;
+pub mod untrusted;
+pub mod user_auth;

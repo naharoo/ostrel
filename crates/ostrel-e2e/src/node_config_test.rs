@@ -120,6 +120,58 @@ fn a_listener_carries_the_streams_per_connection_the_extra_names_and_its_default
 }
 
 #[test]
+fn a_listener_accepts_user_auth_unless_the_extra_says_it_does_not() {
+    let extra = Extra {
+        listener_accept_user_auth: Some(false),
+        ..Extra::default()
+    };
+
+    let named = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+    let default = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    assert!(!named.listeners[0].accept_user_auth);
+    assert!(default.listeners[0].accept_user_auth);
+}
+
+#[test]
+fn a_listener_carries_the_client_auth_the_extra_names() {
+    let extra = Extra {
+        listener_require_client_auth: Some(false),
+        auth_lines: vec![
+            "  user:\n    issuers:\n      - name: idp\n        issuer: https://idp.test\n        audiences: [ostrel-api]"
+                .to_owned(),
+        ],
+        ..Extra::default()
+    };
+
+    let named = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+    let default = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    assert!(!named.listeners[0].require_client_auth);
+    assert!(default.listeners[0].require_client_auth);
+}
+
+#[test]
+fn more_listeners_follow_the_first_and_keep_their_own_keys() {
+    let extra = Extra {
+        more_listeners: vec![
+            "  - name: public\n    kind: grpc\n    bind: 127.0.0.1:0\n    expose: [public]"
+                .to_owned(),
+        ],
+        ..Extra::default()
+    };
+
+    let config = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+
+    let names: Vec<&str> = config.listeners.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(names, ["internal", "public"]);
+    assert_eq!(config.listeners[1].expose, ["public"]);
+}
+
+#[test]
 fn extra_sections_are_appended_to_the_file() {
     let extra = Extra {
         auth_lines: vec!["# an auth line".to_owned()],

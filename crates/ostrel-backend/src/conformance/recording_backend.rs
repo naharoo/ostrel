@@ -85,6 +85,7 @@ impl RecordingBackend {
             payload: Bytes::new(),
             metadata: Bytes::new(),
             forward: Bytes::new(),
+            forwarded_token: None,
             trace: TraceContext::default(),
             lease_expires_at: Ts::UNIX_EPOCH,
             tenant: String::new(),

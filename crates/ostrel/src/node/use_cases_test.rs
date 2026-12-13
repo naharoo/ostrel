@@ -23,6 +23,7 @@ use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::attachments::CallRefused;
 use ostrel_core::call_authz::CallAuthz;
+use ostrel_core::cancellation::CallRole;
 use ostrel_core::cancellation::CancelReason;
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::capabilities::StreamsCapability;
@@ -223,6 +224,7 @@ fn party() -> Caller {
         },
         user: Attributes::default(),
         tenant: String::new(),
+        anonymous: false,
     }
 }
 
@@ -250,14 +252,17 @@ async fn attaching_to_a_call_that_does_not_exist_answers_that_it_is_not_there() 
 async fn cancelling_a_call_that_does_not_exist_answers_that_it_is_not_there() {
     let node = node().await;
 
-    let cancelled = (node.calls.cancel)(
-        party(),
-        CallId::generate(),
-        CancelReason::try_from("a test").expect("a reason"),
-    )
-    .await;
+    for role in [CallRole::MadeTheCall, CallRole::Attached] {
+        let cancelled = (node.calls.cancel)(
+            party(),
+            CallId::generate(),
+            CancelReason::try_from("a test").expect("a reason"),
+            role,
+        )
+        .await;
 
-    assert_eq!(cancelled, Ok(CancelResult::NotFound));
+        assert_eq!(cancelled, Ok(CancelResult::NotFound), "{role:?}");
+    }
 }
 
 #[tokio::test]
@@ -399,6 +404,7 @@ async fn a_session_that_carries_a_token_no_client_issued_is_not_authenticated_un
 /// A claimed invocation whose deadlines are the given instants, which only the time left reads.
 fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
     Invocation {
+        forwarded_token: None,
         attempt_ref: AttemptRef {
             call_id: CallId::generate(),
             branch: Branch::Unicast,

@@ -255,6 +255,7 @@ service Keyed {
   rpc Tiny(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "tiny" } }; }
   rpc Fixed(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "fixed" } }; }
   rpc Plain(Stamped) returns (Order);
+  rpc Forwarding(Stamped) returns (Order) { option (ostrel.op) = { forward_token: true }; }
   rpc Announce(Stamped) returns (Order) {
     option (ostrel.op) = { dispatch: BROADCAST, idempotency: { key_header: true } };
   }
@@ -583,7 +584,13 @@ pub(crate) fn open_client_auth() -> Arc<ClientAuth> {
 /// An access token for `client_id` issued at `at`, valid for 15 minutes; also for a disabled Client, which
 /// was enabled when it was issued.
 pub(crate) fn access_token(client_id: &str, at: SystemTime) -> String {
+    access_token_of_issuer(ISSUER, client_id, at)
+}
+
+/// The access token of `client_id` as an issuer named `issuer` signs it, with the keys of the test cluster.
+pub(crate) fn access_token_of_issuer(issuer: &str, client_id: &str, at: SystemTime) -> String {
     let mut config = client_auth_config();
+    config.issuer = issuer.to_owned();
     for entry in &mut config.clients {
         entry.enabled = true;
     }
@@ -595,12 +602,101 @@ pub(crate) fn access_token(client_id: &str, at: SystemTime) -> String {
     )
     .expect("test client registry loads");
     let client = registry.get(client_id).expect("the test Client exists");
-    access_tokens()
-        .issue(client, at)
-        .expect("test token is issued")
-        .token
-        .expose()
-        .to_owned()
+    AccessTokens::new(
+        AccessTokenSettings::from_config(&config, "test").expect("test token settings are valid"),
+        signing_keys(),
+    )
+    .issue(client, at)
+    .expect("test token is issued")
+    .token
+    .expose()
+    .to_owned()
+}
+
+/// The key set a user issuer of the tests fetches: the public keys the test client tokens are signed with.
+pub(crate) fn test_key_set() -> ostrel_auth::jwt::KeySet {
+    ostrel_auth::jwt::KeySet::from_jwks_document(access_tokens().jwks().to_string().as_bytes())
+        .expect("the test signing keys publish a key set")
+}
+
+/// A key-set fetch that serves `answer` every time and counts its calls in `fetches`.
+pub(crate) fn fetching(
+    answer: Result<ostrel_auth::jwt::KeySet, ostrel_auth::client::JwksFetchError>,
+    fetches: Arc<std::sync::atomic::AtomicUsize>,
+) -> ostrel_auth::client::FetchKeySet {
+    Arc::new(move || {
+        fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = answer.clone();
+        Box::pin(async move { answer })
+    })
+}
+
+pub(crate) fn unreachable_keys() -> ostrel_auth::client::JwksFetchError {
+    ostrel_auth::client::JwksFetchError::Unreachable {
+        url: "https://idp.test/jwks".to_owned(),
+    }
+}
+
+/// A user issuer that trusts the issuer of the test client tokens, so that such a token is also a user token:
+/// the `subject` is the token's `sub` (the client id it was issued for), the `tenant` the `tenant` label the
+/// token carries, and a `subject` is required.
+pub(crate) fn user_issuer() -> ostrel_config::TokenIssuer {
+    ostrel_config::TokenIssuer {
+        name: "idp".to_owned(),
+        issuer: ISSUER.to_owned(),
+        jwks_uri: None,
+        audiences: vec!["ostrel-test".to_owned()],
+        algorithms: vec![ostrel_config::SigningAlgorithm::Es256],
+        clock_skew: ConfigDuration::from_secs(30),
+        attributes: [
+            (
+                "subject".to_owned(),
+                ostrel_config::CelExpression::new("claims.sub"),
+            ),
+            (
+                "tenant".to_owned(),
+                ostrel_config::CelExpression::new("claims.ostrel_labels.tenant"),
+            ),
+        ]
+        .into(),
+        required_attributes: vec!["subject".to_owned()],
+    }
+}
+
+/// A second user issuer, which signs with the same keys under `issuer`.
+pub(crate) fn user_issuer_named(issuer: &str) -> ostrel_config::TokenIssuer {
+    ostrel_config::TokenIssuer {
+        name: issuer.to_owned(),
+        issuer: issuer.to_owned(),
+        ..user_issuer()
+    }
+}
+
+pub(crate) fn user_auth_of(
+    issuers: Vec<(ostrel_config::TokenIssuer, ostrel_auth::client::FetchKeySet)>,
+) -> Arc<ostrel_auth::user_auth::UserAuth> {
+    Arc::new(ostrel_auth::user_auth::UserAuth::verified(Some(
+        ostrel_auth::token_issuers::TokenIssuers::new(
+            issuers,
+            &cel_compiler(),
+            JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30))
+                .expect("test refresh policy is valid"),
+        )
+        .expect("test user issuers are valid"),
+    )))
+}
+
+/// A user auth that trusts [`user_issuer`] and fetches its keys.
+pub(crate) fn user_auth() -> Arc<ostrel_auth::user_auth::UserAuth> {
+    user_auth_of(vec![(
+        user_issuer(),
+        fetching(Ok(test_key_set()), Arc::default()),
+    )])
+}
+
+/// A user auth of a node whose config has no `auth.user` section.
+pub(crate) fn no_user_auth() -> Arc<ostrel_auth::user_auth::UserAuth> {
+    Arc::new(ostrel_auth::user_auth::UserAuth::verified(None))
 }
 
 pub(crate) fn tenant_expression() -> TenantExpression {
@@ -677,6 +773,7 @@ pub(crate) fn caller(client_id: &str, tenant: &str) -> Caller {
         },
         user: Attributes::default(),
         tenant: tenant.to_owned(),
+        anonymous: false,
     }
 }
 
@@ -1281,6 +1378,7 @@ pub(crate) fn group() -> GroupName {
 pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
+        forwarded_token: None,
         call_id,
         op: op(CREATE),
         record: CallRecordInit {

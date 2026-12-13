@@ -61,17 +61,27 @@ fn policy(expose: &[&str], quotas: Vec<Quota>) -> EffectiveOpPolicy {
 }
 
 fn found(policy: &EffectiveOpPolicy, listeners: &[ListenerConfig]) -> Vec<SemanticViolation> {
+    found_for(policy, listeners, Some(""))
+}
+
+/// What the rule says where the cluster gives a caller nobody identified `tenant`, or none can be resolved.
+fn found_for(
+    policy: &EffectiveOpPolicy,
+    listeners: &[ListenerConfig],
+    tenant: Option<&str>,
+) -> Vec<SemanticViolation> {
     let method = fixture_method("Create");
     violations(
         &ResolvedOp::new(&method, policy),
         listeners,
         &cel_compiler(),
+        tenant,
     )
 }
 
-const LEFT_OUT: &str = "is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls";
-const REJECTED: &str = "is keyed by who calls: its key cannot be computed for a caller nobody identified, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`";
-const UNDETERMINED: &str = "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call";
+const LEFT_OUT: &str = "is keyed by who calls: its key is empty for a caller that no client identified and whose user token gives no attribute the key reads, so the quota is left out of that caller's calls";
+const REJECTED: &str = "is keyed by who calls: its key cannot be computed for a caller that no client identified and whose user token gives no attribute the key reads, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`";
+const UNDETERMINED: &str = "is keyed by who calls and by the call: for a caller that no client identified and whose user token gives no attribute the key reads, its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call";
 
 fn message_of(clause: &str, quota: &str, listener: &str, label: &str) -> String {
     format!(
@@ -248,4 +258,42 @@ fn every_quota_label_and_listener_triple_is_a_warning_in_quota_then_expose_then_
             .collect::<Vec<_>>(),
         expected
     );
+}
+
+#[test]
+fn a_key_that_reads_a_tenant_the_cluster_gives_a_caller_nobody_identified_is_no_warning() {
+    let by_tenant = policy(&["public"], vec![quota_keyed("per-tenant", "tenant")]);
+
+    assert_eq!(found_for(&by_tenant, &listeners(), Some("public")), []);
+    assert_eq!(
+        described(&found_for(&by_tenant, &listeners(), Some("")))
+            .iter()
+            .map(|(rule, _, _)| *rule)
+            .collect::<Vec<_>>(),
+        [SemanticRule::QuotaKeyAnonymous; 3],
+        "the empty tenant is still the shared counter of edge-a, mixed and edge-b"
+    );
+}
+
+#[test]
+fn a_key_that_fails_for_the_tenant_the_cluster_gives_a_caller_nobody_identified_says_so() {
+    let key = "tenant == 'public' ? user.subject : 'x'";
+    let by_tenant = policy(&["public"], vec![quota_keyed("per-tenant", key)]);
+
+    assert_eq!(found_for(&by_tenant, &listeners(), Some("other")), []);
+    assert_eq!(
+        described(&found_for(&by_tenant, &listeners(), Some("public")))
+            .iter()
+            .map(|(_, _, message)| message.contains("is rejected with `QUOTA_KEY_UNRESOLVED`"))
+            .collect::<Vec<_>>(),
+        [true, true, true]
+    );
+}
+
+#[test]
+fn a_cluster_that_gives_a_caller_nobody_identified_no_tenant_warns_of_no_quota_key() {
+    let by_client = policy(&["public"], vec![quota_keyed("per-client", "client.id")]);
+
+    assert_eq!(found_for(&by_client, &listeners(), None), []);
+    assert_eq!(found_for(&by_client, &listeners(), Some("")).len(), 3);
 }

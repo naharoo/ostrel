@@ -48,7 +48,6 @@ pub enum IgnoredSection {
     BackendKind(BackendKind),
     BackendRedis,
     AuthClient,
-    AuthUser,
     AuthControl,
     AuthAuthz,
 }
@@ -59,7 +58,6 @@ impl fmt::Display for IgnoredSection {
             Self::BackendKind(kind) => write!(f, "backend.kind: {kind}"),
             Self::BackendRedis => f.write_str("backend.redis"),
             Self::AuthClient => f.write_str("auth.client"),
-            Self::AuthUser => f.write_str("auth.user"),
             Self::AuthControl => f.write_str("auth.control"),
             Self::AuthAuthz => f.write_str("auth.authz"),
         }
@@ -173,7 +171,6 @@ impl DevSettings {
             redis: None,
         };
         config.auth.client = Some(client_auth_config());
-        config.auth.user = None;
         config.auth.control = None;
         config.auth.authz = AuthzDefaults::allow_all();
         Self {
@@ -218,7 +215,6 @@ fn ignored_sections(config: &ClusterConfig) -> Vec<IgnoredSection> {
         ),
         (config.backend.redis.is_some(), IgnoredSection::BackendRedis),
         (auth.client.is_some(), IgnoredSection::AuthClient),
-        (auth.user.is_some(), IgnoredSection::AuthUser),
         (auth.control.is_some(), IgnoredSection::AuthControl),
         (
             auth.authz != AuthzDefaults::default(),

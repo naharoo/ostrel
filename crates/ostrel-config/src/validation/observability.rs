@@ -1,4 +1,5 @@
 use super::{Report, ViolationKind};
+use crate::is_never_logged;
 use crate::{MetadataConfig, ObservabilityConfig};
 
 pub(super) fn check_metadata(metadata: &MetadataConfig, report: &mut Report) {
@@ -13,6 +14,14 @@ pub(super) fn check_metadata(metadata: &MetadataConfig, report: &mut Report) {
 }
 
 pub(super) fn check_observability(observability: &ObservabilityConfig, report: &mut Report) {
+    for (index, name) in observability.log_user_attributes.iter().enumerate() {
+        if is_never_logged(name) {
+            report.push(
+                format!("observability.log_user_attributes[{index}]"),
+                ViolationKind::NeverLogged,
+            );
+        }
+    }
     if let Some(otlp) = &observability.otlp {
         report.http_url("observability.otlp.endpoint", &otlp.endpoint);
         if !(0.0..=1.0).contains(&otlp.sample_ratio) {

@@ -9,19 +9,20 @@ fn there_is_no_layout_before_the_first_migration() {
 fn migrating_to_the_supported_layout_writes_its_version() {
     let mut layout = LayoutState::default();
 
-    layout.migrate(1).unwrap();
+    layout.migrate(LAYOUT_VERSION).unwrap();
 
-    assert_eq!(layout.version(), Some(1));
+    assert_eq!(layout.version(), Some(LAYOUT_VERSION));
+    assert_eq!(layout.version(), Some(2));
 }
 
 #[test]
 fn migrating_again_keeps_the_version() {
     let mut layout = LayoutState::default();
-    layout.migrate(1).unwrap();
+    layout.migrate(LAYOUT_VERSION).unwrap();
 
-    layout.migrate(1).unwrap();
+    layout.migrate(LAYOUT_VERSION).unwrap();
 
-    assert_eq!(layout.version(), Some(1));
+    assert_eq!(layout.version(), Some(LAYOUT_VERSION));
 }
 
 #[test]
@@ -38,21 +39,23 @@ fn a_layout_below_the_first_is_unsupported() {
 #[test]
 fn a_layout_this_backend_does_not_know_is_unsupported_and_keeps_the_version() {
     let mut layout = LayoutState::default();
-    layout.migrate(1).unwrap();
+    layout.migrate(LAYOUT_VERSION).unwrap();
 
-    assert_eq!(
-        layout.migrate(2),
-        Err(LayoutError::Unsupported { requested: 2 })
-    );
-    assert_eq!(layout.version(), Some(1));
+    for requested in [1, 3] {
+        assert_eq!(
+            layout.migrate(requested),
+            Err(LayoutError::Unsupported { requested })
+        );
+    }
+    assert_eq!(layout.version(), Some(LAYOUT_VERSION));
 }
 
 #[test]
 fn an_unsupported_layout_is_an_invalid_argument_naming_both_versions() {
-    let error = BackendError::from(LayoutError::Unsupported { requested: 2 });
+    let error = BackendError::from(LayoutError::Unsupported { requested: 3 });
 
     assert!(
-        matches!(&error, BackendError::Invalid { detail } if detail == "the memory backend supports layout 1 only, not 2"),
+        matches!(&error, BackendError::Invalid { detail } if detail == "the memory backend supports layout 2 only, not 3"),
         "{error:?}"
     );
 }

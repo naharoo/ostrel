@@ -30,6 +30,12 @@ listeners:
     kind: grpc
     bind: 127.0.0.1:7700
     require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
 ";
 
 /// A config whose every section is wrong in its own way, so one run reports all of them.
@@ -69,6 +75,12 @@ listeners:
     kind: grpc
     bind: 127.0.0.1:7700
     require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
 ";
 
 struct Ran {
@@ -154,7 +166,7 @@ async fn config_check_accepts_a_quota_that_skips_anonymous_callers_and_says_so_o
     );
     assert_eq!(
         ran.err,
-        "warning: quotas[0].key: QUOTA_KEY_ANONYMOUS: quota `per-client` is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls; listener `internal` has `require_client_auth: false`\n"
+        "warning: quotas[0].key: QUOTA_KEY_ANONYMOUS: quota `per-client` is keyed by who calls: its key is empty for a caller that no client identified and whose user token gives no attribute the key reads, so the quota is left out of that caller's calls; listener `internal` has `require_client_auth: false`\n"
     );
     Ok(())
 }
@@ -319,7 +331,7 @@ async fn migrate_writes_the_layout_and_says_so_every_time_it_runs() -> Ok {
     let again = ostrel(&arguments, &nothing_set).await?;
 
     assert_eq!(first.exit, Exit::Ok);
-    assert_eq!(first.out, "the backend is at data layout 1\n");
+    assert_eq!(first.out, "the backend is at data layout 2\n");
     assert_eq!(again.exit, Exit::Ok);
     assert_eq!(again.out, first.out, "migrating twice migrates once");
     Ok(())

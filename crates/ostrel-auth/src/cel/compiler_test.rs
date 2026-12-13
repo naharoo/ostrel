@@ -1053,8 +1053,36 @@ fn compiler_debug_shows_its_limits() {
     );
 }
 
+fn key_for_nobody_of_tenant(source: &str, tenant: &str) -> AnonymousCallerKey {
+    compiler().anonymous_caller_key(source, tenant)
+}
+
+#[test]
+fn a_key_reads_the_tenant_the_cluster_gives_a_caller_nobody_identified() {
+    assert_eq!(
+        key_for_nobody_of_tenant("tenant", ""),
+        AnonymousCallerKey::LeftOut
+    );
+    assert_eq!(
+        key_for_nobody_of_tenant("tenant", "public"),
+        AnonymousCallerKey::Applied
+    );
+    assert_eq!(
+        key_for_nobody_of_tenant("tenant + '/' + client.id", "public"),
+        AnonymousCallerKey::Applied
+    );
+    assert_eq!(
+        key_for_nobody_of_tenant("tenant == 'public' ? user.subject : 'x'", "public"),
+        AnonymousCallerKey::Rejected
+    );
+    assert_eq!(
+        key_for_nobody_of_tenant("tenant == 'public' ? user.subject : 'x'", ""),
+        AnonymousCallerKey::Applied
+    );
+}
+
 fn key_for_nobody(source: &str) -> AnonymousCallerKey {
-    compiler().anonymous_caller_key(source)
+    compiler().anonymous_caller_key(source, "")
 }
 
 #[test]
@@ -1174,4 +1202,22 @@ fn an_expression_reads_the_request_where_it_names_the_variable_and_not_otherwise
     for (source, reads) in cases {
         assert_eq!(compiler().reads_request(source), reads, "{source}");
     }
+}
+
+#[test]
+fn no_warning_for_a_key_tells_an_operator_that_callers_nobody_identified_share_a_counter() {
+    for kind in [
+        AnonymousCallerKey::LeftOut,
+        AnonymousCallerKey::Rejected,
+        AnonymousCallerKey::Undetermined,
+    ] {
+        let warning = kind.warning().expect("a warning");
+        assert!(!warning.contains("shared by them"), "{warning}");
+        assert!(!warning.contains("nobody identified"), "{warning}");
+    }
+    let left_out = AnonymousCallerKey::LeftOut.warning().expect("a warning");
+    assert!(
+        left_out.contains("the quota is left out of that caller's calls"),
+        "{left_out}"
+    );
 }

@@ -7,7 +7,6 @@ use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use redis::Value;
 
-use crate::call_record::text_value;
 use crate::dedup::{DedupClaim, DedupWindow, hash, record_state};
 use crate::quotas::{push_args, throttled};
 use crate::reply::Fields;
@@ -141,6 +140,12 @@ impl<'c> Admitting<'c> {
                 .text(micros(self.stream_idle_timeout))
                 .text(&self.call.record.caller_node),
         )
+        .bytes(
+            self.call
+                .forwarded_token
+                .as_ref()
+                .map_or(&[][..], |token| token.expose().as_ref()),
+        )
     }
 
     /// A call id admitted already, or answered already, is a replay when it was sent with the same record,
@@ -227,7 +232,7 @@ impl<'c> Admitting<'c> {
                     made: Made::Replay,
                 }
             }
-            _ => return Err(reply.unexpected("attached or conflict", &text_value(&kind))),
+            _ => return Err(reply.unexpected_word("attached or conflict", &kind)),
         };
         let sent = self.sent(&mut reply)?;
         let request_hash = hash(&mut reply)?;

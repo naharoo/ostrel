@@ -72,6 +72,7 @@ thiserror = "2.0.21"
 tempfile = "3.27.0"
 testcontainers = { version = "0.28.0", default-features = false }
 tokio = { version = "1.54.1", default-features = false }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 toml = "1.2.3"
 tower = { version = "0.5.3", default-features = false }
 tonic = { version = "0.14.9", default-features = false }

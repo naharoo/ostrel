@@ -300,6 +300,7 @@ impl Samples {
             call_id: self.call_id,
             op: self.op.clone(),
             record: CallRecordInit::default(),
+            forwarded_token: None,
             deadline: self.at,
             dispatch_grace: self.ttl,
             dedup: None,

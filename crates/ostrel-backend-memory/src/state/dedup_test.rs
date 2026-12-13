@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 
-use ostrel_backend::types::{DedupRecordState, Made};
+use bytes::Bytes;
+use ostrel_backend::types::{DedupRecordState, ForwardedToken, Made};
 use ostrel_proto::identifiers::CallId;
 
 use super::*;
@@ -226,6 +227,24 @@ fn an_answer_sent_again_is_replayed_as_it_was_given() {
             record_state: DedupRecordState::InFlight,
             made: Made::Replay,
         })
+    );
+}
+
+#[test]
+fn an_answer_keeps_no_forwarded_token_of_a_call_that_was_never_stored() {
+    let mut state = DedupState::default();
+    let call = NewCall {
+        forwarded_token: Some(ForwardedToken::new(Bytes::from_static(b"the user token"))),
+        ..idempotent_call(&create(), ts(500), 1)
+    };
+    state.remember(&call, &attached(CallId::generate()));
+
+    let kept = &state.answers[&call.call_id].call;
+
+    assert_eq!(kept.forwarded_token, None);
+    assert!(
+        kept.is_the_same_call_as(&call),
+        "the same call sent again is still the same call"
     );
 }
 

@@ -1,6 +1,6 @@
 local call = keys.call(ARGV[1])
 local stored = redis.call('HMGET', call, 'init', 'admitted_at', 'deadline', 'state', 'cancel', 'progress',
-  'expires_at', 'dedup', 'wait_until', 'span', 'progress_at')
+  'expires_at', 'dedup', 'wait_until', 'span', 'progress_at', 'forwarded_token')
 if not stored[1] or has_expired(stored[7], backend_now()) then
   return {'absent'}
 end
@@ -87,4 +87,4 @@ local dedup = optional(stored[8], function(name)
   return {scope_hash, key_hash}
 end)
 return {'call', stored[1], tonumber(stored[2]), tonumber(stored[3]), stored[4], outcome, branch_rows, cancel, progress,
-  dedup, expires_at, wait_until, rule, decided, stored[10]}
+  dedup, expires_at, wait_until, rule, decided, stored[10], stored[12] or ''}

@@ -175,6 +175,7 @@ fn lease_end(fixture: &Fixture) -> Ts {
 /// A claimed invocation whose deadlines are the given instants, which only `time_left` reads.
 fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
     Invocation {
+        forwarded_token: None,
         attempt_ref: AttemptRef {
             call_id: CallId::generate(),
             branch: Branch::Unicast,
@@ -1341,6 +1342,7 @@ async fn queued_call_avoiding(
     fixture
         .backend
         .admit(NewCall {
+            forwarded_token: None,
             call_id,
             op: op(CREATE),
             record: CallRecordInit {

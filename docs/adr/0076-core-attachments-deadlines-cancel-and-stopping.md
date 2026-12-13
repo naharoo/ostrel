@@ -1,6 +1,6 @@
 # 0076. Core attachments, the call deadline, cancel and the bound on a stop
 
-- Status: Accepted
+- Status: Accepted. Amended by [0276](0276-the-party-that-made-a-call-cancels-it-from-its-own-stream-whatever-the-cancel-rule-says.md): the party that made a call cancels it from its own stream whatever the cancel rule says
 - Date: 2026-12-04
 
 ## Context

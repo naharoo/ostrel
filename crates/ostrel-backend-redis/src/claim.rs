@@ -165,10 +165,11 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
     let deadline = row.ts()?;
     let record = row.call_record_init()?;
     let attempt_span_id = row.span_id()?;
+    let forwarded_token = row.forwarded_token()?;
     let op: OpId = record
         .op_id
         .parse()
-        .map_err(|_unparsable| row.unexpected("an op id", &text_value(&record.op_id)))?;
+        .map_err(|_unparsable| row.unexpected_word("an op id", &record.op_id))?;
     let revision = RevisionNumber::try_from(record.revision).map_err(|_zero| {
         row.unexpected("a revision number", &Value::Int(record.revision.into()))
     })?;
@@ -197,6 +198,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
         payload: Bytes::from(record.request),
         metadata: Bytes::from(record.metadata),
         forward: Bytes::from(record.forward),
+        forwarded_token,
         trace: record.trace.unwrap_or_default(),
         lease_expires_at,
         tenant: record.tenant,
@@ -213,10 +215,6 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
 fn claimed_at(lease_expires_at: Ts, lease_ttl: Duration) -> Option<Ts> {
     let ttl_micros = i64::try_from(lease_ttl.as_micros()).ok()?;
     Ts::try_from(lease_expires_at.unix_micros().checked_sub(ttl_micros)?).ok()
-}
-
-fn text_value(text: &str) -> Value {
-    Value::BulkString(text.as_bytes().to_vec())
 }
 
 #[cfg(test)]

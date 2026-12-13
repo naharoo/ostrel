@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use ostrel_auth::client::Federation;
 use ostrel_auth::control::ControlAuth;
+use ostrel_auth::token_issuers::TokenIssuers;
+use ostrel_auth::user_auth::UserAuth;
 use ostrel_backend::{Clock, SystemClock};
-use ostrel_config::{BackendConfig, ClusterConfig, SecretSource};
+use ostrel_config::{BackendConfig, ClusterConfig, SecretSource, UserTokens};
 
 use super::StartupAbort;
 use super::auth::{ClientAuthentication, client_auth};
@@ -43,7 +45,12 @@ impl Start<'_> {
             Self::Serve { cli } => config_check::checked(&cli.config, Secrets::Resolve, secrets)?,
             Self::Dev { settings, .. } | Self::Embedded { settings, .. } => {
                 settings.loopback_only()?;
-                CheckedConfig::of(settings.config.clone(), Secrets::Skip, secrets)?
+                CheckedConfig::of_reading(
+                    settings.config.clone(),
+                    UserTokens::ReadUnverified,
+                    Secrets::Skip,
+                    secrets,
+                )?
             }
         })
     }
@@ -62,6 +69,15 @@ impl Start<'_> {
                 &config.cluster.name,
             )?),
         })
+    }
+
+    /// How the node reads the user token of a call: verified by the issuers its config names, or, on a dev node,
+    /// by its claims alone.
+    pub(super) fn user_auth(&self, configured: Option<TokenIssuers>) -> UserAuth {
+        match self {
+            Self::Serve { .. } => UserAuth::verified(configured),
+            Self::Dev { .. } | Self::Embedded { .. } => dev::auth::user_auth(configured),
+        }
     }
 
     /// The control auth of the control port: the one its config describes, or the dev one.

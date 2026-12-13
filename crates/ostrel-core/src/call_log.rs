@@ -1,5 +1,6 @@
 //! The call context of a log line: the fields a node attaches to everything it logs while it works on a call.
 
+use ostrel_auth::cel::{AttributeValue, Attributes};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
 use ostrel_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
 use tracing::Span;
@@ -15,9 +16,14 @@ pub const SPAN_NAME: &str = "call";
 /// The field a log line drops where the config leaves the tenant out.
 pub const TENANT: &str = "tenant";
 
-/// Every field of the call context, which is all a call may add to a log line. A payload, a token and a
-/// user attribute are not among them, so none can be logged through a call span.
-pub const FIELDS: [&str; 8] = [
+/// The field that holds, as a JSON object, the attributes of the call's user that `log_user_attributes` names,
+/// and nothing else of the user. A line of the log writes each as `user.<name>`.
+pub const USER_ATTRIBUTES: &str = "user_attributes";
+
+/// Every field of the call context, which is all a call may add to a log line. A payload and a token are not
+/// among them, and the attributes of the user are only those `log_user_attributes` names, which the log writer
+/// holds to the same never-logged rule and the same length limit as any value of a token.
+pub const FIELDS: [&str; 9] = [
     "trace_id",
     "call_id",
     "op",
@@ -26,29 +32,10 @@ pub const FIELDS: [&str; 8] = [
     "client_id",
     TENANT,
     "outcome",
+    USER_ATTRIBUTES,
 ];
 
-/// The words a field name ends in when its value is never logged: a payload, or what authenticates.
-/// A name matches whole, or as its last `_`-separated words, so that `client_secret` is redacted and
-/// `payload_bytes` or `idempotency_key` is not.
-const NEVER_LOGGED: [&str; 9] = [
-    "payload",
-    "token",
-    "secret",
-    "password",
-    "authorization",
-    "bearer",
-    "credentials",
-    "api_key",
-    "private_key",
-];
-
-pub fn is_never_logged(name: &str) -> bool {
-    NEVER_LOGGED.iter().any(|word| {
-        name.strip_suffix(word)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('_'))
-    })
-}
+pub use ostrel_config::is_never_logged;
 
 pub const REDACTED: &str = "[redacted]";
 
@@ -63,6 +50,7 @@ pub struct CallLogContext {
     trace_id: Option<TraceId>,
     group: Option<GroupName>,
     attempt: Option<AttemptNumber>,
+    user_attributes: Option<String>,
 }
 
 impl CallLogContext {
@@ -75,6 +63,7 @@ impl CallLogContext {
             trace_id: None,
             group: None,
             attempt: None,
+            user_attributes: None,
         }
     }
 
@@ -88,6 +77,18 @@ impl CallLogContext {
     pub fn caller(mut self, caller: &Caller) -> Self {
         self.client_id = Some(caller.client.id.clone());
         self.tenant = Some(caller.tenant.clone());
+        self
+    }
+
+    /// The attributes of the user that `named` names, which a log line of the call carries.
+    #[must_use]
+    pub fn user_attributes(mut self, user: &Attributes, named: &[String]) -> Self {
+        let chosen: serde_json::Map<String, serde_json::Value> = named
+            .iter()
+            .filter_map(|name| Some((name.clone(), attribute_json(user.get(name)?))))
+            .collect();
+        self.user_attributes =
+            (!chosen.is_empty()).then(|| serde_json::Value::Object(chosen).to_string());
         self
     }
 
@@ -123,6 +124,7 @@ impl CallLogContext {
             client_id = Empty,
             tenant = Empty,
             outcome = Empty,
+            user_attributes = Empty,
         );
         if let Some(trace_id) = &self.trace_id {
             span.record("trace_id", display(trace_id));
@@ -142,7 +144,19 @@ impl CallLogContext {
         if let Some(tenant) = &self.tenant {
             span.record("tenant", tenant.as_str());
         }
+        if let Some(attributes) = &self.user_attributes {
+            span.record(USER_ATTRIBUTES, attributes.as_str());
+        }
         span
+    }
+}
+
+fn attribute_json(value: &AttributeValue) -> serde_json::Value {
+    match value {
+        AttributeValue::String(text) => serde_json::Value::from(text.as_str()),
+        AttributeValue::StringList(texts) => serde_json::Value::from(texts.as_slice()),
+        AttributeValue::Bool(flag) => serde_json::Value::from(*flag),
+        AttributeValue::Int(number) => serde_json::Value::from(*number),
     }
 }
 

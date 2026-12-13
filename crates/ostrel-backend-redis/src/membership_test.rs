@@ -230,7 +230,7 @@ fn an_unknown_register_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "register",
             expected: "a known reply tag",
-            found: "bulk-string('\"perhaps\"')".to_owned(),
+            found: "\"perhaps\"".to_owned(),
         }
     );
 }
@@ -307,7 +307,7 @@ fn an_unknown_lease_state_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "renew",
             expected: "a known reply tag",
-            found: "bulk-string('\"lost\"')".to_owned(),
+            found: "\"lost\"".to_owned(),
         }
     );
 }
@@ -321,7 +321,7 @@ fn an_unknown_renew_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "renew",
             expected: "a known reply tag",
-            found: "bulk-string('\"refused\"')".to_owned(),
+            found: "\"refused\"".to_owned(),
         }
     );
 }
@@ -482,7 +482,7 @@ fn a_listed_registration_without_a_session_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "registrations",
             expected: "a session id",
-            found: "bulk-string('\"\"')".to_owned(),
+            found: "\"\"".to_owned(),
         }
     );
 }
@@ -516,7 +516,7 @@ fn a_listing_that_is_not_a_list_of_rows_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "registrations",
             expected: "an array",
-            found: format!("bulk-string('\"{REG_A}\"')"),
+            found: format!("bulk-string(<{} bytes>)", REG_A.len()),
         }
     );
 }

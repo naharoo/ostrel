@@ -60,6 +60,7 @@ pub(crate) fn session(text: &str) -> SessionId {
 pub(crate) fn new_call(op: &OpId, deadline: Ts) -> NewCall {
     let call_id = CallId::generate();
     NewCall {
+        forwarded_token: None,
         call_id,
         op: op.clone(),
         record: CallRecordInit {

@@ -34,7 +34,7 @@ Errors follow RFC 6749 [§5.2](05-binary-subcommands.md) (`invalid_client` → 4
 2. **`private_key_jwt`** (RFC 7523 [§2.2](02-glossary.md) / OIDC client authentication): assertion with `iss = sub = client_id`, `aud` = token endpoint URL or issuer, `exp` ≤ 5 min in the future, `jti` required. Verified against the client's registered public JWKS (inline) or `jwks_uri` (fetched and cached). Replay: `jti` cached node-locally until `exp` [SD; cross-node replay within the ≤ 5 min window is an accepted limitation].
 3. **`client_secret`** (`client_secret_basic` or `client_secret_post`): verified against an argon2id PHC hash from the registry (`hash` inline — hashes are not secrets — or `hash_env`/`hash_file`). Recommended for dev/legacy only.
 
-mTLS client authentication is out of scope (Linkerd terminates TLS before Ostrel).
+mTLS client authentication is out of scope: a data listener whose config names `tls` terminates TLS itself and asks no client certificate ([§7](07-configuration.md)), and one without it serves plaintext, as behind a mesh or an ingress that terminates TLS before Ostrel.
 
 ### 25.2.3 Client registry (config file)
 
@@ -122,6 +122,7 @@ auth:
 - **Attribute mapping**: each attribute expression is evaluated with `claims` bound to the verified claim set. An evaluation error or missing claim makes that attribute **absent**; a missing `required_attributes` entry → `REJECTED/UNAUTHENTICATED`. All issuers map into one normalized attribute namespace, so rules are written once against `user.*` regardless of IdP.
 - **Uses of attributes**: authz rules, dedup scope, quota keys, `TARGETED` group derivation, tenant resolution, audit log, opt-in trace/log attributes (`observability.trace_user_attributes`, `log_user_attributes`), forwarding to responders ([§25.8](25-auth.md)).
 - User tokens are validated at admission (and at attach/cancel/get when supplied — they are optional there, [§17.4](17-cancellation-detach-attach.md)); expiry during a running call does not affect it.
+- A user token that fails any check is refused `REJECTED/UNAUTHENTICATED` whose detail does not say which check failed [SD]; a node with no `auth.user` section trusts no issuer [SD] ([ADR 0263](../adr/0263-user-tokens-are-verified-at-admission-by-the-issuers-of-auth-user-and-a-public-listener-requires-one.md)). The key sets of the issuers are fetched in the background at start and refreshed every `jwks.refresh_interval` [SD].
 - Responder Sessions never carry user tokens.
 
 ## 25.4 Control auth
@@ -212,4 +213,4 @@ If the chosen CEL library (e.g. `cel-interpreter`) lacks a full static type chec
 
 ## 25.8 Identity forwarding to responders
 
-Each `Invocation` carries `client {id, labels}`, `user {id = subject, attributes}` (normalized attributes, not raw claims) and `tenant`. If the op sets `forward_token: true`, the raw on-behalf-of JWT is included in `forwarded_token`; it is stored in the call record encrypted when payload encryption is configured, and deleted when the call becomes terminal. Raw client tokens are never forwarded.
+Each `Invocation` carries `client {id, labels}`, `user {id = subject, attributes}` (normalized attributes, not raw claims) and `tenant`. If the op sets `forward_token: true`, the raw on-behalf-of JWT is included in `forwarded_token`; it is stored in the call record encrypted when payload encryption is configured, and deleted when the call becomes terminal. Raw client tokens are never forwarded. The Backend keeps the token in a field of the call record of its own, never inside the encoded `forward` blob, hands it to the invocation of every claim of the call, and deletes it in the step that makes the call terminal, whichever the ending [SD] ([ADR 0267](../adr/0267-a-forwarded-token-is-a-field-of-the-call-record-of-its-own-and-the-backend-deletes-it-when-the-call-becomes-terminal.md)).

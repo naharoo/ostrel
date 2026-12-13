@@ -458,6 +458,179 @@ async fn a_cluster_that_denies_every_cancel_leaves_the_call_running() {
 }
 
 #[tokio::test]
+async fn a_cancel_the_node_makes_because_the_caller_left_is_not_judged_by_the_cancel_rule() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let cel = cel_compiler();
+    let defaults = AuthzDefaultRules::compile(
+        &cel,
+        &AuthzDefaults {
+            default_cancel: CelExpression::new("false"),
+            ..config().auth.authz
+        },
+    )
+    .expect("the test cancel default compiles");
+
+    let stopped = cancellations(&fixture, &cel, &defaults)
+        .cancel_unruled(fixture.call_id, "", &reason())
+        .await
+        .expect("the node stops the call whose caller left");
+
+    assert!(
+        matches!(stopped, CancelResult::Stopping { call_id, .. } if call_id == fixture.call_id),
+        "the cancel rule of a cluster that denies every cancel does not apply to the node: {stopped:?}"
+    );
+    assert_eq!(stop_reason_of(&fixture), Some(WENT_AWAY.to_owned()));
+}
+
+/// The cancel rule of a cluster that denies every cancel.
+fn no_cancels() -> (CelCompiler, AuthzDefaultRules) {
+    let cel = cel_compiler();
+    let defaults = AuthzDefaultRules::compile(
+        &cel,
+        &AuthzDefaults {
+            default_cancel: CelExpression::new("false"),
+            ..config().auth.authz
+        },
+    )
+    .expect("the test cancel default compiles");
+    (cel, defaults)
+}
+
+#[tokio::test]
+async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_where_the_cancel_rule_refuses_it()
+ {
+    let anonymous = caller("", "");
+    let (cel, denying) = no_cancels();
+    for (what, party, defaults) in [
+        ("an anonymous party", anonymous, authz_defaults()),
+        (
+            "a party under a cluster that denies every cancel",
+            calling_client(),
+            denying,
+        ),
+    ] {
+        let fixture = CallFixture::running(CallSettings::default()).await;
+
+        let stopped = cancellations(&fixture, &cel, &defaults)
+            .cancel_from_stream(&party, fixture.call_id, &reason(), CallRole::MadeTheCall)
+            .await
+            .expect("the maker of a call cancels it");
+
+        assert!(
+            matches!(stopped, CancelResult::Stopping { call_id, .. } if call_id == fixture.call_id),
+            "{what}: {stopped:?}"
+        );
+        assert_eq!(
+            stop_reason_of(&fixture),
+            Some(WENT_AWAY.to_owned()),
+            "{what}"
+        );
+        let mark = fixture
+            .record()
+            .await
+            .cancel
+            .expect("the record keeps the cancel");
+        assert_eq!(
+            mark.by, party.client.id,
+            "{what}: the record names the party that cancelled"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_party_attached_to_a_call_is_judged_by_the_cancel_rule_when_it_cancels_from_its_stream() {
+    for (what, party) in [
+        ("an anonymous party", caller("", "")),
+        ("a party the rule refuses", caller("billing-app", "")),
+    ] {
+        let fixture = CallFixture::running(CallSettings::default()).await;
+        let cel = cel_compiler();
+        let defaults = authz_defaults();
+
+        let refused = cancellations(&fixture, &cel, &defaults)
+            .cancel_from_stream(&party, fixture.call_id, &reason(), CallRole::Attached)
+            .await
+            .expect("a party the rules refuse cancels nothing");
+
+        assert_eq!(refused, CancelResult::NotFound, "{what}");
+        assert_eq!(stop_reason_of(&fixture), None, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn the_role_of_the_maker_reaches_no_other_cancel_an_anonymous_party_asks_by_id_or_by_key() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    let anonymous = caller("", "");
+    let cancelling = cancellations(&fixture, &cel, &defaults);
+
+    let by_id = cancelling
+        .cancel(&anonymous, fixture.call_id, &reason())
+        .await;
+    let from_elsewhere = cancelling
+        .cancel_on(
+            &anonymous,
+            fixture.call_id,
+            &reason(),
+            &listener("internal"),
+        )
+        .await;
+    let by_key = cancelling
+        .cancel_by_key(
+            &anonymous,
+            &CREATE.parse().expect("an op id"),
+            "order-1",
+            &reason(),
+            &listener("internal"),
+        )
+        .await;
+
+    assert_eq!(by_id, Ok(CancelResult::NotFound));
+    assert_eq!(from_elsewhere, Ok(CancelResult::NotFound));
+    assert_eq!(by_key, Err(KeyCancelRefused::AnonymousParty));
+    assert_eq!(stop_reason_of(&fixture), None, "nothing was cancelled");
+}
+
+#[tokio::test]
+async fn the_maker_of_a_call_nobody_holds_cancels_nothing_from_its_stream() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+
+    let answered = cancellations(&fixture, &cel, &defaults)
+        .cancel_from_stream(
+            &calling_client(),
+            CallId::generate(),
+            &reason(),
+            CallRole::MadeTheCall,
+        )
+        .await
+        .expect("a call nobody holds is no failure");
+
+    assert_eq!(answered, CancelResult::NotFound);
+    assert_eq!(
+        stop_reason_of(&fixture),
+        None,
+        "the call the stream belongs to is untouched"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_the_node_makes_for_a_call_no_backend_holds_is_not_found() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+
+    let answered = cancellations(&fixture, &cel, &defaults)
+        .cancel_unruled(CallId::generate(), "", &reason())
+        .await
+        .expect("a call nobody holds is no failure");
+
+    assert_eq!(answered, CancelResult::NotFound);
+}
+
+#[tokio::test]
 async fn the_cancel_the_record_keeps_names_the_party_that_asked() {
     let fixture = CallFixture::running(CallSettings::default()).await;
 

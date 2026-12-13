@@ -7,6 +7,8 @@ use ostrel_auth::authz::Denial;
 use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
 use ostrel_auth::tenancy::TenantUnresolved;
+use ostrel_auth::token_issuers::IssuedTokenError;
+use ostrel_proto::detail_code::{USER_ATTRIBUTE_NOT_REPRESENTABLE, USER_AUTH_NOT_ACCEPTED};
 use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -33,7 +35,9 @@ pub enum Rejection {
     ClientTokenMissing,
     ClientTokenInvalid(AccessTokenError),
     UserTokenRequired,
-    UserTokenUnsupported,
+    /// A user token on a listener with `accept_user_auth: false`, refused before it is read.
+    UserAuthNotAccepted,
+    UserTokenInvalid(IssuedTokenError),
     TenantUnresolved(TenantUnresolved),
     UnknownOp,
     OpNotExposed,
@@ -83,6 +87,10 @@ pub enum Rejection {
     /// A node's own share of a quota cannot be enforced as the quota is defined.
     AdmissionInvalid(String),
     DeadlineUnrepresentable,
+    /// An attribute of the user is an integer that a protobuf `Value` cannot hold exactly.
+    UserAttributeNotRepresentable {
+        attribute: String,
+    },
 }
 
 impl Rejection {
@@ -92,7 +100,8 @@ impl Rejection {
             Self::ClientTokenMissing
             | Self::ClientTokenInvalid(_)
             | Self::UserTokenRequired
-            | Self::UserTokenUnsupported => RejectReason::Unauthenticated,
+            | Self::UserAuthNotAccepted
+            | Self::UserTokenInvalid(_) => RejectReason::Unauthenticated,
             Self::UnknownOp | Self::OpNotExposed => RejectReason::NotFound,
             Self::SdkUnsupported => RejectReason::SdkUnsupported,
             Self::OpInvalid
@@ -123,8 +132,20 @@ impl Rejection {
             | Self::TargetGroupMismatch { .. }
             | Self::ScopeUnresolved(_)
             | Self::QuotaKeyUnresolved(_)
-            | Self::DeadlineUnrepresentable => RejectReason::InvalidArgument,
+            | Self::DeadlineUnrepresentable
+            | Self::UserAttributeNotRepresentable { .. } => RejectReason::InvalidArgument,
             Self::PermissionDenied(_) => RejectReason::PermissionDenied,
+        }
+    }
+
+    /// The machine code the caller is told, empty where the rejection has none.
+    pub fn detail_code(&self) -> &'static str {
+        if matches!(self, Self::UserAuthNotAccepted) {
+            USER_AUTH_NOT_ACCEPTED
+        } else if matches!(self, Self::UserAttributeNotRepresentable { .. }) {
+            USER_ATTRIBUTE_NOT_REPRESENTABLE
+        } else {
+            ""
         }
     }
 
@@ -156,7 +177,8 @@ impl Rejection {
             Self::ClientTokenMissing
             | Self::ClientTokenInvalid(_)
             | Self::UserTokenRequired
-            | Self::UserTokenUnsupported
+            | Self::UserAuthNotAccepted
+            | Self::UserTokenInvalid(_)
             | Self::TenantUnresolved(_)
             | Self::UnknownOp
             | Self::OpNotExposed
@@ -177,7 +199,8 @@ impl Rejection {
             | Self::ScopeUnresolved(_)
             | Self::QuotaDefinition(_)
             | Self::QuotaKeyUnresolved(_)
-            | Self::DeadlineUnrepresentable => self.to_string(),
+            | Self::DeadlineUnrepresentable
+            | Self::UserAttributeNotRepresentable { .. } => self.to_string(),
         }
     }
 }
@@ -188,7 +211,8 @@ impl fmt::Display for Rejection {
             Self::ClientTokenMissing => f.write_str("the client access token is missing"),
             Self::ClientTokenInvalid(_) => f.write_str("the client access token is not valid"),
             Self::UserTokenRequired => f.write_str("a user token is required"),
-            Self::UserTokenUnsupported => f.write_str("user tokens are not supported yet"),
+            Self::UserAuthNotAccepted => f.write_str("the listener does not accept user tokens"),
+            Self::UserTokenInvalid(_) => f.write_str("the user token is not valid"),
             Self::TenantUnresolved(_) => f.write_str("the caller's tenant could not be resolved"),
             Self::UnknownOp | Self::OpNotExposed => f.write_str("unknown op"),
             Self::SdkUnsupported => f.write_str(SDK_UNSUPPORTED),
@@ -252,6 +276,10 @@ impl fmt::Display for Rejection {
             }
             Self::AdmissionInvalid(detail) => f.write_str(detail),
             Self::DeadlineUnrepresentable => f.write_str("the call's deadline is out of range"),
+            Self::UserAttributeNotRepresentable { attribute } => write!(
+                f,
+                "the user attribute `{attribute}` is an integer that cannot be delivered to a Responder exactly"
+            ),
         }
     }
 }
@@ -342,6 +370,7 @@ impl AdmissionError {
                 executed: Executed::No.into(),
                 reject_reason: rejection.reason().into(),
                 detail: rejection.detail(),
+                detail_code: rejection.detail_code().to_owned(),
                 ..Outcome::default()
             },
             Self::Unavailable => Outcome {

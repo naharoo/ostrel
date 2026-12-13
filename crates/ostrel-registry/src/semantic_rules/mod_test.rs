@@ -96,6 +96,14 @@ fn owned(violations: &[SemanticViolation]) -> Vec<Described> {
 
 /// Checks every rpc of service `Orders`, in declaration order, under the default cluster policy.
 fn check(body: &str) -> Result<Vec<SemanticViolation>, SemanticRuleErrors> {
+    check_for(body, true)
+}
+
+/// [`check`] for a cluster that has, or has no, payload encryption provider.
+fn check_for(
+    body: &str,
+    payload_encryption: bool,
+) -> Result<Vec<SemanticViolation>, SemanticRuleErrors> {
     let pool = orders_pool(body);
     let methods: Vec<MethodDescriptor> = pool
         .get_service_by_name("acme.orders.v1.Orders")
@@ -110,12 +118,14 @@ fn check(body: &str) -> Result<Vec<SemanticViolation>, SemanticRuleErrors> {
         .collect();
     let cel = cel_compiler();
     let listeners = listeners();
-    SemanticRules::new(&cel, &listeners, &cluster_quotas()).check(&ops)
+    SemanticRules::new(&cel, &listeners, &cluster_quotas())
+        .with_payload_encryption(payload_encryption)
+        .check(&ops)
 }
 
 /// The errors and the warnings of `body`.
-fn outcome(body: &str) -> (Vec<Described>, Vec<Described>) {
-    match check(body) {
+fn outcome_for(body: &str, payload_encryption: bool) -> (Vec<Described>, Vec<Described>) {
+    match check_for(body, payload_encryption) {
         Ok(warnings) => (Vec::new(), owned(&warnings)),
         Err(errors) => (owned(errors.errors()), owned(errors.warnings())),
     }
@@ -142,6 +152,8 @@ struct RuleCase {
     violating: String,
     errors: Vec<Described>,
     warnings: Vec<Described>,
+    /// Whether the cluster of this case has no payload encryption provider.
+    without_provider: bool,
 }
 
 fn error_case(
@@ -156,6 +168,7 @@ fn error_case(
         violating,
         errors,
         warnings: Vec::new(),
+        without_provider: false,
     }
 }
 
@@ -171,6 +184,20 @@ fn warning_case(
         violating,
         errors: Vec::new(),
         warnings: vec![warning],
+        without_provider: false,
+    }
+}
+
+/// A warning that is raised only where the cluster has no payload encryption provider.
+fn unencrypted_case(
+    rule: SemanticRule,
+    passing: String,
+    violating: String,
+    warning: Described,
+) -> RuleCase {
+    RuleCase {
+        without_provider: true,
+        ..warning_case(rule, passing, violating, warning)
     }
 }
 
@@ -451,6 +478,16 @@ fn rule_cases() -> Vec<RuleCase> {
                 "`forward_token` has no user token to forward from listener `public`, which serves label `public` with `accept_user_auth: false`",
             ),
         ),
+        unencrypted_case(
+            R::ForwardTokenUnencrypted,
+            unary("expose: [\"internal\"]"),
+            unary("forward_token: true expose: [\"internal\"]"),
+            at_create(
+                R::ForwardTokenUnencrypted,
+                "forward_token",
+                "`forward_token` keeps the user token of each call unencrypted in the Backend until the call ends, because the cluster has no `crypto.payload_encryption` provider",
+            ),
+        ),
         warning_case(
             R::QuotaKeyAnonymous,
             unary(
@@ -462,7 +499,7 @@ fn rule_cases() -> Vec<RuleCase> {
             at_create(
                 R::QuotaKeyAnonymous,
                 "quotas",
-                "quota `q` is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls; listener `open` serves label `open` with `require_client_auth: false`",
+                "quota `q` is keyed by who calls: its key is empty for a caller that no client identified and whose user token gives no attribute the key reads, so the quota is left out of that caller's calls; listener `open` serves label `open` with `require_client_auth: false`",
             ),
         ),
         warning_case(
@@ -493,7 +530,7 @@ fn rule_cases_cover_every_rule_once_in_order() {
 fn every_rule_accepts_its_passing_contract_without_warnings() {
     for case in rule_cases() {
         assert_eq!(
-            outcome(&case.passing),
+            outcome_for(&case.passing, !case.without_provider),
             (Vec::new(), Vec::new()),
             "{}",
             case.rule
@@ -505,7 +542,7 @@ fn every_rule_accepts_its_passing_contract_without_warnings() {
 fn every_rule_reports_its_violating_contract_with_its_code_path_and_severity() {
     for case in rule_cases() {
         assert_eq!(
-            outcome(&case.violating),
+            outcome_for(&case.violating, !case.without_provider),
             (case.errors, case.warnings),
             "{}",
             case.rule

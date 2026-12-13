@@ -209,7 +209,7 @@ fn an_unknown_write_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "put_revision",
             expected: "a known reply tag",
-            found: "bulk-string('\"maybe\"')".to_owned(),
+            found: "\"maybe\"".to_owned(),
         }
     );
 }
@@ -307,7 +307,7 @@ fn an_unknown_contract_state_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "contracts",
             expected: "a known reply tag",
-            found: "bulk-string('\"archived\"')".to_owned(),
+            found: "\"archived\"".to_owned(),
         }
     );
 }
@@ -339,7 +339,7 @@ fn a_forced_flag_other_than_0_or_1_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "revision",
             expected: "a forced flag",
-            found: "bulk-string('\"yes\"')".to_owned(),
+            found: "\"yes\"".to_owned(),
         }
     );
 }
@@ -364,7 +364,7 @@ fn a_history_row_with_a_descriptor_set_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "revisions",
             expected: "no more fields",
-            found: "bulk-string('\"x\"')".to_owned(),
+            found: "bulk-string(<1 bytes>)".to_owned(),
         }
     );
 }
@@ -382,7 +382,7 @@ fn a_change_list_that_is_not_a_list_of_rows_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "contracts",
             expected: "an array",
-            found: "bulk-string('\"acme.orders.v1\"')".to_owned(),
+            found: "bulk-string(<14 bytes>)".to_owned(),
         }
     );
 }

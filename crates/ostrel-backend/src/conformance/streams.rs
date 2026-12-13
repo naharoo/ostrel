@@ -1,6 +1,10 @@
 //! The stream channels of a streaming call: numbered items, credit grants in items and bytes, the end marker,
 //! reading, the idle entry, the announcement of activity and the sweep.
 
+mod forwarded_token;
+
+pub use self::forwarded_token::f352_a_forwarded_token_is_deleted_when_a_stream_resolution_ends_the_call;
+
 use std::time::Duration;
 
 use bytes::Bytes;

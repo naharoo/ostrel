@@ -216,6 +216,98 @@ async fn backend_holding_subscriptions()
     Ok((decorate, hold))
 }
 
+/// The contract of `acme.tokens.v1`, whose one op forwards the user token of each call.
+const FORWARDING_PACKAGE: &str = "acme.tokens.v1";
+const FORWARDING_OP: &str = "acme.tokens.v1.Tokens/Forward";
+const FORWARDING_WARNING: &str = "this op forwards the user token of each call and the cluster has no crypto.payload_encryption provider, so the token is kept unencrypted in the Backend until the call ends";
+
+/// A migrated in-memory Backend that already holds the contract of [`FORWARDING_PACKAGE`], as a Backend that
+/// another node pushed it to does, and the decoration that gives it to a node.
+async fn backend_holding_the_forwarding_contract() -> Result<DecorateBackend, Box<dyn Error>> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let compiled = ostrel::contract::descriptor_set(
+        &[manifest.join("tests/contracts/acme/tokens/v1/tokens.proto")],
+        &[
+            manifest.join("tests/contracts"),
+            manifest.join("../../proto"),
+        ],
+    )?;
+    let canonical = ostrel_proto::canonical_descriptor_set::canonicalize(&compiled)?;
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    memory
+        .put_revision(
+            ostrel_backend::types::RevisionWrite {
+                package: FORWARDING_PACKAGE.parse()?,
+                content_hash: canonical.content_hash().clone(),
+                descriptor_set: bytes::Bytes::from(canonical.into_bytes()),
+                pushed_by: "another-node".to_owned(),
+                forced: false,
+                change_summary: String::new(),
+            },
+            ostrel_backend::types::Seq::ZERO,
+        )
+        .await?;
+    Ok(Box::new(move |_opened| Box::new(memory)))
+}
+
+/// Starts a node on `decorate`, waits until it says it is ready and stops it; every line it logged.
+async fn lines_logged_by_a_node_on(decorate: DecorateBackend) -> Result<Captured, Box<dyn Error>> {
+    let path = config_file("serving-token-warning", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve_decorated(&cli, &secrets, decorate, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+    probed?;
+    served?;
+    Ok(logs)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_started_on_a_backend_that_holds_a_contract_whose_op_forwards_the_token_warns_of_that_op_once()
+-> Ok {
+    let decorate = backend_holding_the_forwarding_contract().await?;
+
+    let logs = lines_logged_by_a_node_on(decorate).await?;
+
+    let warned: Vec<_> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| says(line, FORWARDING_WARNING))
+        .collect();
+    assert_eq!(warned.len(), 1, "one warning, for the one op: {warned:?}");
+    assert_eq!(warned[0]["op"], FORWARDING_OP);
+    assert_eq!(warned[0]["level"], "WARN");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_started_on_a_backend_with_no_contract_warns_of_no_op_forwarding_the_token() -> Ok {
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let decorate: DecorateBackend = Box::new(move |_opened| Box::new(memory));
+
+    let logs = lines_logged_by_a_node_on(decorate).await?;
+
+    assert!(
+        logs.lines()
+            .iter()
+            .all(|line| !says(line, FORWARDING_WARNING)),
+        "no op forwards a token on this node"
+    );
+    Ok(())
+}
+
 /// Reads `/readyz` until the only condition it names as failing is `contracts_loaded`, which is every other
 /// startup step done; fails at `FAILURE_BOUND` saying what it last saw, and at once on a node that is ready.
 async fn until_only_contracts_are_missing(url: &str) -> Result<(), Box<dyn Error>> {
@@ -531,6 +623,12 @@ listeners:
     kind: http
     bind: 127.0.0.1:0
     require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
 ";
     let path = config_file("serving-http-listener", with_http)?;
     let cli = cli(&path)?;
@@ -786,20 +884,15 @@ async fn a_node_fetches_the_keys_of_its_federation_entries() -> Ok {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_does_not_fetch_the_keys_of_its_user_issuers_which_no_token_check_reads() -> Ok {
-    let mut control = SilentIssuer::bind().await?;
+async fn a_node_fetches_the_keys_of_its_user_issuers_with_the_others() -> Ok {
+    let control = SilentIssuer::bind().await?;
     let mut user = SilentIssuer::bind().await?;
     let yaml = config_trusting(&control, None, Some(&user));
 
-    let fetched = served_while("serving-warm-user", &yaml, |logs| async move {
-        let _warmed = control.fetch_arrives().await?;
-        let _ports = Ports::of_the_ready_node(&logs).await?;
-        Ok(user.connected.try_recv().is_ok())
+    served_while("serving-warm-user", &yaml, |_logs| async move {
+        user.fetch_arrives().await.map(drop)
     })
-    .await?;
-
-    assert!(!fetched, "the node asked a user issuer for its keys");
-    Ok(())
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1026,5 +1119,115 @@ async fn the_control_and_ops_ports_advertise_one_hundred_concurrent_streams_what
     served?;
 
     assert_eq!(probed?, (Some(7), Some(100), Some(100)));
+    Ok(())
+}
+
+fn certificate_files(name: &str) -> Result<(PathBuf, PathBuf, String), Box<dyn Error>> {
+    let issued = rcgen::generate_simple_self_signed(vec![name.to_owned()])?;
+    let id = uuid::Uuid::now_v7();
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let cert = tmp.join(format!("serving-{id}-cert.pem"));
+    let key = tmp.join(format!("serving-{id}-key.pem"));
+    std::fs::write(&cert, issued.cert.pem())?;
+    std::fs::write(&key, issued.signing_key.serialize_pem())?;
+    Ok((cert, key, issued.cert.pem()))
+}
+
+fn with_tls_on_the_first_listener(yaml: &str, cert: &Path, key: &Path) -> String {
+    yaml.replacen(
+        "    kind: grpc\n    bind: 127.0.0.1:0\n",
+        &format!(
+            "    kind: grpc\n    bind: 127.0.0.1:0\n    tls:\n      cert_file: {}\n      key_file: {}\n",
+            cert.display(),
+            key.display()
+        ),
+        1,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_whose_listener_names_tls_files_it_cannot_load_refuses_to_start_naming_the_key() -> Ok
+{
+    let (cert, _key, _pem) = certificate_files("ostrel.test")?;
+    let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-such-key.pem");
+    let yaml = with_tls_on_the_first_listener(&config(), &cert, &missing);
+    let path = config_file("serving-bad-tls", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+
+    let aborted = Box::pin(serve(&cli, &secrets, std::future::pending())).await;
+
+    assert!(
+        matches!(aborted, Err(StartupAbort::Tls(_))),
+        "a listener that cannot load its TLS material is no start"
+    );
+    assert_eq!(
+        aborted.err().map(|abort| abort.to_string()),
+        Some(format!(
+            "listeners[0].tls.key_file: cannot read `{}`: entity not found",
+            missing.display()
+        ))
+    );
+    Ok(())
+}
+
+/// Everything the node at `address` sends to a client that opens a plaintext HTTP/2 connection, until it
+/// ends the connection.
+async fn sent_to_a_plaintext_http2_client(address: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let mut client = tokio::net::TcpStream::connect(address).await?;
+    client.write_all(H2_PREFACE).await?;
+    client
+        .write_all(&[0, 0, 0, FRAME_SETTINGS, 0, 0, 0, 0, 0])
+        .await?;
+    let mut received = Vec::new();
+    tokio::time::timeout(FAILURE_BOUND, client.read_to_end(&mut received))
+        .await
+        .map_err(
+            |_elapsed| "the node never ended the connection of a client that spoke no TLS",
+        )??;
+    Ok(received)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_serves_tls_on_the_listener_that_names_it_and_plaintext_on_the_one_that_does_not()
+-> Ok {
+    let (cert, key, _pem) = certificate_files("ostrel.test")?;
+    let yaml =
+        with_tls_on_the_first_listener(&config_with_second_listener("127.0.0.1:0"), &cert, &key);
+    let path = config_file("serving-tls-and-plain", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        let bound = addresses_of(&logs.lines(), BOUND);
+        let with_tls = bound.get(2).ok_or("no first listener")?;
+        let without = bound.get(3).ok_or("no second listener")?;
+        let secured = sent_to_a_plaintext_http2_client(with_tls).await;
+        let plain = advertised_streams(without).await;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((secured?, plain?))
+    };
+    let (served, probed) = tokio::join!(Box::pin(serving), probing);
+    served?;
+
+    let (secured, plain) = probed?;
+    assert!(
+        secured.get(3) != Some(&FRAME_SETTINGS),
+        "the listener with TLS answered a plaintext client with HTTP/2: {secured:?}"
+    );
+    assert_eq!(
+        plain,
+        Some(1000),
+        "the listener without TLS serves plaintext"
+    );
     Ok(())
 }

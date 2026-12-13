@@ -17,6 +17,7 @@ mod scope;
 mod streams;
 mod timeouts;
 mod token_forward;
+mod token_unencrypted;
 mod violation;
 
 #[cfg(test)]
@@ -36,6 +37,8 @@ pub struct SemanticRules<'a> {
     cel: &'a CelCompiler,
     listeners: &'a [ListenerConfig],
     cluster_quotas: &'a [QuotaConfig],
+    payload_encryption: bool,
+    anonymous_tenant: Option<&'a str>,
 }
 
 /// A contract that breaks at least one semantic rule.
@@ -67,6 +70,28 @@ impl<'a> SemanticRules<'a> {
             cel,
             listeners,
             cluster_quotas,
+            payload_encryption: false,
+            anonymous_tenant: Some(""),
+        }
+    }
+
+    /// Tells the rules whether the cluster has a payload encryption provider, which decides whether a token
+    /// an op forwards is kept unencrypted. Without this the cluster is taken to have none.
+    #[must_use]
+    pub fn with_payload_encryption(self, configured: bool) -> Self {
+        Self {
+            payload_encryption: configured,
+            ..self
+        }
+    }
+
+    /// The tenant the cluster's `tenancy.tenant` gives a caller nobody identified, or none where it cannot
+    /// resolve one, so that no such caller is ever admitted. Without this the tenant is taken to be `""`.
+    #[must_use]
+    pub fn with_anonymous_tenant(self, tenant: Option<&'a str>) -> Self {
+        Self {
+            anonymous_tenant: tenant,
+            ..self
         }
     }
 
@@ -98,7 +123,13 @@ impl<'a> SemanticRules<'a> {
         found.extend(declared_errors::violations(op));
         found.extend(quotas::violations(op));
         found.extend(token_forward::violations(op, self.listeners));
-        found.extend(quota_anonymous::violations(op, self.listeners, self.cel));
+        found.extend(token_unencrypted::violations(op, self.payload_encryption));
+        found.extend(quota_anonymous::violations(
+            op,
+            self.listeners,
+            self.cel,
+            self.anonymous_tenant,
+        ));
         found.extend(quota_clash::violations(op, self.cluster_quotas));
         found.sort_by_key(|violation| violation.rule);
         found

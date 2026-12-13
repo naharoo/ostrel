@@ -169,7 +169,7 @@ fn a_tag_of_what_the_attempt_led_to_that_is_not_known_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "a known reply tag",
-            found: "bulk-string('\"abandon\"')".to_owned(),
+            found: "\"abandon\"".to_owned(),
         }
     );
 }
@@ -365,7 +365,7 @@ fn an_unknown_made_tag_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "a known reply tag",
-            found: "bulk-string('\"twice\"')".to_owned(),
+            found: "\"twice\"".to_owned(),
         }
     );
 }
@@ -391,7 +391,7 @@ fn an_unknown_call_state_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "a call state",
-            found: "bulk-string('\"PAUSED\"')".to_owned(),
+            found: "\"PAUSED\"".to_owned(),
         }
     );
 }
@@ -417,7 +417,7 @@ fn an_unknown_attempt_phase_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "an attempt phase",
-            found: "bulk-string('\"PAUSED\"')".to_owned(),
+            found: "\"PAUSED\"".to_owned(),
         }
     );
 }
@@ -444,7 +444,7 @@ fn a_move_with_more_fields_than_it_has_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "no more fields",
-            found: "bulk-string('\"extra\"')".to_owned(),
+            found: "bulk-string(<5 bytes>)".to_owned(),
         }
     );
 }
@@ -460,7 +460,7 @@ fn a_move_that_is_not_an_array_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "an array",
-            found: "bulk-string('\"new\"')".to_owned(),
+            found: "bulk-string(<3 bytes>)".to_owned(),
         }
     );
 }
@@ -569,7 +569,7 @@ fn a_call_stored_without_its_pattern_whose_record_is_not_a_record_is_unexpected(
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "an encoded ostrel.internal.v1.CallRecordInit",
-            found: format!("{:?}", Value::BulkString(garbage)),
+            found: format!("bulk-string(<{} bytes>)", garbage.len()),
         }
     );
 }

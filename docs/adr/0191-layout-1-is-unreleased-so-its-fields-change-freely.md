@@ -1,6 +1,6 @@
 # 0191. Layout 1 is unreleased, so its fields change freely
 
-- Status: Accepted
+- Status: Accepted. Amended by [0280](0280-the-redis-layout-is-version-2-because-the-call-hash-holds-a-forwarded-token-and-layout-1-migrates-to-it.md): the layout is bumped to 2
 - Date: 2026-12-09
 
 ## Context

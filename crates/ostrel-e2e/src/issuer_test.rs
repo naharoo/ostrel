@@ -97,3 +97,29 @@ async fn a_token_for_an_audience_names_the_audience_and_the_lifetime_it_was_give
         90
     );
 }
+
+#[tokio::test]
+async fn a_minted_token_carries_exactly_the_claims_it_was_given_and_verifies() {
+    let issuer = Issuer::start().await.expect("the issuer starts");
+    let token = issuer
+        .mint(&json!({"iss": "https://elsewhere.test", "sub": "u-1", "tenant": "t-1", "exp": 5}))
+        .expect("the issuer signs");
+
+    let parts: Vec<&str> = token.split('.').collect();
+    let [header, claims, signature] = parts.as_slice() else {
+        panic!("a token has three parts: {token}");
+    };
+    let decoded: Value = serde_json::from_slice(&BASE64URL.decode(claims).expect("base64url"))
+        .expect("the claims are JSON");
+    let verified = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, served_key(&issuer).await)
+        .verify(
+            format!("{header}.{claims}").as_bytes(),
+            &BASE64URL.decode(signature).expect("base64url"),
+        );
+
+    assert_eq!(
+        decoded,
+        json!({"iss": "https://elsewhere.test", "sub": "u-1", "tenant": "t-1", "exp": 5})
+    );
+    assert!(verified.is_ok(), "{verified:?}");
+}

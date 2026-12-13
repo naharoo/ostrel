@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use ostrel_core::attachments::{Attachment, CallRefused, Finished, Polled, Reported, Waiting};
-use ostrel_core::cancellation::CancelReason;
+use ostrel_core::cancellation::{CallRole, CancelReason};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, CallHeader, CancelCall, Credits, Detach, Executed, HalfClose, InvokeClientFrame,
@@ -77,6 +77,7 @@ fn start_call_listing(
                 frames: Box::pin(frames),
                 asked: asked_of_invoke,
                 stream: None,
+                role: CallRole::MadeTheCall,
             },
             (branches, progress),
             &sink,

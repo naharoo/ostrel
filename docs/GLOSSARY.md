@@ -196,6 +196,8 @@ Rules:
 | **Secret reference** | A `*_env` (environment variable) or `*_file` (file path) config key naming where a secret is read from; raw secrets never appear in the config file. |
 | **Tenant** | String attribute resolved per call by a configurable CEL expression. `""` if none. |
 | **Authorization rule** | A CEL bool expression deciding whether a party may call (`authz.call`), serve (`authz.serve`) or cancel (`authz.cancel`) an op; absent from the contract, the `auth.authz.default_*` rule applies. A rule that cannot be evaluated denies. |
+| **Call role** | What the party of an accepted call's stream is to the call (`CallRole` in code): it made the call (`MadeTheCall`: its admission created it) or attached to it (`Attached`: an `Attach` stream, or an `Invoke` that joined a call by its idempotency key). It decides who judges a cancel sent on that stream: the maker's is never refused by `authz.cancel`, an attached party's is judged by it. |
+| **Standing** | Where a call stands (`Standing` in code, the state of a call alone): its state, whether a cancel was requested and, for a call that has ended, the name of its outcome code. It is all that the answer to a cancel carries for a party the cancel rule admits and the attach rule does not. |
 | **Attach rule** | The fixed rule for `Attach` and `GetCall`: the creating client, or a party in the call's non-empty dedup scope. |
 | **Anonymous caller** | A caller with neither a client id nor a dedup scope; denied attach and cancel whatever the rules say. |
 | **DEK** | Data encryption key: a random key that encrypts payloads at rest, stored in the Backend wrapped by a master key and identified by `dek_id` [SD: `d_` + UUIDv7]. |

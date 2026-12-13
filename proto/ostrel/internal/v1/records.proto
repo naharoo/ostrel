@@ -146,9 +146,10 @@ message PolicySnapshot {
 
 // Identities delivered to responders with every invocation of a call; dropped when the call becomes terminal.
 message ForwardBlob {
+  reserved 3;                                         // the raw on-behalf-of token: it is a field of the call record of its own
+  reserved "token";
   ostrel.gateway.v1.Identity client = 1;
   ostrel.gateway.v1.Identity user = 2;                // absent without an on-behalf-of identity
-  bytes token = 3;                                    // user data: the raw on-behalf-of token, only with `forward_token`
 }
 
 // The result of a completed call, kept for `result_retention` and while its dedup record lives.

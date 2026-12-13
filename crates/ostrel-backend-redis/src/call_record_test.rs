@@ -130,6 +130,7 @@ fn call_reply_expiring(
     let Value::Array(mut fields) = call_reply(record, state, outcome, branch) else {
         unreachable!("a call reply is an array");
     };
+    let token = fields.pop().unwrap();
     let span = fields.pop().unwrap();
     let decided = fields.pop().unwrap();
     let collect = fields.pop().unwrap();
@@ -140,6 +141,7 @@ fn call_reply_expiring(
     fields.push(collect);
     fields.push(decided);
     fields.push(span);
+    fields.push(token);
     Value::Array(fields)
 }
 
@@ -168,12 +170,14 @@ fn call_reply_with(
         no_outcome(),
         no_outcome(),
         text(CALL_SPAN),
+        text(""),
     ])
 }
 
 fn record_of(record: &CallRecordInit, state: CallState, branch: BranchRecord) -> CallRecord {
     CallRecord {
         init: record.clone(),
+        forwarded_token: None,
         dedup: None,
         admitted_at: ts(1_000),
         deadline: ts(61_000_000),
@@ -313,7 +317,7 @@ fn a_branch_row_whose_queued_group_is_not_a_group_name_is_unexpected() {
     assert_unexpected(
         &error,
         "ostrel_proto::identifiers::group::GroupName",
-        "bulk-string('\"Not A Group\"')",
+        "bulk-string(<11 bytes>)",
     );
 }
 
@@ -424,7 +428,7 @@ fn an_unknown_call_state_is_unexpected() {
     ))
     .unwrap_err();
 
-    assert_unexpected(&error, "a call state", "bulk-string('\"PAUSED\"')");
+    assert_unexpected(&error, "a call state", "\"PAUSED\"");
 }
 
 #[test]
@@ -434,7 +438,7 @@ fn an_unknown_outcome_code_or_execution_is_unexpected() {
         (
             Value::Array(vec![text("LATE"), text("NO"), Value::Int(0), text("")]),
             "an outcome code",
-            "bulk-string('\"LATE\"')",
+            "\"LATE\"",
         ),
         (
             Value::Array(vec![
@@ -444,7 +448,7 @@ fn an_unknown_outcome_code_or_execution_is_unexpected() {
                 text(""),
             ]),
             "an execution",
-            "bulk-string('\"MAYBE\"')",
+            "\"MAYBE\"",
         ),
     ];
 
@@ -480,7 +484,7 @@ fn a_stored_record_that_does_not_decode_is_unexpected() {
     assert_unexpected(
         &error,
         "an encoded ostrel.internal.v1.CallRecordInit",
-        "binary-data([255])",
+        "bulk-string(<1 bytes>)",
     );
 }
 
@@ -509,7 +513,7 @@ fn a_session_id_that_is_empty_is_unexpected() {
     ))
     .unwrap_err();
 
-    assert_unexpected(&error, "a session id", "bulk-string('\"\"')");
+    assert_unexpected(&error, "a session id", "\"\"");
 }
 
 #[test]
@@ -535,7 +539,7 @@ fn an_attempt_number_of_zero_is_unexpected() {
 fn an_unknown_call_reply_is_unexpected() {
     let error = stored_call(Value::Array(vec![text("gone")])).unwrap_err();
 
-    assert_unexpected(&error, "a known reply tag", "bulk-string('\"gone\"')");
+    assert_unexpected(&error, "a known reply tag", "\"gone\"");
 }
 
 #[test]
@@ -757,7 +761,7 @@ fn an_unreadable_progress_report_or_stop_or_end_is_unexpected() {
         (
             with_progress,
             "an encoded ostrel.gateway.v1.Progress",
-            "binary-data([255])",
+            "bulk-string(<1 bytes>)",
         ),
         (with_end, "no more fields", "int(2)"),
         (with_cancel, "a backend time", "int(-1)"),
@@ -830,6 +834,7 @@ fn reads_the_hashes_a_call_names_its_dedup_record_by() {
     ) else {
         unreachable!("a call reply is an array");
     };
+    let token = fields.pop().unwrap();
     let span = fields.pop().unwrap();
     let decided = fields.pop().unwrap();
     let collect = fields.pop().unwrap();
@@ -842,6 +847,7 @@ fn reads_the_hashes_a_call_names_its_dedup_record_by() {
     fields.push(collect);
     fields.push(decided);
     fields.push(span);
+    fields.push(token);
 
     let call = stored_call(Value::Array(fields)).unwrap().unwrap();
 
@@ -870,6 +876,7 @@ fn a_dedup_reference_that_is_not_two_hashes_is_unexpected() {
         ) else {
             unreachable!("a call reply is an array");
         };
+        let token = fields.pop().unwrap();
         let span = fields.pop().unwrap();
         let decided = fields.pop().unwrap();
         let collect = fields.pop().unwrap();
@@ -882,6 +889,7 @@ fn a_dedup_reference_that_is_not_two_hashes_is_unexpected() {
         fields.push(collect);
         fields.push(decided);
         fields.push(span);
+        fields.push(token);
 
         assert!(stored_call(Value::Array(fields)).is_err());
     }
@@ -898,6 +906,7 @@ fn reads_a_waiting_call_with_the_end_of_its_wait() {
     ) else {
         unreachable!("a call reply is an array");
     };
+    let token = fields.pop().unwrap();
     let span = fields.pop().unwrap();
     let decided = fields.pop().unwrap();
     let collect = fields.pop().unwrap();
@@ -906,6 +915,7 @@ fn reads_a_waiting_call_with_the_end_of_its_wait() {
     fields.push(collect);
     fields.push(decided);
     fields.push(span);
+    fields.push(token);
 
     let stored = stored_call(Value::Array(fields)).unwrap().unwrap();
 
@@ -938,12 +948,14 @@ fn with_collect_and_decided(reply: Value, collect: Value, decided: Value) -> Val
     let Value::Array(mut fields) = reply else {
         unreachable!("a call reply is an array");
     };
+    let token = fields.pop().unwrap();
     let span = fields.pop().unwrap();
     fields.pop();
     fields.pop();
     fields.push(collect);
     fields.push(decided);
     fields.push(span);
+    fields.push(token);
     Value::Array(fields)
 }
 
@@ -1063,7 +1075,7 @@ fn reads_the_decided_outcome_with_the_result_of_each_branch() {
 #[test]
 fn a_span_id_that_is_not_one_is_unexpected_on_a_call_and_on_an_attempt() {
     let record = sample_call().record;
-    let found = "bulk-string('\"zz\"')";
+    let found = "bulk-string(<2 bytes>)";
 
     let Value::Array(mut fields) = call_reply(
         &record,
@@ -1074,7 +1086,9 @@ fn a_span_id_that_is_not_one_is_unexpected_on_a_call_and_on_an_attempt() {
         unreachable!("a call reply is an array");
     };
     fields.pop();
+    fields.pop();
     fields.push(text("zz"));
+    fields.push(text(""));
     assert_unexpected(
         &stored_call(Value::Array(fields)).unwrap_err(),
         "a span id",
@@ -1177,4 +1191,36 @@ fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
             },
         ]
     );
+}
+
+#[test]
+fn reads_the_forwarded_token_a_call_record_holds_and_none_for_empty_text() {
+    let record = sample_call().record;
+    let Value::Array(mut fields) = call_reply(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+    ) else {
+        unreachable!("a call reply is an array");
+    };
+    fields.pop();
+    fields.push(text("eyJ.payload.signature"));
+
+    let with_token = stored_call(Value::Array(fields)).unwrap().unwrap();
+    let without = read(call_reply(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+    ));
+
+    assert_eq!(
+        with_token.forwarded_token,
+        Some(ostrel_backend::types::ForwardedToken::new(
+            bytes::Bytes::from_static(b"eyJ.payload.signature")
+        ))
+    );
+    assert_eq!(with_token.init, record, "the token is no part of init");
+    assert_eq!(without.forwarded_token, None);
 }

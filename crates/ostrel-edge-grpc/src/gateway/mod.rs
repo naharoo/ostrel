@@ -81,6 +81,8 @@ pub struct GatewayService {
     pub stops: StopNotices,
     /// The waits of the loops of an open stream, on the clock the node keeps its time by.
     pub waits: Waits,
+    /// The attributes of a call's user that its log lines carry (`observability.log_user_attributes`).
+    pub logged_user_attributes: Vec<String>,
 }
 
 /// The Gateway service as a gRPC server, which the composition root serves on the Listener's port.
@@ -146,13 +148,14 @@ impl GatewayService {
     }
 
     /// The party a request acts for, or the status it is refused with.
-    fn party(
+    async fn party(
         &self,
         authenticated: &AuthenticatedCaller,
         on_behalf_of: &str,
     ) -> Result<Caller, Status> {
         self.authentication
             .party(authenticated, on_behalf_of)
+            .await
             .map_err(|rejection| rejection_status(&rejection))
     }
 
@@ -249,7 +252,7 @@ impl Gateway for GatewayService {
         let authenticated = self.authentication.authenticate(&metadata)?;
         self.sdk(&metadata)
             .map_err(|rejection| rejection_status(&rejection))?;
-        let party = self.party(&authenticated, &request.on_behalf_of)?;
+        let party = self.party(&authenticated, &request.on_behalf_of).await?;
         let status = match &request.selector {
             Some(cancel_request::Selector::CallId(call_id)) => {
                 let call_id = parse_call_id(call_id).map_err(|not_a_call| not_a_call.status())?;
@@ -278,7 +281,7 @@ impl Gateway for GatewayService {
         let authenticated = self.authentication.authenticate(&metadata)?;
         self.sdk(&metadata)
             .map_err(|rejection| rejection_status(&rejection))?;
-        let party = self.party(&authenticated, &request.on_behalf_of)?;
+        let party = self.party(&authenticated, &request.on_behalf_of).await?;
         let call_id = parse_call_id(&request.call_id).map_err(|not_a_call| not_a_call.status())?;
         let lookup =
             (self.calls.look_up)(party, call_id, self.authentication.listener().clone()).await;
@@ -296,7 +299,7 @@ impl Gateway for GatewayService {
         request: Request<Streaming<SessionClientFrame>>,
     ) -> Result<Response<Self::SessionStream>, Status> {
         let (metadata, _extensions, frames) = request.into_parts();
-        let authenticated = self.authentication.authenticate(&metadata)?;
+        let authenticated = self.authentication.authenticate_session(&metadata)?;
         let sdk = self.metadata_sdk(&metadata)?;
         let stream = session::serve(self, authenticated, sdk, Box::pin(frames)).await?;
         Ok(Response::new(stream))

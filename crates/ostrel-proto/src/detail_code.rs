@@ -5,3 +5,9 @@ pub const INVALID_RESPONSE: &str = "INVALID_RESPONSE";
 
 /// A responder returned an application error its op does not declare.
 pub const UNDECLARED_ERROR: &str = "UNDECLARED_ERROR";
+
+/// A call carried a user token to a listener with `accept_user_auth: false`.
+pub const USER_AUTH_NOT_ACCEPTED: &str = "USER_AUTH_NOT_ACCEPTED";
+
+/// A call's user holds an integer attribute that the `Value` of an `Invocation` cannot carry exactly.
+pub const USER_ATTRIBUTE_NOT_REPRESENTABLE: &str = "USER_ATTRIBUTE_NOT_REPRESENTABLE";

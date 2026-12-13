@@ -13,7 +13,7 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
-use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused};
+use ostrel_core::cancellation::{CallRole, CancelReason, CancelResult, KeyCancelRefused};
 use ostrel_core::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{CallId, OpId};
@@ -21,8 +21,12 @@ use ostrel_proto::identifiers::{CallId, OpId};
 /// What a use case answers once it has read the Backend.
 type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-pub type Admit =
-    Arc<dyn Fn(AdmissionRequest) -> Answer<Result<AdmittedCall, AdmissionError>> + Send + Sync>;
+/// An admission of a call, which answers the caller it identified along with the call it admitted.
+pub type Admit = Arc<
+    dyn Fn(AdmissionRequest) -> Answer<Result<(Caller, AdmittedCall), AdmissionError>>
+        + Send
+        + Sync,
+>;
 /// An attach of a party on a listener, which only shows it the calls of the ops that listener exposes.
 pub type AttachToCall = Arc<
     dyn Fn(
@@ -58,9 +62,17 @@ pub type LookUpAfterCancel = Arc<
         + Send
         + Sync,
 >;
-/// A cancel the call's own stream sends: the stream was opened through its listener's check.
+/// A cancel the call's own stream sends: the stream was opened through its listener's check. What the party is to
+/// the call says whether the op's cancel rule judges the cancel.
 pub type RequestCancel = Arc<
-    dyn Fn(Caller, CallId, CancelReason) -> Answer<Result<CancelResult, CallRefused>> + Send + Sync,
+    dyn Fn(Caller, CallId, CancelReason, CallRole) -> Answer<Result<CancelResult, CallRefused>>
+        + Send
+        + Sync,
+>;
+/// The cancel of a streaming call whose caller left, which the node makes and so no party's cancel rule judges.
+/// It names the Client the call was made by, which the call's record keeps as the one who cancelled it.
+pub type CancelUnruled = Arc<
+    dyn Fn(CallId, String, CancelReason) -> Answer<Result<CancelResult, CallRefused>> + Send + Sync,
 >;
 /// A standalone cancel by call id of a party on a listener, which only reaches the calls of the ops that
 /// listener exposes.
@@ -148,6 +160,7 @@ pub struct CallUseCases {
     pub look_up: LookUpCall,
     pub look_up_after_cancel: LookUpAfterCancel,
     pub cancel: RequestCancel,
+    pub cancel_unruled: CancelUnruled,
     pub cancel_on: RequestCancelOnListener,
     pub cancel_by_key: RequestCancelByKey,
     pub append_item: AppendItem,

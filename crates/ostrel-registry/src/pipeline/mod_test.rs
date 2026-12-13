@@ -4,8 +4,8 @@ use bytes::Bytes;
 use ostrel_backend::types::{CallState, RevisionMeta, RevisionNumber, RevisionWrite, Seq};
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::canonical_descriptor_set::{ContentHash, canonicalize};
-use ostrel_proto::identifiers::ContractPackage;
 use ostrel_proto::identifiers::Ts;
+use ostrel_proto::identifiers::{ContractPackage, OpId};
 
 use super::*;
 use crate::breaking_changes::{
@@ -16,8 +16,9 @@ use crate::contract_descriptor::test_support::{ORDERS_FILE, op, orders_pool, pac
 use crate::contract_ops::{OptionsError, read_contract_ops};
 use crate::latest_revisions::LatestRevisions;
 use crate::pipeline::test_support::{
-    CLUSTER_YAML, V1, V1_ADDITIVE, V1_BREAKING, V1_WITHOUT_CANCEL, acme_team, admin, forced,
-    orders_set, orders_team, pipeline, request, rules, rules_of, stranger,
+    CLUSTER_YAML, V1, V1_ADDITIVE, V1_BREAKING, V1_WITHOUT_CANCEL, acme_team, admin, config,
+    encrypting_rules_of, forced, orders_set, orders_team, pipeline, request, rules, rules_of,
+    stranger,
 };
 use crate::schema_validation::IgnoredValidateRule;
 use crate::schema_validation::test_support::{VALIDATE_FILE, VALIDATE_PROTO};
@@ -37,6 +38,21 @@ impl Cluster {
             backend: FakeBackend::new(),
             revisions: LatestRevisions::new(rules()),
             pipeline: pipeline(),
+        }
+    }
+
+    /// A cluster that has a payload encryption provider.
+    fn encrypting() -> Self {
+        let config = config();
+        Self {
+            backend: FakeBackend::new(),
+            revisions: LatestRevisions::new(encrypting_rules_of(&config)),
+            pipeline: ContractPipeline::new(
+                encrypting_rules_of(&config),
+                &config.registry.ownership,
+                Arc::new(ManualClock::new(Ts::UNIX_EPOCH)),
+            )
+            .expect("test ownership rules compile"),
         }
     }
 
@@ -584,10 +600,7 @@ async fn the_semantic_rules_come_before_cel() {
     };
     assert_eq!(
         (errors.errors()[0].rule, errors),
-        (
-            crate::semantic_rules::SemanticRule::BroadcastRequiresUnary,
-            expected
-        )
+        (SemanticRule::BroadcastRequiresUnary, expected)
     );
 }
 
@@ -1076,11 +1089,11 @@ fn expected_quota_warnings() -> Vec<(String, String)> {
     vec![
         (
             "QUOTA_KEY_ANONYMOUS".to_owned(),
-            "quota `per-sku` is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
+            "quota `per-sku` is keyed by who calls: its key is empty for a caller that no client identified and whose user token gives no attribute the key reads, so the quota is left out of that caller's calls; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
         ),
         (
             "QUOTA_KEY_ANONYMOUS".to_owned(),
-            "quota `per-tenant` is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
+            "quota `per-tenant` is keyed by who calls: its key is empty for a caller that no client identified and whose user token gives no attribute the key reads, so the quota is left out of that caller's calls; listener `edge` serves label `open` with `require_client_auth: false`".to_owned(),
         ),
         (
             "QUOTA_NAME_CLUSTER".to_owned(),
@@ -1273,4 +1286,189 @@ async fn an_ownership_rule_reads_the_wall_time_of_the_clock_the_pipeline_was_giv
         at_the_instant.is_ok(),
         "at the instant the rule opens the push is let through: {at_the_instant:?}"
     );
+}
+
+fn forwarding_op(forward_token: bool, extra: &str) -> String {
+    format!(
+        "message M {{}}\nservice Orders {{\n  rpc Create(M) returns (M) {{ option (ostrel.op) = {{ forward_token: {forward_token} }}; }}\n  {extra}\n}}\n"
+    )
+}
+
+const ANOTHER_OP: &str = "rpc Cancel(M) returns (M) {}";
+
+const FORWARD_TOKEN_UNENCRYPTED_WARNING: &str = "`forward_token` keeps the user token of each call unencrypted in the Backend until the call ends, because the cluster has no `crypto.payload_encryption` provider";
+
+fn unencrypted_warnings(report: &CheckReport) -> Vec<String> {
+    semantic_warnings(report)
+        .into_iter()
+        .filter(|(code, _)| code == "FORWARD_TOKEN_UNENCRYPTED")
+        .map(|(_, message)| message)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_push_that_makes_an_op_forward_its_token_with_no_provider_warns_of_it() {
+    let cluster = Cluster::new();
+
+    let report = cluster
+        .push(&orders_team(), &pushed_set(&forwarding_op(true, "")))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        unencrypted_warnings(&report.checked),
+        [FORWARD_TOKEN_UNENCRYPTED_WARNING]
+    );
+}
+
+#[tokio::test]
+async fn a_push_that_makes_an_op_forward_its_token_with_a_provider_warns_of_nothing() {
+    let cluster = Cluster::encrypting();
+
+    let report = cluster
+        .push(&orders_team(), &pushed_set(&forwarding_op(true, "")))
+        .await
+        .unwrap();
+
+    assert_eq!(unencrypted_warnings(&report.checked), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_push_that_leaves_an_op_forwarding_its_token_does_not_warn_of_it_again() {
+    let cluster = Cluster::new();
+    cluster
+        .push(&orders_team(), &pushed_set(&forwarding_op(true, "")))
+        .await
+        .unwrap();
+
+    let report = cluster
+        .push(
+            &orders_team(),
+            &pushed_set(&forwarding_op(true, ANOTHER_OP)),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.checked.previous, Some(RevisionNumber::FIRST));
+    assert_eq!(unencrypted_warnings(&report.checked), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_push_that_newly_makes_an_op_forward_its_token_warns_of_it() {
+    let cluster = Cluster::new();
+    cluster
+        .push(&orders_team(), &pushed_set(&forwarding_op(false, "")))
+        .await
+        .unwrap();
+
+    let report = cluster
+        .push(&orders_team(), &pushed_set(&forwarding_op(true, "")))
+        .await
+        .unwrap();
+
+    assert_eq!(report.checked.previous, Some(RevisionNumber::FIRST));
+    assert_eq!(
+        unencrypted_warnings(&report.checked),
+        [FORWARD_TOKEN_UNENCRYPTED_WARNING]
+    );
+}
+
+#[tokio::test]
+async fn a_push_that_adds_an_op_forwarding_its_token_warns_of_it_beside_an_op_that_already_did() {
+    let cluster = Cluster::new();
+    cluster
+        .push(&orders_team(), &pushed_set(&forwarding_op(true, "")))
+        .await
+        .unwrap();
+    let both = forwarding_op(
+        true,
+        "rpc Cancel(M) returns (M) { option (ostrel.op) = { forward_token: true }; }",
+    );
+
+    let report = cluster
+        .push(&orders_team(), &pushed_set(&both))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        unencrypted_warnings(&report.checked),
+        [FORWARD_TOKEN_UNENCRYPTED_WARNING]
+    );
+}
+
+fn forwarding_create_with_timeout(timeout: &str) -> String {
+    format!(
+        "message M {{}}\nservice Orders {{\n  rpc Create(M) returns (M) {{ option (ostrel.op) = {{ forward_token: true timeout: \"{timeout}\" }}; }}\n}}\n"
+    )
+}
+
+/// A cluster whose node loads revisions under a cap of one minute on `timeout` that the pipeline it pushes
+/// through does not apply, so that a revision can be written whose op the node holds as invalid.
+fn cluster_that_holds_a_slow_op_as_invalid() -> Cluster {
+    let capped = ClusterConfig::from_yaml(&format!("{CLUSTER_YAML}caps:\n  max_timeout: 1m\n"))
+        .expect("test config parses");
+    Cluster {
+        backend: FakeBackend::new(),
+        revisions: LatestRevisions::new(rules_of(&capped)),
+        pipeline: pipeline(),
+    }
+}
+
+#[tokio::test]
+async fn a_push_that_makes_an_op_valid_that_forwarded_its_token_while_invalid_warns_of_it() {
+    let cluster = cluster_that_holds_a_slow_op_as_invalid();
+    cluster
+        .push(
+            &orders_team(),
+            &pushed_set(&forwarding_create_with_timeout("2m")),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        cluster.revisions.invalid_op_count(),
+        1,
+        "the op was written and is held as invalid"
+    );
+    assert_eq!(
+        cluster.revisions.unencrypted_token_forwarders(),
+        Vec::<OpId>::new(),
+        "the node warned of nothing at startup for an op that is not valid"
+    );
+
+    let report = cluster
+        .push(
+            &orders_team(),
+            &pushed_set(&forwarding_create_with_timeout("30s")),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        unencrypted_warnings(&report.checked),
+        [FORWARD_TOKEN_UNENCRYPTED_WARNING]
+    );
+}
+
+#[tokio::test]
+async fn an_op_whose_name_starts_a_longer_one_does_not_silence_the_warning_of_the_longer_one() {
+    let cluster = Cluster::new();
+    cluster
+        .push(&orders_team(), &pushed_set(&forwarding_op(true, "")))
+        .await
+        .unwrap();
+    let both = forwarding_op(
+        true,
+        "rpc CreateMany(M) returns (M) { option (ostrel.op) = { forward_token: true }; }",
+    );
+
+    let report = cluster
+        .push(&orders_team(), &pushed_set(&both))
+        .await
+        .unwrap();
+
+    let warned_of = semantic_warnings(&report.checked)
+        .into_iter()
+        .filter(|(code, _)| code == "FORWARD_TOKEN_UNENCRYPTED")
+        .count();
+    assert_eq!(warned_of, 1);
 }

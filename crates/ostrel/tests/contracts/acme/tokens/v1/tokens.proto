@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package acme.tokens.v1;
+
+import "ostrel/options.proto";
+
+message ForwardRequest {
+  string sku = 1;
+}
+
+message ForwardResponse {
+  string order_id = 1;
+}
+
+service Tokens {
+  rpc Forward(ForwardRequest) returns (ForwardResponse) {
+    option (ostrel.op) = {
+      forward_token: true
+      quotas { name: "per-tenant" kind: RATE key: "tenant" rate_per_second: 1 burst: 1 }
+    };
+  }
+}

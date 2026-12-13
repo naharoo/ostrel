@@ -3,7 +3,9 @@ use std::time::Duration;
 use ostrel_auth::authz::Denial;
 use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
+use ostrel_auth::jwt::ClaimError;
 use ostrel_auth::tenancy::TenantUnresolved;
+use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_config::{ByteSize, ConfigDuration};
 use ostrel_proto::identifiers::{CallId, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
@@ -49,7 +51,11 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
         ),
         (Rejection::UserTokenRequired, RejectReason::Unauthenticated),
         (
-            Rejection::UserTokenUnsupported,
+            Rejection::UserAuthNotAccepted,
+            RejectReason::Unauthenticated,
+        ),
+        (
+            Rejection::UserTokenInvalid(IssuedTokenError::MissingIssuer),
             RejectReason::Unauthenticated,
         ),
         (
@@ -397,8 +403,12 @@ fn every_rejection_tells_the_caller_what_it_is() {
         ),
         (Rejection::UserTokenRequired, "a user token is required"),
         (
-            Rejection::UserTokenUnsupported,
-            "user tokens are not supported yet",
+            Rejection::UserAuthNotAccepted,
+            "the listener does not accept user tokens",
+        ),
+        (
+            Rejection::UserTokenInvalid(IssuedTokenError::MissingIssuer),
+            "the user token is not valid",
         ),
         (
             Rejection::TenantUnresolved(TenantUnresolved(missing_value())),
@@ -541,12 +551,17 @@ fn every_rejection_tells_the_caller_what_it_is() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one case per rejection, each with the text it logs"
+)]
 fn a_rejection_names_itself_in_the_log() {
     let rejections = [
         Rejection::ClientTokenMissing,
         Rejection::ClientTokenInvalid(AccessTokenError::MissingClientId),
         Rejection::UserTokenRequired,
-        Rejection::UserTokenUnsupported,
+        Rejection::UserAuthNotAccepted,
+        Rejection::UserTokenInvalid(IssuedTokenError::MissingIssuer),
         Rejection::TenantUnresolved(TenantUnresolved(missing_value())),
         Rejection::UnknownOp,
         Rejection::OpNotExposed,
@@ -608,7 +623,8 @@ fn a_rejection_names_itself_in_the_log() {
         "the client access token is missing",
         "the client access token is not valid",
         "a user token is required",
-        "user tokens are not supported yet",
+        "the listener does not accept user tokens",
+        "the user token is not valid",
         "the caller's tenant could not be resolved",
         "unknown op",
         "unknown op",
@@ -708,6 +724,62 @@ fn a_result_that_was_not_kept_is_result_expired_with_the_code_the_call_ended_wit
             attempts: 2,
             call_id: original.to_string(),
             ..Outcome::default()
+        }
+    );
+}
+
+#[test]
+fn a_listener_that_accepts_no_user_auth_tells_the_caller_the_code_of_the_refusal() {
+    assert_eq!(
+        AdmissionError::from(Rejection::UserAuthNotAccepted).outcome(),
+        Outcome {
+            detail_code: "USER_AUTH_NOT_ACCEPTED".to_owned(),
+            ..rejected(
+                RejectReason::Unauthenticated,
+                "the listener does not accept user tokens"
+            )
+        }
+    );
+}
+
+#[test]
+fn a_user_token_that_is_not_valid_never_tells_the_caller_which_check_it_failed() {
+    let reasons = [
+        IssuedTokenError::MissingIssuer,
+        IssuedTokenError::UnknownIssuer {
+            issuer: "https://idp.example".to_owned(),
+        },
+        IssuedTokenError::MissingRequiredAttribute {
+            attribute: "subject".to_owned(),
+        },
+        IssuedTokenError::Claims(ClaimError::Expired),
+    ];
+
+    let outcomes =
+        reasons.map(|reason| AdmissionError::from(Rejection::UserTokenInvalid(reason)).outcome());
+
+    assert_eq!(
+        outcomes,
+        std::array::from_fn(|_| rejected(
+            RejectReason::Unauthenticated,
+            "the user token is not valid"
+        ))
+    );
+}
+
+#[test]
+fn a_user_attribute_that_cannot_be_delivered_exactly_tells_the_caller_the_code_of_the_refusal() {
+    assert_eq!(
+        AdmissionError::from(Rejection::UserAttributeNotRepresentable {
+            attribute: "uid".to_owned()
+        })
+        .outcome(),
+        Outcome {
+            detail_code: "USER_ATTRIBUTE_NOT_REPRESENTABLE".to_owned(),
+            ..rejected(
+                RejectReason::InvalidArgument,
+                "the user attribute `uid` is an integer that cannot be delivered to a Responder exactly"
+            )
         }
     );
 }

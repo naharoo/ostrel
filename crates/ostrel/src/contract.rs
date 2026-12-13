@@ -13,7 +13,6 @@ use ostrel_backend::SystemClock;
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::SecretSource;
 use ostrel_control::admin_api::{CONTRACT_CHECK_PATH, CONTRACT_PUSH_PATH};
-use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{
     ContractPipeline, OwnershipRuleError, PipelineError, PushMode, PushRequest,
@@ -279,11 +278,11 @@ pub async fn offline(
     secrets: &SecretSource<'_>,
 ) -> Result<ContractAcceptance, ContractRefused> {
     let checked = config_check::checked(config, Secrets::Skip, secrets)?;
-    let rules = Arc::new(ContractRules::new(
+    let rules = Arc::new(config_check::contract_rules(
+        &checked.config,
         checked.policy,
         checked.cel,
-        checked.config.listeners.clone(),
-        checked.config.quotas.clone(),
+        &checked.tenant,
     ));
     let pipeline = ContractPipeline::new(
         Arc::clone(&rules),

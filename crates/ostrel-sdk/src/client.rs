@@ -184,7 +184,11 @@ impl Client {
         let connection =
             Connection::to(&config.endpoint, config.certificate_authority.as_deref()).await?;
         let credentials = config.credentials.clone();
-        let source = crate::transport::token_source_on(&config.token_endpoint, time.clone());
+        let source = crate::transport::token_source_trusting(
+            &config.token_endpoint,
+            config.certificate_authority.as_deref(),
+            time.clone(),
+        );
         let tokens = ClientTokens::new(credentials, source, &time);
         let client = Self::over(Arc::new(Gateway::new(
             connection.rpcs(&time),

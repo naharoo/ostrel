@@ -6,7 +6,7 @@ use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{
     Attachment, CallWatch, Finished, Offer, Polled, ProgressFeed, Reported, Waiting, Woken,
 };
-use ostrel_core::cancellation::CancelReason;
+use ostrel_core::cancellation::{CallRole, CancelReason};
 use ostrel_core::stream_reader::STREAM_POLL_INTERVAL;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame};
@@ -38,6 +38,7 @@ pub(crate) struct Client<F> {
     pub(crate) frames: ClientFrames<F>,
     pub(crate) asked: fn(F, Takes) -> Result<Request, ProtocolViolation>,
     pub(crate) stream: Option<CallerStream>,
+    pub(crate) role: CallRole,
 }
 
 /// Whether the caller lists the `broadcast` capability, which is what it takes to be sent a frame per branch of
@@ -72,7 +73,7 @@ pub(crate) async fn serve<F>(
     let streaming = client.stream.is_some();
     let over = converse(service, party, attachment, client, frames, sink).await;
     if streaming && over == Over::PartyLeft {
-        request_cancel(service, party, call_id, caller_detached()).await;
+        cancel_of_departed_caller(service, party, call_id).await;
     }
 }
 
@@ -194,7 +195,7 @@ async fn converse<F>(
             }
             frame = next_frame(&mut client.frames) => {
                 let asked = client_asked(frame, client.asked, takes);
-                match answer_client(service, party, attachment.call_id(), client.stream.as_mut(), asked, sink).await {
+                match answer_client(service, party, attachment.call_id(), client.role, client.stream.as_mut(), asked, sink).await {
                     Answered::Go => {}
                     Answered::ReadAgain => poll_due = None,
                     Answered::Over(over) => return over,
@@ -218,13 +219,14 @@ async fn answer_client(
     service: &GatewayService,
     party: &Caller,
     call_id: CallId,
+    role: CallRole,
     stream: Option<&mut CallerStream>,
     asked: ClientAsked,
     sink: &FrameSink<InvokeServerFrame>,
 ) -> Answered {
     match asked {
         ClientAsked::Cancel(reason) => {
-            request_cancel(service, party, call_id, reason).await;
+            request_cancel(service, party, call_id, role, reason).await;
             Answered::ReadAgain
         }
         ClientAsked::Stream(frame) => {
@@ -510,13 +512,28 @@ fn client_asked<F>(
 
 /// Asks that the call stop. The party keeps waiting for the outcome: a cancelled call answers every party
 /// attached to it, which this stream's own reads deliver.
+/// Cancels the streaming call whose caller left. The node does it, so the cancel rule of the op, which an
+/// anonymous or scope-less caller no rule names, does not stand in its way.
+async fn cancel_of_departed_caller(service: &GatewayService, party: &Caller, call_id: CallId) {
+    match (service.calls.cancel_unruled)(call_id, party.client.id.clone(), caller_detached()).await
+    {
+        Ok(result) => {
+            tracing::debug!(?result, %call_id, "the call whose caller left was cancelled");
+        }
+        Err(refused) => {
+            tracing::warn!(reason = %refused, %call_id, "the call whose caller left could not be cancelled");
+        }
+    }
+}
+
 async fn request_cancel(
     service: &GatewayService,
     party: &Caller,
     call_id: CallId,
+    role: CallRole,
     reason: CancelReason,
 ) {
-    match (service.calls.cancel)(party.clone(), call_id, reason).await {
+    match (service.calls.cancel)(party.clone(), call_id, reason, role).await {
         Ok(result) => {
             tracing::debug!(?result, %call_id, "a party cancelled the call it waits on");
         }

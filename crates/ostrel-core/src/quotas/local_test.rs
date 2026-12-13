@@ -865,6 +865,7 @@ fn local_rate(name: &str, key: &str, rate_per_second: f64, burst: u32) -> Applie
         name: name.to_owned(),
         owner: None,
         key: key.to_owned(),
+        anonymous: false,
         terms: QuotaTerms::Rate {
             rate_per_second,
             burst,
@@ -878,6 +879,7 @@ fn local_slots(name: &str, key: &str, max_in_flight: u32) -> AppliedQuota {
         name: name.to_owned(),
         owner: None,
         key: key.to_owned(),
+        anonymous: false,
         terms: QuotaTerms::Concurrency { max_in_flight },
         enforcement: Enforcement::Local,
     }

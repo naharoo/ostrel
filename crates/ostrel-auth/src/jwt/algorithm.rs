@@ -1,5 +1,7 @@
 use ostrel_config::SigningAlgorithm;
 
+use crate::untrusted::Untrusted;
+
 /// A JWS signature algorithm Ostrel can verify. `none` and the HMAC algorithms have no variant, so no token signed
 /// with them can ever be accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,9 +30,9 @@ pub const DEFAULT_ACCEPTED_ALGORITHMS: [JwsAlgorithm; 4] = [
 pub enum AlgorithmError {
     #[error("`alg: none` is never accepted")]
     None,
-    #[error("HMAC algorithm `{name}` is never accepted")]
+    #[error("HMAC algorithm {} is never accepted", Untrusted::new(name))]
     Hmac { name: String },
-    #[error("unsupported algorithm `{name}`")]
+    #[error("unsupported algorithm {}", Untrusted::new(name))]
     Unsupported { name: String },
 }
 

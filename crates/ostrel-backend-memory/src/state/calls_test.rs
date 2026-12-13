@@ -75,6 +75,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
     assert_eq!(
         calls.record(&call.call_id, BEFORE_EXPIRY),
         Some(CallRecord {
+            forwarded_token: None,
             init: call.record.clone(),
             dedup: None,
             admitted_at: ts(10),
@@ -385,6 +386,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
         started,
         StartedAttempt {
             invocation: Invocation {
+                forwarded_token: None,
                 attempt_ref: attempt(call.call_id, 1),
                 op: create(),
                 revision: RevisionNumber::try_from(3).unwrap(),

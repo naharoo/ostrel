@@ -2,8 +2,8 @@ use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
     CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef,
-    DispatchedAttempt, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect, ReportId,
-    ReportedProgress, SessionId, SpanId, StoppingMark, StoredResult,
+    DispatchedAttempt, ForwardedToken, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect,
+    ReportId, ReportedProgress, SessionId, SpanId, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -270,9 +270,10 @@ pub(crate) enum Renewed {
 }
 
 impl StoredCall {
-    pub(crate) fn new(admitted: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
+    pub(crate) fn new(mut admitted: NewCall, snapshot: CallSnapshot, now: Ts) -> Self {
         let record = CallRecord {
             init: admitted.record.clone(),
+            forwarded_token: admitted.forwarded_token.take(),
             dedup: admitted.dedup.map(|spec| DedupRef {
                 scope_hash: spec.scope_hash,
                 key_hash: spec.key_hash,
@@ -338,8 +339,15 @@ impl StoredCall {
         stored
     }
 
+    /// The call as admitted, without its forwarded token, which only [`Self::forwarded_token`] reads.
     pub(crate) fn admitted(&self) -> &NewCall {
         &self.admitted
+    }
+
+    /// The user token of the call while it has not ended: the one copy the adapter keeps, deleted by the step
+    /// that completes the call, so that nothing built from the call can outlive it.
+    pub(crate) fn forwarded_token(&self) -> Option<&ForwardedToken> {
+        self.record.forwarded_token.as_ref()
     }
 
     pub(crate) fn branch(&self) -> &Branch {
@@ -892,6 +900,7 @@ impl StoredCall {
         self.branch.state = CallState::Completed;
         self.branch.pending_outcome = None;
         self.branch.outcome = Some(outcome.clone());
+        self.record.forwarded_token = None;
         self.completed_at = Some(now);
         self.result_size = size;
         self.record.expires_at = self.expiry_after_completion(now);

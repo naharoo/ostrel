@@ -87,3 +87,13 @@ fn a_port_that_stays_to_be_chosen_by_the_node_is_port_zero() {
         }
     );
 }
+
+#[test]
+fn the_port_of_a_named_listener_is_the_one_the_node_logged_for_that_name() {
+    let mut lines = all_three();
+    lines.push(line("listener", Some("public"), "127.0.0.1:7002"));
+
+    assert_eq!(Ports::listener_in(&lines, "public"), Some(7002));
+    assert_eq!(Ports::listener_in(&lines, "internal"), Some(7001));
+    assert_eq!(Ports::listener_in(&lines, "other"), None);
+}

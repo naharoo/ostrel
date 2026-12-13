@@ -51,7 +51,7 @@ fn an_http_listener_is_refused_because_this_release_has_no_http_edge() {
 }
 
 #[test]
-fn a_listener_that_would_terminate_tls_itself_is_refused() {
+fn a_grpc_listener_with_tls_is_one_this_release_serves() {
     let mut tls = listener("internal", ListenerKind::Grpc);
     tls.tls = Some(ListenerTls {
         cert_file: "/etc/ostrel/tls.pem".into(),
@@ -59,38 +59,25 @@ fn a_listener_that_would_terminate_tls_itself_is_refused() {
     });
     let listeners = [tls];
 
-    assert_eq!(
-        servable(&listeners),
-        Err(vec![ListenerUnsupported::Tls {
-            name: "internal".to_owned()
-        }])
-    );
-    assert_eq!(
-        ListenerUnsupported::Tls {
-            name: "internal".to_owned()
-        }
-        .to_string(),
-        "listener `internal`: `tls` needs a terminator this release does not have; put one in front of it"
-    );
+    assert_eq!(servable(&listeners), Ok(vec![&listeners[0]]));
 }
 
 #[test]
 fn every_listener_this_release_cannot_serve_is_named_at_once() {
-    let mut tls = listener("internal", ListenerKind::Grpc);
-    tls.tls = Some(ListenerTls {
-        cert_file: "/etc/ostrel/tls.pem".into(),
-        key_file: "/run/secrets/tls.key".into(),
-    });
-    let listeners = [tls, listener("public", ListenerKind::Http)];
+    let listeners = [
+        listener("first", ListenerKind::Http),
+        listener("ok", ListenerKind::Grpc),
+        listener("second", ListenerKind::Http),
+    ];
 
     assert_eq!(
         servable(&listeners),
         Err(vec![
-            ListenerUnsupported::Tls {
-                name: "internal".to_owned()
+            ListenerUnsupported::HttpEdge {
+                name: "first".to_owned()
             },
             ListenerUnsupported::HttpEdge {
-                name: "public".to_owned()
+                name: "second".to_owned()
             },
         ])
     );

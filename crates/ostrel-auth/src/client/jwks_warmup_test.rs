@@ -110,7 +110,11 @@ async fn an_issuer_that_answers_is_warmed_and_the_first_token_makes_no_fetch() {
 
     assert!(verified.is_ok(), "{verified:?}");
     assert_eq!(issuer.requests(), 1);
-    assert_eq!(time.requested(), Vec::<Duration>::new());
+    assert_eq!(
+        time.requested(),
+        vec![REFRESH],
+        "no wait but the one before the first refresh"
+    );
 }
 
 #[tokio::test]
@@ -178,7 +182,11 @@ async fn the_wait_between_attempts_doubles_up_to_its_cap() {
     served(&issuer);
     within("the warm-up to finish", running.finished()).await;
 
-    assert_eq!(time.requested(), expected);
+    assert_eq!(
+        time.requested(),
+        [expected, vec![REFRESH]].concat(),
+        "the waits between attempts, then the one before the first refresh"
+    );
     assert_eq!(issuer.requests(), 9);
 }
 
@@ -194,11 +202,17 @@ async fn an_issuer_that_fails_does_not_keep_the_others_from_warming() {
     within("the dead fetch", dead.request_arrives()).await;
     served(&live);
     unavailable(&dead);
-    within("the dead issuer's wait", time.waits_begun(1)).await;
+    within("the waits of both issuers", time.waits_begun(2)).await;
     let verified = issuers.verify(&token_of(&live), time.wall_now()).await;
     assert!(verified.is_ok(), "{verified:?}");
     assert_eq!(live.requests(), 1);
-    assert_eq!(time.requested(), vec![FIRST_WARMUP_WAIT]);
+    let mut requested = time.requested();
+    requested.sort();
+    assert_eq!(
+        requested,
+        vec![FIRST_WARMUP_WAIT, REFRESH],
+        "the dead issuer's retry and the live one's refresh"
+    );
 
     time.advance(FIRST_WARMUP_WAIT);
     within("the dead issuer's retry", dead.request_arrives()).await;
@@ -271,6 +285,133 @@ async fn dropping_a_running_warm_up_ends_its_tasks_wherever_they_wait() {
     time.advance(FIRST_WARMUP_WAIT);
 
     assert_eq!(issuer.requests(), 1);
+}
+
+/// How long the keys of the issuers of these tests are fresh, which is how often the warm-up fetches them again.
+const REFRESH: Duration = Duration::from_mins(10);
+
+#[tokio::test]
+async fn a_warmed_issuer_is_fetched_again_every_refresh_interval_with_no_token_arriving() {
+    let issuer = HeldIssuer::start().await;
+    let issuers = issuers_of(&[&issuer]);
+    let time = FakeTime::new();
+    let running = JwksWarmup::new(issuers.warmup_targets()).start(time.warmup_clock());
+    within("the warm fetch", issuer.request_arrives()).await;
+    served(&issuer);
+    within("the warm-up to warm", running.finished()).await;
+    within("the refresh wait", time.parked_until(REFRESH)).await;
+    assert_eq!(issuer.requests(), 1);
+
+    time.advance(REFRESH);
+    within("the first refresh", issuer.request_arrives()).await;
+    served(&issuer);
+    within("the second refresh wait", time.parked_until(REFRESH * 2)).await;
+    time.advance(REFRESH);
+    within("the second refresh", issuer.request_arrives()).await;
+
+    assert_eq!(issuer.requests(), 3);
+    served(&issuer);
+}
+
+#[tokio::test]
+async fn a_token_arriving_while_a_refresh_is_held_is_verified_by_the_keys_held_and_waits_on_no_fetch()
+ {
+    let issuer = HeldIssuer::start().await;
+    let issuers = issuers_of(&[&issuer]);
+    let time = FakeTime::new();
+    let running = JwksWarmup::new(issuers.warmup_targets()).start(time.warmup_clock());
+    within("the warm fetch", issuer.request_arrives()).await;
+    served(&issuer);
+    within("the warm-up to warm", running.finished()).await;
+    within("the refresh wait", time.parked_until(REFRESH)).await;
+    time.advance(REFRESH);
+    within("the refresh", issuer.request_arrives()).await;
+
+    let verified = within(
+        "the token, which must not wait for the refresh",
+        issuers.verify(&token_of(&issuer), time.wall_now()),
+    )
+    .await;
+
+    assert!(verified.is_ok(), "{verified:?}");
+    assert_eq!(issuer.requests(), 2);
+    served(&issuer);
+}
+
+/// A token of `issuer` that is valid at every instant of the scenarios of the refresh.
+fn token_valid_for_hours(issuer: &HeldIssuer) -> BearerToken {
+    BearerToken::new(keys().sign(
+        &json!({"alg": "EdDSA", "kid": "k1"}),
+        &json!({
+            "iss": issuer.base, "sub": "ann", "aud": "ostrel-control",
+            "iat": FakeTime::START, "exp": FakeTime::START + 36_000,
+        }),
+    ))
+}
+
+#[tokio::test]
+async fn a_token_makes_no_fetch_of_its_own_while_the_refresh_keeps_failing_past_the_refetch_interval()
+ {
+    let issuer = HeldIssuer::start().await;
+    let issuers = issuers_of(&[&issuer]);
+    let time = FakeTime::new();
+    let running = JwksWarmup::new(issuers.warmup_targets()).start(time.warmup_clock());
+    within("the warm fetch", issuer.request_arrives()).await;
+    served(&issuer);
+    within("the warm-up to warm", running.finished()).await;
+    let mut instant = REFRESH;
+    within("the refresh wait", time.parked_until(instant)).await;
+    time.advance(REFRESH);
+    for wait in [1, 2, 4, 8, 16].map(Duration::from_secs) {
+        within("a refresh", issuer.request_arrives()).await;
+        unavailable(&issuer);
+        instant += wait;
+        within("the wait after it", time.parked_until(instant)).await;
+        time.advance(wait);
+    }
+    within("the sixth refresh", issuer.request_arrives()).await;
+    unavailable(&issuer);
+    within(
+        "the wait after it",
+        time.parked_until(instant + Duration::from_secs(32)),
+    )
+    .await;
+    time.advance(Duration::from_secs(31));
+
+    let verified = within(
+        "a token, which must not wait for a fetch of its own",
+        issuers.verify(&token_valid_for_hours(&issuer), time.wall_now()),
+    )
+    .await;
+
+    assert!(verified.is_ok(), "{verified:?}");
+    assert_eq!(issuer.requests(), 7);
+}
+
+#[tokio::test]
+async fn once_the_warm_up_is_stopped_a_token_past_the_refresh_age_fetches_for_itself() {
+    let issuer = HeldIssuer::start().await;
+    let issuers = issuers_of(&[&issuer]);
+    let time = FakeTime::new();
+    let running = JwksWarmup::new(issuers.warmup_targets()).start(time.warmup_clock());
+    within("the warm fetch", issuer.request_arrives()).await;
+    served(&issuer);
+    within("the warm-up to warm", running.finished()).await;
+    within("the refresh wait", time.parked_until(REFRESH)).await;
+    within("the warm-up to stop", running.stop()).await;
+    time.advance(REFRESH);
+    let token = token_valid_for_hours(&issuer);
+
+    let (verified, ()) = within("the token", async {
+        tokio::join!(issuers.verify(&token, time.wall_now()), async {
+            issuer.request_arrives().await;
+            served(&issuer);
+        })
+    })
+    .await;
+
+    assert!(verified.is_ok(), "{verified:?}");
+    assert_eq!(issuer.requests(), 2);
 }
 
 /// The `issuer` of every error a test's code logs.

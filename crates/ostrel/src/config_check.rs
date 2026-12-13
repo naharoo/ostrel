@@ -9,7 +9,8 @@ use std::path::Path;
 
 use ostrel_auth::authz::{AuthzDefaultRules, AuthzDefaultsError};
 use ostrel_auth::cel::{
-    CelCompiler, CelEnvironment, CelLimits, CelLimitsError, CompileError, RequestSchema,
+    Attributes, CelCompiler, CelEnvironment, CelLimits, CelLimitsError, ClientIdentity,
+    CompileError, RequestSchema,
 };
 use ostrel_auth::client::{
     Federation, FederationSetupError, HttpJwksFetcher, JwksFetcherBuildError, JwksRefreshPolicy,
@@ -18,8 +19,12 @@ use ostrel_auth::client::{
 use ostrel_auth::control::{ControlAuth, ControlRoleError};
 use ostrel_auth::tenancy::{TenancyError, TenantExpression};
 use ostrel_auth::token_issuers::{TokenIssuers, TokenIssuersSetupError};
-use ostrel_config::{ClusterConfig, JwksConfig, LoadError, SecretSource, TokenIssuer, Violation};
+use ostrel_config::{
+    ClusterConfig, JwksConfig, KeyProviderKind, LoadError, SecretSource, TokenIssuer, UserTokens,
+    Violation,
+};
 use ostrel_core::quotas::definition::{QuotaDefinitionError, cluster_definition};
+use ostrel_registry::ContractRules;
 use ostrel_registry::op_policy::{ClusterPolicy, ClusterPolicyProblem};
 use ostrel_registry::pipeline::{Ownership, OwnershipRuleError};
 
@@ -176,8 +181,19 @@ impl CheckedConfig {
         secrets: Secrets,
         source: &SecretSource<'_>,
     ) -> Result<Self, ConfigProblems> {
+        Self::of_reading(config, UserTokens::VerifiedByIssuers, secrets, source)
+    }
+
+    /// [`Self::of`] for a node that reads user tokens as `reading` says: a dev node reads them unverified,
+    /// so its listeners need no issuer to verify them with.
+    pub fn of_reading(
+        config: ClusterConfig,
+        reading: UserTokens,
+        secrets: Secrets,
+        source: &SecretSource<'_>,
+    ) -> Result<Self, ConfigProblems> {
         let mut problems = Vec::new();
-        problems.extend(structural_problems(&config));
+        problems.extend(structural_problems(&config, reading));
         if secrets == Secrets::Resolve {
             problems.extend(
                 unreadable_secrets(&config, source)
@@ -217,7 +233,7 @@ impl CheckedConfig {
         };
         problems.extend(cluster_expression_problems(&config, &cel));
         problems.extend(cluster_quota_problems(&config));
-        let warnings = cluster_quota_warnings(&config, &cel);
+        let warnings = cluster_quota_warnings(&config, &cel, anonymous_tenant(tenant.as_ref()));
         if problems.is_empty()
             && let (
                 Some(authz_defaults),
@@ -288,13 +304,22 @@ fn cluster_quota_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {
 /// saying what happens to such a caller; none for a key that computes to something there. Quotas in config order,
 /// then Listeners in config order. A cluster quota applies by op glob, and which labels an op is exposed on is known
 /// only from its contract, so every such Listener counts.
-fn cluster_quota_warnings(config: &ClusterConfig, cel: &CelCompiler) -> Vec<ConfigWarning> {
+fn cluster_quota_warnings(
+    config: &ClusterConfig,
+    cel: &CelCompiler,
+    anonymous_tenant: Option<String>,
+) -> Vec<ConfigWarning> {
+    let Some(tenant) = anonymous_tenant else {
+        return Vec::new();
+    };
     config
         .quotas
         .iter()
         .enumerate()
         .filter_map(|(index, quota)| {
-            let clause = cel.anonymous_caller_key(quota.key.as_str()).warning()?;
+            let clause = cel
+                .anonymous_caller_key(quota.key.as_str(), &tenant)
+                .warning()?;
             Some((index, quota, clause))
         })
         .flat_map(|(index, quota, clause)| {
@@ -312,8 +337,29 @@ fn cluster_quota_warnings(config: &ClusterConfig, cel: &CelCompiler) -> Vec<Conf
         .collect()
 }
 
-fn structural_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {
-    let Err(violations) = config.validate() else {
+/// The tenant the cluster's `tenancy.tenant` gives a caller nobody identified, found by evaluating it once with an
+/// empty client and user; none where it cannot be compiled or does not resolve, so that no such caller is admitted.
+fn anonymous_tenant(tenant: Option<&TenantExpression>) -> Option<String> {
+    tenant?
+        .resolve(&ClientIdentity::default(), &Attributes::default())
+        .ok()
+}
+
+/// The rules a contract is checked against under `config`: its policy, listeners and quotas, whether it has a
+/// payload encryption provider, and the tenant it gives a caller nobody identified.
+pub fn contract_rules(
+    config: &ClusterConfig,
+    policy: ClusterPolicy,
+    cel: CelCompiler,
+    tenant: &TenantExpression,
+) -> ContractRules {
+    ContractRules::new(policy, cel, config.listeners.clone(), config.quotas.clone())
+        .with_payload_encryption(config.crypto.payload_encryption.provider != KeyProviderKind::None)
+        .with_anonymous_tenant(anonymous_tenant(Some(tenant)))
+}
+
+fn structural_problems(config: &ClusterConfig, reading: UserTokens) -> Vec<ConfigProblem> {
+    let Err(violations) = config.validate_for(reading) else {
         return Vec::new();
     };
     violations

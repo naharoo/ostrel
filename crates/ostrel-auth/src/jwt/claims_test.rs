@@ -41,6 +41,24 @@ fn check_accepts_valid_claims_and_returns_the_expiry() {
 }
 
 #[test]
+fn the_issuer_a_token_names_is_shown_escaped_and_cut() {
+    let forged = check(with("iss", json!("https://x.example\nINFO forged"))).unwrap_err();
+    let flood = check(with("iss", json!("i".repeat(10_000)))).unwrap_err();
+
+    assert_eq!(
+        forged.to_string(),
+        r#"issued by "https://x.example\nINFO forged", not by the expected issuer"#
+    );
+    assert_eq!(
+        flood.to_string(),
+        format!(
+            r#"issued by "{}"…, not by the expected issuer"#,
+            "i".repeat(64)
+        )
+    );
+}
+
+#[test]
 fn check_requires_the_issuer_to_match_exactly() {
     assert_eq!(
         check(with("iss", json!("https://issuer.example/"))),

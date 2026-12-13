@@ -17,6 +17,25 @@ fn key(jwk: &Value) -> VerificationKey {
 }
 
 #[test]
+fn a_key_id_a_token_names_is_shown_escaped_and_cut_in_the_refusal_to_select_a_key() {
+    let forged = KeySelectionError::UnknownKey {
+        kid: Some("k\nINFO forged".to_owned()),
+    };
+    let flood = KeySelectionError::AmbiguousKey {
+        kid: Some("k".repeat(10_000)),
+    };
+
+    assert_eq!(
+        forged.to_string(),
+        r#"no key with kid Some("k\nINFO forged")"#
+    );
+    assert_eq!(
+        flood.to_string(),
+        format!(r#"more than one key fits kid Some("{}"…)"#, "k".repeat(64))
+    );
+}
+
+#[test]
 fn from_jwk_reads_rsa_ec_and_okp_keys_with_their_kid() {
     let cases = [
         (TestKey::rsa(), KeyType::Rsa),

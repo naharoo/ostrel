@@ -1,6 +1,6 @@
 # 0086. `ostrel dev`: a deliberate hole that no config can open
 
-- Status: Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md)
+- Status: Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md); [0262](0262-ostrel-dev-reads-the-claims-of-a-user-token-without-verifying-them-and-serve-never-does.md): a dev node reads the claims of a user token unverified, which this ADR left unbuilt, and [0263](0263-user-tokens-are-verified-at-admission-by-the-issuers-of-auth-user-and-a-public-listener-requires-one.md): the data plane no longer rejects every user token
 - Date: 2026-12-05
 
 ## Context

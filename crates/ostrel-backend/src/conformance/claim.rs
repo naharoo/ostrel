@@ -616,6 +616,7 @@ pub async fn f118_a_claimed_invocation_carries_the_call_and_records_its_attempt_
             payload: Bytes::from(call.record.request.clone()),
             metadata: Bytes::from(call.record.metadata.clone()),
             forward: Bytes::from(call.record.forward.clone()),
+            forwarded_token: None,
             trace: call.record.trace.clone().unwrap_or_default(),
             lease_expires_at,
             tenant: "tenant-a".to_owned(),

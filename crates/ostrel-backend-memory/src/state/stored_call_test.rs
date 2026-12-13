@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use ostrel_backend::types::{
-    AttemptMove, AttemptPhase, CallMove, CallSummary, CancelResult, LedTo, Made, Moved, QueueGroup,
-    StoppingMark, StoredResult,
+    AttemptMove, AttemptPhase, CallMove, CallSummary, CancelResult, ForwardedToken, LedTo, Made,
+    Moved, QueueGroup, StoppingMark, StoredResult,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Progress};
@@ -193,6 +193,29 @@ fn forwarded(attempt_ref: &AttemptRef, node_id: NodeId, reason: &str) -> CallEff
         changed: Some(CallState::Running),
         ..CallEffects::default()
     }
+}
+
+fn the_user_token() -> ForwardedToken {
+    ForwardedToken::new(Bytes::from_static(b"the user token"))
+}
+
+#[test]
+fn a_stored_call_keeps_its_forwarded_token_in_its_record_alone_and_deletes_it_when_it_completes() {
+    let (mut stored, _node) = running_with(|call| call.forwarded_token = Some(the_user_token()));
+    let attempt_ref = first(&stored);
+
+    assert_eq!(stored.forwarded_token(), Some(&the_user_token()));
+    assert_eq!(
+        stored.admitted().forwarded_token,
+        None,
+        "the admitted call holds no second copy"
+    );
+
+    stored.complete_result(&attempt_ref, reported(ok()), &Next::Final, ts(150));
+
+    assert_eq!(stored.forwarded_token(), None);
+    assert_eq!(stored.record().forwarded_token, None);
+    assert_eq!(stored.admitted().forwarded_token, None);
 }
 
 #[test]

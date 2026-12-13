@@ -8,6 +8,18 @@ use ostrel_registry::op_policy::{
 
 use super::*;
 
+const LISTENER_ONLY: &str = "\
+cluster:
+  name: test-cluster
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 127.0.0.1:7700
+    require_client_auth: false
+";
+
 const MINIMAL: &str = "\
 cluster:
   name: test-cluster
@@ -18,6 +30,12 @@ listeners:
     kind: grpc
     bind: 127.0.0.1:7700
     require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
 ";
 
 fn config_of(yaml: &str) -> ClusterConfig {
@@ -135,7 +153,7 @@ defaults:
 fn an_expression_of_every_section_is_compiled_against_its_own_environment() {
     assert_eq!(
         problems(&format!(
-            "{MINIMAL}\
+            "{LISTENER_ONLY}\
 tenancy:
   tenant: nonsense
 registry:
@@ -150,6 +168,11 @@ quotas:
     rate_per_second: 10
     burst: 20
 auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
   authz:
     default_call: nonsense
   control:
@@ -226,7 +249,7 @@ defaults:
 fn a_user_token_issuers_attribute_mapping_is_compiled() {
     assert_eq!(
         problems(&format!(
-            "{MINIMAL}\
+            "{LISTENER_ONLY}\
 auth:
   user:
     issuers:
@@ -248,8 +271,13 @@ auth:
 fn a_federation_entrys_expressions_are_compiled() {
     assert_eq!(
         problems(&format!(
-            "{MINIMAL}\
+            "{LISTENER_ONLY}\
 auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
   client:
     issuer: https://ostrel.internal.acme.com
     signing_keys_env: OSTREL_SIGNING_KEYS
@@ -272,8 +300,13 @@ auth:
 #[test]
 fn skipping_the_secrets_leaves_their_references_unread() {
     let yaml = format!(
-        "{MINIMAL}\
+        "{LISTENER_ONLY}\
 auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
   client:
     issuer: https://ostrel.internal.acme.com
     signing_keys_env: OSTREL_SIGNING_KEYS
@@ -297,8 +330,13 @@ auth:
 fn a_limit_on_every_expression_that_cannot_hold_is_a_problem_of_its_own() {
     assert_eq!(
         problems(&format!(
-            "{MINIMAL}\
+            "{LISTENER_ONLY}\
 auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
   cel:
     max_cost: 0
 "
@@ -359,6 +397,12 @@ listeners:
     kind: grpc
     bind: 127.0.0.1:7700
     require_client_auth: false
+auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
 ",
         ),
         Secrets::Skip,
@@ -404,6 +448,11 @@ listeners:
     expose: [public]
     require_client_auth: false
 auth:
+  user:
+    issuers:
+      - name: corp
+        issuer: https://idp.acme.com
+        audiences: [ostrel-api]
   client:
     issuer: https://ostrel.internal.acme.com
     signing_keys_env: OSTREL_SIGNING_KEYS
@@ -430,9 +479,9 @@ fn said(clause: &str, index: usize, quota: &str, listener: &str) -> String {
     )
 }
 
-const LEFT_OUT: &str = "is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls";
-const REJECTED: &str = "is keyed by who calls: its key cannot be computed for a caller nobody identified, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`";
-const UNDETERMINED: &str = "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call";
+const LEFT_OUT: &str = "is keyed by who calls: its key is empty for a caller that no client identified and whose user token gives no attribute the key reads, so the quota is left out of that caller's calls";
+const REJECTED: &str = "is keyed by who calls: its key cannot be computed for a caller that no client identified and whose user token gives no attribute the key reads, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`";
+const UNDETERMINED: &str = "is keyed by who calls and by the call: for a caller that no client identified and whose user token gives no attribute the key reads, its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call";
 
 fn anonymous(index: usize, quota: &str, listener: &str) -> String {
     said(LEFT_OUT, index, quota, listener)
@@ -527,4 +576,40 @@ fn a_config_whose_listeners_all_need_client_auth_is_no_warning() {
 #[test]
 fn a_config_without_quotas_is_no_warning() {
     assert_eq!(warnings(OPEN_LISTENERS), Vec::<String>::new());
+}
+
+#[test]
+fn a_cluster_quota_keyed_by_the_tenant_warns_of_nothing_where_the_config_gives_a_caller_nobody_identified_one()
+ {
+    let public = format!(
+        "{OPEN_LISTENERS}tenancy:\n  tenant: \"'public'\"\nquotas:\n{}",
+        quota("by-tenant", "tenant")
+    );
+    let default_tenancy = format!("{OPEN_LISTENERS}quotas:\n{}", quota("by-tenant", "tenant"));
+
+    assert_eq!(warnings(&public), Vec::<String>::new());
+    assert_eq!(
+        warnings(&default_tenancy),
+        [
+            anonymous(0, "by-tenant", "edge-a"),
+            anonymous(0, "by-tenant", "edge-b")
+        ],
+        "the same quota warns where the tenant of such a caller is empty"
+    );
+}
+
+#[test]
+fn a_cluster_quota_warns_of_nothing_where_the_tenant_of_a_caller_nobody_identified_cannot_be_resolved()
+ {
+    let unresolvable = format!(
+        "{OPEN_LISTENERS}tenancy:\n  tenant: \"user.subject\"\nquotas:\n{}",
+        quota("per-client", "client.id")
+    );
+    let resolvable = format!(
+        "{OPEN_LISTENERS}quotas:\n{}",
+        quota("per-client", "client.id")
+    );
+
+    assert_eq!(warnings(&unresolvable), Vec::<String>::new());
+    assert_eq!(warnings(&resolvable).len(), 2);
 }

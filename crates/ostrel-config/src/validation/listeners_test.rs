@@ -1,7 +1,7 @@
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
     ByteSize, ClusterConfig, Condition, ConfigDuration, CorsConfig, HostPort, HttpListenerConfig,
-    ListenerConfig, ListenerKind, ViolationKind,
+    ListenerConfig, ListenerKind, UserTokens, ViolationKind,
 };
 
 fn listener(name: &str, kind: &str, bind: &str) -> ListenerConfig {
@@ -336,7 +336,7 @@ fn rejects_empty_default_expose_label() {
 }
 
 fn without_client_auth(listeners: Vec<ListenerConfig>) -> ClusterConfig {
-    let mut config = config_with_listeners(listeners);
+    let mut config = with_a_user_issuer(config_with_listeners(listeners));
     config.auth.client = None;
     config
 }
@@ -451,5 +451,181 @@ fn the_missing_section_is_described_with_its_key_and_the_listener_that_needs_it(
             .expect_err("the section is missing")
             .to_string(),
         "1 structural violations in the cluster config:\n  `listeners[0].require_client_auth`: needs the `auth.client` section, which the config does not have"
+    );
+}
+
+fn listener_taking(name: &str, bind: &str, client: bool, user: bool) -> ListenerConfig {
+    let mut taking = listener(name, "grpc", bind);
+    taking.require_client_auth = client;
+    taking.accept_user_auth = user;
+    taking
+}
+
+fn nothing_could_authenticate(key: &str) -> (String, ViolationKind) {
+    (key.to_owned(), ViolationKind::NothingCouldAuthenticate)
+}
+
+#[test]
+fn rejects_a_listener_that_takes_no_client_auth_and_no_user_auth_at_its_accept_user_auth_key() {
+    let config = config_with_listeners(vec![listener_taking(
+        "public",
+        "0.0.0.0:7700",
+        false,
+        false,
+    )]);
+
+    assert_eq!(
+        violations(&config),
+        [nothing_could_authenticate("listeners[0].accept_user_auth")]
+    );
+}
+
+fn with_a_user_issuer(mut config: ClusterConfig) -> ClusterConfig {
+    config.auth.user = Some(parse_section(
+        "{ issuers: [{ name: corp, issuer: \"https://idp.acme.com\", audiences: [ostrel-api] }] }",
+    ));
+    config
+}
+
+fn needs_user_auth_section(key: &str) -> (String, ViolationKind) {
+    (
+        key.to_owned(),
+        ViolationKind::NeedsSection {
+            section: "auth.user",
+        },
+    )
+}
+
+#[test]
+fn rejects_a_listener_that_takes_user_auth_alone_where_the_config_trusts_no_user_issuer() {
+    let public = vec![listener_taking("public", "0.0.0.0:7700", false, true)];
+    let mut no_issuer = config_with_listeners(public.clone());
+    no_issuer.auth.user = Some(parse_section("{ issuers: [] }"));
+
+    for config in [config_with_listeners(public), no_issuer] {
+        assert_eq!(
+            violations(&config),
+            [needs_user_auth_section("listeners[0].accept_user_auth")]
+        );
+    }
+}
+
+#[test]
+fn does_not_ask_for_a_user_issuer_of_a_node_that_reads_user_tokens_unverified() {
+    let config =
+        config_with_listeners(vec![listener_taking("public", "0.0.0.0:7700", false, true)]);
+
+    assert_eq!(
+        config.validate_for(UserTokens::ReadUnverified),
+        Ok(()),
+        "no issuer is trusted and none is needed where no token is verified"
+    );
+    assert_eq!(
+        violations(&config),
+        [needs_user_auth_section("listeners[0].accept_user_auth")],
+        "a node that verifies them still asks"
+    );
+}
+
+#[test]
+fn a_node_that_reads_user_tokens_unverified_still_refuses_a_listener_nobody_could_authenticate_on()
+{
+    let config = config_with_listeners(vec![listener_taking("dead", "0.0.0.0:7700", false, false)]);
+
+    assert_eq!(
+        config
+            .validate_for(UserTokens::ReadUnverified)
+            .unwrap_err()
+            .violations()
+            .iter()
+            .map(|violation| (violation.key().to_owned(), violation.kind().clone()))
+            .collect::<Vec<_>>(),
+        [nothing_could_authenticate("listeners[0].accept_user_auth")]
+    );
+}
+
+#[test]
+fn accepts_a_listener_that_takes_user_auth_alone_where_the_config_names_a_user_issuer() {
+    let config = with_a_user_issuer(config_with_listeners(vec![listener_taking(
+        "public",
+        "0.0.0.0:7700",
+        false,
+        true,
+    )]));
+
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn does_not_ask_for_a_user_issuer_of_a_listener_that_requires_client_auth() {
+    for user in [true, false] {
+        let config =
+            config_with_listeners(vec![listener_taking("edge", "0.0.0.0:7700", true, user)]);
+
+        assert!(config.validate().is_ok(), "accept_user_auth {user}");
+    }
+}
+
+#[test]
+fn reports_the_missing_user_issuer_once_for_each_listener_that_needs_it_and_not_where_nothing_could_authenticate()
+ {
+    let config = config_with_listeners(vec![
+        listener_taking("a", "0.0.0.0:7700", false, true),
+        listener_taking("fine", "0.0.0.0:7710", true, true),
+        listener_taking("dead", "0.0.0.0:7720", false, false),
+        listener_taking("b", "0.0.0.0:7730", false, true),
+    ]);
+
+    assert_eq!(
+        violations(&config),
+        [
+            needs_user_auth_section("listeners[0].accept_user_auth"),
+            nothing_could_authenticate("listeners[2].accept_user_auth"),
+            needs_user_auth_section("listeners[3].accept_user_auth"),
+        ]
+    );
+}
+
+#[test]
+fn accepts_every_other_shape_of_the_two_auth_flags() {
+    for (client, user) in [(true, true), (true, false), (false, true)] {
+        let config = with_a_user_issuer(config_with_listeners(vec![listener_taking(
+            "edge",
+            "0.0.0.0:7700",
+            client,
+            user,
+        )]));
+
+        assert!(
+            config.validate().is_ok(),
+            "require_client_auth {client}, accept_user_auth {user}"
+        );
+    }
+}
+
+#[test]
+fn reports_each_listener_that_takes_no_auth_at_its_own_index_in_listener_order() {
+    let config = with_a_user_issuer(config_with_listeners(vec![
+        listener_taking("dead-a", "0.0.0.0:7700", false, false),
+        listener_taking("fine", "0.0.0.0:7710", false, true),
+        listener_taking("dead-b", "0.0.0.0:7720", false, false),
+    ]));
+
+    assert_eq!(
+        violations(&config),
+        [
+            nothing_could_authenticate("listeners[0].accept_user_auth"),
+            nothing_could_authenticate("listeners[2].accept_user_auth"),
+        ]
+    );
+}
+
+#[test]
+fn describes_the_violation_with_both_ways_to_fix_it() {
+    let message = ViolationKind::NothingCouldAuthenticate.to_string();
+
+    assert_eq!(
+        message,
+        "no caller could authenticate: set `accept_user_auth` or `require_client_auth` on the listener"
     );
 }

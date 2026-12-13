@@ -842,7 +842,7 @@ impl H2Client {
 /// A node serving every request by announcing it and then waiting for a permit from the test.
 struct Held {
     opened: tokio::sync::mpsc::UnboundedReceiver<()>,
-    release: Arc<tokio::sync::Semaphore>,
+    release: Arc<Semaphore>,
 }
 
 impl Held {
@@ -867,7 +867,7 @@ impl Limited {
     async fn serving(max_concurrent_streams: u32) -> Self {
         let (listener, address) = on_loopback().await;
         let (announce, opened) = tokio::sync::mpsc::unbounded_channel();
-        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let release = Arc::new(Semaphore::new(0));
         let router = Router::new().route(
             "/",
             axum::routing::any({
@@ -1380,4 +1380,575 @@ async fn an_error_of_one_connection_is_skipped_without_a_pause() {
         ),
         ("a connection", 3, 0)
     );
+}
+
+fn transport_with_tls(dir: &std::path::Path, name: &str) -> (Transport, String) {
+    let issued = crate::test_support::issued(name);
+    let tls = crate::test_support::listener_tls(dir, &issued);
+    let acceptor =
+        crate::node::tls::acceptor("listeners[0]", &tls).expect("the test's own material loads");
+    let transport = Transport {
+        tls: Some(acceptor),
+        ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
+    };
+    (transport, issued.cert_pem)
+}
+
+fn connector_trusting(cert_pem: &str) -> tokio_rustls::TlsConnector {
+    use rustls::pki_types::pem::PemObject as _;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
+        roots
+            .add(cert.expect("a certificate"))
+            .expect("the root is usable");
+    }
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("protocol versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    tokio_rustls::TlsConnector::from(Arc::new(config))
+}
+
+struct Serving {
+    address: SocketAddr,
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+    connections: Connections,
+}
+
+impl Serving {
+    async fn start(transport: Transport, clock: &'static dyn Clock) -> Self {
+        let (listener, address) = on_loopback().await;
+        let connections = Connections::new();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(serving(
+            listener,
+            connections.clone(),
+            clock,
+            peer_router(),
+            transport,
+            async move {
+                let _asked = stopped.await;
+            },
+        ));
+        Self {
+            address,
+            stop,
+            task,
+            connections,
+        }
+    }
+
+    async fn finish(self) {
+        let _asked = self.stop.send(());
+        tokio::time::timeout(PATIENCE, self.task)
+            .await
+            .expect("serving ends once its clients are gone")
+            .expect("serving does not panic");
+    }
+}
+
+#[tokio::test]
+async fn a_port_with_tls_serves_a_client_that_trusts_its_certificate() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (transport, cert_pem) = transport_with_tls(dir.path(), "ostrel.test");
+    let node = Serving::start(transport, &SystemClock).await;
+    let tcp = TcpStream::connect(node.address).await.expect("connects");
+    let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
+
+    let mut tls = connector_trusting(&cert_pem)
+        .connect(name, tcp)
+        .await
+        .expect("the handshake completes");
+    let answer = requested(&mut tls).await;
+
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.ends_with("127.0.0.1"), "{answer}");
+    drop(tls);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_port_with_tls_negotiates_http2_for_a_client_that_offers_it() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (transport, cert_pem) = transport_with_tls(dir.path(), "ostrel.test");
+    let node = Serving::start(transport, &SystemClock).await;
+    let tcp = TcpStream::connect(node.address).await.expect("connects");
+    let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
+    let mut config_for_h2 = {
+        use rustls::pki_types::pem::PemObject as _;
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
+            roots.add(cert.expect("a certificate")).expect("a root");
+        }
+        rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth()
+    };
+    config_for_h2.alpn_protocols = vec![b"h2".to_vec()];
+
+    let tls = tokio_rustls::TlsConnector::from(Arc::new(config_for_h2))
+        .connect(name, tcp)
+        .await
+        .expect("the handshake completes");
+
+    assert_eq!(tls.get_ref().1.alpn_protocol(), Some(&b"h2"[..]));
+    drop(tls);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_port_with_tls_answers_a_plaintext_client_with_no_http_response() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (transport, _cert_pem) = transport_with_tls(dir.path(), "ostrel.test");
+    let node = Serving::start(transport, &SystemClock).await;
+    let mut plain = TcpStream::connect(node.address).await.expect("connects");
+    plain
+        .write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the request is sent");
+
+    let mut received = Vec::new();
+    let ended = tokio::time::timeout(PATIENCE, plain.read_to_end(&mut received))
+        .await
+        .expect("the node ends a connection that does not speak TLS");
+
+    drop(ended);
+    assert!(
+        !received.starts_with(b"HTTP/"),
+        "a plaintext client got an HTTP answer: {}",
+        String::from_utf8_lossy(&received)
+    );
+    drop(plain);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_port_without_tls_serves_plaintext_beside_a_port_with_tls() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (with_tls, _cert_pem) = transport_with_tls(dir.path(), "ostrel.test");
+    let secured = Serving::start(with_tls, &SystemClock).await;
+    let plain = Serving::start(Transport::from(CONTROL_AND_OPS_STREAM_LIMIT), &SystemClock).await;
+    let mut connection = TcpStream::connect(plain.address).await.expect("connects");
+
+    let answer = requested(&mut connection).await;
+
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    drop(connection);
+    secured.finish().await;
+    plain.finish().await;
+}
+
+/// The tls handshake of a client is part of the connection that counts against the limit, and a refused
+/// connection is closed before the node reads a byte of it.
+fn limited_to(max_connections: u32) -> Transport {
+    Transport {
+        max_connections: Some(max_connections),
+        ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
+    }
+}
+
+async fn ends_without_an_answer(connection: &mut TcpStream) -> Vec<u8> {
+    let mut received = Vec::new();
+    let _ended = tokio::time::timeout(PATIENCE, connection.read_to_end(&mut received))
+        .await
+        .expect("the node closes a connection past its limit");
+    received
+}
+
+#[tokio::test]
+async fn a_connection_past_the_limit_is_closed_unanswered_and_the_open_ones_keep_serving() {
+    let node = Serving::start(limited_to(2), &SystemClock).await;
+    let mut first = TcpStream::connect(node.address).await.expect("connects");
+    let mut second = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut first).await.starts_with("HTTP/1.1 200"));
+    assert!(requested(&mut second).await.starts_with("HTTP/1.1 200"));
+    let mut third = TcpStream::connect(node.address).await.expect("connects");
+    drop(
+        third
+            .write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n\r\n")
+            .await,
+    );
+
+    let received = ends_without_an_answer(&mut third).await;
+
+    assert!(
+        received.is_empty(),
+        "a connection past the limit was read: {}",
+        String::from_utf8_lossy(&received)
+    );
+    assert!(requested(&mut first).await.starts_with("HTTP/1.1 200"));
+    assert!(requested(&mut second).await.starts_with("HTTP/1.1 200"));
+    assert_eq!(node.connections.open(), 2);
+    drop((first, second, third));
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_connection_is_served_again_once_one_of_the_open_ones_has_closed() {
+    let node = Serving::start(limited_to(1), &SystemClock).await;
+    let mut first = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut first).await.starts_with("HTTP/1.1 200"));
+    drop(first);
+    node.connections.none_open().await;
+
+    let mut next = TcpStream::connect(node.address).await.expect("connects");
+
+    assert!(requested(&mut next).await.starts_with("HTTP/1.1 200"));
+    drop(next);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn the_limit_of_one_port_does_not_count_the_connections_of_another() {
+    let small = Serving::start(limited_to(1), &SystemClock).await;
+    let other = Serving::start(limited_to(1), &SystemClock).await;
+    let mut held = TcpStream::connect(small.address).await.expect("connects");
+    assert!(requested(&mut held).await.starts_with("HTTP/1.1 200"));
+
+    let mut elsewhere = TcpStream::connect(other.address).await.expect("connects");
+
+    assert!(requested(&mut elsewhere).await.starts_with("HTTP/1.1 200"));
+    drop((held, elsewhere));
+    small.finish().await;
+    other.finish().await;
+}
+
+const INTERVAL: Duration = Duration::from_secs(20);
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn kept_alive() -> Transport {
+    Transport {
+        keepalive: Some(Keepalive {
+            interval: INTERVAL,
+            timeout: TIMEOUT,
+        }),
+        ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
+    }
+}
+
+fn manual() -> &'static ostrel_backend::ManualClock {
+    Box::leak(Box::new(ostrel_backend::ManualClock::new(
+        ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000).expect("an instant"),
+    )))
+}
+
+/// Lets the node's connection ask the clock for its keepalive wait. Nothing but that wait puts a sleeper on
+/// the clock of this test, so the yields only bound a failure that says what never happened.
+async fn until_a_keepalive_waits(clock: &ostrel_backend::ManualClock, sleepers: usize) {
+    for _ in 0..100_000 {
+        if clock.sleepers() == sleepers {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the connection never waited on its keepalive");
+}
+
+#[tokio::test]
+async fn a_peer_that_answers_no_ping_is_cut_when_the_clock_reaches_the_keepalive_timeout() {
+    let clock = manual();
+    let node = Serving::start(kept_alive(), clock).await;
+    let (mut client, _advertised) = H2Client::connect(node.address).await;
+    until_a_keepalive_waits(clock, 1).await;
+
+    clock.advance(INTERVAL).expect("the clock moves");
+    let _ping = client
+        .until("the keepalive ping", |frame| {
+            frame.kind == FRAME_PING && frame.flags & FLAG_ACK == 0
+        })
+        .await;
+    until_a_keepalive_waits(clock, 1).await;
+    assert_eq!(
+        node.connections.open(),
+        1,
+        "the connection lives until the timeout"
+    );
+    clock.advance(TIMEOUT).expect("the clock moves");
+
+    tokio::time::timeout(PATIENCE, node.connections.none_open())
+        .await
+        .expect("the connection is cut once the clock reaches the timeout");
+    drop(client);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_peer_that_answers_the_ping_is_not_cut_at_the_timeout_and_is_pinged_again() {
+    let clock = manual();
+    let node = Serving::start(kept_alive(), clock).await;
+    let (mut client, _advertised) = H2Client::connect(node.address).await;
+    until_a_keepalive_waits(clock, 1).await;
+    clock.advance(INTERVAL).expect("the clock moves");
+    let ping = client
+        .until("the keepalive ping", |frame| {
+            frame.kind == FRAME_PING && frame.flags & FLAG_ACK == 0
+        })
+        .await;
+    client
+        .send(h2_frame(FRAME_PING, FLAG_ACK, 0, &ping.payload))
+        .await;
+    // The node reads frames in order, so an answer to a request sent after the ping's answer says it read that.
+    client.open(1).await;
+    let _answered = client
+        .until("the answer to the request", |frame| frame.stream == 1)
+        .await;
+    until_a_keepalive_waits(clock, 1).await;
+
+    clock.advance(INTERVAL).expect("the clock moves");
+
+    let _again = client
+        .until("the next keepalive ping", |frame| {
+            frame.kind == FRAME_PING && frame.flags & FLAG_ACK == 0
+        })
+        .await;
+    assert_eq!(node.connections.open(), 1);
+    drop(client);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_port_with_no_keepalive_sends_no_ping_however_far_the_clock_moves() {
+    let clock = manual();
+    let node = Serving::start(Transport::from(CONTROL_AND_OPS_STREAM_LIMIT), clock).await;
+    let (mut client, _advertised) = H2Client::connect(node.address).await;
+    client.open(1).await;
+    let _answer = client
+        .until("the answer to the request", |frame| frame.stream == 1)
+        .await;
+
+    clock.advance(INTERVAL * 10).expect("the clock moves");
+    client.open(3).await;
+    let seen = client
+        .until("the answer to the next request", |frame| {
+            frame.kind == FRAME_PING || frame.stream == 3
+        })
+        .await;
+
+    assert_ne!(seen.kind, FRAME_PING);
+    assert_eq!(clock.sleepers(), 0);
+    drop(client);
+    node.finish().await;
+}
+
+const A_MICROSECOND: Duration = Duration::from_micros(1);
+
+fn connector_offering(cert_pem: &str, protocols: &[&[u8]]) -> tokio_rustls::TlsConnector {
+    use rustls::pki_types::pem::PemObject as _;
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls::pki_types::CertificateDer::pem_slice_iter(cert_pem.as_bytes()) {
+        roots
+            .add(cert.expect("a certificate"))
+            .expect("the root is usable");
+    }
+    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("protocol versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
+    tokio_rustls::TlsConnector::from(Arc::new(config))
+}
+
+/// A port that holds one connection, and gives the place of one that sends no request back.
+fn bounded(tls: Option<&std::path::Path>) -> (Transport, Option<String>) {
+    let plain = Transport {
+        first_request_bound: Some(FIRST_REQUEST_BOUND),
+        ..limited_to(1)
+    };
+    match tls {
+        None => (plain, None),
+        Some(dir) => {
+            let (secured, cert_pem) = transport_with_tls(dir, "ostrel.test");
+            (
+                Transport {
+                    tls: secured.tls,
+                    ..plain
+                },
+                Some(cert_pem),
+            )
+        }
+    }
+}
+
+async fn is_refused(address: SocketAddr) {
+    let mut connection = TcpStream::connect(address).await.expect("connects");
+    let received = ends_without_an_answer(&mut connection).await;
+    assert!(
+        received.is_empty(),
+        "a connection past the limit was read: {}",
+        String::from_utf8_lossy(&received)
+    );
+}
+
+/// Moves the clock to a microsecond short of `bound`, shows the place still held, and then to `bound`.
+async fn frees_the_place_at(clock: &ostrel_backend::ManualClock, node: &Serving, bound: Duration) {
+    clock
+        .advance(bound.checked_sub(A_MICROSECOND).expect("a bound"))
+        .expect("the clock moves");
+    assert_eq!(
+        clock.sleepers(),
+        1,
+        "the wait is not over a microsecond short of its bound"
+    );
+    assert_eq!(node.connections.open(), 1, "the place is still held");
+    clock.advance(A_MICROSECOND).expect("the clock moves");
+    tokio::time::timeout(PATIENCE, node.connections.none_open())
+        .await
+        .expect("the place is given back when the clock reaches the bound");
+}
+
+#[tokio::test]
+async fn a_plaintext_connection_that_sends_nothing_gives_its_place_back_at_the_first_request_bound()
+{
+    let clock = manual();
+    let (transport, _) = bounded(None);
+    let node = Serving::start(transport, clock).await;
+    let mut silent = TcpStream::connect(node.address).await.expect("connects");
+    until_a_keepalive_waits(clock, 1).await;
+    is_refused(node.address).await;
+
+    frees_the_place_at(clock, &node, Duration::from_secs(30)).await;
+
+    assert_eq!(ends_without_an_answer(&mut silent).await, Vec::<u8>::new());
+    let mut next = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut next).await.starts_with("HTTP/1.1 200"));
+    drop((silent, next));
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn an_http1_connection_that_sends_no_complete_header_gives_its_place_back_at_the_first_request_bound()
+ {
+    let clock = manual();
+    let (transport, _) = bounded(None);
+    let node = Serving::start(transport, clock).await;
+    let mut slow = TcpStream::connect(node.address).await.expect("connects");
+    slow.write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n")
+        .await
+        .expect("a part of the request is sent");
+    until_a_keepalive_waits(clock, 1).await;
+
+    frees_the_place_at(clock, &node, Duration::from_secs(30)).await;
+
+    assert_eq!(ends_without_an_answer(&mut slow).await, Vec::<u8>::new());
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_tls_client_that_completed_the_handshake_and_sends_nothing_gives_its_place_back_at_the_first_request_bound()
+ {
+    let clock = manual();
+    let dir = tempfile::tempdir().expect("a directory");
+    let (transport, cert_pem) = bounded(Some(dir.path()));
+    let node = Serving::start(transport, clock).await;
+    let tcp = TcpStream::connect(node.address).await.expect("connects");
+    let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
+    let mut tls = connector_offering(&cert_pem.expect("a certificate"), &[b"h2"])
+        .connect(name, tcp)
+        .await
+        .expect("the handshake completes");
+    tls.write_all(H2_PREFACE)
+        .await
+        .expect("the preface is sent");
+    tls.write_all(&h2_frame(FRAME_SETTINGS, 0, 0, &[]))
+        .await
+        .expect("the settings are sent");
+    let mut header = [0_u8; 9];
+    tls.read_exact(&mut header)
+        .await
+        .expect("the node, past its handshake, sends its settings");
+    until_a_keepalive_waits(clock, 1).await;
+
+    frees_the_place_at(clock, &node, Duration::from_secs(30)).await;
+
+    drop(tls);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_tcp_client_that_never_starts_the_tls_handshake_gives_its_place_back_at_the_handshake_bound()
+ {
+    let clock = manual();
+    let dir = tempfile::tempdir().expect("a directory");
+    let (transport, cert_pem) = bounded(Some(dir.path()));
+    let node = Serving::start(transport, clock).await;
+    let mut silent = TcpStream::connect(node.address).await.expect("connects");
+    until_a_keepalive_waits(clock, 1).await;
+    is_refused(node.address).await;
+
+    frees_the_place_at(clock, &node, Duration::from_secs(10)).await;
+
+    assert_eq!(ends_without_an_answer(&mut silent).await, Vec::<u8>::new());
+    let tcp = TcpStream::connect(node.address).await.expect("connects");
+    let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
+    let mut tls = connector_trusting(&cert_pem.expect("a certificate"))
+        .connect(name, tcp)
+        .await
+        .expect("the handshake completes");
+    assert!(requested(&mut tls).await.starts_with("HTTP/1.1 200"));
+    drop(tls);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_connection_that_sent_a_request_keeps_its_place_however_far_the_clock_moves() {
+    let clock = manual();
+    let (transport, _) = bounded(None);
+    let node = Serving::start(transport, clock).await;
+    let mut working = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
+
+    clock
+        .advance(Duration::from_secs(60))
+        .expect("the clock moves");
+
+    assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
+    assert_eq!(node.connections.open(), 1);
+    drop(working);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_flood_of_refused_connections_is_logged_once_and_then_counted_each_interval() {
+    let (logs, _guard) = logging();
+    let clock = manual();
+    let node = Serving::start(limited_to(1), clock).await;
+    let held = TcpStream::connect(node.address).await.expect("connects");
+    until_open(&node.connections, 1).await;
+
+    for _ in 0..50 {
+        is_refused(node.address).await;
+    }
+    let text = logs.text();
+    assert_eq!(
+        text.matches("a connection was refused").count(),
+        1,
+        "{text}"
+    );
+    assert!(text.contains("refused=1"), "{text}");
+
+    clock
+        .advance(Duration::from_secs(10))
+        .expect("the clock moves");
+    is_refused(node.address).await;
+
+    let text = logs.text();
+    assert_eq!(
+        text.matches("a connection was refused").count(),
+        2,
+        "{text}"
+    );
+    assert!(text.contains("refused=50"), "{text}");
+    drop(held);
+    node.finish().await;
 }

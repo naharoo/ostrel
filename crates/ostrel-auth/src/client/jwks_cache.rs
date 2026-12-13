@@ -7,6 +7,7 @@ use ostrel_config::JwksConfig;
 
 use super::jwks_fetcher::JwksFetchError;
 use crate::jwt::KeySet;
+use crate::untrusted::Untrusted;
 
 /// One fetch of an issuer's key set.
 pub type KeySetFetch = Pin<Box<dyn Future<Output = Result<KeySet, JwksFetchError>> + Send>>;
@@ -32,7 +33,7 @@ pub enum JwksRefreshPolicyError {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum JwksCacheError {
-    #[error("the issuer has no key with kid {kid:?}")]
+    #[error("the issuer has no key with kid {:?}", kid.as_deref().map(Untrusted::new))]
     UnknownKey { kid: Option<String> },
     #[error("the issuer's keys could not be fetched yet")]
     KeysUnavailable,
@@ -40,14 +41,26 @@ pub enum JwksCacheError {
     Fetch(JwksFetchError),
 }
 
-/// One issuer's key set, fetched on first use, again once older than `refresh_interval`, and again for an unknown
-/// `kid`, but never twice within `min_refetch_interval`, so tokens with made-up kids cannot flood the issuer.
+/// One issuer's key set, fetched on first use, again once older than `refresh_interval` (by a lookup, unless a
+/// task holds its renewal, see [`JwksCache::refreshed_in_background`]), and again for an unknown `kid`, but never
+/// twice within `min_refetch_interval`, so tokens with made-up kids cannot flood the issuer.
 pub struct JwksCache {
     fetch: FetchKeySet,
     policy: JwksRefreshPolicy,
     state: Mutex<CacheState>,
     /// Held for the whole of a fetch: one fetch is in flight at a time, and whoever needs one meanwhile waits for it.
     fetching: tokio::sync::Mutex<()>,
+}
+
+/// The right of a task to renew a cache's keys, which it holds while it does.
+pub struct BackgroundRefresh {
+    cache: Arc<JwksCache>,
+}
+
+impl Drop for BackgroundRefresh {
+    fn drop(&mut self) {
+        self.cache.lock().refreshed_in_background -= 1;
+    }
 }
 
 /// What a key-set cache can answer a lookup with before it fetches.
@@ -65,6 +78,8 @@ struct CacheState {
     keys: Option<Arc<KeySet>>,
     fetched_at: Option<SystemTime>,
     last_attempt: Option<SystemTime>,
+    /// How many tasks hold the renewal of the keys.
+    refreshed_in_background: usize,
 }
 
 impl JwksRefreshPolicy {
@@ -146,6 +161,28 @@ impl JwksCache {
         self.fetched(now).await.map(|_keys| ())
     }
 
+    /// Fetches the key set now, whether or not one is held and whatever the rate limit of tokens says. A failed
+    /// fetch keeps the keys held. Waits for a fetch in flight instead of making its own.
+    pub async fn refresh(&self, now: SystemTime) -> Result<(), JwksFetchError> {
+        let _fetching = self.fetching.lock().await;
+        self.lock().last_attempt = Some(now);
+        self.fetched(now).await.map(|_keys| ())
+    }
+
+    pub fn refresh_interval(&self) -> Duration {
+        self.policy.refresh_interval
+    }
+
+    /// Hands the renewal of the keys held to a task that calls [`JwksCache::refresh`] every `refresh_interval`: for
+    /// as long as the returned guard lives, a lookup is served the keys held however old they are, and never
+    /// waits on a fetch for their age.
+    pub fn refreshed_in_background(self: &Arc<Self>) -> BackgroundRefresh {
+        self.lock().refreshed_in_background += 1;
+        BackgroundRefresh {
+            cache: Arc::clone(self),
+        }
+    }
+
     /// Runs the fetch and keeps its keys. The caller holds the right to fetch.
     async fn fetched(&self, now: SystemTime) -> Result<Arc<KeySet>, JwksFetchError> {
         let keys = Arc::new((self.fetch)().await?);
@@ -162,9 +199,10 @@ impl JwksCache {
             .as_ref()
             .filter(|keys| keys.contains_kid(kid))
             .map(Arc::clone);
-        let fresh = state
-            .fetched_at
-            .is_some_and(|fetched_at| elapsed(fetched_at, now) < self.policy.refresh_interval);
+        let fresh = state.refreshed_in_background > 0
+            || state
+                .fetched_at
+                .is_some_and(|fetched_at| elapsed(fetched_at, now) < self.policy.refresh_interval);
         let may_fetch = state.last_attempt.is_none_or(|attempted_at| {
             elapsed(attempted_at, now) >= self.policy.min_refetch_interval
         });

@@ -3,8 +3,11 @@
 use std::io::Write as _;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS;
 use ostrel_config::LogsConfig;
-use ostrel_core::call_log::{FIELDS, REDACTED, SPAN_NAME, TENANT, is_never_logged};
+use ostrel_core::call_log::{
+    FIELDS, REDACTED, SPAN_NAME, TENANT, USER_ATTRIBUTES, is_never_logged,
+};
 use ostrel_proto::identifiers::NodeId;
 use serde_json::{Map, Value};
 use tracing::field::{Field, Visit};
@@ -24,6 +27,12 @@ const TARGET: &str = "target";
 const MSG: &str = "msg";
 const NODE_ID: &str = "node_id";
 const RESERVED: [&str; 5] = [TS, LEVEL, TARGET, MSG, NODE_ID];
+
+/// What a line shows where it left out the rest of a value.
+const CUT_MARK: &str = "…";
+
+/// The most entries of a list attribute of a user that a line shows.
+const MAX_LOGGED_LIST_ENTRIES: usize = 16;
 
 /// The field the `tracing` macros give an event's message.
 const MESSAGE: &str = "message";
@@ -172,7 +181,9 @@ where
         {
             if let Some(CallFields(fields)) = span.extensions().get::<CallFields>() {
                 for (name, value) in fields {
-                    if name != TENANT || named.include_tenant {
+                    if name == USER_ATTRIBUTES {
+                        put_user_attributes(&mut line, value);
+                    } else if name != TENANT || named.include_tenant {
                         line.insert(name.clone(), value.clone());
                     }
                 }
@@ -199,6 +210,52 @@ where
         // A logger has nowhere to report that it cannot write.
         writer.write_all(text.as_bytes()).unwrap_or_default();
     }
+}
+
+/// Writes each attribute of the user a call span holds as `user.<name>`.
+fn put_user_attributes(line: &mut Map<String, Value>, held: &Value) {
+    let Some(Ok(Value::Object(attributes))) = held.as_str().map(serde_json::from_str::<Value>)
+    else {
+        return;
+    };
+    for (name, value) in attributes {
+        let shown = if is_never_logged(&name) {
+            Value::from(REDACTED)
+        } else {
+            cut(value)
+        };
+        line.insert(format!("user.{name}"), shown);
+    }
+}
+
+/// A value of the user as a line shows it: a text cut to the length of a value a token chose, a list cut in the
+/// length of its entries and in their number, with a mark where something was left out.
+fn cut(value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(cut_text(&text)),
+        Value::Array(entries) => {
+            let left_out = entries.len() > MAX_LOGGED_LIST_ENTRIES;
+            let mut shown: Vec<Value> = entries
+                .into_iter()
+                .take(MAX_LOGGED_LIST_ENTRIES)
+                .map(cut)
+                .collect();
+            if left_out {
+                shown.push(Value::from(CUT_MARK));
+            }
+            Value::Array(shown)
+        }
+        other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_)) => other,
+    }
+}
+
+fn cut_text(text: &str) -> String {
+    let mut characters = text.chars();
+    let mut shown: String = characters.by_ref().take(MAX_SHOWN_CHARACTERS).collect();
+    if characters.next().is_some() {
+        shown.push_str(CUT_MARK);
+    }
+    shown
 }
 
 fn now() -> String {

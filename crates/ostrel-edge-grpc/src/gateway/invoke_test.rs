@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+use ostrel_auth::cel::{AttributeValue, ClientIdentity};
 use ostrel_core::admission::AdmittedCall;
+use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::{CallRefused, Finished, Polled, Waiting};
+use ostrel_core::cancellation::CallRole;
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -11,13 +14,14 @@ use ostrel_proto::ostrel::gateway::v1::{
     OutcomeCode, RejectReason, TraceContext, invoke_client_frame, invoke_server_frame::Frame,
 };
 use tonic::Code;
+use tonic::metadata::MetadataMap;
 
 use super::*;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::frames::{accepted, branch_frame, final_outcome};
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, access_token, admitted_call, authenticated_client, cancel_stopping,
-    capturing_logs, conversation_ended, listener, node_id, ok_outcome,
+    CLIENT, FakeNode, USER, access_token, admitted_call, authenticated_client, cancel_stopping,
+    capturing_logs, conversation_ended, listener, node_id, ok_outcome, public_authentication,
 };
 
 /// One `Invoke`: the client frames the test sends, and what the conversation answered.
@@ -330,7 +334,7 @@ async fn a_header_that_sets_no_option_leaves_the_ops_policy() {
 async fn a_user_token_a_header_names_reaches_the_admission_that_refuses_it() {
     let node = FakeNode::new();
     node.will_admit(Err(AdmissionError::Rejected(
-        Rejection::UserTokenUnsupported,
+        Rejection::UserAuthNotAccepted,
     )));
 
     let mut invoke = invoke(
@@ -355,7 +359,108 @@ async fn a_user_token_a_header_names_reaches_the_admission_that_refuses_it() {
     assert_eq!(
         frame,
         final_outcome(
-            AdmissionError::Rejected(Rejection::UserTokenUnsupported).outcome(),
+            AdmissionError::Rejected(Rejection::UserAuthNotAccepted).outcome(),
+            &[]
+        )
+    );
+}
+
+/// An `Invoke` on a listener that requires no client auth, whose RPC carried no `authorization` metadata.
+async fn invoke_without_a_client(node: &FakeNode, first: InvokeClientFrame) -> Invoke {
+    let authentication = public_authentication();
+    let authenticated = authentication
+        .authenticate(&MetadataMap::new())
+        .expect("the judgement of a caller with no token waits for its header");
+    let (client, frames) = frame_channel::<InvokeClientFrame>();
+    client.send(first).await.expect("the conversation reads");
+    let server = serve(
+        &node.service_authenticating(authentication),
+        authenticated,
+        BranchFrames::Declined,
+        ProgressFrames::Declined,
+        StreamsCapability::NotListed,
+        Box::pin(frames),
+    )
+    .await;
+    Invoke { client, server }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_holding_a_user_token_alone_is_admitted_with_it_and_stays_the_caller_admission_identified_for_its_cancel()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    let user = Caller {
+        client: ClientIdentity::default(),
+        user: [(
+            "subject".to_owned(),
+            AttributeValue::String(USER.to_owned()),
+        )]
+        .into_iter()
+        .collect(),
+        tenant: String::new(),
+        anonymous: false,
+    };
+    node.will_admit_for(user, Ok(admitted_call(call_id)))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_cancel(Ok(cancel_stopping(call_id)))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+            branches: Vec::new(),
+        })));
+    let token = access_token().await;
+
+    let mut invoke = invoke_without_a_client(
+        &node,
+        header(CallHeader {
+            on_behalf_of: token.clone(),
+            ..create()
+        }),
+    )
+    .await;
+    invoke.next_frame().await;
+    invoke
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer needed".to_owned(),
+        }))
+        .await;
+    invoke.next_frame().await;
+
+    let asked = node.asked();
+    let request = asked.admitted.first().expect("one admission");
+    assert_eq!(request.client_token, None);
+    assert_eq!(request.user_token.as_deref(), Some(token.as_str()));
+    assert_eq!(asked.cancelled.first().expect("one cancel").0, "");
+    assert_eq!(
+        asked
+            .cancelling_users
+            .first()
+            .and_then(|user| user.get("subject")),
+        Some(&AttributeValue::String(USER.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_caller_holding_no_token_at_all_reaches_the_admission_that_refuses_it() {
+    let node = FakeNode::new();
+    node.will_admit(Err(AdmissionError::Rejected(Rejection::UserTokenRequired)));
+
+    let mut invoke = invoke_without_a_client(&node, header(create())).await;
+    let frame = invoke.next_frame().await;
+
+    let asked = node.asked();
+    let request = asked.admitted.first().expect("one admission");
+    assert_eq!((&request.client_token, &request.user_token), (&None, &None));
+    assert_eq!(
+        frame,
+        final_outcome(
+            AdmissionError::Rejected(Rejection::UserTokenRequired).outcome(),
             &[]
         )
     );
@@ -504,6 +609,30 @@ async fn an_admitted_call_whose_caller_stopped_reading_is_not_waited_on() {
 }
 
 #[tokio::test]
+async fn an_admitted_call_is_never_answered_rejected_whatever_a_second_read_of_its_user_token_would_say()
+ {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit(Ok(admitted_call(call_id)))
+        .will_poll(Ok(finished_ok()));
+
+    let mut invoke = invoke(
+        &node,
+        header(CallHeader {
+            on_behalf_of: "a.user.jwt".to_owned(),
+            ..create()
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        accepted_of(invoke.next_frame().await).call_id,
+        call_id.to_string(),
+        "a call the node recorded is told its call id"
+    );
+}
+
+#[tokio::test]
 async fn a_rejected_call_names_what_was_wrong_with_it() {
     let node = FakeNode::new();
     node.will_admit(Err(AdmissionError::Rejected(Rejection::UnknownOp)));
@@ -553,6 +682,77 @@ async fn an_accepted_call_takes_a_cancel_from_its_own_stream() {
     );
 }
 
+async fn cancel_on_its_own_stream(node: &FakeNode) {
+    let mut invoke = invoke(node, header(create())).await;
+    invoke.next_frame().await;
+    invoke
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer needed".to_owned(),
+        }))
+        .await;
+    invoke.next_frame().await;
+}
+
+fn will_serve_a_cancel(node: &FakeNode, call: AdmittedCall) {
+    let call_id = call.call_id;
+    node.will_admit(Ok(call))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_cancel(Ok(cancel_stopping(call_id)))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+            branches: Vec::new(),
+        })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_with_the_role_of_its_maker() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    will_serve_a_cancel(&node, admitted_call(call_id));
+
+    cancel_on_its_own_stream(&node).await;
+
+    assert_eq!(node.asked().roles, vec![CallRole::MadeTheCall]);
+    let cancelled = node.asked().cancelled.clone();
+    assert_eq!(
+        cancelled
+            .iter()
+            .map(|(by, id, reason)| (by.as_str(), *id, reason.as_str()))
+            .collect::<Vec<_>>(),
+        [(CLIENT, call_id, "no longer needed")],
+        "the cancel names the call of the stream, by the client that made it, with the reason it sent"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_party_that_joined_a_call_by_its_key_cancels_it_from_its_stream_as_the_cancel_rule_says()
+{
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    will_serve_a_cancel(
+        &node,
+        AdmittedCall {
+            attached: true,
+            ..admitted_call(call_id)
+        },
+    );
+
+    cancel_on_its_own_stream(&node).await;
+
+    assert_eq!(
+        node.asked().roles,
+        vec![CallRole::Attached],
+        "it did not make the call, so the rule judges it"
+    );
+    assert_eq!(node.asked().cancelled.len(), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_accepted_call_refuses_a_credit_grant_on_its_own_stream() {
     let call_id = CallId::generate();
@@ -594,6 +794,106 @@ async fn an_accepted_call_takes_a_detach_from_its_own_stream() {
         .await;
 
     assert!(invoke.ended().await, "a detached stream closes");
+}
+
+fn user_of(attributes: &[(&str, &str)]) -> Caller {
+    Caller {
+        client: ClientIdentity::default(),
+        user: attributes
+            .iter()
+            .map(|(name, value)| {
+                (
+                    (*name).to_owned(),
+                    AttributeValue::String((*value).to_owned()),
+                )
+            })
+            .collect(),
+        tenant: String::new(),
+        anonymous: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_an_invoke_logs_carries_the_attributes_of_its_user_that_the_node_is_told_to_log_and_no_other()
+ {
+    let (logs, _logger) = capturing_logs();
+    let call_id = CallId::generate();
+    let node = FakeNode::logging_user_attributes(&["email"]);
+    node.will_admit_for(
+        user_of(&[
+            ("subject", "alice-subject"),
+            ("email", "alice@acme.example"),
+        ]),
+        Ok(admitted_call(call_id)),
+    )
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_cancel(Err(CallRefused::NotFound { call_id }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "".into(),
+        branches: Vec::new(),
+    })));
+    let mut invoke = invoke(&node, header(create())).await;
+    invoke.next_frame().await;
+
+    invoke
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer needed".to_owned(),
+        }))
+        .await;
+    invoke.next_frame().await;
+
+    let line = logs
+        .line_with("a cancel from a call's own stream failed")
+        .expect("the failed cancel is logged");
+    assert!(line.contains("alice@acme.example"), "{line}");
+    let everything = logs.text();
+    assert!(!everything.contains("alice-subject"), "{everything}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_an_invoke_logs_carries_no_attribute_of_its_user_where_the_node_is_told_to_log_none() {
+    let (logs, _logger) = capturing_logs();
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit_for(
+        user_of(&[("subject", "alice-subject")]),
+        Ok(admitted_call(call_id)),
+    )
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_cancel(Err(CallRefused::NotFound { call_id }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "".into(),
+        branches: Vec::new(),
+    })));
+    let mut invoke = invoke(&node, header(create())).await;
+    invoke.next_frame().await;
+
+    invoke
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer needed".to_owned(),
+        }))
+        .await;
+    invoke.next_frame().await;
+
+    assert!(
+        logs.line_with("a cancel from a call's own stream failed")
+            .is_some(),
+        "the failed cancel is logged, so the call's context had its say"
+    );
+    let everything = logs.text();
+    assert!(!everything.contains("alice-subject"), "{everything}");
 }
 
 const CALLERS_TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";

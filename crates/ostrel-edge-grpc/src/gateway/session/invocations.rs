@@ -38,7 +38,13 @@ pub fn invocation(
         .map_err(|_undecodable| UnreadableInvocation::Metadata)?;
     let forward = ForwardBlob::decode(claimed.forward.clone())
         .map_err(|_undecodable| UnreadableInvocation::Identities)?;
-    let forwarded_token = String::from_utf8(forward.token)
+    let forwarded_token = claimed
+        .forwarded_token
+        .as_ref()
+        .map_or_else(
+            || Ok(String::new()),
+            |token| String::from_utf8(token.expose().to_vec()),
+        )
         .map_err(|_not_text| UnreadableInvocation::ForwardedToken)?;
     Ok(wire::SessionServerFrame {
         frame: Some(Frame::Invocation(wire::Invocation {

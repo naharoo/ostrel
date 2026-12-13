@@ -12,10 +12,11 @@ use ostrel_proto::canonical_descriptor_set::canonicalize;
 
 /// The example contracts live with the generator that writes the golden stub from the first, so the
 /// compiled stubs and the reviewed stub always come from the same contract.
-const CONTRACT_FILES: [&str; 3] = [
+const CONTRACT_FILES: [&str; 4] = [
     "acme/orders/v1/orders.proto",
     "acme/billing/v1/billing.proto",
     "acme/shipping/v1/shipping.proto",
+    "acme/passport/v1/passport.proto",
 ];
 const BROADCAST_FILE: &str = "acme/broadcast/v1/broadcast.proto";
 const CONTRACTS: &str = "../ostrel-codegen/contracts";

@@ -1041,3 +1041,69 @@ async fn a_revision_read_that_no_delete_overtakes_is_remembered_and_read_once() 
     assert_eq!(revisions.older_revision_count(), 1);
     assert_eq!(backend.revision_reads(), 1);
 }
+
+fn forwarding_contract(forward_cancel: bool) -> String {
+    format!(
+        "message M {{}}\nservice Orders {{\n  rpc Create(M) returns (M) {{ option (ostrel.op) = {{ forward_token: true }}; }}\n  rpc Cancel(M) returns (M) {{ option (ostrel.op) = {{ forward_token: {forward_cancel} }}; }}\n  rpc Plain(M) returns (M) {{}}\n}}\n"
+    )
+}
+
+#[tokio::test]
+async fn the_ops_that_forward_a_token_are_listed_where_the_cluster_has_no_encryption_provider() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(
+        &package(),
+        &orders_set(&forwarding_contract(true)),
+    ));
+    let revisions = LatestRevisions::new(rules());
+
+    revisions.sync(&backend).await.unwrap();
+
+    assert_eq!(
+        revisions.unencrypted_token_forwarders(),
+        [
+            op("acme.orders.v1.Orders/Create"),
+            op("acme.orders.v1.Orders/Cancel")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_op_that_forwards_no_token_is_not_listed() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(
+        &package(),
+        &orders_set(&forwarding_contract(false)),
+    ));
+    let revisions = LatestRevisions::new(rules());
+
+    revisions.sync(&backend).await.unwrap();
+
+    assert_eq!(
+        revisions.unencrypted_token_forwarders(),
+        [op("acme.orders.v1.Orders/Create")]
+    );
+}
+
+#[tokio::test]
+async fn no_op_is_listed_where_the_cluster_has_an_encryption_provider() {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(
+        &package(),
+        &orders_set(&forwarding_contract(true)),
+    ));
+    let revisions = LatestRevisions::new(crate::pipeline::test_support::encrypting_rules_of(
+        &crate::pipeline::test_support::config(),
+    ));
+
+    revisions.sync(&backend).await.unwrap();
+
+    assert_eq!(revisions.unencrypted_token_forwarders(), Vec::<OpId>::new());
+    assert_eq!(
+        revisions
+            .contract(&package())
+            .map(|loaded| loaded.ops().count()),
+        Some(3),
+        "the contract loaded, so the empty answer is the provider's"
+    );
+}

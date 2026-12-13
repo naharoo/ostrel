@@ -177,6 +177,7 @@ pub(crate) fn new_call(op: &OpId, admitted_at: Ts) -> NewCall {
             caller_node: "caller-node".to_owned(),
             ..CallRecordInit::default()
         },
+        forwarded_token: None,
         deadline: later(admitted_at, CALL_TIMEOUT),
         dispatch_grace: DISPATCH_GRACE,
         dedup: None,

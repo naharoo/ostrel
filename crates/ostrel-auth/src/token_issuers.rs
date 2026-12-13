@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use ostrel_config::TokenIssuer;
+use serde_json::{Map, Value};
 
 use crate::cel::{
     AttributeValue, Attributes, CelCompiler, CelEnvironment, Claims, CompileError,
@@ -13,6 +14,7 @@ use crate::cel::{
 };
 use crate::client::{FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy};
 use crate::jwt::{ClaimError, ClaimRules, JwsAlgorithm, JwsError, UnverifiedJws, VerifiedJws};
+use crate::untrusted::Untrusted;
 
 /// The validated `iss`, set on every token's attributes.
 pub const ISSUER_ATTRIBUTE: &str = "issuer";
@@ -68,7 +70,7 @@ pub enum IssuedTokenError {
     Jws(#[from] JwsError),
     #[error("the token has no `iss`")]
     MissingIssuer,
-    #[error("no token issuer trusts issuer `{issuer}`")]
+    #[error("no token issuer trusts issuer {}", Untrusted::new(issuer))]
     UnknownIssuer { issuer: String },
     #[error(transparent)]
     Keys(JwksCacheError),
@@ -118,12 +120,43 @@ impl TokenIssuers {
         Ok(Self { issuers: trusted })
     }
 
+    /// Issuers that trust nobody: every token is refused as from an unknown issuer.
+    pub fn none() -> Self {
+        Self {
+            issuers: Vec::new(),
+        }
+    }
+
     /// The key-set caches of every issuer, named by the issuer, for a warm-up.
     pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
         self.issuers
             .iter()
             .map(|issuer| (issuer.issuer.clone(), Arc::clone(&issuer.keys)))
             .collect()
+    }
+
+    /// The issuer, as configured, whose `iss` the claims of `token` name, or none where the token names none or
+    /// an issuer that is not trusted. Nothing about the token is verified.
+    pub fn trusted_issuer_of(&self, token: &BearerToken) -> Option<&str> {
+        let jws = UnverifiedJws::parse(token.expose()).ok()?;
+        let iss = jws.issuer()?;
+        self.issuers
+            .iter()
+            .find(|issuer| issuer.issuer == iss)
+            .map(|issuer| issuer.issuer.as_str())
+    }
+
+    /// The attributes the mapping of the configured issuer that the `iss` of `claims` names makes of them, or
+    /// none where `claims` name no configured issuer. The claims are taken as they are: no signature, audience
+    /// or time claim is checked and no key is fetched, so only a dev node may call this, on the claims of a
+    /// token nobody verified.
+    pub fn attributes_as_claimed(
+        &self,
+        claims: &Map<String, Value>,
+    ) -> Option<Result<Attributes, IssuedTokenError>> {
+        let iss = claims.get("iss")?.as_str()?;
+        let issuer = self.issuers.iter().find(|issuer| issuer.issuer == iss)?;
+        Some(issuer.attributes(claims.clone()))
     }
 
     /// Verifies `token` with the issuer its `iss` names and returns its attributes.
@@ -149,7 +182,7 @@ impl TokenIssuers {
             .map_err(IssuedTokenError::Keys)?;
         let verified = jws.verify(&issuer.algorithms, &keys)?;
         issuer.check_claims(&verified, now)?;
-        issuer.attributes(verified)
+        issuer.attributes(verified.claims)
     }
 }
 
@@ -227,8 +260,8 @@ impl TrustedTokenIssuer {
     }
 
     /// Evaluates every mapping; one that fails leaves its attribute absent.
-    fn attributes(&self, verified: VerifiedJws) -> Result<Attributes, IssuedTokenError> {
-        let claims = Claims::new(verified.claims);
+    fn attributes(&self, claims: Map<String, Value>) -> Result<Attributes, IssuedTokenError> {
+        let claims = Claims::new(claims);
         let variables = Variables::Claims { claims: &claims };
         let mut attributes: Attributes = self
             .attributes

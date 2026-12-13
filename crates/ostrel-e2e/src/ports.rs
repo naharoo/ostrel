@@ -35,6 +35,15 @@ impl Ports {
         })
     }
 
+    /// The port the node logged it bound for the data listener `listener`, once it logged one.
+    pub fn listener_in(lines: &[String], listener: &str) -> Option<u16> {
+        lines
+            .iter()
+            .filter_map(|line| Bound::of(line))
+            .find(|bound| bound.kind == "listener" && bound.listener.as_deref() == Some(listener))
+            .map(|bound| bound.port)
+    }
+
     pub fn all(self) -> [u16; 3] {
         [self.data, self.control, self.ops]
     }

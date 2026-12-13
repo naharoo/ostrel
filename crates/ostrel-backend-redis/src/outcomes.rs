@@ -274,7 +274,7 @@ fn named<T>(
     let name = fields.text()?;
     match from_name(&name) {
         Some(value) => Ok(value),
-        None => Err(fields.unexpected(expected, &Value::BulkString(name.into_bytes()))),
+        None => Err(fields.unexpected_word(expected, &name)),
     }
 }
 

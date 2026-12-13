@@ -163,3 +163,21 @@ async fn the_dev_control_auth_makes_an_admin_named_dev_of_any_bearer_token() {
         })
     );
 }
+
+#[tokio::test]
+async fn the_dev_user_auth_reads_a_token_nobody_signed_as_the_user_its_sub_names() {
+    let unsigned = BearerToken::new(
+        "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkcC5hY21lLmNvbSIsInN1YiI6ImFubiJ9.".to_owned(),
+    );
+
+    let attributes = user_auth(None)
+        .attributes(&unsigned, SystemTime::now())
+        .await;
+
+    assert_eq!(
+        attributes.map(|attributes| attributes.get("subject").cloned()),
+        Ok(Some(ostrel_auth::cel::AttributeValue::String(
+            "ann".to_owned()
+        )))
+    );
+}

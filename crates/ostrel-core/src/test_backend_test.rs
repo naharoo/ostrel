@@ -254,6 +254,7 @@ fn the_fake_declares_its_capabilities() {
 fn admitted_call() -> NewCall {
     let call_id = call_id();
     NewCall {
+        forwarded_token: None,
         call_id,
         op: "acme.orders.v1.Orders/Create".parse().unwrap(),
         record: CallRecordInit {
@@ -2129,6 +2130,7 @@ async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
     assert_eq!(
         invocations.invocations,
         vec![Invocation {
+            forwarded_token: None,
             attempt_ref: AttemptRef {
                 call_id: call.call_id,
                 branch: Branch::Unicast,

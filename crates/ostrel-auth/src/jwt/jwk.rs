@@ -6,6 +6,7 @@ use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey, Verificat
 use serde_json::{Map, Value};
 
 use super::algorithm::{AlgorithmError, JwsAlgorithm};
+use crate::untrusted::Untrusted;
 
 /// The kind of public key a JWK holds, which fixes the algorithms it may verify.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,9 +67,9 @@ pub enum SignatureError {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeySelectionError {
-    #[error("no key with kid {kid:?}")]
+    #[error("no key with kid {:?}", kid.as_deref().map(Untrusted::new))]
     UnknownKey { kid: Option<String> },
-    #[error("more than one key fits kid {kid:?}")]
+    #[error("more than one key fits kid {:?}", kid.as_deref().map(Untrusted::new))]
     AmbiguousKey { kid: Option<String> },
     #[error(transparent)]
     Key(#[from] KeyAlgorithmError),

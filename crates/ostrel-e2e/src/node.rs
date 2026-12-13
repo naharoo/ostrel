@@ -337,6 +337,13 @@ impl Node {
         format!("http://127.0.0.1:{}", self.ports.data)
     }
 
+    /// The address of the data listener `name` of this node, over `scheme` (`http` or `https`), once the node
+    /// logged that it bound it.
+    pub fn listener_endpoint(&self, name: &str, scheme: &str) -> Option<String> {
+        Ports::listener_in(&self.logs.lines(), name)
+            .map(|port| format!("{scheme}://127.0.0.1:{port}"))
+    }
+
     pub fn control_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.ports.control)
     }

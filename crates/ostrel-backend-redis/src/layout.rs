@@ -27,6 +27,12 @@ pub(crate) fn check_migration_target(to: u32) -> Result<(), BackendError> {
     }
 }
 
+/// The layout a node migrates to `to` from: the one before it. Layout 2 only adds the `forwarded_token` field of
+/// the call hash, which a layout 1 hash never holds, so the step is a rewrite of the version alone.
+pub(crate) fn migration_source(to: u32) -> u32 {
+    to.saturating_sub(1)
+}
+
 /// What a migration to `to` achieved, given the layout it found (`None` when it wrote `to` itself).
 pub(crate) fn migration_outcome(previous: Option<u32>, to: u32) -> Result<(), BackendError> {
     let Some(previous) = previous else {
@@ -34,6 +40,7 @@ pub(crate) fn migration_outcome(previous: Option<u32>, to: u32) -> Result<(), Ba
     };
     match previous.cmp(&to) {
         Ordering::Equal => Ok(()),
+        Ordering::Less if previous == migration_source(to) => Ok(()),
         Ordering::Greater => Err(BackendError::Conflict {
             detail: format!(
                 "the backend layout {previous} is newer than layout {to}; a migration never downgrades"

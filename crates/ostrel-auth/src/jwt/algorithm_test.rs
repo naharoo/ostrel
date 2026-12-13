@@ -41,6 +41,26 @@ fn from_header_rejects_every_hmac_algorithm() {
 }
 
 #[test]
+fn a_refused_algorithm_is_named_escaped_and_cut_so_that_a_token_cannot_forge_or_flood_a_log_line() {
+    let hmac = JwsAlgorithm::from_header("HS256\nINFO forged").unwrap_err();
+    let prefix = "x\u{1b}[31m";
+    let unsupported =
+        JwsAlgorithm::from_header(&format!("{prefix}{}", "y".repeat(10_000))).unwrap_err();
+
+    assert_eq!(
+        hmac.to_string(),
+        r#"HMAC algorithm "HS256\nINFO forged" is never accepted"#
+    );
+    assert_eq!(
+        unsupported.to_string(),
+        format!(
+            r#"unsupported algorithm "x\u{{1b}}[31m{}"…"#,
+            "y".repeat(64 - prefix.chars().count())
+        )
+    );
+}
+
+#[test]
 fn from_header_rejects_unknown_algorithms_and_wrong_letter_case() {
     for name in ["ES512", "RSA-OAEP", "", "rs256", "eddsa", "Ed25519"] {
         assert_eq!(

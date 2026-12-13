@@ -174,15 +174,13 @@ fn summary(mut row: Fields) -> Result<CallSummary> {
 
 fn listed_call_id(row: &mut Fields) -> Result<CallId> {
     let text = row.text()?;
-    text.parse().map_err(|_not_a_call_id| {
-        row.unexpected("a call id", &Value::BulkString(text.into_bytes()))
-    })
+    text.parse()
+        .map_err(|_not_a_call_id| row.unexpected_word("a call id", &text))
 }
 
 fn listed_state(row: &mut Fields) -> Result<CallState> {
     let name = row.text()?;
-    call_state(&name)
-        .ok_or_else(|| row.unexpected("a call state", &Value::BulkString(name.into_bytes())))
+    call_state(&name).ok_or_else(|| row.unexpected_word("a call state", &name))
 }
 
 #[cfg(test)]

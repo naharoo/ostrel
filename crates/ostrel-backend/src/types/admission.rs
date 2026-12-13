@@ -101,6 +101,8 @@ pub enum CallRecordError {
     ZeroDedupWindow { call_id: CallId },
     #[error("call {call_id} claims a Dedup Record but its record has no idempotency key")]
     DedupWithoutKey { call_id: CallId },
+    #[error("call {call_id} carries a forwarded token that is empty")]
+    EmptyForwardedToken { call_id: CallId },
     #[error("call {call_id} names quota {quota:?}, whose terms cannot be enforced: {error}")]
     Quota {
         call_id: CallId,
@@ -136,6 +138,13 @@ impl ValidatedCall {
                 op: call.op.clone(),
                 named: record.op_id.clone(),
             });
+        }
+        if call
+            .forwarded_token
+            .as_ref()
+            .is_some_and(|token| token.expose().is_empty())
+        {
+            return Err(CallRecordError::EmptyForwardedToken { call_id });
         }
         let revision = RevisionNumber::try_from(record.revision)
             .map_err(|_zero| CallRecordError::RevisionZero { call_id })?;
