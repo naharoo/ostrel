@@ -341,3 +341,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0325](0325-a-status-of-a-call-needs-its-revision-only-where-it-tells-a-result-or-a-declared-error.md) | A status of a call needs its revision only where it tells a result or a declared error | Accepted |
 | [0326](0326-the-largest-message-of-a-grpc-listener-holds-the-larger-cap-and-its-framing.md) | The largest message of a grpc listener holds the larger cap and its framing | Accepted |
 | [0327](0327-a-binary-request-with-a-field-its-revision-does-not-know-conflicts-with-the-json-request-of-its-key.md) | A binary request with a field its revision does not know conflicts with the JSON request of its key | Accepted |
+| [0328](0328-the-waits-of-an-http-request-announce-themselves-under-the-label-of-their-call.md) | The waits of an HTTP request announce themselves under the label of their call | Accepted |

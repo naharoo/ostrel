@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use ostrel_backend::{Clock, instant_after};
 use ostrel_core::armed_waits::{
-    ANNOUNCES_INSTANCES, ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, Instance, KEEPALIVE_LABEL,
-    SESSION_CLAIM_LABEL, STREAM_POLL_LABEL, instance, instance_label,
+    ANNOUNCES_INSTANCES, ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, HTTP_HOLD_LABEL, HTTP_POLL_LABEL,
+    Instance, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL, STREAM_POLL_LABEL, instance, instance_label,
 };
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::waits::{Wait, Waits};
@@ -19,15 +19,24 @@ pub fn edge_waits(clock: &'static NodeClock) -> Waits {
     edge_waits_on(clock, ANNOUNCES_INSTANCES)
 }
 
-/// The waits of the HTTP edge's call answers, on the node's clock and announcing nothing.
+/// The waits of the HTTP edge's call answers, on the node's clock. Each request that waits asks its wait for one
+/// of its own, announced under the label of the wait and the id of its call, as the loops of the gateway are.
 pub fn http_waits(clock: &'static NodeClock) -> HttpWaits {
-    http_waits_on(clock, false)
+    http_waits_on(clock, ANNOUNCES_INSTANCES)
 }
 
-pub(super) fn http_waits_on(clock: &'static NodeClock, _announcing: bool) -> HttpWaits {
+/// The waits of `http_waits`, whose instances are named only where `announcing`.
+pub(super) fn http_waits_on(clock: &'static NodeClock, announcing: bool) -> HttpWaits {
+    let of = |kind: &'static str| {
+        if announcing {
+            of_instances(clock, kind)
+        } else {
+            on_the_clock(clock, None)
+        }
+    };
     HttpWaits {
-        poll: on_the_clock(clock, None),
-        hold: on_the_clock(clock, None),
+        poll: of(HTTP_POLL_LABEL),
+        hold: of(HTTP_HOLD_LABEL),
     }
 }
 

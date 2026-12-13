@@ -43,6 +43,7 @@ mod http_cors;
 mod http_dedup;
 mod http_statuses;
 mod http_support;
+mod http_sync_decode;
 mod http_unexposed;
 mod invalid_ops;
 mod invocation_tenant;
