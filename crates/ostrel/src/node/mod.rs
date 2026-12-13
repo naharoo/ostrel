@@ -49,7 +49,7 @@ use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
-use ostrel_edge_grpc::oauth::OAuthRoutes;
+use ostrel_edge_http::oauth::OAuthRoutes;
 use ostrel_proto::identifiers::NodeId;
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;

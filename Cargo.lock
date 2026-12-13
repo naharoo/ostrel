@@ -2003,6 +2003,7 @@ dependencies = [
  "ostrel-control",
  "ostrel-core",
  "ostrel-edge-grpc",
+ "ostrel-edge-http",
  "ostrel-proto",
  "ostrel-registry",
  "pprof",
@@ -2243,14 +2244,12 @@ name = "ostrel-edge-grpc"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64 0.23.1",
  "futures-core",
  "ostrel-auth",
  "ostrel-config",
  "ostrel-core",
  "ostrel-proto",
  "ostrel-registry",
- "percent-encoding",
  "prost",
  "prost-reflect",
  "prost-types",
@@ -2267,6 +2266,18 @@ dependencies = [
 [[package]]
 name = "ostrel-edge-http"
 version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "ostrel-auth",
+ "ostrel-config",
+ "ostrel-core",
+ "percent-encoding",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+]
 
 [[package]]
 name = "ostrel-proto"

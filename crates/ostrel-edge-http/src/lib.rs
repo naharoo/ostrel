@@ -1,1 +1,3 @@
 //! The HTTP and server-sent events listener, with JSON transcoding of gateway calls.
+
+pub mod oauth;
