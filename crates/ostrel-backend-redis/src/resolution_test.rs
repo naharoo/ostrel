@@ -840,7 +840,7 @@ fn an_unknown_resolve_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "resolve",
             expected: "a known reply tag",
-            found: "bulk-string(<7 bytes>)".to_owned(),
+            found: "\"stopped\"".to_owned(),
         }
     );
 }

@@ -162,16 +162,27 @@ impl Fields {
 
     /// The error for a reply whose leading tag is not one the script sends.
     pub(crate) fn unknown_tag(&self, tag: &str) -> BackendError {
-        self.unexpected(
-            "a known reply tag",
-            &Value::BulkString(tag.as_bytes().to_vec()),
-        )
+        self.unexpected_word("a known reply tag", tag)
     }
 
-    /// The error for a field that holds a word of the script's own vocabulary (a state, a flag, a kind): see
-    /// [`unexpected`](Self::unexpected), which this is for a field no token can be read from.
+    /// The error for a field that holds a word of the script's own vocabulary (a state, a flag, a kind, an id): the
+    /// word is shown, quoted, so that a mismatch tells it from the word of a neighbouring field, which
+    /// [`unexpected`](Self::unexpected) cannot because a field it describes may be the user token of a call. Only a
+    /// site that reads a field no token is written to may call it; a text that is longer than a word or has
+    /// anything in it but graphic ASCII is described by its length even there.
     pub(crate) fn unexpected_word(&self, expected: &'static str, word: &str) -> BackendError {
-        self.unexpected(expected, &Value::BulkString(word.as_bytes().to_vec()))
+        if word.len() <= MAX_SHOWN_WORD
+            && word.chars().all(|character| character.is_ascii_graphic())
+        {
+            RedisBackendError::UnexpectedReply {
+                script: self.script.as_str(),
+                expected,
+                found: format!("{word:?}"),
+            }
+            .into()
+        } else {
+            self.unexpected(expected, &Value::BulkString(word.as_bytes().to_vec()))
+        }
     }
 
     fn next(&mut self, expected: &'static str) -> Result<Value> {

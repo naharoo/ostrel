@@ -5,7 +5,6 @@ use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::OpId;
 use redis::Value;
 
-use crate::call_record::text_value;
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
 
@@ -146,7 +145,7 @@ impl DedupLookup {
 /// Reads a hash from its hex.
 pub(crate) fn hash(fields: &mut Fields) -> Result<[u8; 32]> {
     let text = fields.text()?;
-    parse_hash(&text).ok_or_else(|| fields.unexpected("a hash in hex", &text_value(&text)))
+    parse_hash(&text).ok_or_else(|| fields.unexpected_word("a hash in hex", &text))
 }
 
 /// Reads the state of a record and whether its result is cached: `IN_FLIGHT` and nothing, or `COMPLETED` and `1`
@@ -158,9 +157,9 @@ pub(crate) fn record_state(fields: &mut Fields) -> Result<DedupRecordState> {
         ("IN_FLIGHT", "") => Ok(DedupRecordState::InFlight),
         ("COMPLETED", "1") => Ok(DedupRecordState::Completed { cached: true }),
         ("COMPLETED", "0") => Ok(DedupRecordState::Completed { cached: false }),
-        _ => Err(fields.unexpected(
+        _ => Err(fields.unexpected_word(
             "IN_FLIGHT, or COMPLETED with its cached flag",
-            &text_value(&format!("{state} {cached}")),
+            &format!("{state} {cached}"),
         )),
     }
 }

@@ -505,12 +505,12 @@ fn an_unreadable_outcome_is_unexpected() {
         (
             vec![text("LATE"), text("NO"), Value::Int(0), text("")],
             "an outcome code",
-            "bulk-string(<4 bytes>)",
+            "\"LATE\"",
         ),
         (
             vec![text("CANCELLED"), text("MAYBE"), Value::Int(0), text("")],
             "an execution",
-            "bulk-string(<5 bytes>)",
+            "\"MAYBE\"",
         ),
         (
             vec![

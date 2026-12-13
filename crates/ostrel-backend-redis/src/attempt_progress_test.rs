@@ -200,12 +200,12 @@ fn a_reply_that_does_not_name_an_entry_or_has_another_count_of_states_is_unexpec
         (
             states(vec![Value::Array(vec![text("paused")])]),
             "a known reply tag",
-            "bulk-string(<6 bytes>)",
+            "\"paused\"",
         ),
         (
             Value::Array(vec![text("refused")]),
             "a known reply tag",
-            "bulk-string(<7 bytes>)",
+            "\"refused\"",
         ),
     ];
 

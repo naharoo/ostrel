@@ -318,7 +318,7 @@ fn an_unknown_cancel_reply_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "cancel",
             expected: "a known reply tag",
-            found: "bulk-string(<7 bytes>)".to_owned(),
+            found: "\"ignored\"".to_owned(),
         }
     );
 }

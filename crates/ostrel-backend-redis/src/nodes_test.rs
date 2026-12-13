@@ -96,7 +96,7 @@ fn an_unknown_heartbeat_outcome_is_unexpected() {
         Some(&RedisBackendError::UnexpectedReply {
             script: "node_heartbeat",
             expected: "a known reply tag",
-            found: "bulk-string(<5 bytes>)".to_owned(),
+            found: "\"maybe\"".to_owned(),
         })
     );
 }

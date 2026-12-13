@@ -100,7 +100,7 @@ fn a_result_reply_the_adapter_does_not_know_is_unexpected() {
         (
             Value::Array(vec![text("nothing")]),
             "a known reply tag",
-            "bulk-string(<7 bytes>)",
+            "\"nothing\"",
         ),
         (
             Value::Array(vec![text("absent"), Value::Int(1)]),
@@ -245,7 +245,7 @@ fn a_branch_results_reply_the_adapter_does_not_know_is_unexpected() {
         (
             Value::Array(vec![text("nothing")]),
             "a known reply tag",
-            "bulk-string(<7 bytes>)",
+            "\"nothing\"",
         ),
         (
             Value::Array(vec![text("absent"), Value::Int(1)]),

@@ -276,12 +276,12 @@ fn a_listing_reply_the_adapter_does_not_know_is_unexpected() {
         (
             Value::Array(vec![row(FIRST, "PAUSED", Vec::new())]),
             "a call state",
-            "bulk-string(<6 bytes>)",
+            "\"PAUSED\"",
         ),
         (
             Value::Array(vec![row("c_x", "QUEUED", Vec::new())]),
             "a call id",
-            "bulk-string(<3 bytes>)",
+            "\"c_x\"",
         ),
     ];
 

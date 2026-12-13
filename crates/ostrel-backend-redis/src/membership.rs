@@ -258,7 +258,7 @@ fn registration_info(mut row: Fields) -> Result<RegistrationInfo> {
     let reg_id = row.parse()?;
     let client_id = row.text()?;
     let session_id = SessionId::try_from(row.text()?)
-        .map_err(|_empty| row.unexpected("a session id", &Value::BulkString(Vec::new())))?;
+        .map_err(|_empty| row.unexpected_word("a session id", ""))?;
     let node_id = row.parse()?;
     let group = row.parse()?;
     let mut op_fields = row.nested()?;

@@ -428,7 +428,7 @@ fn an_unknown_call_state_is_unexpected() {
     ))
     .unwrap_err();
 
-    assert_unexpected(&error, "a call state", "bulk-string(<6 bytes>)");
+    assert_unexpected(&error, "a call state", "\"PAUSED\"");
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn an_unknown_outcome_code_or_execution_is_unexpected() {
         (
             Value::Array(vec![text("LATE"), text("NO"), Value::Int(0), text("")]),
             "an outcome code",
-            "bulk-string(<4 bytes>)",
+            "\"LATE\"",
         ),
         (
             Value::Array(vec![
@@ -448,7 +448,7 @@ fn an_unknown_outcome_code_or_execution_is_unexpected() {
                 text(""),
             ]),
             "an execution",
-            "bulk-string(<5 bytes>)",
+            "\"MAYBE\"",
         ),
     ];
 
@@ -513,7 +513,7 @@ fn a_session_id_that_is_empty_is_unexpected() {
     ))
     .unwrap_err();
 
-    assert_unexpected(&error, "a session id", "bulk-string(<0 bytes>)");
+    assert_unexpected(&error, "a session id", "\"\"");
 }
 
 #[test]
@@ -539,7 +539,7 @@ fn an_attempt_number_of_zero_is_unexpected() {
 fn an_unknown_call_reply_is_unexpected() {
     let error = stored_call(Value::Array(vec![text("gone")])).unwrap_err();
 
-    assert_unexpected(&error, "a known reply tag", "bulk-string(<4 bytes>)");
+    assert_unexpected(&error, "a known reply tag", "\"gone\"");
 }
 
 #[test]

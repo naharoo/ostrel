@@ -886,7 +886,7 @@ fn an_unknown_admit_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "admit",
             expected: "a known reply tag",
-            found: "bulk-string(<8 bytes>)".to_owned(),
+            found: "\"vanished\"".to_owned(),
         }
     );
 }

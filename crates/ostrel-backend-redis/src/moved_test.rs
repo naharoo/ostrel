@@ -169,7 +169,7 @@ fn a_tag_of_what_the_attempt_led_to_that_is_not_known_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "a known reply tag",
-            found: "bulk-string(<7 bytes>)".to_owned(),
+            found: "\"abandon\"".to_owned(),
         }
     );
 }
@@ -365,7 +365,7 @@ fn an_unknown_made_tag_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "a known reply tag",
-            found: "bulk-string(<5 bytes>)".to_owned(),
+            found: "\"twice\"".to_owned(),
         }
     );
 }
@@ -391,7 +391,7 @@ fn an_unknown_call_state_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "a call state",
-            found: "bulk-string(<6 bytes>)".to_owned(),
+            found: "\"PAUSED\"".to_owned(),
         }
     );
 }
@@ -417,7 +417,7 @@ fn an_unknown_attempt_phase_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "an attempt phase",
-            found: "bulk-string(<6 bytes>)".to_owned(),
+            found: "\"PAUSED\"".to_owned(),
         }
     );
 }

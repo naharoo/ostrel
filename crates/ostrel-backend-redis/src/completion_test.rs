@@ -281,7 +281,7 @@ fn an_unknown_completion_reply_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "complete",
             expected: "a known reply tag",
-            found: "bulk-string(<4 bytes>)".to_owned(),
+            found: "\"lost\"".to_owned(),
         }
     );
 }

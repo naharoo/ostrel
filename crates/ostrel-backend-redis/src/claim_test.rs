@@ -518,7 +518,7 @@ fn an_unknown_claim_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "claim",
             expected: "a known reply tag",
-            found: "bulk-string(<9 bytes>)".to_owned(),
+            found: "\"throttled\"".to_owned(),
         }
     );
 }

@@ -209,7 +209,7 @@ fn an_unknown_write_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "put_revision",
             expected: "a known reply tag",
-            found: "bulk-string(<5 bytes>)".to_owned(),
+            found: "\"maybe\"".to_owned(),
         }
     );
 }
@@ -307,7 +307,7 @@ fn an_unknown_contract_state_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "contracts",
             expected: "a known reply tag",
-            found: "bulk-string(<8 bytes>)".to_owned(),
+            found: "\"archived\"".to_owned(),
         }
     );
 }
@@ -339,7 +339,7 @@ fn a_forced_flag_other_than_0_or_1_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "revision",
             expected: "a forced flag",
-            found: "bulk-string(<3 bytes>)".to_owned(),
+            found: "\"yes\"".to_owned(),
         }
     );
 }

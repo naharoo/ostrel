@@ -141,7 +141,7 @@ fn an_unknown_or_negative_sweep_reply_is_unexpected() {
         (
             Value::Array(vec![text("nothing")]),
             "a known reply tag",
-            "bulk-string(<7 bytes>)",
+            "\"nothing\"",
         ),
         (
             Value::Array(vec![text("swept"), Value::Int(-1)]),

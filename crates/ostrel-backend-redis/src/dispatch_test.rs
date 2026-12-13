@@ -453,7 +453,7 @@ fn an_unknown_dispatch_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "dispatch",
             expected: "a known reply tag",
-            found: "bulk-string(<7 bytes>)".to_owned(),
+            found: "\"waiting\"".to_owned(),
         }
     );
 }
