@@ -374,14 +374,13 @@ pub(crate) fn attempt_of(call_id: CallId) -> AttemptRef {
 }
 
 /// The identities a call's `ForwardBlob` delivers to its responder.
-pub(crate) fn forwarded(user: Option<Identity>, token: Vec<u8>) -> Bytes {
+pub(crate) fn forwarded(user: Option<Identity>) -> Bytes {
     ForwardBlob {
         client: Some(Identity {
             id: CLIENT.to_owned(),
             ..Identity::default()
         }),
         user,
-        token,
     }
     .encode_to_vec()
     .into()
@@ -466,7 +465,7 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
         }
         .encode_to_vec()
         .into(),
-        forward: forwarded(None, Vec::new()),
+        forward: forwarded(None),
         trace: TraceContext {
             traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
             ..TraceContext::default()

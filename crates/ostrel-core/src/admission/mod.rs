@@ -705,7 +705,6 @@ impl<'a> AdmissionPipeline<'a> {
                     .collect(),
             }),
             user: user_identity(&caller.user),
-            token: Vec::new(),
         };
         let user = UserKey::of(&caller.user);
         let record = CallRecordInit {

@@ -95,13 +95,10 @@ fn an_invocation_delivers_the_idempotency_key_of_a_call_that_carries_one() {
 #[test]
 fn an_invocation_delivers_the_user_a_call_acts_for_and_the_token_it_forwards() {
     let claimed = Invocation {
-        forward: forwarded(
-            Some(Identity {
-                id: "sub-99".to_owned(),
-                ..Identity::default()
-            }),
-            Vec::new(),
-        ),
+        forward: forwarded(Some(Identity {
+            id: "sub-99".to_owned(),
+            ..Identity::default()
+        })),
         forwarded_token: Some(ForwardedToken::new(b"the user token".to_vec().into())),
         ..claimed(attempt_of(CallId::generate()))
     };
@@ -460,7 +457,7 @@ fn an_invocation_of_a_unary_call_delivers_no_stream_and_no_credits() {
 #[test]
 fn an_invocation_of_a_call_that_forwards_no_token_delivers_none() {
     let claimed = Invocation {
-        forward: forwarded(None, Vec::new()),
+        forward: forwarded(None),
         forwarded_token: None,
         ..claimed(attempt_of(CallId::generate()))
     };

@@ -5371,15 +5371,8 @@ async fn an_op_that_forwards_the_token_stores_the_callers_user_token_beside_the_
     let call = stored_call(&fixture);
     assert_eq!(
         call.forwarded_token,
-        Some(ostrel_backend::types::ForwardedToken::new(
-            bytes::Bytes::from(token.clone().into_bytes())
-        )),
+        Some(ForwardedToken::new(Bytes::from(token.clone().into_bytes()))),
         "the raw token the caller presented"
-    );
-    assert_eq!(
-        forwarded(&call).token,
-        Vec::<u8>::new(),
-        "the forward blob carries no token"
     );
     let record = prost::Message::encode_to_vec(&call.record);
     assert!(

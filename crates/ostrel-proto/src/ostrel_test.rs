@@ -514,7 +514,6 @@ fn forward_blob_stored_result_wrapped_dek_and_audit_event_round_trip() {
             ..gateway::v1::Identity::default()
         }),
         user: None,
-        token: b"eyJ".to_vec(),
     });
     round_trip(&StoredResult {
         outcome: Some(gateway::v1::Outcome {
@@ -1176,4 +1175,15 @@ fn a_session_half_close_carries_the_seq_of_its_end_marker_in_field_2() {
         gateway_field("SessionHalfClose", "seq"),
         (2, "singular TYPE_UINT64".to_owned())
     );
+}
+
+#[test]
+fn a_forward_blob_written_with_the_retired_token_field_decodes_without_it_and_encodes_without_it() {
+    let written_by_an_older_node = [0x1a, 3, b'e', b'y', b'J'];
+
+    let decoded = <internal::v1::ForwardBlob as Message>::decode(&written_by_an_older_node[..])
+        .expect("a retired field is skipped");
+
+    assert_eq!(decoded, internal::v1::ForwardBlob::default());
+    assert!(Message::encode_to_vec(&decoded).is_empty());
 }
