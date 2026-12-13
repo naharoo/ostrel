@@ -694,7 +694,7 @@ async fn a_serve_node_refuses_a_client_id_nobody_registered_and_a_caller_without
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn a_serve_node_refuses_the_user_token_nobody_signed_that_a_dev_node_acts_on_behalf_of() -> Ok
 {
     let yaml = serve_config("")
@@ -717,10 +717,10 @@ async fn a_serve_node_refuses_the_user_token_nobody_signed_that_a_dev_node_acts_
     };
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let logs = Captured::default();
+    let _logging = tracing::subscriber::set_default(logger_of(&logs));
     let node = serve(&cli, &secrets, async move {
         let _asked = stopped.await;
-    })
-    .with_subscriber(logger_of(&logs));
+    });
     let probing = async {
         let ports = Ports::of_the_ready_node(&logs).await?;
         let unsigned = get_call_on_behalf_of(ports.data, None, UNSIGNED_USER_TOKEN).await?;
@@ -736,6 +736,23 @@ async fn a_serve_node_refuses_the_user_token_nobody_signed_that_a_dev_node_acts_
         Code::Unauthenticated,
         "a dev node answers NotFound to this same call, because it reads the claims of the token and trusts them"
     );
+    let refusals: Vec<_> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| ports::says(line, "the user token was refused"))
+        .collect();
+    assert_eq!(
+        refusals.len(),
+        1,
+        "the one refusal of the one call is logged: {refusals:?}"
+    );
+    let refusal = &refusals[0];
+    assert_eq!(
+        refusal["reason"], "`alg: none` is never accepted",
+        "refused for what the test names, not for any other reason"
+    );
+    assert_eq!(refusal["issuer"], "https://idp.acme.com");
+    assert_eq!(refusal["level"], "INFO");
     Ok(())
 }
 
