@@ -978,7 +978,15 @@ async fn the_location_of_an_accepted_call_resolves_on_the_listener_that_issued_i
             .and_then(|value| value.to_str().ok()),
         Some(call_id.as_str())
     );
-    assert_eq!(started.recorded(), ["o-1"]);
+    let handled = advancing(
+        &clock,
+        SLOW_STEP,
+        "the handler starting",
+        DRIVEN_PATIENCE,
+        started.wait_for(1),
+    )
+    .await?;
+    assert_eq!(handled, ["o-1"]);
     responder.stop().await?;
     node.shutdown().await?;
     Ok(())
