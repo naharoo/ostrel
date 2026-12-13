@@ -24,7 +24,7 @@ The `QUOTA_KEY_ANONYMOUS` warning ([ADR 0203](0203-a-quota-keyed-by-who-calls-wa
 ## Consequences
 
 - No caller identified by a user token is ever counted as anonymous; tests put the anonymous, client-only, user-only and client-and-user callers side by side so that none can cover for another.
-- Admission today refuses a call that carries neither a client token nor a user token on a listener that requires no client auth (`UserTokenRequired`), and every other listener identifies a client, so no call reaches the quota stage as anonymous yet. The rule is built, tested at the quota and at identification, and waits for a path that admits such a caller. The maintainer should confirm that this narrowing of decision 3 is what was meant.
+- Admission today refuses a call that carries neither a client token nor a user token on a listener that requires no client auth (`UserTokenRequired`), and every other listener identifies a client, so no call reaches the quota stage as anonymous yet. The rule is built, tested at the quota and at identification, and waits for a path that admits such a caller.
 - The warning wording changes for every `config check` and push that raised it before.
 
 ## Alternatives considered
