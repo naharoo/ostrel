@@ -14,10 +14,22 @@ use crate::scripts::ScriptName;
 /// Reads a script's reply, an array, field by field. Every field that is missing or of another shape than
 /// expected fails as [`RedisBackendError::UnexpectedReply`] naming the script: the adapter and its scripts
 /// disagree, so nothing about the transition is known.
-#[derive(Debug)]
+///
+/// Its `Debug` names the script and counts the fields left and shows no value, because a field may be the user
+/// token a call forwards.
 pub(crate) struct Fields {
     script: ScriptName,
     values: VecDeque<Value>,
+}
+
+impl std::fmt::Debug for Fields {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Fields")
+            .field("script", &self.script)
+            .field("remaining", &self.values.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Fields {
