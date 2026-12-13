@@ -167,7 +167,20 @@ fn fields_left_over_are_unexpected() {
 fn an_unknown_tag_is_unexpected() {
     let error = fields(Vec::new()).unknown_tag("surprise");
 
-    assert_unexpected(&error, "a known reply tag", "bulk-string(<8 bytes>)");
+    assert_unexpected(&error, "a known reply tag", "\"surprise\"");
+}
+
+#[test]
+fn a_tag_too_long_to_be_one_is_described_by_its_length() {
+    let long = "x".repeat(MAX_SHOWN_WORD + 1);
+
+    let error = fields(Vec::new()).unknown_tag(&long);
+
+    assert_unexpected(
+        &error,
+        "a known reply tag",
+        &format!("bulk-string(<{} bytes>)", long.len()),
+    );
 }
 
 #[test]
@@ -334,4 +347,54 @@ fn printing_the_nested_fields_of_a_reply_shows_no_value_of_them() {
     let nested = reply.nested().unwrap();
 
     assert!(!format!("{nested:?}").contains("a-forwarded-user-token"));
+}
+
+#[test]
+fn a_word_the_script_writes_is_shown_so_that_fields_of_one_length_are_told_apart() {
+    for word in [
+        "PAUSED",
+        "QUEUED",
+        "FAILED",
+        "acme.orders.v1.Orders/Create",
+        "",
+    ] {
+        let error = fields(Vec::new()).unexpected_word("a call state", word);
+
+        assert_unexpected(&error, "a call state", &format!("{word:?}"));
+    }
+}
+
+#[test]
+fn a_word_is_shown_up_to_the_limit_and_described_by_its_length_beyond_it() {
+    let at_the_limit = "w".repeat(MAX_SHOWN_WORD);
+    let over_it = "w".repeat(MAX_SHOWN_WORD + 1);
+
+    let shown = fields(Vec::new()).unexpected_word("a word", &at_the_limit);
+    let described = fields(Vec::new()).unexpected_word("a word", &over_it);
+
+    assert_unexpected(&shown, "a word", &format!("{at_the_limit:?}"));
+    assert_unexpected(
+        &described,
+        "a word",
+        &format!("bulk-string(<{} bytes>)", over_it.len()),
+    );
+}
+
+#[test]
+fn text_that_is_no_word_is_described_by_its_length() {
+    for text in [
+        "two words",
+        "line\nbreak",
+        "tab\tbed",
+        "escape\u{1b}[31m",
+        "naïve",
+    ] {
+        let error = fields(Vec::new()).unexpected_word("a call state", text);
+
+        assert_unexpected(
+            &error,
+            "a call state",
+            &format!("bulk-string(<{} bytes>)", text.len()),
+        );
+    }
 }

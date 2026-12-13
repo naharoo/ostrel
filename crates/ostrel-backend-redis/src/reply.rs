@@ -168,6 +168,12 @@ impl Fields {
         )
     }
 
+    /// The error for a field that holds a word of the script's own vocabulary (a state, a flag, a kind): see
+    /// [`unexpected`](Self::unexpected), which this is for a field no token can be read from.
+    pub(crate) fn unexpected_word(&self, expected: &'static str, word: &str) -> BackendError {
+        self.unexpected(expected, &Value::BulkString(word.as_bytes().to_vec()))
+    }
+
     fn next(&mut self, expected: &'static str) -> Result<Value> {
         self.values
             .pop_front()
@@ -179,6 +185,9 @@ impl Fields {
         unexpected(self.script, expected, found)
     }
 }
+
+/// The most bytes of a word a mismatch shows.
+const MAX_SHOWN_WORD: usize = 64;
 
 fn unexpected(script: ScriptName, expected: &'static str, found: &Value) -> BackendError {
     RedisBackendError::UnexpectedReply {
