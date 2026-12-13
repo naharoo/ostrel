@@ -126,8 +126,82 @@ fn a_key_the_message_does_not_have_is_refused_and_every_such_key_is_listed_with_
     );
 }
 
+fn any_descriptor() -> MessageDescriptor {
+    prost_reflect::DescriptorPool::global()
+        .get_message_by_name("google.protobuf.Any")
+        .expect("the global pool holds the well-known types")
+}
+
+const ANY_WITH_A_STRANGER: &[u8] =
+    br#"{"@type":"type.googleapis.com/google.protobuf.Duration","value":"1s","bogus":1}"#;
+
 #[test]
-fn an_unknown_key_in_a_map_value_message_is_listed() {
+fn an_enum_name_the_message_does_not_have_is_refused_naming_it_where_the_policy_rejects() {
+    for policy in [JsonUnknownFields::Reject, JsonUnknownFields::Unspecified] {
+        let error =
+            json_to_protobuf(&descriptor("Scalars"), br#"{"level":"URGNET"}"#, policy).unwrap_err();
+
+        assert!(
+            matches!(&error, TranscodeError::Invalid(detail) if detail.contains("unrecognized enum value 'URGNET'")),
+            "{policy:?} gave {error:?}"
+        );
+    }
+}
+
+#[test]
+fn an_enum_name_the_message_does_not_have_leaves_the_field_at_its_default_where_the_policy_ignores_it()
+ {
+    let misspelt = json_to_protobuf(
+        &descriptor("Scalars"),
+        br#"{"level":"URGNET","flag":true}"#,
+        JsonUnknownFields::Ignore,
+    )
+    .unwrap();
+    let absent = json_to_protobuf(
+        &descriptor("Scalars"),
+        br#"{"flag":true}"#,
+        JsonUnknownFields::Ignore,
+    )
+    .unwrap();
+
+    assert_eq!(misspelt, absent);
+}
+
+#[test]
+fn an_unknown_member_of_a_well_known_type_is_refused_where_the_policy_rejects() {
+    let error = json_to_protobuf(
+        &any_descriptor(),
+        ANY_WITH_A_STRANGER,
+        JsonUnknownFields::Reject,
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(&error, TranscodeError::Invalid(detail) if detail.contains("unrecognized field name 'bogus'")),
+        "gave {error:?}"
+    );
+}
+
+#[test]
+fn an_unknown_member_of_a_well_known_type_is_dropped_where_the_policy_ignores_it() {
+    let with = json_to_protobuf(
+        &any_descriptor(),
+        ANY_WITH_A_STRANGER,
+        JsonUnknownFields::Ignore,
+    )
+    .unwrap();
+    let without = json_to_protobuf(
+        &any_descriptor(),
+        br#"{"@type":"type.googleapis.com/google.protobuf.Duration","value":"1s"}"#,
+        JsonUnknownFields::Ignore,
+    )
+    .unwrap();
+
+    assert_eq!(with, without);
+}
+
+#[test]
+fn the_keys_of_a_scalar_map_are_not_unknown_keys() {
     let error = json_to_protobuf(
         &descriptor("Tagged"),
         br#"{"tag":"t","labels":{"a":"b"},"mystery":1}"#,
