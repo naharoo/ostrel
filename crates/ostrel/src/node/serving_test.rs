@@ -1817,7 +1817,7 @@ async fn a_plaintext_connection_that_sends_nothing_gives_its_place_back_at_the_f
     until_a_keepalive_waits(clock, 1).await;
     is_refused(node.address).await;
 
-    frees_the_place_at(clock, &node, FIRST_REQUEST_BOUND).await;
+    frees_the_place_at(clock, &node, Duration::from_secs(30)).await;
 
     assert!(ends_without_an_answer(&mut silent).await.is_empty());
     let mut next = TcpStream::connect(node.address).await.expect("connects");
@@ -1838,7 +1838,7 @@ async fn an_http1_connection_that_sends_no_complete_header_gives_its_place_back_
         .expect("a part of the request is sent");
     until_a_keepalive_waits(clock, 1).await;
 
-    frees_the_place_at(clock, &node, FIRST_REQUEST_BOUND).await;
+    frees_the_place_at(clock, &node, Duration::from_secs(30)).await;
 
     assert!(ends_without_an_answer(&mut slow).await.is_empty());
     node.finish().await;
@@ -1869,7 +1869,7 @@ async fn a_tls_client_that_completed_the_handshake_and_sends_nothing_gives_its_p
         .expect("the node, past its handshake, sends its settings");
     until_a_keepalive_waits(clock, 1).await;
 
-    frees_the_place_at(clock, &node, FIRST_REQUEST_BOUND).await;
+    frees_the_place_at(clock, &node, Duration::from_secs(30)).await;
 
     drop(tls);
     node.finish().await;
@@ -1886,7 +1886,7 @@ async fn a_tcp_client_that_never_starts_the_tls_handshake_gives_its_place_back_a
     until_a_keepalive_waits(clock, 1).await;
     is_refused(node.address).await;
 
-    frees_the_place_at(clock, &node, TLS_HANDSHAKE_BOUND).await;
+    frees_the_place_at(clock, &node, Duration::from_secs(10)).await;
 
     assert!(ends_without_an_answer(&mut silent).await.is_empty());
     let tcp = TcpStream::connect(node.address).await.expect("connects");
@@ -1909,7 +1909,7 @@ async fn a_connection_that_sent_a_request_keeps_its_place_however_far_the_clock_
     assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
 
     clock
-        .advance(FIRST_REQUEST_BOUND * 2)
+        .advance(Duration::from_secs(60))
         .expect("the clock moves");
 
     assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
@@ -1938,7 +1938,7 @@ async fn a_flood_of_refused_connections_is_logged_once_and_then_counted_each_int
     assert!(text.contains("refused=1"), "{text}");
 
     clock
-        .advance(REFUSAL_LOG_INTERVAL)
+        .advance(Duration::from_secs(10))
         .expect("the clock moves");
     is_refused(node.address).await;
 
