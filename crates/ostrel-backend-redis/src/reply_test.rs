@@ -82,7 +82,7 @@ fn an_integer_where_text_belongs_is_unexpected() {
 fn text_where_an_integer_belongs_is_unexpected() {
     let error = fields(vec![text("3")]).int().unwrap_err();
 
-    assert_unexpected(&error, "an integer", "bulk-string('\"3\"')");
+    assert_unexpected(&error, "an integer", "bulk-string(<1 bytes>)");
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn text_must_be_utf8() {
         .text()
         .unwrap_err();
 
-    assert_unexpected(&error, "UTF-8 text", "binary-data([255])");
+    assert_unexpected(&error, "UTF-8 text", "bulk-string(<1 bytes>)");
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn text_that_does_not_parse_is_unexpected() {
     assert_unexpected(
         &error,
         "ostrel_proto::identifiers::group::GroupName",
-        "bulk-string('\"Blue!\"')",
+        "bulk-string(<5 bytes>)",
     );
 }
 
@@ -153,21 +153,21 @@ fn reads_nested_arrays_as_rows() {
 fn a_row_that_is_not_an_array_is_unexpected() {
     let error = fields(vec![text("blue")]).rows().unwrap_err();
 
-    assert_unexpected(&error, "an array", "bulk-string('\"blue\"')");
+    assert_unexpected(&error, "an array", "bulk-string(<4 bytes>)");
 }
 
 #[test]
 fn fields_left_over_are_unexpected() {
     let error = fields(vec![text("extra")]).finish().unwrap_err();
 
-    assert_unexpected(&error, "no more fields", "bulk-string('\"extra\"')");
+    assert_unexpected(&error, "no more fields", "bulk-string(<5 bytes>)");
 }
 
 #[test]
 fn an_unknown_tag_is_unexpected() {
     let error = fields(Vec::new()).unknown_tag("surprise");
 
-    assert_unexpected(&error, "a known reply tag", "bulk-string('\"surprise\"')");
+    assert_unexpected(&error, "a known reply tag", "bulk-string(<8 bytes>)");
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn a_stored_call_record_that_does_not_decode_is_unexpected() {
     assert_unexpected(
         &error,
         "an encoded ostrel.internal.v1.CallRecordInit",
-        "binary-data([255])",
+        "bulk-string(<1 bytes>)",
     );
 }
 
@@ -233,16 +233,19 @@ fn a_forwarded_token_is_read_whole_and_empty_text_is_none() {
 
 #[test]
 fn a_forwarded_token_that_is_not_text_is_reported_without_its_value() {
-    for found in [
-        Value::Int(7),
-        Value::Array(vec![text("eyJ.the-secret-payload.signature")]),
-        Value::Nil,
+    for (found, described) in [
+        (Value::Int(7), "int(7)"),
+        (
+            Value::Array(vec![text("eyJ.the-secret-payload.signature")]),
+            "array(<1 items>)",
+        ),
+        (Value::Nil, "nil"),
     ] {
         let mut reply = fields(vec![found]);
 
         let error = reply.forwarded_token().unwrap_err();
 
-        assert_unexpected(&error, "a forwarded token", "simple-string(\"<redacted>\")");
+        assert_unexpected(&error, "a forwarded token", described);
         assert!(!error.to_string().contains("secret"), "{error}");
     }
 }

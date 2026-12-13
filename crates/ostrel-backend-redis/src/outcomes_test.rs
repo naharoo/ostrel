@@ -505,12 +505,12 @@ fn an_unreadable_outcome_is_unexpected() {
         (
             vec![text("LATE"), text("NO"), Value::Int(0), text("")],
             "an outcome code",
-            "bulk-string('\"LATE\"')",
+            "bulk-string(<4 bytes>)",
         ),
         (
             vec![text("CANCELLED"), text("MAYBE"), Value::Int(0), text("")],
             "an execution",
-            "bulk-string('\"MAYBE\"')",
+            "bulk-string(<5 bytes>)",
         ),
         (
             vec![
@@ -520,7 +520,7 @@ fn an_unreadable_outcome_is_unexpected() {
                 Value::BulkString(vec![0xff]),
             ],
             "encoded outcome details",
-            "binary-data([255])",
+            "bulk-string(<1 bytes>)",
         ),
         (
             vec![
@@ -531,7 +531,7 @@ fn an_unreadable_outcome_is_unexpected() {
                 text(""),
             ],
             "no more fields",
-            "bulk-string('\"\"')",
+            "bulk-string(<0 bytes>)",
         ),
     ];
 

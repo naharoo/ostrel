@@ -304,7 +304,7 @@ fn a_finished_call_without_an_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "cancel",
             expected: "the outcome of a finished call",
-            found: "array([])".to_owned(),
+            found: "array(<0 items>)".to_owned(),
         }
     );
 }
@@ -318,7 +318,7 @@ fn an_unknown_cancel_reply_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "cancel",
             expected: "a known reply tag",
-            found: "bulk-string('\"ignored\"')".to_owned(),
+            found: "bulk-string(<7 bytes>)".to_owned(),
         }
     );
 }

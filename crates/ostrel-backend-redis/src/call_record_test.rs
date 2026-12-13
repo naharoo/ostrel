@@ -317,7 +317,7 @@ fn a_branch_row_whose_queued_group_is_not_a_group_name_is_unexpected() {
     assert_unexpected(
         &error,
         "ostrel_proto::identifiers::group::GroupName",
-        "bulk-string('\"Not A Group\"')",
+        "bulk-string(<11 bytes>)",
     );
 }
 
@@ -428,7 +428,7 @@ fn an_unknown_call_state_is_unexpected() {
     ))
     .unwrap_err();
 
-    assert_unexpected(&error, "a call state", "bulk-string('\"PAUSED\"')");
+    assert_unexpected(&error, "a call state", "bulk-string(<6 bytes>)");
 }
 
 #[test]
@@ -438,7 +438,7 @@ fn an_unknown_outcome_code_or_execution_is_unexpected() {
         (
             Value::Array(vec![text("LATE"), text("NO"), Value::Int(0), text("")]),
             "an outcome code",
-            "bulk-string('\"LATE\"')",
+            "bulk-string(<4 bytes>)",
         ),
         (
             Value::Array(vec![
@@ -448,7 +448,7 @@ fn an_unknown_outcome_code_or_execution_is_unexpected() {
                 text(""),
             ]),
             "an execution",
-            "bulk-string('\"MAYBE\"')",
+            "bulk-string(<5 bytes>)",
         ),
     ];
 
@@ -484,7 +484,7 @@ fn a_stored_record_that_does_not_decode_is_unexpected() {
     assert_unexpected(
         &error,
         "an encoded ostrel.internal.v1.CallRecordInit",
-        "binary-data([255])",
+        "bulk-string(<1 bytes>)",
     );
 }
 
@@ -513,7 +513,7 @@ fn a_session_id_that_is_empty_is_unexpected() {
     ))
     .unwrap_err();
 
-    assert_unexpected(&error, "a session id", "bulk-string('\"\"')");
+    assert_unexpected(&error, "a session id", "bulk-string(<0 bytes>)");
 }
 
 #[test]
@@ -539,7 +539,7 @@ fn an_attempt_number_of_zero_is_unexpected() {
 fn an_unknown_call_reply_is_unexpected() {
     let error = stored_call(Value::Array(vec![text("gone")])).unwrap_err();
 
-    assert_unexpected(&error, "a known reply tag", "bulk-string('\"gone\"')");
+    assert_unexpected(&error, "a known reply tag", "bulk-string(<4 bytes>)");
 }
 
 #[test]
@@ -761,7 +761,7 @@ fn an_unreadable_progress_report_or_stop_or_end_is_unexpected() {
         (
             with_progress,
             "an encoded ostrel.gateway.v1.Progress",
-            "binary-data([255])",
+            "bulk-string(<1 bytes>)",
         ),
         (with_end, "no more fields", "int(2)"),
         (with_cancel, "a backend time", "int(-1)"),
@@ -1075,7 +1075,7 @@ fn reads_the_decided_outcome_with_the_result_of_each_branch() {
 #[test]
 fn a_span_id_that_is_not_one_is_unexpected_on_a_call_and_on_an_attempt() {
     let record = sample_call().record;
-    let found = "bulk-string('\"zz\"')";
+    let found = "bulk-string(<2 bytes>)";
 
     let Value::Array(mut fields) = call_reply(
         &record,

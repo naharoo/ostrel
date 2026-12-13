@@ -96,7 +96,7 @@ fn an_unknown_heartbeat_outcome_is_unexpected() {
         Some(&RedisBackendError::UnexpectedReply {
             script: "node_heartbeat",
             expected: "a known reply tag",
-            found: "bulk-string('\"maybe\"')".to_owned(),
+            found: "bulk-string(<5 bytes>)".to_owned(),
         })
     );
 }
@@ -141,7 +141,7 @@ fn a_node_row_with_extra_fields_is_unexpected() {
         Some(&RedisBackendError::UnexpectedReply {
             script: "nodes",
             expected: "no more fields",
-            found: "bulk-string('\"extra\"')".to_owned(),
+            found: "bulk-string(<5 bytes>)".to_owned(),
         })
     );
 }
@@ -158,7 +158,7 @@ fn a_node_list_that_is_not_a_list_of_rows_is_unexpected() {
         Some(&RedisBackendError::UnexpectedReply {
             script: "nodes",
             expected: "an array",
-            found: format!("bulk-string('\"{FIRST}\"')"),
+            found: format!("bulk-string(<{} bytes>)", FIRST.len()),
         })
     );
 }

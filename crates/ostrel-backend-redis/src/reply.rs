@@ -78,20 +78,17 @@ impl Fields {
         })
     }
 
-    /// The span id's 16 hex digits.
     /// The forwarded token of a call, which a script sends as empty text for none. A field that is not text is
-    /// reported without its value, which may be the token.
+    /// reported by its kind and size, as every mismatch is: the value may be the token.
     pub(crate) fn forwarded_token(&mut self) -> Result<Option<ForwardedToken>> {
-        let Value::BulkString(token) = self.next("a forwarded token")? else {
-            return Err(unexpected(
-                self.script,
-                "a forwarded token",
-                &Value::SimpleString("<redacted>".to_owned()),
-            ));
+        let value = self.next("a forwarded token")?;
+        let Value::BulkString(token) = value else {
+            return Err(self.unexpected("a forwarded token", &value));
         };
         Ok((!token.is_empty()).then(|| ForwardedToken::new(token.into())))
     }
 
+    /// The span id's 16 hex digits.
     pub(crate) fn span_id(&mut self) -> Result<SpanId> {
         let text = self.text()?;
         text.parse().map_err(|_unparsable| {
@@ -187,9 +184,37 @@ fn unexpected(script: ScriptName, expected: &'static str, found: &Value) -> Back
     RedisBackendError::UnexpectedReply {
         script: script.as_str(),
         expected,
-        found: format!("{found:?}"),
+        found: described(found),
     }
     .into()
+}
+
+/// What a mismatched reply value is, which never includes its contents: a field of a reply may be the user token
+/// of a call, and the error that names a mismatch reaches logs and callers. A string is its length, an array its
+/// size, a number a number.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`Value` is non-exhaustive: a kind a later version of the client adds is named as another kind, never printed"
+)]
+fn described(value: &Value) -> String {
+    match value {
+        Value::Nil => "nil".to_owned(),
+        Value::Int(number) => format!("int({number})"),
+        Value::Okay => "ok".to_owned(),
+        Value::BulkString(bytes) => format!("bulk-string(<{} bytes>)", bytes.len()),
+        Value::SimpleString(text) => format!("simple-string(<{} bytes>)", text.len()),
+        Value::Array(items) => format!("array(<{} items>)", items.len()),
+        Value::Set(items) => format!("set(<{} items>)", items.len()),
+        Value::Map(pairs) => format!("map(<{} pairs>)", pairs.len()),
+        Value::Attribute { .. } => "attribute".to_owned(),
+        Value::Double(_) => "double".to_owned(),
+        Value::Boolean(flag) => format!("boolean({flag})"),
+        Value::VerbatimString { text, .. } => format!("verbatim-string(<{} bytes>)", text.len()),
+        Value::BigNumber(_) => "big-number".to_owned(),
+        Value::Push { .. } => "push".to_owned(),
+        Value::ServerError(_) => "server-error".to_owned(),
+        _ => "a value of another kind".to_owned(),
+    }
 }
 
 #[cfg(test)]

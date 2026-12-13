@@ -476,12 +476,12 @@ fn a_stored_record_that_does_not_describe_a_deliverable_call_is_unexpected() {
         (
             undecodable,
             "an encoded ostrel.internal.v1.CallRecordInit",
-            "binary-data([255])".to_owned(),
+            "bulk-string(<1 bytes>)".to_owned(),
         ),
         (
             with_record(|record| "not an op".clone_into(&mut record.op_id)),
             "an op id",
-            "bulk-string('\"not an op\"')".to_owned(),
+            "bulk-string(<9 bytes>)".to_owned(),
         ),
         (
             with_record(|record| record.revision = 0),
@@ -518,7 +518,7 @@ fn an_unknown_claim_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "claim",
             expected: "a known reply tag",
-            found: "bulk-string('\"throttled\"')".to_owned(),
+            found: "bulk-string(<9 bytes>)".to_owned(),
         }
     );
 }
@@ -556,7 +556,7 @@ fn a_claimed_row_whose_span_id_is_not_a_span_id_is_unexpected() {
             &RedisBackendError::UnexpectedReply {
                 script: "claim",
                 expected: "a span id",
-                found: format!("bulk-string('\"{bad}\"')"),
+                found: format!("bulk-string(<{} bytes>)", bad.len()),
             },
             "{bad}"
         );

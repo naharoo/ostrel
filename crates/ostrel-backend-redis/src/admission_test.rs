@@ -854,7 +854,7 @@ fn an_admitted_call_whose_stored_record_does_not_decode_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "admit",
             expected: "an encoded ostrel.internal.v1.CallRecordInit",
-            found: "binary-data([255])".to_owned(),
+            found: "bulk-string(<1 bytes>)".to_owned(),
         }
     );
 }
@@ -886,7 +886,7 @@ fn an_unknown_admit_outcome_is_unexpected() {
         &RedisBackendError::UnexpectedReply {
             script: "admit",
             expected: "a known reply tag",
-            found: "bulk-string('\"vanished\"')".to_owned(),
+            found: "bulk-string(<8 bytes>)".to_owned(),
         }
     );
 }
