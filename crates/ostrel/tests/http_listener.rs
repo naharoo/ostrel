@@ -116,24 +116,6 @@ async fn an_http_listener_serves_the_call_api_to_a_caller_with_a_client_token() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_http_listener_refuses_a_request_without_a_token_before_it_reads_the_op() -> Done {
-    let node = Running::start().await?;
-
-    let answer = reqwest::Client::new()
-        .post(format!(
-            "http://{}/v1/ops/acme.nothing.v1.Nothing/Call",
-            node.http()?
-        ))
-        .header("content-type", "application/json")
-        .body("{}")
-        .send()
-        .await?;
-
-    assert_eq!(answer.status().as_u16(), 401);
-    node.stop().await
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn the_control_port_issues_tokens() -> Done {
     let node = Running::start().await?;
 

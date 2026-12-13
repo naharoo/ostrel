@@ -7,8 +7,8 @@ pub mod draws;
 pub mod edge_waits;
 pub mod embedding;
 pub mod housekeeping;
+mod http_edge;
 mod key_sets;
-pub mod listeners;
 pub mod metered_backend;
 pub mod ops_port;
 pub mod readiness;
@@ -28,7 +28,9 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
 use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
-use ostrel_config::{BackendKind, ClientAuthConfig, ClusterConfig, ListenerConfig, SecretSource};
+use ostrel_config::{
+    BackendKind, Cidr, ClientAuthConfig, ClusterConfig, ListenerConfig, ListenerKind, SecretSource,
+};
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::attachments::Attachments;
@@ -60,8 +62,8 @@ use self::drain::{DrainOf, Housekeeping, Stopper, StreamsEnd, Switch, drain};
 use self::draws::Draws;
 use self::edge_waits::edge_waits;
 use self::embedding::Port;
+use self::http_edge::{HttpParts, http_routes};
 use self::key_sets::warmed_key_sets;
-use self::listeners::{ListenerUnsupported, servable};
 use self::metered_backend::MeteredBackend;
 use self::readiness::{Readiness, ReadinessCheck};
 use self::serving::{
@@ -87,8 +89,6 @@ pub enum StartupAbort {
     #[error("{0}")]
     Config(#[from] ConfigProblems),
     #[error("{0}")]
-    Listeners(Listeners),
-    #[error("{0}")]
     Tls(#[from] TlsProblems),
     #[error("{0}")]
     ClientAuth(#[from] ClientAuthUnavailable),
@@ -111,22 +111,6 @@ pub enum StartupAbort {
     #[error("the dev banner cannot be written, so the node does not start: {0}")]
     Banner(std::io::Error),
 }
-
-/// Every Listener of the config this release cannot serve.
-#[derive(Debug)]
-pub struct Listeners(Vec<ListenerUnsupported>);
-
-impl std::fmt::Display for Listeners {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut refusals = self.0.iter();
-        if let Some(first) = refusals.next() {
-            write!(f, "{first}")?;
-        }
-        refusals.try_for_each(|refusal| write!(f, "\n{refusal}"))
-    }
-}
-
-impl std::error::Error for Listeners {}
 
 /// Runs the node the config file names until `shutdown` resolves, then drains it.
 pub async fn serve(
@@ -229,11 +213,7 @@ async fn starting(
         &users,
     ));
     let config = checked.config;
-    let served_listeners: Vec<ListenerConfig> = servable(&config.listeners)
-        .map_err(|unsupported| StartupAbort::Listeners(Listeners(unsupported)))?
-        .into_iter()
-        .cloned()
-        .collect();
+    let served_listeners: Vec<ListenerConfig> = config.listeners.clone();
     let tls_acceptors = tls::acceptors(&served_listeners)?;
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
 
@@ -376,6 +356,12 @@ async fn starting(
             Arc::new(control_auth),
             wall_clock(clock),
         );
+        let admin_api = match (&client, config.auth.client.as_ref()) {
+            (Some(client), Some(client_config)) => {
+                admin_api.merge(oauth_routes(client, clock, client_config, Vec::new()))
+            }
+            _ => admin_api,
+        };
         Some((control_listener, admin_api))
     } else {
         tracing::warn!(
@@ -470,31 +456,49 @@ async fn starting(
             let bound_listener = start
                 .bind(Port::Listener(&listener.name), &listener.bind)
                 .await?;
-            let service = GatewayService {
-                calls: calls.clone(),
-                responders: responders.clone(),
-                authentication: CallerAuthentication::new(
-                    listener.clone(),
-                    caller_auth.clone(),
-                    wall_clock(clock),
+            let routes = match listener.kind {
+                ListenerKind::Grpc => grpc_routes(GatewayService {
+                    calls: calls.clone(),
+                    responders: responders.clone(),
+                    authentication: CallerAuthentication::new(
+                        listener.clone(),
+                        caller_auth.clone(),
+                        wall_clock(clock),
+                    ),
+                    drain: streams.signal(),
+                    sdks: sdks.clone(),
+                    node_id,
+                    keepalive_interval: config.housekeeping.invoke_keepalive_interval.as_duration(),
+                    claim_interval: config.housekeeping.poll_interval.as_duration(),
+                    stops: stops.clone(),
+                    waits: edge_waits(clock),
+                    logged_user_attributes: config.observability.log_user_attributes.clone(),
+                }),
+                ListenerKind::Http => http_routes(
+                    listener,
+                    HttpParts {
+                        calls: calls.clone(),
+                        caller_auth: caller_auth.clone(),
+                        backend,
+                        latest,
+                        clock,
+                        node_id,
+                        config: &config,
+                    },
                 ),
-                drain: streams.signal(),
-                sdks: sdks.clone(),
-                node_id,
-                keepalive_interval: config.housekeeping.invoke_keepalive_interval.as_duration(),
-                claim_interval: config.housekeeping.poll_interval.as_duration(),
-                stops: stops.clone(),
-                waits: edge_waits(clock),
-                logged_user_attributes: config.observability.log_user_attributes.clone(),
+            };
+            let routes = match config.auth.client.as_ref().filter(|_| listener.serves_oauth()) {
+                Some(client_config) => routes.merge(oauth_routes(
+                    client,
+                    clock,
+                    client_config,
+                    listener.trusted_proxies.clone(),
+                )),
+                None => routes,
             };
             data_ports.push((
                 bound_listener,
-                data_listener(
-                    listener,
-                    service,
-                    (client, clock),
-                    config.auth.client.as_ref(),
-                ),
+                routes,
                 Transport::of_listener(listener, tls),
             ));
         }
@@ -740,28 +744,29 @@ async fn single_replica_warning(
     }
 }
 
-/// The routes one gRPC Listener serves: the Gateway service, and the OAuth endpoints where the Listener
-/// serves them. The Gateway service is a `tower` service rather than a route, so it answers every path the
-/// OAuth routes do not.
-fn data_listener(
-    listener: &ListenerConfig,
-    service: GatewayService,
-    (client, clock): (&ClientAuthentication, &'static NodeClock),
-    client_config: Option<&ClientAuthConfig>,
+/// The routes of one gRPC Listener: the Gateway service, a `tower` service rather than a route, so it answers
+/// every path the OAuth routes do not.
+fn grpc_routes(service: GatewayService) -> Router {
+    Router::new().fallback_service(server(service))
+}
+
+/// The OAuth routes of a port, on the token endpoint limits every port of the node shares: a second set per
+/// port would double what one source may spend against the token endpoint. Token time and the time the
+/// limits are decided at both come from the node's clock. `trusted_proxies` are the proxies whose
+/// `X-Forwarded-For` names the client; the control port trusts none.
+fn oauth_routes(
+    client: &ClientAuthentication,
+    clock: &'static NodeClock,
+    client_config: &ClientAuthConfig,
+    trusted_proxies: Vec<Cidr>,
 ) -> Router {
-    let gateway = Router::new().fallback_service(server(service));
-    let Some(client_config) = client_config.filter(|_| listener.serves_oauth()) else {
-        return gateway;
-    };
-    gateway.merge(
-        OAuthRoutes::new(
-            Arc::clone(&client.auth),
-            Arc::clone(&client.limits),
-            &AuthorizationServerMetadata::from_config(client_config),
-            TrustedProxies::new(listener.trusted_proxies.clone()),
-            wall_clock(clock),
-        )
-        .limited_at(steady_clock(clock))
-        .into_router(),
+    OAuthRoutes::new(
+        Arc::clone(&client.auth),
+        Arc::clone(&client.limits),
+        &AuthorizationServerMetadata::from_config(client_config),
+        TrustedProxies::new(trusted_proxies),
+        wall_clock(clock),
     )
+    .limited_at(steady_clock(clock))
+    .into_router()
 }

@@ -11,7 +11,7 @@ use ostrel_config::{
 use crate::cli::DEFAULT_CONFIG_PATH;
 use crate::config_check::{self, ConfigProblems};
 
-/// The config a dev node runs on when it is given none: one gRPC Listener, the control port and the ops port,
+/// The config a dev node runs on when it is given none: one gRPC Listener, one `http` Listener, the control port and the ops port,
 /// on the loopback ports the deployment defaults name.
 const BUILT_IN: &str = "\
 cluster:
@@ -22,6 +22,10 @@ listeners:
   - name: dev
     kind: grpc
     bind: 127.0.0.1:7700
+  - name: dev-http
+    kind: http
+    bind: 127.0.0.1:7710
+    serve_oauth: true
 control:
   bind: 127.0.0.1:7790
 ops:

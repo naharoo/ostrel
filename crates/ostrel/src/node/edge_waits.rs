@@ -9,6 +9,7 @@ use ostrel_core::armed_waits::{
 };
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::waits::{Wait, Waits};
+use ostrel_edge_http::http_calls::HttpWaits;
 use ostrel_proto::identifiers::Ts;
 
 /// One wait per loop of the gateway. Each loop instance (a call stream, a Session) asks its wait for one of its
@@ -16,6 +17,14 @@ use ostrel_proto::identifiers::Ts;
 /// manual clock on that instance being asleep.
 pub fn edge_waits(clock: &'static NodeClock) -> Waits {
     edge_waits_on(clock, ANNOUNCES_INSTANCES)
+}
+
+/// The waits of the HTTP edge's call answers, on the node's clock and announcing nothing.
+pub fn http_waits(clock: &'static NodeClock) -> HttpWaits {
+    HttpWaits {
+        poll: on_the_clock(clock, None),
+        hold: on_the_clock(clock, None),
+    }
 }
 
 /// The waits of `edge_waits`, whose instances are named, and whose open watches are marked, only where

@@ -612,45 +612,6 @@ async fn a_node_whose_second_data_listener_cannot_bind_served_on_none_of_its_con
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_refuses_to_start_on_a_listener_this_release_cannot_serve() -> Ok {
-    let with_http = "\
-cluster:
-  name: test-cluster
-backend:
-  kind: memory
-listeners:
-  - name: public
-    kind: http
-    bind: 127.0.0.1:0
-    require_client_auth: false
-auth:
-  user:
-    issuers:
-      - name: corp
-        issuer: https://idp.acme.com
-        audiences: [ostrel-api]
-";
-    let path = config_file("serving-http-listener", with_http)?;
-    let cli = cli(&path)?;
-    let secrets = secrets();
-
-    let aborted = Box::pin(serve(&cli, &secrets, std::future::pending())).await;
-
-    assert!(
-        matches!(aborted, Err(StartupAbort::Listeners(_))),
-        "an http listener has no edge to serve it"
-    );
-    assert_eq!(
-        aborted.err().map(|abort| abort.to_string()),
-        Some(
-            "listener `public`: an http listener needs the HTTP+SSE edge, which this release does not serve"
-                .to_owned()
-        )
-    );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_node_refuses_to_start_on_a_config_whose_client_auth_listener_has_no_auth_client_section()
 -> Ok {
     let without_client_auth = "\
