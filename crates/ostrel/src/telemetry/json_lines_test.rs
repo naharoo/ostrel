@@ -146,3 +146,74 @@ fn a_field_that_only_looks_like_a_secret_keeps_its_value() {
     assert_eq!(line["payload_bytes"], 12);
     assert_eq!(line["monkey"], "m");
 }
+
+fn line_of_a_call_whose_user_holds(attributes: &Value) -> Value {
+    let lines = lines_of(|| {
+        let call = tracing::info_span!("call", call_id = "c_1", user_attributes = %attributes);
+        call.in_scope(|| tracing::info!("inside"));
+    });
+    lines.into_iter().next().expect("a line")
+}
+
+#[test]
+fn a_user_attribute_whose_name_is_never_logged_is_written_without_its_value() {
+    let line = line_of_a_call_whose_user_holds(&json!({
+        "access_token": "eyJ-secret-value",
+        "client_secret": "s3cret",
+        "email": "alice@acme.example",
+    }));
+
+    assert_eq!(line["user.access_token"], "[redacted]");
+    assert_eq!(line["user.client_secret"], "[redacted]");
+    assert_eq!(line["user.email"], "alice@acme.example");
+    let text = line.to_string();
+    assert!(!text.contains("eyJ-secret-value"), "{text}");
+    assert!(!text.contains("s3cret"), "{text}");
+}
+
+#[test]
+fn a_text_attribute_of_a_user_is_cut_to_the_limit_of_a_value_a_token_chose() {
+    let limit = ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS;
+    let at_the_limit = "x".repeat(limit);
+    let over_it = "y".repeat(limit + 1);
+
+    let line = line_of_a_call_whose_user_holds(&json!({
+        "at_limit": at_the_limit,
+        "over": over_it,
+        "wide": "é".repeat(limit + 3),
+    }));
+
+    assert_eq!(line["user.at_limit"], json!(at_the_limit));
+    assert_eq!(line["user.over"], json!(format!("{}…", "y".repeat(limit))));
+    assert_eq!(line["user.wide"], json!(format!("{}…", "é".repeat(limit))));
+}
+
+#[test]
+fn a_list_attribute_of_a_user_is_cut_in_its_entries_and_in_their_number() {
+    let limit = ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS;
+    let long = "z".repeat(limit + 1);
+    let cut_long = format!("{}…", "z".repeat(limit));
+    let exactly: Vec<String> = (0..MAX_LOGGED_LIST_ENTRIES).map(|n| format!("t{n}")).collect();
+    let mut one_more = exactly.clone();
+    one_more.push("last".to_owned());
+
+    let line = line_of_a_call_whose_user_holds(&json!({
+        "exactly": exactly,
+        "one_more": one_more,
+        "long_entries": [long],
+    }));
+
+    assert_eq!(line["user.exactly"], json!(exactly));
+    let mut expected = exactly.clone();
+    expected.push("…".to_owned());
+    assert_eq!(line["user.one_more"], json!(expected));
+    assert_eq!(line["user.long_entries"], json!([cut_long]));
+}
+
+#[test]
+fn a_boolean_and_an_integer_attribute_of_a_user_are_written_as_they_are() {
+    let line = line_of_a_call_whose_user_holds(&json!({ "admin": true, "level": 7 }));
+
+    assert_eq!(line["user.admin"], json!(true));
+    assert_eq!(line["user.level"], json!(7));
+}

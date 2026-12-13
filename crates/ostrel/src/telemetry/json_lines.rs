@@ -27,6 +27,9 @@ const MSG: &str = "msg";
 const NODE_ID: &str = "node_id";
 const RESERVED: [&str; 5] = [TS, LEVEL, TARGET, MSG, NODE_ID];
 
+/// The most entries of a list attribute of a user that a line shows.
+const MAX_LOGGED_LIST_ENTRIES: usize = 16;
+
 /// The field the `tracing` macros give an event's message.
 const MESSAGE: &str = "message";
 

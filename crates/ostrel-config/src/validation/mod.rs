@@ -83,6 +83,10 @@ pub enum ViolationKind {
     NotLowercase,
     #[error("must be an absolute http:// or https:// URL")]
     InvalidUrl,
+    #[error(
+        "names a value that is never logged: a name ending in payload, token, secret, password, authorization, bearer, credentials, api_key or private_key"
+    )]
+    NeverLogged,
     #[error("duplicates `{first_key}`")]
     Duplicate { first_key: String },
     #[error("overlaps the address of `{other_key}`")]
