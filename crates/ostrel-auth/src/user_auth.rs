@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::cel::{AttributeValue, Attributes};
-use crate::client::JwksCache;
+use crate::client::{JwksCache, JwksCacheError};
 use crate::jwt::UnverifiedJws;
 use crate::token_issuers::{BearerToken, IssuedTokenError, TokenIssuers};
 
@@ -53,7 +53,10 @@ impl UserAuth {
         now: SystemTime,
     ) -> Result<Attributes, IssuedTokenError> {
         match &self.0 {
-            Reading::Verified(issuers) => issuers.verify(token, now).await,
+            Reading::Verified(issuers) => issuers
+                .verify(token, now)
+                .await
+                .inspect_err(|error| log_refusal(issuers, token, error)),
             Reading::UnverifiedClaims => {
                 let jws = UnverifiedJws::parse(token.expose())?;
                 let mut attributes = Attributes::default();
@@ -82,6 +85,20 @@ impl UserAuth {
             Reading::Verified(issuers) => issuers.warmup_targets(),
             Reading::UnverifiedClaims => Vec::new(),
         }
+    }
+}
+
+/// Says at the node why a user token was refused: the cause and the issuer the token names where the node trusts
+/// it, never the token or a part of it. The caller is told none of it.
+fn log_refusal(issuers: &TokenIssuers, token: &BearerToken, error: &IssuedTokenError) {
+    let issuer = issuers.trusted_issuer_of(token).unwrap_or("none trusted");
+    if matches!(
+        error,
+        IssuedTokenError::Keys(JwksCacheError::Fetch(_) | JwksCacheError::KeysUnavailable)
+    ) {
+        tracing::warn!(%issuer, reason = %error, "the user token was refused: the keys of its issuer are unavailable");
+    } else {
+        tracing::info!(%issuer, reason = %error, "the user token was refused");
     }
 }
 

@@ -794,14 +794,15 @@ async fn refusal_logged(
 #[tokio::test]
 async fn the_reason_a_user_token_was_refused_is_logged_with_its_issuer_and_the_caller_is_told_none_of_it() {
     let valid = token("billing-app");
-    let expired = (&valid, user_auth(), now() + Duration::from_hours(2));
+    let not_yet_valid = access_token("billing-app", now() + Duration::from_hours(1));
+    let early = (&not_yet_valid, user_auth(), now());
     let unknown_issuer = (&valid, no_user_auth(), now());
     let signature = (&forged(&valid), user_auth(), now());
     let keys_down = (&valid, users_whose_keys_are_down(), now());
     let refusals = [
         (
-            expired,
-            IssuedTokenError::Claims(ClaimError::Expired),
+            early,
+            IssuedTokenError::Claims(ClaimError::NotYetValid),
             Some(TRUSTED_ISSUER),
             "INFO",
         ),
@@ -1068,6 +1069,11 @@ async fn a_dev_node_takes_the_subject_of_a_token_it_cannot_verify_as_the_user() 
 
     assert_eq!(
         caller.map(|caller| caller.user),
-        Ok([("subject".to_owned(), string("x"))].into_iter().collect())
+        Ok([
+            ("subject".to_owned(), string("x")),
+            ("issuer".to_owned(), string("ostrel:unverified-claims")),
+        ]
+        .into_iter()
+        .collect())
     );
 }

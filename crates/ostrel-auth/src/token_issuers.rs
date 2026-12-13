@@ -133,6 +133,17 @@ impl TokenIssuers {
             .collect()
     }
 
+    /// The issuer, as configured, whose `iss` the claims of `token` name, or none where the token names none or
+    /// an issuer that is not trusted. Nothing about the token is verified.
+    pub fn trusted_issuer_of(&self, token: &BearerToken) -> Option<&str> {
+        let jws = UnverifiedJws::parse(token.expose()).ok()?;
+        let iss = jws.issuer()?;
+        self.issuers
+            .iter()
+            .find(|issuer| issuer.issuer == iss)
+            .map(|issuer| issuer.issuer.as_str())
+    }
+
     /// Verifies `token` with the issuer its `iss` names and returns its attributes.
     pub async fn verify(
         &self,
