@@ -1,0 +1,41 @@
+// A sixth example contract whose request carries what a JSON caller and a binary caller may write differently:
+// a double, a Timestamp, a Duration, an Any and a bytes field. Its response has a field the next revision of the
+// contract reserves, so a result read in the latest revision instead of the call's own loses it.
+
+syntax = "proto3";
+
+package acme.forms.v1;
+
+import "google/protobuf/any.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "ostrel/options.proto";
+
+message Booking {
+  string booking_id = 1;
+  double amount = 2;
+  google.protobuf.Timestamp at = 3;
+  google.protobuf.Duration hold = 4;
+  google.protobuf.Any extra = 5;
+  bytes blob = 6;
+}
+
+message Confirmation {
+  string booking_id = 1;
+  string note = 2;
+}
+
+service Bookings {
+  // An op whose key the caller gives in a header.
+  rpc Book(Booking) returns (Confirmation) {
+    option (ostrel.op) = { idempotency: { key_header: true } };
+  }
+
+  // An op with no key, which the scenarios hold open.
+  rpc Hold(Booking) returns (Confirmation);
+
+  // An op only the `private` label exposes.
+  rpc Audit(Booking) returns (Confirmation) {
+    option (ostrel.op) = { expose: ["private"] };
+  }
+}
