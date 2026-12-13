@@ -1,5 +1,4 @@
 use ostrel_proto::ostrel::JsonUnknownFields;
-use prost::Message as _;
 use prost_reflect::{DynamicMessage, MessageDescriptor, ReflectMessage as _, Value};
 
 use super::*;
