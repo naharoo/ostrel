@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_auth::cel::CelCompiler;
+use ostrel_auth::cel::{AttributeValue, CelCompiler};
 use ostrel_backend::Clock;
 use ostrel_backend::types::{
     Admission, AppendResult, CallRecord, CallState, DedupRecordState, DedupSpec, DispatchSpec,
@@ -5244,6 +5244,38 @@ async fn a_call_made_on_behalf_of_a_user_records_who_the_user_is() {
         forwarded(&call).client.expect("the client").id,
         "orders-app"
     );
+}
+
+#[tokio::test]
+async fn the_caller_admit_identified_returns_is_the_one_the_admission_judged_the_users_attributes_included() {
+    for subject in ["orders-app", "billing-app"] {
+        let fixture = user_fixture(&access_token(subject, system_time(start()))).await;
+
+        let (caller, admitted) = pipeline(&fixture)
+            .admit_identified(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+
+        assert_eq!(caller.client.id, "orders-app", "the client of the client token");
+        assert_eq!(
+            caller.user.get("subject"),
+            Some(&AttributeValue::String(subject.to_owned())),
+            "the user the token names, not an empty one"
+        );
+        assert_eq!(
+            caller.user.get("issuer"),
+            Some(&AttributeValue::String(USER_ISSUER.to_owned()))
+        );
+        assert_eq!(caller.tenant, "acme");
+        assert!(!caller.anonymous);
+        let call = stored_call(&fixture);
+        assert_eq!(
+            (call.record.user_subject.as_str(), call.record.client_id.as_str()),
+            (subject, "orders-app"),
+            "the stored call names the party the returned caller is"
+        );
+        assert_eq!(call.call_id, admitted.call_id);
+    }
 }
 
 #[tokio::test]
