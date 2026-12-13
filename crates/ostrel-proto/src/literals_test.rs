@@ -272,4 +272,5 @@ fn the_detail_codes_of_the_http_edge_are_spelled_once_here() {
         detail_code::CONTENT_TYPE_UNSUPPORTED,
         "CONTENT_TYPE_UNSUPPORTED"
     );
+    assert_eq!(detail_code::ACCEPT_UNSUPPORTED, "ACCEPT_UNSUPPORTED");
 }
