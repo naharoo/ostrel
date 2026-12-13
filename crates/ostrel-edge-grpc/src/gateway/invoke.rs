@@ -1,7 +1,7 @@
 //! One `Invoke`: the call its header asks for, admitted and answered with the frames of its stream.
 
-use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller_options::CallOptions;
+use ostrel_core::admission::{AdmissionRequest, PayloadForm};
 use ostrel_core::attachments::Attachment;
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::cancellation::CallRole;
@@ -174,6 +174,7 @@ fn admission(
         client_token: authenticated.client_token().map(str::to_owned),
         user_token: named(header.on_behalf_of),
         payload: header.payload,
+        payload_form: PayloadForm::Protobuf,
         type_name: named(header.type_name),
         metadata: header.metadata.into_iter().collect(),
         options: CallOptions {

@@ -93,6 +93,17 @@ fn forwarded_token(
         .map(|token| ForwardedToken::new(Bytes::copy_from_slice(token.as_bytes())))
 }
 
+/// How the bytes of a request payload spell the request message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PayloadForm {
+    /// The protobuf encoding, which is what a Responder is given.
+    #[default]
+    Protobuf,
+    /// The canonical JSON of the message, which the admission turns into protobuf by the descriptors of the
+    /// revision it resolves, so that a call is read under the one revision whichever edge it came by.
+    Json,
+}
+
 /// A call as the edge hands it to the core.
 #[derive(Clone)]
 pub struct AdmissionRequest {
@@ -102,6 +113,8 @@ pub struct AdmissionRequest {
     pub client_token: Option<String>,
     pub user_token: Option<String>,
     pub payload: Option<Vec<u8>>,
+    /// What the bytes of `payload` are.
+    pub payload_form: PayloadForm,
     /// The request message type the caller says it sends.
     pub type_name: Option<String>,
     pub metadata: BTreeMap<String, String>,

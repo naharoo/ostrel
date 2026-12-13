@@ -16,7 +16,7 @@ use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
 use super::*;
 use crate::admission::caller::CallerAuth;
 use crate::admission::caller_options::CallOptions;
-use crate::admission::{AdmissionPipeline, AdmissionRequest, AdmittedCall};
+use crate::admission::{AdmissionPipeline, AdmissionRequest, AdmittedCall, PayloadForm};
 use crate::node_clock::NodeClock;
 use crate::span_id_draw::SpanIdDraw;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
@@ -65,6 +65,7 @@ pub(super) async fn fixture_with_clocks(
         )),
         user_token: None,
         payload: Some(create_order_payload(2)),
+        payload_form: PayloadForm::Protobuf,
         type_name: None,
         metadata: BTreeMap::new(),
         options: CallOptions::default(),
