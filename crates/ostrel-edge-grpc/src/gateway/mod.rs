@@ -53,10 +53,6 @@ use self::status::{ProtocolViolation, parse_call_id, parse_cancel_reason, reject
 use self::use_cases::CallUseCases;
 use self::waits::Waits;
 
-/// The largest message the Gateway service decodes or encodes, which bounds every payload a caller sends or
-/// reads together with its framing.
-pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
-
 /// What one gRPC Listener serves the Gateway service with. The composition root binds each use case to
 /// `ostrel-core`, which owns every rule a call passes.
 #[derive(Clone)]
@@ -86,11 +82,15 @@ pub struct GatewayService {
     pub logged_user_attributes: Vec<String>,
 }
 
-/// The Gateway service as a gRPC server, which the composition root serves on the Listener's port.
+/// The Gateway service as a gRPC server, which the composition root serves on the Listener's port. It decodes
+/// and encodes no message past the Listener's `max_message_bytes`, which bounds every payload a caller sends or
+/// reads together with its framing.
 pub fn server(service: GatewayService) -> GatewayServer<GatewayService> {
+    let largest = usize::try_from(service.authentication.listener().max_message_bytes.bytes())
+        .unwrap_or(usize::MAX);
     GatewayServer::new(service)
-        .max_decoding_message_size(MAX_MESSAGE_BYTES)
-        .max_encoding_message_size(MAX_MESSAGE_BYTES)
+        .max_decoding_message_size(largest)
+        .max_encoding_message_size(largest)
 }
 
 /// The capability a caller lists to be sent a frame per branch of a Broadcast.
