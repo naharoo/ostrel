@@ -81,6 +81,8 @@ pub struct GatewayService {
     pub stops: StopNotices,
     /// The waits of the loops of an open stream, on the clock the node keeps its time by.
     pub waits: Waits,
+    /// The attributes of a call's user that its log lines carry (`observability.log_user_attributes`).
+    pub logged_user_attributes: Vec<String>,
 }
 
 /// The Gateway service as a gRPC server, which the composition root serves on the Listener's port.

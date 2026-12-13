@@ -690,6 +690,7 @@ pub(crate) struct FakeNode {
     keepalive_interval: Duration,
     claim_interval: Duration,
     waits: Waits,
+    logged_user_attributes: Vec<String>,
     first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
     writes_in_flight: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -709,6 +710,7 @@ impl Default for FakeNode {
                 .as_duration(),
             claim_interval: HousekeepingConfig::default().poll_interval.as_duration(),
             waits: Waits::on_runtime(),
+            logged_user_attributes: Vec::new(),
             first_reading: Arc::default(),
             writes_in_flight: Arc::default(),
         }
@@ -732,6 +734,14 @@ impl FakeNode {
     pub(crate) fn keeping_alive_every(interval: Duration) -> Self {
         Self {
             keepalive_interval: interval,
+            ..Self::default()
+        }
+    }
+
+    /// A node whose log lines of a call carry the attributes of its user that `names` name.
+    pub(crate) fn logging_user_attributes(names: &[&str]) -> Self {
+        Self {
+            logged_user_attributes: names.iter().map(|name| (*name).to_owned()).collect(),
             ..Self::default()
         }
     }
@@ -1301,6 +1311,7 @@ impl FakeNode {
             keepalive_interval: self.keepalive_interval,
             claim_interval: self.claim_interval,
             waits: self.waits.clone(),
+            logged_user_attributes: self.logged_user_attributes.clone(),
         }
     }
 

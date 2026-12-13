@@ -724,6 +724,106 @@ async fn an_accepted_call_takes_a_detach_from_its_own_stream() {
     assert!(invoke.ended().await, "a detached stream closes");
 }
 
+fn user_of(attributes: &[(&str, &str)]) -> Caller {
+    Caller {
+        client: ClientIdentity::default(),
+        user: attributes
+            .iter()
+            .map(|(name, value)| {
+                (
+                    (*name).to_owned(),
+                    AttributeValue::String((*value).to_owned()),
+                )
+            })
+            .collect(),
+        tenant: String::new(),
+        anonymous: false,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_an_invoke_logs_carries_the_attributes_of_its_user_that_the_node_is_told_to_log_and_no_other()
+ {
+    let (logs, _logger) = capturing_logs();
+    let call_id = CallId::generate();
+    let node = FakeNode::logging_user_attributes(&["email"]);
+    node.will_admit_for(
+        user_of(&[
+            ("subject", "alice-subject"),
+            ("email", "alice@acme.example"),
+        ]),
+        Ok(admitted_call(call_id)),
+    )
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_cancel(Err(CallRefused::NotFound { call_id }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "".into(),
+        branches: Vec::new(),
+    })));
+    let mut invoke = invoke(&node, header(create())).await;
+    invoke.next_frame().await;
+
+    invoke
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer needed".to_owned(),
+        }))
+        .await;
+    invoke.next_frame().await;
+
+    let line = logs
+        .line_with("a cancel from a call's own stream failed")
+        .expect("the failed cancel is logged");
+    assert!(line.contains("alice@acme.example"), "{line}");
+    let everything = logs.text();
+    assert!(!everything.contains("alice-subject"), "{everything}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_an_invoke_logs_carries_no_attribute_of_its_user_where_the_node_is_told_to_log_none() {
+    let (logs, _logger) = capturing_logs();
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_admit_for(
+        user_of(&[("subject", "alice-subject")]),
+        Ok(admitted_call(call_id)),
+    )
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_cancel(Err(CallRefused::NotFound { call_id }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "".into(),
+        branches: Vec::new(),
+    })));
+    let mut invoke = invoke(&node, header(create())).await;
+    invoke.next_frame().await;
+
+    invoke
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer needed".to_owned(),
+        }))
+        .await;
+    invoke.next_frame().await;
+
+    assert!(
+        logs.line_with("a cancel from a call's own stream failed")
+            .is_some(),
+        "the failed cancel is logged, so the call's context had its say"
+    );
+    let everything = logs.text();
+    assert!(!everything.contains("alice-subject"), "{everything}");
+}
+
 const CALLERS_TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
 
 #[tokio::test(start_paused = true)]

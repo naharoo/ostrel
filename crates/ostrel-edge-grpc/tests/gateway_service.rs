@@ -286,6 +286,7 @@ impl Node {
         let (append_item, append_end, grant_credits) = taking_every_write();
         let (read_stream, tell_credits) = finding_nothing_in_any_channel();
         Ok(GatewayService {
+            logged_user_attributes: Vec::new(),
             calls: CallUseCases {
                 admit: Arc::new(move |_request: AdmissionRequest| {
                     let answer = admit.clone();

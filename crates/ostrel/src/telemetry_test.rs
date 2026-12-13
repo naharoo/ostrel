@@ -379,3 +379,113 @@ fn a_config_that_asks_for_nothing_unsupported_is_not_warned_about() {
 
     assert_eq!(lines.len(), 0);
 }
+
+fn user(attributes: &[(&str, &str)]) -> Caller {
+    Caller {
+        user: attributes
+            .iter()
+            .map(|(name, value)| {
+                (
+                    (*name).to_owned(),
+                    ostrel_auth::cel::AttributeValue::String((*value).to_owned()),
+                )
+            })
+            .collect(),
+        ..orders_app()
+    }
+}
+
+fn line_of_a_call_of(caller: &Caller, named: &[&str]) -> Value {
+    let named: Vec<String> = named.iter().map(|name| (*name).to_owned()).collect();
+    let mut lines = logged(|| {
+        CallLogContext::of(CallId::generate())
+            .caller(caller)
+            .user_attributes(&caller.user, &named)
+            .span()
+            .in_scope(|| tracing::info!("handled"));
+    });
+    assert_eq!(lines.len(), 1);
+    lines.remove(0)
+}
+
+#[test]
+fn a_line_of_a_call_carries_the_attributes_of_its_user_that_the_config_names_and_no_other() {
+    let caller = user(&[
+        ("subject", "alice-subject"),
+        ("email", "alice@acme.example"),
+        ("team", "payments"),
+    ]);
+
+    let line = line_of_a_call_of(&caller, &["email"]);
+
+    assert_eq!(line["user.email"], "alice@acme.example");
+    assert_eq!(
+        keys(&line),
+        BTreeSet::from([
+            "call_id",
+            "client_id",
+            "level",
+            "msg",
+            "target",
+            "tenant",
+            "ts",
+            "user.email"
+        ])
+    );
+    let text = line.to_string();
+    assert!(!text.contains("alice-subject"), "{text}");
+    assert!(!text.contains("payments"), "{text}");
+}
+
+#[test]
+fn a_line_of_a_call_carries_no_attribute_of_its_user_where_the_config_names_none() {
+    let line = line_of_a_call_of(&user(&[("subject", "alice-subject")]), &[]);
+
+    assert!(
+        keys(&line).iter().all(|key| !key.starts_with("user")),
+        "{line}"
+    );
+    assert!(!line.to_string().contains("alice-subject"), "{line}");
+}
+
+#[test]
+fn a_line_of_a_call_carries_nothing_for_a_named_attribute_its_user_does_not_have() {
+    let line = line_of_a_call_of(&user(&[("subject", "alice-subject")]), &["email"]);
+
+    assert!(
+        keys(&line).iter().all(|key| !key.starts_with("user")),
+        "{line}"
+    );
+    assert!(!line.to_string().contains("alice-subject"), "{line}");
+}
+
+#[test]
+fn a_line_inside_two_calls_carries_the_attributes_of_the_user_of_each_call_it_is_in() {
+    let first = user(&[("email", "alice@acme.example")]);
+    let second = user(&[("email", "bob@acme.example")]);
+    let named = vec!["email".to_owned()];
+
+    let lines = logged(|| {
+        let outer = CallLogContext::of(CallId::generate())
+            .user_attributes(&first.user, &named)
+            .span();
+        let inner = CallLogContext::of(CallId::generate())
+            .user_attributes(&second.user, &named)
+            .span();
+        outer.in_scope(|| tracing::info!("outer"));
+        inner.in_scope(|| tracing::info!("inner"));
+    });
+
+    assert_eq!(lines[0]["user.email"], "alice@acme.example");
+    assert_eq!(lines[1]["user.email"], "bob@acme.example");
+}
+
+#[test]
+fn an_event_cannot_forge_the_attributes_of_a_user_with_a_field_of_its_own() {
+    let lines = logged(|| tracing::info!(user_attributes = "{\"email\":\"forged\"}", "forged"));
+
+    assert!(
+        keys(&lines[0]).iter().all(|key| !key.starts_with("user.")),
+        "{lines:?}"
+    );
+}

@@ -119,6 +119,7 @@ fn a_call_span_declares_exactly_the_fields_a_log_line_may_carry() {
             "outcome",
             "tenant",
             "trace_id",
+            "user_attributes",
         ]
     );
     let mut fields = FIELDS;
@@ -272,4 +273,109 @@ fn a_name_that_only_looks_like_a_secret_word_is_logged() {
     ] {
         assert!(!is_never_logged(name), "{name}");
     }
+}
+
+fn user_with(
+    attributes: &[(&str, ostrel_auth::cel::AttributeValue)],
+) -> ostrel_auth::cel::Attributes {
+    attributes
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect()
+}
+
+fn text(value: &str) -> ostrel_auth::cel::AttributeValue {
+    ostrel_auth::cel::AttributeValue::String(value.to_owned())
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[test]
+fn the_span_of_a_call_holds_the_attributes_of_its_user_that_are_named_and_no_other() {
+    let user = user_with(&[
+        ("subject", text("alice-subject")),
+        ("email", text("alice@acme.example")),
+        ("team", text("payments")),
+    ]);
+
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .user_attributes(&user, &names(&["email"]))
+            .span()
+    });
+
+    assert_eq!(
+        seen.values.get("user_attributes").map(String::as_str),
+        Some(r#"{"email":"alice@acme.example"}"#)
+    );
+    let everything = format!("{:?}", seen.values);
+    assert!(!everything.contains("alice-subject"), "{everything}");
+    assert!(!everything.contains("payments"), "{everything}");
+}
+
+#[test]
+fn naming_no_attribute_leaves_every_attribute_of_the_user_out_of_the_span() {
+    let user = user_with(&[("subject", text("alice-subject"))]);
+
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .user_attributes(&user, &[])
+            .span()
+    });
+
+    assert_eq!(seen.values.get("user_attributes"), None);
+    assert!(!format!("{:?}", seen.values).contains("alice-subject"));
+}
+
+#[test]
+fn naming_an_attribute_the_user_does_not_have_records_nothing() {
+    let user = user_with(&[("subject", text("alice-subject"))]);
+
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .user_attributes(&user, &names(&["email"]))
+            .span()
+    });
+
+    assert_eq!(seen.values.get("user_attributes"), None);
+}
+
+#[test]
+fn a_caller_without_a_user_records_no_attribute_whatever_is_named() {
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .user_attributes(
+                &ostrel_auth::cel::Attributes::default(),
+                &names(&["subject"]),
+            )
+            .span()
+    });
+
+    assert_eq!(seen.values.get("user_attributes"), None);
+}
+
+#[test]
+fn an_attribute_keeps_its_type_in_the_span() {
+    use ostrel_auth::cel::AttributeValue;
+    let user = user_with(&[
+        ("admin", AttributeValue::Bool(true)),
+        ("level", AttributeValue::Int(7)),
+        (
+            "groups",
+            AttributeValue::StringList(vec!["a".to_owned(), "b".to_owned()]),
+        ),
+    ]);
+
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .user_attributes(&user, &names(&["groups", "level", "admin"]))
+            .span()
+    });
+
+    assert_eq!(
+        seen.values.get("user_attributes").map(String::as_str),
+        Some(r#"{"admin":true,"groups":["a","b"],"level":7}"#)
+    );
 }

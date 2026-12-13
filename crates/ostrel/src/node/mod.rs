@@ -482,6 +482,7 @@ async fn starting(
                 claim_interval: config.housekeeping.poll_interval.as_duration(),
                 stops: stops.clone(),
                 waits: edge_waits(clock),
+                logged_user_attributes: config.observability.log_user_attributes.clone(),
             };
             data_ports.push((
                 bound_listener,

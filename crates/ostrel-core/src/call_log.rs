@@ -91,6 +91,12 @@ impl CallLogContext {
         self
     }
 
+    /// The attributes of the user that `named` names, which a log line of the call carries.
+    #[must_use]
+    pub fn user_attributes(self, _user: &ostrel_auth::cel::Attributes, _named: &[String]) -> Self {
+        self
+    }
+
     /// The trace the caller put the call in. A `traceparent` that is not valid leaves the trace id out.
     #[must_use]
     pub fn trace(mut self, trace: &TraceContext) -> Self {
