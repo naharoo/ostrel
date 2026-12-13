@@ -19,7 +19,7 @@ use crate::http_calls_support::{
     Log, POLL_INTERVAL, finished, looking_up, looking_up_after_cancel, lookup_of, reading,
     reading_logged, rig, running, telling, unreadable, unused_calls,
 };
-use crate::test_support::{CLIENT, Node, calling_client, header, json_of};
+use crate::test_support::{CLIENT, Node, header, json_of};
 
 const OP: &str = "acme.orders.v1.Orders/Create";
 
@@ -84,9 +84,7 @@ async fn a_completed_call_is_told_with_its_result_in_the_revision_of_its_record(
         log.entries(),
         vec![
             format!("look up {CLIENT} {call_id} public"),
-            format!("telling Call(CallId({call_id}))")
-                .replace("CallId(", "")
-                .replace("))", ")"),
+            format!("telling call {call_id}"),
         ]
     );
 }
@@ -280,7 +278,7 @@ async fn a_protobuf_caller_is_given_the_call_status_with_its_payload_untold() {
         vec![Ok(lookup_of(finished(OutcomeCode::Ok, b"\x0a\x03abc")))],
         &log,
     );
-    let rig = rig(the_node(), calls, unreadable());
+    let rig = rig(the_node(), calls, reading(telling(true)));
 
     let response = rig
         .call(
@@ -297,6 +295,7 @@ async fn a_protobuf_caller_is_given_the_call_status_with_its_payload_untold() {
         Some("application/x-protobuf".to_owned())
     );
     assert_eq!(header(&response, "ostrel-outcome"), Some("OK".to_owned()));
+    assert_eq!(header(&response, "deprecation"), Some("true".to_owned()));
     let status = CallStatus::decode(bytes_of(response).await.as_slice()).expect("a call status");
     assert_eq!(status.call_id, call_id.to_string());
     assert_eq!(status.state(), WireState::Completed);
@@ -922,9 +921,11 @@ async fn a_cancel_by_key_the_node_refuses_is_answered_as_the_refusal_says() {
             StatusCode::BAD_REQUEST,
         ),
         (
-            || KeyCancelRefused::Backend(ostrel_core::responders::BackendError::Invalid {
+            || {
+                KeyCancelRefused::Backend(ostrel_core::responders::BackendError::Invalid {
                     detail: "the Backend is down".to_owned(),
-                }),
+                })
+            },
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
     ];

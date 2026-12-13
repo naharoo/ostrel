@@ -71,11 +71,11 @@ pub struct HttpCallsSettings {
 /// The answers of the HTTP edge of one listener.
 #[derive(Clone)]
 pub struct HttpCalls {
-    calls: CallUseCases,
-    listener: ListenerConfig,
-    telling: ReadTelling,
-    waits: HttpWaits,
-    settings: HttpCallsSettings,
+    pub(crate) calls: CallUseCases,
+    pub(crate) listener: ListenerConfig,
+    pub(crate) telling: ReadTelling,
+    pub(crate) waits: HttpWaits,
+    pub(crate) settings: HttpCallsSettings,
 }
 
 impl HttpCalls {
@@ -233,11 +233,6 @@ impl HttpCalls {
             tracing::warn!(of = ?of, reason = %unread, "the revision a call ran under cannot be read");
             Unread
         })
-    }
-
-    async fn resource_of(&self, request: ResourceRequest) -> Response {
-        let _ = (&self.listener, &request);
-        refusal(RejectReason::NotFound, "", "no such route")
     }
 }
 
