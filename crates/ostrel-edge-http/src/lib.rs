@@ -1,8 +1,12 @@
 //! The HTTP and server-sent events listener, with JSON transcoding of gateway calls.
 
 pub mod cors;
+pub mod edge;
 pub mod negotiation;
 pub mod oauth;
 pub mod request_headers;
 pub mod route;
 pub mod status;
+
+#[cfg(test)]
+mod test_support;

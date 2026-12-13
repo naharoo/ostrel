@@ -1,0 +1,639 @@
+use axum::http::{Method, StatusCode};
+use ostrel_core::admission::PayloadForm;
+use ostrel_core::admission::caller_options::CallOptions;
+use ostrel_core::admission::rejection::{AdmissionError, Rejection};
+use ostrel_core::capabilities::{Party, StreamsCapability, StreamsNotListed};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
+use serde_json::json;
+
+use crate::negotiation::ResponseForm;
+use crate::route::Route;
+use crate::test_support::{MAX_BODY, Node, SITE, access_token, header, json_of, request, send};
+
+const CREATE: &str = "/v1/ops/acme.orders.v1.Orders/Create";
+
+async fn bearer() -> String {
+    format!("Bearer {}", access_token().await)
+}
+
+/// A call from the Client of the fixtures, on a listener that requires client auth.
+async fn call(
+    node: &Node,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> axum::http::Response<axum::body::Body> {
+    call_with(&access_token().await, node, headers, body).await
+}
+
+/// The same call with a token the test holds, for a test that compares what the admission was handed with it.
+async fn call_with(
+    token: &str,
+    node: &Node,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> axum::http::Response<axum::body::Body> {
+    let token = format!("Bearer {token}");
+    let mut all = vec![("authorization", token.as_str())];
+    all.extend_from_slice(headers);
+    send(
+        &node.router(true, false),
+        request(Method::POST, CREATE, &all, body),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_request_with_no_token_is_unauthorized_whatever_its_content_type() {
+    for content_type in ["text/plain", "application/xml", "application/json"] {
+        let node = Node::default();
+
+        let response = send(
+            &node.router(true, false),
+            request(
+                Method::POST,
+                CREATE,
+                &[("content-type", content_type), ("accept", "text/html")],
+                b"{}",
+            ),
+        )
+        .await;
+
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "{content_type}"
+        );
+        assert_eq!(
+            header(&response, "www-authenticate").as_deref(),
+            Some("Bearer")
+        );
+        assert_eq!(node.asked().admitted.len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_public_listener_refuses_a_request_with_no_user_token_before_its_content_type() {
+    let node = Node::default();
+
+    let response = send(
+        &node.router(false, false),
+        request(
+            Method::POST,
+            CREATE,
+            &[("content-type", "text/plain")],
+            b"{}",
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(node.asked().admitted.len(), 0);
+}
+
+#[tokio::test]
+async fn a_token_that_is_not_valid_is_unauthorized_before_the_content_type_is_read() {
+    let node = Node::default();
+
+    let response = send(
+        &node.router(true, false),
+        request(
+            Method::POST,
+            CREATE,
+            &[
+                ("authorization", "Bearer not.a.token"),
+                ("content-type", "text/plain"),
+            ],
+            b"{}",
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        json_of(response).await["detail"],
+        json!("the client access token is not valid")
+    );
+    assert_eq!(node.asked().admitted.len(), 0);
+}
+
+#[tokio::test]
+async fn the_two_bearer_refusals_say_header_where_grpc_says_metadata() {
+    for (credential, detail) in [
+        (
+            "Basic abc",
+            "the authorization header carries no bearer token",
+        ),
+        ("Bearer", "the authorization header carries no bearer token"),
+    ] {
+        let node = Node::default();
+
+        let response = send(
+            &node.router(true, false),
+            request(
+                Method::POST,
+                CREATE,
+                &[("authorization", credential)],
+                b"{}",
+            ),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{credential}");
+        assert_eq!(json_of(response).await["detail"], json!(detail));
+    }
+    let node = Node::default();
+    let mut not_text = request(Method::POST, CREATE, &[], b"{}");
+    not_text.headers_mut().insert(
+        "authorization",
+        axum::http::HeaderValue::from_bytes(&[0xff]).unwrap(),
+    );
+
+    let response = send(&node.router(true, false), not_text).await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        json_of(response).await["detail"],
+        json!("the authorization header is not text")
+    );
+}
+
+#[tokio::test]
+async fn an_unsupported_content_type_is_415_and_a_charset_other_than_utf_8_is_too() {
+    for content_type in ["text/plain", "application/json; charset=iso-8859-1"] {
+        let node = Node::default();
+
+        let response = call(&node, &[("content-type", content_type)], b"{}").await;
+
+        assert_eq!(
+            response.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{content_type}"
+        );
+        let document = json_of(response).await;
+        assert_eq!(
+            document["outcome"]["detailCode"],
+            json!("CONTENT_TYPE_UNSUPPORTED")
+        );
+        assert_eq!(node.asked().admitted.len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn an_accept_that_cannot_be_met_is_406() {
+    let node = Node::default();
+
+    let response = call(&node, &[("accept", "text/html")], b"{}").await;
+
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(
+        json_of(response).await["outcome"]["detailCode"],
+        json!("ACCEPT_UNSUPPORTED")
+    );
+    assert_eq!(node.asked().admitted.len(), 0);
+}
+
+#[tokio::test]
+async fn a_streaming_op_called_without_an_event_stream_accept_is_406_by_the_admissions_own_refusal()
+{
+    let refused = AdmissionError::Rejected(Rejection::StreamsNotListed(StreamsNotListed {
+        party: Party::Caller,
+        exchange_pattern: ExchangePattern::RequestStream,
+    }));
+    let node = Node::default().programmed(Err(refused));
+
+    let response = call(&node, &[("accept", "application/json")], b"{}").await;
+
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+    let document = json_of(response).await;
+    assert_eq!(
+        document["outcome"]["detailCode"],
+        json!("ACCEPT_UNSUPPORTED")
+    );
+    assert_eq!(
+        document["detail"],
+        json!("the op streams its result: ask for text/event-stream")
+    );
+    assert_eq!(
+        node.asked().admitted[0].streams,
+        StreamsCapability::NotListed
+    );
+}
+
+#[tokio::test]
+async fn asking_for_an_event_stream_lists_the_streams_capability() {
+    let node = Node::default();
+
+    let response = call(&node, &[("accept", "text/event-stream")], b"{}").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(node.asked().admitted[0].streams, StreamsCapability::Listed);
+    assert_eq!(
+        node.asked().responded[0].response_form,
+        ResponseForm::EventStream
+    );
+}
+
+#[tokio::test]
+async fn the_request_the_admission_gets_carries_the_headers_and_the_body_as_sent() {
+    let node = Node::default();
+    let token = access_token().await;
+
+    let response = call_with(
+        &token,
+        &node,
+        &[
+            ("content-type", "application/json; charset=utf-8"),
+            ("ostrel-timeout", "5s"),
+            ("ostrel-max-attempts", "2"),
+            ("idempotency-key", "k-1"),
+            ("x-acme-region", "eu"),
+            ("x-unrelated", "dropped"),
+            (
+                "traceparent",
+                "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            ),
+        ],
+        br#"{"sku":"A-1"}"#,
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let asked = node.asked();
+    let admitted = &asked.admitted[0];
+    assert_eq!(admitted.op, "acme.orders.v1.Orders/Create");
+    assert_eq!(admitted.listener.name, "public");
+    assert_eq!(admitted.client_token.as_deref(), Some(token.as_str()));
+    assert_eq!(admitted.user_token, None);
+    assert_eq!(admitted.payload.as_deref(), Some(&br#"{"sku":"A-1"}"#[..]));
+    assert_eq!(admitted.payload_form, PayloadForm::Json);
+    assert_eq!(admitted.type_name, None);
+    assert_eq!(
+        admitted.metadata,
+        [("x-acme-region".to_owned(), "eu".to_owned())].into()
+    );
+    assert_eq!(
+        admitted.options,
+        CallOptions {
+            timeout: Some(prost_types::Duration {
+                seconds: 5,
+                nanos: 0
+            }),
+            max_attempts: Some(2),
+            idempotency_key: Some("k-1".to_owned()),
+            ..CallOptions::default()
+        }
+    );
+    assert_eq!(
+        admitted.trace,
+        TraceContext {
+            traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
+            ..TraceContext::default()
+        }
+    );
+    assert_eq!(admitted.streams, StreamsCapability::NotListed);
+    assert_eq!(asked.responded[0].response_form, ResponseForm::Json);
+}
+
+#[tokio::test]
+async fn a_missing_content_type_is_json_and_a_protobuf_one_is_protobuf_answered_in_protobuf() {
+    let node = Node::default();
+    call(&node, &[], b"{}").await;
+    call(
+        &node,
+        &[("content-type", "application/x-protobuf")],
+        &[0x0a, 0x01, 0x41],
+    )
+    .await;
+
+    let asked = node.asked();
+    assert_eq!(asked.admitted[0].payload_form, PayloadForm::Json);
+    assert_eq!(asked.responded[0].response_form, ResponseForm::Json);
+    assert_eq!(asked.admitted[1].payload_form, PayloadForm::Protobuf);
+    assert_eq!(
+        asked.admitted[1].payload.as_deref(),
+        Some(&[0x0a, 0x01, 0x41][..])
+    );
+    assert_eq!(asked.responded[1].response_form, ResponseForm::Protobuf);
+}
+
+#[tokio::test]
+async fn an_option_header_that_is_not_valid_is_400_and_nothing_is_admitted() {
+    for (name, value) in [
+        ("ostrel-timeout", "5"),
+        ("ostrel-max-attempts", "many"),
+        ("ostrel-on-behalf-of", "token"),
+    ] {
+        let node = Node::default();
+
+        let response = call(&node, &[(name, value)], b"{}").await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        assert_eq!(node.asked().admitted.len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_body_at_the_limit_is_admitted_and_one_byte_over_is_413() {
+    let node = Node::default();
+    let at_limit = vec![b' '; MAX_BODY];
+    let over = vec![b' '; MAX_BODY + 1];
+
+    let admitted = call(&node, &[], &at_limit).await;
+    let refused = call(&node, &[], &over).await;
+
+    assert_eq!(admitted.status(), StatusCode::OK);
+    assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(node.asked().admitted.len(), 1);
+}
+
+#[tokio::test]
+async fn a_refusal_of_the_admission_is_told_by_the_one_status_table() {
+    let cases = [
+        (
+            AdmissionError::Rejected(Rejection::UnknownOp),
+            404,
+            "REJECTED",
+        ),
+        (AdmissionError::Unavailable, 503, "UNAVAILABLE"),
+        (
+            AdmissionError::Throttled {
+                quota: "per-sku".to_owned(),
+                retry_after: std::time::Duration::from_millis(1_500),
+            },
+            429,
+            "THROTTLED",
+        ),
+    ];
+    for (refused, status, code) in cases {
+        let node = Node::default().programmed(Err(refused));
+
+        let response = call(&node, &[], b"{}").await;
+
+        assert_eq!(response.status().as_u16(), status);
+        assert_eq!(header(&response, "ostrel-outcome").as_deref(), Some(code));
+        assert_eq!(node.asked().responded.len(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_throttled_call_says_when_to_retry() {
+    let node = Node::default().programmed(Err(AdmissionError::Throttled {
+        quota: "per-sku".to_owned(),
+        retry_after: std::time::Duration::from_millis(1_500),
+    }));
+
+    let response = call(&node, &[], b"{}").await;
+
+    assert_eq!(header(&response, "retry-after").as_deref(), Some("2"));
+}
+
+#[tokio::test]
+async fn a_public_listener_reads_authorization_as_the_user_token_and_the_client_is_anonymous() {
+    let node = Node::default();
+    let token = access_token().await;
+
+    let response = send(
+        &node.router(false, false),
+        request(
+            Method::POST,
+            CREATE,
+            &[
+                ("authorization", &format!("Bearer {token}")),
+                ("ostrel-on-behalf-of", "Bearer someone-else"),
+            ],
+            b"{}",
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let asked = node.asked();
+    assert_eq!(asked.admitted[0].client_token, None);
+    assert_eq!(
+        asked.admitted[0].user_token.as_deref(),
+        Some(token.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_listener_that_requires_client_auth_reads_the_user_token_from_on_behalf_of() {
+    let node = Node::default();
+    let client_token = access_token().await;
+    let user_token = access_token().await;
+    assert_ne!(client_token, user_token, "each token is signed afresh");
+
+    let response = call_with(
+        &client_token,
+        &node,
+        &[("ostrel-on-behalf-of", &format!("Bearer {user_token}"))],
+        b"{}",
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let asked = node.asked();
+    assert_eq!(
+        asked.admitted[0].client_token.as_deref(),
+        Some(client_token.as_str())
+    );
+    assert_eq!(
+        asked.admitted[0].user_token.as_deref(),
+        Some(user_token.as_str())
+    );
+}
+
+#[tokio::test]
+async fn an_accepted_call_is_answered_by_the_seam_with_the_caller_the_admission_identified() {
+    let node = Node::default();
+
+    let response = call(&node, &[], b"{}").await;
+
+    let asked = node.asked();
+    assert_eq!(
+        header(&response, "x-test-answer"),
+        Some(asked.responded[0].admitted.call_id.to_string())
+    );
+    assert_eq!(asked.responded[0].caller.client.id, "legacy-batch");
+}
+
+#[tokio::test]
+async fn the_call_resource_routes_reach_the_seam_with_the_caller_and_never_the_admission() {
+    let node = Node::default();
+    let token = bearer().await;
+    let router = node.router(true, false);
+    for (method, path) in [
+        (Method::GET, "/v1/calls/c_1"),
+        (Method::GET, "/v1/calls/c_1/events"),
+        (Method::POST, "/v1/calls/c_1:cancel"),
+        (Method::POST, "/v1/ops/acme.orders.v1.Orders/Create:cancel"),
+    ] {
+        let response = send(
+            &router,
+            request(
+                method,
+                path,
+                &[("authorization", &token)],
+                br#"{"reason":"r"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(
+            header(&response, "x-test-answer").as_deref(),
+            Some("resource"),
+            "{path}"
+        );
+    }
+
+    let asked = node.asked();
+    assert_eq!(asked.admitted.len(), 0);
+    let routes: Vec<&Route> = asked
+        .resources
+        .iter()
+        .map(|request| &request.route)
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            &Route::Call {
+                call_id: "c_1".to_owned()
+            },
+            &Route::CallEvents {
+                call_id: "c_1".to_owned()
+            },
+            &Route::CancelCall {
+                call_id: "c_1".to_owned()
+            },
+            &Route::CancelByKey {
+                op: "acme.orders.v1.Orders/Create".to_owned()
+            },
+        ]
+    );
+    assert_eq!(asked.resources[3].body, br#"{"reason":"r"}"#.as_slice());
+    assert_eq!(asked.resources[0].caller.client.id, "legacy-batch");
+}
+
+#[tokio::test]
+async fn a_call_resource_request_with_no_token_is_unauthorized_before_the_seam_hears_of_it() {
+    let node = Node::default();
+
+    let response = send(
+        &node.router(true, false),
+        request(Method::GET, "/v1/calls/c_1", &[], b""),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(node.asked().resources.len(), 0);
+}
+
+#[tokio::test]
+async fn a_path_that_is_no_route_is_404_and_one_with_the_wrong_method_is_405_naming_the_right_one()
+{
+    let node = Node::default();
+    let router = node.router(true, false);
+
+    let missing = send(&router, request(Method::POST, "/v2/ops/x", &[], b"")).await;
+    let wrong = send(&router, request(Method::GET, CREATE, &[], b"")).await;
+
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert_eq!(wrong.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(header(&wrong, "allow").as_deref(), Some("POST"));
+}
+
+fn preflight(origin: &str) -> axum::http::Request<axum::body::Body> {
+    request(
+        Method::OPTIONS,
+        CREATE,
+        &[
+            ("origin", origin),
+            ("access-control-request-method", "POST"),
+            (
+                "access-control-request-headers",
+                "authorization, content-type, x-acme-region",
+            ),
+        ],
+        b"",
+    )
+}
+
+#[tokio::test]
+async fn a_preflight_is_answered_without_a_token_and_never_reaches_authentication_or_the_admission()
+{
+    let node = Node::default();
+
+    let response = send(&node.router(true, true), preflight(SITE)).await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        header(&response, "access-control-allow-origin").as_deref(),
+        Some(SITE)
+    );
+    assert_eq!(
+        header(&response, "access-control-allow-headers").as_deref(),
+        Some("authorization, content-type, x-acme-region")
+    );
+    assert_eq!(header(&response, "access-control-allow-credentials"), None);
+    assert_eq!(node.asked().admitted.len(), 0);
+}
+
+#[tokio::test]
+async fn a_listener_without_cors_does_not_answer_a_preflight_and_asks_for_a_token_as_for_any_request()
+ {
+    let node = Node::default();
+
+    let response = send(&node.router(true, false), preflight(SITE)).await;
+
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(header(&response, "access-control-allow-origin"), None);
+    assert_eq!(header(&response, "vary"), None);
+}
+
+#[tokio::test]
+async fn every_response_of_a_listener_with_cors_varies_by_origin_and_an_allowed_origin_may_read_the_call_headers()
+ {
+    let node = Node::default();
+    let router = node.router(true, true);
+
+    let refused = send(
+        &router,
+        request(Method::POST, CREATE, &[("origin", SITE)], b"{}"),
+    )
+    .await;
+    let token = bearer().await;
+    let accepted = send(
+        &router,
+        request(
+            Method::POST,
+            CREATE,
+            &[("origin", SITE), ("authorization", &token)],
+            b"{}",
+        ),
+    )
+    .await;
+    let elsewhere = send(
+        &router,
+        request(
+            Method::POST,
+            CREATE,
+            &[("origin", "https://evil.example")],
+            b"{}",
+        ),
+    )
+    .await;
+
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    for response in [&refused, &accepted] {
+        assert_eq!(header(response, "vary").as_deref(), Some("Origin"));
+        assert_eq!(
+            header(response, "access-control-allow-origin").as_deref(),
+            Some(SITE)
+        );
+        assert!(
+            header(response, "access-control-expose-headers")
+                .unwrap()
+                .contains("Location")
+        );
+    }
+    assert_eq!(header(&elsewhere, "vary").as_deref(), Some("Origin"));
+    assert_eq!(header(&elsewhere, "access-control-allow-origin"), None);
+}
