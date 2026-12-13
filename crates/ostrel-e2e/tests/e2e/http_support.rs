@@ -4,11 +4,12 @@
 use std::error::Error;
 
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::{Authz, ClientSpec, ConfigOptions};
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{CLIENT_ID, CLIENT_SECRET, Extra};
 use ostrel_e2e::raw_client::RawClient;
 use ostrel_proto::ostrel::gateway::v1::{
-    AttemptRef, Invocation, Register, Result as WireResult, SessionClientFrame, result as wire_result,
+    AppError, AttemptRef, Invocation, Register, Result as WireResult, SessionClientFrame, result as wire_result,
     session_client_frame, session_server_frame,
 };
 use ostrel_testkit::forms_contract::{self, Bookings, pb};
@@ -30,6 +31,10 @@ pub(crate) const SYNC_WAIT_NO_DELAY_REACHES: &str = "1h";
 /// The key `Idempotency-Key` carries on the calls of the scenarios that deduplicate.
 pub(crate) const KEY: &str = "booking-key-1";
 
+/// The client the cluster registers besides the usual one, which no `call` rule admits when `denying_others`.
+pub(crate) const OTHER_CLIENT: &str = "e2e-other";
+pub(crate) const OTHER_SECRET: &str = "other-secret";
+
 /// What a scenario varies of the node it starts.
 pub(crate) struct Web<'a> {
     /// Whether the HTTP listener requires a client token, and `Authorization` carries it.
@@ -42,6 +47,8 @@ pub(crate) struct Web<'a> {
     pub(crate) sync_wait: &'a str,
     /// `http.max_body_bytes` of the listener, if the scenario sets one.
     pub(crate) body_limit: Option<&'a str>,
+    /// Whether the cluster registers [`OTHER_CLIENT`] and lets only the usual client call.
+    pub(crate) denying_others: bool,
 }
 
 impl<'a> Web<'a> {
@@ -53,6 +60,7 @@ impl<'a> Web<'a> {
             idp: None,
             sync_wait: SHORT_SYNC_WAIT,
             body_limit: None,
+            denying_others: false,
         }
     }
 
@@ -71,6 +79,13 @@ impl<'a> Web<'a> {
 
     pub(crate) fn waiting(self, sync_wait: &'a str) -> Self {
         Self { sync_wait, ..self }
+    }
+
+    pub(crate) fn denying_others(self) -> Self {
+        Self {
+            denying_others: true,
+            ..self
+        }
     }
 
     pub(crate) fn limiting_bodies_to(self, body_limit: &'a str) -> Self {
@@ -109,6 +124,19 @@ pub(crate) async fn cluster_of_forms(web: &Web<'_>) -> Result<Cluster, Box<dyn E
         more_listeners: vec![http_listener(web), PRIVATE_LISTENER.to_owned()],
         ..Extra::default()
     };
+    if web.denying_others {
+        extra.options = ConfigOptions {
+            clients: vec![
+                ConfigOptions::default().clients.remove(0),
+                ClientSpec::with_secret(OTHER_CLIENT, OTHER_SECRET)?,
+            ],
+            authz: Authz {
+                call: Authz::clients_only(&[CLIENT_ID]),
+                ..Authz::default()
+            },
+            ..ConfigOptions::default()
+        };
+    }
     if let Some(idp) = web.idp {
         extra.auth_lines.extend(user_auth_lines(idp, &["subject"]));
     }
@@ -177,9 +205,14 @@ impl HoldingResponder {
 
     /// The next invocation the node hands this Responder.
     pub(crate) async fn invocation(&mut self) -> Result<Invocation, Box<dyn Error>> {
-        match next_frame(&mut self.session).await? {
-            session_server_frame::Frame::Invocation(invocation) => Ok(invocation),
-            other => Err(format!("the session was handed {other:?}, not an invocation").into()),
+        loop {
+            match next_frame(&mut self.session).await? {
+                session_server_frame::Frame::Invocation(invocation) => return Ok(invocation),
+                session_server_frame::Frame::ResultAck(_) => {}
+                other => {
+                    return Err(format!("the session was handed {other:?}, not an invocation").into());
+                }
+            }
         }
     }
 
@@ -192,6 +225,33 @@ impl HoldingResponder {
     ) -> Test {
         self.session
             .send(confirmation(attempt, booking_id, note))
+            .await?;
+        Ok(())
+    }
+
+    /// Ends `attempt` with a failure of the handler.
+    pub(crate) async fn fail(&mut self, attempt: &AttemptRef) -> Test {
+        self.session
+            .send(crate::user_support::failure_result(attempt))
+            .await?;
+        Ok(())
+    }
+
+    /// Ends `attempt` with the declared error `Refused` of `reason`.
+    pub(crate) async fn refuse(&mut self, attempt: &AttemptRef, reason: &str) -> Test {
+        self.session
+            .send(frame(session_client_frame::Frame::Result(WireResult {
+                r#ref: Some(attempt.clone()),
+                result: Some(wire_result::Result::AppError(AppError {
+                    r#type: "acme.forms.v1.Refused".to_owned(),
+                    payload: pb::Refused {
+                        reason: reason.to_owned(),
+                    }
+                    .encode_to_vec(),
+                    retryable: false,
+                    message: reason.to_owned(),
+                })),
+            })))
             .await?;
         Ok(())
     }

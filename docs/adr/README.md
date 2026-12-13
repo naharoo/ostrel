@@ -336,3 +336,5 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0320](0320-an-http1-connection-that-idles-between-requests-is-bound-by-the-keepalive-of-its-listener.md) | An HTTP/1.1 connection that idles between requests is bound by the keepalive of its listener | Accepted |
 | [0321](0321-a-listener-names-its-largest-message-and-the-config-check-keeps-it-above-the-caps.md) | A listener names its largest message, and the config check keeps it above the caps | Accepted |
 | [0322](0322-the-oauth-routes-of-the-control-port-share-the-limits-of-every-listener-and-trust-no-proxy.md) | The OAuth routes of the control port share the limits of every listener and trust no proxy | Accepted |
+| [0323](0323-the-scenarios-of-the-http-edge-hold-their-calls-and-wait-on-the-real-clock-only-for-a-bound.md) | The scenarios of the HTTP edge hold their calls and wait on the real clock only for a bound | Accepted |
+| [0324](0324-a-binary-request-with-a-field-its-revision-does-not-know-is-a-known-open-divergence-of-the-two-edges.md) | A binary request with a field its revision does not know is a known open divergence of the two edges | Accepted |
