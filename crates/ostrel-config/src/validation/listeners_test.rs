@@ -480,11 +480,85 @@ fn rejects_a_listener_that_takes_no_client_auth_and_no_user_auth_at_its_accept_u
     );
 }
 
+fn with_a_user_issuer(mut config: ClusterConfig) -> ClusterConfig {
+    config.auth.user = Some(parse_section(
+        "{ issuers: [{ name: corp, issuer: \"https://idp.acme.com\", audiences: [ostrel-api] }] }",
+    ));
+    config
+}
+
+fn needs_user_auth_section(key: &str) -> (String, ViolationKind) {
+    (
+        key.to_owned(),
+        ViolationKind::NeedsSection {
+            section: "auth.user",
+        },
+    )
+}
+
+#[test]
+fn rejects_a_listener_that_takes_user_auth_alone_where_the_config_trusts_no_user_issuer() {
+    let public = vec![listener_taking("public", "0.0.0.0:7700", false, true)];
+    let mut no_issuer = config_with_listeners(public.clone());
+    no_issuer.auth.user = Some(parse_section("{ issuers: [] }"));
+
+    for config in [config_with_listeners(public), no_issuer] {
+        assert_eq!(
+            violations(&config),
+            [needs_user_auth_section("listeners[0].accept_user_auth")]
+        );
+    }
+}
+
+#[test]
+fn accepts_a_listener_that_takes_user_auth_alone_where_the_config_names_a_user_issuer() {
+    let config = with_a_user_issuer(config_with_listeners(vec![listener_taking(
+        "public",
+        "0.0.0.0:7700",
+        false,
+        true,
+    )]));
+
+    assert!(config.validate().is_ok());
+}
+
+#[test]
+fn does_not_ask_for_a_user_issuer_of_a_listener_that_requires_client_auth() {
+    for user in [true, false] {
+        let config = config_with_listeners(vec![listener_taking("edge", "0.0.0.0:7700", true, user)]);
+
+        assert!(config.validate().is_ok(), "accept_user_auth {user}");
+    }
+}
+
+#[test]
+fn reports_the_missing_user_issuer_once_for_each_listener_that_needs_it_and_not_where_nothing_could_authenticate() {
+    let config = config_with_listeners(vec![
+        listener_taking("a", "0.0.0.0:7700", false, true),
+        listener_taking("fine", "0.0.0.0:7710", true, true),
+        listener_taking("dead", "0.0.0.0:7720", false, false),
+        listener_taking("b", "0.0.0.0:7730", false, true),
+    ]);
+
+    assert_eq!(
+        violations(&config),
+        [
+            needs_user_auth_section("listeners[0].accept_user_auth"),
+            nothing_could_authenticate("listeners[2].accept_user_auth"),
+            needs_user_auth_section("listeners[3].accept_user_auth"),
+        ]
+    );
+}
+
 #[test]
 fn accepts_every_other_shape_of_the_two_auth_flags() {
     for (client, user) in [(true, true), (true, false), (false, true)] {
-        let config =
-            config_with_listeners(vec![listener_taking("edge", "0.0.0.0:7700", client, user)]);
+        let config = with_a_user_issuer(config_with_listeners(vec![listener_taking(
+            "edge",
+            "0.0.0.0:7700",
+            client,
+            user,
+        )]));
 
         assert!(
             config.validate().is_ok(),
