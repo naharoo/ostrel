@@ -134,10 +134,7 @@ impl<'a> Cancellations<'a> {
         standing: Standing,
     ) -> Result<CancelResult, CallRefused> {
         match standing {
-            Standing::MadeTheCall => {
-                self.cancel_unruled(call_id, &party.client.id, reason)
-                    .await
-            }
+            Standing::MadeTheCall => self.cancel_unruled(call_id, &party.client.id, reason).await,
             Standing::Attached => self.cancel(party, call_id, reason).await,
         }
     }

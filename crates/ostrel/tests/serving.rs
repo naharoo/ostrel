@@ -227,7 +227,10 @@ async fn backend_holding_the_forwarding_contract() -> Result<DecorateBackend, Bo
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let compiled = ostrel::contract::descriptor_set(
         &[manifest.join("tests/contracts/acme/tokens/v1/tokens.proto")],
-        &[manifest.join("tests/contracts"), manifest.join("../../proto")],
+        &[
+            manifest.join("tests/contracts"),
+            manifest.join("../../proto"),
+        ],
     )?;
     let canonical = ostrel_proto::canonical_descriptor_set::canonicalize(&compiled)?;
     let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));

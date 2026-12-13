@@ -25,7 +25,10 @@ fn a_key_id_a_token_names_is_shown_escaped_and_cut_in_the_refusal_to_select_a_ke
         kid: Some("k".repeat(10_000)),
     };
 
-    assert_eq!(forged.to_string(), r#"no key with kid Some("k\nINFO forged")"#);
+    assert_eq!(
+        forged.to_string(),
+        r#"no key with kid Some("k\nINFO forged")"#
+    );
     assert_eq!(
         flood.to_string(),
         format!(r#"more than one key fits kid Some("{}"…)"#, "k".repeat(64))

@@ -711,7 +711,8 @@ fn will_serve_a_cancel(node: &FakeNode, call: AdmittedCall) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_with_the_standing_of_its_maker() {
+async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_with_the_standing_of_its_maker()
+{
     let call_id = CallId::generate();
     let node = FakeNode::new();
     will_serve_a_cancel(&node, admitted_call(call_id));
@@ -731,7 +732,8 @@ async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_with_the_stan
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_party_that_joined_a_call_by_its_key_cancels_it_from_its_stream_as_the_cancel_rule_says() {
+async fn a_party_that_joined_a_call_by_its_key_cancels_it_from_its_stream_as_the_cancel_rule_says()
+{
     let call_id = CallId::generate();
     let node = FakeNode::new();
     will_serve_a_cancel(

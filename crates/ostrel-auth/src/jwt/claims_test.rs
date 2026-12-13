@@ -51,7 +51,10 @@ fn the_issuer_a_token_names_is_shown_escaped_and_cut() {
     );
     assert_eq!(
         flood.to_string(),
-        format!(r#"issued by "{}"…, not by the expected issuer"#, "i".repeat(64))
+        format!(
+            r#"issued by "{}"…, not by the expected issuer"#,
+            "i".repeat(64)
+        )
     );
 }
 

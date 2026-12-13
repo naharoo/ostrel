@@ -12,8 +12,8 @@ use crate::cel::{
     CompiledExpression, Variables,
 };
 use crate::client::{FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy};
-use crate::untrusted::Untrusted;
 use crate::jwt::{ClaimError, ClaimRules, JwsAlgorithm, JwsError, UnverifiedJws, VerifiedJws};
+use crate::untrusted::Untrusted;
 
 /// The validated `iss`, set on every token's attributes.
 pub const ISSUER_ATTRIBUTE: &str = "issuer";

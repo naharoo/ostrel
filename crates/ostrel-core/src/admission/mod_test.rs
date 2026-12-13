@@ -5247,7 +5247,8 @@ async fn a_call_made_on_behalf_of_a_user_records_who_the_user_is() {
 }
 
 #[tokio::test]
-async fn the_caller_admit_identified_returns_is_the_one_the_admission_judged_the_users_attributes_included() {
+async fn the_caller_admit_identified_returns_is_the_one_the_admission_judged_the_users_attributes_included()
+ {
     for subject in ["orders-app", "billing-app"] {
         let fixture = user_fixture(&access_token(subject, system_time(start()))).await;
 
@@ -5256,7 +5257,10 @@ async fn the_caller_admit_identified_returns_is_the_one_the_admission_judged_the
             .await
             .expect("the call is admitted");
 
-        assert_eq!(caller.client.id, "orders-app", "the client of the client token");
+        assert_eq!(
+            caller.client.id, "orders-app",
+            "the client of the client token"
+        );
         assert_eq!(
             caller.user.get("subject"),
             Some(&AttributeValue::String(subject.to_owned())),
@@ -5270,7 +5274,10 @@ async fn the_caller_admit_identified_returns_is_the_one_the_admission_judged_the
         assert!(!caller.anonymous);
         let call = stored_call(&fixture);
         assert_eq!(
-            (call.record.user_subject.as_str(), call.record.client_id.as_str()),
+            (
+                call.record.user_subject.as_str(),
+                call.record.client_id.as_str()
+            ),
             (subject, "orders-app"),
             "the stored call names the party the returned caller is"
         );

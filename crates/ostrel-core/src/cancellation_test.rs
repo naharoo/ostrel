@@ -497,7 +497,8 @@ fn no_cancels() -> (CelCompiler, AuthzDefaultRules) {
 }
 
 #[tokio::test]
-async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_where_the_cancel_rule_refuses_it() {
+async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_where_the_cancel_rule_refuses_it()
+ {
     let anonymous = caller("", "");
     let (cel, denying) = no_cancels();
     for (what, party, defaults) in [
@@ -519,9 +520,20 @@ async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_where_the_can
             matches!(stopped, CancelResult::Stopping { call_id, .. } if call_id == fixture.call_id),
             "{what}: {stopped:?}"
         );
-        assert_eq!(stop_reason_of(&fixture), Some(WENT_AWAY.to_owned()), "{what}");
-        let mark = fixture.record().await.cancel.expect("the record keeps the cancel");
-        assert_eq!(mark.by, party.client.id, "{what}: the record names the party that cancelled");
+        assert_eq!(
+            stop_reason_of(&fixture),
+            Some(WENT_AWAY.to_owned()),
+            "{what}"
+        );
+        let mark = fixture
+            .record()
+            .await
+            .cancel
+            .expect("the record keeps the cancel");
+        assert_eq!(
+            mark.by, party.client.id,
+            "{what}: the record names the party that cancelled"
+        );
     }
 }
 
@@ -546,16 +558,24 @@ async fn a_party_attached_to_a_call_is_judged_by_the_cancel_rule_when_it_cancels
 }
 
 #[tokio::test]
-async fn the_standing_of_the_maker_reaches_no_other_cancel_an_anonymous_party_asks_by_id_or_by_key() {
+async fn the_standing_of_the_maker_reaches_no_other_cancel_an_anonymous_party_asks_by_id_or_by_key()
+{
     let fixture = CallFixture::running(CallSettings::default()).await;
     let cel = cel_compiler();
     let defaults = authz_defaults();
     let anonymous = caller("", "");
     let cancelling = cancellations(&fixture, &cel, &defaults);
 
-    let by_id = cancelling.cancel(&anonymous, fixture.call_id, &reason()).await;
+    let by_id = cancelling
+        .cancel(&anonymous, fixture.call_id, &reason())
+        .await;
     let from_elsewhere = cancelling
-        .cancel_on(&anonymous, fixture.call_id, &reason(), &listener("internal"))
+        .cancel_on(
+            &anonymous,
+            fixture.call_id,
+            &reason(),
+            &listener("internal"),
+        )
         .await;
     let by_key = cancelling
         .cancel_by_key(
@@ -590,7 +610,11 @@ async fn the_maker_of_a_call_nobody_holds_cancels_nothing_from_its_stream() {
         .expect("a call nobody holds is no failure");
 
     assert_eq!(answered, CancelResult::NotFound);
-    assert_eq!(stop_reason_of(&fixture), None, "the call the stream belongs to is untouched");
+    assert_eq!(
+        stop_reason_of(&fixture),
+        None,
+        "the call the stream belongs to is untouched"
+    );
 }
 
 #[tokio::test]
