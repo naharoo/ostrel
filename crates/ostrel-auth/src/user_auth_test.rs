@@ -334,6 +334,8 @@ impl tracing::field::Visit for Fields {
             self.0 = format!("{}{value:?}", self.0);
         } else if field.name() == "refusals_not_said" {
             self.0 = format!("{} [not said: {value:?}]", self.0);
+        } else if field.name() == "issuer" {
+            self.0 = format!("{} [issuer: {value:?}]", self.0);
         }
     }
 }
@@ -465,6 +467,58 @@ async fn a_failure_of_the_issuers_keys_is_said_though_a_refusal_of_another_kind_
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].starts_with("INFO "), "{lines:?}");
     assert!(lines[1].starts_with("WARN "), "{lines:?}");
+}
+
+const OTHER_IDP: &str = "https://other-idp.acme.com";
+
+fn issuers_whose_keys_are_both_down() -> TokenIssuers {
+    let other = TokenIssuer {
+        name: "other-idp".to_owned(),
+        issuer: OTHER_IDP.to_owned(),
+        ..issuer()
+    };
+    let down = || FakeFetcher::answering(vec![Err(crate::test_support::not_found())]);
+    TokenIssuers::new(
+        vec![
+            (issuer(), down().fetch_key_set()),
+            (other, down().fetch_key_set()),
+        ],
+        &CelCompiler::new(CelLimits::try_from(&ostrel_config::CelLimitsConfig::default()).unwrap()),
+        JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_keys_of_one_issuer_being_down_does_not_hide_those_of_another_being_down() {
+    let said = Said::default();
+    let _logging = tracing::subscriber::set_default(said.clone());
+    let clock = Moved::default();
+    let auth = UserAuth::verified(Some(issuers_whose_keys_are_both_down()))
+        .logging_refusals_by(clock.log());
+    let of_issuer = |iss: &str| {
+        signed(
+            &json!({"iss": iss, "sub": "ann", "aud": "ostrel-api", "iat": NOW, "exp": NOW + 600}),
+        )
+    };
+
+    auth.attributes(&of_issuer(IDP), at(NOW)).await.unwrap_err();
+    clock.forward(Duration::from_secs(1));
+    auth.attributes(&of_issuer(OTHER_IDP), at(NOW))
+        .await
+        .unwrap_err();
+    clock.forward(Duration::from_secs(1));
+    auth.attributes(&of_issuer(IDP), at(NOW)).await.unwrap_err();
+
+    let lines = said.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains(&format!("[issuer: {IDP}]")), "{lines:?}");
+    assert!(lines[0].contains("[not said: 0]"), "{lines:?}");
+    assert!(
+        lines[1].contains(&format!("[issuer: {OTHER_IDP}]")),
+        "{lines:?}"
+    );
+    assert!(lines[1].contains("[not said: 0]"), "{lines:?}");
 }
 
 #[tokio::test]
