@@ -9,7 +9,7 @@ use prost::Message as _;
 
 use crate::admission::header_frame;
 use crate::http_support::{
-    HoldingResponder, HttpAnswer, JSON, Request, Web, booking, booking_json, client_token,
+    HoldingResponder, HttpAnswer, JSON, Request, Web, at, booking, booking_json, client_token,
     cluster_of_forms, web_url,
 };
 use crate::support::{Test, accepted_call_id};
@@ -82,8 +82,8 @@ async fn an_op_the_http_listener_does_not_expose_is_not_found_as_an_op_nobody_ha
     let body = unexposed.json()?;
     assert_eq!(
         (
-            body["outcome"]["code"].as_str(),
-            body["outcome"]["rejectReason"].as_str(),
+            at(&body, "/outcome/code").as_str(),
+            at(&body, "/outcome/rejectReason").as_str(),
         ),
         (Some("REJECTED"), Some("NOT_FOUND"))
     );

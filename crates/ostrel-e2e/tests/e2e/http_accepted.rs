@@ -5,8 +5,8 @@ use ostrel_testkit::forms_contract::{self, Bookings};
 use serde_json::json;
 
 use crate::http_support::{
-    HoldingResponder, JSON, Request, SERVED_OPS, Web, booking_json, client_token, cluster_of_forms,
-    web_url,
+    HoldingResponder, JSON, Request, SERVED_OPS, Web, at, booking_json, client_token,
+    cluster_of_forms, web_url,
 };
 use crate::support::Test;
 
@@ -60,15 +60,15 @@ async fn a_call_longer_than_max_sync_wait_is_answered_202_with_a_location_whose_
     assert_eq!(accepted.header("preference-applied"), None);
     assert_eq!(accepted.json()?, json!({"callId": accepted.call_id()?}));
     assert_eq!(running.status, 200);
-    assert_eq!(running.json()?["state"], "RUNNING");
+    assert_eq!(at(&running.json()?, "/state"), "RUNNING");
     assert_eq!(pushed.status, 200, "{:?}", pushed.body);
     assert_eq!(finished.status, 200, "{finished:?}");
     assert_eq!(finished.header("ostrel-outcome"), Some("OK"));
     let document = finished.json()?;
-    assert_eq!(document["state"], "COMPLETED");
+    assert_eq!(at(&document, "/state"), "COMPLETED");
     assert_eq!(
-        document["result"],
-        json!({"bookingId": "b-1", "note": "told in the first revision"}),
+        at(&document, "/result"),
+        &json!({"bookingId": "b-1", "note": "told in the first revision"}),
         "the result is told in the revision the call ran under, which has the note the latest has not"
     );
     Ok(())

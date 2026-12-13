@@ -3,7 +3,7 @@
 //! shape are compiled against the sdk they call.
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ostrel_codegen::contract::Contract;
 use ostrel_codegen::parameters::RustStubParameters;
@@ -70,7 +70,7 @@ fn describe_messages_only(
 /// The canonical descriptor set of the next revision of a contract: no message types, which the revision it
 /// follows already generated under the same names.
 fn describe_next_revision(
-    out_dir: &PathBuf,
+    out_dir: &Path,
     contract_file: &str,
     package: &str,
 ) -> Result<(), Box<dyn Error>> {

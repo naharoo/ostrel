@@ -83,9 +83,7 @@ async fn a_client_with_a_user_token_alone_calls_an_op_on_a_public_listener_acros
     );
     assert_eq!(
         listed(preflight.header("access-control-allow-methods")),
-        ["get", "post", "options"]
-            .map(|method| method.to_owned())
-            .map(|m| m.to_ascii_lowercase())
+        ["get", "post", "options"].map(str::to_owned)
     );
     assert_eq!(preflight.header("access-control-max-age"), Some("600"));
     assert_eq!(preflight.header("access-control-allow-credentials"), None);

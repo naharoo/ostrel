@@ -205,14 +205,12 @@ impl HoldingResponder {
     /// The next invocation the node hands this Responder.
     pub(crate) async fn invocation(&mut self) -> Result<Invocation, Box<dyn Error>> {
         loop {
-            match next_frame(&mut self.session).await? {
-                session_server_frame::Frame::Invocation(invocation) => return Ok(invocation),
-                session_server_frame::Frame::ResultAck(_) => {}
-                other => {
-                    return Err(
-                        format!("the session was handed {other:?}, not an invocation").into(),
-                    );
-                }
+            let handed = next_frame(&mut self.session).await?;
+            if let session_server_frame::Frame::Invocation(invocation) = handed {
+                return Ok(invocation);
+            }
+            if !matches!(handed, session_server_frame::Frame::ResultAck(_)) {
+                return Err(format!("the session was handed {handed:?}, not an invocation").into());
             }
         }
     }
@@ -318,6 +316,13 @@ pub(crate) fn booking_json(booking_id: &str) -> String {
 
 pub(crate) const JSON: &str = "application/json";
 pub(crate) const PROTOBUF: &str = "application/x-protobuf";
+
+static NULL: serde_json::Value = serde_json::Value::Null;
+
+/// The member of `document` at the JSON pointer `pointer`, `null` where the document has none.
+pub(crate) fn at<'a>(document: &'a serde_json::Value, pointer: &str) -> &'a serde_json::Value {
+    document.pointer(pointer).unwrap_or(&NULL)
+}
 
 /// One request of a caller of the HTTP listener, as a browser or `curl` would write it.
 pub(crate) struct Request {

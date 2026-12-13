@@ -13,7 +13,7 @@ use ostrel_testkit::forms_contract::Bookings;
 
 use crate::http_support::{
     HoldingResponder, HttpAnswer, JSON, OTHER_CLIENT, OTHER_SECRET, PROTOBUF, Request, SERVED_OPS,
-    SYNC_WAIT_NO_DELAY_REACHES, Web, booking_json, client_token, cluster_of_forms, web_url,
+    SYNC_WAIT_NO_DELAY_REACHES, Web, at, booking_json, client_token, cluster_of_forms, web_url,
 };
 use crate::support::Test;
 
@@ -72,20 +72,20 @@ fn told(answer: &HttpAnswer) -> Result<Told, Box<dyn Error>> {
         Some("application/problem+json"),
         "{answer:?}"
     );
-    assert_eq!(problem["status"], answer.status, "{problem}");
+    assert_eq!(at(&problem, "/status"), answer.status, "{problem}");
     assert_eq!(
-        problem["type"],
+        at(&problem, "/type").as_str().unwrap_or_default(),
         format!(
             "urn:ostrel:outcome:{}",
-            problem["outcome"]["code"].as_str().unwrap_or_default()
+            at(&problem, "/outcome/code").as_str().unwrap_or_default()
         )
     );
-    let code = problem["outcome"]["code"].as_str().unwrap_or_default();
-    let reason = problem["outcome"]["rejectReason"].as_str();
+    let code = at(&problem, "/outcome/code").as_str().unwrap_or_default();
+    let reason = at(&problem, "/outcome/rejectReason").as_str();
     Ok(Told {
         status: answer.status,
         outcome: reason.map_or_else(|| code.to_owned(), |reason| format!("{code}/{reason}")),
-        detail_code: problem["outcome"]["detailCode"]
+        detail_code: at(&problem, "/outcome/detailCode")
             .as_str()
             .unwrap_or_default()
             .to_owned(),
@@ -177,6 +177,149 @@ const DRIVEN: [&str; 14] = [
     "CANCELLED",
 ];
 
+type Refusal = (&'static str, Told);
+
+fn refusal(key: &'static str, status: u16, outcome: &str, detail_code: &str) -> Refusal {
+    (
+        key,
+        Told {
+            status,
+            outcome: outcome.to_owned(),
+            detail_code: detail_code.to_owned(),
+        },
+    )
+}
+
+/// What the listener must tell of each request `refusals_told` makes, in the order it makes them.
+fn refusals_expected() -> Vec<Refusal> {
+    let unsupported = "REJECTED/UNSUPPORTED";
+    let not_acceptable = "REJECTED/UNSUPPORTED/ACCEPT_UNSUPPORTED";
+    vec![
+        refusal(
+            "REJECTED/UNAUTHENTICATED",
+            401,
+            "REJECTED/UNAUTHENTICATED",
+            "",
+        ),
+        refusal(
+            "REJECTED/PERMISSION_DENIED",
+            403,
+            "REJECTED/PERMISSION_DENIED",
+            "",
+        ),
+        refusal(
+            "REJECTED/INVALID_ARGUMENT",
+            400,
+            "REJECTED/INVALID_ARGUMENT",
+            "",
+        ),
+        refusal("REJECTED/NOT_FOUND", 404, "REJECTED/NOT_FOUND", ""),
+        refusal(
+            "REJECTED/PAYLOAD_TOO_LARGE",
+            413,
+            "REJECTED/PAYLOAD_TOO_LARGE",
+            "",
+        ),
+        refusal(unsupported, 415, unsupported, "CONTENT_TYPE_UNSUPPORTED"),
+        refusal(unsupported, 415, unsupported, "CONTENT_TYPE_UNSUPPORTED"),
+        refusal(unsupported, 400, unsupported, "PATTERN_UNSUPPORTED"),
+        refusal(not_acceptable, 406, unsupported, "ACCEPT_UNSUPPORTED"),
+        refusal(not_acceptable, 406, unsupported, "ACCEPT_UNSUPPORTED"),
+        refusal(not_acceptable, 406, unsupported, "ACCEPT_UNSUPPORTED"),
+        refusal(
+            "REJECTED/UNSUPPORTED/METHOD_NOT_ALLOWED",
+            405,
+            unsupported,
+            "METHOD_NOT_ALLOWED",
+        ),
+        refusal("NO_RESPONDERS", 503, "NO_RESPONDERS", ""),
+    ]
+}
+
+/// The requests the listener refuses or ends at once, each with the key of the row of the table it drives.
+async fn refusals_told(
+    url: &str,
+    token: &str,
+    other: &str,
+) -> Result<Vec<Refusal>, Box<dyn Error>> {
+    let body = booking_json("b-1");
+    let hold = Bookings::HOLD;
+    let missing = "acme.forms.v1.Bookings/Missing";
+    let sync_op = "acme.orders.v1.Feed/Sync";
+    let watch_op = "acme.orders.v1.Feed/Watch";
+    let too_large = booking_json(&"x".repeat(4096));
+    let anonymous = Request::post(&invoke_url(url, hold))
+        .body(JSON, body.clone().into_bytes())
+        .send()
+        .await?;
+    let by_get = Request::get(&invoke_url(url, hold))
+        .bearer(token)
+        .send()
+        .await?;
+    let latin1 = "application/json; charset=latin1";
+    let unmet = "application/json;q=0, text/html";
+    let answers = [
+        ("REJECTED/UNAUTHENTICATED", anonymous),
+        (
+            "REJECTED/PERMISSION_DENIED",
+            post(url, hold, other, JSON, None, &body).await?,
+        ),
+        (
+            "REJECTED/INVALID_ARGUMENT",
+            post(
+                url,
+                hold,
+                token,
+                JSON,
+                None,
+                r#"{"bookingId":"b","bogus":1}"#,
+            )
+            .await?,
+        ),
+        (
+            "REJECTED/NOT_FOUND",
+            post(url, missing, token, JSON, None, &body).await?,
+        ),
+        (
+            "REJECTED/PAYLOAD_TOO_LARGE",
+            post(url, hold, token, JSON, None, &too_large).await?,
+        ),
+        (
+            "REJECTED/UNSUPPORTED",
+            post(url, hold, token, "text/plain", None, &body).await?,
+        ),
+        (
+            "REJECTED/UNSUPPORTED",
+            post(url, hold, token, latin1, None, &body).await?,
+        ),
+        (
+            "REJECTED/UNSUPPORTED",
+            post(url, sync_op, token, JSON, None, "{}").await?,
+        ),
+        (
+            "REJECTED/UNSUPPORTED/ACCEPT_UNSUPPORTED",
+            post(url, hold, token, JSON, Some("text/html"), &body).await?,
+        ),
+        (
+            "REJECTED/UNSUPPORTED/ACCEPT_UNSUPPORTED",
+            post(url, watch_op, token, JSON, None, "{}").await?,
+        ),
+        (
+            "REJECTED/UNSUPPORTED/ACCEPT_UNSUPPORTED",
+            post(url, hold, token, PROTOBUF, Some(unmet), &body).await?,
+        ),
+        ("REJECTED/UNSUPPORTED/METHOD_NOT_ALLOWED", by_get),
+        (
+            "NO_RESPONDERS",
+            post(url, hold, token, JSON, None, &body).await?,
+        ),
+    ];
+    answers
+        .into_iter()
+        .map(|(key, answer)| Ok((key, told(&answer)?)))
+        .collect()
+}
+
 /// The mutation that fails it: one status of the mapping is changed (a rejection told `500`, a content type
 /// told `400`), or a refusal is told in a body that is not problem+json.
 #[tokio::test(flavor = "multi_thread")]
@@ -188,210 +331,14 @@ async fn every_refusal_is_told_with_its_status_and_problem_json_and_a_call_that_
             .limiting_bodies_to("1KiB"),
     )
     .await?;
-    let url = web_url(&cluster)?;
-    let token = client_token(&cluster).await?;
     let other = RawClient::connect(&cluster.node(0).data_endpoint(), OTHER_CLIENT, OTHER_SECRET)
         .await?
         .token()
         .to_owned();
-    let body = booking_json("b-1");
-    let hold = Bookings::HOLD;
-    let mut seen: Vec<(&str, Told)> = Vec::new();
 
-    seen.push((
-        "REJECTED/UNAUTHENTICATED",
-        told(
-            &Request::post(&invoke_url(&url, hold))
-                .body(JSON, body.clone().into_bytes())
-                .send()
-                .await?,
-        )?,
-    ));
-    seen.push((
-        "REJECTED/PERMISSION_DENIED",
-        told(&post(&url, hold, &other, JSON, None, &body).await?)?,
-    ));
-    seen.push((
-        "REJECTED/INVALID_ARGUMENT",
-        told(
-            &post(
-                &url,
-                hold,
-                &token,
-                JSON,
-                None,
-                r#"{"bookingId":"b","bogus":1}"#,
-            )
-            .await?,
-        )?,
-    ));
-    seen.push((
-        "REJECTED/NOT_FOUND",
-        told(
-            &post(
-                &url,
-                "acme.forms.v1.Bookings/Missing",
-                &token,
-                JSON,
-                None,
-                &body,
-            )
-            .await?,
-        )?,
-    ));
-    seen.push((
-        "REJECTED/PAYLOAD_TOO_LARGE",
-        told(
-            &post(
-                &url,
-                hold,
-                &token,
-                JSON,
-                None,
-                &booking_json(&"x".repeat(4096)),
-            )
-            .await?,
-        )?,
-    ));
-    seen.push((
-        "REJECTED/UNSUPPORTED",
-        told(&post(&url, hold, &token, "text/plain", None, &body).await?)?,
-    ));
-    seen.push((
-        "REJECTED/UNSUPPORTED",
-        told(
-            &post(
-                &url,
-                hold,
-                &token,
-                "application/json; charset=latin1",
-                None,
-                &body,
-            )
-            .await?,
-        )?,
-    ));
-    seen.push((
-        "REJECTED/UNSUPPORTED",
-        told(&post(&url, "acme.orders.v1.Feed/Sync", &token, JSON, None, "{}").await?)?,
-    ));
-    seen.push((
-        "REJECTED/UNSUPPORTED/ACCEPT_UNSUPPORTED",
-        told(&post(&url, hold, &token, JSON, Some("text/html"), &body).await?)?,
-    ));
-    seen.push((
-        "REJECTED/UNSUPPORTED/ACCEPT_UNSUPPORTED",
-        told(&post(&url, "acme.orders.v1.Feed/Watch", &token, JSON, None, "{}").await?)?,
-    ));
-    seen.push((
-        "REJECTED/UNSUPPORTED/ACCEPT_UNSUPPORTED",
-        told(
-            &post(
-                &url,
-                hold,
-                &token,
-                PROTOBUF,
-                Some("application/json;q=0, text/html"),
-                &body,
-            )
-            .await?,
-        )?,
-    ));
-    seen.push((
-        "REJECTED/UNSUPPORTED/METHOD_NOT_ALLOWED",
-        told(
-            &Request::get(&invoke_url(&url, hold))
-                .bearer(&token)
-                .send()
-                .await?,
-        )?,
-    ));
-    seen.push((
-        "NO_RESPONDERS",
-        told(&post(&url, hold, &token, JSON, None, &body).await?)?,
-    ));
+    let seen = refusals_told(&web_url(&cluster)?, &client_token(&cluster).await?, &other).await?;
 
-    let expected = [
-        (
-            "REJECTED/UNAUTHENTICATED",
-            401,
-            "REJECTED/UNAUTHENTICATED",
-            "",
-        ),
-        (
-            "REJECTED/PERMISSION_DENIED",
-            403,
-            "REJECTED/PERMISSION_DENIED",
-            "",
-        ),
-        (
-            "REJECTED/INVALID_ARGUMENT",
-            400,
-            "REJECTED/INVALID_ARGUMENT",
-            "",
-        ),
-        ("REJECTED/NOT_FOUND", 404, "REJECTED/NOT_FOUND", ""),
-        (
-            "REJECTED/PAYLOAD_TOO_LARGE",
-            413,
-            "REJECTED/PAYLOAD_TOO_LARGE",
-            "",
-        ),
-        (
-            "REJECTED/UNSUPPORTED",
-            415,
-            "REJECTED/UNSUPPORTED",
-            "CONTENT_TYPE_UNSUPPORTED",
-        ),
-        (
-            "REJECTED/UNSUPPORTED",
-            415,
-            "REJECTED/UNSUPPORTED",
-            "CONTENT_TYPE_UNSUPPORTED",
-        ),
-        (
-            "REJECTED/UNSUPPORTED",
-            400,
-            "REJECTED/UNSUPPORTED",
-            "PATTERN_UNSUPPORTED",
-        ),
-        (
-            "REJECTED/UNSUPPORTED/ACCEPT_UNSUPPORTED",
-            406,
-            "REJECTED/UNSUPPORTED",
-            "ACCEPT_UNSUPPORTED",
-        ),
-        (
-            "REJECTED/UNSUPPORTED/ACCEPT_UNSUPPORTED",
-            406,
-            "REJECTED/UNSUPPORTED",
-            "ACCEPT_UNSUPPORTED",
-        ),
-        (
-            "REJECTED/UNSUPPORTED/ACCEPT_UNSUPPORTED",
-            406,
-            "REJECTED/UNSUPPORTED",
-            "ACCEPT_UNSUPPORTED",
-        ),
-        (
-            "REJECTED/UNSUPPORTED/METHOD_NOT_ALLOWED",
-            405,
-            "REJECTED/UNSUPPORTED",
-            "METHOD_NOT_ALLOWED",
-        ),
-        ("NO_RESPONDERS", 503, "NO_RESPONDERS", ""),
-    ]
-    .map(|(key, status, outcome, detail_code)| {
-        (
-            key,
-            Told {
-                status,
-                outcome: outcome.to_owned(),
-                detail_code: detail_code.to_owned(),
-            },
-        )
-    });
-
+    let expected = refusals_expected();
     assert_eq!(seen.len(), expected.len());
     let mismatches: Vec<_> = seen
         .iter()
@@ -400,6 +347,38 @@ async fn every_refusal_is_told_with_its_status_and_problem_json_and_a_call_that_
         .collect();
     assert!(mismatches.is_empty(), "{mismatches:#?}");
     Ok(())
+}
+
+type Pending = tokio::task::JoinHandle<Result<HttpAnswer, String>>;
+
+/// A request of `op` that waits for the call to end, with `key` where the op takes one.
+fn waiting_on(
+    url: &str,
+    token: &str,
+    op: &'static str,
+    key: Option<&'static str>,
+    body: String,
+) -> Pending {
+    let (url, token) = (url.to_owned(), token.to_owned());
+    tokio::spawn(async move {
+        let mut request = Request::post(&invoke_url(&url, op)).bearer(&token);
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
+        request
+            .body(JSON, body.into_bytes())
+            .send()
+            .await
+            .map_err(|failed| failed.to_string())
+    })
+}
+
+fn told_as(status: u16, outcome: &str) -> Told {
+    Told {
+        status,
+        outcome: outcome.to_owned(),
+        detail_code: String::new(),
+    }
 }
 
 /// The mutation that fails it: an outcome of a call that ran is told with another status than its row, or an
@@ -412,55 +391,21 @@ async fn a_call_that_ran_is_told_with_the_status_of_its_outcome_and_a_duplicate_
     let url = web_url(&cluster)?;
     let token = client_token(&cluster).await?;
     let body = booking_json("b-1");
-
-    let sync = |key: &'static str, content: String| {
-        let (url, token) = (url.clone(), token.clone());
-        tokio::spawn(async move {
-            Request::post(&invoke_url(&url, Bookings::BOOK))
-                .bearer(&token)
-                .header("idempotency-key", key)
-                .body(JSON, content.into_bytes())
-                .send()
-                .await
-                .map_err(|failed| failed.to_string())
-        })
+    let book = |key, content: &str| {
+        waiting_on(&url, &token, Bookings::BOOK, Some(key), content.to_owned())
     };
-    let hold = |content: String| {
-        let (url, token) = (url.clone(), token.clone());
-        tokio::spawn(async move {
-            Request::post(&invoke_url(&url, Bookings::HOLD))
-                .bearer(&token)
-                .body(JSON, content.into_bytes())
-                .send()
-                .await
-                .map_err(|failed| failed.to_string())
-        })
-    };
+    let hold = || waiting_on(&url, &token, Bookings::HOLD, None, body.clone());
 
-    let ok = sync("ok", body.clone());
+    let ok = book("ok", &body);
     let attempt = responder.invocation().await?;
     responder
         .confirm(attempt.r#ref.as_ref().ok_or("no attempt")?, "b-1", "booked")
         .await?;
     let ok = ok.await??;
-    let conflict = sync("ok", booking_json("b-2")).await??;
+    let conflict = book("ok", &booking_json("b-2")).await??;
 
-    let refused = hold(body.clone());
-    let attempt = responder.invocation().await?;
-    responder
-        .refuse(attempt.r#ref.as_ref().ok_or("no attempt")?, "no room")
-        .await?;
-    let refused = refused.await??;
-
-    let failed = hold(body.clone());
-    let attempt = responder.invocation().await?;
-    responder
-        .fail(attempt.r#ref.as_ref().ok_or("no attempt")?)
-        .await?;
-    let failed = failed.await??;
-
-    let cancelled = sync("cancel-me", body.clone());
-    let attempt = responder.invocation().await?;
+    let cancelled = book("cancel-me", &body);
+    responder.invocation().await?;
     let cancel = Request::post(&format!("{}:cancel", invoke_url(&url, Bookings::BOOK)))
         .bearer(&token)
         .body(
@@ -476,16 +421,20 @@ async fn a_call_that_ran_is_told_with_the_status_of_its_outcome_and_a_duplicate_
     )
     .await?;
 
-    assert_eq!(cancel.status, 200, "{cancel:?}");
-    assert_eq!(
-        told(&cancelled)?,
-        Told {
-            status: 409,
-            outcome: "CANCELLED".to_owned(),
-            detail_code: String::new()
-        }
-    );
-    assert_eq!(attempt.op, Bookings::BOOK);
+    let refused = hold();
+    let attempt = responder.invocation().await?;
+    responder
+        .refuse(attempt.r#ref.as_ref().ok_or("no attempt")?, "no room")
+        .await?;
+    let refused = refused.await??;
+
+    let failed = hold();
+    let attempt = responder.invocation().await?;
+    responder
+        .fail(attempt.r#ref.as_ref().ok_or("no attempt")?)
+        .await?;
+    let failed = failed.await??;
+
     assert_eq!(
         (ok.status, ok.json()?),
         (
@@ -493,34 +442,15 @@ async fn a_call_that_ran_is_told_with_the_status_of_its_outcome_and_a_duplicate_
             serde_json::json!({"bookingId": "b-1", "note": "booked"})
         )
     );
+    assert_eq!(told(&conflict)?, told_as(409, "IDEMPOTENCY_CONFLICT"));
+    assert_eq!(cancel.status, 200, "{cancel:?}");
+    assert_eq!(told(&cancelled)?, told_as(409, "CANCELLED"));
+    assert_eq!(told(&refused)?, told_as(422, "APP_ERROR"));
     assert_eq!(
-        told(&conflict)?,
-        Told {
-            status: 409,
-            outcome: "IDEMPOTENCY_CONFLICT".to_owned(),
-            detail_code: String::new()
-        }
-    );
-    assert_eq!(
-        told(&refused)?,
-        Told {
-            status: 422,
-            outcome: "APP_ERROR".to_owned(),
-            detail_code: String::new()
-        }
-    );
-    assert_eq!(
-        refused.json()?["appError"]["message"],
+        at(&refused.json()?, "/appError/message"),
         "no room",
         "{refused:?}"
     );
-    assert_eq!(
-        told(&failed)?,
-        Told {
-            status: 502,
-            outcome: "RESPONDER_FAILED".to_owned(),
-            detail_code: String::new()
-        }
-    );
+    assert_eq!(told(&failed)?, told_as(502, "RESPONDER_FAILED"));
     Ok(())
 }

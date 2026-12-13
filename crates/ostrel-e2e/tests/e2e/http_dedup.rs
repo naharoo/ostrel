@@ -17,7 +17,7 @@ use prost::Message as _;
 
 use crate::admission::header_frame;
 use crate::http_support::{
-    HoldingResponder, HttpAnswer, JSON, KEY, PROTOBUF, Request, SERVED_OPS, Web, booking,
+    HoldingResponder, HttpAnswer, JSON, KEY, PROTOBUF, Request, SERVED_OPS, Web, at, booking,
     booking_json, client_token, cluster_of_forms, web_url,
 };
 use crate::support::{Test, accepted_frame, final_of};
@@ -136,7 +136,7 @@ async fn a_duplicate_over_http_in_json_and_in_protobuf_attaches_to_the_call_a_gr
     );
     assert_eq!(different.status, 409, "{different:?}");
     assert_eq!(
-        different.json()?["outcome"]["code"],
+        at(&different.json()?, "/outcome/code"),
         "IDEMPOTENCY_CONFLICT",
         "a different request under the key is told apart from the original by its hash"
     );
