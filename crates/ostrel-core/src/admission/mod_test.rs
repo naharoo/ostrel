@@ -5261,6 +5261,55 @@ async fn a_call_made_by_a_client_alone_records_no_user() {
 }
 
 #[tokio::test]
+async fn two_users_with_one_subject_at_two_issuers_do_not_share_a_dedup_record() {
+    let other_issuer = "https://idp.other.example";
+    let mut fixture = keyed_fixture("Reserve", reservation("res-1")).await;
+    fixture.user_auth = crate::test_support::user_auth_of(vec![
+        (
+            crate::test_support::user_issuer(),
+            crate::test_support::fetching(Ok(crate::test_support::test_key_set()), Arc::default()),
+        ),
+        (
+            crate::test_support::user_issuer_named(other_issuer),
+            crate::test_support::fetching(Ok(crate::test_support::test_key_set()), Arc::default()),
+        ),
+    ]);
+    fixture.request.user_token = Some(access_token("orders-app", system_time(start())));
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the first issuer's user's call is admitted");
+    fixture.request.user_token = Some(crate::test_support::access_token_of_issuer(
+        other_issuer,
+        "orders-app",
+        system_time(start()),
+    ));
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the second issuer's user's call is admitted");
+
+    let stored = fixture.backend.admitted();
+    assert_eq!(stored.len(), 2, "each issuer's call is written");
+    let scopes: Vec<&str> = stored
+        .iter()
+        .map(|(call, _)| call.record.scope.as_str())
+        .collect();
+    assert_eq!(
+        scopes,
+        vec![
+            "user:https://ostrel.internal.acme.com|orders-app",
+            "user:https://idp.other.example|orders-app"
+        ]
+    );
+    let hashes: Vec<_> = stored
+        .iter()
+        .map(|(call, _)| call.dedup.as_ref().map(|spec| spec.scope_hash))
+        .collect();
+    assert_ne!(hashes[0], hashes[1], "the dedup scopes differ");
+}
+
+#[tokio::test]
 async fn two_users_of_one_client_claiming_one_key_do_not_share_a_dedup_record() {
     let mut fixture = keyed_fixture("Reserve", reservation("res-1")).await;
     fixture.user_auth = crate::test_support::user_auth();

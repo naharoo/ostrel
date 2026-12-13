@@ -583,7 +583,13 @@ pub(crate) fn open_client_auth() -> Arc<ClientAuth> {
 /// An access token for `client_id` issued at `at`, valid for 15 minutes; also for a disabled Client, which
 /// was enabled when it was issued.
 pub(crate) fn access_token(client_id: &str, at: SystemTime) -> String {
+    access_token_of_issuer(ISSUER, client_id, at)
+}
+
+/// The access token of `client_id` as an issuer named `issuer` signs it, with the keys of the test cluster.
+pub(crate) fn access_token_of_issuer(issuer: &str, client_id: &str, at: SystemTime) -> String {
     let mut config = client_auth_config();
+    config.issuer = issuer.to_owned();
     for entry in &mut config.clients {
         entry.enabled = true;
     }
@@ -595,8 +601,11 @@ pub(crate) fn access_token(client_id: &str, at: SystemTime) -> String {
     )
     .expect("test client registry loads");
     let client = registry.get(client_id).expect("the test Client exists");
-    access_tokens()
-        .issue(client, at)
+    AccessTokens::new(
+        AccessTokenSettings::from_config(&config, "test").expect("test token settings are valid"),
+        signing_keys(),
+    )
+    .issue(client, at)
         .expect("test token is issued")
         .token
         .expose()
@@ -650,6 +659,15 @@ pub(crate) fn user_issuer() -> ostrel_config::TokenIssuer {
         ]
         .into(),
         required_attributes: vec!["subject".to_owned()],
+    }
+}
+
+/// A second user issuer, which signs with the same keys under `issuer`.
+pub(crate) fn user_issuer_named(issuer: &str) -> ostrel_config::TokenIssuer {
+    ostrel_config::TokenIssuer {
+        name: issuer.to_owned(),
+        issuer: issuer.to_owned(),
+        ..user_issuer()
     }
 }
 
