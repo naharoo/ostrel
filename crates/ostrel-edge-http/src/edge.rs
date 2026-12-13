@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::{Body, Bytes, to_bytes};
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::header::{ALLOW, AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, Method};
@@ -25,6 +25,7 @@ use ostrel_proto::detail_code::{ACCEPT_UNSUPPORTED, METHOD_NOT_ALLOWED};
 use ostrel_proto::identifiers::NodeId;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
 
+use crate::body::{BodyRefusal, read_body};
 use crate::cors::Cors;
 use crate::negotiation::{ResponseForm, request_form, response_form};
 use crate::request_headers::{HeaderRefusal, call_headers, on_behalf_of, once};
@@ -149,8 +150,9 @@ impl HttpEdge {
             | Route::Call { .. }
             | Route::CancelCall { .. }
             | Route::CallEvents { .. } => {
-                let Ok(body) = to_bytes(body, self.settings.max_body_bytes).await else {
-                    return too_large();
+                let body = match read_body(body, self.settings.max_body_bytes).await {
+                    Ok(body) => body,
+                    Err(refused) => return unread(refused),
                 };
                 self.responses
                     .resource(ResourceRequest {
@@ -251,8 +253,9 @@ impl HttpEdge {
             Ok(call_headers) => call_headers,
             Err(refused) => return invalid(&refused),
         };
-        let Ok(payload) = to_bytes(body, self.settings.max_body_bytes).await else {
-            return too_large();
+        let payload = match read_body(body, self.settings.max_body_bytes).await {
+            Ok(payload) => payload,
+            Err(refused) => return unread(refused),
         };
         let request = AdmissionRequest {
             op,
@@ -339,12 +342,21 @@ fn refusal(reason: RejectReason, detail_code: &str, detail: &str) -> Response {
     )
 }
 
-fn too_large() -> Response {
-    refusal(
-        RejectReason::PayloadTooLarge,
-        "",
-        "the request body is over the limit of the listener",
-    )
+/// The answer to a body that was not read to its end, which says whether the caller sent too much or did not
+/// finish sending.
+fn unread(refused: BodyRefusal) -> Response {
+    match refused {
+        BodyRefusal::OverTheLimit => refusal(
+            RejectReason::PayloadTooLarge,
+            "",
+            "the request body is over the limit of the listener",
+        ),
+        BodyRefusal::Unreadable => refusal(
+            RejectReason::InvalidArgument,
+            "",
+            "the request body could not be read",
+        ),
+    }
 }
 
 #[cfg(test)]
