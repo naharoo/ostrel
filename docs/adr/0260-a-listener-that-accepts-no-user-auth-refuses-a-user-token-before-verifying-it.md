@@ -1,6 +1,6 @@
 # 0260. A listener that accepts no user auth refuses a user token before verifying it
 
-- Status: Accepted. The detail code reaches the caller of a unary RPC (`GetCall`, `Cancel`) as message text only, because the gateway's `rejection_status` has no field for it: [`DEFERRED.md`](../DEFERRED.md), row "A unary refusal carries no detail code"
+- Status: Accepted. The detail code reaches the caller of a unary RPC (`GetCall`, `Cancel`) in the `ostrel-detail-code` trailing-metadata key: [0298](0298-a-unary-grpc-refusal-carries-its-detail-code-in-trailing-metadata.md)
 - Date: 2026-12-13
 
 ## Context
