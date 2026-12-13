@@ -26,7 +26,7 @@ pub use access_token::{
 pub use client_auth::{ClientAuth, TokenEndpointError};
 pub use federation::{ClientAssertion, Federation, FederationError, FederationSetupError};
 pub use jwks_cache::{
-    FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy, JwksRefreshPolicyError, KeySetFetch,
+    BackgroundRefresh, FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy, JwksRefreshPolicyError, KeySetFetch,
 };
 pub use jwks_fetcher::{HttpJwksFetcher, JwksFetchError, JwksFetcherBuildError, JwksSource};
 pub use jwks_warmup::{

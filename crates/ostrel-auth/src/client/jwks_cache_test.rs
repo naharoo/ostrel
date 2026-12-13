@@ -391,3 +391,55 @@ async fn a_made_up_kid_inside_the_min_refetch_interval_starts_no_fetch_while_a_r
     );
     assert_eq!(held.fetches(), 2);
 }
+
+#[tokio::test]
+async fn keys_whose_renewal_is_handed_to_the_background_are_served_however_old_they_are() {
+    let (cache, fetcher) = cache(vec![Ok(set("a")), Ok(set("b"))]);
+    let cache = Arc::new(cache);
+    let _background = cache.refreshed_in_background();
+    cache.key_set(Some("a"), at(T0)).await.unwrap();
+
+    let served = cache.key_set(Some("a"), at(T0 + 100_000)).await.unwrap();
+
+    assert!(served.contains_kid(Some("a")));
+    assert_eq!(fetcher.fetches(), 1);
+}
+
+#[tokio::test]
+async fn keys_are_old_again_for_a_lookup_once_the_background_lets_go_of_them() {
+    let (cache, fetcher) = cache(vec![Ok(set("a")), Ok(set("b"))]);
+    let cache = Arc::new(cache);
+    cache.key_set(Some("a"), at(T0)).await.unwrap();
+    drop(cache.refreshed_in_background());
+
+    let refreshed = cache.key_set(Some("b"), at(T0 + 600)).await.unwrap();
+
+    assert!(refreshed.contains_kid(Some("b")));
+    assert_eq!(fetcher.fetches(), 2);
+}
+
+#[tokio::test]
+async fn an_unknown_kid_is_still_fetched_for_while_the_background_renews_the_keys() {
+    let (cache, fetcher) = cache(vec![Ok(set("a")), Ok(set("b"))]);
+    let cache = Arc::new(cache);
+    let _background = cache.refreshed_in_background();
+    cache.key_set(Some("a"), at(T0)).await.unwrap();
+
+    let rotated = cache.key_set(Some("b"), at(T0 + 30)).await.unwrap();
+
+    assert!(rotated.contains_kid(Some("b")));
+    assert_eq!(fetcher.fetches(), 2);
+}
+
+#[tokio::test]
+async fn a_refresh_fetches_though_keys_are_held_and_a_failed_one_keeps_them() {
+    let (cache, fetcher) = cache(vec![Ok(set("a")), Ok(set("b")), Err(not_found())]);
+    cache.key_set(Some("a"), at(T0)).await.unwrap();
+
+    assert_eq!(cache.refresh(at(T0 + 1)).await, Ok(()));
+    assert_eq!(cache.refresh(at(T0 + 2)).await, Err(not_found()));
+
+    let held = cache.key_set(Some("b"), at(T0 + 3)).await.unwrap();
+    assert!(held.contains_kid(Some("b")));
+    assert_eq!(fetcher.fetches(), 3);
+}

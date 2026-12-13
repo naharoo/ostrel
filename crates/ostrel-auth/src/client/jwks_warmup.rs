@@ -4,7 +4,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::sync::watch;
+use tokio::task::{JoinError, JoinHandle, JoinSet};
 
 use super::jwks_cache::JwksCache;
 
@@ -24,7 +25,8 @@ pub struct WarmupClock {
 
 /// The key-set caches of the issuers a node trusts, fetched in the background: each on its own schedule, so an
 /// issuer that does not answer holds back no other, and retried with a growing wait until it answers. Nothing waits
-/// for it: a token that arrives first fetches through the same cache.
+/// for it: a token that arrives first fetches through the same cache. Once an issuer's keys are held they are
+/// fetched again every `refresh_interval` of its cache, so no token waits on a fetch for the age of the keys.
 pub struct JwksWarmup {
     targets: Vec<(String, Arc<JwksCache>)>,
 }
@@ -32,6 +34,15 @@ pub struct JwksWarmup {
 /// A warm-up that runs. Dropping it stops it.
 pub struct RunningWarmup {
     task: JoinHandle<()>,
+    /// How many issuers have neither fetched their keys for the first time nor been given up.
+    unwarmed: watch::Receiver<usize>,
+}
+
+/// What one task of the warm-up is doing for an issuer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    FirstFetch,
+    Refreshing,
 }
 
 impl JwksWarmup {
@@ -45,43 +56,57 @@ impl JwksWarmup {
 
     /// Needs a tokio runtime.
     pub fn start(self, clock: WarmupClock) -> RunningWarmup {
+        let (unwarmed_count, unwarmed) = watch::channel(self.targets.len());
         let task = tokio::spawn(async move {
-            let mut attempts = JoinSet::new();
-            let mut issuers = HashMap::new();
+            let mut tasks = JoinSet::new();
+            let mut running = HashMap::new();
             for (issuer, cache) in self.targets {
-                let id = attempts
-                    .spawn(warm_until_fetched(issuer.clone(), cache, clock.clone()))
+                let id = tasks
+                    .spawn(warm_until_fetched(issuer.clone(), Arc::clone(&cache), clock.clone()))
                     .id();
-                issuers.insert(id, issuer);
+                running.insert(id, (issuer, cache, Phase::FirstFetch));
             }
-            while let Some(ended) = attempts.join_next_with_id().await {
-                if let Err(failure) = ended
-                    && failure.is_panic()
-                {
-                    let issuer = issuers
-                        .get(&failure.id())
-                        .map_or("an issuer", String::as_str);
+            while let Some(ended) = tasks.join_next_with_id().await {
+                let id = ended.as_ref().map_or_else(JoinError::id, |(id, ())| *id);
+                let Some((issuer, cache, phase)) = running.remove(&id) else {
+                    continue;
+                };
+                let panicked = ended.is_err_and(|failure| failure.is_panic());
+                if panicked {
                     tracing::error!(%issuer, "the warm-up of an issuer's keys panicked and was given up");
+                }
+                if phase == Phase::FirstFetch && !panicked {
+                    let first_wait = (clock.wait)(cache.refresh_interval());
+                    let id = tasks
+                        .spawn(refresh_forever(
+                            issuer.clone(),
+                            Arc::clone(&cache),
+                            clock.clone(),
+                            first_wait,
+                        ))
+                        .id();
+                    running.insert(id, (issuer, cache, Phase::Refreshing));
+                }
+                if phase == Phase::FirstFetch {
+                    unwarmed_count.send_modify(|count| *count -= 1);
                 }
             }
         });
-        RunningWarmup { task }
+        RunningWarmup { task, unwarmed }
     }
 }
 
 impl RunningWarmup {
-    /// Completes when every issuer's keys are fetched or its warm-up was given up.
-    pub async fn finished(mut self) {
-        self.ended().await;
+    /// Completes when every issuer's keys are fetched for the first time or its warm-up was given up. The warm-up
+    /// goes on refreshing the keys.
+    pub async fn finished(&self) {
+        let mut unwarmed = self.unwarmed.clone();
+        let _settled = unwarmed.wait_for(|count| *count == 0).await;
     }
 
     /// Ends the task, wherever it waits, and completes once it has ended.
     pub async fn stop(mut self) {
         self.task.abort();
-        self.ended().await;
-    }
-
-    async fn ended(&mut self) {
         if let Err(failure) = (&mut self.task).await
             && failure.is_panic()
         {
@@ -102,6 +127,22 @@ async fn warm_until_fetched(issuer: String, cache: Arc<JwksCache>, clock: Warmup
         tracing::warn!(%issuer, %error, ?wait, "the keys of an issuer could not be fetched; trying again");
         (clock.wait)(wait).await;
         wait = (wait * 2).min(MAX_WARMUP_WAIT);
+    }
+}
+
+/// Fetches the keys again each `refresh_interval`, from the instant `first_wait` ends. A fetch that fails leaves
+/// the keys held and is retried after the waits of the first fetch.
+async fn refresh_forever(issuer: String, cache: Arc<JwksCache>, clock: WarmupClock, first_wait: Wait) {
+    let _renewing = cache.refreshed_in_background();
+    first_wait.await;
+    loop {
+        let mut wait = FIRST_WARMUP_WAIT;
+        while let Err(error) = cache.refresh((clock.wall_now)()).await {
+            tracing::warn!(%issuer, %error, ?wait, "the keys of an issuer could not be refreshed; the keys held stay in use");
+            (clock.wait)(wait).await;
+            wait = (wait * 2).min(MAX_WARMUP_WAIT);
+        }
+        (clock.wait)(cache.refresh_interval()).await;
     }
 }
 

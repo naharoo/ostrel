@@ -50,6 +50,11 @@ pub struct JwksCache {
     fetching: tokio::sync::Mutex<()>,
 }
 
+/// The right of a task to renew a cache's keys, which it holds while it does.
+pub struct BackgroundRefresh {
+    cache: Arc<JwksCache>,
+}
+
 /// What a key-set cache can answer a lookup with before it fetches.
 enum Lookup {
     Fresh(Arc<KeySet>),
@@ -144,6 +149,25 @@ impl JwksCache {
         }
         self.lock().last_attempt = Some(now);
         self.fetched(now).await.map(|_keys| ())
+    }
+
+    /// Fetches the key set now, whether or not one is held and whatever the rate limit of tokens says. A failed
+    /// fetch keeps the keys held. Waits for a fetch in flight instead of making its own.
+    pub async fn refresh(&self, now: SystemTime) -> Result<(), JwksFetchError> {
+        let _fetching = self.fetching.lock().await;
+        self.lock().last_attempt = Some(now);
+        self.fetched(now).await.map(|_keys| ())
+    }
+
+    pub fn refresh_interval(&self) -> Duration {
+        self.policy.refresh_interval
+    }
+
+    /// Hands the renewal of the keys held to a task that calls [`JwksCache::refresh`] every `refresh_interval`: for
+    /// as long as the returned guard lives, a lookup is served the keys held however old they are, and never
+    /// waits on a fetch for their age.
+    pub fn refreshed_in_background(self: &Arc<Self>) -> BackgroundRefresh {
+        BackgroundRefresh { cache: Arc::clone(self) }
     }
 
     /// Runs the fetch and keeps its keys. The caller holds the right to fetch.
