@@ -2,6 +2,7 @@
 //! policy snapshot the call carries.
 
 pub mod admit_retry;
+pub mod authentication;
 pub mod caller;
 pub mod caller_options;
 pub mod custom_metadata;
