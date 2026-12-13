@@ -656,7 +656,8 @@ async fn a_serve_node_refuses_a_client_id_nobody_registered_and_a_caller_without
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_serve_node_refuses_the_user_token_nobody_signed_that_a_dev_node_acts_on_behalf_of() -> Ok {
+async fn a_serve_node_refuses_the_user_token_nobody_signed_that_a_dev_node_acts_on_behalf_of() -> Ok
+{
     let yaml = serve_config("")
         .replace(
             "    bind: 127.0.0.1:0\ncontrol:",
@@ -882,15 +883,22 @@ fn the_defining_modules_the_dev_module_and_test_code_may_name_the_permissive_con
 }
 
 #[test]
-fn a_dev_wrapper_of_a_permissive_constructor_named_outside_the_dev_module_and_the_start_is_an_offender() {
+fn a_dev_wrapper_of_a_permissive_constructor_named_outside_the_dev_module_and_the_start_is_an_offender()
+ {
     let files = [
-        file("ostrel/src/node/mod.rs", "let users = dev::auth::user_auth();"),
+        file(
+            "ostrel/src/node/mod.rs",
+            "let users = dev::auth::user_auth();",
+        ),
         file(
             "ostrel-testkit/src/node.rs",
             "ostrel::dev::auth::control_auth()",
         ),
         file("ostrel/src/node/start.rs", "dev::auth::user_auth()"),
-        file("ostrel/src/node/mod.rs", "use crate::dev::auth::DevAuthUnavailable;"),
+        file(
+            "ostrel/src/node/mod.rs",
+            "use crate::dev::auth::DevAuthUnavailable;",
+        ),
         file("ostrel/src/dev/auth.rs", "dev::auth::client_auth"),
     ];
 

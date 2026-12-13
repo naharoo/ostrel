@@ -14,9 +14,9 @@ use ostrel_config::{CelExpression, ListenerConfig, TenancyConfig};
 use super::*;
 use crate::admission::CallerAuth;
 use crate::test_support::{
-    LOCAL_START_MICROS, access_token, logging, authz_defaults, cel_compiler, client_auth, fetching,
-    listener, no_user_auth, open_client_auth, system_time, tenant_expression, test_key_set,
-    unreachable_keys, user_auth, user_auth_of, user_issuer,
+    LOCAL_START_MICROS, access_token, authz_defaults, cel_compiler, client_auth, fetching,
+    listener, logging, no_user_auth, open_client_auth, system_time, tenant_expression,
+    test_key_set, unreachable_keys, user_auth, user_auth_of, user_issuer,
 };
 
 fn now() -> SystemTime {
@@ -792,7 +792,8 @@ async fn refusal_logged(
 }
 
 #[tokio::test]
-async fn the_reason_a_user_token_was_refused_is_logged_with_its_issuer_and_the_caller_is_told_none_of_it() {
+async fn the_reason_a_user_token_was_refused_is_logged_with_its_issuer_and_the_caller_is_told_none_of_it()
+ {
     let valid = token("billing-app");
     let not_yet_valid = access_token("billing-app", now() + Duration::from_hours(1));
     let early = (&not_yet_valid, user_auth(), now());
@@ -832,7 +833,10 @@ async fn the_reason_a_user_token_was_refused_is_logged_with_its_issuer_and_the_c
     for ((offered, users, at), reason, trusted, level) in refusals {
         let (line, detail) = refusal_logged(offered, users, at).await;
 
-        assert!(line.contains(&format!("reason={reason}")), "{reason}: {line}");
+        assert!(
+            line.contains(&format!("reason={reason}")),
+            "{reason}: {line}"
+        );
         assert!(line.contains(level), "{reason}: {line}");
         if let Some(issuer) = trusted {
             assert!(
@@ -841,7 +845,10 @@ async fn the_reason_a_user_token_was_refused_is_logged_with_its_issuer_and_the_c
             );
         }
         for part in offered.split('.') {
-            assert!(!line.contains(part), "the log line carries a part of the token: {line}");
+            assert!(
+                !line.contains(part),
+                "the log line carries a part of the token: {line}"
+            );
         }
         told.push(detail);
     }

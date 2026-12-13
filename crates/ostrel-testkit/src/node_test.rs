@@ -12,8 +12,8 @@ use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
 use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
 use ostrel_sdk::{
-    Attachment, Call, CallError, ClientId, Ctx, Executed, HandlerError, OutcomeCode, RegistrationError,
-    RejectReason,
+    Attachment, Call, CallError, ClientId, Ctx, Executed, HandlerError, OutcomeCode,
+    RegistrationError, RejectReason,
 };
 use prost::Message as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

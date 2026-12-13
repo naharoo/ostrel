@@ -525,14 +525,16 @@ fn accepts_a_listener_that_takes_user_auth_alone_where_the_config_names_a_user_i
 #[test]
 fn does_not_ask_for_a_user_issuer_of_a_listener_that_requires_client_auth() {
     for user in [true, false] {
-        let config = config_with_listeners(vec![listener_taking("edge", "0.0.0.0:7700", true, user)]);
+        let config =
+            config_with_listeners(vec![listener_taking("edge", "0.0.0.0:7700", true, user)]);
 
         assert!(config.validate().is_ok(), "accept_user_auth {user}");
     }
 }
 
 #[test]
-fn reports_the_missing_user_issuer_once_for_each_listener_that_needs_it_and_not_where_nothing_could_authenticate() {
+fn reports_the_missing_user_issuer_once_for_each_listener_that_needs_it_and_not_where_nothing_could_authenticate()
+ {
     let config = config_with_listeners(vec![
         listener_taking("a", "0.0.0.0:7700", false, true),
         listener_taking("fine", "0.0.0.0:7710", true, true),

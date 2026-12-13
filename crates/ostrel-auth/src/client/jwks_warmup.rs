@@ -62,7 +62,11 @@ impl JwksWarmup {
             let mut running = HashMap::new();
             for (issuer, cache) in self.targets {
                 let id = tasks
-                    .spawn(warm_until_fetched(issuer.clone(), Arc::clone(&cache), clock.clone()))
+                    .spawn(warm_until_fetched(
+                        issuer.clone(),
+                        Arc::clone(&cache),
+                        clock.clone(),
+                    ))
                     .id();
                 running.insert(id, (issuer, cache, Phase::FirstFetch));
             }
@@ -132,7 +136,12 @@ async fn warm_until_fetched(issuer: String, cache: Arc<JwksCache>, clock: Warmup
 
 /// Fetches the keys again each `refresh_interval`, from the instant `first_wait` ends. A fetch that fails leaves
 /// the keys held and is retried after the waits of the first fetch.
-async fn refresh_forever(issuer: String, cache: Arc<JwksCache>, clock: WarmupClock, first_wait: Wait) {
+async fn refresh_forever(
+    issuer: String,
+    cache: Arc<JwksCache>,
+    clock: WarmupClock,
+    first_wait: Wait,
+) {
     let _renewing = cache.refreshed_in_background();
     first_wait.await;
     loop {

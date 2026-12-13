@@ -314,7 +314,8 @@ async fn a_warmed_issuer_is_fetched_again_every_refresh_interval_with_no_token_a
 }
 
 #[tokio::test]
-async fn a_token_arriving_while_a_refresh_is_held_is_verified_by_the_keys_held_and_waits_on_no_fetch() {
+async fn a_token_arriving_while_a_refresh_is_held_is_verified_by_the_keys_held_and_waits_on_no_fetch()
+ {
     let issuer = HeldIssuer::start().await;
     let issuers = issuers_of(&[&issuer]);
     let time = FakeTime::new();
@@ -349,7 +350,8 @@ fn token_valid_for_hours(issuer: &HeldIssuer) -> BearerToken {
 }
 
 #[tokio::test]
-async fn a_token_makes_no_fetch_of_its_own_while_the_refresh_keeps_failing_past_the_refetch_interval() {
+async fn a_token_makes_no_fetch_of_its_own_while_the_refresh_keeps_failing_past_the_refetch_interval()
+ {
     let issuer = HeldIssuer::start().await;
     let issuers = issuers_of(&[&issuer]);
     let time = FakeTime::new();
