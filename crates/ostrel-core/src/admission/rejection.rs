@@ -164,9 +164,24 @@ impl Rejection {
         }
     }
 
-    /// The detail the caller is told.
+    /// The detail the caller is told, in the words of the gRPC edge.
     pub fn detail(&self) -> String {
+        self.detail_via(CredentialCarrier::Metadata)
+    }
+
+    /// The detail the caller is told, naming what carries its credentials as the caller knows it. The
+    /// judgement of a request is the same on every edge, and only this text is each edge's own.
+    pub fn detail_via(&self, carrier: CredentialCarrier) -> String {
         match self {
+            Self::AuthorizationNotText => {
+                format!("the authorization {} is not text", carrier.name())
+            }
+            Self::AuthorizationNotABearerToken => {
+                format!(
+                    "the authorization {} carries no bearer token",
+                    carrier.name()
+                )
+            }
             Self::Payload(error) => error.to_string(),
             Self::AdmissionInvalid(detail) => detail.clone(),
             Self::Metadata(violation) => violation.to_string(),
@@ -190,8 +205,6 @@ impl Rejection {
                 dispatch.as_str_name()
             ),
             Self::ClientTokenMissing
-            | Self::AuthorizationNotText
-            | Self::AuthorizationNotABearerToken
             | Self::ClientTokenInvalid(_)
             | Self::UserTokenRequired
             | Self::UserAuthNotAccepted
@@ -322,6 +335,15 @@ pub enum CredentialCarrier {
     Header,
 }
 
+impl CredentialCarrier {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Metadata => "metadata",
+            Self::Header => "header",
+        }
+    }
+}
+
 /// How a call ended before or at its admission.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum AdmissionError {
@@ -400,13 +422,13 @@ impl AdmissionError {
     }
 
     /// The outcome the caller gets, naming what carries its credentials as the caller knows it.
-    pub fn outcome_via(&self, _carrier: CredentialCarrier) -> Outcome {
+    pub fn outcome_via(&self, carrier: CredentialCarrier) -> Outcome {
         match self {
             Self::Rejected(rejection) => Outcome {
                 code: OutcomeCode::Rejected.into(),
                 executed: Executed::No.into(),
                 reject_reason: rejection.reason().into(),
-                detail: rejection.detail(),
+                detail: rejection.detail_via(carrier),
                 detail_code: rejection.detail_code().to_owned(),
                 ..Outcome::default()
             },
