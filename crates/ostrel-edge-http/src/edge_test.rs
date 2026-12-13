@@ -8,7 +8,9 @@ use serde_json::json;
 
 use crate::negotiation::ResponseForm;
 use crate::route::Route;
-use crate::test_support::{MAX_BODY, Node, SITE, access_token, header, json_of, request, send};
+use crate::test_support::{
+    MAX_BODY, Node, SITE, access_token, header, json_of, request, send, streamed,
+};
 
 const CREATE: &str = "/v1/ops/acme.orders.v1.Orders/Create";
 
@@ -593,6 +595,68 @@ async fn a_body_at_the_limit_is_admitted_and_one_byte_over_is_413() {
     assert_eq!(admitted.status(), StatusCode::OK);
     assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(node.asked().admitted.len(), 1);
+}
+
+fn connection_lost() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::ConnectionReset, "connection reset")
+}
+
+#[tokio::test]
+async fn a_body_the_connection_dropped_is_400_saying_it_could_not_be_read_on_every_route_that_reads_one()
+ {
+    let node = Node::default();
+    let token = bearer().await;
+    let router = node.router(true, false);
+    for path in [CREATE, "/v1/calls/c_1:cancel"] {
+        let response = send(
+            &router,
+            streamed(
+                path,
+                &[("authorization", &token)],
+                vec![Ok(b"{\"sku\":".as_slice()), Err(connection_lost())],
+            ),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let document = json_of(response).await;
+        assert_eq!(
+            document["detail"],
+            json!("the request body could not be read"),
+            "{path}"
+        );
+    }
+
+    let asked = node.asked();
+    assert_eq!(asked.admitted.len(), 0);
+    assert_eq!(asked.resources.len(), 0);
+}
+
+#[tokio::test]
+async fn a_body_that_outgrows_the_limit_as_it_arrives_is_413_on_every_route_that_reads_one() {
+    let node = Node::default();
+    let token = bearer().await;
+    let router = node.router(true, false);
+    let half: &'static [u8] = &[b' '; MAX_BODY / 2 + 1];
+    for path in [CREATE, "/v1/calls/c_1:cancel"] {
+        let response = send(
+            &router,
+            streamed(path, &[("authorization", &token)], vec![Ok(half), Ok(half)]),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+        let document = json_of(response).await;
+        assert_eq!(
+            document["detail"],
+            json!("the request body is over the limit of the listener"),
+            "{path}"
+        );
+    }
+
+    let asked = node.asked();
+    assert_eq!(asked.admitted.len(), 0);
+    assert_eq!(asked.resources.len(), 0);
 }
 
 #[tokio::test]

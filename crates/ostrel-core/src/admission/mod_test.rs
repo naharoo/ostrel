@@ -5614,6 +5614,31 @@ async fn the_json_form_and_the_protobuf_form_of_one_request_claim_one_request_ha
 }
 
 #[tokio::test]
+async fn an_empty_body_is_the_same_request_whether_it_came_as_json_or_as_protobuf() {
+    let mut json = keyed_fixture("Stamp", Vec::new()).await;
+    header_key(&mut json, "stamp-1");
+    json_request(&mut json, "");
+    let mut protobuf = keyed_fixture("Stamp", Vec::new()).await;
+    header_key(&mut protobuf, "stamp-1");
+
+    let mut stored = Vec::new();
+    for fixture in [&json, &protobuf] {
+        pipeline(fixture)
+            .admit(fixture.request.clone())
+            .await
+            .unwrap();
+        stored.push(stored_call(fixture));
+    }
+
+    assert_eq!(stored[0].record.request, Vec::<u8>::new());
+    assert_eq!(stored[0].record.request, stored[1].record.request);
+    assert_eq!(
+        stored[0].dedup.as_ref().unwrap().request_hash,
+        stored[1].dedup.as_ref().unwrap().request_hash
+    );
+}
+
+#[tokio::test]
 async fn a_json_request_is_read_by_the_revision_the_admission_resolves() {
     let mut fixture = fixture().await;
     json_request(&mut fixture, r#"{"sku":"A-1","note":"gift"}"#);

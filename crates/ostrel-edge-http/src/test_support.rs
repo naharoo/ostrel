@@ -277,6 +277,25 @@ pub(crate) fn request(
     request.body(Body::from(body.to_vec())).expect("a request")
 }
 
+/// A request whose body arrives as the given chunks, the last of which may be the failure of the connection
+/// that carried it.
+pub(crate) fn streamed(
+    path: &str,
+    headers: &[(&str, &str)],
+    chunks: Vec<Result<&'static [u8], std::io::Error>>,
+) -> Request<Body> {
+    let mut request = Request::builder().method(Method::POST).uri(path);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let chunks = chunks
+        .into_iter()
+        .map(|chunk| chunk.map(axum::body::Bytes::from_static));
+    request
+        .body(Body::from_stream(futures_util::stream::iter(chunks)))
+        .expect("a request")
+}
+
 pub(crate) async fn send(router: &Router, request: Request<Body>) -> Response<Body> {
     router
         .clone()

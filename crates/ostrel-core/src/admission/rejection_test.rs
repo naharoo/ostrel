@@ -867,3 +867,15 @@ fn a_refusal_that_names_no_carrier_reads_the_same_through_either() {
         "the client access token is missing"
     );
 }
+
+#[test]
+fn a_refusal_for_the_authorization_names_no_carrier_where_it_is_written_to_a_log() {
+    assert_eq!(
+        Rejection::AuthorizationNotText.to_string(),
+        "the authorization credential is not text"
+    );
+    assert_eq!(
+        Rejection::AuthorizationNotABearerToken.to_string(),
+        "the authorization credential carries no bearer token"
+    );
+}

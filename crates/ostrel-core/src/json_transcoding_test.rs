@@ -317,7 +317,7 @@ fn brackets_inside_a_string_do_not_count_as_depth() {
 #[test]
 fn a_body_that_is_not_json_or_not_an_object_or_has_a_wrong_type_is_invalid() {
     for body in [
-        &b""[..],
+        &b" "[..],
         b"not json",
         b"[1,2]",
         b"{\"sku\":1",
@@ -370,3 +370,66 @@ fn a_field_the_revision_does_not_know_is_left_out_of_the_json() {
 
     assert_eq!(written, br#"{"sku":"A"}"#);
 }
+
+#[test]
+fn an_empty_body_is_the_empty_message_whatever_the_policy_for_unknown_keys() {
+    for policy in [
+        JsonUnknownFields::Reject,
+        JsonUnknownFields::Ignore,
+        JsonUnknownFields::Unspecified,
+    ] {
+        assert_eq!(
+            json_to_protobuf(&descriptor("Stamped"), b"", policy),
+            json_to_protobuf(&descriptor("Stamped"), b"{}", policy),
+            "{policy:?}"
+        );
+        assert_eq!(
+            json_to_protobuf(&descriptor("Stamped"), b"", policy),
+            Ok(Vec::new()),
+            "{policy:?}"
+        );
+    }
+}
+
+fn struct_descriptor() -> MessageDescriptor {
+    prost_reflect::DescriptorPool::global()
+        .get_message_by_name("google.protobuf.Struct")
+        .expect("the global pool holds the well-known types")
+}
+
+#[test]
+fn a_struct_nested_as_deep_as_the_decoder_reads_is_transcoded() {
+    let json = nested(STRUCT_LEVELS_THE_DECODER_READS);
+
+    let protobuf = json_to_protobuf(
+        &struct_descriptor(),
+        json.as_bytes(),
+        JsonUnknownFields::Reject,
+    )
+    .expect("the Struct is read");
+
+    assert!(DynamicMessage::decode(struct_descriptor(), protobuf.as_slice()).is_ok());
+}
+
+#[test]
+fn a_struct_nested_past_what_the_decoder_reads_is_refused_for_its_depth_not_as_a_body_that_is_not_json()
+ {
+    for depth in [STRUCT_LEVELS_THE_DECODER_READS + 1, MAX_JSON_DEPTH] {
+        let json = nested(depth);
+
+        let error = json_to_protobuf(
+            &struct_descriptor(),
+            json.as_bytes(),
+            JsonUnknownFields::Reject,
+        )
+        .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "the JSON nests deeper than the message can hold",
+            "{depth} levels"
+        );
+    }
+}
+
+const STRUCT_LEVELS_THE_DECODER_READS: usize = 50;
