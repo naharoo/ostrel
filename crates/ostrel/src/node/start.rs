@@ -74,10 +74,14 @@ impl Start<'_> {
 
     /// How the node reads the user token of a call: verified by the issuers its config names, or, on a dev node,
     /// by its claims alone.
-    pub(super) fn user_auth(&self, configured: Option<TokenIssuers>) -> UserAuth {
+    pub(super) fn user_auth(
+        &self,
+        configured: Option<TokenIssuers>,
+        clock: Arc<dyn Clock>,
+    ) -> UserAuth {
         match self {
             Self::Serve { .. } => {
-                UserAuth::verified(configured).logging_refusals_by(refusal_log(self.local_clock()))
+                UserAuth::verified(configured).logging_refusals_by(refusal_log(clock))
             }
             Self::Dev { .. } | Self::Embedded { .. } => dev::auth::user_auth(configured),
         }

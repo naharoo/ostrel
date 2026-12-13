@@ -645,7 +645,8 @@ const TOKEN_OF_AN_ISSUER_NOBODY_TRUSTS: &str = "eyJhbGciOiJFZERTQSIsImtpZCI6Imsx
 #[tokio::test]
 async fn a_serve_start_verifies_user_tokens_with_the_issuers_its_config_names() {
     let cli = serve_cli("/unused.yaml");
-    let users = Start::Serve { cli: &cli }.user_auth(configured_user_issuers());
+    let users =
+        Start::Serve { cli: &cli }.user_auth(configured_user_issuers(), Arc::new(SystemClock));
 
     let refused = users
         .attributes(
@@ -667,7 +668,7 @@ async fn a_serve_start_verifies_user_tokens_with_the_issuers_its_config_names() 
 #[tokio::test]
 async fn a_serve_start_whose_config_names_no_user_issuer_trusts_none() {
     let cli = serve_cli("/unused.yaml");
-    let users = Start::Serve { cli: &cli }.user_auth(None);
+    let users = Start::Serve { cli: &cli }.user_auth(None, Arc::new(SystemClock));
 
     let refused = users
         .attributes(
@@ -693,7 +694,7 @@ async fn a_dev_start_reads_the_claims_of_a_user_token_nobody_signed_and_warms_no
         banner: &mut banner,
     };
 
-    let users = start.user_auth(configured_user_issuers());
+    let users = start.user_auth(configured_user_issuers(), Arc::new(SystemClock));
 
     let attributes = users
         .attributes(
@@ -723,7 +724,7 @@ async fn a_dev_start_gives_a_token_of_a_configured_issuer_the_issuer_the_config_
         settings: &settings,
         banner: &mut banner,
     };
-    let users = start.user_auth(configured_user_issuers());
+    let users = start.user_auth(configured_user_issuers(), Arc::new(SystemClock));
     let issuer_of = |token: &'static str| {
         let users = &users;
         async move {
@@ -752,7 +753,7 @@ async fn a_dev_start_gives_a_token_of_a_configured_issuer_the_issuer_the_config_
 async fn an_embedded_start_reads_user_claims_unverified_like_a_dev_start() {
     let (start, _bound) = embedded_on(manual_clock());
 
-    let users = start.user_auth(None);
+    let users = start.user_auth(None, Arc::new(SystemClock));
 
     assert_eq!(
         users

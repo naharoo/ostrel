@@ -206,7 +206,7 @@ async fn starting(
     unless_asked_to_stop!(checkpoints, StartStep::Config);
 
     let checked = start.config(secrets)?;
-    let users = Arc::new(start.user_auth(checked.user_tokens));
+    let users = Arc::new(start.user_auth(checked.user_tokens, start.local_clock()));
     let warmup = JwksWarmup::new(warmed_key_sets(
         &checked.federation,
         checked.control.as_ref(),

@@ -10,6 +10,10 @@ use ostrel_proto::identifiers::Ts;
 
 use ostrel_backend::Sleep;
 
+use clap::Parser as _;
+
+use crate::node::start::Start;
+
 use super::{refusal_log, steady_clock, wall_clock, warmup_clock};
 
 struct SteppedWall {
@@ -235,6 +239,35 @@ async fn the_refusal_of_a_user_token_is_said_once_in_the_interval_of_the_clock_i
     assert_eq!(lines.all().len(), 2, "{:?}", lines.all());
     assert!(
         lines.all()[1].contains("refusals_not_said=2"),
+        "{:?}",
+        lines.all()
+    );
+}
+
+#[tokio::test]
+async fn a_serve_start_says_the_refusal_of_a_user_token_in_the_interval_of_the_clock_it_is_given() {
+    let lines = Lines::default();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+    let cli = crate::cli::Cli::try_parse_from(["ostrel", "--config", "/unused.yaml", "serve"])
+        .expect("the command line parses");
+    let users = Start::Serve { cli: &cli }.user_auth(None, Arc::clone(&clock) as Arc<dyn Clock>);
+
+    refuse(&users).await;
+    refuse(&users).await;
+    clock
+        .advance(REFUSAL_LOG_INTERVAL)
+        .expect("the clock advances");
+    refuse(&users).await;
+
+    assert_eq!(lines.all().len(), 2, "{:?}", lines.all());
+    assert!(
+        lines.all()[1].contains("refusals_not_said=1"),
         "{:?}",
         lines.all()
     );
