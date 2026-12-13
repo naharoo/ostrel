@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use ostrel_backend::types::{Invocation, RevisionNumber};
+use ostrel_backend::types::{ForwardedToken, Invocation, RevisionNumber};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 
@@ -66,6 +66,31 @@ fn a_remembered_claim_replays_its_invocations_until_its_window_ends() {
         replays.replay(&request, last_moment),
         Ok(None),
         "an ended window is forgotten"
+    );
+}
+
+#[test]
+fn a_remembered_claim_keeps_no_forwarded_token_of_its_invocations() {
+    let mut replays = ClaimReplaysState::default();
+    let request = claim_request(&registration("s1", "default", &[create()]), "claim-1", 2);
+    let with_token = Invocation {
+        forwarded_token: Some(ForwardedToken::new(Bytes::from_static(b"the user token"))),
+        ..invocation()
+    };
+    replays.remember(
+        request.clone(),
+        Claimed::complete(vec![with_token.clone()]),
+        ts(0),
+    );
+
+    let replayed = replays.replay(&request, ts(1)).unwrap().unwrap();
+
+    assert_eq!(
+        replayed,
+        Claimed::complete(vec![Invocation {
+            forwarded_token: None,
+            ..with_token
+        }])
     );
 }
 
