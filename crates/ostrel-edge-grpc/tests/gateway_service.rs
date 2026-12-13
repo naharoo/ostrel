@@ -1591,14 +1591,14 @@ async fn a_message_of_exactly_the_largest_message_of_the_listener_is_taken_and_o
     let exact = u64::try_from(prost::Message::encoded_len(&frame))?;
 
     let at_the_limit = call(
-        on_a_listener_taking(answering_ok(), exact)?,
+        on_a_listener_taking(answering_ok()?, exact)?,
         "Invoke",
         std::slice::from_ref(&frame),
         Some(&token),
     )
     .await?;
     let past_the_limit = call(
-        on_a_listener_taking(answering_ok(), exact - 1)?,
+        on_a_listener_taking(answering_ok()?, exact - 1)?,
         "Invoke",
         std::slice::from_ref(&frame),
         Some(&token),
@@ -1610,11 +1610,9 @@ async fn a_message_of_exactly_the_largest_message_of_the_listener_is_taken_and_o
     Ok(())
 }
 
-fn answering_ok() -> Node {
-    Node {
-        admit: Some(Ok(
-            admitted_call(CallId::generate()).expect("an admitted call")
-        )),
+fn answering_ok() -> Fixture<Node> {
+    Ok(Node {
+        admit: Some(Ok(admitted_call(CallId::generate())?)),
         poll: Some(Waiting::Answered(Finished {
             outcome: ok_outcome(),
             response: "the response".into(),
@@ -1622,5 +1620,5 @@ fn answering_ok() -> Node {
         })),
         look_up: None,
         ..Node::default()
-    }
+    })
 }
