@@ -19,7 +19,7 @@ const LONG: Duration = Duration::from_hours(1);
 #[derive(Debug, Clone, PartialEq)]
 enum Event {
     Branch(String),
-    Progress,
+    Progress(Progress),
     Keepalive,
     Finished(Outcome),
     Refused(Outcome),
@@ -34,6 +34,7 @@ struct Link {
     streaming: bool,
     drained: Drained,
     open_for: usize,
+    forwarded: Vec<Cause>,
 }
 
 impl Link {
@@ -46,6 +47,7 @@ impl Link {
                 streaming: false,
                 drained: Drained::Complete,
                 open_for: usize::MAX,
+                forwarded: Vec::new(),
             },
             events,
         )
@@ -70,8 +72,8 @@ impl BranchSink for Link {
 impl PartyLink for Link {
     type Other = ();
 
-    fn progress(&mut self, _report: Progress) -> impl Future<Output = Open> + Send {
-        std::future::ready(self.record(Event::Progress))
+    fn progress(&mut self, report: Progress) -> impl Future<Output = Open> + Send {
+        std::future::ready(self.record(Event::Progress(report)))
     }
 
     fn keepalive(&mut self) -> impl Future<Output = Open> + Send {
@@ -109,7 +111,8 @@ impl PartyLink for Link {
         self.streaming
     }
 
-    fn forward_stream(&mut self, _cause: Cause) -> impl Future<Output = Open> + Send {
+    fn forward_stream(&mut self, cause: Cause) -> impl Future<Output = Open> + Send {
+        self.forwarded.push(cause);
         std::future::ready(Open::Yes)
     }
 
@@ -203,13 +206,24 @@ async fn converse_with(
     call_id: CallId,
     frames: (BranchFrames, ProgressFrames),
 ) {
+    converse_every(KEEPALIVE, calls, drain, link, call_id, frames).await;
+}
+
+async fn converse_every(
+    keepalive_interval: Duration,
+    calls: &CallUseCases,
+    drain: &Drain,
+    link: &mut Link,
+    call_id: CallId,
+    frames: (BranchFrames, ProgressFrames),
+) {
     let waits = Waits::on_runtime();
     converse_until_settled(
         Seams {
             calls,
             waits: &waits,
             drain: &drain.signal(),
-            keepalive_interval: KEEPALIVE,
+            keepalive_interval,
         },
         &calling_client(),
         Attachment::new(call_id, deadline()),
@@ -456,6 +470,7 @@ async fn an_open_conversation_is_kept_alive_each_interval() {
     calls.poll = polling(vec![Waiting::Poll { after: LONG }]);
     let (mut link, events) = Link::new();
     link.open_for = 2;
+    let started = tokio::time::Instant::now();
 
     converse_with(
         &calls,
@@ -469,6 +484,11 @@ async fn an_open_conversation_is_kept_alive_each_interval() {
     assert_eq!(
         *events.lock().unwrap(),
         vec![Event::Keepalive, Event::Keepalive, Event::Keepalive]
+    );
+    assert_eq!(
+        started.elapsed(),
+        KEEPALIVE * 3,
+        "each keepalive is sent one interval after the last, the first one after the start"
     );
 }
 
@@ -528,5 +548,313 @@ async fn a_caller_with_no_stream_that_leaves_leaves_its_call_running() {
     assert!(
         events.lock().unwrap().is_empty(),
         "nothing is sent to a party that left, and no unruled cancel is asked (the use case would panic)"
+    );
+}
+
+fn watching(events: Vec<ostrel_backend::types::Event>) -> crate::call_use_cases::WatchCall {
+    Arc::new(move |call_id| {
+        let events = events.clone();
+        Box::pin(async move {
+            CallWatch::from_events(call_id, Box::pin(futures_util::stream::iter(events)))
+        })
+    })
+}
+
+fn the_call_changed(call_id: CallId) -> ostrel_backend::types::Event {
+    ostrel_backend::types::Event::CallChanged {
+        call_id,
+        state: ostrel_backend::types::CallState::Completed,
+    }
+}
+
+fn the_stream_moved(call_id: CallId) -> ostrel_backend::types::Event {
+    ostrel_backend::types::Event::StreamActivity {
+        stream: ostrel_backend::types::StreamRef {
+            call_id,
+            direction: ostrel_backend::types::StreamDirection::Down,
+        },
+    }
+}
+
+/// A poll that records when each read was made, and answers each read in turn, the last answer again.
+fn polling_at(
+    answers: Vec<Waiting>,
+    reads: &Arc<Mutex<Vec<tokio::time::Instant>>>,
+) -> crate::call_use_cases::PollAttachment {
+    let answered = polling(answers);
+    let reads = Arc::clone(reads);
+    Arc::new(move |attachment| {
+        reads
+            .lock()
+            .expect("the reads lock")
+            .push(tokio::time::Instant::now());
+        answered(attachment)
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_that_already_has_its_outcome_is_answered_while_its_watch_is_still_opening() {
+    let call_id = CallId::generate();
+    let mut calls = unused_calls();
+    calls.poll = polling(vec![Waiting::Answered(finished(Vec::new()))]);
+    calls.watch = Arc::new(|_| Box::pin(std::future::pending()));
+    let (mut link, events) = Link::new();
+
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        converse_with(
+            &calls,
+            &Drain::new(),
+            &mut link,
+            call_id,
+            (BranchFrames::Declined, ProgressFrames::Declined),
+        ),
+    )
+    .await
+    .expect("the answer that is already there waits for no watch");
+
+    assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_change_of_the_call_reads_it_again_at_once_and_not_at_the_next_poll() {
+    let call_id = CallId::generate();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll = polling_at(
+        vec![
+            Waiting::Poll { after: LONG },
+            Waiting::Poll { after: LONG },
+            Waiting::Answered(finished(Vec::new())),
+        ],
+        &reads,
+    );
+    calls.watch = watching(vec![the_call_changed(call_id)]);
+    let (mut link, events) = Link::new();
+    let started = tokio::time::Instant::now();
+
+    converse_every(
+        LONG * 2,
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+
+    assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
+    assert_eq!(reads.lock().unwrap().len(), 3);
+    assert_eq!(
+        started.elapsed(),
+        Duration::ZERO,
+        "the third read is the change's, not the poll's, which was an hour away"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn activity_on_the_stream_of_the_call_forwards_the_stream_and_reads_nothing() {
+    let call_id = CallId::generate();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll = polling_at(
+        vec![
+            Waiting::Poll { after: LONG },
+            Waiting::Poll { after: LONG },
+            Waiting::Answered(finished(Vec::new())),
+        ],
+        &reads,
+    );
+    calls.watch = watching(vec![the_stream_moved(call_id)]);
+    let (mut link, events) = Link::new();
+    link.streaming = true;
+    let started = tokio::time::Instant::now();
+
+    converse_every(
+        LONG * 2,
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+
+    assert_eq!(*events.lock().unwrap(), vec![Event::Finished(ok())]);
+    assert_eq!(
+        link.forwarded,
+        vec![Cause::Woken, Cause::Woken],
+        "the stream is forwarded once at the start and once for the activity"
+    );
+    assert_eq!(
+        started.elapsed(),
+        LONG,
+        "the activity of a stream leaves the call to its poll"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_keepalive_reads_the_call_again_without_waiting_for_the_poll() {
+    let call_id = CallId::generate();
+    let mut calls = unused_calls();
+    calls.poll = polling(vec![
+        Waiting::Poll { after: LONG },
+        Waiting::Poll { after: LONG },
+        Waiting::Answered(finished(Vec::new())),
+    ]);
+    let (mut link, events) = Link::new();
+    let started = tokio::time::Instant::now();
+
+    converse_with(
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![Event::Keepalive, Event::Finished(ok())]
+    );
+    assert_eq!(
+        started.elapsed(),
+        KEEPALIVE,
+        "the keepalive wakes a read, so the poll an hour away is not waited for"
+    );
+}
+
+fn report(percent: u32) -> Progress {
+    Progress {
+        percent: Some(percent),
+        message: String::new(),
+        at: None,
+    }
+}
+
+fn read_at(report: Progress, micros_after_start: i64) -> Reported {
+    Reported {
+        report,
+        read_at: Ts::try_from(1_800_000_000_000_000 + micros_after_start).expect("an instant"),
+    }
+}
+
+fn polled_with(progress: Reported, waiting: Waiting) -> Polled {
+    Polled {
+        branches: Vec::new(),
+        waiting,
+        progress: Some(progress),
+    }
+}
+
+fn progress_polling(
+    answers: Vec<Polled>,
+    reads: &Arc<Mutex<Vec<tokio::time::Instant>>>,
+) -> crate::call_use_cases::PollAttachmentWithProgress {
+    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    let reads = Arc::clone(reads);
+    Arc::new(move |_| {
+        reads
+            .lock()
+            .expect("the reads lock")
+            .push(tokio::time::Instant::now());
+        let answers = Arc::clone(&answers);
+        Box::pin(async move {
+            let mut answers = answers.lock().expect("the answers lock");
+            let next = if answers.len() > 1 {
+                answers.pop_front()
+            } else {
+                answers.front().cloned()
+            };
+            Ok(next.expect("an answer is programmed"))
+        })
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_party_that_is_sent_progress_is_sent_each_report_once_before_the_final_result() {
+    let call_id = CallId::generate();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll_progress = progress_polling(
+        vec![
+            polled_with(read_at(report(40), 0), Waiting::Poll { after: LONG }),
+            polled_with(read_at(report(40), 0), Waiting::Poll { after: LONG }),
+            Polled {
+                branches: Vec::new(),
+                waiting: Waiting::Answered(finished(Vec::new())),
+                progress: Some(read_at(report(40), 0)),
+            },
+        ],
+        &reads,
+    );
+    let (mut link, events) = Link::new();
+
+    converse_with(
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Wanted),
+    )
+    .await;
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            Event::Progress(report(40)),
+            Event::Keepalive,
+            Event::Finished(ok())
+        ],
+        "the same report read again is not sent again"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_report_that_changed_inside_the_window_is_held_and_read_again_when_the_window_opens() {
+    let call_id = CallId::generate();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll_progress = progress_polling(
+        vec![
+            polled_with(read_at(report(10), 0), Waiting::Poll { after: LONG }),
+            polled_with(read_at(report(20), 200_000), Waiting::Poll { after: LONG }),
+            polled_with(read_at(report(20), 1_000_000), Waiting::Poll { after: LONG }),
+            Polled {
+                branches: Vec::new(),
+                waiting: Waiting::Answered(finished(Vec::new())),
+                progress: None,
+            },
+        ],
+        &reads,
+    );
+    let (mut link, events) = Link::new();
+    link.open_for = 3;
+
+    converse_every(
+        LONG * 2,
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Wanted),
+    )
+    .await;
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            Event::Progress(report(10)),
+            Event::Progress(report(20)),
+            Event::Finished(ok())
+        ],
+        "the second report is sent once the window of the first has passed"
+    );
+    let reads = reads.lock().unwrap();
+    assert_eq!(
+        reads[2] - reads[1],
+        Duration::from_millis(800),
+        "the read after a held report is made when its window opens, not at the poll an hour away"
     );
 }
