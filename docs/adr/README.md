@@ -322,3 +322,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0306](0306-every-outcome-is-told-to-an-http-caller-by-one-status-mapping.md) | Every outcome is told to an HTTP caller by one status mapping | Accepted |
 | [0307](0307-the-json-nesting-is-bounded-by-a-bracket-scan-and-unknown-keys-are-listed-with-their-paths.md) | The JSON nesting is bounded by a scan of the brackets, and unknown keys are listed with their paths | Accepted |
 | [0308](0308-the-refusal-of-a-user-token-is-said-once-in-an-interval-for-each-kind.md) | The refusal of a user token is said once in an interval for each kind, with the count it left unsaid | Accepted |
+| [0309](0309-an-empty-body-is-the-empty-message-in-json-as-it-is-in-protobuf.md) | An empty body is the empty message in JSON as it is in protobuf | Accepted |

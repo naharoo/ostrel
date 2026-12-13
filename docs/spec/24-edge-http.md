@@ -82,6 +82,7 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 - proto3 canonical JSON mapping: lowerCamelCase `json_name` on output; both `json_name` and original field names accepted on input; int64/uint64 as strings; bytes base64; enums by name (numbers accepted on input); well-known types per spec.
 - Unknown JSON keys → `REJECTED/INVALID_ARGUMENT` (problem detail lists them) unless `json_unknown_fields: IGNORE`.
 - Max JSON nesting depth 64, counted over the brackets before anything reads the document [SD] ([ADR 0307](../adr/0307-the-json-nesting-is-bounded-by-a-bracket-scan-and-unknown-keys-are-listed-with-their-paths.md)); max body `http.max_body_bytes` and op `max_request_bytes` (the smaller applies, measured on the transcoded protobuf for the op limit).
+- An empty body is the empty message in JSON as it is in protobuf, so one call with no body hashes alike in both forms [SD] ([ADR 0309](../adr/0309-an-empty-body-is-the-empty-message-in-json-as-it-is-in-protobuf.md)). A body the connection dropped before its end is `REJECTED/INVALID_ARGUMENT`, and only a body over the limit is `PAYLOAD_TOO_LARGE` [SD].
 - Declared application errors are rendered as JSON of their message type.
 
 ## 24.7 Status code mapping
