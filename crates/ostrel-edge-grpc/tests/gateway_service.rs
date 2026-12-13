@@ -49,10 +49,11 @@ use ostrel_edge_grpc::gateway::use_cases::{
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
-    AttachClientFrame, AttachHeader, BranchResult, CallHeader, Executed, GetCallRequest, Hello,
-    InvokeClientFrame, InvokeServerFrame, Item, Outcome, OutcomeCode, Progress, RejectReason,
-    SessionClientFrame, SessionServerFrame, attach_client_frame, invoke_client_frame,
-    invoke_server_frame, session_client_frame, session_server_frame,
+    AttachClientFrame, AttachHeader, BranchResult, CallHeader, CancelRequest, Executed,
+    GetCallRequest, Hello, InvokeClientFrame, InvokeServerFrame, Item, Outcome, OutcomeCode,
+    Progress, RejectReason, SessionClientFrame, SessionServerFrame, attach_client_frame,
+    cancel_request, invoke_client_frame, invoke_server_frame, session_client_frame,
+    session_server_frame,
 };
 use tonic::Code;
 use tower::ServiceExt as _;
@@ -210,6 +211,8 @@ struct Node {
     /// The report the first read of a stream that is sent branches or progress finds, which the read after it
     /// no longer finds.
     report: Option<Reported>,
+    /// Whether the listener the node serves requires no client auth.
+    on_a_public_listener: bool,
 }
 
 /// `answer`, or while `report` is unsent a wake that polls again and carries it.
@@ -370,7 +373,11 @@ impl Node {
                 count_stream_item: Arc::new(|_op, _direction| {}),
             },
             responders: responder_use_cases()?,
-            authentication: fixture_authentication()?,
+            authentication: if self.on_a_public_listener {
+                public_authentication()?
+            } else {
+                fixture_authentication()?
+            },
             drain: drain_signal(),
             sdks: SupportWindow::new(RELEASE.parse()?, &SdkConfig::default()),
             node_id: NODE.parse()?,
@@ -385,6 +392,18 @@ impl Node {
 fn fixture_authentication() -> Fixture<CallerAuthentication> {
     Ok(CallerAuthentication::new(
         listener(),
+        caller_auth()?,
+        Arc::new(|| at(NOW)),
+    ))
+}
+
+/// The authentication of a listener that requires no client auth: the fixture's, with the listener opened.
+fn public_authentication() -> Fixture<CallerAuthentication> {
+    Ok(CallerAuthentication::new(
+        ListenerConfig {
+            require_client_auth: false,
+            ..listener()
+        },
         caller_auth()?,
         Arc::new(|| at(NOW)),
     ))
@@ -780,6 +799,151 @@ async fn an_unauthenticated_attach_fails_before_any_frame() -> Fixture<()> {
 
     assert_eq!(answer.code, Code::Unauthenticated);
     assert!(answer.frames()?.is_empty(), "a failed rpc carries no frame");
+    Ok(())
+}
+
+const NO_TOKEN_AT_ALL: &str = "a user token is required";
+
+fn on_a_public_listener() -> Node {
+    Node {
+        on_a_public_listener: true,
+        ..Node::default()
+    }
+}
+
+#[tokio::test]
+async fn a_session_on_a_public_listener_without_a_client_token_is_refused_before_any_frame()
+-> Fixture<()> {
+    let answer = of_sdk(
+        on_a_public_listener().service()?,
+        "Session",
+        &[hello()],
+        None,
+        Some("ostrel-rust/1.9.0"),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::Unauthenticated);
+    assert_eq!(answer.message, "the client access token is missing");
+    assert!(
+        answer.session_frames()?.is_empty(),
+        "a refused rpc carries no frame"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_on_a_public_listener_with_a_client_token_is_welcomed() -> Fixture<()> {
+    let token = access_token().await?;
+
+    let answer = of_sdk(
+        on_a_public_listener().service()?,
+        "Session",
+        &[hello()],
+        Some(&token),
+        Some("ostrel-rust/1.9.0"),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::Ok);
+    assert_eq!(answer.session_frames()?.len(), 1, "a welcome");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_attach_on_a_public_listener_with_no_token_at_all_is_refused_in_a_final_frame()
+-> Fixture<()> {
+    let answer = call(
+        on_a_public_listener().service()?,
+        "Attach",
+        &[AttachClientFrame {
+            frame: Some(attach_client_frame::Frame::Header(AttachHeader {
+                call_id: CallId::generate().to_string(),
+                ..AttachHeader::default()
+            })),
+        }],
+        None,
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::Ok);
+    let frames = answer.frames()?;
+    let [frame] = frames.as_slice() else {
+        panic!("one final frame, got {frames:?}");
+    };
+    let Some(invoke_server_frame::Frame::Final(ending)) = &frame.frame else {
+        panic!("a refusal ends the stream with a final frame, got {frame:?}");
+    };
+    let outcome = ending.outcome.as_ref().ok_or("an outcome")?;
+    assert_eq!(outcome.code(), OutcomeCode::Rejected);
+    assert_eq!(outcome.detail, NO_TOKEN_AT_ALL);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_and_a_status_read_on_a_public_listener_with_no_token_at_all_are_refused_with_a_status()
+-> Fixture<()> {
+    let cancel = call(
+        on_a_public_listener().service()?,
+        "Cancel",
+        &[CancelRequest {
+            selector: Some(cancel_request::Selector::CallId(
+                CallId::generate().to_string(),
+            )),
+            ..CancelRequest::default()
+        }],
+        None,
+    )
+    .await?;
+    let get = call(
+        on_a_public_listener().service()?,
+        "GetCall",
+        &[GetCallRequest {
+            call_id: CallId::generate().to_string(),
+            include_result: false,
+            on_behalf_of: String::new(),
+        }],
+        None,
+    )
+    .await?;
+
+    assert_eq!(cancel.code, Code::Unauthenticated);
+    assert_eq!(cancel.message, NO_TOKEN_AT_ALL);
+    assert_eq!(get.code, Code::Unauthenticated);
+    assert_eq!(get.message, NO_TOKEN_AT_ALL);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_status_read_on_a_public_listener_is_answered_to_a_client_token_alone() -> Fixture<()> {
+    let token = access_token().await?;
+    let node = Node {
+        look_up: Some(CallLookup::Finished {
+            op: OP.parse()?,
+            cancel_requested: false,
+            finished: Finished {
+                outcome: ok_outcome(),
+                response: "the response".into(),
+                branches: Vec::new(),
+            },
+        }),
+        on_a_public_listener: true,
+        ..Node::default()
+    };
+
+    let answer = call(
+        node.service()?,
+        "GetCall",
+        &[GetCallRequest {
+            call_id: CallId::generate().to_string(),
+            include_result: true,
+            on_behalf_of: String::new(),
+        }],
+        Some(&token),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::Ok);
     Ok(())
 }
 
