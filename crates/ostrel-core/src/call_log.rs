@@ -20,8 +20,9 @@ pub const TENANT: &str = "tenant";
 /// and nothing else of the user. A line of the log writes each as `user.<name>`.
 pub const USER_ATTRIBUTES: &str = "user_attributes";
 
-/// Every field of the call context, which is all a call may add to a log line. A payload, a token and a
-/// user attribute are not among them, so none can be logged through a call span.
+/// Every field of the call context, which is all a call may add to a log line. A payload and a token are not
+/// among them, and the attributes of the user are only those `log_user_attributes` names, which the log writer
+/// holds to the same never-logged rule and the same length limit as any value of a token.
 pub const FIELDS: [&str; 9] = [
     "trace_id",
     "call_id",
@@ -34,27 +35,7 @@ pub const FIELDS: [&str; 9] = [
     USER_ATTRIBUTES,
 ];
 
-/// The words a field name ends in when its value is never logged: a payload, or what authenticates.
-/// A name matches whole, or as its last `_`-separated words, so that `client_secret` is redacted and
-/// `payload_bytes` or `idempotency_key` is not.
-const NEVER_LOGGED: [&str; 9] = [
-    "payload",
-    "token",
-    "secret",
-    "password",
-    "authorization",
-    "bearer",
-    "credentials",
-    "api_key",
-    "private_key",
-];
-
-pub fn is_never_logged(name: &str) -> bool {
-    NEVER_LOGGED.iter().any(|word| {
-        name.strip_suffix(word)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('_'))
-    })
-}
+pub use ostrel_config::is_never_logged;
 
 pub const REDACTED: &str = "[redacted]";
 
