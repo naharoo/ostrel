@@ -1,16 +1,21 @@
-use super::{Condition, Report, UniqueNames, ViolationKind};
+use super::{Condition, Report, UniqueNames, UserTokens, ViolationKind};
 use crate::{ClusterConfig, HostPort, HttpListenerConfig, ListenerConfig, ListenerKind};
 
-pub(super) fn check_listeners(config: &ClusterConfig, report: &mut Report) {
+pub(super) fn check_listeners(
+    config: &ClusterConfig,
+    user_tokens: UserTokens,
+    report: &mut Report,
+) {
     if config.listeners.is_empty() {
         report.push("listeners", ViolationKind::Empty);
     }
     let mut names = UniqueNames::default();
-    let trusts_a_user_issuer = config
-        .auth
-        .user
-        .as_ref()
-        .is_some_and(|user| !user.issuers.is_empty());
+    let trusts_a_user_issuer = user_tokens == UserTokens::ReadUnverified
+        || config
+            .auth
+            .user
+            .as_ref()
+            .is_some_and(|user| !user.issuers.is_empty());
     for (index, listener) in config.listeners.iter().enumerate() {
         let key = format!("listeners[{index}]");
         names.check(report, format!("{key}.name"), &listener.name);

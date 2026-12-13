@@ -9,7 +9,7 @@ use ostrel_auth::control::ControlAuth;
 use ostrel_auth::token_issuers::TokenIssuers;
 use ostrel_auth::user_auth::UserAuth;
 use ostrel_backend::{Clock, SystemClock};
-use ostrel_config::{BackendConfig, ClusterConfig, SecretSource};
+use ostrel_config::{BackendConfig, ClusterConfig, SecretSource, UserTokens};
 
 use super::StartupAbort;
 use super::auth::{ClientAuthentication, client_auth};
@@ -45,7 +45,12 @@ impl Start<'_> {
             Self::Serve { cli } => config_check::checked(&cli.config, Secrets::Resolve, secrets)?,
             Self::Dev { settings, .. } | Self::Embedded { settings, .. } => {
                 settings.loopback_only()?;
-                CheckedConfig::of(settings.config.clone(), Secrets::Skip, secrets)?
+                CheckedConfig::of_reading(
+                    settings.config.clone(),
+                    UserTokens::ReadUnverified,
+                    Secrets::Skip,
+                    secrets,
+                )?
             }
         })
     }

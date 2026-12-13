@@ -20,7 +20,8 @@ use ostrel_auth::control::{ControlAuth, ControlRoleError};
 use ostrel_auth::tenancy::{TenancyError, TenantExpression};
 use ostrel_auth::token_issuers::{TokenIssuers, TokenIssuersSetupError};
 use ostrel_config::{
-    ClusterConfig, JwksConfig, KeyProviderKind, LoadError, SecretSource, TokenIssuer, Violation,
+    ClusterConfig, JwksConfig, KeyProviderKind, LoadError, SecretSource, TokenIssuer, UserTokens,
+    Violation,
 };
 use ostrel_core::quotas::definition::{QuotaDefinitionError, cluster_definition};
 use ostrel_registry::ContractRules;
@@ -180,8 +181,19 @@ impl CheckedConfig {
         secrets: Secrets,
         source: &SecretSource<'_>,
     ) -> Result<Self, ConfigProblems> {
+        Self::of_reading(config, UserTokens::VerifiedByIssuers, secrets, source)
+    }
+
+    /// [`Self::of`] for a node that reads user tokens as `reading` says: a dev node reads them unverified,
+    /// so its listeners need no issuer to verify them with.
+    pub fn of_reading(
+        config: ClusterConfig,
+        reading: UserTokens,
+        secrets: Secrets,
+        source: &SecretSource<'_>,
+    ) -> Result<Self, ConfigProblems> {
         let mut problems = Vec::new();
-        problems.extend(structural_problems(&config));
+        problems.extend(structural_problems(&config, reading));
         if secrets == Secrets::Resolve {
             problems.extend(
                 unreadable_secrets(&config, source)
@@ -346,8 +358,8 @@ pub fn contract_rules(
         .with_anonymous_tenant(anonymous_tenant(Some(tenant)))
 }
 
-fn structural_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {
-    let Err(violations) = config.validate() else {
+fn structural_problems(config: &ClusterConfig, reading: UserTokens) -> Vec<ConfigProblem> {
+    let Err(violations) = config.validate_for(reading) else {
         return Vec::new();
     };
     violations

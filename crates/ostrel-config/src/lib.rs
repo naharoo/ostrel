@@ -39,6 +39,6 @@ pub use secret::{
 };
 pub use validation::{
     Condition, ConfigViolations, MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS,
-    MAX_TOKEN_RATE_PER_SECOND, Violation, ViolationKind, token_limit_violations,
+    MAX_TOKEN_RATE_PER_SECOND, UserTokens, Violation, ViolationKind, token_limit_violations,
 };
 pub use yaml::{Location, ParseError};
