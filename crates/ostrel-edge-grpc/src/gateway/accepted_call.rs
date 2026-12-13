@@ -72,7 +72,7 @@ pub(crate) async fn serve<F>(
     let streaming = client.stream.is_some();
     let over = converse(service, party, attachment, client, frames, sink).await;
     if streaming && over == Over::PartyLeft {
-        cancel_departed(service, party, call_id).await;
+        cancel_of_departed_caller(service, party, call_id).await;
     }
 }
 
@@ -512,8 +512,8 @@ fn client_asked<F>(
 /// attached to it, which this stream's own reads deliver.
 /// Cancels the streaming call whose caller left. The node does it, so the cancel rule of the op, which an
 /// anonymous or scope-less caller no rule names, does not stand in its way.
-async fn cancel_departed(service: &GatewayService, party: &Caller, call_id: CallId) {
-    match (service.calls.cancel_departed)(call_id, party.client.id.clone(), caller_detached()).await
+async fn cancel_of_departed_caller(service: &GatewayService, party: &Caller, call_id: CallId) {
+    match (service.calls.cancel_unruled)(call_id, party.client.id.clone(), caller_detached()).await
     {
         Ok(result) => {
             tracing::debug!(?result, %call_id, "the call whose caller left was cancelled");

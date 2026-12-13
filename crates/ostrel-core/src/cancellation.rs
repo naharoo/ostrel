@@ -140,7 +140,7 @@ impl<'a> Cancellations<'a> {
     /// caller: no cancel rule is asked, so a caller no rule can name (an anonymous one) is not left running a
     /// streaming call nobody waits for. `by` is the principal the record keeps, the Client the call was made
     /// by.
-    pub async fn cancel_departed(
+    pub async fn cancel_unruled(
         &self,
         call_id: CallId,
         by: &str,

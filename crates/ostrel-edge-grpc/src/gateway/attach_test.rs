@@ -529,6 +529,11 @@ async fn an_attachment_takes_a_cancel_from_its_own_stream() {
     attach.next_frame().await;
 
     assert_eq!(
+        node.asked().unruled,
+        Vec::<CallId>::new(),
+        "an attachment did not make the call, so the cancel rule judges its cancel"
+    );
+    assert_eq!(
         node.asked().cancelled.first().expect("one cancel").0,
         CLIENT
     );

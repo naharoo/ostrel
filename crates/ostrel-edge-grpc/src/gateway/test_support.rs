@@ -69,7 +69,7 @@ use crate::gateway::session::use_cases::{
     TimeLeftOfInvocation,
 };
 use crate::gateway::use_cases::{
-    AppendEnd, AppendItem, AttachToCall, CallUseCases, CancelDeparted, CountStreamItem,
+    AppendEnd, AppendItem, AttachToCall, CallUseCases, CancelUnruled, CountStreamItem,
     EndStreamViolating, GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel,
     PollAttachmentWithProgress, ReadStream, RequestCancelOnListener, TellCredits, WatchCall,
 };
@@ -572,7 +572,7 @@ pub(crate) struct Asked {
     pub(crate) looked_up_after_cancel: Vec<(String, CallId)>,
     pub(crate) cancelled: Vec<(String, CallId, CancelReason)>,
     /// The calls the node itself cancelled because their caller left, in order; each is also in `cancelled`.
-    pub(crate) departed: Vec<CallId>,
+    pub(crate) unruled: Vec<CallId>,
     /// The user attributes of the party of each standalone cancel by call id, in order.
     pub(crate) cancelling_users: Vec<Attributes>,
     pub(crate) interrupted: Vec<CallId>,
@@ -2009,15 +2009,15 @@ impl FakeNode {
         })
     }
 
-    /// The cancel of a call whose caller left: recorded with the cancels, and told apart from them in
-    /// [`Asked::departed`].
-    fn cancelling_departed(&self) -> CancelDeparted {
+    /// A cancel no cancel rule judged: recorded with the cancels, and told apart from them in
+    /// [`Asked::unruled`].
+    fn cancelling_unruled(&self) -> CancelUnruled {
         let node = self.clone();
         Arc::new(move |call_id, by, reason| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().cancelled.push((by, call_id, reason));
-                node.asked().departed.push(call_id);
+                node.asked().unruled.push(call_id);
                 node.asked_something.notify_waiters();
                 node.programmed()
                     .cancels
@@ -2113,7 +2113,7 @@ impl FakeNode {
                         .expect("the test programmed a cancel")
                 })
             }),
-            cancel_departed: self.cancelling_departed(),
+            cancel_unruled: self.cancelling_unruled(),
             cancel_on: self.cancelling_on_listener(),
             cancel_by_key: Arc::new(move |party, op, key, reason, listener| {
                 let node = cancelling_by_key.clone();

@@ -471,7 +471,7 @@ async fn a_cancel_the_node_makes_because_the_caller_left_is_not_judged_by_the_ca
     .expect("the test cancel default compiles");
 
     let stopped = cancellations(&fixture, &cel, &defaults)
-        .cancel_departed(fixture.call_id, "", &reason())
+        .cancel_unruled(fixture.call_id, "", &reason())
         .await
         .expect("the node stops the call whose caller left");
 
@@ -489,7 +489,7 @@ async fn a_cancel_the_node_makes_for_a_call_no_backend_holds_is_not_found() {
     let defaults = authz_defaults();
 
     let answered = cancellations(&fixture, &cel, &defaults)
-        .cancel_departed(CallId::generate(), "", &reason())
+        .cancel_unruled(CallId::generate(), "", &reason())
         .await
         .expect("a call nobody holds is no failure");
 

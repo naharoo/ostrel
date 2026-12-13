@@ -681,6 +681,76 @@ async fn an_accepted_call_takes_a_cancel_from_its_own_stream() {
     );
 }
 
+async fn cancel_on_its_own_stream(node: &FakeNode) {
+    let mut invoke = invoke(node, header(create())).await;
+    invoke.next_frame().await;
+    invoke
+        .send(invoke_client_frame::Frame::Cancel(CancelCall {
+            reason: "no longer needed".to_owned(),
+        }))
+        .await;
+    invoke.next_frame().await;
+}
+
+fn will_serve_a_cancel(node: &FakeNode, call: AdmittedCall) {
+    let call_id = call.call_id;
+    node.will_admit(Ok(call))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_poll(Ok(Waiting::Poll {
+            after: Duration::from_secs(1),
+        }))
+        .will_cancel(Ok(cancel_stopping(call_id)))
+        .will_poll(Ok(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "".into(),
+            branches: Vec::new(),
+        })));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_without_the_cancel_rule_judging_it() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    will_serve_a_cancel(&node, admitted_call(call_id));
+
+    cancel_on_its_own_stream(&node).await;
+
+    assert_eq!(node.asked().unruled, vec![call_id]);
+    let cancelled = node.asked().cancelled.clone();
+    assert_eq!(
+        cancelled
+            .iter()
+            .map(|(by, id, reason)| (by.as_str(), *id, reason.as_str()))
+            .collect::<Vec<_>>(),
+        [(CLIENT, call_id, "no longer needed")],
+        "the cancel names the call of the stream, by the client that made it, with the reason it sent"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_party_that_joined_a_call_by_its_key_cancels_it_from_its_stream_as_the_cancel_rule_says() {
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    will_serve_a_cancel(
+        &node,
+        AdmittedCall {
+            attached: true,
+            ..admitted_call(call_id)
+        },
+    );
+
+    cancel_on_its_own_stream(&node).await;
+
+    assert_eq!(
+        node.asked().unruled,
+        Vec::<CallId>::new(),
+        "it did not make the call, so the rule judges it"
+    );
+    assert_eq!(node.asked().cancelled.len(), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_accepted_call_refuses_a_credit_grant_on_its_own_stream() {
     let call_id = CallId::generate();

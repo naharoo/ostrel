@@ -68,7 +68,7 @@ pub type RequestCancel = Arc<
 >;
 /// The cancel of a streaming call whose caller left, which the node makes and so no party's cancel rule judges.
 /// It names the Client the call was made by, which the call's record keeps as the one who cancelled it.
-pub type CancelDeparted = Arc<
+pub type CancelUnruled = Arc<
     dyn Fn(CallId, String, CancelReason) -> Answer<Result<CancelResult, CallRefused>> + Send + Sync,
 >;
 /// A standalone cancel by call id of a party on a listener, which only reaches the calls of the ops that
@@ -157,7 +157,7 @@ pub struct CallUseCases {
     pub look_up: LookUpCall,
     pub look_up_after_cancel: LookUpAfterCancel,
     pub cancel: RequestCancel,
-    pub cancel_departed: CancelDeparted,
+    pub cancel_unruled: CancelUnruled,
     pub cancel_on: RequestCancelOnListener,
     pub cancel_by_key: RequestCancelByKey,
     pub append_item: AppendItem,
