@@ -1,0 +1,35 @@
+// A fifth example contract whose ops care who the end user of a call is: one that holds a concurrency quota
+// for each user, one that deduplicates by the default scope, and one that asks for the user's token to be
+// forwarded to its Responder. It is generated with the same generator as the contract of the golden stub.
+
+syntax = "proto3";
+
+package acme.passport.v1;
+
+import "ostrel/options.proto";
+
+message Visit {
+  string visit_id = 1;
+}
+
+message Pass {
+  string visit_id = 1;
+}
+
+service Passports {
+  rpc Greet(Visit) returns (Pass);
+
+  rpc Reserve(Visit) returns (Pass) {
+    option (ostrel.op) = {
+      quotas: [{name: "per-user", kind: CONCURRENCY, key: "user.subject", max_in_flight: 1}]
+    };
+  }
+
+  rpc Stamp(Visit) returns (Pass) {
+    option (ostrel.op) = { idempotency: { key_header: true } };
+  }
+
+  rpc Vouch(Visit) returns (Pass) {
+    option (ostrel.op) = { forward_token: true };
+  }
+}
