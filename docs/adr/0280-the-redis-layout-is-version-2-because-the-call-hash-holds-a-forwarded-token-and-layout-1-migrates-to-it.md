@@ -17,4 +17,4 @@
 ## Consequences
 
 - A Redis that a development machine holds at layout 1 is migrated by `ostrel migrate`; one at an unreadable layout is still refused.
-- A node of the earlier release still running when the Job migrates keeps its connection (it checks the layout at start only) and may end a call without deleting the token of a call an M4 node admitted. The rollout order of [§6](../spec/06-deployment-runtime.md), the Job before the nodes, with the nodes of the earlier release stopped, is what closes that window; nothing is deployed on layout 1.
+- A node of the earlier release still running when the Job migrates keeps its connection (it checks the layout at start only) and may end a call without deleting the token of a call an M4 node admitted. Running the Job before a rollout ([§6](../spec/06-deployment-runtime.md)) narrows that window to the nodes of the earlier release that are still running; nothing is deployed on layout 1, so none is.
