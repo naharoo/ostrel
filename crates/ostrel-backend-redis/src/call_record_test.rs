@@ -130,6 +130,7 @@ fn call_reply_expiring(
     let Value::Array(mut fields) = call_reply(record, state, outcome, branch) else {
         unreachable!("a call reply is an array");
     };
+    let token = fields.pop().unwrap();
     let span = fields.pop().unwrap();
     let decided = fields.pop().unwrap();
     let collect = fields.pop().unwrap();
@@ -140,6 +141,7 @@ fn call_reply_expiring(
     fields.push(collect);
     fields.push(decided);
     fields.push(span);
+    fields.push(token);
     Value::Array(fields)
 }
 
@@ -168,6 +170,7 @@ fn call_reply_with(
         no_outcome(),
         no_outcome(),
         text(CALL_SPAN),
+        text(""),
     ])
 }
 
@@ -831,6 +834,7 @@ fn reads_the_hashes_a_call_names_its_dedup_record_by() {
     ) else {
         unreachable!("a call reply is an array");
     };
+    let token = fields.pop().unwrap();
     let span = fields.pop().unwrap();
     let decided = fields.pop().unwrap();
     let collect = fields.pop().unwrap();
@@ -843,6 +847,7 @@ fn reads_the_hashes_a_call_names_its_dedup_record_by() {
     fields.push(collect);
     fields.push(decided);
     fields.push(span);
+    fields.push(token);
 
     let call = stored_call(Value::Array(fields)).unwrap().unwrap();
 
@@ -871,6 +876,7 @@ fn a_dedup_reference_that_is_not_two_hashes_is_unexpected() {
         ) else {
             unreachable!("a call reply is an array");
         };
+        let token = fields.pop().unwrap();
         let span = fields.pop().unwrap();
         let decided = fields.pop().unwrap();
         let collect = fields.pop().unwrap();
@@ -883,6 +889,7 @@ fn a_dedup_reference_that_is_not_two_hashes_is_unexpected() {
         fields.push(collect);
         fields.push(decided);
         fields.push(span);
+        fields.push(token);
 
         assert!(stored_call(Value::Array(fields)).is_err());
     }
@@ -899,6 +906,7 @@ fn reads_a_waiting_call_with_the_end_of_its_wait() {
     ) else {
         unreachable!("a call reply is an array");
     };
+    let token = fields.pop().unwrap();
     let span = fields.pop().unwrap();
     let decided = fields.pop().unwrap();
     let collect = fields.pop().unwrap();
@@ -907,6 +915,7 @@ fn reads_a_waiting_call_with_the_end_of_its_wait() {
     fields.push(collect);
     fields.push(decided);
     fields.push(span);
+    fields.push(token);
 
     let stored = stored_call(Value::Array(fields)).unwrap().unwrap();
 
@@ -939,12 +948,14 @@ fn with_collect_and_decided(reply: Value, collect: Value, decided: Value) -> Val
     let Value::Array(mut fields) = reply else {
         unreachable!("a call reply is an array");
     };
+    let token = fields.pop().unwrap();
     let span = fields.pop().unwrap();
     fields.pop();
     fields.pop();
     fields.push(collect);
     fields.push(decided);
     fields.push(span);
+    fields.push(token);
     Value::Array(fields)
 }
 
@@ -1075,7 +1086,9 @@ fn a_span_id_that_is_not_one_is_unexpected_on_a_call_and_on_an_attempt() {
         unreachable!("a call reply is an array");
     };
     fields.pop();
+    fields.pop();
     fields.push(text("zz"));
+    fields.push(text(""));
     assert_unexpected(
         &stored_call(Value::Array(fields)).unwrap_err(),
         "a span id",
@@ -1178,4 +1191,36 @@ fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
             },
         ]
     );
+}
+
+#[test]
+fn reads_the_forwarded_token_a_call_record_holds_and_none_for_empty_text() {
+    let record = sample_call().record;
+    let Value::Array(mut fields) = call_reply(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+    ) else {
+        unreachable!("a call reply is an array");
+    };
+    fields.pop();
+    fields.push(text("eyJ.payload.signature"));
+
+    let with_token = stored_call(Value::Array(fields)).unwrap().unwrap();
+    let without = read(call_reply(
+        &record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), Vec::new()),
+    ));
+
+    assert_eq!(
+        with_token.forwarded_token,
+        Some(ostrel_backend::types::ForwardedToken::new(
+            bytes::Bytes::from_static(b"eyJ.payload.signature")
+        ))
+    );
+    assert_eq!(with_token.init, record, "the token is no part of init");
+    assert_eq!(without.forwarded_token, None);
 }

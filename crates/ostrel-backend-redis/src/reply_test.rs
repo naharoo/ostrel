@@ -1,3 +1,4 @@
+use ostrel_backend::types::ForwardedToken;
 use ostrel_proto::identifiers::GroupName;
 
 use super::*;
@@ -215,4 +216,33 @@ fn an_attempt_number_is_positive() {
     );
     let error = reply.attempt_number().unwrap_err();
     assert_unexpected(&error, "an attempt number", "int(0)");
+}
+
+#[test]
+fn a_forwarded_token_is_read_whole_and_empty_text_is_none() {
+    let mut reply = fields(vec![text("eyJ.payload.signature"), text("")]);
+
+    assert_eq!(
+        reply.forwarded_token().unwrap(),
+        Some(ForwardedToken::new(Bytes::from_static(
+            b"eyJ.payload.signature"
+        )))
+    );
+    assert_eq!(reply.forwarded_token().unwrap(), None);
+}
+
+#[test]
+fn a_forwarded_token_that_is_not_text_is_reported_without_its_value() {
+    for found in [
+        Value::Int(7),
+        Value::Array(vec![text("eyJ.the-secret-payload.signature")]),
+        Value::Nil,
+    ] {
+        let mut reply = fields(vec![found]);
+
+        let error = reply.forwarded_token().unwrap_err();
+
+        assert_unexpected(&error, "a forwarded token", "simple-string(\"<redacted>\")");
+        assert!(!error.to_string().contains("secret"), "{error}");
+    }
 }

@@ -19,11 +19,11 @@ use super::scenarios::{
 use super::{
     BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend, conformance_start,
 };
-use crate::Backend;
 use crate::types::{
     AttemptResult, CallState, CancelResult, ForwardedToken, NewCall, Next, Resolve, ResolveReason,
     ResolveTarget, Transition,
 };
+use crate::{Backend, BackendError};
 
 const STOP_GRACE: Duration = Duration::from_secs(5);
 const ATTEMPT_TIMEOUT_MS: u64 = 20_000;
@@ -128,6 +128,21 @@ pub async fn f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and
         record_of(backend, &plain.call_id()).await?.forwarded_token,
         None,
         "a call stored without a token holds none"
+    );
+
+    let empty = NewCall {
+        forwarded_token: Some(ForwardedToken::new(Bytes::new())),
+        ..new_call(&create(), conformance_start())
+    };
+    let refused = backend.admit(empty.clone()).await;
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "an empty token is invalid: {refused:?}"
+    );
+    assert_eq!(
+        backend.call(&empty.call_id).await?,
+        None,
+        "a refused admission writes nothing"
     );
     Ok(())
 }

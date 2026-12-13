@@ -723,6 +723,7 @@ end
 local function finish_call(call, outcome, completes_record, now, payload, result_size)
   local json = cjson.encode(outcome)
   redis.call('HSET', call.key, 'state', 'COMPLETED', 'outcome', json)
+  redis.call('HDEL', call.key, 'forwarded_token')
   local result = keys.result(call.id)
   redis.call('SET', result, payload or '')
   local expires_at = lease_end(now, call.result_retention)

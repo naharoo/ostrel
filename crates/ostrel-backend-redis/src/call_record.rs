@@ -74,10 +74,11 @@ pub(crate) fn stored_call(reply: Value) -> Result<Option<CallRecord>, BackendErr
             let collect = collect_rule(reply.nested()?)?;
             let decided_outcome = decided_outcome(reply.nested()?, &init.call_id)?;
             let span_id = reply.span_id()?;
+            let forwarded_token = reply.forwarded_token()?;
             reply.finish()?;
             Ok(Some(CallRecord {
                 init,
-                forwarded_token: None,
+                forwarded_token,
                 dedup,
                 admitted_at,
                 deadline,

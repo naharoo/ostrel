@@ -518,3 +518,44 @@ fn an_expiry_outside_backend_time_is_rejected_with_its_start_and_ttl() {
         Err(TtlError::OutOfRange { from: now, ttl })
     );
 }
+
+#[test]
+fn a_call_with_an_empty_forwarded_token_is_refused_naming_the_call_and_not_the_token() {
+    let call = NewCall {
+        forwarded_token: Some(crate::types::ForwardedToken::new(bytes::Bytes::new())),
+        ..call()
+    };
+
+    let refused = ValidatedCall::try_from(&call).unwrap_err();
+
+    assert_eq!(
+        refused,
+        CallRecordError::EmptyForwardedToken {
+            call_id: call.call_id
+        }
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "call {} carries a forwarded token that is empty",
+            call.call_id
+        )
+    );
+}
+
+#[test]
+fn a_call_with_a_forwarded_token_is_valid_and_its_token_is_no_part_of_the_sameness_of_a_send() {
+    let sent = NewCall {
+        forwarded_token: Some(crate::types::ForwardedToken::new(
+            bytes::Bytes::from_static(b"eyJ.a.b"),
+        )),
+        ..call()
+    };
+    let sent_again_after_the_call_ended = NewCall {
+        forwarded_token: None,
+        ..sent.clone()
+    };
+
+    assert!(ValidatedCall::try_from(&sent).is_ok());
+    assert!(sent.is_the_same_call_as(&sent_again_after_the_call_ended));
+}

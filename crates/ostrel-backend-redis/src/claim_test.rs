@@ -58,6 +58,7 @@ fn claimed_row(record: &CallRecordInit, attempt: i64) -> Value {
         Value::Int(61_000_000),
         Value::BulkString(record.encode_to_vec()),
         text(SPAN),
+        text(""),
     ])
 }
 
@@ -544,7 +545,9 @@ fn a_claimed_row_whose_span_id_is_not_a_span_id_is_unexpected() {
             unreachable!("a claimed row is an array");
         };
         row.pop();
+        row.pop();
         row.push(text(bad));
+        row.push(text(""));
 
         let error = invocations(claimed(vec![Value::Array(row)])).unwrap_err();
 
@@ -558,4 +561,32 @@ fn a_claimed_row_whose_span_id_is_not_a_span_id_is_unexpected() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn a_claimed_invocation_carries_the_forwarded_token_of_its_call() {
+    let call = sample_call();
+    let Value::Array(mut row) = claimed_row(&call.record, 1) else {
+        unreachable!("a claimed row is an array");
+    };
+    row.pop();
+    row.push(text("eyJ.payload.signature"));
+
+    let claimed = invocations(claimed(vec![Value::Array(row)])).unwrap();
+
+    assert_eq!(
+        claimed.first().unwrap().forwarded_token,
+        Some(ostrel_backend::types::ForwardedToken::new(
+            Bytes::from_static(b"eyJ.payload.signature")
+        ))
+    );
+}
+
+#[test]
+fn a_claimed_invocation_of_a_call_without_a_token_carries_none() {
+    let call = sample_call();
+
+    let claimed = invocations(claimed(vec![claimed_row(&call.record, 1)])).unwrap();
+
+    assert_eq!(claimed.first().unwrap().forwarded_token, None);
 }

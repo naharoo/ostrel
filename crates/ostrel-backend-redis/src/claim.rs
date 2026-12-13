@@ -165,6 +165,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
     let deadline = row.ts()?;
     let record = row.call_record_init()?;
     let attempt_span_id = row.span_id()?;
+    let forwarded_token = row.forwarded_token()?;
     let op: OpId = record
         .op_id
         .parse()
@@ -197,7 +198,7 @@ fn invocation(mut row: Fields, lease_expires_at: Ts, lease_ttl: Duration) -> Res
         payload: Bytes::from(record.request),
         metadata: Bytes::from(record.metadata),
         forward: Bytes::from(record.forward),
-        forwarded_token: None,
+        forwarded_token,
         trace: record.trace.unwrap_or_default(),
         lease_expires_at,
         tenant: record.tenant,

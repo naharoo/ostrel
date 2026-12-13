@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::str::FromStr;
 
 use bytes::Bytes;
-use ostrel_backend::types::SpanId;
+use ostrel_backend::types::{ForwardedToken, SpanId};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
@@ -67,6 +67,20 @@ impl Fields {
     }
 
     /// The span id's 16 hex digits.
+    /// The forwarded token of a call, which a script sends as empty text for none. A field that is not text is
+    /// reported without its value, which may be the token.
+    pub(crate) fn forwarded_token(&mut self) -> Result<Option<ForwardedToken>> {
+        match self.next("a forwarded token")? {
+            Value::BulkString(token) if token.is_empty() => Ok(None),
+            Value::BulkString(token) => Ok(Some(ForwardedToken::new(token.into()))),
+            _other => Err(unexpected(
+                self.script,
+                "a forwarded token",
+                &Value::SimpleString("<redacted>".to_owned()),
+            )),
+        }
+    }
+
     pub(crate) fn span_id(&mut self) -> Result<SpanId> {
         let text = self.text()?;
         text.parse().map_err(|_unparsable| {

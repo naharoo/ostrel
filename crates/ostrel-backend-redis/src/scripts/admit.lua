@@ -5,6 +5,8 @@ local dedup, request_hash, dedup_window, max_cached = ARGV[13], ARGV[14], ARGV[1
 local group_limits, dispatch, exchange_pattern = ARGV[17], ARGV[18], ARGV[19]
 local span, stream_idle, caller_node = ARGV[20], ARGV[21], ARGV[22]
 local quotas = parse_quotas(23)
+-- The user token of a call whose op forwards it follows the quotas: empty for none.
+local forwarded_token = ARGV[24 + 5 * #quotas]
 local call = keys.call(call_id)
 local now = backend_now()
 local admitted = redis.call('HMGET', call, 'init', 'deadline', 'dispatch_grace', 'expires_at', 'dedup', 'request_hash')
@@ -77,6 +79,9 @@ if stream_idle ~= '' then
 end
 if caller_node ~= '' then
   redis.call('HSET', call, 'caller_node', caller_node)
+end
+if forwarded_token ~= '' then
+  redis.call('HSET', call, 'forwarded_token', forwarded_token)
 end
 if dispatch == 'BROADCAST' then
   redis.call('HSET', call, 'dispatch', dispatch)
