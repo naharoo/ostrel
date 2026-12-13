@@ -499,7 +499,7 @@ fn rule_cases() -> Vec<RuleCase> {
             at_create(
                 R::QuotaKeyAnonymous,
                 "quotas",
-                "quota `q` is keyed by who calls: its key is empty for a caller nobody identified, so all such callers are counted under one counter shared by them; listener `open` serves label `open` with `require_client_auth: false`",
+                "quota `q` is keyed by who calls: its key is empty for a caller that no client identified and whose user token gives no attribute the key reads, so the quota is left out of that caller's calls; listener `open` serves label `open` with `require_client_auth: false`",
             ),
         ),
         warning_case(

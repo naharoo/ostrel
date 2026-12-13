@@ -79,9 +79,9 @@ fn found_for(
     )
 }
 
-const LEFT_OUT: &str = "is keyed by who calls: its key is empty for a caller nobody identified, so all such callers are counted under one counter shared by them";
-const REJECTED: &str = "is keyed by who calls: its key cannot be computed for a caller nobody identified, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`";
-const UNDETERMINED: &str = "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so all such callers are counted under one counter shared by them, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call";
+const LEFT_OUT: &str = "is keyed by who calls: its key is empty for a caller that no client identified and whose user token gives no attribute the key reads, so the quota is left out of that caller's calls";
+const REJECTED: &str = "is keyed by who calls: its key cannot be computed for a caller that no client identified and whose user token gives no attribute the key reads, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`";
+const UNDETERMINED: &str = "is keyed by who calls and by the call: for a caller that no client identified and whose user token gives no attribute the key reads, its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call";
 
 fn message_of(clause: &str, quota: &str, listener: &str, label: &str) -> String {
     format!(

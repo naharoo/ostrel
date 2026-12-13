@@ -1203,3 +1203,18 @@ fn an_expression_reads_the_request_where_it_names_the_variable_and_not_otherwise
         assert_eq!(compiler().reads_request(source), reads, "{source}");
     }
 }
+
+#[test]
+fn no_warning_for_a_key_tells_an_operator_that_callers_nobody_identified_share_a_counter() {
+    for kind in [
+        AnonymousCallerKey::SharedCounter,
+        AnonymousCallerKey::Rejected,
+        AnonymousCallerKey::Undetermined,
+    ] {
+        let warning = kind.warning().expect("a warning");
+        assert!(!warning.contains("shared by them"), "{warning}");
+        assert!(!warning.contains("nobody identified"), "{warning}");
+    }
+    let left_out = AnonymousCallerKey::SharedCounter.warning().expect("a warning");
+    assert!(left_out.contains("the quota is left out of that caller's calls"), "{left_out}");
+}
