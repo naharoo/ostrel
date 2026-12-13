@@ -9,6 +9,7 @@ mod progress;
 pub use self::forwarded_token::{
     f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_when_the_call_becomes_terminal,
     f356_a_claim_of_a_branch_sent_again_hands_out_the_token_while_the_broadcast_runs_and_none_once_it_ended,
+    f358_a_claim_of_a_branch_that_ended_hands_out_no_token_while_another_branch_still_runs,
 };
 
 pub use self::branch_deadline::{

@@ -80,6 +80,43 @@ pub async fn f356_a_claim_of_a_branch_sent_again_hands_out_the_token_while_the_b
     Ok(())
 }
 
+pub async fn f358_a_claim_of_a_branch_that_ended_hands_out_no_token_while_another_branch_still_runs<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    for rule in [CollectRule::All, CollectRule::FirstOk] {
+        let fixture = ConformanceFixture::new(factory).await?;
+        let backend = fixture.backend();
+        let fleet = started::<F>(&fixture, rule).await?;
+
+        fleet.finish(backend, "eu", ok_result("e")).await?;
+
+        assert_held(
+            backend,
+            &fleet.call,
+            "the branch of eu ended and that of us runs",
+        )
+        .await?;
+        assert_replay_carries_none(
+            backend,
+            &fleet.first_claim("eu")?,
+            &[fleet.attempt("eu", 1)],
+            "the branch of the claim ended",
+        )
+        .await?;
+        assert_replay_carries_token(
+            backend,
+            &fleet.call,
+            &fleet.first_claim("us")?,
+            &[fleet.attempt("us", 1)],
+            "the branch of the claim runs",
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub async fn f353_a_broadcast_hands_its_token_to_every_branch_and_deletes_it_when_the_call_becomes_terminal<
     F: BackendFactory,
 >(

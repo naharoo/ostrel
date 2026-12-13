@@ -206,7 +206,7 @@ pub async fn f355_a_claim_sent_again_hands_out_the_token_while_its_call_runs_and
     assert_replay_carries_none(backend, &running.claim(), &attempts, "a lost lease").await
 }
 
-pub async fn f357_an_admission_that_attached_to_a_held_dedup_record_or_conflicted_with_it_stores_no_call_and_no_token<
+pub async fn f357_an_admission_that_attached_to_a_held_dedup_record_or_conflicted_with_it_stores_no_call_and_is_answered_the_same_when_sent_again<
     F: BackendFactory,
 >(
     factory: &F,
@@ -230,22 +230,13 @@ pub async fn f357_an_admission_that_attached_to_a_held_dedup_record_or_conflicte
         assert_eq!(
             backend.call(&call.call_id).await?,
             None,
-            "an admission that {what} stores no call, and so no token"
+            "an admission that {what} stores no call"
         );
     }
-    assert_held(backend, &held.call, "while the holder of the record runs").await?;
 
     backend
         .complete(&held.attempt(), ok_result("order 42"), Next::Final)
         .await?;
-    assert_ended_without_it(backend, &held.call, "the holder's result").await?;
-    assert_replay_carries_none(
-        backend,
-        &held.claim(),
-        &[held.attempt()],
-        "the holder's result",
-    )
-    .await?;
     for (what, call, admission) in [
         ("attached", &attaching, &attach_answer),
         ("conflicting", &conflicting_call, &conflict_answer),
