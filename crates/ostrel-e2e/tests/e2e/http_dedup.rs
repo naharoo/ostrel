@@ -9,7 +9,7 @@ use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallHeader, InvokeClientFrame, InvokeServerFrame, invoke_server_frame,
+    CallHeader, Executed, InvokeClientFrame, InvokeServerFrame, OutcomeCode, invoke_server_frame,
 };
 use ostrel_testkit::forms_contract::Bookings;
 use ostrel_testkit::forms_contract::pb;
@@ -376,15 +376,11 @@ async fn every_spelling_of_a_request_in_json_hashes_as_its_binary_form_so_the_du
 /// The field number no revision of the forms contract has.
 const UNKNOWN_FIELD: [u8; 3] = [0xF8, 0x06, 0x01];
 
-/// The risk of the milestone that is known and open: the binary form keeps the fields its revision does not
-/// know in the request hash, and the JSON form never carries any, so a gRPC caller on a newer schema and an
-/// HTTP caller with the same content hash differently and the duplicate ends `IDEMPOTENCY_CONFLICT`.
-///
-/// It asserts what the specification says (one request, one call) and fails today, which is why it is not run
-/// by the gate: `cargo nextest run --run-ignored only` shows the conflict.
+/// A binary payload keeps the fields its revision does not know in the hash of its request, and JSON never
+/// carries any: the two requests differ in content, so a reused key is `IDEMPOTENCY_CONFLICT` and the second
+/// is never attached to the first, which would deliver the first payload's content in place of the second's.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "the known open risk of M5: unknown fields of a binary request enter its hash and JSON never carries them"]
-async fn a_binary_request_with_a_field_the_revision_does_not_know_attaches_to_the_json_request_of_the_same_content()
+async fn a_binary_request_with_a_field_the_revision_does_not_know_conflicts_with_the_json_request_of_the_same_key()
 -> Test {
     let cluster = cluster_of_forms(&Web::of_clients()).await?;
     let _responder = HoldingResponder::serving(&cluster, &SERVED_OPS, 1).await?;
@@ -398,13 +394,15 @@ async fn a_binary_request_with_a_field_the_revision_does_not_know_attaches_to_th
     let (_stream, told) = first_told_over_grpc(&grpc, header_of(newer, KEY)).await?;
 
     assert_eq!(original.status, 202, "{original:?}");
-    let invoke_server_frame::Frame::Accepted(accepted) = told else {
-        return Err(format!("the duplicate was told {told:?}, not attached").into());
+    let invoke_server_frame::Frame::Final(ended) = told else {
+        return Err(format!("the duplicate was told {told:?}, not refused").into());
     };
+    let outcome = ended.outcome.ok_or("the refusal has no outcome")?;
     assert_eq!(
-        (accepted.call_id.as_str(), accepted.attached),
-        (original.call_id()?, true),
-        "the same request with a field the revision does not know"
+        outcome.code(),
+        OutcomeCode::IdempotencyConflict,
+        "{outcome:?}"
     );
+    assert_eq!(outcome.executed(), Executed::No, "{outcome:?}");
     Ok(())
 }

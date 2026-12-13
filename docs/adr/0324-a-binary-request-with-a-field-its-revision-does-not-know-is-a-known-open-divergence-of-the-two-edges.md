@@ -1,6 +1,6 @@
 # 0324. A binary request with a field its revision does not know is a known open divergence of the two edges
 
-- Status: Accepted
+- Status: Accepted; amended by [0327](0327-a-binary-request-with-a-field-its-revision-does-not-know-conflicts-with-the-json-request-of-its-key.md)
 - Date: 2026-12-14
 
 ## Context
