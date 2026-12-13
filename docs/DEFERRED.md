@@ -35,7 +35,6 @@ Cheap now and breaking afterwards, because each changes a public type that users
 | Item | What is missing, and why it waits |
 |---|---|
 | Listener TLS | Refused at startup rather than half served. |
-| User attributes in logs | No call carries any attribute until user auth exists. Those in spans come with the spans, in M6. |
 | The anonymous-key warning under a configured tenancy | The classification of a quota key for a caller nobody identified takes that caller's tenant as `""`, the default `tenancy.tenant`'s answer; a cluster whose `tenancy.tenant` gives such a caller another tenant gets a wrong warning for a key that reads `tenant`. The contract push has no tenancy to read; whoever carries the cluster's tenancy to the push (M4, with user tokens) passes the resolved tenant in. |
 | A detail code on the refusals of a unary RPC | `Cancel` and `GetCall` refuse a caller with `UNAUTHENTICATED` and message text alone: the status carries no machine-readable detail code, so `USER_AUTH_NOT_ACCEPTED` and the other refusals of [§12](spec/12-outcomes.md) with a code reach a caller of those two RPCs only as text. `Invoke` and `Attach` carry it in their `Final` frame. Carrying it takes a decision on the wire contract of the unary RPCs (trailing metadata or a status detail), which belongs to the maintainer. |
 | Listener limits | `max_connections` and `keepalive` of a listener are parsed and validated, and nothing applies them: a node serves every connection it is offered and sends no HTTP/2 ping. |
@@ -57,6 +56,7 @@ Cheap now and breaking afterwards, because each changes a public type that users
 | Auditing a malformed `Authorization` header on the control port | Only a token that verified and was rejected is audited. The audit log is M6. |
 | The rest of the metrics of [§28.3](spec/28-observability.md) | The sampled gauges (`calls_in_flight`, `queue_depth`, `registrations`, `responder_free_credits`) and the edge counters (`connections`, `sessions`, `auth_failures`). The metrics for features that arrive later (`kms`) come with those features. |
 | Spans and `span_id` in logs | The nodes emit no span, and no log line carries `span_id`, though the Backend stores one span id on each call and one on each attempt ([ADR 0190](adr/0190-span-ids-are-stored-on-the-call-and-on-each-attempt-the-node-draws-them-and-the-backend-keeps-the-first.md)) and the node draws them. The spans of [§28.1](spec/28-observability.md) come with the exporter, and `Invocation.trace` is still the caller's own context, not the attempt span's. |
+| User attributes in spans | `observability.trace_user_attributes` is read and checked and copies nothing, because the nodes emit no span. Owner: M6, with the spans. Waiting costs nothing a log line or a metric shows; the attributes of `log_user_attributes` are in the lines of a call. |
 | OTLP export and exemplars | A node configured with either logs a warning that this release does nothing with it. |
 | `log_payloads` | DEBUG payload logging of [§28.2](spec/28-observability.md). |
 | `deploy/examples/` manifests | The spec marks the location `[SD]`. Nothing yet needs them. |
