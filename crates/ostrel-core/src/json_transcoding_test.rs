@@ -75,6 +75,39 @@ fn an_int64_is_read_from_a_string_and_a_number_and_an_enum_by_name_and_by_number
 }
 
 #[test]
+fn an_unknown_key_in_the_message_a_map_holds_is_listed_under_the_key_of_its_entry() {
+    let error = json_to_protobuf(
+        &descriptor("Atlas"),
+        br#"{"regions":{"eu":{"name":"x","bogus":1}}}"#,
+        JsonUnknownFields::Reject,
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        TranscodeError::UnknownFields(vec!["regions.eu.bogus".to_owned()])
+    );
+}
+
+#[test]
+fn an_escaped_quote_does_not_end_a_string_and_the_brackets_after_it_still_count() {
+    let deep = "[".repeat(MAX_JSON_DEPTH);
+    let json = format!(r#"{{"sku":"a\"b","more":{deep}1"#);
+
+    assert_eq!(
+        json_to_protobuf(
+            &descriptor("Stamped"),
+            json.as_bytes(),
+            JsonUnknownFields::Reject
+        )
+        .unwrap_err(),
+        TranscodeError::TooDeep {
+            limit: MAX_JSON_DEPTH
+        }
+    );
+}
+
+#[test]
 fn a_key_the_message_does_not_have_is_refused_and_every_such_key_is_listed_with_its_path() {
     let error = json_to_protobuf(
         &descriptor("Scalars"),

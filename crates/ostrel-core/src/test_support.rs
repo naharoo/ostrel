@@ -225,6 +225,7 @@ message Scalars {
   repeated sint32 signed = 16; repeated string names = 17; repeated Part parts = 18; Part part = 19;
   repeated double doubles = 20;
 }
+message Atlas { map<string, Scalars.Part> regions = 1; }
 message Order { string id = 1; }
 service Keyed {
   rpc Reserve(Reservation) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "reservation_id" } }; }
