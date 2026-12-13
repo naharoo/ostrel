@@ -1,6 +1,6 @@
 # 0283. A connection past `max_connections` is closed as it is accepted, before a byte of it is read
 
-- Status: Accepted
+- Status: Accepted. Amended by [0287](0287-a-connection-of-a-port-with-a-connection-limit-holds-its-place-only-until-its-first-request.md), [0288](0288-a-listener-that-is-full-says-so-once-then-counts-the-connections-it-refused-each-ten-seconds.md)
 - Date: 2026-12-13
 
 ## Context

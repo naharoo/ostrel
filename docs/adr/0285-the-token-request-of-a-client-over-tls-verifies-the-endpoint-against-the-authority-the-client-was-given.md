@@ -13,4 +13,4 @@ The token request reads `certificate_authority` and, where it is set, trusts tha
 
 ## Consequences
 
-A deployment with a private CA configures one file for a client and it covers both. The file is read at each request, like the projected assertion file, so a rotated authority is picked up.
+A deployment with a private CA configures one file for a client and it covers both. The token request reads the file at each request, like the projected assertion file, so it picks up a rotated authority. The gateway channel reads it once, in `Connection::to`, and keeps it for the life of the client, so a client that is not restarted keeps trusting the authority it started with on the channel (`DEFERRED.md`).

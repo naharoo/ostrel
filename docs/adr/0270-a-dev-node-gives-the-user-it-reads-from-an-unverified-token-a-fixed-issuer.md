@@ -1,6 +1,6 @@
 # 0270. A dev node gives the user it reads from an unverified token a fixed issuer
 
-- Status: Accepted. Amends [0262](0262-ostrel-dev-reads-the-claims-of-a-user-token-without-verifying-them-and-serve-never-does.md)
+- Status: Accepted. Amends [0262](0262-ostrel-dev-reads-the-claims-of-a-user-token-without-verifying-them-and-serve-never-does.md). Amended by [0286](0286-a-dev-node-applies-the-attribute-mappings-of-the-configured-issuer-a-token-names-and-gives-any-other-token-the-fixed-mapping.md)
 - Date: 2026-12-13
 
 ## Context
