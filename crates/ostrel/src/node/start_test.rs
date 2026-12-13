@@ -715,6 +715,39 @@ async fn a_dev_start_reads_the_claims_of_a_user_token_nobody_signed_and_warms_no
 }
 
 #[tokio::test]
+async fn a_dev_start_gives_a_token_of_a_configured_issuer_the_issuer_the_config_names_and_any_other_the_fixed_one() {
+    let settings = DevSettings::built_in();
+    let mut banner = Vec::new();
+    let start = Start::Dev {
+        settings: &settings,
+        banner: &mut banner,
+    };
+    let users = start.user_auth(configured_user_issuers());
+    let issuer_of = |token: &'static str| {
+        let users = &users;
+        async move {
+            users
+                .attributes(&BearerToken::new(token.to_owned()), SystemTime::UNIX_EPOCH)
+                .await
+                .map(|attributes| attributes.get("issuer").cloned())
+        }
+    };
+
+    assert_eq!(
+        issuer_of(UNSIGNED_USER_TOKEN).await,
+        Ok(Some(ostrel_auth::cel::AttributeValue::String(
+            "https://idp.acme.com".to_owned()
+        )))
+    );
+    assert_eq!(
+        issuer_of(TOKEN_OF_AN_ISSUER_NOBODY_TRUSTS).await,
+        Ok(Some(ostrel_auth::cel::AttributeValue::String(
+            ostrel_auth::user_auth::UNVERIFIED_ISSUER.to_owned()
+        )))
+    );
+}
+
+#[tokio::test]
 async fn an_embedded_start_reads_user_claims_unverified_like_a_dev_start() {
     let (start, _bound) = embedded_on(manual_clock());
 

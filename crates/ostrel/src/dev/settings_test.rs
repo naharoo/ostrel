@@ -188,7 +188,6 @@ fn a_config_file_loses_the_backend_it_names() {
 fn a_config_file_loses_the_auth_it_configures_and_gets_the_dev_auth() {
     let settings = settings_of("production-auth", PRODUCTION);
 
-    assert_eq!(settings.config.auth.user, None);
     assert_eq!(settings.config.auth.control, None);
     assert_eq!(settings.config.auth.authz, AuthzDefaults::allow_all());
     assert_eq!(
@@ -220,7 +219,6 @@ fn an_ignored_section_is_named_by_its_config_key() {
             IgnoredSection::BackendKind(BackendKind::Redis).to_string(),
             IgnoredSection::BackendRedis.to_string(),
             IgnoredSection::AuthClient.to_string(),
-            IgnoredSection::AuthUser.to_string(),
             IgnoredSection::AuthControl.to_string(),
             IgnoredSection::AuthAuthz.to_string(),
         ],
@@ -228,7 +226,6 @@ fn an_ignored_section_is_named_by_its_config_key() {
             "backend.kind: redis",
             "backend.redis",
             "auth.client",
-            "auth.user",
             "auth.control",
             "auth.authz",
         ]
@@ -249,7 +246,7 @@ fn a_config_file_that_names_the_in_memory_backend_and_no_auth_loses_nothing() {
 }
 
 #[test]
-fn the_user_auth_of_a_config_file_is_reported_as_ignored() {
+fn the_user_auth_of_a_config_file_is_kept_and_not_reported_as_ignored() {
     let yaml = format!(
         "{}  user:\n    issuers:\n      - name: users\n        issuer: https://users.acme.com\n        audiences: [ostrel]\n",
         PRODUCTION
@@ -266,8 +263,15 @@ fn the_user_auth_of_a_config_file_is_reported_as_ignored() {
             IgnoredSection::BackendKind(BackendKind::Redis),
             IgnoredSection::BackendRedis,
             IgnoredSection::AuthClient,
-            IgnoredSection::AuthUser,
         ]
+    );
+    assert_eq!(
+        settings
+            .config
+            .auth
+            .user
+            .map(|user| user.issuers.into_iter().map(|issuer| issuer.issuer).collect::<Vec<_>>()),
+        Some(vec!["https://users.acme.com".to_owned()])
     );
 }
 

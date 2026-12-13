@@ -40,10 +40,10 @@ impl UserAuth {
         ))
     }
 
-    /// The user auth of a dev node: a token is parsed and its claims are used as they are, with the fixed mapping
-    /// of `subject` from `sub`, [`UNVERIFIED_ISSUER`] as `issuer` and no other attribute. Nothing about the
-    /// token is verified. Only the dev
-    /// composition path names this.
+    /// The user auth of a dev node: a token is parsed and its claims are used as they are. The mapping of the
+    /// `configured` issuer the token's `iss` names applies to them; a token that names none gets the fixed
+    /// mapping of `subject` from `sub`, [`UNVERIFIED_ISSUER`] as `issuer` and no other attribute. Nothing about
+    /// the token is verified, and no key of an issuer is fetched. Only the dev composition path names this.
     pub fn unverified_claims(configured: Option<TokenIssuers>) -> Self {
         Self(Reading::UnverifiedClaims(
             configured.unwrap_or_else(TokenIssuers::none),
@@ -61,8 +61,11 @@ impl UserAuth {
                 .verify(token, now)
                 .await
                 .inspect_err(|error| log_refusal(issuers, token, error)),
-            Reading::UnverifiedClaims(_configured) => {
+            Reading::UnverifiedClaims(configured) => {
                 let jws = UnverifiedJws::parse(token.expose())?;
+                if let Some(mapped) = configured.attributes_as_claimed(jws.claims_without_verification()) {
+                    return mapped;
+                }
                 let mut attributes = Attributes::default();
                 if let Some(subject) = jws
                     .claims_without_verification()

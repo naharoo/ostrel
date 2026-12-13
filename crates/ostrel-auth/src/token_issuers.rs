@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use ostrel_config::TokenIssuer;
+use serde_json::{Map, Value};
 
 use crate::cel::{
     AttributeValue, Attributes, CelCompiler, CelEnvironment, Claims, CompileError,
@@ -145,6 +146,19 @@ impl TokenIssuers {
             .map(|issuer| issuer.issuer.as_str())
     }
 
+    /// The attributes the mapping of the configured issuer that the `iss` of `claims` names makes of them, or
+    /// none where `claims` name no configured issuer. The claims are taken as they are: no signature, audience
+    /// or time claim is checked and no key is fetched, so only a dev node may call this, on the claims of a
+    /// token nobody verified.
+    pub fn attributes_as_claimed(
+        &self,
+        claims: &Map<String, Value>,
+    ) -> Option<Result<Attributes, IssuedTokenError>> {
+        let iss = claims.get("iss")?.as_str()?;
+        let issuer = self.issuers.iter().find(|issuer| issuer.issuer == iss)?;
+        Some(issuer.attributes(claims.clone()))
+    }
+
     /// Verifies `token` with the issuer its `iss` names and returns its attributes.
     pub async fn verify(
         &self,
@@ -168,7 +182,7 @@ impl TokenIssuers {
             .map_err(IssuedTokenError::Keys)?;
         let verified = jws.verify(&issuer.algorithms, &keys)?;
         issuer.check_claims(&verified, now)?;
-        issuer.attributes(verified)
+        issuer.attributes(verified.claims)
     }
 }
 
@@ -246,8 +260,8 @@ impl TrustedTokenIssuer {
     }
 
     /// Evaluates every mapping; one that fails leaves its attribute absent.
-    fn attributes(&self, verified: VerifiedJws) -> Result<Attributes, IssuedTokenError> {
-        let claims = Claims::new(verified.claims);
+    fn attributes(&self, claims: Map<String, Value>) -> Result<Attributes, IssuedTokenError> {
+        let claims = Claims::new(claims);
         let variables = Variables::Claims { claims: &claims };
         let mut attributes: Attributes = self
             .attributes
