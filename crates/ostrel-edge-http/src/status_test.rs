@@ -1,9 +1,9 @@
 use axum::body::to_bytes;
-use axum::http::header;
+use axum::http::header::WWW_AUTHENTICATE;
 use ostrel_proto::detail_code::{
     ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED, PATTERN_UNSUPPORTED,
 };
-use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode, RejectReason};
+use ostrel_proto::ostrel::gateway::v1::{AppError, Executed, OutcomeCode, RejectReason};
 use serde_json::json;
 
 use super::*;
@@ -184,7 +184,7 @@ async fn an_unauthenticated_problem_offers_the_bearer_scheme() {
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
-        header_of(&response, header::WWW_AUTHENTICATE.as_str()).as_deref(),
+        header_of(&response, WWW_AUTHENTICATE.as_str()).as_deref(),
         Some("Bearer")
     );
 }
