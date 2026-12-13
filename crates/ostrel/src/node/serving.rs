@@ -19,7 +19,7 @@ use hyper_util::server::graceful::GracefulShutdown;
 use ostrel_backend::{Clock, wait_on};
 use ostrel_config::HostPort;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio_rustls::TlsAcceptor;
 use tower::Service as _;
 
@@ -453,6 +453,7 @@ pub(super) async fn serving(
     }
     let draining = GracefulShutdown::new();
     let mut stop = std::pin::pin!(stop);
+    let mut refusals = RefusalLog::new(clock);
     loop {
         let (mut io, peer) = tokio::select! {
             accepted = listener.accept() => accepted,
@@ -460,28 +461,39 @@ pub(super) async fn serving(
         };
         if let Some(places) = &places {
             let Ok(place) = Arc::clone(places).try_acquire_owned() else {
-                tracing::warn!(%peer, "a connection was refused: the port holds as many as `max_connections` allows");
+                refusals.refused(peer);
                 continue;
             };
             io.slot = Some(place);
         }
-        let router = router.clone();
-        let service = service_fn(move |request: Request<Incoming>| {
-            let mut router = router.clone();
-            async move {
-                let mut request = request.map(axum::body::Body::new);
-                let _earlier = request.extensions_mut().insert(ConnectInfo(peer));
-                router.call(request).await
+        let first_request = Arc::new(Notify::new());
+        let service = service_fn({
+            let router = router.clone();
+            let first_request = Arc::clone(&first_request);
+            move |request: Request<Incoming>| {
+                first_request.notify_one();
+                let mut router = router.clone();
+                async move {
+                    let mut request = request.map(axum::body::Body::new);
+                    let _earlier = request.extensions_mut().insert(ConnectInfo(peer));
+                    router.call(request).await
+                }
             }
         });
         let watcher = draining.watcher();
         let builder = builder.clone();
         let acceptor = transport.tls.clone();
+        let bound = transport.first_request_bound;
         drop(tokio::spawn(async move {
+            let waiting = FirstRequest {
+                clock,
+                arrived: &first_request,
+                bound,
+            };
             let ended = match acceptor {
                 None => {
-                    watcher
-                        .watch(builder.serve_connection(TokioIo::new(io), service))
+                    waiting
+                        .within(watcher.watch(builder.serve_connection(TokioIo::new(io), service)))
                         .await
                 }
                 Some(acceptor) => {
@@ -494,8 +506,10 @@ pub(super) async fn serving(
                     };
                     match handshake {
                         Ok(secured) => {
-                            watcher
-                                .watch(builder.serve_connection(TokioIo::new(secured), service))
+                            waiting
+                                .within(watcher.watch(
+                                    builder.serve_connection(TokioIo::new(secured), service),
+                                ))
                                 .await
                         }
                         Err(error) => {
@@ -505,13 +519,83 @@ pub(super) async fn serving(
                     }
                 }
             };
-            if let Err(error) = ended {
-                tracing::debug!(%error, %peer, "a connection ended with an error");
+            match ended {
+                Some(Ok(())) => {}
+                Some(Err(error)) => {
+                    tracing::debug!(%error, %peer, "a connection ended with an error");
+                }
+                None => tracing::debug!(%peer, "a client sent no request in time"),
             }
         }));
     }
     drop(listener);
     draining.shutdown().await;
+}
+
+/// The bound on the time a connection holds its place without a request.
+struct FirstRequest<'a> {
+    clock: &'static dyn Clock,
+    arrived: &'a Notify,
+    bound: Option<Duration>,
+}
+
+impl FirstRequest<'_> {
+    /// Runs `serving`, and drops it, ending the connection, if no request has reached its service when the
+    /// bound runs out. A connection that did send one is not bound again: from then on its HTTP/2 PING, where
+    /// the port has one, ends a peer that stopped answering.
+    async fn within<T>(&self, serving: impl Future<Output = T>) -> Option<T> {
+        let Some(bound) = self.bound else {
+            return Some(serving.await);
+        };
+        let mut serving = std::pin::pin!(serving);
+        tokio::select! {
+            ended = &mut serving => Some(ended),
+            () = self.no_request_within(bound) => None,
+        }
+    }
+
+    async fn no_request_within(&self, bound: Duration) {
+        tokio::select! {
+            () = self.arrived.notified() => std::future::pending().await,
+            () = wait_on(self.clock, bound) => {}
+        }
+    }
+}
+
+/// Says that a port is full, at most once in [`REFUSAL_LOG_INTERVAL`] on the node's clock, counting the
+/// connections it refused since it last said so: a peer that can reach the port does not set the log rate.
+struct RefusalLog {
+    clock: &'static dyn Clock,
+    last_said: Option<Duration>,
+    unsaid: u64,
+}
+
+impl RefusalLog {
+    fn new(clock: &'static dyn Clock) -> Self {
+        Self {
+            clock,
+            last_said: None,
+            unsaid: 0,
+        }
+    }
+
+    fn refused(&mut self, peer: SocketAddr) {
+        self.unsaid = self.unsaid.saturating_add(1);
+        let now = self.clock.monotonic_now();
+        let said_lately = self
+            .last_said
+            .is_some_and(|said| now.saturating_sub(said) < REFUSAL_LOG_INTERVAL);
+        if said_lately {
+            return;
+        }
+        tracing::warn!(
+            %peer,
+            refused = self.unsaid,
+            "a connection was refused: the port holds as many as `max_connections` allows"
+        );
+        self.last_said = Some(now);
+        self.unsaid = 0;
+    }
 }
 
 /// The timer of a connection's HTTP/2 PING, which reads and waits on the node's clock.
