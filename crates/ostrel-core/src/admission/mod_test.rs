@@ -3060,7 +3060,8 @@ fn pipeline_with<'a>(fixture: &'a Fixture, quotas: &[QuotaConfig]) -> AdmissionP
         &fixture.backend,
         &fixture.latest,
         &fixture.clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults()),
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
+            .with_user_auth(Arc::clone(&fixture.user_auth)),
         &fixture.cel,
         &config().metadata,
         &housekeeping(),
@@ -5413,4 +5414,42 @@ async fn an_op_that_forwards_the_token_of_a_call_with_no_user_stores_none() {
         .expect("the call is admitted");
 
     assert_eq!(stored_call(&fixture).forwarded_token, None);
+}
+
+#[tokio::test]
+async fn two_users_of_one_client_are_counted_apart_by_a_quota_keyed_by_the_subject() {
+    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    let quotas = [cluster_quota(
+        "per-user",
+        QuotaKind::Rate,
+        "user.subject",
+        QuotaMode::Exact,
+        5,
+    )];
+    pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the first user's call is admitted");
+    fixture.request.user_token = Some(access_token("billing-app", system_time(start())));
+    pipeline_with(&fixture, &quotas)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the second user's call is admitted");
+
+    let sent = sent_quotas(&fixture);
+
+    let held_under: Vec<_> = sent
+        .iter()
+        .map(|checks| match checks.as_slice() {
+            [ostrel_backend::types::QuotaCheck::Rate { key_hash, .. }] => *key_hash,
+            other => panic!("one rate quota is sent per call: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        held_under,
+        [
+            ostrel_backend::types::quota_key_hash("c8:per-user", "orders-app"),
+            ostrel_backend::types::quota_key_hash("c8:per-user", "billing-app"),
+        ]
+    );
 }

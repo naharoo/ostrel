@@ -1069,7 +1069,7 @@ fn a_key_that_computes_to_nothing_for_a_caller_nobody_identified_leaves_the_quot
     ] {
         assert_eq!(
             key_for_nobody(source),
-            AnonymousCallerKey::LeftOut,
+            AnonymousCallerKey::SharedCounter,
             "`{source}`"
         );
     }

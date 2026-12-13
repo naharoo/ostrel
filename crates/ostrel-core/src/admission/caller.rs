@@ -135,6 +135,7 @@ fn caller_of(
     user: Option<Attributes>,
     auth: &CallerAuth,
 ) -> Result<Caller, Rejection> {
+    let anonymous = client.is_none() && user.is_none();
     let client = client.unwrap_or_default();
     let user = user.unwrap_or_default();
     let tenant = auth
@@ -145,7 +146,7 @@ fn caller_of(
         client,
         user,
         tenant,
-        anonymous: false,
+        anonymous,
     })
 }
 

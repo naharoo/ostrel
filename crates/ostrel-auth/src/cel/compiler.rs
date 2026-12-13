@@ -150,8 +150,9 @@ const CALL_VARIABLES: [&str; 3] = ["request", "op", "now"];
 pub enum AnonymousCallerKey {
     /// The key names none of `client`, `user` and `tenant`, so who calls does not change it.
     ReadsNoCaller,
-    /// The key computes to the empty string, and a quota with an empty key is left out of the call.
-    LeftOut,
+    /// The key computes to the empty string, and a caller nobody identified is counted under the one counter all
+    /// such callers share.
+    SharedCounter,
     /// The key cannot be computed, and a call whose quota key cannot be computed is rejected.
     Rejected,
     /// The key computes to something, so the quota applies to all such callers together.
@@ -166,14 +167,14 @@ impl AnonymousCallerKey {
     pub fn warning(self) -> Option<&'static str> {
         match self {
             Self::ReadsNoCaller | Self::Applied => None,
-            Self::LeftOut => Some(
-                "is keyed by who calls: its key is empty for a caller nobody identified, so the quota is left out of that caller's calls",
+            Self::SharedCounter => Some(
+                "is keyed by who calls: its key is empty for a caller nobody identified, so all such callers are counted under one counter shared by them",
             ),
             Self::Rejected => Some(
                 "is keyed by who calls: its key cannot be computed for a caller nobody identified, so every call of that caller is rejected with `QUOTA_KEY_UNRESOLVED`",
             ),
             Self::Undetermined => Some(
-                "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so the quota is left out of the call, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call",
+                "is keyed by who calls and by the call: for a caller nobody identified its key may be empty, so all such callers are counted under one counter shared by them, or may not be computable, so the call is rejected with `QUOTA_KEY_UNRESOLVED`, and which it is depends on the call",
             ),
         }
     }
@@ -459,7 +460,7 @@ impl<T: ExpressionResult> CompiledExpression<T> {
             ("tenant", Value::from("")),
         ];
         match self.execute(bindings) {
-            Ok(key) if key.as_ref().is_empty() => AnonymousCallerKey::LeftOut,
+            Ok(key) if key.as_ref().is_empty() => AnonymousCallerKey::SharedCounter,
             Ok(_) => AnonymousCallerKey::Applied,
             Err(_) => AnonymousCallerKey::Rejected,
         }

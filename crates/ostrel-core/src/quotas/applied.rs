@@ -33,7 +33,8 @@ impl AppliedQuota {
     /// What the Backend and the local ledger hold the quota's state under. The name handed to the hash is a
     /// domain tag (`o` for an op's own quota, `c` for a cluster quota) and the length-prefixed parts, so no name or
     /// key, whatever bytes it holds, makes one quota's name another's, and ops that name their quotas alike never
-    /// share a counter.
+    /// share a counter. An anonymous quota is hashed under an `a` before that tag, so no computed key reaches its
+    /// counter.
     pub fn key_hash(&self) -> [u8; 32] {
         let name = &self.name;
         let hashed_name = match &self.owner {
@@ -43,12 +44,17 @@ impl AppliedQuota {
             }
             None => format!("c{}:{name}", name.len()),
         };
+        if self.anonymous {
+            return quota_key_hash(&format!("a{hashed_name}"), &self.key);
+        }
         quota_key_hash(&hashed_name, &self.key)
     }
 }
 
 /// Computes the key of each quota for the call. A quota whose key is empty does not apply to the call, which
-/// is how a quota keyed by who calls leaves out a caller nobody identified.
+/// is how a quota keyed by who calls leaves out a caller that only a user or only a client identified and whose
+/// key reads what it lacks. A caller that nobody identified is held to such a quota under the key all such
+/// callers share. Whether the caller is anonymous is a fact of the [`Caller`](crate::admission::caller::Caller), never read from the key.
 pub fn resolve_quotas(
     definitions: &[QuotaDefinition],
     context: &CallContext<'_>,
@@ -83,6 +89,12 @@ pub fn resolve_quotas(
                 now: context.now,
             })
             .map_err(Rejection::QuotaKeyUnresolved)?;
+        let anonymous = key.is_empty() && context.caller.anonymous;
+        let key = if anonymous {
+            ANONYMOUS_KEY.to_owned()
+        } else {
+            key
+        };
         if !key.is_empty() {
             applied.push(AppliedQuota {
                 name: definition.name.clone(),
@@ -91,7 +103,7 @@ pub fn resolve_quotas(
                     QuotaSource::Cluster => None,
                 },
                 key,
-                anonymous: false,
+                anonymous,
                 terms: definition.terms,
                 enforcement: definition.enforcement,
             });

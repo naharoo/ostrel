@@ -1,6 +1,6 @@
 # 0203. A quota keyed by who calls warns where a Listener takes callers nobody identified
 
-- Status: Accepted
+- Status: Accepted. Amended by [0268](0268-a-caller-is-anonymous-only-when-neither-a-client-nor-a-user-identified-it.md)
 - Date: 2026-12-09
 
 ## Context

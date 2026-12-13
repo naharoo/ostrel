@@ -487,7 +487,7 @@ fn a_key_that_computes_to_nothing_for_a_caller_nobody_identified_is_what_the_war
     ] {
         assert_eq!(
             cel_compiler().anonymous_caller_key(key),
-            AnonymousCallerKey::LeftOut,
+            AnonymousCallerKey::SharedCounter,
             "key `{key}`"
         );
         assert_eq!(
