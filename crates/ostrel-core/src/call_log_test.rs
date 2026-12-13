@@ -6,6 +6,8 @@ use tracing::span::{Attributes, Id, Record};
 use tracing_subscriber::layer::{Context, SubscriberExt as _};
 use tracing_subscriber::{Layer, Registry};
 
+use ostrel_auth::cel::Attributes as UserAttributes;
+
 use super::*;
 use crate::test_support::caller;
 
@@ -275,17 +277,15 @@ fn a_name_that_only_looks_like_a_secret_word_is_logged() {
     }
 }
 
-fn user_with(
-    attributes: &[(&str, ostrel_auth::cel::AttributeValue)],
-) -> ostrel_auth::cel::Attributes {
+fn user_with(attributes: &[(&str, AttributeValue)]) -> UserAttributes {
     attributes
         .iter()
         .map(|(name, value)| ((*name).to_owned(), value.clone()))
         .collect()
 }
 
-fn text(value: &str) -> ostrel_auth::cel::AttributeValue {
-    ostrel_auth::cel::AttributeValue::String(value.to_owned())
+fn text(value: &str) -> AttributeValue {
+    AttributeValue::String(value.to_owned())
 }
 
 fn names(names: &[&str]) -> Vec<String> {
@@ -346,10 +346,7 @@ fn naming_an_attribute_the_user_does_not_have_records_nothing() {
 fn a_caller_without_a_user_records_no_attribute_whatever_is_named() {
     let seen = seen_span(|| {
         CallLogContext::of(call_id())
-            .user_attributes(
-                &ostrel_auth::cel::Attributes::default(),
-                &names(&["subject"]),
-            )
+            .user_attributes(&UserAttributes::default(), &names(&["subject"]))
             .span()
     });
 
@@ -358,7 +355,6 @@ fn a_caller_without_a_user_records_no_attribute_whatever_is_named() {
 
 #[test]
 fn an_attribute_keeps_its_type_in_the_span() {
-    use ostrel_auth::cel::AttributeValue;
     let user = user_with(&[
         ("admin", AttributeValue::Bool(true)),
         ("level", AttributeValue::Int(7)),
