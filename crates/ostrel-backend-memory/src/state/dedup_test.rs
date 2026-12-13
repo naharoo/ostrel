@@ -239,7 +239,7 @@ fn an_answer_keeps_no_forwarded_token_of_a_call_that_was_never_stored() {
     };
     state.remember(&call, &attached(CallId::generate()));
 
-    let kept = &state.answers.get(&call.call_id).unwrap().call;
+    let kept = &state.answers[&call.call_id].call;
 
     assert_eq!(kept.forwarded_token, None);
     assert!(

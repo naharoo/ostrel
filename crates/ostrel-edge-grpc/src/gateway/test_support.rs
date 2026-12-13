@@ -71,7 +71,8 @@ use crate::gateway::session::use_cases::{
 use crate::gateway::use_cases::{
     AppendEnd, AppendItem, AttachToCall, CallUseCases, CancelUnruled, CountStreamItem,
     EndStreamViolating, GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel,
-    PollAttachmentWithProgress, ReadStream, RequestCancelOnListener, TellCredits, WatchCall,
+    PollAttachmentWithProgress, ReadStream, RequestCancel, RequestCancelOnListener, TellCredits,
+    WatchCall,
 };
 use crate::gateway::waits::Waits;
 use crate::oauth::test_support::{NOW, at, client_auth};
@@ -2011,6 +2012,26 @@ impl FakeNode {
         })
     }
 
+    /// The cancel the call's own stream sends, with what its party is to the call.
+    fn cancelling_from_stream(&self) -> RequestCancel {
+        let node = self.clone();
+        Arc::new(move |party, call_id, reason, standing| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked()
+                    .cancelled
+                    .push((party.client.id.clone(), call_id, reason));
+                node.asked().standings.push(standing);
+                node.asked().cancelling_users.push(party.user.clone());
+                node.asked_something.notify_waiters();
+                node.programmed()
+                    .cancels
+                    .pop_front()
+                    .expect("the test programmed a cancel")
+            })
+        })
+    }
+
     /// A cancel no cancel rule judged: recorded with the cancels, and told apart from them in
     /// [`Asked::unruled`].
     fn cancelling_unruled(&self) -> CancelUnruled {
@@ -2035,7 +2056,6 @@ impl FakeNode {
         let polling = self.clone();
         let reading_branches = self.clone();
         let looking_up = self.clone();
-        let cancelling = self.clone();
         let cancelling_by_key = self.clone();
         let watching = self.watching();
         let (append_item, append_end, grant_credits) = self.writing_channels();
@@ -2101,21 +2121,7 @@ impl FakeNode {
                 })
             }),
             look_up_after_cancel: self.looking_up_after_cancel(),
-            cancel: Arc::new(move |party, call_id, reason, standing| {
-                let node = cancelling.clone();
-                Box::pin(async move {
-                    node.asked()
-                        .cancelled
-                        .push((party.client.id.clone(), call_id, reason));
-                    node.asked().standings.push(standing);
-                    node.asked().cancelling_users.push(party.user.clone());
-                    node.asked_something.notify_waiters();
-                    node.programmed()
-                        .cancels
-                        .pop_front()
-                        .expect("the test programmed a cancel")
-                })
-            }),
+            cancel: self.cancelling_from_stream(),
             cancel_unruled: self.cancelling_unruled(),
             cancel_on: self.cancelling_on_listener(),
             cancel_by_key: Arc::new(move |party, op, key, reason, listener| {

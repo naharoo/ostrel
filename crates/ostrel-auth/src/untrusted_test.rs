@@ -43,7 +43,7 @@ fn the_limit_counts_characters_and_never_cuts_one_in_two() {
 #[test]
 fn an_optional_value_keeps_the_debug_shape_of_an_option() {
     assert_eq!(
-        format!("{:?}", Some("kid-1").map(Untrusted::new)),
+        format!("{:?}", Some(Untrusted::new("kid-1"))),
         "Some(\"kid-1\")"
     );
 }

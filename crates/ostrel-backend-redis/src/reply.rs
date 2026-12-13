@@ -192,10 +192,6 @@ fn unexpected(script: ScriptName, expected: &'static str, found: &Value) -> Back
 /// What a mismatched reply value is, which never includes its contents: a field of a reply may be the user token
 /// of a call, and the error that names a mismatch reaches logs and callers. A string is its length, an array its
 /// size, a number a number.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "`Value` is non-exhaustive: a kind a later version of the client adds is named as another kind, never printed"
-)]
 fn described(value: &Value) -> String {
     match value {
         Value::Nil => "nil".to_owned(),
@@ -213,6 +209,7 @@ fn described(value: &Value) -> String {
         Value::BigNumber(_) => "big-number".to_owned(),
         Value::Push { .. } => "push".to_owned(),
         Value::ServerError(_) => "server-error".to_owned(),
+        // `Value` is non-exhaustive: a kind a later version of the client adds is named, never printed.
         _ => "a value of another kind".to_owned(),
     }
 }
