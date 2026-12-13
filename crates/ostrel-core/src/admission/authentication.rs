@@ -130,17 +130,16 @@ fn bearer_token(authorization: Option<&str>) -> Result<Option<String>, Rejection
     let Some(authorization) = authorization else {
         return Ok(None);
     };
-    let (scheme, token) = authorization
-        .split_once(' ')
-        .ok_or(Rejection::AuthorizationNotABearerToken)?;
-    if !scheme.eq_ignore_ascii_case(BEARER) {
-        return Err(Rejection::AuthorizationNotABearerToken);
-    }
+    bearer_of(authorization)
+        .map(|token| Some(token.to_owned()))
+        .ok_or(Rejection::AuthorizationNotABearerToken)
+}
+
+/// The token a `Bearer <token>` credential carries: the scheme is any case, and the token is not empty.
+pub fn bearer_of(credential: &str) -> Option<&str> {
+    let (scheme, token) = credential.split_once(' ')?;
     let token = token.trim();
-    if token.is_empty() {
-        return Err(Rejection::AuthorizationNotABearerToken);
-    }
-    Ok(Some(token.to_owned()))
+    (scheme.eq_ignore_ascii_case(BEARER) && !token.is_empty()).then_some(token)
 }
 
 #[cfg(test)]
