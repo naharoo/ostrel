@@ -512,7 +512,7 @@ async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_where_the_can
         let fixture = CallFixture::running(CallSettings::default()).await;
 
         let stopped = cancellations(&fixture, &cel, &defaults)
-            .cancel_from_stream(&party, fixture.call_id, &reason(), Standing::MadeTheCall)
+            .cancel_from_stream(&party, fixture.call_id, &reason(), CallRole::MadeTheCall)
             .await
             .expect("the maker of a call cancels it");
 
@@ -548,7 +548,7 @@ async fn a_party_attached_to_a_call_is_judged_by_the_cancel_rule_when_it_cancels
         let defaults = authz_defaults();
 
         let refused = cancellations(&fixture, &cel, &defaults)
-            .cancel_from_stream(&party, fixture.call_id, &reason(), Standing::Attached)
+            .cancel_from_stream(&party, fixture.call_id, &reason(), CallRole::Attached)
             .await
             .expect("a party the rules refuse cancels nothing");
 
@@ -558,7 +558,7 @@ async fn a_party_attached_to_a_call_is_judged_by_the_cancel_rule_when_it_cancels
 }
 
 #[tokio::test]
-async fn the_standing_of_the_maker_reaches_no_other_cancel_an_anonymous_party_asks_by_id_or_by_key()
+async fn the_role_of_the_maker_reaches_no_other_cancel_an_anonymous_party_asks_by_id_or_by_key()
 {
     let fixture = CallFixture::running(CallSettings::default()).await;
     let cel = cel_compiler();
@@ -604,7 +604,7 @@ async fn the_maker_of_a_call_nobody_holds_cancels_nothing_from_its_stream() {
             &calling_client(),
             CallId::generate(),
             &reason(),
-            Standing::MadeTheCall,
+            CallRole::MadeTheCall,
         )
         .await
         .expect("a call nobody holds is no failure");

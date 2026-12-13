@@ -6,7 +6,7 @@ use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::Attached;
 use ostrel_core::call_log::CallLogContext;
-use ostrel_core::cancellation::Standing;
+use ostrel_core::cancellation::CallRole;
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, InvokeServerFrame, attach_client_frame,
@@ -161,7 +161,7 @@ async fn wait(
                     frames,
                     asked: asked_of_attach,
                     stream: None,
-                    standing: Standing::Attached,
+                    role: CallRole::Attached,
                 },
                 (branches, progress),
                 sink,

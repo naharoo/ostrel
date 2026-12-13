@@ -13,7 +13,7 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall};
 use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
-use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused, Standing};
+use ostrel_core::cancellation::{CancelReason, CancelResult, KeyCancelRefused, CallRole};
 use ostrel_core::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{CallId, OpId};
@@ -65,7 +65,7 @@ pub type LookUpAfterCancel = Arc<
 /// A cancel the call's own stream sends: the stream was opened through its listener's check. What the party is to
 /// the call says whether the op's cancel rule judges the cancel.
 pub type RequestCancel = Arc<
-    dyn Fn(Caller, CallId, CancelReason, Standing) -> Answer<Result<CancelResult, CallRefused>>
+    dyn Fn(Caller, CallId, CancelReason, CallRole) -> Answer<Result<CancelResult, CallRefused>>
         + Send
         + Sync,
 >;

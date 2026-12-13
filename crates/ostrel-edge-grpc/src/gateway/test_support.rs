@@ -24,7 +24,7 @@ use ostrel_core::attachments::{
     Waiting,
 };
 use ostrel_core::cancellation::{
-    CallMove, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved, Standing,
+    CallMove, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved, CallRole,
 };
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
@@ -575,7 +575,7 @@ pub(crate) struct Asked {
     /// The calls the node itself cancelled because their caller left, in order; each is also in `cancelled`.
     pub(crate) unruled: Vec<CallId>,
     /// What the party was to the call in each cancel its call's own stream sent, in order.
-    pub(crate) standings: Vec<Standing>,
+    pub(crate) roles: Vec<CallRole>,
     /// The user attributes of the party of each standalone cancel by call id, in order.
     pub(crate) cancelling_users: Vec<Attributes>,
     pub(crate) interrupted: Vec<CallId>,
@@ -2015,13 +2015,13 @@ impl FakeNode {
     /// The cancel the call's own stream sends, with what its party is to the call.
     fn cancelling_from_stream(&self) -> RequestCancel {
         let node = self.clone();
-        Arc::new(move |party, call_id, reason, standing| {
+        Arc::new(move |party, call_id, reason, role| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked()
                     .cancelled
                     .push((party.client.id.clone(), call_id, reason));
-                node.asked().standings.push(standing);
+                node.asked().roles.push(role);
                 node.asked().cancelling_users.push(party.user.clone());
                 node.asked_something.notify_waiters();
                 node.programmed()

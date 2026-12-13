@@ -1,6 +1,6 @@
 # 0038. Attach and cancel by the creating client
 
-- Status: Accepted. Extends L68 in [0008](0008-cancellation.md) and the authorisation model in [0012](0012-authentication-and-authorization.md). Amended by [0112](0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md)
+- Status: Accepted. Amended by [0276](0276-the-party-that-made-a-call-cancels-it-from-its-own-stream-whatever-the-cancel-rule-says.md). Extends L68 in [0008](0008-cancellation.md) and the authorisation model in [0012](0012-authentication-and-authorization.md). Amended by [0112](0112-the-core-reads-writes-and-scopes-an-idempotency-key-and-answers-a-duplicate-from-what-admit-says.md)
 - Date: 2026-12-03
 
 ## Context

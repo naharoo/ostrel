@@ -19,7 +19,7 @@ use crate::call_authz::{CallAuthz, ScopeRefused, log_refusal};
 
 /// What the party of an accepted call's stream is to the call, which decides who judges a cancel it sends there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Standing {
+pub enum CallRole {
     /// The party made the call: its admission created it. Holding the call's own stream is stronger evidence of
     /// being the party than any scope key, so the party may always cancel the call from it.
     MadeTheCall,
@@ -131,11 +131,11 @@ impl<'a> Cancellations<'a> {
         party: &Caller,
         call_id: CallId,
         reason: &CancelReason,
-        standing: Standing,
+        role: CallRole,
     ) -> Result<CancelResult, CallRefused> {
-        match standing {
-            Standing::MadeTheCall => self.cancel_unruled(call_id, &party.client.id, reason).await,
-            Standing::Attached => self.cancel(party, call_id, reason).await,
+        match role {
+            CallRole::MadeTheCall => self.cancel_unruled(call_id, &party.client.id, reason).await,
+            CallRole::Attached => self.cancel(party, call_id, reason).await,
         }
     }
 

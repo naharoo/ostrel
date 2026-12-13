@@ -25,7 +25,7 @@ use ostrel_core::attachments::CallRefused;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::CancelReason;
 use ostrel_core::cancellation::CancelResult;
-use ostrel_core::cancellation::Standing;
+use ostrel_core::cancellation::CallRole;
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::responders::{SessionRegistrations, SessionToken};
@@ -252,16 +252,16 @@ async fn attaching_to_a_call_that_does_not_exist_answers_that_it_is_not_there() 
 async fn cancelling_a_call_that_does_not_exist_answers_that_it_is_not_there() {
     let node = node().await;
 
-    for standing in [Standing::MadeTheCall, Standing::Attached] {
+    for role in [CallRole::MadeTheCall, CallRole::Attached] {
         let cancelled = (node.calls.cancel)(
             party(),
             CallId::generate(),
             CancelReason::try_from("a test").expect("a reason"),
-            standing,
+            role,
         )
         .await;
 
-        assert_eq!(cancelled, Ok(CancelResult::NotFound), "{standing:?}");
+        assert_eq!(cancelled, Ok(CancelResult::NotFound), "{role:?}");
     }
 }
 
