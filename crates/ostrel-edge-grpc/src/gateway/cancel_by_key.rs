@@ -8,7 +8,9 @@ use tonic::Status;
 
 use crate::gateway::GatewayService;
 use crate::gateway::call_status::cancel_status;
-use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, outcome_status, parse_cancel_reason};
+use crate::gateway::status::{
+    INTERNAL_DETAIL, ProtocolViolation, outcome_status, parse_cancel_reason,
+};
 
 /// The capability a caller lists to cancel by key.
 pub(super) const CAPABILITY: &str = "cancel_by_key";

@@ -4,8 +4,8 @@
 use std::time::SystemTime;
 
 use ostrel_config::ListenerConfig;
-use ostrel_core::admission::authentication::CallerAuthentication as Identification;
 pub use ostrel_core::admission::authentication::AuthenticatedCaller;
+use ostrel_core::admission::authentication::CallerAuthentication as Identification;
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::Rejection;
 use tonic::Status;

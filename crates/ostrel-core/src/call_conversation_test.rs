@@ -820,7 +820,10 @@ async fn a_report_that_changed_inside_the_window_is_held_and_read_again_when_the
         vec![
             polled_with(read_at(report(10), 0), Waiting::Poll { after: LONG }),
             polled_with(read_at(report(20), 200_000), Waiting::Poll { after: LONG }),
-            polled_with(read_at(report(20), 1_000_000), Waiting::Poll { after: LONG }),
+            polled_with(
+                read_at(report(20), 1_000_000),
+                Waiting::Poll { after: LONG },
+            ),
             Polled {
                 branches: Vec::new(),
                 waiting: Waiting::Answered(finished(Vec::new())),

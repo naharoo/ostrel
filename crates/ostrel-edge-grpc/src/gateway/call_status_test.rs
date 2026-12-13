@@ -404,7 +404,10 @@ fn a_refusal_that_carries_a_detail_code_keeps_it_in_the_status() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        status.metadata().get("ostrel-detail-code").map(|code| code.to_str().expect("text")),
+        status
+            .metadata()
+            .get("ostrel-detail-code")
+            .map(|code| code.to_str().expect("text")),
         Some("USER_AUTH_NOT_ACCEPTED")
     );
 }

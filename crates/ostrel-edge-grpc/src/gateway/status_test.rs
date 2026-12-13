@@ -212,7 +212,10 @@ fn an_outcome_that_refuses_with_a_detail_code_carries_it_as_a_rejection_does() {
     let status = outcome_status(&outcome);
 
     assert_eq!(
-        status.metadata().get("ostrel-detail-code").map(|code| code.to_str().expect("text")),
+        status
+            .metadata()
+            .get("ostrel-detail-code")
+            .map(|code| code.to_str().expect("text")),
         Some("USER_AUTH_NOT_ACCEPTED")
     );
     assert_eq!(status.metadata().len(), 1);
