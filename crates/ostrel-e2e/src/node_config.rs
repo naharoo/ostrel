@@ -108,10 +108,6 @@ pub struct Extra {
     pub listener_accept_user_auth: Option<bool>,
     /// Whether the node's one data listener requires a client token; unset leaves the listener's default.
     pub listener_require_client_auth: Option<bool>,
-    /// The certificate and private key files the node's one data listener terminates TLS with.
-    pub listener_tls: Option<(std::path::PathBuf, std::path::PathBuf)>,
-    /// How many connections the node's one data listener holds; unset leaves the listener's default.
-    pub listener_max_connections: Option<u32>,
     /// Further data listeners, each a whole entry of `listeners:` indented as such, which bind port zero; the
     /// node says which ports it took.
     pub more_listeners: Vec<String>,
@@ -255,18 +251,6 @@ fn listener_lines(extra: &Extra) -> String {
     }
     if let Some(require) = extra.listener_require_client_auth {
         lines.extend(["    require_client_auth: ", &require.to_string(), "\n"]);
-    }
-    if let Some((cert, key)) = &extra.listener_tls {
-        lines.extend([
-            "    tls:\n      cert_file: ",
-            &cert.display().to_string(),
-            "\n      key_file: ",
-            &key.display().to_string(),
-            "\n",
-        ]);
-    }
-    if let Some(max) = extra.listener_max_connections {
-        lines.extend(["    max_connections: ", &max.to_string(), "\n"]);
     }
     for listener in &extra.more_listeners {
         lines.extend([listener.as_str(), "\n"]);

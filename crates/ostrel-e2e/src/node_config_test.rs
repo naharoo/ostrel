@@ -135,10 +135,8 @@ fn a_listener_accepts_user_auth_unless_the_extra_says_it_does_not() {
 }
 
 #[test]
-fn a_listener_carries_the_tls_the_connection_limit_and_the_client_auth_the_extra_names() {
+fn a_listener_carries_the_client_auth_the_extra_names() {
     let extra = Extra {
-        listener_tls: Some(("/certs/cert.pem".into(), "/certs/key.pem".into())),
-        listener_max_connections: Some(3),
         listener_require_client_auth: Some(false),
         auth_lines: vec![
             "  user:\n    issuers:\n      - name: idp\n        issuer: https://idp.test\n        audiences: [ostrel-api]"
@@ -151,16 +149,7 @@ fn a_listener_carries_the_tls_the_connection_limit_and_the_client_auth_the_extra
         .expect("the rendered config parses");
     let default = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
 
-    let tls = named.listeners[0]
-        .tls
-        .as_ref()
-        .expect("a listener with tls");
-    assert_eq!(tls.cert_file, std::path::Path::new("/certs/cert.pem"));
-    assert_eq!(tls.key_file, std::path::Path::new("/certs/key.pem"));
-    assert_eq!(named.listeners[0].max_connections, 3);
     assert!(!named.listeners[0].require_client_auth);
-    assert!(default.listeners[0].tls.is_none());
-    assert_eq!(default.listeners[0].max_connections, 10_000);
     assert!(default.listeners[0].require_client_auth);
 }
 

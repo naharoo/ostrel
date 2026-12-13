@@ -34,7 +34,7 @@ Errors follow RFC 6749 [§5.2](05-binary-subcommands.md) (`invalid_client` → 4
 2. **`private_key_jwt`** (RFC 7523 [§2.2](02-glossary.md) / OIDC client authentication): assertion with `iss = sub = client_id`, `aud` = token endpoint URL or issuer, `exp` ≤ 5 min in the future, `jti` required. Verified against the client's registered public JWKS (inline) or `jwks_uri` (fetched and cached). Replay: `jti` cached node-locally until `exp` [SD; cross-node replay within the ≤ 5 min window is an accepted limitation].
 3. **`client_secret`** (`client_secret_basic` or `client_secret_post`): verified against an argon2id PHC hash from the registry (`hash` inline — hashes are not secrets — or `hash_env`/`hash_file`). Recommended for dev/legacy only.
 
-mTLS client authentication is out of scope (Linkerd terminates TLS before Ostrel).
+mTLS client authentication is out of scope: a data listener whose config names `tls` terminates TLS itself and asks no client certificate ([§7](07-configuration.md)), and one without it serves plaintext, as behind a mesh or an ingress that terminates TLS before Ostrel.
 
 ### 25.2.3 Client registry (config file)
 
