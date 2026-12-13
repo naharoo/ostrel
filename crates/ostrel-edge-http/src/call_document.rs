@@ -1,0 +1,172 @@
+//! A call as an HTTP caller reads it in JSON: its state, its outcome and its result, which is told in the
+//! revision the call ran under.
+
+use ostrel_core::call_revision::{CallTelling, TellingRefused};
+use ostrel_proto::ostrel::gateway::v1::{
+    AppError, BranchResult, CallState, CallStatus, Outcome, OutcomeCode, Progress, RejectReason,
+};
+use prost_types::Timestamp;
+use serde_json::{Map, Value, json};
+
+/// Why a call cannot be told as a document.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DocumentRefused {
+    /// Something of the call is to be told in its revision, and no telling of it was read.
+    #[error("the call has a result or an error that only its revision tells")]
+    NoTelling,
+    #[error("{0}")]
+    Telling(#[from] TellingRefused),
+}
+
+/// Whether a status of a call can only be read with the revision its call ran under: every one that names an
+/// op, which is where its deprecation is told as well.
+pub fn needs_telling(status: &CallStatus) -> bool {
+    !status.op.is_empty()
+}
+
+/// The document of a call's status. The payload is never in it: the result of a call that ended `OK` is,
+/// told as JSON of the response message of its op.
+pub fn call_document(
+    status: &CallStatus,
+    telling: Option<&CallTelling>,
+) -> Result<Value, DocumentRefused> {
+    let mut document = Map::new();
+    document.insert("callId".to_owned(), json!(status.call_id));
+    if !status.op.is_empty() {
+        document.insert("op".to_owned(), json!(status.op));
+    }
+    document.insert("state".to_owned(), json!(status.state().as_str_name()));
+    document.insert("cancelRequested".to_owned(), json!(status.cancel_requested));
+    if let Some(deadline) = &status.deadline {
+        document.insert("deadline".to_owned(), json!(instant(deadline)));
+    }
+    if let Some(progress) = &status.progress {
+        document.insert("progress".to_owned(), progress_document(progress));
+    }
+    if let Some(outcome) = &status.outcome {
+        document.insert("outcome".to_owned(), outcome_document(outcome, telling)?);
+        if outcome.code() == OutcomeCode::Ok && status.state() == CallState::Completed {
+            let telling = telling.ok_or(DocumentRefused::NoTelling)?;
+            document.insert(
+                "result".to_owned(),
+                told(&telling.result_json(&status.payload)?)?,
+            );
+        }
+    }
+    if !status.branches.is_empty() {
+        document.insert(
+            "branches".to_owned(),
+            branches_document(&status.branches, telling)?,
+        );
+    }
+    Ok(Value::Object(document))
+}
+
+/// The document of a Broadcast that finished: its outcome and the outcome and result of each branch.
+pub fn broadcast_document(
+    outcome: &Outcome,
+    branches: &[BranchResult],
+    telling: &CallTelling,
+) -> Result<Value, DocumentRefused> {
+    Ok(json!({
+        "outcome": outcome_document(outcome, Some(telling))?,
+        "branches": branches_document(branches, Some(telling))?,
+    }))
+}
+
+/// The outcome and result of each branch of a Broadcast, in the order of the call.
+pub fn branches_document(
+    branches: &[BranchResult],
+    telling: Option<&CallTelling>,
+) -> Result<Value, DocumentRefused> {
+    let mut told_branches = Vec::with_capacity(branches.len());
+    for branch in branches {
+        let mut document = Map::new();
+        document.insert("group".to_owned(), json!(branch.group));
+        if let Some(outcome) = &branch.outcome {
+            document.insert("outcome".to_owned(), outcome_document(outcome, telling)?);
+            if outcome.code() == OutcomeCode::Ok {
+                let telling = telling.ok_or(DocumentRefused::NoTelling)?;
+                document.insert(
+                    "result".to_owned(),
+                    told(&telling.result_json(&branch.payload)?)?,
+                );
+            }
+        }
+        told_branches.push(Value::Object(document));
+    }
+    Ok(Value::Array(told_branches))
+}
+
+/// The outcome of a call, with the payload of its declared error told as JSON of its message type.
+pub fn outcome_document(
+    outcome: &Outcome,
+    telling: Option<&CallTelling>,
+) -> Result<Value, DocumentRefused> {
+    let mut document = Map::new();
+    document.insert("code".to_owned(), json!(outcome.code().as_str_name()));
+    document.insert(
+        "executed".to_owned(),
+        json!(outcome.executed().as_str_name()),
+    );
+    if outcome.reject_reason() != RejectReason::Unspecified {
+        document.insert(
+            "rejectReason".to_owned(),
+            json!(outcome.reject_reason().as_str_name()),
+        );
+    }
+    if !outcome.detail.is_empty() {
+        document.insert("detail".to_owned(), json!(outcome.detail));
+    }
+    document.insert("detailCode".to_owned(), json!(outcome.detail_code));
+    document.insert("attempts".to_owned(), json!(outcome.attempts));
+    if !outcome.call_id.is_empty() {
+        document.insert("callId".to_owned(), json!(outcome.call_id));
+    }
+    if let Some(error) = &outcome.app_error {
+        document.insert("appError".to_owned(), app_error_document(error, telling)?);
+    }
+    Ok(Value::Object(document))
+}
+
+fn app_error_document(
+    error: &AppError,
+    telling: Option<&CallTelling>,
+) -> Result<Value, DocumentRefused> {
+    let telling = telling.ok_or(DocumentRefused::NoTelling)?;
+    Ok(json!({
+        "type": error.r#type,
+        "message": error.message,
+        "retryable": error.retryable,
+        "payload": told(&telling.declared_error_json(error)?)?,
+    }))
+}
+
+fn progress_document(progress: &Progress) -> Value {
+    let mut document = Map::new();
+    if let Some(percent) = progress.percent {
+        document.insert("percent".to_owned(), json!(percent));
+    }
+    document.insert("message".to_owned(), json!(progress.message));
+    if let Some(at) = &progress.at {
+        document.insert("at".to_owned(), json!(instant(at)));
+    }
+    Value::Object(document)
+}
+
+fn instant(timestamp: &Timestamp) -> String {
+    timestamp.to_string()
+}
+
+/// The JSON a telling produced, which is JSON of a message and so always parses.
+fn told(json: &[u8]) -> Result<Value, DocumentRefused> {
+    serde_json::from_slice(json).map_err(|error| {
+        DocumentRefused::Telling(TellingRefused::Undecodable(
+            ostrel_core::json_transcoding::TranscodeError::Invalid(error.to_string()),
+        ))
+    })
+}
+
+#[cfg(test)]
+#[path = "call_document_test.rs"]
+mod call_document_test;

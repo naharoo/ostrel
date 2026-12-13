@@ -207,6 +207,16 @@ impl Node {
     }
 
     pub(crate) fn router(&self, require_client_auth: bool, cors: bool) -> Router {
+        self.router_answering(Arc::new(self.clone()), require_client_auth, cors)
+    }
+
+    /// The router of an edge whose accepted calls and call resources are answered by `responses`.
+    pub(crate) fn router_answering(
+        &self,
+        responses: Arc<dyn CallResponses>,
+        require_client_auth: bool,
+        cors: bool,
+    ) -> Router {
         let authentication = CallerAuthentication::new(
             listener(require_client_auth),
             caller_auth().with_user_auth(trusting_the_fixture_issuer()),
@@ -232,7 +242,7 @@ impl Node {
                 allowed_prefixes: vec!["x-acme-".to_owned()],
                 cors,
             },
-            Arc::new(self.clone()),
+            responses,
         )
         .router()
     }

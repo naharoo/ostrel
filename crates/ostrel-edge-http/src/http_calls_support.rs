@@ -1,0 +1,278 @@
+//! What a test of the call answers is built from: waits the test fires itself, use cases that fail where a
+//! test did not program them, and a router that answers through [`HttpCalls`].
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Method, Response};
+use ostrel_core::attachments::{CallLookup, CallRefused, CallWatch, Finished, Waiting};
+use ostrel_core::call_revision::{CallTelling, RevisionUnread};
+use ostrel_core::call_use_cases::CallUseCases;
+use ostrel_core::waits::Wait;
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use tokio::sync::{Notify, oneshot};
+
+use crate::http_calls::{HttpCalls, HttpCallsSettings, HttpWaits, ReadTelling};
+use crate::test_support::{Node, access_token, listener, request, send};
+
+/// The longest a synchronous request waits, distinct from every other duration of a test.
+pub(crate) const MAX_SYNC_WAIT: Duration = Duration::from_secs(7);
+/// How often a read of a call resource looks again when nothing woke it.
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(3);
+
+struct Sleeper {
+    after: Duration,
+    wake: Option<oneshot::Sender<()>>,
+}
+
+/// Waits that end when the test says so, and that say what they were asked for.
+#[derive(Clone, Default)]
+pub(crate) struct Gate {
+    sleepers: Arc<Mutex<Vec<Sleeper>>>,
+    registered: Arc<Notify>,
+}
+
+impl Gate {
+    pub(crate) fn wait(&self) -> Wait {
+        let gate = self.clone();
+        Wait::new(move |after| {
+            let (wake, woken) = oneshot::channel();
+            gate.sleepers.lock().unwrap().push(Sleeper {
+                after,
+                wake: Some(wake),
+            });
+            gate.registered.notify_one();
+            Box::pin(async move {
+                let _ = woken.await;
+            })
+        })
+    }
+
+    /// Resolves once `count` sleeps were asked for.
+    pub(crate) async fn asked(&self, count: usize) {
+        loop {
+            let registered = self.registered.notified();
+            if self.sleepers.lock().unwrap().len() >= count {
+                return;
+            }
+            registered.await;
+        }
+    }
+
+    /// What each sleep asked for, in the order they were asked.
+    pub(crate) fn durations(&self) -> Vec<Duration> {
+        self.sleepers
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|sleeper| sleeper.after)
+            .collect()
+    }
+
+    /// Ends the `index`th sleep that was asked for.
+    pub(crate) fn end(&self, index: usize) {
+        let wake = self.sleepers.lock().unwrap()[index]
+            .wake
+            .take()
+            .expect("the sleep is ended once");
+        let _ = wake.send(());
+    }
+}
+
+/// Every use case fails where the test did not program it.
+pub(crate) fn unused_calls() -> CallUseCases {
+    CallUseCases {
+        admit: Arc::new(|_| unreachable!("the call answers admit nothing")),
+        attach: Arc::new(|_, _, _, _, _| unreachable!("no attach")),
+        watch: Arc::new(|call_id| Box::pin(async move { CallWatch::unwatched(call_id) })),
+        poll: Arc::new(|_| unreachable!("the poll is programmed")),
+        poll_branches: Arc::new(|_, _| unreachable!("no poll with branches")),
+        poll_progress: Arc::new(|_| unreachable!("no poll with progress")),
+        look_up: Arc::new(|_, _, _| unreachable!("the look up is programmed")),
+        look_up_after_cancel: Arc::new(|_, _, _| {
+            unreachable!("the look up after a cancel is programmed")
+        }),
+        cancel: Arc::new(|_, _, _, _| unreachable!("no stream cancel")),
+        cancel_unruled: Arc::new(|_, _, _| unreachable!("no unruled cancel")),
+        cancel_on: Arc::new(|_, _, _, _| unreachable!("the cancel is programmed")),
+        cancel_by_key: Arc::new(|_, _, _, _, _| unreachable!("the cancel by key is programmed")),
+        append_item: Arc::new(|_, _, _| unreachable!("no items")),
+        append_end: Arc::new(|_, _| unreachable!("no items")),
+        grant_credits: Arc::new(|_, _, _| unreachable!("no credits")),
+        read_stream: Arc::new(|_| unreachable!("no stream")),
+        tell_credits: Arc::new(|_| unreachable!("no stream")),
+        interrupt_stream: Arc::new(|_| unreachable!("no stream")),
+        end_stream_violating: Arc::new(|_, _| unreachable!("no stream")),
+        count_stream_item: Arc::new(|_, _| unreachable!("no stream")),
+    }
+}
+
+/// A poll that answers each read in turn and the last answer again after that.
+pub(crate) fn polling(
+    answers: Vec<Result<Waiting, CallRefused>>,
+    log: &Log,
+) -> ostrel_core::call_use_cases::PollAttachment {
+    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    let log = log.clone();
+    Arc::new(move |attachment| {
+        let answers = Arc::clone(&answers);
+        let log = log.clone();
+        Box::pin(async move {
+            log.add(&format!("poll {}", attachment.call_id()));
+            let mut answers = answers.lock().unwrap();
+            let next = if answers.len() > 1 {
+                answers.pop_front()
+            } else {
+                answers.front().map(|only| match only {
+                    Ok(Waiting::Poll { after }) => Ok(Waiting::Poll { after: *after }),
+                    Ok(Waiting::Answered(finished)) => Ok(Waiting::Answered(finished.clone())),
+                    Err(_) => unreachable!("a refusal is answered once"),
+                })
+            };
+            next.expect("an answer is programmed")
+        })
+    })
+}
+
+/// What the use cases of a test were asked, in order.
+#[derive(Clone, Default)]
+pub(crate) struct Log(Arc<Mutex<Vec<String>>>);
+
+impl Log {
+    pub(crate) fn add(&self, entry: &str) {
+        self.0.lock().unwrap().push(entry.to_owned());
+    }
+
+    pub(crate) fn entries(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// A telling of a revision that is not deprecated: a result is `{"told": <bytes>}`, a declared error is
+/// `{"error": <type>}`.
+pub(crate) fn telling(deprecated: bool) -> CallTelling {
+    CallTelling::new(
+        deprecated,
+        |payload| Ok(format!("{{\"told\":{}}}", payload.len()).into_bytes()),
+        |error| Ok(format!("{{\"error\":\"{}\"}}", error.r#type).into_bytes()),
+    )
+}
+
+/// A read of the revision of a call that answers `telling` whatever it is asked.
+pub(crate) fn reading(telling: CallTelling) -> ReadTelling {
+    Arc::new(move |_| {
+        let telling = telling.clone();
+        Box::pin(async move { Ok(telling) })
+    })
+}
+
+/// A read of a revision that the node cannot read.
+pub(crate) fn unreadable() -> ReadTelling {
+    Arc::new(|_| {
+        Box::pin(async {
+            Err(RevisionUnread::Unreadable {
+                op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
+                revision: 3,
+            })
+        })
+    })
+}
+
+pub(crate) fn finished(code: OutcomeCode, response: &'static [u8]) -> Finished {
+    Finished {
+        outcome: Outcome {
+            code: code.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            ..Outcome::default()
+        },
+        response: response.into(),
+        branches: Vec::new(),
+    }
+}
+
+pub(crate) fn lookup_of(finished: Finished) -> CallLookup {
+    CallLookup::Finished {
+        op: "acme.orders.v1.Orders/Create".parse().expect("an op id"),
+        finished,
+        cancel_requested: false,
+    }
+}
+
+/// An edge whose accepted calls and call resources are answered by [`HttpCalls`].
+pub(crate) struct Rig {
+    pub(crate) node: Node,
+    pub(crate) router: Router,
+    pub(crate) poll: Gate,
+    pub(crate) hold: Gate,
+}
+
+pub(crate) fn rig(node: Node, calls: CallUseCases, telling: ReadTelling) -> Rig {
+    let poll = Gate::default();
+    let hold = Gate::default();
+    let answers = HttpCalls::new(
+        calls,
+        listener(true),
+        telling,
+        HttpWaits {
+            poll: poll.wait(),
+            hold: hold.wait(),
+        },
+        HttpCallsSettings {
+            max_sync_wait: MAX_SYNC_WAIT,
+            poll_interval: POLL_INTERVAL,
+        },
+    );
+    let router = node.router_answering(Arc::new(answers), true, false);
+    Rig {
+        node,
+        router,
+        poll,
+        hold,
+    }
+}
+
+impl Rig {
+    pub(crate) async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Response<Body> {
+        let token = format!("Bearer {}", access_token().await);
+        let mut all = vec![("authorization", token.as_str())];
+        all.extend_from_slice(headers);
+        send(&self.router, request(method, path, &all, body)).await
+    }
+
+    /// Sends the request on a task of its own, so that the test can drive what it waits for.
+    pub(crate) async fn start(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> tokio::task::JoinHandle<Response<Body>> {
+        let token = format!("Bearer {}", access_token().await);
+        let mut all = vec![("authorization".to_owned(), token)];
+        all.extend(
+            headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+        );
+        let router = self.router.clone();
+        let path = path.to_owned();
+        let body = body.to_vec();
+        tokio::spawn(async move {
+            let all: Vec<(&str, &str)> = all
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            send(&router, request(method, &path, &all, &body)).await
+        })
+    }
+}

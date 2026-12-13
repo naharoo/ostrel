@@ -4,6 +4,7 @@ pub mod body;
 pub mod call_document;
 pub mod cors;
 pub mod edge;
+pub mod http_calls;
 pub mod negotiation;
 pub mod oauth;
 pub mod prefer;
@@ -11,5 +12,7 @@ pub mod request_headers;
 pub mod route;
 pub mod status;
 
+#[cfg(test)]
+mod http_calls_support;
 #[cfg(test)]
 mod test_support;

@@ -209,7 +209,9 @@ fn a_result_that_cannot_be_told_refuses_the_status_and_is_never_left_out() {
 
     assert_eq!(
         call_document(&status, Some(&refusing_telling())).expect_err("the result is refused"),
-        DocumentRefused::Telling(TellingRefused::UnknownErrorType("the result is refused".to_owned()))
+        DocumentRefused::Telling(TellingRefused::UnknownErrorType(
+            "the result is refused".to_owned()
+        ))
     );
 }
 
@@ -224,7 +226,9 @@ fn a_declared_error_that_cannot_be_told_refuses_the_status() {
     assert_eq!(
         call_document(&completed(ended, b""), Some(&refusing_telling()))
             .expect_err("the error is refused"),
-        DocumentRefused::Telling(TellingRefused::UnknownErrorType("acme.orders.v1.Gone".to_owned()))
+        DocumentRefused::Telling(TellingRefused::UnknownErrorType(
+            "acme.orders.v1.Gone".to_owned()
+        ))
     );
 }
 
