@@ -12,7 +12,7 @@ use prost::Message as _;
 use serde_json::json;
 
 use crate::http_calls_support::{
-    Log, MAX_SYNC_WAIT, finished, polling, reading, rig, telling, unreadable, unused_calls,
+    Log, MAX_SYNC_WAIT, finished, polling, reading, reading_logged, rig, telling, unreadable, unused_calls,
 };
 use crate::test_support::{Node, admitted_call, calling_client, header, json_of};
 
@@ -42,7 +42,7 @@ async fn a_call_that_finishes_ok_is_answered_with_its_result_told_by_its_revisio
     let rig = rig(
         &node_admitting(admitted.clone()),
         calls,
-        reading(telling(false)),
+        reading_logged(telling(false), &log),
     );
 
     let response = rig.call(Method::POST, CREATE, &[], b"{}").await;
@@ -60,6 +60,13 @@ async fn a_call_that_finishes_ok_is_answered_with_its_result_told_by_its_revisio
     );
     assert_eq!(header(&response, "deprecation"), None);
     assert_eq!(header(&response, "preference-applied"), None);
+    assert_eq!(
+        log.entries(),
+        vec![
+            format!("poll {}", admitted.call_id),
+            format!("telling op {} {}", admitted.op, admitted.revision),
+        ]
+    );
     assert_eq!(json_of(response).await, json!({"told": 3}));
 }
 
