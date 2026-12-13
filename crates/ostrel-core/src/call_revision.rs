@@ -123,6 +123,58 @@ impl RevisionOfCall {
     }
 }
 
+type TellsResult = dyn Fn(&[u8]) -> Result<Vec<u8>, TellingRefused> + Send + Sync;
+type TellsError = dyn Fn(&AppError) -> Result<Vec<u8>, TellingRefused> + Send + Sync;
+
+/// What a listener holds of the revision a call ran under: whether the op is deprecated there, and how its
+/// result and its declared error are told as JSON. A listener never holds the revision itself.
+#[derive(Clone)]
+pub struct CallTelling {
+    deprecated: bool,
+    result: Arc<TellsResult>,
+    error: Arc<TellsError>,
+}
+
+impl CallTelling {
+    pub fn new(
+        deprecated: bool,
+        result: impl Fn(&[u8]) -> Result<Vec<u8>, TellingRefused> + Send + Sync + 'static,
+        error: impl Fn(&AppError) -> Result<Vec<u8>, TellingRefused> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            deprecated,
+            result: Arc::new(result),
+            error: Arc::new(error),
+        }
+    }
+
+    pub fn deprecated(&self) -> bool {
+        self.deprecated
+    }
+
+    /// The canonical JSON of the response message of the op.
+    pub fn result_json(&self, payload: &[u8]) -> Result<Vec<u8>, TellingRefused> {
+        (self.result)(payload)
+    }
+
+    /// The canonical JSON of the message a declared error carries.
+    pub fn declared_error_json(&self, error: &AppError) -> Result<Vec<u8>, TellingRefused> {
+        (self.error)(error)
+    }
+}
+
+impl From<RevisionOfCall> for CallTelling {
+    fn from(revision: RevisionOfCall) -> Self {
+        let for_result = revision.clone();
+        let for_error = revision.clone();
+        Self::new(
+            revision.deprecated(),
+            move |payload| for_result.result_json(payload),
+            move |error| for_error.declared_error_json(error),
+        )
+    }
+}
+
 #[cfg(test)]
 #[path = "call_revision_test.rs"]
 mod call_revision_test;
