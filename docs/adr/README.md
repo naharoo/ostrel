@@ -333,3 +333,6 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0317](0317-a-result-the-node-cannot-tell-is-internal-and-never-a-result-left-out.md) | A result the node cannot tell is `INTERNAL`, and never a result left out | Accepted |
 | [0318](0318-the-call-answers-name-the-wait-they-applied-and-the-deprecation-of-the-op.md) | The call answers name the wait they applied and the deprecation of the op | Accepted |
 | [0319](0319-prefer-is-read-as-one-list-and-a-wait-ends-when-the-call-changes-state.md) | `Prefer` is read as one list, and a wait ends when the call changes state | Accepted |
+| [0320](0320-an-http1-connection-that-idles-between-requests-is-bound-by-the-keepalive-of-its-listener.md) | An HTTP/1.1 connection that idles between requests is bound by the keepalive of its listener | Accepted |
+| [0321](0321-a-listener-names-its-largest-message-and-the-config-check-keeps-it-above-the-caps.md) | A listener names its largest message, and the config check keeps it above the caps | Accepted |
+| [0322](0322-the-oauth-routes-of-the-control-port-share-the-limits-of-every-listener-and-trust-no-proxy.md) | The OAuth routes of the control port share the limits of every listener and trust no proxy | Accepted |
