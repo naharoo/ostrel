@@ -695,6 +695,9 @@ mod abandoned_request_test;
 #[path = "bulk_cancel_test.rs"]
 mod bulk_cancel_test;
 #[cfg(test)]
+#[path = "no_effect_test.rs"]
+mod no_effect_test;
+#[cfg(test)]
 #[path = "unconfirmed_write_test.rs"]
 mod unconfirmed_write_test;
 
