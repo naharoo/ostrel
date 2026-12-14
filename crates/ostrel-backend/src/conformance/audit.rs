@@ -293,7 +293,7 @@ pub async fn f363_an_audit_event_is_absent_once_its_retention_has_passed_without
 
     fixture
         .clock()
-        .advance(retention() - Duration::from_micros(1))?;
+        .advance(retention().saturating_sub(Duration::from_micros(1)))?;
     assert_eq!(
         all(backend, AuditFilter::default()).await?,
         vec![appended],
@@ -325,7 +325,7 @@ pub async fn f364_the_audit_sweep_deletes_only_expired_events_up_to_its_batch<F:
     }
     fixture
         .clock()
-        .advance(retention() - Duration::from_secs(30))?;
+        .advance(retention().saturating_sub(Duration::from_secs(30)))?;
 
     assert_eq!(
         backend.sweep(SweepKind::Calls, 10).await?,

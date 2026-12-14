@@ -15,7 +15,7 @@ impl Default for Retention {
     /// The defaults of `audit.retention` and `registry.retained_revisions`.
     fn default() -> Self {
         Self {
-            audit: Duration::from_secs(7 * 24 * 60 * 60),
+            audit: Duration::from_hours(168),
             revisions: NonZeroU32::MIN.saturating_add(19),
         }
     }
