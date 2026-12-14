@@ -287,6 +287,7 @@ fn registration_info(mut row: Fields) -> Result<RegistrationInfo> {
             capacity,
             labels,
             lease_ttl,
+            sdk: None,
         },
         advertised_credits,
         expires_at,

@@ -121,6 +121,7 @@ pub(crate) fn registration(
         capacity: CAPACITY,
         labels: BTreeMap::from([("zone".to_owned(), "a".to_owned())]),
         lease_ttl: LEASE_TTL,
+        sdk: None,
     }
 }
 

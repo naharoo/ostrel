@@ -459,6 +459,7 @@ fn registration(group: &str) -> Registration {
         capacity: 4,
         labels: BTreeMap::from([("zone".to_owned(), "a".to_owned())]),
         lease_ttl: Duration::from_secs(30),
+        sdk: None,
     }
 }
 
@@ -755,6 +756,7 @@ async fn the_registrations_listing_reads_past_its_first_chunk() {
             RegFilter {
                 op: None,
                 group: Some(GroupName::try_from("green").unwrap()),
+                node: None,
             },
             Page {
                 after: None,
@@ -2103,10 +2105,12 @@ mod test_clock {
         let (backend, clock) = connect_at(&redis, LIMIT - 6_000_000).await;
         let first = Registration {
             lease_ttl: Duration::from_secs(2),
+            sdk: None,
             ..registration("blue")
         };
         let second = Registration {
             lease_ttl: Duration::from_secs(5),
+            sdk: None,
             ..registration("blue")
         };
         backend.register(first.clone()).await.unwrap();
@@ -2300,6 +2304,7 @@ mod test_clock {
         let (backend, _clock) = connect_at(&redis, now).await;
         let r = Registration {
             lease_ttl: Duration::from_secs(5),
+            sdk: None,
             ..registration("default")
         };
         backend.register(r.clone()).await.unwrap();

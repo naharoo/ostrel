@@ -112,6 +112,7 @@ pub(crate) fn registration_of(group: &GroupName, op: &OpId, session: &SessionId)
         capacity: 4,
         labels: BTreeMap::new(),
         lease_ttl: LEASE_TTL,
+        sdk: None,
     }
 }
 

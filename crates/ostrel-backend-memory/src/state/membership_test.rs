@@ -39,6 +39,7 @@ fn registration(session_text: &str, group_text: &str, ops: &[OpId]) -> Registrat
         capacity: 3,
         labels: BTreeMap::new(),
         lease_ttl: TTL,
+        sdk: None,
     }
 }
 
@@ -112,6 +113,7 @@ fn a_registration_with_an_unrepresentable_ttl_is_rejected() {
     let mut membership = MembershipState::default();
     let r = Registration {
         lease_ttl: Duration::ZERO,
+        sdk: None,
         ..registration("s1", "default", &[create()])
     };
 
@@ -271,6 +273,7 @@ fn renewing_from_another_session_an_expired_or_an_unknown_registration_is_gone()
     let held = registration("s1", "default", &[create()]);
     let expired = Registration {
         lease_ttl: Duration::from_micros(5),
+        sdk: None,
         ..registration("s1", "default", &[create()])
     };
     let other_session = registration("s2", "default", &[create()]);
@@ -407,6 +410,7 @@ fn registrations_filter_by_op_and_group() {
     let filter = RegFilter {
         op: Some(cancel),
         group: Some(group("green")),
+        node: None,
     };
 
     let page = membership.registrations(&filter, &all(10), ts(10)).unwrap();

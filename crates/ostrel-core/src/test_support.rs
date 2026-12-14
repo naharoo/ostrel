@@ -968,6 +968,7 @@ impl CallFixture {
                 capacity: 1,
                 labels: BTreeMap::new(),
                 lease_ttl: Duration::from_secs(600),
+                sdk: None,
             })
             .await
             .expect("the completing registration is accepted");
@@ -1118,6 +1119,7 @@ impl CallFixture {
                 capacity: 1,
                 labels: BTreeMap::new(),
                 lease_ttl: Duration::from_secs(600),
+                sdk: None,
             })
             .await
             .expect("the test registration is accepted");
@@ -1242,6 +1244,7 @@ impl BroadcastFixture {
                     capacity: 1,
                     labels: BTreeMap::new(),
                     lease_ttl: Duration::from_secs(600),
+                    sdk: None,
                 })
                 .await
                 .expect("the test registration is accepted");

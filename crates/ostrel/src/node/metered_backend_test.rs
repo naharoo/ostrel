@@ -194,6 +194,7 @@ fn registration_in(world: &World, group: GroupName, session: &str) -> Registrati
         capacity: 4,
         labels: BTreeMap::new(),
         lease_ttl: Duration::from_secs(30),
+        sdk: None,
     }
 }
 

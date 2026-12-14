@@ -379,6 +379,7 @@ pub async fn f80_claim_invocations_replayed_by_claim_id_returns_the_same_invocat
     let create = op("acme.orders.v1.Orders/Create");
     let r = Registration {
         lease_ttl: REPLAY_WINDOW * 2,
+        sdk: None,
         ..responder("default", std::slice::from_ref(&create))
     };
     backend.register(r.clone()).await?;

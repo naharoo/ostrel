@@ -38,6 +38,7 @@ fn registration(reg_id: &str, ops: &[&str]) -> Registration {
             ("rack".to_owned(), "7".to_owned()),
         ]),
         lease_ttl: Duration::from_secs(30),
+        sdk: None,
     }
 }
 
@@ -167,6 +168,7 @@ fn taking_a_live_registration_of_another_client_is_a_conflict() {
 fn a_registration_with_a_lease_the_backend_cannot_represent_is_invalid() {
     let r = Registration {
         lease_ttl: Duration::ZERO,
+        sdk: None,
         ..registration(REG_A, &[CREATE])
     };
 
@@ -386,6 +388,7 @@ fn a_listing_asks_for_one_item_more_than_the_page_with_its_filters() {
     let filter = RegFilter {
         op: Some(op(CREATE)),
         group: Some("blue".parse().unwrap()),
+        node: None,
     };
 
     let listing = Listing::new(filter, page(Some(REG_A), 2)).unwrap();

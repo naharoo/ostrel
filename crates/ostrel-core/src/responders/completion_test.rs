@@ -102,6 +102,7 @@ async fn fixture_of(call: NewCall) -> Fixture {
             capacity: 4,
             labels: BTreeMap::new(),
             lease_ttl: LEASE_TTL,
+            sdk: None,
         })
         .await
         .expect("the test registration is accepted");

@@ -64,6 +64,7 @@ impl Fixture {
                 capacity: 1,
                 labels: BTreeMap::new(),
                 lease_ttl: Duration::from_secs(30),
+                sdk: None,
             })
             .await
             .expect("the test registration is accepted");

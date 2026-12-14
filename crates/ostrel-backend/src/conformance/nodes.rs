@@ -127,6 +127,7 @@ pub async fn f109_leases_a_backend_cannot_represent_are_rejected<F: BackendFacto
         let register = backend
             .register(Registration {
                 lease_ttl: ttl,
+                sdk: None,
                 ..template.clone()
             })
             .await;

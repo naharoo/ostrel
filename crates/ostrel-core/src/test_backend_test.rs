@@ -1782,6 +1782,7 @@ fn registration(
         capacity,
         labels: BTreeMap::new(),
         lease_ttl: LEASE_TTL,
+        sdk: None,
     }
 }
 
@@ -3029,6 +3030,7 @@ async fn the_fake_refuses_a_lease_that_cannot_become_a_lease_end() {
     let reg_id = RegId::generate();
     let forever = Registration {
         lease_ttl: Duration::MAX,
+        sdk: None,
         ..registration(reg_id, &session, "eu", vec![create()], 4)
     };
 
@@ -3072,6 +3074,7 @@ async fn the_fake_refuses_a_renewal_whose_lease_would_end_past_the_largest_insta
     backend
         .register(Registration {
             lease_ttl: almost_forever,
+            sdk: None,
             ..registration(reg_id, &session, "eu", vec![create()], 4)
         })
         .await

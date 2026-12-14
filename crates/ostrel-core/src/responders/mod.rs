@@ -425,6 +425,7 @@ impl<'a> ResponderSessions<'a> {
                 capacity: accepted.capacity.get(),
                 labels: labels.as_map().clone(),
                 lease_ttl: self.lease_ttl(),
+                sdk: None,
             })
             .await
             .map_err(|error| match error {

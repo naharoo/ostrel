@@ -285,6 +285,7 @@ impl Samples {
             capacity: 1,
             labels: BTreeMap::new(),
             lease_ttl: self.ttl,
+            sdk: None,
         }
     }
 
