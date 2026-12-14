@@ -6,8 +6,12 @@ use std::time::SystemTime;
 use axum::Router;
 use ostrel_auth::control::ControlAuth;
 use ostrel_backend::Backend;
-use ostrel_control::admin_api::{AdminApiState, ContractCheck, ContractPush, router};
-use ostrel_core::audit::AuditLog;
+use ostrel_control::admin_api::{
+    AdminApiState, AdminReads, ContractCheck, ContractPush, Read, ReadError, ReadFuture, router,
+};
+use ostrel_core::audit::{
+    AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
+};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::ContractPipeline;
 
@@ -36,6 +40,32 @@ pub fn contract_endpoints(parts: ContractParts) -> (ContractCheck, ContractPush)
     )
 }
 
+/// The audit read of this node: what its audit log stored, as the control plane asks for it.
+fn audit_read(
+    log: Arc<AuditLog>,
+) -> impl Fn((AuditFilter, Page)) -> ReadFuture<Paged<AuditRecord>> + Send + Sync + 'static {
+    move |(filter, page)| {
+        let log = Arc::clone(&log);
+        Box::pin(async move {
+            log.list(filter, page).await.map_err(|error| match error {
+                AuditListError::NotStored => ReadError::Unavailable(
+                    "audit records are not stored in the Backend; set `audit.store_in_backend`"
+                        .to_owned(),
+                ),
+                AuditListError::Backend(BackendError::Invalid { .. }) => {
+                    ReadError::Invalid("the cursor was not issued by this listing".to_owned())
+                }
+                AuditListError::Backend(
+                    BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. },
+                ) => ReadError::Unavailable("the Backend did not answer".to_owned()),
+                AuditListError::Backend(
+                    BackendError::Conflict { .. } | BackendError::Internal { .. },
+                ) => ReadError::Internal("the audit log could not be read".to_owned()),
+            })
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -44,12 +74,16 @@ pub fn admin_api(
     audit: Arc<AuditLog>,
 ) -> Router {
     let (check, push) = contract_endpoints(parts);
+    let reads = AdminReads {
+        audit: Read::new(audit_read(Arc::clone(&audit))),
+    };
     router(AdminApiState {
         auth,
         check,
         push,
         now,
         audit,
+        reads,
     })
 }
 
