@@ -549,3 +549,95 @@ pub async fn f371_an_audit_listing_examines_a_bounded_number_of_entries_and_hand
     );
     Ok(())
 }
+
+pub async fn f374_an_audit_event_dated_past_backend_time_is_kept_until_its_own_time_has_passed_retention<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let appended_at = conformance_start();
+    let ahead = later(appended_at, AUDIT_FUTURE_BOUND);
+    backend
+        .append_audit(event("ahead", "contract.pushed", ahead))
+        .await?;
+    for number in 0..AUDIT_SCAN_BUDGET * 4 {
+        backend
+            .append_audit(event(&format!("f{number}"), "control.denied", appended_at))
+            .await?;
+    }
+
+    let now = fixture.clock().advance(retention() + STEP)?;
+    backend
+        .append_audit(event("last", "contract.pushed", now))
+        .await?;
+
+    let filter = AuditFilter {
+        action: Some("contract.pushed".to_owned()),
+        since: None,
+    };
+    let mut kept = Vec::new();
+    let mut after = None;
+    for _page in 0..10 {
+        let page = backend
+            .audit(
+                filter.clone(),
+                Page {
+                    after: after.take(),
+                    limit: limit(10),
+                },
+            )
+            .await?;
+        kept.extend(page.items);
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    assert_eq!(
+        ids(&kept),
+        vec!["last", "ahead"],
+        "the event dated ahead of Backend time is within its retention until its own time has passed it"
+    );
+    Ok(())
+}
+
+pub async fn f375_an_audit_listing_does_not_examine_entries_appended_before_the_oldest_it_could_return<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    for number in 0..AUDIT_SCAN_BUDGET + 50 {
+        backend
+            .append_audit(event(
+                &format!("old{number}"),
+                "control.denied",
+                conformance_start(),
+            ))
+            .await?;
+    }
+    let now = fixture.clock().advance(AUDIT_FUTURE_BOUND * 2)?;
+    backend
+        .append_audit(event("new", "contract.pushed", now))
+        .await?;
+
+    let page = backend
+        .audit(
+            AuditFilter {
+                action: None,
+                since: Some(now),
+            },
+            first_page(limit(10)),
+        )
+        .await?;
+
+    assert_eq!(ids(&page.items), vec!["new"]);
+    assert_eq!(
+        page.next, None,
+        "entries appended more than the future bound before `since` cannot match, so they are not examined and not counted against the budget"
+    );
+    Ok(())
+}

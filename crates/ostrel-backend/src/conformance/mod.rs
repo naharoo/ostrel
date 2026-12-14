@@ -84,6 +84,8 @@ pub use audit::{
     f369_audit_events_are_listed_in_the_order_they_were_appended_whatever_time_they_carry,
     f370_an_audit_event_dated_beyond_the_bound_past_backend_time_is_refused,
     f371_an_audit_listing_examines_a_bounded_number_of_entries_and_hands_out_a_cursor_to_go_on,
+    f374_an_audit_event_dated_past_backend_time_is_kept_until_its_own_time_has_passed_retention,
+    f375_an_audit_listing_does_not_examine_entries_appended_before_the_oldest_it_could_return,
 };
 pub use broadcast::{
     f41_a_broadcast_collects_by_all_first_ok_and_quorum_with_their_early_exits,
@@ -576,6 +578,8 @@ macro_rules! run_conformance {
             f369_audit_events_are_listed_in_the_order_they_were_appended_whatever_time_they_carry,
             f370_an_audit_event_dated_beyond_the_bound_past_backend_time_is_refused,
             f371_an_audit_listing_examines_a_bounded_number_of_entries_and_hands_out_a_cursor_to_go_on,
+            f374_an_audit_event_dated_past_backend_time_is_kept_until_its_own_time_has_passed_retention,
+            f375_an_audit_listing_does_not_examine_entries_appended_before_the_oldest_it_could_return,
             f2_put_revision_first_write_is_revision_1_at_seq_1,
             f3_put_revision_with_the_latest_content_hash_is_unchanged,
             f4_put_revision_with_a_stale_expect_seq_is_a_seq_mismatch,
