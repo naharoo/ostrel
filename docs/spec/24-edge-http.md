@@ -79,7 +79,8 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 - Backpressure: the node grants credits to the responder only as the HTTP response body drains (bounded by `window_items`/`window_bytes`).
 - Keepalive comment `: ka` every `sse_keepalive_interval`.
 - Drain/interruption: `event: final` with `STREAM_INTERRUPTED` if possible, then close.
-- Client disconnect: cancels the call (`CANCELLED/CALLER_DETACHED`, [§16.7](16-streaming.md)).
+- Client disconnect: cancels the call (`CANCELLED/CALLER_DETACHED`, [§16.7](16-streaming.md)), unless the node is draining when the body is found dropped: the drain, not the caller, ended it [SD] ([ADR 0340](../adr/0340-a-caller-found-gone-while-the-node-drains-is-not-a-departure-and-each-listener-says-so.md)).
+- The `final` event of a request-stream tells the outcome alone: what the call produced was sent as `item` events. An item the revision cannot tell ends the stream with `final` and an `INTERNAL` outcome [SD] ([ADR 0338](../adr/0338-a-request-stream-over-sse-grants-an-item-back-to-the-responder-when-the-body-is-polled-past-it.md), [ADR 0339](../adr/0339-an-item-the-revision-cannot-tell-ends-the-stream-with-an-internal-final-and-cancels-the-call.md)).
 
 ## 24.6 JSON mapping
 
