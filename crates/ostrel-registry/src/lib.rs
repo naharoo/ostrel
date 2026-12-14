@@ -10,6 +10,7 @@ pub mod pipeline;
 pub mod schema_validation;
 pub mod semantic_rules;
 pub mod servability;
+pub mod structural_diff;
 #[cfg(test)]
 mod test_backend;
 
