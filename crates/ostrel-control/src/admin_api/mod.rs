@@ -5,6 +5,7 @@ mod audit_events;
 mod call_detail;
 mod calls;
 mod identity;
+mod ops;
 mod path;
 mod query;
 mod reads;
@@ -435,3 +436,7 @@ mod calls_test;
 #[cfg(test)]
 #[path = "call_detail_test.rs"]
 mod call_detail_test;
+
+#[cfg(test)]
+#[path = "ops_test.rs"]
+mod ops_test;
