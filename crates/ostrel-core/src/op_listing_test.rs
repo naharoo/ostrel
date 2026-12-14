@@ -14,10 +14,10 @@ fn page(after: Option<&str>, limit: u32) -> Page {
     }
 }
 
-async fn orders() -> (FakeBackend, ostrel_registry::latest_revisions::LatestRevisions) {
+async fn orders() -> (FakeBackend, LatestRevisions) {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
-    let latest = std::sync::Arc::into_inner(synced_revisions(&backend).await)
+    let latest = Arc::into_inner(synced_revisions(&backend).await)
         .expect("the test holds the only handle");
     (backend, latest)
 }
