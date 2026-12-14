@@ -1135,3 +1135,48 @@ async fn a_cancel_by_key_that_took_effect_is_never_told_as_a_failure_when_the_re
         json!(call_id.to_string())
     );
 }
+
+#[tokio::test]
+async fn a_drain_that_starts_during_a_wait_answers_the_status_at_once_and_cancels_nothing() {
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.look_up = looking_up(vec![Ok(running(CallState::Queued))], &log);
+    let rig = rig(&the_node(), calls, reading(telling(false)));
+    let sent = rig
+        .start(
+            Method::GET,
+            &call_path(CallId::generate()),
+            &[("prefer", "wait=5")],
+            b"",
+        )
+        .await;
+
+    rig.poll.asked(1).await;
+    rig.hold.asked(1).await;
+    rig.drain.start();
+    let response = sent.await.expect("the request is answered");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_of(response).await["state"], json!("QUEUED"));
+    assert_eq!(log.entries().len(), 1);
+}
+
+#[tokio::test]
+async fn a_wait_that_starts_on_a_draining_node_answers_the_status_at_once() {
+    let mut calls = unused_calls();
+    calls.look_up = looking_up(vec![Ok(running(CallState::Running))], &Log::default());
+    let rig = rig(&the_node(), calls, reading(telling(false)));
+    rig.drain.start();
+
+    let response = rig
+        .call(
+            Method::GET,
+            &call_path(CallId::generate()),
+            &[("prefer", "wait=5")],
+            b"",
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_of(response).await["state"], json!("RUNNING"));
+}

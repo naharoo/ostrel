@@ -669,3 +669,102 @@ async fn a_call_the_poll_refuses_as_the_wait_ran_out_is_answered_as_the_refusal_
         Some("REJECTED".to_owned())
     );
 }
+
+#[tokio::test]
+async fn a_drain_that_starts_while_a_request_waits_answers_202_with_its_location_and_cancels_nothing()
+ {
+    let admitted = admitted_call();
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.poll = polling(
+        vec![Ok(Waiting::Poll {
+            after: std::time::Duration::from_secs(1),
+        })],
+        &log,
+    );
+    let rig = rig(&node_admitting(admitted.clone()), calls, unreadable());
+    let sent = rig.start(Method::POST, CREATE, &[], b"{}").await;
+
+    rig.poll.asked(1).await;
+    rig.hold.asked(1).await;
+    rig.drain.start();
+    let response = sent.await.expect("the request is answered");
+
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        header(&response, "location"),
+        Some(format!("/v1/calls/{}", admitted.call_id))
+    );
+    assert_eq!(
+        header(&response, "ostrel-call-id"),
+        Some(admitted.call_id.to_string())
+    );
+    assert_eq!(
+        json_of(response).await,
+        json!({"callId": admitted.call_id.to_string()})
+    );
+    assert_eq!(
+        log.entries(),
+        vec![
+            format!("poll {}", admitted.call_id),
+            format!("poll {}", admitted.call_id),
+        ],
+        "the call is read once more as the drain ends the wait, and nothing is cancelled"
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_ended_as_the_drain_started_is_answered_with_its_result_and_not_202() {
+    let admitted = admitted_call();
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.poll = polling(
+        vec![
+            Ok(Waiting::Poll {
+                after: std::time::Duration::from_secs(1),
+            }),
+            Ok(Waiting::Answered(finished(OutcomeCode::Ok, b"abc"))),
+        ],
+        &log,
+    );
+    let rig = rig(
+        &node_admitting(admitted.clone()),
+        calls,
+        reading(telling(false)),
+    );
+    let sent = rig.start(Method::POST, CREATE, &[], b"{}").await;
+
+    rig.poll.asked(1).await;
+    rig.hold.asked(1).await;
+    rig.drain.start();
+    let response = sent.await.expect("the request is answered");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_of(response).await, json!({"told": 3}));
+}
+
+#[tokio::test]
+async fn a_call_the_poll_refuses_as_the_drain_starts_is_answered_as_the_refusal_says() {
+    let admitted = admitted_call();
+    let mut calls = unused_calls();
+    calls.poll = polling(
+        vec![
+            Ok(Waiting::Poll {
+                after: std::time::Duration::from_secs(1),
+            }),
+            Err(CallRefused::NotFound {
+                call_id: admitted.call_id,
+            }),
+        ],
+        &Log::default(),
+    );
+    let rig = rig(&node_admitting(admitted), calls, unreadable());
+    let sent = rig.start(Method::POST, CREATE, &[], b"{}").await;
+
+    rig.poll.asked(1).await;
+    rig.hold.asked(1).await;
+    rig.drain.start();
+    let response = sent.await.expect("the request is answered");
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
