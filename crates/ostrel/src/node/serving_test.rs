@@ -188,7 +188,9 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
 }
 
 /// What a request on a kept-alive HTTP/1.1 connection that arrives after the stop was asked meets: a request that
-/// is already on the wire while the one before it is still answered is held open by the slow handler.
+/// is already on the wire while the one before it is still answered is held open by the slow handler. The first
+/// answer is released once serving has taken the stop, which on this runtime's one thread is after it began its
+/// graceful shutdown, so the order does not depend on which task wakes first.
 #[tokio::test]
 async fn a_request_that_follows_one_in_flight_on_a_connection_when_the_stop_is_asked_never_reaches_the_router()
  {
@@ -219,14 +221,19 @@ async fn a_request_that_follows_one_in_flight_on_a_connection_when_the_stop_is_a
             }),
         );
     let (stop, stopped) = oneshot::channel::<()>();
+    let stop_seen = Arc::new(Notify::new());
     let serving = tokio::spawn(serving(
         listener,
         Connections::new(),
         &SystemClock,
         router,
         CONTROL_AND_OPS_STREAM_LIMIT,
-        async move {
-            let _asked = stopped.await;
+        {
+            let stop_seen = Arc::clone(&stop_seen);
+            async move {
+                let _asked = stopped.await;
+                stop_seen.notify_one();
+            }
         },
     ));
     let mut connection = TcpStream::connect(address).await.expect("the node accepts");
@@ -243,6 +250,9 @@ async fn a_request_that_follows_one_in_flight_on_a_connection_when_the_stop_is_a
         .expect("the second request is on the wire while the first is in flight");
 
     let _asked = stop.send(());
+    tokio::time::timeout(PATIENCE, stop_seen.notified())
+        .await
+        .expect("serving saw the stop and began its graceful shutdown");
     release.notify_one();
 
     let mut answers = String::new();
