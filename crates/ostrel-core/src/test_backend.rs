@@ -217,6 +217,7 @@ pub(crate) enum FailingMethod {
     Cancel,
     Call,
     Revision,
+    Revisions,
     BranchResults,
     Calls,
     ClaimExpired,
@@ -4160,8 +4161,21 @@ impl Backend for FakeBackend {
             }))
     }
 
-    async fn revisions(&self, _package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
-        self.refused("revisions")
+    async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
+        if failing(&mut self.state(), FailingMethod::Revisions) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        Ok(self
+            .state()
+            .contracts
+            .get(package)
+            .map(|(_, revisions)| {
+                revisions
+                    .iter()
+                    .map(|revision| revision.meta.clone())
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 
     async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {

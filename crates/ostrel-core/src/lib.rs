@@ -18,6 +18,7 @@ pub mod call_use_cases;
 pub mod caller_stream;
 pub mod cancellation;
 pub mod capabilities;
+pub mod contract_listing;
 pub mod dispatch;
 pub mod drain;
 pub mod jitter;
