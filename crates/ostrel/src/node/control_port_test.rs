@@ -96,7 +96,8 @@ mod audit_read {
     use std::num::NonZeroU32;
 
     use ostrel_core::audit::{
-        AuditAction, AuditActor, AuditClock, AuditEntry, AuditFilter, AuditOutcome, Cursor, Page,
+        AuditAction, AuditActor, AuditClock, AuditEntry, AuditFilter, AuditOutcome, AuditStorage,
+        Cursor, Page,
     };
     use ostrel_proto::identifiers::Ts;
 
@@ -124,16 +125,18 @@ mod audit_read {
             details: vec![("detail", "compatible".to_owned())],
             outcome: AuditOutcome::Accepted,
             trace_id: String::new(),
+            storage: AuditStorage::Always,
         }
     }
 
     fn clock() -> AuditClock {
-        Arc::new(|| Ts::try_from(AT).unwrap())
+        Arc::new(|| Some(Ts::try_from(AT).unwrap()))
     }
 
     fn stored() -> Arc<AuditLog> {
-        let backend: &'static dyn Backend =
-            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(Arc::new(
+            ostrel_backend::ManualClock::new(Ts::try_from(AT).unwrap()),
+        ))));
         Arc::new(AuditLog::stored_in(backend, clock()))
     }
 
@@ -141,8 +144,9 @@ mod audit_read {
     async fn the_read_lists_what_the_log_stored_newest_first_with_a_cursor_to_the_rest() {
         let log = stored();
         for target in ["acme.a.v1", "acme.b.v1", "acme.c.v1"] {
-            log.record(entry(target)).await;
+            log.record(entry(target));
         }
+        log.finish(std::future::pending()).await;
         let read = audit_read(Arc::clone(&log));
 
         let page = read((AuditFilter::default(), first(2))).await.unwrap();

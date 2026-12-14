@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::types::Retention;
 use ostrel_config::ClusterConfig;
-use ostrel_core::audit::{AuditAction, AuditActor, AuditEntry, AuditOutcome};
+use ostrel_core::audit::{AuditAction, AuditActor, AuditEntry, AuditOutcome, AuditStorage};
 use ostrel_proto::identifiers::NodeId;
 use sha2::{Digest as _, Sha256};
 
@@ -47,6 +47,7 @@ pub(super) fn node_started(version: &str, config: &ClusterConfig, node_id: NodeI
         ],
         outcome: AuditOutcome::Accepted,
         trace_id: String::new(),
+        storage: AuditStorage::Always,
     }
 }
 

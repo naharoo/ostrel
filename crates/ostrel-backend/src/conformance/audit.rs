@@ -499,11 +499,7 @@ pub async fn f371_an_audit_listing_examines_a_bounded_number_of_entries_and_hand
     let at = conformance_start();
     for number in 0..common {
         backend
-            .append_audit(event(
-                &format!("c{number}"),
-                "control.denied",
-                at,
-            ))
+            .append_audit(event(&format!("c{number}"), "control.denied", at))
             .await?;
     }
 

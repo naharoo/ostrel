@@ -229,7 +229,7 @@ async fn contract_endpoint(
     match operation {
         Operation::Check => match state.check.check(caller.principal, pipeline_request).await {
             Ok(report) => Json(ContractResponse::checked(&report)).into_response(),
-            Err(error) => failure(&state, &error, &caller.actor, &upload.package).await,
+            Err(error) => failure(&state, &error, &caller.actor, &upload.package),
         },
         Operation::Push => match state.push.push(caller.principal, pipeline_request).await {
             Ok(report) => {
@@ -240,15 +240,13 @@ async fn contract_endpoint(
                         &caller.actor,
                         &upload.package,
                         &details,
-                    )
-                    .await;
+                    );
                 } else {
-                    audit::record_push(&state.audit, &caller.actor, &upload.package, &details)
-                        .await;
+                    audit::record_push(&state.audit, &caller.actor, &upload.package, &details);
                 }
                 Json(ContractResponse::pushed(&report)).into_response()
             }
-            Err(error) => failure(&state, &error, &caller.actor, &upload.package).await,
+            Err(error) => failure(&state, &error, &caller.actor, &upload.package),
         },
     }
 }
@@ -276,7 +274,7 @@ async fn authorize(
     let reason = format!("the `{required}` role is required and the bearer token grants `{held}`");
     let detail =
         format!("{method} {path} needs the `{required}` role and the bearer token grants `{held}`");
-    audit::record_control_denied(&state.audit, &caller.actor, &detail).await;
+    audit::record_control_denied(&state.audit, &caller.actor, &detail);
     Err(forbidden(reason))
 }
 
@@ -290,7 +288,7 @@ async fn authenticate(
         Err(_unread) if state.auth.asks_no_token() => BearerToken::new(String::new()),
         Err(detail) => {
             let actor = Actor::unauthenticated(ip);
-            audit::record_control_denied(&state.audit, &actor, &detail).await;
+            audit::record_control_denied(&state.audit, &actor, &detail);
             return Err(unauthorized(detail));
         }
     };
@@ -299,18 +297,23 @@ async fn authenticate(
             actor: Actor {
                 subject: principal.subject.clone(),
                 ip,
+                verified: true,
             },
             principal,
         }),
         Err(error) => Err(match error {
             ControlAuthError::NoRole { subject } => {
-                let actor = Actor { subject, ip };
-                audit::record_control_denied(&state.audit, &actor, NO_ROLE_DETAIL).await;
+                let actor = Actor {
+                    subject,
+                    ip,
+                    verified: true,
+                };
+                audit::record_control_denied(&state.audit, &actor, NO_ROLE_DETAIL);
                 forbidden(NO_ROLE_DETAIL.to_owned())
             }
             ControlAuthError::Token(_) | ControlAuthError::MissingSubject => {
                 let actor = Actor::unauthenticated(ip);
-                audit::record_control_denied(&state.audit, &actor, &error.to_string()).await;
+                audit::record_control_denied(&state.audit, &actor, &error.to_string());
                 unauthorized(INVALID_TOKEN_DETAIL.to_owned())
             }
         }),
@@ -352,15 +355,10 @@ fn peer_address(request: &Request) -> Option<String> {
         .map(|ConnectInfo(peer)| peer.ip().to_string())
 }
 
-async fn failure(
-    state: &AdminApiState,
-    error: &PipelineError,
-    actor: &Actor,
-    package: &str,
-) -> Response {
+fn failure(state: &AdminApiState, error: &PipelineError, actor: &Actor, package: &str) -> Response {
     let failure = response::pipeline_failure(error, package);
     if failure.ownership_denied {
-        audit::record_ownership_denied(&state.audit, actor, package, &failure.detail).await;
+        audit::record_ownership_denied(&state.audit, actor, package, &failure.detail);
     }
     failure.problem.into_response()
 }

@@ -1,6 +1,9 @@
 //! The audit log: one record per action that needs one, written to the log and, when asked, to the Backend.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use ostrel_backend::Backend;
 pub use ostrel_backend::BackendError;
@@ -9,11 +12,13 @@ pub use ostrel_backend::types::{AuditFilter, Cursor, Page, Paged};
 use ostrel_proto::identifiers::Ts;
 use prost_types::value::Kind;
 use prost_types::{Struct, Value};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 use tracing::{error, info};
 use uuid::Uuid;
 
 /// The log target of every audit line, and of the line that says one was not stored.
-pub const AUDIT_TARGET: &str = "ostrel::audit";
+pub(crate) const AUDIT_TARGET: &str = "ostrel::audit";
 
 /// What was done, as the name an operator filters on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +31,7 @@ pub enum AuditAction {
 }
 
 impl AuditAction {
-    pub const fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::ContractPushed => "contract.pushed",
             Self::ContractPushedForced => "contract.pushed_forced",
@@ -45,7 +50,7 @@ pub enum AuditOutcome {
 }
 
 impl AuditOutcome {
-    pub const fn name(self) -> &'static str {
+    const fn name(self) -> &'static str {
         match self {
             Self::Accepted => "accepted",
             Self::Denied => "denied",
@@ -74,31 +79,107 @@ pub struct AuditEntry {
     pub outcome: AuditOutcome,
     /// The trace the request carried, or empty.
     pub trace_id: String,
+    pub storage: AuditStorage,
 }
 
-/// Backend time, as the node reads it; the root fills it from its `Clock`.
-pub type AuditClock = Arc<dyn Fn() -> Ts + Send + Sync>;
+/// Backend time, as the node reads it; the root fills it from its `Clock`. `None` when it cannot be read.
+pub type AuditClock = Arc<dyn Fn() -> Option<Ts> + Send + Sync>;
+
+/// How many records wait for the Backend at most; a record that finds the queue full is reported on the log.
+const QUEUE_CAPACITY: usize = 256;
+
+/// How often the Backend takes a record of a request nobody verified, from one peer address.
+pub const UNVERIFIED_PEER_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How many peer addresses the log remembers storing a record of; one more address is not stored, since an
+/// unverified peer must not be able to make the log grow.
+const PEERS_REMEMBERED: usize = 4_096;
+
+/// Whether the Backend is asked to hold a record every time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditStorage {
+    Always,
+    /// A request nobody verified: the Backend holds at most one record of a peer address per interval, and the
+    /// log line is written every time.
+    OncePerPeer,
+}
 
 /// Writes audit records to the log and, when `audit.store_in_backend` is on, to the Backend.
 ///
-/// The log line is written first and always. An append the Backend does not take is reported on the log and
-/// does not undo or refuse the action it records, which has happened by then; the line is then the only copy.
+/// The log line is written first, inline, always. The Backend append never makes a request wait: the record goes
+/// to a bounded queue that one task drains, and the node's drain awaits that task through [`AuditLog::finish`].
+/// A record the Backend does not take, the queue cannot hold or a stopping node leaves queued is reported on the
+/// log with its id and action, and refuses nothing: the action it records has happened by then, and the line is
+/// the only copy.
 pub struct AuditLog {
     backend: Option<&'static dyn Backend>,
+    queue: Option<StoreQueue>,
     now: AuditClock,
+    peers: Mutex<Peers>,
+}
+
+struct StoreQueue {
+    sender: Mutex<Option<mpsc::Sender<AuditEvent>>>,
+    worker: Mutex<Option<Worker>>,
+}
+
+struct Worker {
+    task: JoinHandle<()>,
+    give_up: oneshot::Sender<()>,
+}
+
+/// When the Backend last took a record of each peer address.
+#[derive(Default)]
+struct Peers {
+    stored_at: HashMap<String, Ts>,
+}
+
+impl Peers {
+    /// Whether the Backend may take a record of `ip` at `now`, noting it when it may.
+    fn admit(&mut self, ip: &str, now: Ts) -> bool {
+        let interval = i64::try_from(UNVERIFIED_PEER_INTERVAL.as_micros()).unwrap_or(i64::MAX);
+        let expired = |at: &Ts| at.unix_micros().saturating_add(interval) <= now.unix_micros();
+        if let Some(at) = self.stored_at.get(ip)
+            && !expired(at)
+        {
+            return false;
+        }
+        if self.stored_at.len() >= PEERS_REMEMBERED {
+            self.stored_at.retain(|_, at| !expired(at));
+        }
+        if self.stored_at.len() >= PEERS_REMEMBERED {
+            return false;
+        }
+        self.stored_at.insert(ip.to_owned(), now);
+        true
+    }
 }
 
 impl AuditLog {
     /// A log that writes its records to the log alone, dated by `now`.
     pub fn log_only(now: AuditClock) -> Self {
-        Self { backend: None, now }
+        Self {
+            backend: None,
+            queue: None,
+            now,
+            peers: Mutex::default(),
+        }
     }
 
-    /// A log that also appends its records to `backend`, dated by `now`.
+    /// A log that also appends its records to `backend`, dated by `now`. It starts the task that drains the
+    /// queue, so it is called inside the runtime that runs the node.
     pub fn stored_in(backend: &'static dyn Backend, now: AuditClock) -> Self {
+        let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
+        let (give_up, abandoned) = oneshot::channel();
+        let task = tokio::spawn(append_queued(backend, receiver, abandoned));
         Self {
             backend: Some(backend),
+            queue: Some(StoreQueue {
+                sender: Mutex::new(Some(sender)),
+                worker: Mutex::new(Some(Worker { task, give_up })),
+            }),
             now,
+            peers: Mutex::default(),
         }
     }
 
@@ -116,26 +197,130 @@ impl AuditLog {
         })
     }
 
-    pub async fn record(&self, entry: AuditEntry) {
+    pub fn record(&self, entry: AuditEntry) {
+        let storage = entry.storage;
+        let at = (self.now)();
         let event = event_of(
             entry,
             Uuid::now_v7().to_string(),
-            (self.now)().unix_micros(),
+            at.map_or(0, Ts::unix_micros),
         );
         log_line(&event);
-        let Some(backend) = self.backend else {
+        let Some(queue) = &self.queue else {
             return;
         };
-        if let Err(source) = backend.append_audit(event.clone()).await {
-            error!(
-                target: AUDIT_TARGET,
-                id = %event.id,
-                action = %event.action,
-                error = %source,
-                "the audit record was not stored in the Backend; its log line is its only copy"
-            );
+        let Some(at) = at else {
+            not_stored(&event, "the Backend's time could not be read");
+            return;
+        };
+        if storage == AuditStorage::OncePerPeer && !self.admits_peer(&event, at) {
+            return;
+        }
+        let sent = queue
+            .sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|sender| sender.try_send(event.clone()));
+        match sent {
+            Some(Ok(())) => {}
+            Some(Err(mpsc::error::TrySendError::Full(_))) => {
+                not_stored(
+                    &event,
+                    "the queue of records waiting for the Backend is full",
+                );
+            }
+            Some(Err(mpsc::error::TrySendError::Closed(_))) | None => {
+                not_stored(&event, "the node is stopping");
+            }
         }
     }
+
+    /// Stops taking records for the Backend, then waits until every record already taken is appended or `give_up`
+    /// completes, whichever comes first; the records that are then left, and the one being appended, are reported
+    /// on the log as not stored.
+    pub async fn finish(&self, give_up: impl Future<Output = ()>) {
+        let Some(queue) = &self.queue else {
+            return;
+        };
+        drop(
+            queue
+                .sender
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        );
+        let worker = queue
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(Worker {
+            mut task,
+            give_up: abandon,
+        }) = worker
+        else {
+            return;
+        };
+        tokio::select! {
+            _ = &mut task => {}
+            () = give_up => {
+                let _ = abandon.send(());
+                drop(task.await);
+            }
+        }
+    }
+
+    fn admits_peer(&self, event: &AuditEvent, at: Ts) -> bool {
+        let ip = event.actor.as_ref().map_or("", |actor| actor.ip.as_str());
+        self.peers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admit(ip, at)
+    }
+}
+
+async fn append_queued(
+    backend: &'static dyn Backend,
+    mut receiver: mpsc::Receiver<AuditEvent>,
+    mut abandoned: oneshot::Receiver<()>,
+) {
+    loop {
+        let event = tokio::select! {
+            biased;
+            _ = &mut abandoned => break,
+            next = receiver.recv() => match next {
+                Some(event) => event,
+                None => return,
+            },
+        };
+        tokio::select! {
+            biased;
+            _ = &mut abandoned => {
+                not_stored(&event, "the node stopped before the Backend answered");
+                break;
+            }
+            appended = backend.append_audit(event.clone()) => {
+                if let Err(source) = appended {
+                    not_stored(&event, &source.to_string());
+                }
+            }
+        }
+    }
+    receiver.close();
+    while let Ok(event) = receiver.try_recv() {
+        not_stored(&event, "the node stopped before the record was appended");
+    }
+}
+
+fn not_stored(event: &AuditEvent, why: &str) {
+    error!(
+        target: AUDIT_TARGET,
+        id = %event.id,
+        action = %event.action,
+        error = %why,
+        "the audit record was not stored in the Backend; its log line is its only copy"
+    );
 }
 
 /// Why the audit log could not be listed.
@@ -232,7 +417,7 @@ fn log_line(event: &AuditEvent) {
         .iter()
         .flat_map(|details| details.fields.iter())
         .map(|(name, value)| match &value.kind {
-            Some(Kind::StringValue(text)) => format!("{name}={text}"),
+            Some(Kind::StringValue(text)) => format!("{name}={}", escaped_detail(text)),
             _ => name.clone(),
         })
         .collect::<Vec<_>>()
@@ -241,16 +426,34 @@ fn log_line(event: &AuditEvent) {
         target: AUDIT_TARGET,
         id = %event.id,
         ts = event.at_unix_us,
-        surface = %actor.surface,
-        subject = %actor.subject,
-        client_id = %actor.client_id,
-        ip = %actor.ip,
+        surface = %printable(&actor.surface),
+        subject = %printable(&actor.subject),
+        client_id = %printable(&actor.client_id),
+        ip = %printable(&actor.ip),
         action = %event.action,
-        target = %event.target,
+        target = %printable(&event.target),
         outcome = %event.outcome,
-        trace_id = %event.trace_id,
+        trace_id = %printable(&event.trace_id),
         details = %details,
     );
+}
+
+/// `text` with each control character written as its escape, so a value cannot end its line in the text format.
+fn printable(text: &str) -> String {
+    text.chars()
+        .flat_map(|character| {
+            if character.is_control() {
+                character.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![character]
+            }
+        })
+        .collect()
+}
+
+/// A detail's value, printable and with `\` and `;` escaped, so that it cannot end its detail and start another.
+fn escaped_detail(text: &str) -> String {
+    printable(&text.replace('\\', "\\\\").replace(';', "\\;"))
 }
 
 #[cfg(test)]

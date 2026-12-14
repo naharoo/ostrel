@@ -7429,20 +7429,51 @@ async fn the_fake_refuses_to_end_a_call_that_is_not_a_stream() {
     }
 }
 
+fn audit_event(id: &str, action: &str, at_unix_us: i64) -> AuditEvent {
+    AuditEvent {
+        id: id.to_owned(),
+        action: action.to_owned(),
+        at_unix_us,
+        ..AuditEvent::default()
+    }
+}
+
 #[tokio::test]
 async fn the_fake_keeps_the_audit_events_appended_to_it_in_order() {
     let backend = FakeBackend::new(backend_clock());
-    let first = AuditEvent {
-        id: "a1".to_owned(),
-        ..AuditEvent::default()
-    };
-    let second = AuditEvent {
-        id: "a2".to_owned(),
-        ..AuditEvent::default()
-    };
+    let now = backend.now().await.unwrap().unix_micros();
+    let first = audit_event("a1", "x", now);
+    let second = audit_event("a2", "x", now);
 
     backend.append_audit(first.clone()).await.unwrap();
     backend.append_audit(second.clone()).await.unwrap();
 
     assert_eq!(backend.appended_audit(), vec![first, second]);
+}
+
+#[tokio::test]
+async fn the_fake_refuses_the_audit_events_both_adapters_refuse() {
+    let backend = FakeBackend::new(backend_clock());
+    let now = backend.now().await.unwrap().unix_micros();
+    let bound = i64::try_from(ostrel_backend::types::AUDIT_FUTURE_BOUND.as_micros()).unwrap();
+
+    for refused in [
+        audit_event("", "x", now),
+        audit_event("a", "", now),
+        audit_event("a", "x", -1),
+        audit_event("a", "x", now + bound + 1),
+    ] {
+        assert!(
+            matches!(
+                backend.append_audit(refused.clone()).await,
+                Err(BackendError::Invalid { .. })
+            ),
+            "{refused:?}"
+        );
+    }
+    backend
+        .append_audit(audit_event("a", "x", now + bound))
+        .await
+        .unwrap();
+    assert_eq!(backend.appended_audit().len(), 1);
 }

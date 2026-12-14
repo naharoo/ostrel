@@ -267,13 +267,11 @@ async fn starting(
     taken.lease(lease);
     lease.renew().await?;
     housekeeping::probe_once(backend, &readiness).await?;
-    audit
-        .record(node_started::node_started(
-            version::BINARY_VERSION,
-            &config,
-            node_id,
-        ))
-        .await;
+    audit.record(node_started::node_started(
+        version::BINARY_VERSION,
+        &config,
+        node_id,
+    ));
     unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();
@@ -600,6 +598,7 @@ async fn starting(
     tracing::info!(steps = ?taken_steps, "this node drained");
     ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
         .await;
+    audit.finish(tokio::time::sleep_until(ends_by)).await;
     Ok(Started::Ran)
 }
 
@@ -622,18 +621,13 @@ struct Loops<'a> {
     stops: StopNotices,
 }
 
-/// Hands the stops the Backend announces to this node to its Sessions, for a Backend that announces anything.
 /// The audit log of a node: its records go to the log, and to the Backend when `audit.store_in_backend` says.
 fn audit_log(
     config: &ClusterConfig,
     backend: &'static dyn Backend,
     clock: &'static NodeClock,
 ) -> AuditLog {
-    let now: AuditClock = Arc::new(move || {
-        clock
-            .backend_now()
-            .unwrap_or_else(|_out_of_range| clock.local_now())
-    });
+    let now: AuditClock = Arc::new(move || clock.backend_now().ok());
     if config.audit.store_in_backend {
         AuditLog::stored_in(backend, now)
     } else {
@@ -641,6 +635,7 @@ fn audit_log(
     }
 }
 
+/// Hands the stops the Backend announces to this node to its Sessions, for a Backend that announces anything.
 async fn follow_stop_notices(
     backend: &'static dyn Backend,
     clock: &'static NodeClock,

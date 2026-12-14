@@ -50,7 +50,7 @@ fn app(reads: AdminReads) -> Router {
         push,
         now: Arc::new(now),
         audit: Arc::new(AuditLog::log_only(Arc::new(|| {
-            Ts::try_from(1_800_000_000_000_000).unwrap()
+            Some(Ts::try_from(1_800_000_000_000_000).unwrap())
         }))),
         reads,
     })
@@ -428,7 +428,7 @@ fn open_app() -> Router {
         push,
         now: Arc::new(now),
         audit: Arc::new(AuditLog::log_only(Arc::new(|| {
-            Ts::try_from(1_800_000_000_000_000).unwrap()
+            Some(Ts::try_from(1_800_000_000_000_000).unwrap())
         }))),
         reads: AdminReads {
             audit: scripted_read(|| Ok(empty_page())).0,

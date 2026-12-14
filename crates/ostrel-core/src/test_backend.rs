@@ -4698,6 +4698,24 @@ impl Backend for FakeBackend {
     }
 
     async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        let bound = i64::try_from(ostrel_backend::types::AUDIT_FUTURE_BOUND.as_micros())
+            .unwrap_or(i64::MAX);
+        let refusal = if e.id.is_empty() {
+            Some("an audit event needs an id")
+        } else if e.action.is_empty() {
+            Some("an audit event needs an action")
+        } else if e.at_unix_us < 0 {
+            Some("an audit event is dated before the Unix epoch")
+        } else if e.at_unix_us > self.clock.now().unix_micros().saturating_add(bound) {
+            Some("an audit event is dated beyond the bound past the Backend's time")
+        } else {
+            None
+        };
+        if let Some(detail) = refusal {
+            return Err(BackendError::Invalid {
+                detail: detail.to_owned(),
+            });
+        }
         self.state().audit.push(e);
         Ok(())
     }
