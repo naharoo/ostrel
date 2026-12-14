@@ -27,6 +27,16 @@ pub struct RegisteredClient {
     client_secret: Option<ClientSecretHash>,
 }
 
+/// What a listing shows of a registered Client: who it is and the names of the ways it may authenticate, never
+/// a hash, key or any other secret of those ways.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientSummary {
+    pub id: String,
+    pub enabled: bool,
+    pub labels: BTreeMap<String, String>,
+    pub methods: Vec<ClientAuthMethod>,
+}
+
 /// A way a Client may authenticate at the token endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientAuthMethod {
@@ -115,6 +125,11 @@ impl ClientRegistry {
             clients.insert(client.id.clone(), client);
         }
         Ok(Self { clients })
+    }
+
+    /// The summary of every Client, by id.
+    pub fn summaries(&self) -> Vec<ClientSummary> {
+        self.clients.values().map(RegisteredClient::summary).collect()
     }
 
     pub fn get(&self, client_id: &str) -> Option<&RegisteredClient> {
@@ -244,6 +259,30 @@ impl RegisteredClient {
             labels: BTreeMap::new(),
             federation_entries: BTreeSet::new(),
             client_secret: None,
+        }
+    }
+
+    /// What a listing shows of this Client. Every field is named, so a field added to the Client does not
+    /// compile until it is shown or deliberately left out.
+    fn summary(&self) -> ClientSummary {
+        let Self {
+            id,
+            enabled,
+            labels,
+            federation_entries,
+            client_secret,
+        } = self;
+        let secret = client_secret
+            .as_ref()
+            .map(|_hash| ClientAuthMethod::ClientSecret);
+        let federated = federation_entries.iter().map(|entry| ClientAuthMethod::Federation {
+            entry: entry.clone(),
+        });
+        ClientSummary {
+            id: id.clone(),
+            enabled: *enabled,
+            labels: labels.clone(),
+            methods: secret.into_iter().chain(federated).collect(),
         }
     }
 
