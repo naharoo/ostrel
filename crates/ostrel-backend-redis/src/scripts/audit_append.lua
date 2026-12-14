@@ -5,9 +5,9 @@ if at > now + bound then
 end
 local cutoff = now - retention
 local stream = keys.audit()
--- An entry's id is the Backend's millisecond when it was appended, which is never before the millisecond of the
--- event it holds, so whatever is older than the cutoff's millisecond is past its retention.
-local oldest_kept_ms = math.floor(cutoff / 1000)
+-- An entry's id is the Backend's millisecond when it was appended, which is at most the future bound before the
+-- millisecond of the event it holds, so nothing older than that bound before the cutoff is past its retention.
+local oldest_kept_ms = math.floor((cutoff - bound) / 1000)
 if oldest_kept_ms > 0 then
   redis.call('XTRIM', stream, 'MINID', '~', digits(oldest_kept_ms))
 end

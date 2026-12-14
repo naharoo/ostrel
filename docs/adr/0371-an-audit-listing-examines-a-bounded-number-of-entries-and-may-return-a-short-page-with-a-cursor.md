@@ -1,6 +1,6 @@
 # 0371. An audit listing examines a bounded number of entries and may return a short page with a cursor
 
-- Status: Accepted
+- Status: Accepted. Amended by [0396](0396-the-two-audit-adapters-trim-to-the-future-bound-and-count-a-bounded-page-by-append-time.md)
 - Date: 2026-12-14
 - Relation: Amends [0355](0355-an-audit-listing-is-newest-appended-first-and-pages-by-a-position-cursor.md)
 

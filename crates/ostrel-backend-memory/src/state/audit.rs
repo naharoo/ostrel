@@ -37,6 +37,7 @@ const CURSOR_PREFIX: &str = "audit:";
 #[derive(Debug)]
 struct Stored {
     seq: u64,
+    appended_ms: i64,
     event: AuditEvent,
 }
 
@@ -87,7 +88,11 @@ impl AuditState {
         self.expire(now, usize::MAX);
         let seq = self.next_seq;
         self.next_seq += 1;
-        self.events.push_back(Stored { seq, event });
+        self.events.push_back(Stored {
+            seq,
+            appended_ms: now.unix_micros().div_euclid(1000),
+            event,
+        });
         Ok(())
     }
 
@@ -101,6 +106,7 @@ impl AuditState {
         let before = page.after.as_ref().map(parse_cursor).transpose()?;
         let limit = batch_size(page.limit);
         let wanted = limit.saturating_add(1);
+        let oldest_appended_ms = self.oldest_appended_ms(filter, now);
         let mut scanned = Vec::new();
         let mut matching = Vec::new();
         for stored in self
@@ -108,6 +114,7 @@ impl AuditState {
             .iter()
             .rev()
             .filter(|stored| before.is_none_or(|seq| stored.seq < seq))
+            .take_while(|stored| stored.appended_ms >= oldest_appended_ms)
             .take(AUDIT_SCAN_BUDGET)
         {
             scanned.push(stored);
@@ -133,6 +140,17 @@ impl AuditState {
                 .collect(),
             next,
         })
+    }
+
+    /// The millisecond before which no entry was appended that a listing could return: an event is dated at most
+    /// the future bound after the append that holds it, so an entry appended earlier than that before the
+    /// oldest time a listing accepts cannot match, and is not examined.
+    fn oldest_appended_ms(&self, filter: &AuditFilter, now: Ts) -> i64 {
+        let retention = i64::try_from(self.retention.as_micros()).unwrap_or(i64::MAX);
+        let bound = i64::try_from(AUDIT_FUTURE_BOUND.as_micros()).unwrap_or(i64::MAX);
+        let cutoff = now.unix_micros().saturating_sub(retention);
+        let since = filter.since.map_or(0, |since| since.unix_micros());
+        (cutoff.max(since).max(0) / 1000 - bound / 1000).max(0)
     }
 
     /// Deletes up to `batch` of the oldest events whose retention ended at `now`; how many.

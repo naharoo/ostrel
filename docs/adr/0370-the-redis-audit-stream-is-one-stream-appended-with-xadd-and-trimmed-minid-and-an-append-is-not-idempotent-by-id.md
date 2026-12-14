@@ -1,6 +1,6 @@
 # 0370. The Redis audit stream is one stream appended with XADD * and trimmed MINID ~, and an append is not idempotent by id
 
-- Status: Accepted
+- Status: Accepted. Amended by [0396](0396-the-two-audit-adapters-trim-to-the-future-bound-and-count-a-bounded-page-by-append-time.md)
 - Date: 2026-12-14
 - Relation: Amends [0355](0355-an-audit-listing-is-newest-appended-first-and-pages-by-a-position-cursor.md) and supersedes [0362](0362-the-audit-stream-follows-the-time-of-its-events-and-never-goes-back.md)
 
