@@ -201,6 +201,8 @@ pub(crate) enum FailingMethod {
     Subscribe,
     NodeHeartbeat,
     Members,
+    /// The listing of the live registrations fails as never sent.
+    Registrations,
     Register,
     /// The registration stays: the call fails as never sent.
     Deregister,
@@ -4235,6 +4237,9 @@ impl Backend for FakeBackend {
     }
 
     async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
+        if failing(&mut self.state(), FailingMethod::Registrations) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         let now = self.clock.now();
         let after = page.after.as_ref().map(|cursor| cursor.as_str().to_owned());
         let state = self.state();
