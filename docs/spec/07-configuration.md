@@ -67,7 +67,7 @@ listeners:                           # REQUIRED, ≥1 data listener
   - name: string                     # unique
     kind: grpc | http
     bind: "host:port"
-    tls: { cert_file: path, key_file: path }   # optional; omit when mesh/ingress terminates TLS; [SD] loaded at start and refused naming its key where unusable, ALPN h2 and http/1.1, no client certificate asked (ADR 0282)
+    tls: { cert_file: path, key_file: path }   # optional; omit when mesh/ingress terminates TLS; [SD] loaded at start and refused naming its key where unusable, ALPN h2 and http/1.1, no client certificate asked (ADR 0282); read again every 5 s on the node's clock, the new material serving the connections accepted after it and an unusable file leaving the old in use with a warning (ADR 0348)
     expose: [label]                  # visibility labels this listener serves; [SD] default ["internal"]
     require_client_auth: bool        # [SD] true; a listener that requires it needs the `auth.client` section (config check)
     accept_user_auth: bool           # [SD] true; off: a call that carries a user token is `REJECTED/UNAUTHENTICATED`, `detail_code: USER_AUTH_NOT_ACCEPTED`, before the token is verified; off together with `require_client_auth: false` is refused by config check at this key, since nothing could authenticate [SD]; on together with `require_client_auth: false` is refused at this key where `auth.user` names no issuer, since no user token could verify [SD]

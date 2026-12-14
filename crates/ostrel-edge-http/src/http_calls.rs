@@ -62,6 +62,8 @@ pub struct HttpWaits {
     pub hold: Wait,
     /// Between the comments that tell an event stream the node is still answering.
     pub keepalive: Wait,
+    /// Marks the open watch of a call an event stream follows, where the node announces its waits.
+    pub call_watch: Option<Wait>,
 }
 
 /// How long the call answers wait.

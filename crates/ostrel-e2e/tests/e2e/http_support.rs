@@ -369,6 +369,14 @@ impl Request {
     pub(crate) async fn send(self) -> Result<HttpAnswer, Box<dyn Error>> {
         HttpAnswer::of(self.builder.send().await?).await
     }
+
+    /// As [`Request::send`], for a body that may end without its terminator: what was read is the answer, and
+    /// the way the body ended is said by [`HttpAnswer::cut`].
+    pub(crate) async fn send_whatever_the_body_comes_to(
+        self,
+    ) -> Result<HttpAnswer, Box<dyn Error>> {
+        HttpAnswer::of_partial(self.builder.send().await?).await
+    }
 }
 
 /// What the listener answered, read whole.
@@ -377,14 +385,38 @@ pub(crate) struct HttpAnswer {
     pub(crate) status: u16,
     headers: header::HeaderMap,
     pub(crate) body: Vec<u8>,
+    /// How the body ended where it did not end whole.
+    pub(crate) cut: Option<String>,
 }
 
 impl HttpAnswer {
+    async fn of_partial(mut response: Response) -> Result<Self, Box<dyn Error>> {
+        let mut body = Vec::new();
+        let mut cut = None;
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                Ok(None) => break,
+                Err(error) => {
+                    cut = Some(format!("{error:?}"));
+                    break;
+                }
+            }
+        }
+        Ok(Self {
+            status: response.status().as_u16(),
+            headers: response.headers().clone(),
+            body,
+            cut,
+        })
+    }
+
     async fn of(response: Response) -> Result<Self, Box<dyn Error>> {
         Ok(Self {
             status: response.status().as_u16(),
             headers: response.headers().clone(),
             body: response.bytes().await?.to_vec(),
+            cut: None,
         })
     }
 

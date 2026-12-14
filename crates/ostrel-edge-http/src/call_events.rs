@@ -225,7 +225,7 @@ impl HttpCalls {
             claim: self.waits.poll.clone(),
             attachment_poll: self.waits.poll.clone(),
             stream_poll: self.waits.poll.clone(),
-            call_watch: None,
+            call_watch: self.waits.call_watch.clone(),
         }
     }
 }

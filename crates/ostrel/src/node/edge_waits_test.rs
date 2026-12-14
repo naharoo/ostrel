@@ -344,3 +344,14 @@ async fn a_node_that_announces_no_instances_names_none_of_the_waits_of_an_http_r
         assert_eq!(entries_of(&format!("{kind}:{id}")), Vec::new());
     }
 }
+
+#[tokio::test]
+async fn a_node_that_announces_instances_marks_the_open_watches_of_the_events_it_follows_and_one_that_does_not_marks_none()
+ {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+
+    assert!(http_waits_that(true, &local).await.call_watch.is_some());
+    assert!(http_waits_that(false, &local).await.call_watch.is_none());
+}

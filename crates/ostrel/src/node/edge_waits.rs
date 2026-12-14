@@ -39,6 +39,7 @@ pub(super) fn http_waits_on(clock: &'static NodeClock, announcing: bool) -> Http
         poll: of(HTTP_POLL_LABEL),
         hold: of(HTTP_HOLD_LABEL),
         keepalive: of(HTTP_KEEPALIVE_LABEL),
+        call_watch: announcing.then(|| of_instances(clock, CALL_WATCH_LABEL)),
     }
 }
 

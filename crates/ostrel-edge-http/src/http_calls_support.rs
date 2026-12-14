@@ -293,6 +293,7 @@ pub(crate) fn rig(node: &Node, calls: CallUseCases, telling: ReadTelling) -> Rig
             poll: poll.wait(),
             hold: hold.wait(),
             keepalive: keepalive.wait(),
+            call_watch: None,
         },
         HttpCallsSettings {
             max_sync_wait: MAX_SYNC_WAIT,
