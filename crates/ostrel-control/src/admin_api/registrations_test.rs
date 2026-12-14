@@ -58,7 +58,7 @@ fn nothing() -> Paged<RegistrationInfo> {
 
 fn listing(
     answer: impl Fn() -> Result<Paged<RegistrationInfo>, ReadError> + Send + Sync + 'static,
-) -> (axum::Router, Queries<RegistrationsQuery>) {
+) -> (Router, Queries<RegistrationsQuery>) {
     let (registrations, queries) = scripted_read(answer);
     (
         app_over(AdminReads {
