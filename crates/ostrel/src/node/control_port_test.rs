@@ -465,21 +465,98 @@ mod listeners_read {
 }
 
 mod clients_read {
-    use std::num::NonZeroU32;
+    use std::time::Duration;
+
+    use ostrel_auth::cel::{CelCompiler, CelLimits};
+    use ostrel_auth::client::{
+        AccessTokenSettings, AccessTokens, ClientAuth, ClientAuthMethod, ClientRegistry,
+        Federation, JwksRefreshPolicy, SigningKeySet,
+    };
+    use ostrel_config::SecretSource;
 
     use super::*;
 
+    fn page(limit: u32) -> Page {
+        Page {
+            after: None,
+            limit: std::num::NonZeroU32::new(limit).unwrap(),
+        }
+    }
+
     #[tokio::test]
     async fn a_node_with_no_client_auth_lists_no_client() {
-        let page = Page {
-            after: None,
-            limit: NonZeroU32::new(10).unwrap(),
+        let page = clients_read(None)(page(10)).await.unwrap();
+
+        assert!(page.items.is_empty());
+        assert_eq!(page.next, None);
+    }
+
+    fn auth_of_two_clients() -> Arc<ClientAuth> {
+        let config = ClusterConfig::from_yaml(
+            "cluster:\n  name: test-cluster\nbackend:\n  kind: memory\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 127.0.0.1:7700\nauth:\n  client:\n    issuer: https://ostrel.internal.acme.com\n    signing_keys_env: OSTREL_SIGNING_KEYS\n    clients:\n      - id: billing\n        labels: { team: payments }\n        methods:\n          client_secret:\n            hash: '$argon2id$v=19$m=65536,t=2,p=1$gZiV/M1gPc22ElAH/Jh1Hw$CWOrkoo7oJBQ/iyh7uJ0LO2aLEfrHwTWllSAxT0zRno'\n      - id: reports\n        enabled: false\n",
+        )
+        .unwrap();
+        let client = config.auth.client.unwrap();
+        let nothing = SecretSource {
+            env_var: &|_| None,
+            read_file: &|_| Err(std::io::Error::other("no secret files in these tests")),
         };
+        let registry = ClientRegistry::load(
+            &client,
+            |_| Ok(Vec::new()),
+            |_| Err(std::io::Error::other("no registry files in these tests")),
+            &nothing,
+        )
+        .unwrap();
+        let keys = SigningKeySet::from_json(
+            br#"{"keys":[{"kid":"sk-1","status":"active","jwk":{"kty":"EC","crv":"P-256","x":"ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4","y":"mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw","d":"vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc"}}]}"#,
+        )
+        .unwrap();
+        let settings = AccessTokenSettings::from_config(&client, "test-cluster").unwrap();
+        let cel = CelCompiler::new(
+            CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
+        );
+        let federation = Federation::new(
+            Vec::new(),
+            &cel,
+            JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
+        )
+        .unwrap();
+        Arc::new(ClientAuth::new(
+            registry,
+            AccessTokens::new(settings, keys),
+            federation,
+        ))
+    }
 
-        let listed = clients_read(None)(page).await.unwrap();
+    #[tokio::test]
+    async fn a_node_lists_the_clients_of_its_registry_by_id() {
+        let page = clients_read(Some(auth_of_two_clients()))(page(1))
+            .await
+            .unwrap();
 
-        assert_eq!(listed.items, Vec::new());
-        assert_eq!(listed.next, None);
+        let listed: Vec<_> = page
+            .items
+            .iter()
+            .map(|client| {
+                (
+                    client.id.as_str(),
+                    client.enabled,
+                    client.labels.get("team").map(String::as_str),
+                    client.methods.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            vec![(
+                "billing",
+                true,
+                Some("payments"),
+                vec![ClientAuthMethod::ClientSecret]
+            )]
+        );
+        assert!(page.next.is_some(), "the second client is on the next page");
     }
 }
 
