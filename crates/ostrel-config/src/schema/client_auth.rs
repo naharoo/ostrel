@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Deserializer};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::auth::default_clock_skew;
-use crate::secret::{SecretKeys, deserialize_checked};
+use crate::secret::{SecretKeys, deserialize_checked, serialize_secret};
 use crate::{CelExpression, ConfigDuration, ParseError, SecretRef, SecretReferenceError};
 
 /// The path of the token endpoint, under the issuer unless `auth.client.token_endpoint` is set.
@@ -109,7 +110,7 @@ impl TryFrom<ClientAuthKeys> for ClientAuthConfig {
 }
 
 /// A trusted external issuer of client assertions, mapped to a client id by CEL.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct FederationEntry {
     pub name: String,
@@ -132,7 +133,7 @@ pub struct FederationEntry {
 }
 
 /// One Client of the client registry.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientEntry {
     pub id: String,
@@ -149,7 +150,7 @@ const fn enabled() -> bool {
 }
 
 /// How a Client may authenticate at the token endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClientMethods {
     /// Names of federation entries.
@@ -206,7 +207,7 @@ impl TryFrom<ClientSecretKeys> for ClientSecretMethod {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrivateKeyJwtMethod {
     pub jwks_uri: String,
@@ -226,6 +227,49 @@ impl<'de> Deserialize<'de> for ClientAuthConfig {
 impl<'de> Deserialize<'de> for ClientSecretMethod {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserialize_checked::<D, ClientSecretKeys, Self>(deserializer)
+    }
+}
+
+impl Serialize for ClientAuthConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            issuer,
+            token_endpoint,
+            audience,
+            token_ttl,
+            token_rate_per_second,
+            token_burst,
+            signing_keys,
+            federation,
+            clients,
+            clients_files,
+        } = self;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("issuer", issuer)?;
+        map.serialize_entry("token_endpoint", token_endpoint)?;
+        map.serialize_entry("audience", audience)?;
+        map.serialize_entry("token_ttl", token_ttl)?;
+        map.serialize_entry("token_rate_per_second", token_rate_per_second)?;
+        map.serialize_entry("token_burst", token_burst)?;
+        serialize_secret(&mut map, "signing_keys", signing_keys)?;
+        map.serialize_entry("federation", federation)?;
+        map.serialize_entry("clients", clients)?;
+        map.serialize_entry("clients_files", clients_files)?;
+        map.end()
+    }
+}
+
+impl Serialize for ClientSecretMethod {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self { hash } = self;
+        let mut map = serializer.serialize_map(None)?;
+        match hash {
+            ClientSecretHash::Inline(hash) => map.serialize_entry("hash", hash)?,
+            ClientSecretHash::Reference(reference) => {
+                serialize_secret(&mut map, "hash", reference)?;
+            }
+        }
+        map.end()
     }
 }
 

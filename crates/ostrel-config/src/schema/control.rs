@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Deserializer};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::secret::{SecretKeys, deserialize_checked};
+use crate::secret::{SecretKeys, deserialize_checked, serialize_optional_secret};
 use crate::{ConfigDuration, HostPort, SecretRef, SecretReferenceError};
 
 /// `control`: the control port serving the Admin API, UI and MCP endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ControlConfig {
     pub bind: HostPort,
@@ -30,14 +31,14 @@ impl Default for ControlConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiConfig {
     /// Off by default: a node serves no UI yet, and an enabled UI makes `control.public_url` required.
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpConfig {
     pub enabled: bool,
@@ -106,6 +107,16 @@ impl TryFrom<ControlSessionKeys> for ControlSessionConfig {
 impl<'de> Deserialize<'de> for ControlSessionConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserialize_checked::<D, ControlSessionKeys, Self>(deserializer)
+    }
+}
+
+impl Serialize for ControlSessionConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self { cookie_key, ttl } = self;
+        let mut map = serializer.serialize_map(None)?;
+        serialize_optional_secret(&mut map, "cookie_key", cookie_key.as_ref())?;
+        map.serialize_entry("ttl", ttl)?;
+        map.end()
     }
 }
 

@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Deserializer};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::secret::{SecretKeys, deserialize_checked};
+use crate::secret::{SecretKeys, deserialize_checked, serialize_optional_secret};
 use crate::{SecretRef, SecretReferenceError};
 
 /// `observability`.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ObservabilityConfig {
     /// Absent means no OTLP export.
@@ -73,7 +74,7 @@ impl TryFrom<OtlpKeys> for OtlpConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetricsConfig {
     pub exemplars: bool,
@@ -89,7 +90,7 @@ impl Default for MetricsConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LogsConfig {
     pub include_tenant: bool,
@@ -106,6 +107,23 @@ impl Default for LogsConfig {
 impl<'de> Deserialize<'de> for OtlpConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserialize_checked::<D, OtlpKeys, Self>(deserializer)
+    }
+}
+
+impl Serialize for OtlpConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            endpoint,
+            protocol,
+            headers,
+            sample_ratio,
+        } = self;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("endpoint", endpoint)?;
+        map.serialize_entry("protocol", protocol)?;
+        serialize_optional_secret(&mut map, "headers", headers.as_ref())?;
+        map.serialize_entry("sample_ratio", sample_ratio)?;
+        map.end()
     }
 }
 

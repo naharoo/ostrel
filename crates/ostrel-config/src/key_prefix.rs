@@ -55,6 +55,12 @@ impl<'de> Deserialize<'de> for KeyPrefix {
     }
 }
 
+impl serde::Serialize for KeyPrefix {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 #[cfg(test)]
 #[path = "key_prefix_test.rs"]
 mod key_prefix_test;

@@ -2,14 +2,15 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Deserializer};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::client_auth::ClientAuthConfig;
-use crate::secret::{SecretKeys, deserialize_checked};
+use crate::secret::{SecretKeys, deserialize_checked, serialize_optional_secret};
 use crate::{CelExpression, ConfigDuration, SecretRef, SecretReferenceError};
 
 /// `auth`. Absent Client, User or Control auth sections leave that surface unconfigured.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthConfig {
     pub client: Option<ClientAuthConfig>,
@@ -20,7 +21,7 @@ pub struct AuthConfig {
 }
 
 /// `auth.authz`: rules for ops whose contract defines none.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuthzDefaults {
     pub default_call: CelExpression,
@@ -52,7 +53,7 @@ impl AuthzDefaults {
 }
 
 /// `auth.cel`: limits on every CEL expression.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CelLimitsConfig {
     pub max_expression_length: u32,
@@ -72,7 +73,7 @@ impl Default for CelLimitsConfig {
 }
 
 /// `auth.user`: external OIDC issuers of on-behalf-of user tokens.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UserAuthConfig {
     pub issuers: Vec<TokenIssuer>,
@@ -80,7 +81,7 @@ pub struct UserAuthConfig {
 }
 
 /// An external token issuer whose claims are mapped to Attributes; used by User and Control auth.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenIssuer {
     pub name: String,
@@ -130,7 +131,7 @@ config_enum! {
 }
 
 /// `auth.user.jwks`: key-set fetching for user token issuers.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct JwksConfig {
     pub refresh_interval: ConfigDuration,
@@ -150,7 +151,7 @@ impl Default for JwksConfig {
 }
 
 /// `auth.control`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ControlAuthConfig {
     pub issuers: Vec<TokenIssuer>,
@@ -160,7 +161,7 @@ pub struct ControlAuthConfig {
 }
 
 /// CEL bool expressions over `control`; an absent role is held by nobody.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ControlRoles {
     pub viewer: Option<CelExpression>,
@@ -224,7 +225,7 @@ impl TryFrom<ControlUiLoginKeys> for ControlUiLogin {
 }
 
 /// `auth.control.cli`: the CLI's public OIDC client.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlCliLogin {
     /// Name of a Control auth issuer.
@@ -235,6 +236,25 @@ pub struct ControlCliLogin {
 impl<'de> Deserialize<'de> for ControlUiLogin {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserialize_checked::<D, ControlUiLoginKeys, Self>(deserializer)
+    }
+}
+
+impl Serialize for ControlUiLogin {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            issuer,
+            client_id,
+            client_secret,
+            scopes,
+            redirect_path,
+        } = self;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("issuer", issuer)?;
+        map.serialize_entry("client_id", client_id)?;
+        serialize_optional_secret(&mut map, "client_secret", client_secret.as_ref())?;
+        map.serialize_entry("scopes", scopes)?;
+        map.serialize_entry("redirect_path", redirect_path)?;
+        map.end()
     }
 }
 

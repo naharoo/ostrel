@@ -1,9 +1,9 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{ConfigDuration, HostPort};
 
 /// `node`: graceful drain of one node.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NodeConfig {
     pub drain_timeout: ConfigDuration,
@@ -25,7 +25,7 @@ impl Default for NodeConfig {
 }
 
 /// `ops`: the probes and metrics port.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OpsConfig {
     pub bind: HostPort,
@@ -40,7 +40,7 @@ impl Default for OpsConfig {
 }
 
 /// `housekeeping`: reapers, sweepers, polling and watchdog timings.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HousekeepingConfig {
     pub reaper_interval: ConfigDuration,
