@@ -1,6 +1,6 @@
 # 0361. The node runs the Audit and Streams sweeps and leaves the Revisions sweep to its own stage
 
-- Status: Accepted
+- Status: Accepted; Amended by [0412](0412-the-node-runs-the-revisions-sweep-beside-the-others-and-a-call-whose-revision-is-gone-is-not-validated-by-the-latest.md)
 - Date: 2026-12-14
 
 ## Context

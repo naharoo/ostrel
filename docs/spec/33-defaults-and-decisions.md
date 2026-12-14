@@ -19,7 +19,8 @@
 - Redeliveries wait in the backend until the call deadline.
 - Broadcast calls never return a bare `DEADLINE_EXCEEDED`; the deadline decides `OK`/`INCOMPLETE`; `decided_outcome` makes the call "finished" for cancel/attach/dedup before cleanup ends.
 - ALO `PREFERRED` waits use the unassigned queue restricted to the preferred groups.
-- Revision fallback to the latest revision of the same contract if a snapshotted revision was pruned.
+- Revision fallback to the latest revision of the same contract if a snapshotted revision was pruned (not built; `DEFERRED.md`).
+- Revision retention ([§9.3](09-registry.md), [§19](19-backend-abstraction.md)): a revision stopped being the latest at the push time of the next, is swept at or after the summed bound, the adapters are given the count and the bound at construction, a sweep never moves the contracts sequence (ADRs 0408 to 0411).
 - `admit` / `claim_invocations` idempotent by `call_id` / `claim_id`; `UNAVAILABLE` only when the backend provably did not execute admission, otherwise `INTERNAL/BACKEND_AMBIGUOUS`.
 - Group concurrency tracked per attempt (sorted set scored by lease expiry); limits resolved per group from a map in the PolicySnapshot.
 - Registrations cover ops of exactly one contract.
