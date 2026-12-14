@@ -327,6 +327,7 @@ pub(crate) fn scripted_write<Q: Clone + Send + 'static, T: Send + 'static>(
 pub(crate) fn unreachable_writes() -> AdminWrites {
     AdminWrites {
         cancel: unreachable_write(),
+        cancel_matching: unreachable_write(),
     }
 }
 

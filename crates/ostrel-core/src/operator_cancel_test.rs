@@ -1,11 +1,13 @@
+use std::time::Duration;
+
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{CallSelector, CancelRequest};
-use ostrel_proto::identifiers::CallId;
+use ostrel_backend::types::{CallFilter, CallSelector, CallState, CancelRequest, StateFilter};
+use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeCall};
-use crate::test_support::{CALLING_CLIENT, CallFixture, CallSettings};
+use crate::test_support::{CALLING_CLIENT, CREATE, CallFixture, CallSettings};
 
 const OPERATOR: &str = "olga";
 const MAINTENANCE: &str = "the orders contract is being replaced";
@@ -148,4 +150,206 @@ async fn a_backend_that_did_not_take_the_cancel_fails_it() {
         fixture.backend.state_of(&fixture.call_id),
         Some(ostrel_backend::types::CallState::Admitted)
     );
+}
+
+mod bulk {
+    use super::*;
+
+    const OTHER: &str = "acme.orders.v1.Orders/Other";
+    const YIELDS_BEFORE_GIVING_UP: u32 = 10_000;
+
+    fn of_op(text: &str) -> CallFilter {
+        CallFilter {
+            op: Some(text.parse::<OpId>().unwrap()),
+            ..CallFilter::default()
+        }
+    }
+
+    async fn cancel_matching(fixture: &CallFixture, filter: CallFilter) -> BulkCancel {
+        OperatorCancels::new(&fixture.backend)
+            .cancel_matching(filter, OPERATOR, &reason())
+            .await
+    }
+
+    #[tokio::test]
+    async fn the_calls_the_filter_matches_are_cancelled_and_counted_and_no_other() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        let second = fixture.admit_call_of(CREATE).await;
+        let other = fixture.admit_call_of(OTHER).await;
+
+        let done = cancel_matching(&fixture, of_op(CREATE)).await;
+
+        assert_eq!(done.cancelled, 2);
+        assert!(done.failure.is_none(), "{:?}", done.failure);
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Completed)
+        );
+        assert_eq!(fixture.backend.state_of(&second), Some(CallState::Completed));
+        assert_eq!(fixture.backend.state_of(&other), Some(CallState::Admitted));
+    }
+
+    #[tokio::test]
+    async fn the_listing_asks_for_the_calls_still_in_progress_unless_the_filter_names_a_state() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        fixture.backend.take_calls();
+
+        cancel_matching(&fixture, of_op(CREATE)).await;
+        let asked = fixture.backend.take_calls();
+
+        assert!(
+            asked.contains(&FakeCall::Calls(CallFilter {
+                state: Some(StateFilter::NonTerminal),
+                ..of_op(CREATE)
+            })),
+            "{asked:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_the_operator_already_cancelled_and_is_stopping_is_looked_at_and_not_counted() {
+        let fixture = CallFixture::running(CallSettings::default()).await;
+        cancel(&fixture).await.expect("the first cancel stops the attempt");
+
+        let done = cancel_matching(&fixture, of_op(CREATE)).await;
+
+        assert_eq!(done.cancelled, 0, "this cancel made nothing new");
+        assert!(done.failure.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_finished_call_the_filter_names_is_looked_at_and_not_counted() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        cancel(&fixture).await.expect("the first cancel ends the call");
+        let filter = CallFilter {
+            state: Some(StateFilter::Is(CallState::Completed)),
+            ..of_op(CREATE)
+        };
+
+        let done = cancel_matching(&fixture, filter).await;
+
+        assert_eq!(done.cancelled, 0, "one call was matched and none was cancelled");
+        assert!(done.failure.is_none());
+    }
+
+    #[tokio::test]
+    async fn every_page_of_the_listing_is_cancelled() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        let mut ids = vec![fixture.call_id];
+        for _ in 0..204 {
+            ids.push(fixture.admit_call_of(CREATE).await);
+        }
+
+        let done = cancel_matching(&fixture, of_op(CREATE)).await;
+
+        assert_eq!(done.cancelled, 205);
+        let completed = ids
+            .iter()
+            .filter(|id| fixture.backend.state_of(id) == Some(CallState::Completed))
+            .count();
+        assert_eq!(completed, 205);
+    }
+
+    #[tokio::test]
+    async fn a_call_admitted_while_the_bulk_runs_is_not_cancelled() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        fixture.backend.take_calls();
+        fixture.backend.hold_calls();
+        let mut bulk = std::pin::pin!(cancel_matching(&fixture, of_op(CREATE)));
+        let mut listing = false;
+        for _ in 0..YIELDS_BEFORE_GIVING_UP {
+            if listing {
+                break;
+            }
+            tokio::select! {
+                biased;
+                _ = &mut bulk => panic!("the bulk finished while its listing is held"),
+                () = tokio::task::yield_now() => {
+                    listing = fixture
+                        .backend
+                        .take_calls()
+                        .iter()
+                        .any(|call| matches!(call, FakeCall::Calls(_)));
+                }
+            }
+        }
+        assert!(listing, "the bulk asked for its listing");
+        fixture
+            .clock
+            .advance(Duration::from_secs(1))
+            .expect("the clock moves");
+        let later = fixture.admit_call_of(CREATE).await;
+        fixture.backend.release_calls();
+
+        let done = bulk.await;
+
+        assert_eq!(done.cancelled, 1);
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Completed)
+        );
+        assert_eq!(fixture.backend.state_of(&later), Some(CallState::Admitted));
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_fails_midway_stops_the_bulk_and_says_how_many_it_had_cancelled() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        fixture.admit_call_of(CREATE).await;
+        fixture.admit_call_of(CREATE).await;
+        fixture.backend.fail_after(FailingMethod::Cancel, 1, 1);
+
+        let done = cancel_matching(&fixture, of_op(CREATE)).await;
+
+        assert_eq!(done.cancelled, 1);
+        assert!(
+            matches!(done.failure, Some(BackendError::NotExecuted { .. })),
+            "{:?}",
+            done.failure
+        );
+        let cancels = fixture
+            .backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Cancel { .. }))
+            .count();
+        assert_eq!(cancels, 2, "the bulk stops at the cancel that failed");
+    }
+
+    #[tokio::test]
+    async fn a_listing_the_backend_did_not_answer_cancels_nothing_and_says_so() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        fixture.backend.fail(FailingMethod::Calls, 1);
+
+        let done = cancel_matching(&fixture, of_op(CREATE)).await;
+
+        assert_eq!(done.cancelled, 0);
+        assert!(
+            matches!(done.failure, Some(BackendError::NotExecuted { .. })),
+            "{:?}",
+            done.failure
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Admitted)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_backend_whose_time_cannot_be_read_cancels_nothing_and_says_so() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        fixture.backend.fail(FailingMethod::Now, 1);
+
+        let done = cancel_matching(&fixture, of_op(CREATE)).await;
+
+        assert_eq!(done.cancelled, 0);
+        assert!(
+            matches!(done.failure, Some(BackendError::NotExecuted { .. })),
+            "{:?}",
+            done.failure
+        );
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Admitted)
+        );
+    }
 }
