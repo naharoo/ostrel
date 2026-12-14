@@ -56,19 +56,44 @@ pub fn contract_endpoints(parts: ContractParts) -> (ContractCheck, ContractPush)
     )
 }
 
-/// What a read the Backend failed is reported as: a cursor it refuses as the caller's mistake, a Backend that did
-/// not answer as unavailable, and anything else as a failure whose cause stays in the node.
+/// What a read of one record the Backend failed is reported as: a request it refuses as the caller's mistake, a
+/// Backend that did not answer as unavailable, and anything else as a failure whose cause is logged here and
+/// not told.
 fn read_failure(error: &BackendError, what: &str) -> ReadError {
     match error {
         BackendError::Invalid { .. } => {
-            ReadError::Invalid("the cursor was not issued by this listing".to_owned())
+            ReadError::Invalid(format!("the Backend refused to read {what}"))
         }
         BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. } => {
             ReadError::Unavailable("the Backend did not answer".to_owned())
         }
         BackendError::Conflict { .. } | BackendError::Internal { .. } => {
+            tracing::error!(read = what, error = %with_sources(error), "an Admin API read failed");
             ReadError::Internal(format!("{what} could not be read"))
         }
+    }
+}
+
+/// The text of an error and of every error under it, which is where a Backend failure keeps its cause.
+fn with_sources(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+/// What a listing the Backend failed is reported as: as a read of one record, except that a request the Backend
+/// refuses is a cursor it did not issue.
+fn listing_failure(error: &BackendError, what: &str) -> ReadError {
+    match error {
+        BackendError::Invalid { .. } => {
+            ReadError::Invalid("the cursor was not issued by this listing".to_owned())
+        }
+        other => read_failure(other, what),
     }
 }
 
@@ -84,7 +109,7 @@ fn audit_read(
                     "audit records are not stored in the Backend; set `audit.store_in_backend`"
                         .to_owned(),
                 ),
-                AuditListError::Backend(error) => read_failure(&error, "the audit log"),
+                AuditListError::Backend(error) => listing_failure(&error, "the audit log"),
             })
         })
     }
@@ -99,7 +124,7 @@ fn calls_read(
             backend
                 .calls(filter, page)
                 .await
-                .map_err(|error| read_failure(&error, "the calls"))
+                .map_err(|error| listing_failure(&error, "the calls"))
         })
     }
 }
@@ -137,7 +162,7 @@ fn ops_read(
         Box::pin(async move {
             list_ops(latest, backend, &page)
                 .await
-                .map_err(|error| read_failure(&error, "the ops"))
+                .map_err(|error| listing_failure(&error, "the ops"))
         })
     }
 }
@@ -165,7 +190,7 @@ fn registrations_read(
             backend
                 .registrations(filter, page)
                 .await
-                .map_err(|error| read_failure(&error, "the registrations"))
+                .map_err(|error| listing_failure(&error, "the registrations"))
         })
     }
 }
@@ -180,7 +205,7 @@ fn nodes_read(
                 .nodes()
                 .await
                 .map(|nodes| page_by_key(nodes, |node| node.node_id.to_string(), &page))
-                .map_err(|error| read_failure(&error, "the nodes"))
+                .map_err(|error| listing_failure(&error, "the nodes"))
         })
     }
 }
@@ -265,7 +290,7 @@ fn revisions_read(
                         page_by_key(metas, |meta| format!("{:010}", meta.revision.get()), &page)
                     })
                 })
-                .map_err(|error| read_failure(&error, "the revisions"))
+                .map_err(|error| listing_failure(&error, "the revisions"))
         })
     }
 }
@@ -308,9 +333,12 @@ fn diff_read(
 fn diff_failure(error: &DiffError) -> ReadError {
     match error {
         DiffError::Backend(error) => read_failure(error, "the revisions"),
-        DiffError::Unreadable { revision, .. } => ReadError::Conflict(format!(
-            "revision {revision} does not read under this node's config, so it cannot be compared"
-        )),
+        DiffError::Unreadable { revision, cause } => {
+            tracing::error!(read = "the revisions", %revision, error = %cause, "an Admin API read failed");
+            ReadError::Conflict(format!(
+                "revision {revision} does not read under this node's config, so it cannot be compared"
+            ))
+        }
     }
 }
 

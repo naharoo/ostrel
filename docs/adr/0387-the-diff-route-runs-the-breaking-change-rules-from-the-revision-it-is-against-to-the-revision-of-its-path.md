@@ -1,6 +1,6 @@
 # 0387. The diff route runs the breaking-change rules from the revision it is against to the revision of its path
 
-- Status: Accepted. Amended by [0398](0398-the-diff-treats-every-op-of-the-revision-it-is-against-as-in-use.md)
+- Status: Accepted. Amended by [0398](0398-the-diff-treats-every-op-of-the-revision-it-is-against-as-in-use.md), [0399](0399-a-read-that-fails-internally-logs-its-cause-and-an-uncomparable-revision-is-a-conflict.md)
 - Date: 2026-12-14
 
 ## Context

@@ -594,7 +594,7 @@ mod read_failure {
         };
 
         assert_eq!(
-            read_failure(&error, "the calls"),
+            listing_failure(&error, "the calls"),
             ReadError::Invalid("the cursor was not issued by this listing".to_owned())
         );
     }
