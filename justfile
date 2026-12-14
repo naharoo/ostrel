@@ -48,6 +48,7 @@ demo:
     cargo run --package ostrel-e2e --example m2_demo --locked
     cargo run --package ostrel-e2e --example m3_demo --locked
     cargo run --package ostrel-e2e --example m4_demo --locked
+    cargo run --package ostrel-e2e --example m5_demo --locked
 
 # API docs, rustdoc warnings denied
 doc:
