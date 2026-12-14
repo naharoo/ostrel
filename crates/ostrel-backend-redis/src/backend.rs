@@ -440,7 +440,7 @@ impl Backend for RedisBackend {
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
-        let Some(sweeping) = Sweeping::new(kind, batch, &self.keys, self.retention.audit)? else {
+        let Some(sweeping) = Sweeping::new(kind, batch, &self.keys, &self.retention)? else {
             return Ok(0);
         };
         sweeping.swept(self.run(sweeping.script(), sweeping.args()).await?)

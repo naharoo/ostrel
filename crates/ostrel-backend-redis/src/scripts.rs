@@ -57,11 +57,12 @@ pub(crate) enum ScriptName {
     AppendAudit,
     Audit,
     SweepAudit,
+    SweepRevisions,
 }
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 45] = [
+    pub(crate) const ALL: [Self; 46] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -107,6 +108,7 @@ impl ScriptName {
         Self::AppendAudit,
         Self::Audit,
         Self::SweepAudit,
+        Self::SweepRevisions,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -146,6 +148,7 @@ impl ScriptName {
             Self::AppendAudit => "append_audit",
             Self::Audit => "audit",
             Self::SweepAudit => "sweep_audit",
+            Self::SweepRevisions => "sweep_revisions",
             Self::Calls => "calls",
             Self::SweepDedup => "sweep_dedup",
             Self::SweepQuotas => "sweep_quotas",
@@ -196,6 +199,7 @@ impl ScriptName {
             Self::AppendAudit => include_str!("scripts/audit_append.lua"),
             Self::Audit => include_str!("scripts/audit.lua"),
             Self::SweepAudit => include_str!("scripts/sweep_audit.lua"),
+            Self::SweepRevisions => include_str!("scripts/sweep_revisions.lua"),
             Self::Calls => include_str!("scripts/calls.lua"),
             Self::SweepDedup => include_str!("scripts/sweep_dedup.lua"),
             Self::SweepQuotas => include_str!("scripts/sweep_quotas.lua"),

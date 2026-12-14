@@ -9,7 +9,7 @@ use ostrel_backend::types::{
     Page, Paged, ResolveReason, ResolveTarget, StateFilter, StreamDirection, StreamItem, StreamRef,
     Transition,
 };
-use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
+use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use redis::AsyncCommands;
@@ -1644,7 +1644,7 @@ async fn claim_drops_an_invocation_whose_call_has_moved_on() {
 async fn the_deadline_of_a_queued_call_deletes_its_invocation_and_moves_it_to_the_completed_calls()
 {
     let redis = TestRedis::start().await;
-    let clock = Arc::new(ostrel_backend::ManualClock::new(
+    let clock = Arc::new(ManualClock::new(
         Ts::try_from(5_000_000).unwrap(),
     ));
     let backend = RedisBackend::connect_with_clock(redis.settings(PREFIX), Arc::clone(&clock))
@@ -3595,4 +3595,47 @@ async fn a_read_trims_the_entries_before_its_seq_and_the_last_entry_stays_a_dupl
         backend.append(&up(&call), item(4, "other")).await.unwrap(),
         AppendResult::SeqConflict
     );
+}
+
+#[tokio::test]
+async fn a_revision_sweep_leaves_the_latest_revision_where_one_revision_is_retained_whatever_the_age()
+ {
+    let redis = TestRedis::start().await;
+    let clock = Arc::new(ManualClock::new(Ts::try_from(1_000_000).unwrap()));
+    let backend = RedisBackend::connect_with_clock(
+        redis.settings(PREFIX).with_retention(Retention {
+            revisions: NonZeroU32::MIN,
+            revision_age: Duration::ZERO,
+            ..Retention::default()
+        }),
+        Arc::clone(&clock),
+    )
+    .await
+    .unwrap();
+    let orders: ContractPackage = "acme.orders.v1".parse().unwrap();
+    for (expect, digit) in [(0_u64, "1"), (1, "2"), (2, "3")] {
+        let write = RevisionWrite {
+            package: orders.clone(),
+            content_hash: format!("sha256:{digit:0>64}").parse().unwrap(),
+            descriptor_set: Bytes::from_static(b"x"),
+            pushed_by: "admin".to_owned(),
+            forced: false,
+            change_summary: String::new(),
+        };
+        backend
+            .put_revision(write, Seq::from(expect))
+            .await
+            .unwrap();
+        clock.advance(Duration::from_micros(10)).unwrap();
+    }
+
+    assert_eq!(backend.sweep(SweepKind::Revisions, 10).await.unwrap(), 2);
+    let kept: Vec<u32> = backend
+        .revisions(&orders)
+        .await
+        .unwrap()
+        .iter()
+        .map(|meta| meta.revision.get())
+        .collect();
+    assert_eq!(kept, vec![3]);
 }

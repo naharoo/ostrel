@@ -90,6 +90,7 @@ fn every_script_has_a_distinct_name() {
             "append_audit",
             "audit",
             "sweep_audit",
+            "sweep_revisions",
         ]
     );
 }

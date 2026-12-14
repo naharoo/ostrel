@@ -1,9 +1,15 @@
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::*;
+use crate::error::RedisBackendError;
 use crate::keys::KeyPrefix;
 
-const RETENTION: Duration = Duration::from_secs(3_600);
+const RETENTION: Retention = Retention {
+    audit: Duration::from_secs(3_600),
+    revisions: NonZeroU32::MIN.saturating_add(4),
+    revision_age: Duration::from_secs(90),
+};
 
 fn keys() -> Keys {
     Keys::new(KeyPrefix::new("test:").unwrap())
@@ -28,7 +34,7 @@ fn invalid_detail(error: BackendError) -> String {
 }
 
 fn sweeping(kind: SweepKind, batch: u32) -> Sweeping {
-    Sweeping::new(kind, batch, &keys(), RETENTION)
+    Sweeping::new(kind, batch, &keys(), &RETENTION)
         .unwrap()
         .unwrap()
 }
@@ -70,14 +76,14 @@ fn registrations_are_swept_with_the_channel_their_membership_changes_are_publish
 #[test]
 fn deks_the_backend_never_stores_have_nothing_to_sweep() {
     assert_eq!(
-        Sweeping::new(SweepKind::Deks, 10, &keys(), RETENTION),
+        Sweeping::new(SweepKind::Deks, 10, &keys(), &RETENTION),
         Ok(None)
     );
 }
 
 #[test]
 fn audit_events_are_swept_by_their_own_script_with_the_retention_in_microseconds() {
-    let sweeping = Sweeping::new(SweepKind::Audit, 7, &keys(), RETENTION)
+    let sweeping = Sweeping::new(SweepKind::Audit, 7, &keys(), &RETENTION)
         .unwrap()
         .unwrap();
 
@@ -92,7 +98,7 @@ fn audit_events_are_swept_by_their_own_script_with_the_retention_in_microseconds
 
 #[test]
 fn streams_are_swept_by_their_own_script() {
-    let sweeping = Sweeping::new(SweepKind::Streams, 7, &keys(), RETENTION)
+    let sweeping = Sweeping::new(SweepKind::Streams, 7, &keys(), &RETENTION)
         .unwrap()
         .unwrap();
 
@@ -103,20 +109,15 @@ fn streams_are_swept_by_their_own_script() {
 }
 
 #[test]
-fn sweeping_revisions_needs_the_registrys_retention_which_is_unsupported() {
-    let error = Sweeping::new(SweepKind::Revisions, 10, &keys(), RETENTION).unwrap_err();
+fn revisions_are_swept_by_their_script_given_the_count_and_the_age_in_microseconds() {
+    let sweeping = sweeping(SweepKind::Revisions, 7);
 
     assert_eq!(
-        error,
-        SweepError::Unsupported {
-            feature: UnsupportedFeature::RevisionRetention
-        }
-    );
-    assert_eq!(
-        internal(&BackendError::from(error)),
-        &RedisBackendError::Unsupported {
-            feature: UnsupportedFeature::RevisionRetention
-        }
+        (sweeping.script(), sweeping.args()),
+        (
+            ScriptName::SweepRevisions,
+            &ScriptArgs::new().text(7).text(5).text(90_000_000)
+        )
     );
 }
 
@@ -134,7 +135,7 @@ fn a_sweep_of_no_records_is_invalid_whatever_its_kind() {
         SweepKind::Deks,
         SweepKind::Audit,
     ] {
-        let error = Sweeping::new(kind, 0, &keys(), RETENTION).unwrap_err();
+        let error = Sweeping::new(kind, 0, &keys(), &RETENTION).unwrap_err();
 
         assert_eq!(error, SweepError::NoBatch, "{kind:?}");
         assert_eq!(
