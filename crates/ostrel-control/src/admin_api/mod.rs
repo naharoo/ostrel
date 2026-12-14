@@ -692,6 +692,9 @@ mod call_cancel_test;
 #[path = "abandoned_request_test.rs"]
 mod abandoned_request_test;
 #[cfg(test)]
+#[path = "body_limits_test.rs"]
+mod body_limits_test;
+#[cfg(test)]
 #[path = "bulk_cancel_test.rs"]
 mod bulk_cancel_test;
 #[cfg(test)]

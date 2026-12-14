@@ -529,6 +529,29 @@ async fn send_text(
     token: &BearerToken,
     body: Option<String>,
 ) -> (axum::http::StatusCode, String) {
+    let content_type = body.as_ref().map(|_| "application/json");
+    let (status, _content_type, text) = send_full(
+        app,
+        method,
+        path,
+        token,
+        content_type,
+        body.map(String::into_bytes),
+    )
+    .await;
+    (status, text)
+}
+
+/// A request of `method` to `path` bearing `token`, with the content type and the body given: the status, the
+/// content type of the answer and its body as text.
+pub(crate) async fn send_full(
+    app: axum::Router,
+    method: axum::http::Method,
+    path: &str,
+    token: &BearerToken,
+    content_type: Option<&str>,
+    body: Option<Vec<u8>>,
+) -> (axum::http::StatusCode, Option<String>, String) {
     use tower::ServiceExt;
     let mut request = axum::http::Request::builder()
         .method(method)
@@ -537,8 +560,8 @@ async fn send_text(
             axum::http::header::AUTHORIZATION,
             format!("Bearer {}", token.expose()),
         );
-    if body.is_some() {
-        request = request.header(axum::http::header::CONTENT_TYPE, "application/json");
+    if let Some(content_type) = content_type {
+        request = request.header(axum::http::header::CONTENT_TYPE, content_type);
     }
     let mut request = request
         .body(axum::body::Body::from(body.unwrap_or_default()))
@@ -551,10 +574,18 @@ async fn send_text(
         ))));
     let response = app.oneshot(request).await.unwrap();
     let status = response.status();
+    let content_type = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .map(|value| value.to_str().unwrap().to_owned());
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    (status, String::from_utf8(body.to_vec()).unwrap())
+    (
+        status,
+        content_type,
+        String::from_utf8(body.to_vec()).unwrap(),
+    )
 }
 
 /// A GET of `path` bearing `token`: the status and the body as JSON.

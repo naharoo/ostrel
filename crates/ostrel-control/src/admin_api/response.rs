@@ -36,8 +36,9 @@ pub(super) const CONTRACT_REJECTED: &str = "urn:ostrel:control:contract-rejected
 pub(super) const CONFLICT: &str = "urn:ostrel:control:conflict";
 /// The problem type of a request the Backend could not answer.
 pub(super) const UNAVAILABLE: &str = "urn:ostrel:control:unavailable";
-/// The problem type of a request that failed for a reason the Admin API does not expose.
+/// The problem type of a write the Backend may have applied.
 pub(super) const UNCONFIRMED: &str = "urn:ostrel:control:unconfirmed";
+/// The problem type of a request that failed for a reason the Admin API does not expose.
 pub(super) const INTERNAL: &str = "urn:ostrel:control:internal";
 
 /// One error or warning of a check or push: the element path, the wire code and the message.
