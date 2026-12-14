@@ -2,28 +2,105 @@
 //! way by every write.
 
 use axum::body::Body;
+use axum::http::HeaderValue;
+use axum::response::{IntoResponse, Response};
 use ostrel_core::operator_cancel::{CancelReason, CancelReasonError};
 use serde_json::{Map, Value};
 
-const MAX_BODY_BYTES: usize = 64 * 1024;
+use super::response;
 
-/// The members of the JSON object a body carries, when only `allowed` ones are named.
-pub(super) async fn object(body: Body, allowed: &[&str]) -> Result<Map<String, Value>, String> {
+const MAX_BODY_BYTES: usize = 64 * 1024;
+const JSON: &str = "application/json";
+
+/// Why the body of a write's command was refused.
+pub(super) enum BodyError {
+    /// The body is not sent as JSON.
+    UnsupportedMediaType(String),
+    /// The body is larger than the Admin API reads.
+    TooLarge(String),
+    /// The body is not what the route reads.
+    Invalid(String),
+}
+
+impl BodyError {
+    pub(super) fn detail(&self) -> &str {
+        match self {
+            Self::UnsupportedMediaType(detail) | Self::TooLarge(detail) | Self::Invalid(detail) => {
+                detail
+            }
+        }
+    }
+
+    pub(super) fn answer(&self) -> Response {
+        let detail = self.detail().to_owned();
+        match self {
+            Self::UnsupportedMediaType(_) => response::unsupported_media_type(detail),
+            Self::TooLarge(_) => response::payload_too_large(detail),
+            Self::Invalid(_) => response::bad_request(detail),
+        }
+        .into_response()
+    }
+}
+
+impl From<String> for BodyError {
+    fn from(detail: String) -> Self {
+        Self::Invalid(detail)
+    }
+}
+
+/// The members of the JSON object a body carries, when only `allowed` ones are named and the request says it is
+/// JSON.
+pub(super) async fn object(
+    body: Body,
+    content_type: Option<&HeaderValue>,
+    allowed: &[&str],
+) -> Result<Map<String, Value>, BodyError> {
+    let is_json = content_type
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case(JSON));
+    if !is_json {
+        return Err(BodyError::UnsupportedMediaType(format!(
+            "the request body must be sent as {JSON}"
+        )));
+    }
     let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES)
         .await
-        .map_err(|_error| "the request body could not be read".to_owned())?;
+        .map_err(|error| {
+            if exceeded_the_limit(&error) {
+                BodyError::TooLarge(format!(
+                    "the request body is larger than {MAX_BODY_BYTES} bytes"
+                ))
+            } else {
+                BodyError::Invalid("the request body could not be read".to_owned())
+            }
+        })?;
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|error| format!("the request body is not valid JSON: {error}"))?;
     let Value::Object(object) = value else {
-        return Err("the request body is not valid JSON: it is not an object".to_owned());
+        return Err("the request body is not valid JSON: it is not an object"
+            .to_owned()
+            .into());
     };
     if let Some(field) = object
         .keys()
         .find(|field| !allowed.contains(&field.as_str()))
     {
-        return Err(format!("the request has an unknown field `{field}`"));
+        return Err(format!("the request has an unknown field `{field}`").into());
     }
     Ok(object)
+}
+
+/// Whether the failure to read a body is the limit being exceeded, which the body type reports by its text.
+fn exceeded_the_limit(error: &axum::Error) -> bool {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = cause {
+        if error.to_string().contains("length limit exceeded") {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
 }
 
 /// The text of a member that may be absent; it is refused when it is not text or is empty.

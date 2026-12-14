@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use ostrel_core::audit::{AuditAction, AuditLog};
 use ostrel_proto::identifiers::ContractPackage;
@@ -94,17 +95,19 @@ pub(super) async fn delete_contract(
                 ),
                 Ok(ContractDeletion::InUse(ops)) => {
                     let detail = format!("the contract's ops are in use: {}", ops.join(", "));
-                    let answer = Json(InUseBody {
-                        problem: conflict(detail.clone()),
-                        ops,
-                    });
-                    unmade(
-                        &audit,
-                        &actor,
-                        &named,
-                        (StatusCode::CONFLICT, answer).into_response(),
-                        &detail,
+                    let mut answer = (
+                        StatusCode::CONFLICT,
+                        Json(InUseBody {
+                            problem: conflict(detail.clone()),
+                            ops,
+                        }),
                     )
+                        .into_response();
+                    answer.headers_mut().insert(
+                        CONTENT_TYPE,
+                        HeaderValue::from_static(response::PROBLEM_JSON),
+                    );
+                    unmade(&audit, &actor, &named, answer, &detail)
                 }
                 Ok(ContractDeletion::Conflict) => unmade(
                     &audit,

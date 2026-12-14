@@ -158,14 +158,15 @@ pub(super) async fn bulk_cancel(
     caller: &Caller,
     request: Request,
 ) -> Response {
-    let read = command_body::object(request.into_body(), &MEMBERS)
+    let content_type = request.headers().get(CONTENT_TYPE).cloned();
+    let read = command_body::object(request.into_body(), content_type.as_ref(), &MEMBERS)
         .await
-        .and_then(|object| command(&object));
+        .and_then(|object| Ok(command(&object)?));
     let command = match read {
         Ok(command) => command,
-        Err(detail) => {
-            audit::record_bulk_cancel_refused(&state.audit, &caller.actor, &detail);
-            return response::bad_request(detail).into_response();
+        Err(error) => {
+            audit::record_bulk_cancel_refused(&state.audit, &caller.actor, error.detail());
+            return error.answer();
         }
     };
     let Command {

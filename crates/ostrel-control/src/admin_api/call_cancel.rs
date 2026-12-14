@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::Request;
+use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::audit::{AuditAction, AuditLog};
 use ostrel_proto::identifiers::CallId;
@@ -76,6 +77,7 @@ pub(super) async fn cancel_call(
     caller: &Caller,
     request: Request,
 ) -> Response {
+    let content_type = request.headers().get(CONTENT_TYPE).cloned();
     let (named, body) = path::params_and_body::<String>(request).await;
     let named = named.unwrap_or_default();
     let id_text = named.strip_suffix(CANCEL_SUFFIX);
@@ -90,19 +92,13 @@ pub(super) async fn cancel_call(
             NO_SUCH_CALL,
         );
     };
-    let reason = match command_body::object(body, &["reason"])
+    let reason = match command_body::object(body, content_type.as_ref(), &["reason"])
         .await
-        .and_then(|object| command_body::reason(&object))
+        .and_then(|object| Ok(command_body::reason(&object)?))
     {
         Ok(reason) => reason,
-        Err(detail) => {
-            return refused(
-                state,
-                caller,
-                text,
-                response::bad_request(detail.clone()).into_response(),
-                &detail,
-            );
+        Err(error) => {
+            return refused(state, caller, text, error.answer(), error.detail());
         }
     };
     let command = (id, caller.actor.subject.clone(), reason.clone());

@@ -237,6 +237,26 @@ pub(super) fn bad_request(detail: String) -> ProblemResponse {
     ProblemResponse::new(BAD_REQUEST, "Bad request", StatusCode::BAD_REQUEST, detail)
 }
 
+/// The problem the Admin API answers a request whose body is not sent as JSON.
+pub(super) fn unsupported_media_type(detail: String) -> ProblemResponse {
+    ProblemResponse::new(
+        UNSUPPORTED_MEDIA_TYPE,
+        "Unsupported media type",
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        detail,
+    )
+}
+
+/// The problem the Admin API answers a request whose body is larger than it reads.
+pub(super) fn payload_too_large(detail: String) -> ProblemResponse {
+    ProblemResponse::new(
+        PAYLOAD_TOO_LARGE,
+        "Payload too large",
+        StatusCode::PAYLOAD_TOO_LARGE,
+        detail,
+    )
+}
+
 /// The problem the Admin API answers a write that failed with.
 pub(super) fn write_problem(error: &WriteError) -> ProblemResponse {
     let detail = error.to_string();
