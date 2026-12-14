@@ -69,6 +69,8 @@ pub enum Command {
         #[command(subcommand)]
         command: ContractCommand,
     },
+    /// Operate a cluster through its Admin API.
+    Ctl(crate::ctl::args::CtlArgs),
     /// Generate a signing key or a payload encryption master key.
     Keygen {
         #[arg(long, value_enum)]

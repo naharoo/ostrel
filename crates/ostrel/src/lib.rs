@@ -5,6 +5,7 @@ pub mod cli;
 pub mod config_check;
 pub mod contract;
 pub mod control_client;
+pub mod ctl;
 pub mod dev;
 pub mod entry;
 pub mod io;
