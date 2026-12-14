@@ -9,6 +9,7 @@ use ostrel_backend::types::{
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
+use prost_types::value::Kind;
 
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
@@ -1749,7 +1750,10 @@ impl Audited {
                     .expect("a record has details")
                     .fields
                     .get("reason")
-                    .map(|value| format!("{value:?}"))
+                    .and_then(|value| match &value.kind {
+                        Some(Kind::StringValue(text)) => Some(text.clone()),
+                        _ => None,
+                    })
                     .unwrap_or_default();
                 (
                     event.action,
@@ -1771,7 +1775,7 @@ fn recorded(surface: &str, call_id: CallId) -> (String, String, String, String, 
         CALLING_CLIENT.to_owned(),
         call_id.to_string(),
         "accepted".to_owned(),
-        format!("Value {{ kind: Some(StringValue(\"{WENT_AWAY}\")) }}"),
+        WENT_AWAY.to_owned(),
     )
 }
 
