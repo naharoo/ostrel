@@ -1,7 +1,7 @@
 use super::*;
 use crate::contract_descriptor::test_support::{orders_pool, package};
 
-const BASE: &str = r#"
+const BASE: &str = r"
 message CreateOrder { string sku = 1; uint32 quantity = 2; }
 message Order { string id = 1; }
 enum Status { STATUS_UNSPECIFIED = 0; STATUS_OPEN = 1; }
@@ -9,7 +9,7 @@ service Orders {
   rpc Create(CreateOrder) returns (Order);
   rpc Watch(CreateOrder) returns (stream Order);
 }
-"#;
+";
 
 type Shown = (ElementKind, String, ChangeKind);
 

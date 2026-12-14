@@ -4169,13 +4169,12 @@ impl Backend for FakeBackend {
             .state()
             .contracts
             .get(package)
-            .map(|(_, revisions)| {
+            .map_or_else(Vec::new, |(_, revisions)| {
                 revisions
                     .iter()
                     .map(|revision| revision.meta.clone())
                     .collect()
-            })
-            .unwrap_or_default())
+            }))
     }
 
     async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {

@@ -699,7 +699,7 @@ mod revisions_read {
     #[tokio::test]
     async fn a_package_the_backend_holds_nothing_of_has_no_history_and_no_revision() {
         let backend = memory();
-        let latest = super::contracts_read::empty_latest();
+        let latest = contracts_read::empty_latest();
 
         let history = revisions_read(backend)((package(), page(None, 10)))
             .await

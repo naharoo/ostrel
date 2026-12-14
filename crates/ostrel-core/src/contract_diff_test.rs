@@ -5,18 +5,18 @@ use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend};
 use crate::test_support::{backend_clock, orders_revision, synced_revisions};
 
-const WIDE: &str = r#"
+const WIDE: &str = r"
 message CreateOrder { string sku = 1; uint32 quantity = 2; }
 message Order { string id = 1; }
 service Orders { rpc Create(CreateOrder) returns (Order); }
-"#;
+";
 
-const NARROW: &str = r#"
+const NARROW: &str = r"
 message CreateOrder { string sku = 1; }
 message Order { string id = 1; }
 message Extra { string note = 1; }
 service Orders { rpc Create(CreateOrder) returns (Order); }
-"#;
+";
 
 const GARBLED: &str = r#"
 message CreateOrder { string sku = 1; }

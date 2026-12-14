@@ -16,13 +16,13 @@ service Orders {
 }
 "#;
 
-const SMALLER: &str = r#"
+const SMALLER: &str = r"
 message CreateOrder { string sku = 1; }
 message Order { string id = 1; }
 service Orders {
   rpc Create(CreateOrder) returns (Order);
 }
-"#;
+";
 
 fn package() -> ContractPackage {
     "acme.orders.v1".parse().unwrap()

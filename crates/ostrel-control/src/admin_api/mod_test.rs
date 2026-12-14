@@ -485,7 +485,7 @@ async fn an_unknown_path_is_not_found() {
     let (check, _check_calls) = scripted_check(|| Ok(check_report()));
     let (push, _push_calls) = scripted_push(|| Ok(push_report()));
 
-    let answer = send(app(check, push), post("/api/v1/contracts", &json_body())).await;
+    let answer = send(app(check, push), post("/api/v1/no-such-route", &json_body())).await;
 
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     assert_eq!(answer.body["type"], "urn:ostrel:control:not-found");
@@ -506,6 +506,17 @@ async fn a_contract_path_with_another_method_is_not_allowed() {
         .unwrap();
 
     let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:method-not-allowed");
+}
+
+#[tokio::test]
+async fn the_contracts_listing_is_read_with_get_and_a_post_of_it_is_not_allowed() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+
+    let answer = send(app(check, push), post("/api/v1/contracts", &json_body())).await;
 
     assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(answer.body["type"], "urn:ostrel:control:method-not-allowed");
