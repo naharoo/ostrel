@@ -112,6 +112,10 @@ pub(crate) fn serialize_value<S: Serializer, T: ConfigName>(
     serializer.serialize_str(value.config_name())
 }
 
+#[expect(
+    clippy::ref_option,
+    reason = "serde passes a field to `serialize_with` by reference"
+)]
 pub(crate) fn serialize_optional<S: Serializer, T: ConfigName>(
     value: &Option<T>,
     serializer: S,

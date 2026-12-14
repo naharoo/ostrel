@@ -4,6 +4,8 @@
 //! tokens, so it is the same on every node of one config whatever the build, the order the file wrote its keys in
 //! or whether it spelled a default out. A secret appears as the reference that names it, never as its value.
 
+use std::fmt::Write as _;
+
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -37,7 +39,8 @@ impl CanonicalConfig {
     pub fn hash(&self) -> String {
         let mut hash = String::from("sha256:");
         for byte in Sha256::digest(&self.bytes) {
-            hash.push_str(&format!("{byte:02x}"));
+            // Writing to a String cannot fail.
+            let _infallible = write!(hash, "{byte:02x}");
         }
         hash
     }
