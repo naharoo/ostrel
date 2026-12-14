@@ -221,16 +221,20 @@ impl AuditLog {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(|sender| sender.try_send(event.clone()));
+            .map(|sender| {
+                sender
+                    .try_send(event.clone())
+                    .map_err(|refused| matches!(refused, mpsc::error::TrySendError::Full(_)))
+            });
         match sent {
             Some(Ok(())) => {}
-            Some(Err(mpsc::error::TrySendError::Full(_))) => {
+            Some(Err(true)) => {
                 not_stored(
                     &event,
                     "the queue of records waiting for the Backend is full",
                 );
             }
-            Some(Err(mpsc::error::TrySendError::Closed(_))) | None => {
+            Some(Err(false)) | None => {
                 not_stored(&event, "the node is stopping");
             }
         }
@@ -265,7 +269,7 @@ impl AuditLog {
         tokio::select! {
             _ = &mut task => {}
             () = give_up => {
-                let _ = abandon.send(());
+                abandon.send(()).unwrap_or_default();
                 drop(task.await);
             }
         }

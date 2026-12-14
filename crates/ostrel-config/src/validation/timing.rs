@@ -1,5 +1,7 @@
 use super::{Report, ViolationKind};
-use crate::{AuditConfig, ConfigDuration, HousekeepingConfig, NodeConfig, RegistryConfig, RespondersConfig};
+use crate::{
+    AuditConfig, ConfigDuration, HousekeepingConfig, NodeConfig, RegistryConfig, RespondersConfig,
+};
 
 const MIN_HEARTBEATS_PER_LEASE_TTL: u32 = 3;
 

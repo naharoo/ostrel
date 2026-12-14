@@ -16,7 +16,9 @@ async fn started_with(yaml: &str) -> Vec<String> {
     let clock = Arc::new(ManualClock::new(
         Ts::try_from(1_767_225_600_000_000).unwrap(),
     ));
-    let backend: &'static MemoryBackend = Box::leak(Box::new(MemoryBackend::new(clock.clone())));
+    let backend: &'static MemoryBackend = Box::leak(Box::new(MemoryBackend::new(
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    )));
     let node_clock: &'static NodeClock = Box::leak(Box::new(
         NodeClock::sync(clock as Arc<dyn Clock>, backend)
             .await
