@@ -4,9 +4,7 @@ use serde::de::IgnoredAny;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::secret::{
-    SecretKeys, deserialize_checked, serialize_optional_secret, serialize_secret,
-};
+use crate::secret::{SecretKeys, deserialize_checked, serialize_optional_secret, serialize_secret};
 use crate::{ConfigDuration, HostPort, KeyPrefix, SecretRef, SecretReferenceError};
 
 /// `backend`: which Backend adapter holds the cluster's shared state.

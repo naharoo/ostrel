@@ -29,24 +29,40 @@ fn text(canonical: &CanonicalConfig) -> &str {
 fn the_hash_of_a_fixed_config_is_this_digest() {
     assert_eq!(
         canonical(MINIMAL).hash(),
-        "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        "sha256:03ed24203f6b35a90db83715659acdcdc00578b6ae24e4cd22ebb4e6f3161cf3"
     );
 }
 
 #[test]
 fn the_canonical_bytes_hold_sorted_keys_and_no_insignificant_whitespace() {
-    assert_eq!(text(&canonical(MINIMAL)), r#"{"audit":{}}"#);
+    let canonical = canonical(MINIMAL);
+    let text = text(&canonical);
+    assert!(
+        text.starts_with(
+            r#"{"audit":{"retention":"7d","store_in_backend":true},"auth":{"authz":{"default_call":"false","#
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            r#""cluster":{"name":"test"},"control":{"bind":"0.0.0.0:7790","mcp":{"allow_writes":false,"enabled":true},"#
+        ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(
+            r#""tenancy":{"tenant":"has(user.tenant) ? user.tenant : (\"tenant\" in client.labels ? client.labels[\"tenant\"] : \"\")"}}"#
+        ),
+        "{text}"
+    );
 }
 
 #[test]
 fn the_hash_is_the_sha256_of_the_canonical_bytes() {
     let canonical = canonical(MINIMAL);
-    assert_eq!(canonical.hash().len(), "sha256:".len() + 64);
-    assert!(canonical.hash().starts_with("sha256:"));
-    assert_eq!(
-        canonical.hash(),
-        CanonicalConfig::hash_of(canonical.bytes())
-    );
+    let digest = Sha256::digest(canonical.bytes());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(canonical.hash(), format!("sha256:{hex}"));
 }
 
 #[test]
@@ -252,6 +268,9 @@ fn no_secret_value_is_in_the_canonical_bytes() {
         );
     }
     for path in &paths {
-        assert!(rendered.contains(path.as_str()), "{path} is not in {rendered}");
+        assert!(
+            rendered.contains(path.as_str()),
+            "{path} is not in {rendered}"
+        );
     }
 }

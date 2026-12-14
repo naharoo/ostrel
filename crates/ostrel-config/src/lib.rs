@@ -9,6 +9,7 @@
 mod config_enum;
 
 mod byte_size;
+mod canonical;
 mod cel_expression;
 mod cidr;
 mod duration;
@@ -27,6 +28,7 @@ mod validation;
 mod yaml;
 
 pub use byte_size::{ByteSize, ByteSizeError};
+pub use canonical::{CanonicalConfig, CanonicalConfigError};
 pub use cel_expression::CelExpression;
 pub use cidr::{Cidr, CidrError};
 pub use duration::{ConfigDuration, DurationError, format_duration, parse_duration};
