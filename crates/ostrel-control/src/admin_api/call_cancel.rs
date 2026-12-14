@@ -3,12 +3,16 @@
 //! The route is `/calls/{id}` with the verb POST, and the `:cancel` the path must end in is read here, so that a
 //! POST to a call's own path that is not a cancel is a 404 and not a cancel of something else.
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
+use ostrel_core::audit::AuditLog;
 use ostrel_proto::identifiers::CallId;
 use serde::Serialize;
 
+use super::audit::Actor;
 use super::calls::OutcomeBody;
 use super::writes::CancelAnswer;
 use super::{AdminApiState, Caller, audit, command_body, path, response};
@@ -47,7 +51,17 @@ fn refused(
     response: Response,
     detail: &str,
 ) -> Response {
-    audit::record_call_cancel_refused(&state.audit, &caller.actor, target, detail);
+    unmade(&state.audit, &caller.actor, target, response, detail)
+}
+
+fn unmade(
+    log: &AuditLog,
+    actor: &Actor,
+    target: &str,
+    response: Response,
+    detail: &str,
+) -> Response {
+    audit::record_call_cancel_refused(log, actor, target, detail);
     response
 }
 
@@ -86,24 +100,34 @@ pub(super) async fn cancel_call(
         }
     };
     let command = (id, caller.actor.subject.clone(), reason.clone());
-    match state.writes.cancel.make(command).await {
-        Ok(Some(answer)) => {
-            audit::record_call_cancelled(&state.audit, &caller.actor, text, reason.as_str());
-            Json(CancelBody::from(answer)).into_response()
-        }
-        Ok(None) => refused(
-            state,
-            caller,
-            text,
-            response::missing(NO_SUCH_CALL).into_response(),
-            NO_SUCH_CALL,
-        ),
-        Err(error) => refused(
-            state,
-            caller,
-            text,
-            response::write_problem(&error).into_response(),
-            &error.to_string(),
-        ),
-    }
+    let audit = Arc::clone(&state.audit);
+    let actor = caller.actor.clone();
+    let write = state.writes.cancel.clone();
+    let target = text.to_owned();
+    state
+        .writes
+        .tasks
+        .run(async move {
+            match write.make(command).await {
+                Ok(Some(answer)) => {
+                    audit::record_call_cancelled(&audit, &actor, &target, reason.as_str());
+                    Json(CancelBody::from(answer)).into_response()
+                }
+                Ok(None) => unmade(
+                    &audit,
+                    &actor,
+                    &target,
+                    response::missing(NO_SUCH_CALL).into_response(),
+                    NO_SUCH_CALL,
+                ),
+                Err(error) => unmade(
+                    &audit,
+                    &actor,
+                    &target,
+                    response::write_problem(&error).into_response(),
+                    &error.to_string(),
+                ),
+            }
+        })
+        .await
 }

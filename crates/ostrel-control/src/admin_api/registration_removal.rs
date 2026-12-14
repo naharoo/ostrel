@@ -3,12 +3,16 @@
 //! The removal does not stick: the Session that held the registration learns at its next heartbeat and may
 //! register again.
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
+use ostrel_core::audit::AuditLog;
 use ostrel_proto::identifiers::RegId;
 use serde::Serialize;
 
+use super::audit::Actor;
 use super::writes::RemovedRegistration;
 use super::{AdminApiState, Caller, audit, path, response};
 
@@ -47,7 +51,11 @@ fn refused(
     answer: Response,
     detail: &str,
 ) -> Response {
-    audit::record_registration_removal_refused(&state.audit, &caller.actor, target, detail);
+    unmade(&state.audit, &caller.actor, target, answer, detail)
+}
+
+fn unmade(log: &AuditLog, actor: &Actor, target: &str, answer: Response, detail: &str) -> Response {
+    audit::record_registration_removal_refused(log, actor, target, detail);
     answer
 }
 
@@ -66,31 +74,40 @@ pub(super) async fn remove_registration(
             NO_SUCH_REGISTRATION,
         );
     };
-    match state.writes.remove_registration.make(reg_id).await {
-        Ok(Some(removed)) => {
-            audit::record_registration_removed(
-                &state.audit,
-                &caller.actor,
-                &named,
-                &removed.client_id,
-                &removed.group,
-                &removed.ops,
-            );
-            Json(RemovedBody::from(removed)).into_response()
-        }
-        Ok(None) => refused(
-            state,
-            caller,
-            &named,
-            response::missing(NO_SUCH_REGISTRATION).into_response(),
-            NO_SUCH_REGISTRATION,
-        ),
-        Err(error) => refused(
-            state,
-            caller,
-            &named,
-            response::write_problem(&error).into_response(),
-            &error.to_string(),
-        ),
-    }
+    let audit = Arc::clone(&state.audit);
+    let actor = caller.actor.clone();
+    let write = state.writes.remove_registration.clone();
+    state
+        .writes
+        .tasks
+        .run(async move {
+            match write.make(reg_id).await {
+                Ok(Some(removed)) => {
+                    audit::record_registration_removed(
+                        &audit,
+                        &actor,
+                        &named,
+                        &removed.client_id,
+                        &removed.group,
+                        &removed.ops,
+                    );
+                    Json(RemovedBody::from(removed)).into_response()
+                }
+                Ok(None) => unmade(
+                    &audit,
+                    &actor,
+                    &named,
+                    response::missing(NO_SUCH_REGISTRATION).into_response(),
+                    NO_SUCH_REGISTRATION,
+                ),
+                Err(error) => unmade(
+                    &audit,
+                    &actor,
+                    &named,
+                    response::write_problem(&error).into_response(),
+                    &error.to_string(),
+                ),
+            }
+        })
+        .await
 }

@@ -34,6 +34,7 @@ use ostrel_config::{
     BackendKind, CanonicalConfig, CanonicalConfigError, Cidr, ClientAuthConfig, ClusterConfig,
     ListenerConfig, ListenerKind, SecretSource,
 };
+use ostrel_control::admin_api::WriteTasks;
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::attachments::Attachments;
@@ -260,6 +261,7 @@ async fn starting(
     )));
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     taken.audit(Arc::clone(&audit));
+    let write_tasks = WriteTasks::default();
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
         backend,
         clock.local(),
@@ -374,6 +376,7 @@ async fn starting(
             Arc::clone(&canonical_config),
             config.listeners.clone().into(),
             client.as_ref().map(|client| Arc::clone(&client.auth)),
+            write_tasks.clone(),
         );
         let admin_api = match (&client, config.auth.client.as_ref()) {
             (Some(client), Some(client_config)) => {
@@ -606,6 +609,12 @@ async fn starting(
     tracing::info!(steps = ?taken_steps, "this node drained");
     ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
         .await;
+    tokio::select! {
+        () = write_tasks.idle() => {}
+        () = tokio::time::sleep_until(ends_by) => {
+            tracing::warn!("a write of the control port was still running when the node stopped, and its audit record may be lost");
+        }
+    }
     audit.finish(tokio::time::sleep_until(ends_by)).await;
     Ok(Started::Ran)
 }

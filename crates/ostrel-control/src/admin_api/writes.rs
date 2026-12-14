@@ -4,11 +4,13 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ostrel_core::call_listing::CallFilter;
 use ostrel_core::operator_cancel::CancelReason;
 use ostrel_proto::identifiers::{CallId, ContractPackage, RegId};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
+use tokio::sync::Notify;
 
 /// What a write can fail with, as the Admin API reports it. A write that failed made no change the caller can
 /// count on, which the answer says and the audit record repeats.
@@ -91,9 +93,69 @@ pub enum ContractDeletion {
     Conflict,
 }
 
+/// The units of work, each a write and the record of it, that the requests which asked for them do not own.
+///
+/// A request the client abandons is dropped by the server wherever it is awaiting; a write that was already made
+/// must still be recorded, so the write and its record run in a task of their own, and the node waits for the
+/// tasks before it closes the audit log.
+#[derive(Clone, Default)]
+pub struct WriteTasks {
+    running: Arc<Running>,
+}
+
+#[derive(Default)]
+struct Running {
+    count: AtomicUsize,
+    idle: Notify,
+}
+
+struct Registered(Arc<Running>);
+
+impl Registered {
+    fn new(running: &Arc<Running>) -> Self {
+        running.count.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(running))
+    }
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        if self.0.count.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
+impl WriteTasks {
+    /// Runs `work` in a task the caller's being dropped does not end, and answers what it answered; a task that
+    /// panicked is answered as an internal failure.
+    pub(super) async fn run(
+        &self,
+        work: impl Future<Output = axum::response::Response> + Send + 'static,
+    ) -> axum::response::Response {
+        let _registered = Registered::new(&self.running);
+        work.await
+    }
+
+    /// Completes once no task is running.
+    pub async fn idle(&self) {
+        loop {
+            let released = self.running.idle.notified();
+            tokio::pin!(released);
+            released.as_mut().enable();
+            if self.running.count.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            released.await;
+        }
+    }
+}
+
 /// Every write of the Admin API.
 #[derive(Clone)]
 pub struct AdminWrites {
+    /// The tasks the writes run in.
+    pub tasks: WriteTasks,
     /// Cancels the call for the operator named, with the reason; none when the Backend holds no such call.
     pub cancel: Write<(CallId, String, CancelReason), Option<CancelAnswer>>,
     /// Cancels the calls the filter matches for the operator named, with the reason.

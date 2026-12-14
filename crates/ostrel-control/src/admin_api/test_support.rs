@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 
-use crate::admin_api::{AdminReads, AdminWrites, Read, ReadError, WriteError};
+use crate::admin_api::{AdminReads, AdminWrites, Read, ReadError, WriteError, WriteTasks};
 
 type AdminWrite<Q, T> = crate::admin_api::Write<Q, T>;
 
@@ -326,6 +326,7 @@ pub(crate) fn scripted_write<Q: Clone + Send + 'static, T: Send + 'static>(
 /// Every write of the Admin API, none of which the test using it may reach; a test replaces the ones it scripts.
 pub(crate) fn unreachable_writes() -> AdminWrites {
     AdminWrites {
+        tasks: WriteTasks::default(),
         cancel: unreachable_write(),
         cancel_matching: unreachable_write(),
         remove_registration: unreachable_write(),

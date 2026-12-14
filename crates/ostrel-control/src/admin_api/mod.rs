@@ -54,7 +54,7 @@ use self::response::{ContractResponse, ProblemResponse};
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
 pub use self::writes::{
     AdminWrites, BulkCancelled, CancelAnswer, ContractDeletion, RemovedRegistration, Write,
-    WriteError, WriteFuture,
+    WriteError, WriteFuture, WriteTasks,
 };
 
 pub const CONTRACT_CHECK_PATH: &str = "/api/v1/contracts:check";

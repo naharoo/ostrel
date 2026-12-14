@@ -3,6 +3,8 @@
 //! A filter that names none of its members would cancel every call by omission, so it is refused: cancelling
 //! everything has to be asked for by naming what everything is.
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::Request;
 use axum::http::header::CONTENT_TYPE;
@@ -123,44 +125,52 @@ pub(super) async fn bulk_cancel(
         named,
         reason,
     } = command;
-    let done = state
+    let audit = Arc::clone(&state.audit);
+    let actor = caller.actor.clone();
+    let write = state.writes.cancel_matching.clone();
+    let command = (filter, caller.actor.subject.clone(), reason.clone());
+    state
         .writes
-        .cancel_matching
-        .make((filter, caller.actor.subject.clone(), reason.clone()))
+        .tasks
+        .run(async move {
+            let done = write
+                .make(command)
+                .await
+                .unwrap_or_else(|error| BulkCancelled {
+                    cancelled: 0,
+                    failure: Some(error),
+                });
+            match done.failure {
+                None => {
+                    audit::record_bulk_cancelled(
+                        &audit,
+                        &actor,
+                        &named,
+                        done.cancelled,
+                        None,
+                        reason.as_str(),
+                    );
+                    Json(CancelledBody {
+                        cancelled: done.cancelled,
+                    })
+                    .into_response()
+                }
+                Some(error) if done.cancelled == 0 => {
+                    audit::record_bulk_cancel_refused(&audit, &actor, &error.to_string());
+                    stopped(&error, 0)
+                }
+                Some(error) => {
+                    audit::record_bulk_cancelled(
+                        &audit,
+                        &actor,
+                        &named,
+                        done.cancelled,
+                        Some(&error.to_string()),
+                        reason.as_str(),
+                    );
+                    stopped(&error, done.cancelled)
+                }
+            }
+        })
         .await
-        .unwrap_or_else(|error| BulkCancelled {
-            cancelled: 0,
-            failure: Some(error),
-        });
-    match done.failure {
-        None => {
-            audit::record_bulk_cancelled(
-                &state.audit,
-                &caller.actor,
-                &named,
-                done.cancelled,
-                None,
-                reason.as_str(),
-            );
-            Json(CancelledBody {
-                cancelled: done.cancelled,
-            })
-            .into_response()
-        }
-        Some(error) if done.cancelled == 0 => {
-            audit::record_bulk_cancel_refused(&state.audit, &caller.actor, &error.to_string());
-            stopped(&error, 0)
-        }
-        Some(error) => {
-            audit::record_bulk_cancelled(
-                &state.audit,
-                &caller.actor,
-                &named,
-                done.cancelled,
-                Some(&error.to_string()),
-                reason.as_str(),
-            );
-            stopped(&error, done.cancelled)
-        }
-    }
 }

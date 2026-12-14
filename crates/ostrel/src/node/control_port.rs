@@ -11,7 +11,7 @@ use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, AdminWrites, BulkCancelled, CancelAnswer, ContractCheck,
     ContractDeletion, ContractPush, Read, ReadError, ReadFuture, RemovedRegistration, Write,
-    WriteError, WriteFuture, router,
+    WriteError, WriteFuture, WriteTasks, router,
 };
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
@@ -462,6 +462,7 @@ pub fn admin_api(
     canonical_config: Arc<CanonicalConfig>,
     listeners: Arc<[ListenerConfig]>,
     client_auth: Option<Arc<ClientAuth>>,
+    tasks: WriteTasks,
 ) -> Router {
     let (check, push) = contract_endpoints(parts);
     let reads = AdminReads {
@@ -483,6 +484,7 @@ pub fn admin_api(
         diff: Read::new(diff_read(parts.backend, parts.latest)),
     };
     let writes = AdminWrites {
+        tasks,
         cancel: Write::new(cancel_write(parts.backend)),
         cancel_matching: Write::new(cancel_matching_write(parts.backend)),
         remove_registration: Write::new(remove_registration_write(parts.backend)),
