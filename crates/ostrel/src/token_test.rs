@@ -130,6 +130,15 @@ mod cached {
     }
 
     #[test]
+    fn a_machine_with_no_home_has_no_cache_to_read() {
+        let secrets = source_of(&|_| None, &no_files);
+
+        let token = CachedToken::new(&secrets, SERVER, 0).token().unwrap();
+
+        assert!(token.is_none());
+    }
+
+    #[test]
     fn a_server_with_no_login_has_no_cached_token() {
         let directory = tempfile::tempdir().unwrap();
 
@@ -157,10 +166,16 @@ mod cached {
 
         let refusal = cached(directory.path(), 0).unwrap_err();
 
-        assert!(matches!(refusal, CredentialError::TooWide { mode: 0o644, .. }));
+        assert!(matches!(
+            refusal,
+            CredentialError::TooWide { mode: 0o644, .. }
+        ));
     }
 
-    fn chain_in(directory: &Path, environment_token: Option<&'static str>) -> Result<Option<(String, Origin)>, CredentialError> {
+    fn chain_in(
+        directory: &Path,
+        environment_token: Option<&'static str>,
+    ) -> Result<Option<(String, Origin)>, CredentialError> {
         let home = directory.as_os_str().to_owned();
         let env = move |name: &str| match name {
             "XDG_CONFIG_HOME" => Some(home.clone()),

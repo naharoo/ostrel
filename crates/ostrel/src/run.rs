@@ -16,7 +16,7 @@ use crate::contract::{
 use crate::control_client::ControlClient;
 use crate::io::Io;
 use crate::node::DecorateBackend;
-use crate::token::{EnvironmentToken, TokenSource as _};
+use crate::token::EnvironmentToken;
 use crate::{keygen, secret_hash, version};
 use crate::{node, signals};
 use ostrel_registry::pipeline::PushMode;
@@ -136,7 +136,7 @@ async fn contracted(
             .map(ContractAcceptance::into_answer);
     };
     let token = EnvironmentToken::new(&io.secrets)
-        .token()
+        .value()
         .ok_or(ContractRefused::NoToken)?;
     let client = ControlClient::new(&url, token)?;
     contract::through_control(&client, endpoint, &contract.package, &descriptor_set, mode)

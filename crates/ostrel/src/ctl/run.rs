@@ -12,7 +12,7 @@ use crate::cli::Cli;
 use crate::control_client::{ControlClient, Method, server_from};
 use crate::io::Io;
 use crate::run::Exit;
-use crate::token::{EnvironmentToken, TokenSource as _};
+use crate::token::{TokenChain, TokenSource as _};
 
 /// What a command answered: the text for the output stream, and a note for the error stream.
 struct Answered {
@@ -51,6 +51,8 @@ fn refuse(io: &mut Io<'_>, refusal: &dyn std::fmt::Display) -> Exit {
     Exit::Failed
 }
 
+const MICROS_PER_SECOND: i64 = 1_000_000;
+
 const MORE_REMAIN: &str = "more calls remain: run the command again, or give --all";
 
 async fn answer(
@@ -62,8 +64,9 @@ async fn answer(
     let planned = plan(&args.command, clock.wall_now().unix_micros())?;
     let server =
         server_from(cli.server.as_deref(), io.secrets.env_var).ok_or(CtlError::NoServer)?;
-    let token = EnvironmentToken::new(&io.secrets)
-        .token()
+    let now_unix = clock.wall_now().unix_micros().div_euclid(MICROS_PER_SECOND);
+    let token = TokenChain::new(&io.secrets, &server, now_unix)
+        .token()?
         .ok_or(CtlError::NoToken)?;
     let client = ControlClient::new(&server, token)?;
     let api = Api::new(&client);

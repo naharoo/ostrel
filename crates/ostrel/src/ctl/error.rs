@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use crate::control_client::ClientError;
+use crate::credentials::CredentialError;
 use crate::run::Exit;
 use crate::token::{SERVER_VAR, TOKEN_VAR};
 
@@ -15,6 +16,8 @@ pub(crate) enum CtlError {
     NoServer,
     #[error("no bearer token: log in or set `{TOKEN_VAR}`")]
     NoToken,
+    #[error(transparent)]
+    Credentials(#[from] CredentialError),
     #[error(transparent)]
     Client(#[from] ClientError),
     #[error("{}", problem_text(*status, title, detail.as_deref(), kind.as_deref()))]
@@ -83,6 +86,7 @@ impl CtlError {
             | Self::NoToken
             | Self::NoFilter
             | Self::NoProgress
+            | Self::Credentials(_)
             | Self::Client(_)
             | Self::Problem { .. }
             | Self::Unexpected { .. }

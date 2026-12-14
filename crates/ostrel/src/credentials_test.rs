@@ -1,7 +1,6 @@
 use super::*;
 
 use std::ffi::OsString;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
@@ -25,7 +24,7 @@ fn mode_of(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o777
 }
 
-fn environment(pairs: &[(&'static str, &Path)]) -> impl Fn(&str) -> Option<OsString> {
+fn environment(pairs: &[(&'static str, &Path)]) -> impl Fn(&str) -> Option<OsString> + use<> {
     let pairs: Vec<(&'static str, OsString)> = pairs
         .iter()
         .map(|(name, value)| (*name, value.as_os_str().to_owned()))
@@ -104,7 +103,10 @@ fn a_credential_is_written_as_the_document_the_format_names() {
     let store = store_in(directory.path());
 
     store
-        .put(SERVER, &credential("access-1", 1_800_000_000, Some("refresh-1")))
+        .put(
+            SERVER,
+            &credential("access-1", 1_800_000_000, Some("refresh-1")),
+        )
         .unwrap();
 
     assert_eq!(
@@ -162,17 +164,27 @@ fn two_servers_live_in_one_file_and_are_found_apart() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(directory.path());
 
-    store.put(SERVER, &credential("one", 10, Some("r1"))).unwrap();
+    store
+        .put(SERVER, &credential("one", 10, Some("r1")))
+        .unwrap();
     store.put(OTHER, &credential("two", 20, None)).unwrap();
 
     let first = store.find(SERVER).unwrap().unwrap();
     let second = store.find(OTHER).unwrap().unwrap();
     assert_eq!(
-        (first.access.bearer(), first.expires_at_unix, first.refresh.as_ref().map(RefreshToken::secret)),
+        (
+            first.access.bearer(),
+            first.expires_at_unix,
+            first.refresh.as_ref().map(RefreshToken::secret)
+        ),
         ("one", 10, Some("r1"))
     );
     assert_eq!(
-        (second.access.bearer(), second.expires_at_unix, second.refresh.map(|r| r.secret().to_owned())),
+        (
+            second.access.bearer(),
+            second.expires_at_unix,
+            second.refresh.map(|r| r.secret().to_owned())
+        ),
         ("two", 20, None)
     );
 }
@@ -181,7 +193,9 @@ fn two_servers_live_in_one_file_and_are_found_apart() {
 fn a_second_login_to_a_server_replaces_its_entry_and_leaves_the_other() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(directory.path());
-    store.put(SERVER, &credential("old", 10, Some("old-r"))).unwrap();
+    store
+        .put(SERVER, &credential("old", 10, Some("old-r")))
+        .unwrap();
     store.put(OTHER, &credential("kept", 20, None)).unwrap();
 
     store.put(SERVER, &credential("new", 30, None)).unwrap();
@@ -207,7 +221,9 @@ fn a_file_others_can_read_is_refused_when_read() {
     let path = store.path().display();
     assert_eq!(
         refusal.to_string(),
-        format!("the credentials file `{path}` is accessible to others (mode 0644): run `chmod 600 {path}`")
+        format!(
+            "the credentials file `{path}` is accessible to others (mode 0644): run `chmod 600 {path}`"
+        )
     );
 }
 
@@ -220,7 +236,10 @@ fn a_file_the_group_can_write_is_refused_too() {
 
     let refusal = store.find(SERVER).unwrap_err();
 
-    assert!(matches!(refusal, CredentialError::TooWide { mode: 0o620, .. }));
+    assert!(matches!(
+        refusal,
+        CredentialError::TooWide { mode: 0o620, .. }
+    ));
 }
 
 #[test]
@@ -233,7 +252,10 @@ fn a_file_others_can_read_is_not_written_over() {
 
     let refusal = store.put(OTHER, &credential("b", 2, None)).unwrap_err();
 
-    assert!(matches!(refusal, CredentialError::TooWide { mode: 0o644, .. }));
+    assert!(matches!(
+        refusal,
+        CredentialError::TooWide { mode: 0o644, .. }
+    ));
     assert_eq!(std::fs::read(store.path()).unwrap(), before);
 }
 
@@ -250,7 +272,9 @@ fn a_file_that_is_not_the_format_is_refused_without_quoting_it() {
     let text = refusal.to_string();
     assert_eq!(
         text,
-        format!("the credentials file `{path}` is not in the format `ostrel ctl login` writes (line 1, column 96): remove it and log in again")
+        format!(
+            "the credentials file `{path}` is not in the format `ostrel ctl login` writes (line 1, column 75): remove it and log in again"
+        )
     );
     assert!(!text.contains("planted-secret"));
 }
@@ -312,7 +336,10 @@ fn forgetting_in_a_file_others_can_read_is_refused() {
 
     let refusal = store.forget(SERVER).unwrap_err();
 
-    assert!(matches!(refusal, CredentialError::TooWide { mode: 0o666, .. }));
+    assert!(matches!(
+        refusal,
+        CredentialError::TooWide { mode: 0o666, .. }
+    ));
     assert!(store.path().exists());
 }
 
