@@ -14,7 +14,8 @@ use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary};
-use ostrel_core::membership_listing::{RegFilter, RegistrationInfo};
+use ostrel_core::key_paging::page_by_key;
+use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_registry::latest_revisions::LatestRevisions;
@@ -159,6 +160,21 @@ fn registrations_read(
     }
 }
 
+/// The nodes read of this node: the nodes its Backend lists, paged by node id.
+fn nodes_read(
+    backend: &'static dyn Backend,
+) -> impl Fn(Page) -> ReadFuture<Paged<NodeInfo>> + Send + Sync + 'static {
+    move |page| {
+        Box::pin(async move {
+            backend
+                .nodes()
+                .await
+                .map(|nodes| page_by_key(nodes, |node| node.node_id.to_string(), &page))
+                .map_err(|error| read_failure(&error, "the nodes"))
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -176,6 +192,7 @@ pub fn admin_api(
         ops: Read::new(ops_read(parts.backend, parts.latest)),
         op: Read::new(op_read(parts.backend, parts.latest)),
         registrations: Read::new(registrations_read(parts.backend)),
+        nodes: Read::new(nodes_read(parts.backend)),
     };
     router(AdminApiState {
         auth,

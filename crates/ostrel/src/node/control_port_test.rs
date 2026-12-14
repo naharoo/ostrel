@@ -356,6 +356,72 @@ mod registrations_read {
     }
 }
 
+mod nodes_read {
+    use std::num::NonZeroU32;
+
+    use ostrel_backend::conformance::FaultyBackend;
+    use ostrel_core::audit::Cursor;
+    use ostrel_proto::identifiers::{NodeId, Ts};
+
+    use super::*;
+
+    fn page(after: Option<&str>, limit: u32) -> Page {
+        Page {
+            after: after.map(|text| Cursor::try_from(text).unwrap()),
+            limit: NonZeroU32::new(limit).unwrap(),
+        }
+    }
+
+    fn node(version: &str) -> NodeInfo {
+        NodeInfo {
+            node_id: NodeId::generate(),
+            version: version.to_owned(),
+            started_at: Ts::try_from(1_800_000_000_000_000).unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_read_pages_the_nodes_the_backend_lists_by_node_id() {
+        let backend: &'static dyn Backend =
+            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let mut nodes = vec![node("1.0.0"), node("1.1.0"), node("1.2.0")];
+        for node in &nodes {
+            backend
+                .node_heartbeat(node, Duration::from_secs(30))
+                .await
+                .unwrap();
+        }
+        nodes.sort_by_key(|node| node.node_id.to_string());
+
+        let first = nodes_read(backend)(page(None, 2)).await.unwrap();
+        let cursor = first.next.clone().unwrap();
+        let second = nodes_read(backend)(page(Some(cursor.as_str()), 2))
+            .await
+            .unwrap();
+
+        assert_eq!(first.items, nodes[..2].to_vec());
+        assert_eq!(cursor.as_str(), nodes[1].node_id.to_string());
+        assert_eq!(second.items, nodes[2..].to_vec());
+        assert_eq!(second.next, None);
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_did_not_answer_is_an_unavailable_read() {
+        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(Arc::new(
+            SystemClock,
+        )))));
+        faulty.faults().make_unavailable(1);
+        let backend: &'static dyn Backend = faulty;
+
+        let refused = nodes_read(backend)(page(None, 10)).await.unwrap_err();
+
+        assert_eq!(
+            refused,
+            ReadError::Unavailable("the Backend did not answer".to_owned())
+        );
+    }
+}
+
 mod read_failure {
     use super::*;
 
