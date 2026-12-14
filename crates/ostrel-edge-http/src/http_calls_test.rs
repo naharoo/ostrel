@@ -167,6 +167,28 @@ async fn a_result_the_node_cannot_read_the_revision_of_is_internal_and_never_an_
 }
 
 #[tokio::test]
+async fn a_call_that_ended_with_nothing_to_tell_is_answered_with_its_own_status_though_its_revision_cannot_be_read()
+ {
+    for (form_header, body) in [(None, &b"{}"[..]), (Some("application/protobuf"), &b""[..])] {
+        let log = Log::default();
+        let mut calls = unused_calls();
+        calls.poll = polling(answered(finished(OutcomeCode::ResponderLost, b"")), &log);
+        let rig = rig(&node_admitting(admitted_call()), calls, unreadable());
+        let headers: Vec<(&str, &str)> = form_header
+            .map(|value| vec![("content-type", value), ("accept", value)])
+            .unwrap_or_default();
+
+        let response = rig.call(Method::POST, CREATE, &headers, body).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(
+            header(&response, "ostrel-outcome"),
+            Some("RESPONDER_LOST".to_owned())
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_result_that_cannot_be_told_is_internal_as_well() {
     let refusing = ostrel_core::call_revision::CallTelling::new(
         false,
