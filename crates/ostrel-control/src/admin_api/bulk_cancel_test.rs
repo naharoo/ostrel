@@ -68,7 +68,7 @@ async fn every_member_of_the_filter_reaches_the_write_with_the_operators_subject
                 state: Some(StateFilter::Is(CallState::Running)),
                 since: None,
             },
-            "olga".to_owned(),
+            "control:olga".to_owned(),
             reason(),
             BulkProgress::default()
         )]
@@ -116,7 +116,12 @@ async fn one_member_is_a_filter_and_an_admin_may_cancel_too() {
         assert_eq!(answer, json!({"cancelled": 0, "more": false}), "{member}");
         assert_eq!(
             commands.received(),
-            vec![(filter, "root".to_owned(), reason(), BulkProgress::default())],
+            vec![(
+                filter,
+                "control:root".to_owned(),
+                reason(),
+                BulkProgress::default()
+            )],
             "{member}"
         );
     }

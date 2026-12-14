@@ -66,7 +66,7 @@ async fn an_operator_cancel_reaches_the_write_with_the_operators_subject_and_the
         commands.received(),
         vec![(
             call_id(),
-            "olga".to_owned(),
+            "control:olga".to_owned(),
             CancelReason::try_from(REASON.to_owned()).unwrap()
         )]
     );

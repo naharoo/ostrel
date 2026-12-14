@@ -95,6 +95,10 @@ pub enum ViolationKind {
         "names a value that is never logged: a name ending in payload, token, secret, password, authorization, bearer, credentials, api_key or private_key"
     )]
     NeverLogged,
+    #[error(
+        "must not begin with `{prefix}`, which names an operator of the control plane in the `by` of a call's cancel"
+    )]
+    ReservedPrefix { prefix: &'static str },
     #[error("duplicates `{first_key}`")]
     Duplicate { first_key: String },
     #[error("overlaps the address of `{other_key}`")]
