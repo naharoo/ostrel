@@ -7,7 +7,7 @@ use ostrel_proto::identifiers::{NodeId, RegId, Ts};
 use super::*;
 use crate::conformance::recording_backend::{RECORDING_CAPABILITIES, RecordingBackend};
 use crate::conformance::{Hold, call_every_method};
-use crate::types::{ClaimId, ClaimRequest, ExpiryKind, SessionId};
+use crate::types::{AuditEvent, ClaimId, ClaimRequest, ExpiryKind, SessionId};
 use crate::{Clock, ManualClock};
 
 fn faulty() -> FaultyBackend<RecordingBackend> {
@@ -436,6 +436,42 @@ async fn the_subscription_gate_counts_only_subscriptions() {
     assert_eq!(hold.calls(), 0);
     let _first = backend.subscribe(&[Channel::Contracts]).await.unwrap();
     let _second = backend.subscribe(&[Channel::Contracts]).await.unwrap();
+
+    assert_eq!(hold.calls(), 2);
+}
+
+#[tokio::test]
+async fn an_audit_append_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass() {
+    let backend = Arc::new(faulty());
+    let hold = backend.faults().hold_audit_appends();
+    let appending = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move { backend.append_audit(AuditEvent::default()).await }
+    });
+
+    arrived(&hold, 1).await;
+    claim_expired(&backend).await.unwrap();
+
+    assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
+    hold.release();
+    appending.await.unwrap().unwrap();
+    assert_eq!(
+        backend.inner().calls(),
+        vec!["claim_expired", "append_audit"]
+    );
+    assert_eq!(hold.calls(), 1);
+}
+
+#[tokio::test]
+async fn the_audit_gate_counts_only_audit_appends() {
+    let backend = faulty();
+    let hold = backend.faults().hold_audit_appends();
+    hold.release();
+
+    claim_expired(&backend).await.unwrap();
+    assert_eq!(hold.calls(), 0);
+    backend.append_audit(AuditEvent::default()).await.unwrap();
+    backend.append_audit(AuditEvent::default()).await.unwrap();
 
     assert_eq!(hold.calls(), 2);
 }

@@ -18,6 +18,7 @@ struct FaultPlan {
     notifications: NotificationDelivery,
     hold: Option<Arc<Hold>>,
     subscription_hold: Option<Arc<Hold>>,
+    audit_hold: Option<Arc<Hold>>,
 }
 
 /// A gate in front of every call that reaches a [`FaultyBackend`](super::FaultyBackend): a call waits at it
@@ -142,6 +143,18 @@ impl Faults {
         let hold = Arc::new(Hold::closed());
         self.plan().subscription_hold = Some(Arc::clone(&hold));
         hold
+    }
+
+    /// Closes a gate in front of every later `append_audit`, which alone waits there until the returned [`Hold`]
+    /// is released; every other call passes.
+    pub fn hold_audit_appends(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().audit_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    pub(crate) fn audit_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().audit_hold.clone()
     }
 
     pub(crate) fn subscription_hold(&self) -> Option<Arc<Hold>> {
