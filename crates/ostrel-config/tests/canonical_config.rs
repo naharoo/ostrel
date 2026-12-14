@@ -1,0 +1,257 @@
+//! The canonical rendering of the effective config and the hash of it: what two nodes of one config agree
+//! on, whatever the build, the order of keys, the spelling of a default or the secrets behind the references.
+
+use std::path::{Path, PathBuf};
+
+use ostrel_config::{CanonicalConfig, ClusterConfig, SecretSource};
+use sha2::{Digest as _, Sha256};
+
+const MINIMAL: &str = "\
+cluster:
+  name: test
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+";
+
+fn canonical(yaml: &str) -> CanonicalConfig {
+    CanonicalConfig::of(&ClusterConfig::from_yaml(yaml).unwrap()).unwrap()
+}
+
+fn text(canonical: &CanonicalConfig) -> &str {
+    std::str::from_utf8(canonical.bytes()).unwrap()
+}
+
+#[test]
+fn the_hash_of_a_fixed_config_is_this_digest() {
+    assert_eq!(
+        canonical(MINIMAL).hash(),
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    );
+}
+
+#[test]
+fn the_canonical_bytes_hold_sorted_keys_and_no_insignificant_whitespace() {
+    assert_eq!(text(&canonical(MINIMAL)), r#"{"audit":{}}"#);
+}
+
+#[test]
+fn the_hash_is_the_sha256_of_the_canonical_bytes() {
+    let canonical = canonical(MINIMAL);
+    assert_eq!(canonical.hash().len(), "sha256:".len() + 64);
+    assert!(canonical.hash().starts_with("sha256:"));
+    assert_eq!(
+        canonical.hash(),
+        CanonicalConfig::hash_of(canonical.bytes())
+    );
+}
+
+#[test]
+fn a_different_order_of_keys_gives_the_same_bytes() {
+    let reordered = "\
+listeners:
+  - bind: 0.0.0.0:7700
+    kind: grpc
+    name: internal
+backend:
+  kind: memory
+cluster:
+  name: test
+";
+    assert_eq!(canonical(reordered), canonical(MINIMAL));
+}
+
+#[test]
+fn spelling_out_a_default_gives_the_same_bytes() {
+    let spelled = format!(
+        "{MINIMAL}node:\n  drain_timeout: 30s\nresponders:\n  lease_ttl: 30000ms\ncaps:\n  max_request_bytes: 16777216\n"
+    );
+    assert_eq!(canonical(&spelled), canonical(MINIMAL));
+}
+
+#[test]
+fn a_changed_value_gives_other_bytes_and_another_hash() {
+    let changed = format!("{MINIMAL}node:\n  drain_timeout: 31s\n");
+    assert_ne!(canonical(&changed).hash(), canonical(MINIMAL).hash());
+}
+
+fn with_redis(reference: &str) -> String {
+    format!(
+        "cluster:\n  name: test\nbackend:\n  kind: redis\n  redis:\n    {reference}\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\n"
+    )
+}
+
+#[test]
+fn another_environment_variable_name_is_another_hash() {
+    assert_ne!(
+        canonical(&with_redis("url_env: REDIS_A")).hash(),
+        canonical(&with_redis("url_env: REDIS_B")).hash()
+    );
+}
+
+#[test]
+fn a_file_and_an_environment_variable_of_one_name_are_other_hashes() {
+    assert_ne!(
+        canonical(&with_redis("url_env: SAME")).hash(),
+        canonical(&with_redis("url_file: SAME")).hash()
+    );
+}
+
+#[test]
+fn the_value_behind_a_reference_is_not_in_the_hash() {
+    let config = ClusterConfig::from_yaml(&with_redis("url_env: REDIS_URL")).unwrap();
+    let before = CanonicalConfig::of(&config).unwrap();
+    for value in ["redis://one", "redis://two"] {
+        let source = |_name: &str| Some(value.into());
+        let read = |_path: &Path| Ok(value.as_bytes().to_vec());
+        let source = SecretSource {
+            env_var: &source,
+            read_file: &read,
+        };
+        for named in config.secret_references() {
+            assert_eq!(
+                named.reference.resolve(&source).unwrap().expose_str(),
+                Ok(value)
+            );
+        }
+        assert_eq!(CanonicalConfig::of(&config).unwrap(), before);
+    }
+}
+
+/// A config with a secret behind every key the schema lets hold one, each a file that really holds its
+/// planted value.
+fn planted_secrets_config(directory: &Path) -> (String, Vec<String>, Vec<String>) {
+    let keys = [
+        "backend.redis.url",
+        "backend.redis.sentinel.password",
+        "backend.redis.tls.client_cert.key",
+        "control.session.cookie_key",
+        "auth.client.signing_keys",
+        "auth.client.clients[0].methods.client_secret.hash",
+        "auth.control.ui.client_secret",
+        "crypto.payload_encryption.static.keys",
+        "observability.otlp.headers",
+    ];
+    let mut paths = Vec::new();
+    let mut planted = Vec::new();
+    for (index, key) in keys.iter().enumerate() {
+        let path = directory.join(format!("secret-{index}"));
+        let value = format!("planted-secret-value-{index}-of-{key}");
+        std::fs::write(&path, &value).unwrap();
+        paths.push(path.display().to_string());
+        planted.push(value);
+    }
+    let file = |index: usize| &paths[index];
+    let yaml = format!(
+        "\
+cluster:
+  name: test
+backend:
+  kind: redis
+  redis:
+    url_file: {url}
+    mode: sentinel
+    sentinel:
+      master_name: primary
+      nodes: [\"sentinel-0:26379\"]
+      password_file: {sentinel_password}
+    tls:
+      enabled: true
+      client_cert:
+        cert_file: /etc/ostrel/redis-client.pem
+        key_file: {client_key}
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+control:
+  public_url: https://ostrel.example.com
+  session:
+    cookie_key_file: {cookie_key}
+auth:
+  client:
+    issuer: https://ostrel.example.com
+    signing_keys_file: {signing_keys}
+    clients:
+      - id: planted
+        methods:
+          client_secret:
+            hash_file: {client_hash}
+  control:
+    issuers:
+      - name: corp
+        issuer: https://idp.example.com
+        audiences: [ostrel]
+    ui:
+      issuer: corp
+      client_id: ostrel-ui
+      client_secret_file: {ui_secret}
+crypto:
+  payload_encryption:
+    provider: static
+    static:
+      keys_file: {static_keys}
+observability:
+  otlp:
+    endpoint: https://otel.example.com
+    headers_file: {otlp_headers}
+",
+        url = file(0),
+        sentinel_password = file(1),
+        client_key = file(2),
+        cookie_key = file(3),
+        signing_keys = file(4),
+        client_hash = file(5),
+        ui_secret = file(6),
+        static_keys = file(7),
+        otlp_headers = file(8),
+    );
+    (yaml, planted, paths)
+}
+
+#[test]
+fn no_secret_value_is_in_the_canonical_bytes() {
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("planted-secrets");
+    std::fs::create_dir_all(&directory).unwrap();
+    let (yaml, planted, paths) = planted_secrets_config(&directory);
+    let config = ClusterConfig::from_yaml(&yaml).unwrap();
+
+    let keys: Vec<String> = config
+        .secret_references()
+        .into_iter()
+        .map(|named| named.key)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "backend.redis.url",
+            "backend.redis.sentinel.password",
+            "backend.redis.tls.client_cert.key",
+            "control.session.cookie_key",
+            "auth.client.signing_keys",
+            "auth.client.clients[0].methods.client_secret.hash",
+            "auth.control.ui.client_secret",
+            "crypto.payload_encryption.static.keys",
+            "observability.otlp.headers",
+        ]
+    );
+    for (named, value) in config.secret_references().iter().zip(&planted) {
+        let resolved = named.reference.resolve(&SecretSource::PROCESS).unwrap();
+        assert_eq!(resolved.expose_str(), Ok(value.as_str()), "{}", named.key);
+    }
+
+    let canonical = CanonicalConfig::of(&config).unwrap();
+    let rendered = text(&canonical);
+    for value in &planted {
+        assert!(
+            !rendered.contains(value.as_str()),
+            "{value} is in {rendered}"
+        );
+    }
+    for path in &paths {
+        assert!(rendered.contains(path.as_str()), "{path} is not in {rendered}");
+    }
+}
