@@ -1,6 +1,6 @@
 # 0340. A caller found gone while the node drains is not a departure, and each listener says so
 
-- Status: Accepted
+- Status: Accepted. Amended by [0342](0342-a-departure-is-one-rule-on-both-edges-and-a-write-that-finds-the-caller-gone-is-one-too.md)
 - Date: 2026-12-14
 
 ## Context

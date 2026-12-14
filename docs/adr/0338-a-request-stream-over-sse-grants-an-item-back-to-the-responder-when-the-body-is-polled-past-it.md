@@ -1,6 +1,6 @@
 # 0338. A request-stream over SSE grants an item back to the Responder when the body is polled past it
 
-- Status: Accepted
+- Status: Accepted. Amends [0332](0332-an-invoke-over-an-event-stream-is-served-for-a-request-response-op-and-an-op-that-streams-is-refused-and-cancelled.md). Amended by [0343](0343-a-grant-of-credits-the-backend-failed-is-made-again-at-the-next-pass-over-the-channels.md)
 - Date: 2026-12-14
 
 ## Context

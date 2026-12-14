@@ -1,6 +1,6 @@
 # 0339. An item the revision cannot tell ends the stream with an INTERNAL final and cancels the call
 
-- Status: Accepted
+- Status: Accepted. Amended by [0344](0344-an-item-the-node-cannot-tell-ends-the-call-interrupted-and-not-as-the-departure-of-its-caller.md)
 - Date: 2026-12-14
 
 ## Context
