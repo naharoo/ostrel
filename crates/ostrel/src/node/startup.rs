@@ -5,6 +5,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Waker};
 
+use std::sync::Arc;
+
+use ostrel_core::audit::AuditLog;
 use ostrel_core::node_lease::NodeLease;
 use tracing::Instrument as _;
 use tracing::instrument::WithSubscriber as _;
@@ -95,6 +98,7 @@ fn asked_for(shutdown: &mut Pin<&mut impl Future<Output = ()>>) -> bool {
 #[derive(Default)]
 pub(super) struct Taken {
     lease: Option<&'static NodeLease<'static>>,
+    audit: Option<Arc<AuditLog>>,
 }
 
 impl Taken {
@@ -106,6 +110,12 @@ impl Taken {
     /// gives it up.
     pub(super) fn lease(&mut self, lease: &'static NodeLease<'static>) {
         self.lease = Some(lease);
+    }
+
+    /// Notes the audit log the node built, so that a start that ends before the node runs still has the
+    /// records it queued appended, or reported as not stored.
+    pub(super) fn audit(&mut self, audit: Arc<AuditLog>) {
+        self.audit = Some(audit);
     }
 
     /// The node runs, and its drain gives up what it took.
