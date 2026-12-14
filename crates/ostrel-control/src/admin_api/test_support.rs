@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 
-use crate::admin_api::{AdminReads, Read, ReadError};
+use crate::admin_api::{AdminReads, AdminWrites, Read, ReadError, Write, WriteError};
 
 pub(crate) const NOW: u64 = 1_800_000_000;
 pub(crate) const CORP: &str = "https://login.acme.com";
@@ -304,6 +304,35 @@ pub(crate) fn unreachable_reads() -> AdminReads {
     }
 }
 
+/// The commands a scripted write received.
+pub(crate) type Commands<Q> = Queries<Q>;
+
+/// A write that answers `answer` and records what it was commanded.
+pub(crate) fn scripted_write<Q: Clone + Send + 'static, T: Send + 'static>(
+    answer: impl Fn() -> Result<T, WriteError> + Send + Sync + 'static,
+) -> (Write<Q, T>, Commands<Q>) {
+    let commands = Queries(Arc::new(Mutex::new(Vec::new())));
+    let recorded = commands.clone();
+    let write = Write::new(move |command: Q| {
+        recorded.0.lock().unwrap().push(command);
+        let answer = answer();
+        Box::pin(async move { answer })
+    });
+    (write, commands)
+}
+
+/// Every write of the Admin API, none of which the test using it may reach; a test replaces the ones it scripts.
+pub(crate) fn unreachable_writes() -> AdminWrites {
+    AdminWrites {
+        cancel: unreachable_write(),
+    }
+}
+
+/// A write no test of the route using it may reach.
+pub(crate) fn unreachable_write<Q: Send + 'static, T: Send + 'static>() -> Write<Q, T> {
+    Write::new(|_command: Q| panic!("the route did not ask for this write"))
+}
+
 /// A read no test of the route using it may reach.
 pub(crate) fn unreachable_read<Q: Send + 'static, T: Send + 'static>() -> Read<Q, T> {
     Read::new(|_query: Q| panic!("the route did not ask for this read"))
@@ -386,6 +415,15 @@ mod test_support_test;
 
 /// The Admin API over `reads`, with no contract pipeline and an audit log that only logs.
 pub(crate) fn app_over(reads: AdminReads) -> axum::Router {
+    app_over_all(reads, unreachable_writes())
+}
+
+/// The Admin API over `writes`, whose reads no test using it may reach.
+pub(crate) fn app_writing(writes: AdminWrites) -> axum::Router {
+    app_over_all(unreachable_reads(), writes)
+}
+
+fn app_over_all(reads: AdminReads, writes: AdminWrites) -> axum::Router {
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     crate::admin_api::router(crate::admin_api::AdminApiState {
@@ -397,6 +435,7 @@ pub(crate) fn app_over(reads: AdminReads) -> axum::Router {
             Some(ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000).unwrap())
         }))),
         reads,
+        writes,
     })
 }
 
@@ -406,15 +445,57 @@ pub(crate) async fn get_text(
     path: &str,
     token: &BearerToken,
 ) -> (axum::http::StatusCode, String) {
+    send_text(app, axum::http::Method::GET, path, token, None).await
+}
+
+/// A POST of the JSON `body` to `path` bearing `token`: the status and the body as JSON.
+pub(crate) async fn post_json(
+    app: axum::Router,
+    path: &str,
+    token: &BearerToken,
+    body: &str,
+) -> (axum::http::StatusCode, Value) {
+    let (status, text) = send_text(
+        app,
+        axum::http::Method::POST,
+        path,
+        token,
+        Some(body.to_owned()),
+    )
+    .await;
+    (status, serde_json::from_str(&text).unwrap())
+}
+
+/// A DELETE of `path` bearing `token`: the status and the body as JSON.
+pub(crate) async fn delete_json(
+    app: axum::Router,
+    path: &str,
+    token: &BearerToken,
+) -> (axum::http::StatusCode, Value) {
+    let (status, text) = send_text(app, axum::http::Method::DELETE, path, token, None).await;
+    (status, serde_json::from_str(&text).unwrap())
+}
+
+async fn send_text(
+    app: axum::Router,
+    method: axum::http::Method,
+    path: &str,
+    token: &BearerToken,
+    body: Option<String>,
+) -> (axum::http::StatusCode, String) {
     use tower::ServiceExt;
     let mut request = axum::http::Request::builder()
-        .method(axum::http::Method::GET)
+        .method(method)
         .uri(path)
         .header(
             axum::http::header::AUTHORIZATION,
             format!("Bearer {}", token.expose()),
-        )
-        .body(axum::body::Body::empty())
+        );
+    if body.is_some() {
+        request = request.header(axum::http::header::CONTENT_TYPE, "application/json");
+    }
+    let mut request = request
+        .body(axum::body::Body::from(body.unwrap_or_default()))
         .unwrap();
     request
         .extensions_mut()

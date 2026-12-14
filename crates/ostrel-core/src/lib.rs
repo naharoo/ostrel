@@ -31,6 +31,7 @@ pub mod node_clock;
 pub mod node_lease;
 pub mod observation;
 pub mod op_listing;
+pub mod operator_cancel;
 pub mod policy_snapshot;
 pub mod progress_timeout;
 pub mod quotas;

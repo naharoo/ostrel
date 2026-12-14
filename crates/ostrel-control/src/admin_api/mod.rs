@@ -622,3 +622,7 @@ mod revisions_test;
 #[cfg(test)]
 #[path = "diff_test.rs"]
 mod diff_test;
+
+#[cfg(test)]
+#[path = "call_cancel_test.rs"]
+mod call_cancel_test;
