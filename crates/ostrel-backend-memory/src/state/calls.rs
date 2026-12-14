@@ -473,6 +473,7 @@ fn matches(filter: &CallFilter, summary: &CallSummary) -> bool {
         && filter
             .state
             .is_none_or(|state| state.matches(summary.state))
+        && filter.since.is_none_or(|since| summary.admitted_at >= since)
 }
 
 fn parse_cursor(cursor: &Cursor) -> Result<CallId, ListCallsError> {

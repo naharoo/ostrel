@@ -71,7 +71,8 @@ impl CallListing {
 
     /// The cursor's call id, one item more than the page holds (which tells whether a next page exists), the index
     /// to read, the op, each of client and tenant as whether it filters and its value (an empty one being a value),
-    /// and the names of the states that match, none meaning every state.
+    /// whether the listing is since a time and that time in microseconds, and the names of the states that match,
+    /// none meaning every state.
     pub(crate) fn args(&self) -> ScriptArgs {
         let optional = |args: ScriptArgs, value: Option<&String>| match value {
             Some(value) => args.text("1").text(value),
@@ -86,6 +87,10 @@ impl CallListing {
             optional(args, self.filter.client_id.as_ref()),
             self.filter.tenant.as_ref(),
         );
+        let args = match self.filter.since {
+            Some(since) => args.text("1").text(since.unix_micros()),
+            None => args.text("0").text(""),
+        };
         args.list(self.state_names().into_iter())
     }
 
