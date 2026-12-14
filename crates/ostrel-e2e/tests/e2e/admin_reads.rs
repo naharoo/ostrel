@@ -132,7 +132,7 @@ async fn an_operator_reads_contracts_revisions_the_diff_ops_registrations_nodes_
     assert_eq!(archive.len(), 1, "{:?}", ops.body);
     assert_eq!(archive[0]["liveRegistrations"], json!(1));
     assert_eq!(items(&nodes.body).len(), 2, "{:?}", nodes.body);
-    assert_config_is_what_the_nodes_audited(&cluster, &config, &started)?;
+    assert_config_is_what_the_nodes_audited(&cluster, &config, &started);
     Ok(())
 }
 
@@ -140,7 +140,7 @@ fn assert_config_is_what_the_nodes_audited(
     cluster: &Cluster,
     config: &ControlAnswer,
     started: &ControlAnswer,
-) -> Test {
+) {
     let hash = text(&config.body, "/hash");
     let hash = hash.as_str();
     assert!(hash.starts_with("sha256:"), "{hash}");
@@ -159,7 +159,6 @@ fn assert_config_is_what_the_nodes_audited(
         started_hashes.iter().any(|started| started == hash),
         "the hash the node serves is the one it audited at its start: {hash} in {started_hashes:?}"
     );
-    Ok(())
 }
 
 /// The registration the Admin API lists, and the answers of removing it twice.
