@@ -413,6 +413,33 @@ async fn the_log_remembers_a_bounded_number_of_peers_and_does_not_store_for_one_
 }
 
 #[tokio::test]
+async fn a_peer_is_stored_for_again_once_the_entries_of_a_full_log_have_aged_out_and_not_before() {
+    let interval = i64::try_from(UNVERIFIED_PEER_INTERVAL.as_micros()).unwrap();
+    let fixture = fixture(true);
+    for number in 0..PEERS_REMEMBERED {
+        fixture.log.record(unverified(&format!("peer-{number}")));
+        tokio::task::yield_now().await;
+    }
+
+    fixture.at.store(AT + interval - 1, Ordering::SeqCst);
+    fixture.log.record(unverified("one-too-early"));
+    fixture.at.store(AT + interval, Ordering::SeqCst);
+    fixture.log.record(unverified("one-in-time"));
+    fixture.log.record(unverified("peer-0"));
+    fixture.finished().await;
+
+    let stored: Vec<String> = fixture
+        .backend
+        .inner()
+        .appended_audit()
+        .iter()
+        .skip(PEERS_REMEMBERED)
+        .map(|event| event.actor.as_ref().unwrap().ip.clone())
+        .collect();
+    assert_eq!(stored, vec!["one-in-time", "peer-0"]);
+}
+
+#[tokio::test]
 async fn a_value_cannot_forge_a_detail_or_a_line() {
     let (written, _guard) = captured();
     let fixture = fixture(false);
