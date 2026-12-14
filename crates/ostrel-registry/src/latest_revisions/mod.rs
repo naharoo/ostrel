@@ -71,6 +71,11 @@ impl LatestRevisions {
         self.snapshot().contracts.get(package).cloned()
     }
 
+    /// The latest revision of every contract the node holds, in package order.
+    pub fn contracts(&self) -> Vec<Arc<LoadedRevision>> {
+        self.snapshot().contracts.values().cloned().collect()
+    }
+
     /// The INVALID ops of all latest revisions, as the `ostrel_registry_invalid_ops` gauge reports them.
     pub fn invalid_op_count(&self) -> usize {
         self.snapshot()
