@@ -31,7 +31,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-nextest,cargo-deny
+          tool: just,cargo-nextest,cargo-deny,cargo-machete
       - run: just ready
       - uses: actions/upload-artifact@v7
         if: always()

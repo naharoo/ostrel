@@ -17,7 +17,6 @@ ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry", optional = true }
 ostrel-sdk = { path = "../ostrel-sdk" }
 prost = { workspace = true }
-prost-types = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
 

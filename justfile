@@ -69,8 +69,13 @@ bench *args:
     cargo build --release --locked --package ostrel-e2e --bin ostrel-e2e-responder
     cargo run --release --locked --package ostrel-bench -- {{args}}
 
+# Dependencies a crate declares and never uses; installs the pinned tool when the machine lacks it
+machete:
+    command -v cargo-machete >/dev/null || cargo binstall -y --no-confirm cargo-machete@0.10.1 || cargo install cargo-machete --locked --version 0.10.1
+    cargo machete
+
 # The done-gate: everything a change must pass
-ready: fmt-check lint arch test doc deny
+ready: fmt-check lint arch test doc deny machete
 
 # Everything CI runs
 ci: ready e2e demo
