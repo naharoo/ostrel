@@ -3,9 +3,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{
-    AuditEvent, AuditFilter, Cursor, Page, Paged, Retention,
-};
+use ostrel_backend::types::{AuditEvent, AuditFilter, Cursor, Page, Paged, Retention};
 use ostrel_proto::identifiers::Ts;
 
 use super::sweep::{batch_size, count};
@@ -109,7 +107,10 @@ impl AuditState {
             None
         };
         Ok(Paged {
-            items: items.into_iter().map(|stored| stored.event.clone()).collect(),
+            items: items
+                .into_iter()
+                .map(|stored| stored.event.clone())
+                .collect(),
             next,
         })
     }

@@ -1,10 +1,10 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use ostrel_backend::types::{AuditEvent, AuditFilter, Cursor, Page};
-use ostrel_proto::identifiers::Ts;
 use super::*;
 use crate::error::RedisBackendError;
+use ostrel_backend::types::{AuditEvent, AuditFilter, Cursor, Page};
+use ostrel_proto::identifiers::Ts;
 
 const RETENTION: Duration = Duration::from_secs(3_600);
 
@@ -104,11 +104,18 @@ fn a_listing_that_matches_everything_sends_empty_and_negative_filters() {
 
 #[test]
 fn only_a_stream_id_is_a_cursor() {
-    for text in ["not-an-audit-cursor", "17", "17-", "-3", "a-b", "17-3-1", "audit:3"] {
+    for text in [
+        "not-an-audit-cursor",
+        "17",
+        "17-",
+        "-3",
+        "a-b",
+        "17-3-1",
+        "audit:3",
+    ] {
         let cursor = Cursor::try_from(text).unwrap();
         assert_eq!(
-            AuditListing::new(&AuditFilter::default(), page(Some(text), 1), RETENTION)
-                .unwrap_err(),
+            AuditListing::new(&AuditFilter::default(), page(Some(text), 1), RETENTION).unwrap_err(),
             AuditError::ForeignCursor { cursor },
             "{text}"
         );
@@ -171,9 +178,7 @@ fn a_row_that_is_no_encoded_event_is_an_unexpected_reply_that_shows_no_content()
 
 #[test]
 fn an_append_replies_ok_and_nothing_else() {
-    assert!(
-        AuditAppending::outcome(Value::Array(vec![Value::BulkString(b"ok".to_vec())])).is_ok()
-    );
+    assert!(AuditAppending::outcome(Value::Array(vec![Value::BulkString(b"ok".to_vec())])).is_ok());
     assert!(
         AuditAppending::outcome(Value::Array(vec![Value::BulkString(b"nope".to_vec())])).is_err()
     );

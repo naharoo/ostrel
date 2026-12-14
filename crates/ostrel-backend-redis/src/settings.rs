@@ -3,10 +3,10 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use ostrel_backend::types::Retention;
 use ostrel_config::{
     HostPort, RedisConfig, RedisMode, SecretResolutionError, SecretSource, SentinelConfig,
 };
-use ostrel_backend::types::Retention;
 use redis::sentinel::{SentinelClient, SentinelClientBuilder, SentinelServerType};
 use redis::{
     ConnectionAddr, ConnectionInfo, IntoConnectionInfo, ProtocolVersion, RedisConnectionInfo,

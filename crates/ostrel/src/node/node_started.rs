@@ -32,7 +32,11 @@ pub(super) fn config_hash(config: &ClusterConfig) -> String {
     hash
 }
 
-pub(super) fn node_started(version: &str, config: &ClusterConfig, node_id: impl ToString) -> AuditEntry {
+pub(super) fn node_started(
+    version: &str,
+    config: &ClusterConfig,
+    node_id: impl ToString,
+) -> AuditEntry {
     AuditEntry {
         action: AuditAction::NodeStarted,
         actor: AuditActor {

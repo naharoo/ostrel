@@ -197,7 +197,11 @@ pub async fn f361_an_audit_cursor_holds_across_an_append_and_the_last_page_has_n
     })?;
 
     backend
-        .append_audit(event("a6", "contract.pushed", fixture.clock().advance(STEP)?))
+        .append_audit(event(
+            "a6",
+            "contract.pushed",
+            fixture.clock().advance(STEP)?,
+        ))
         .await?;
     let second = backend
         .audit(
@@ -226,7 +230,10 @@ pub async fn f361_an_audit_cursor_holds_across_an_append_and_the_last_page_has_n
         )
         .await?;
     assert_eq!(ids(&third.items), vec!["a1"]);
-    assert_eq!(third.next, None, "the page that holds the oldest event has no next");
+    assert_eq!(
+        third.next, None,
+        "the page that holds the oldest event has no next"
+    );
 
     let again = backend
         .audit(AuditFilter::default(), first_page(limit(2)))
@@ -302,9 +309,7 @@ pub async fn f363_an_audit_event_is_absent_once_its_retention_has_passed_without
     Ok(())
 }
 
-pub async fn f364_the_audit_sweep_deletes_only_expired_events_up_to_its_batch<
-    F: BackendFactory,
->(
+pub async fn f364_the_audit_sweep_deletes_only_expired_events_up_to_its_batch<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
@@ -405,9 +410,7 @@ pub async fn f367_an_audit_event_without_an_id_or_an_action_is_refused_and_nothi
     let backend = fixture.backend();
     let at = conformance_start();
 
-    let without_id = backend
-        .append_audit(event("", "contract.pushed", at))
-        .await;
+    let without_id = backend.append_audit(event("", "contract.pushed", at)).await;
     let without_action = backend.append_audit(event("a1", "", at)).await;
     let before_the_epoch = backend
         .append_audit(AuditEvent {

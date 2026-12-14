@@ -17,7 +17,7 @@ impl BackendFactory for MemoryBackendFactory {
         clock: Arc<ManualClock>,
     ) -> impl Future<Output = Result<MemoryBackend, BoxError>> + Send {
         ready(Ok(
-            MemoryBackend::new(clock).with_retention(CONFORMANCE_RETENTION),
+            MemoryBackend::new(clock).with_retention(CONFORMANCE_RETENTION)
         ))
     }
 }

@@ -133,7 +133,8 @@ impl AuditListing {
             .collect::<Result<Vec<_>>>()?;
         let next = if rows.len() > self.limit {
             rows.truncate(self.limit);
-            rows.last().and_then(|(stream_id, _)| Cursor::try_from(stream_id.as_str()).ok())
+            rows.last()
+                .and_then(|(stream_id, _)| Cursor::try_from(stream_id.as_str()).ok())
         } else {
             None
         };
@@ -146,9 +147,10 @@ impl AuditListing {
 
 /// Whether `text` is a stream id, `milliseconds-sequence`, which is all a cursor this adapter hands out is.
 fn is_stream_id(text: &str) -> bool {
-    text.split_once('-').is_some_and(|(milliseconds, sequence)| {
-        milliseconds.parse::<u64>().is_ok() && sequence.parse::<u64>().is_ok()
-    })
+    text.split_once('-')
+        .is_some_and(|(milliseconds, sequence)| {
+            milliseconds.parse::<u64>().is_ok() && sequence.parse::<u64>().is_ok()
+        })
 }
 
 #[cfg(test)]

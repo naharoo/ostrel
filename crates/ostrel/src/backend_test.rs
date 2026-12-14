@@ -195,8 +195,8 @@ async fn a_memory_backend_opened_on_a_clock_reads_backend_time_from_it() {
         Arc::clone(&clock) as Arc<dyn Clock>,
         Retention::default(),
     )
-        .await
-        .expect("a memory backend opens");
+    .await
+    .expect("a memory backend opens");
 
     assert_eq!(
         opened.backend.now().await.expect("it tells the time"),

@@ -1,8 +1,8 @@
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ostrel_backend::conformance::FaultyBackend;
 use ostrel_backend::ManualClock;
+use ostrel_backend::conformance::FaultyBackend;
 use ostrel_proto::identifiers::Ts;
 
 use super::*;
@@ -29,7 +29,13 @@ impl Write for Written {
 
 impl Written {
     fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap_or_else(PoisonError::into_inner).clone()).unwrap()
+        String::from_utf8(
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        )
+        .unwrap()
     }
 
     fn lines(&self) -> Vec<String> {
@@ -84,7 +90,8 @@ fn fixture(store_in_backend: bool) -> Fixture {
 }
 
 #[tokio::test]
-async fn a_record_is_one_log_line_with_every_part_in_plain_text_and_the_same_event_in_the_backend() {
+async fn a_record_is_one_log_line_with_every_part_in_plain_text_and_the_same_event_in_the_backend()
+{
     let (written, _guard) = captured();
     let fixture = fixture(true);
 
@@ -146,7 +153,8 @@ async fn a_node_that_does_not_store_in_the_backend_writes_the_log_line_alone() {
 }
 
 #[tokio::test]
-async fn the_log_line_is_written_before_the_append_and_a_failed_append_is_reported_and_refuses_nothing() {
+async fn the_log_line_is_written_before_the_append_and_a_failed_append_is_reported_and_refuses_nothing()
+ {
     let (written, _guard) = captured();
     let fixture = fixture(true);
     let hold = fixture.backend.faults().hold_calls();
@@ -167,7 +175,13 @@ async fn the_log_line_is_written_before_the_append_and_a_failed_append_is_report
     let after = written.lines();
     assert_eq!(after.len(), 2, "{after:?}");
     assert_eq!(after[0], before[0]);
-    let id = before[0].split("id=").nth(1).unwrap().split(' ').next().unwrap();
+    let id = before[0]
+        .split("id=")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
     assert!(
         after[1].starts_with(&format!(
             "ERROR ostrel::audit: the audit record was not stored in the Backend; its log line is its only copy id={id} action=contract.pushed error="

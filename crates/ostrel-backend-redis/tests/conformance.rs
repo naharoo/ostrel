@@ -66,12 +66,13 @@ impl BackendFactory for RedisFactory {
         }
         let server = running.as_ref().ok_or("the server did not start")?;
         let key_prefix = format!("conformance-{}:", uuid::Uuid::now_v7());
-        let backend =
-            RedisBackend::connect_with_clock(
-                server.settings(&key_prefix)?.with_retention(CONFORMANCE_RETENTION),
-                clock,
-            )
-            .await?;
+        let backend = RedisBackend::connect_with_clock(
+            server
+                .settings(&key_prefix)?
+                .with_retention(CONFORMANCE_RETENTION),
+            clock,
+        )
+        .await?;
         Ok(backend)
     }
 }

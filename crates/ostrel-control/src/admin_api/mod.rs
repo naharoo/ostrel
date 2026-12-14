@@ -173,7 +173,8 @@ async fn contract_endpoint(
                     )
                     .await;
                 } else {
-                    audit::record_push(&state.audit, &caller.actor, &upload.package, &details).await;
+                    audit::record_push(&state.audit, &caller.actor, &upload.package, &details)
+                        .await;
                 }
                 Json(ContractResponse::pushed(&report)).into_response()
             }

@@ -66,7 +66,10 @@ impl Sweeping {
             SweepKind::Dedup => sweeping(ScriptName::SweepDedup, args),
             SweepKind::Quotas => sweeping(ScriptName::SweepQuotas, args),
             SweepKind::Streams => sweeping(ScriptName::SweepStreams, args),
-            SweepKind::Audit => sweeping(ScriptName::SweepAudit, args.text(audit_retention.as_micros())),
+            SweepKind::Audit => sweeping(
+                ScriptName::SweepAudit,
+                args.text(audit_retention.as_micros()),
+            ),
             SweepKind::Deks => Ok(None),
         }
     }

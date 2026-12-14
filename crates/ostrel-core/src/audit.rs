@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use ostrel_backend::types::{AuditEvent, audit_event};
 use ostrel_backend::Backend;
+use ostrel_backend::types::{AuditEvent, audit_event};
 use ostrel_proto::identifiers::Ts;
 use prost_types::value::Kind;
 use prost_types::{Struct, Value};
@@ -101,7 +101,11 @@ impl AuditLog {
     }
 
     pub async fn record(&self, entry: AuditEntry) {
-        let event = event_of(entry, Uuid::now_v7().to_string(), (self.now)().unix_micros());
+        let event = event_of(
+            entry,
+            Uuid::now_v7().to_string(),
+            (self.now)().unix_micros(),
+        );
         log_line(&event);
         let Some(backend) = self.backend else {
             return;

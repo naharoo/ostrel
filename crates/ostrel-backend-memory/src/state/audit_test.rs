@@ -38,11 +38,15 @@ fn an_event_is_kept_until_the_instant_its_retention_ends() {
     state.append(event("a", "x", 1_000), ts(1_000)).unwrap();
 
     assert_eq!(
-        ids(&state.list(&AuditFilter::default(), &page(10), ts(1_099)).unwrap()),
+        ids(&state
+            .list(&AuditFilter::default(), &page(10), ts(1_099))
+            .unwrap()),
         vec!["a"]
     );
     assert_eq!(
-        ids(&state.list(&AuditFilter::default(), &page(10), ts(1_100)).unwrap()),
+        ids(&state
+            .list(&AuditFilter::default(), &page(10), ts(1_100))
+            .unwrap()),
         Vec::<&str>::new()
     );
 }
