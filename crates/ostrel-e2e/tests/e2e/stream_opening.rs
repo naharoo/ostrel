@@ -13,7 +13,7 @@ use ostrel_e2e::raw_client::call_header;
 use ostrel_e2e::wait::GRACE;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState, Executed, OutcomeCode, SessionServerFrame, invoke_server_frame, session_server_frame,
+    Executed, OutcomeCode, SessionServerFrame, invoke_server_frame, session_server_frame,
 };
 
 use crate::session::Session;
@@ -21,7 +21,7 @@ use crate::stream_capability::{CALLER_WITH_STREAMS, CHAT, streaming_billing};
 use crate::stream_invocation::{WINDOW_ITEMS, header_frame, item, serving, windowed};
 use crate::support::{
     BILLING_PACKAGE, Test, advance_clock_through_a_reaper_pass, cluster_with, on_a_manual_clock,
-    recorded, triple, until_logged, with_tokens_out_of_reach_of_the_clock,
+    triple, until_logged, with_tokens_out_of_reach_of_the_clock,
 };
 
 /// How long a call may be admitted without a dispatch before its watchdog dispatches it.
@@ -178,7 +178,8 @@ async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_wi
         PAST_THE_ATTEMPT_LEASE,
     )
     .await?;
-    let ended = recorded(&cluster, 0, call_id).await?;
+    let ended_state = cluster.redis.call_field(&id, "state").await?;
+    let ended_outcome = cluster.redis.call_field(&id, "outcome").await?;
     let sent = everything_the_responder_was_sent(session).await?;
 
     assert_eq!(
@@ -195,17 +196,12 @@ async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_wi
             .says(NOT_DELIVERED, "reason", &step.reason(&id)),
         "the node says why it could not tell the Responder"
     );
-    let ended_with = ended
-        .outcome
-        .as_ref()
-        .ok_or("the ended call has no outcome")?;
-    assert_eq!(ended.state(), CallState::Completed);
+    assert_eq!(ended_state, "COMPLETED");
     assert_eq!(
-        triple(ended_with),
-        (OutcomeCode::ResponderLost, Executed::Unknown, ""),
+        serde_json::from_str::<serde_json::Value>(&ended_outcome)?,
+        serde_json::json!({"attempts": "1", "executed": "UNKNOWN", "code": "RESPONDER_LOST"}),
         "the attempt nobody was told of ended with its lease, and the call with it"
     );
-    assert_eq!(ended_with.attempts, 1);
     Ok(())
 }
 
