@@ -1681,6 +1681,40 @@ impl Cluster {
         .await
     }
 
+    /// A request to the Admin API of `node` as the holder of `token`, answering what the control port said.
+    pub async fn admin_request(
+        &self,
+        node: usize,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> Result<ControlAnswer, ClusterError> {
+        let mut request = self
+            .http
+            .request(
+                method,
+                format!("{}/api/v1{path}", self.node(node).control_url()),
+            )
+            .bearer_auth(token)
+            .timeout(GRACE);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let answer = request.send().await?;
+        let status = answer.status().as_u16();
+        let text = answer.text().await?;
+        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        Ok(ControlAnswer { status, body })
+    }
+
+    /// A read of the Admin API of `node` as the admin.
+    pub async fn admin_get(&self, node: usize, path: &str) -> Result<ControlAnswer, ClusterError> {
+        let token = self.admin_token()?;
+        self.admin_request(node, reqwest::Method::GET, path, &token, None)
+            .await
+    }
+
     /// Pushes the orders contract as the admin.
     pub async fn push_orders(&self, node: usize) -> Result<ControlAnswer, ClusterError> {
         self.push(node, PACKAGE, DESCRIPTOR_SET).await
