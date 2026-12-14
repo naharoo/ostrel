@@ -299,6 +299,21 @@ auth:
     }
 
     #[test]
+    fn the_planted_secrets_config_reads_back_equal_from_its_rendering() {
+        let directory =
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("planted-secrets-round-trip");
+        std::fs::create_dir_all(&directory).unwrap();
+        let (yaml, _planted, _paths) = planted_secrets_config(&directory);
+        let config = ClusterConfig::from_yaml(&yaml).unwrap();
+        let rendering = text(&CanonicalConfig::of(&config).unwrap()).to_owned();
+
+        let read_back = ClusterConfig::from_yaml(&rendering)
+            .unwrap_or_else(|error| panic!("the rendering does not parse: {error}\n{rendering}"));
+
+        assert_eq!(read_back, config);
+    }
+
+    #[test]
     fn no_secret_value_is_in_the_canonical_bytes() {
         let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("planted-secrets");
         std::fs::create_dir_all(&directory).unwrap();

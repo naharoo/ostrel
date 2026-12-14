@@ -44,3 +44,16 @@ fn appendix_b_round_trips() -> Result<(), Box<dyn Error>> {
 fn the_minimal_fixture_round_trips_with_every_default_applied() -> Result<(), Box<dyn Error>> {
     assert_round_trips(&fixture_yaml("minimal.yaml")?)
 }
+
+#[test]
+fn a_config_that_sets_every_secret_bearing_and_optional_key_renders_to_itself_after_it_is_read_back()
+-> Result<(), Box<dyn Error>> {
+    let config = ClusterConfig::from_yaml(&fixture_yaml("optional-sections.yaml")?)?;
+    let written = serde_json::to_string(&config)?;
+
+    let read_back = ClusterConfig::from_yaml(&written)
+        .map_err(|error| format!("the serialised config does not parse: {error}\n{written}"))?;
+
+    assert_eq!(serde_json::to_string(&read_back)?, written);
+    Ok(())
+}
