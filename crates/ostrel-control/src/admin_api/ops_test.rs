@@ -19,8 +19,8 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::admin_api::test_support::{
-    Queries, control_auth, now, scripted_check, scripted_push, scripted_read, unreachable_read, unreachable_reads,
-    viewer_token,
+    Queries, control_auth, now, scripted_check, scripted_push, scripted_read, unreachable_read,
+    unreachable_reads, viewer_token,
 };
 
 const OP: &str = "acme.orders.v1.Orders/Create";
@@ -52,10 +52,7 @@ fn view(op: &str) -> OpView {
     }
 }
 
-fn app(
-    ops: Read<Page, Paged<OpView>>,
-    op: Read<OpId, Option<OpView>>,
-) -> Router {
+fn app(ops: Read<Page, Paged<OpView>>, op: Read<OpId, Option<OpView>>) -> Router {
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     router(AdminApiState {
@@ -195,7 +192,10 @@ async fn an_op_names_the_layer_that_supplied_every_field_of_its_effective_policy
     assert_eq!(queries.received(), vec![OP.parse::<OpId>().unwrap()]);
     let fields = body["policy"]["fields"].as_object().unwrap();
     assert_eq!(
-        fields.keys().cloned().collect::<std::collections::BTreeSet<_>>(),
+        fields
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>(),
         PolicyField::ALL
             .iter()
             .map(|field| field.path().to_owned())

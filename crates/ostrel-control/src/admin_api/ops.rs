@@ -247,7 +247,10 @@ impl From<&OpView> for OpBody {
                 .policy
                 .as_ref()
                 .map(|policy| policy.delivery.value.as_str_name()),
-            expose: view.policy.as_ref().map(|policy| policy.expose.value.clone()),
+            expose: view
+                .policy
+                .as_ref()
+                .map(|policy| policy.expose.value.clone()),
             live_groups: view.groups.len(),
             live_registrations: view
                 .groups

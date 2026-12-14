@@ -236,16 +236,34 @@ service Orders {
 "#;
 
     let loaded = load(body, &rules());
-    let patterns: Vec<_> = loaded.ops().map(|op| (op.id().to_string(), op.pattern())).collect();
+    let patterns: Vec<_> = loaded
+        .ops()
+        .map(|op| (op.id().to_string(), op.pattern()))
+        .collect();
 
     assert_eq!(
         patterns,
         [
-            ("acme.orders.v1.Orders/Create".to_owned(), ExchangePattern::RequestResponse),
-            ("acme.orders.v1.Orders/Watch".to_owned(), ExchangePattern::RequestStream),
-            ("acme.orders.v1.Orders/Upload".to_owned(), ExchangePattern::StreamRequest),
-            ("acme.orders.v1.Orders/Talk".to_owned(), ExchangePattern::Channel),
-            ("acme.orders.v1.Orders/Broken".to_owned(), ExchangePattern::RequestResponse),
+            (
+                "acme.orders.v1.Orders/Create".to_owned(),
+                ExchangePattern::RequestResponse
+            ),
+            (
+                "acme.orders.v1.Orders/Watch".to_owned(),
+                ExchangePattern::RequestStream
+            ),
+            (
+                "acme.orders.v1.Orders/Upload".to_owned(),
+                ExchangePattern::StreamRequest
+            ),
+            (
+                "acme.orders.v1.Orders/Talk".to_owned(),
+                ExchangePattern::Channel
+            ),
+            (
+                "acme.orders.v1.Orders/Broken".to_owned(),
+                ExchangePattern::RequestResponse
+            ),
         ]
     );
 }
@@ -272,7 +290,10 @@ fn the_reasons_an_op_is_invalid_are_listed_as_text_and_a_valid_op_has_none() {
         panic!("the options do not read");
     };
 
-    assert_eq!(slow.validity().invalid_reason_texts(), [exceeded.to_string()]);
+    assert_eq!(
+        slow.validity().invalid_reason_texts(),
+        [exceeded.to_string()]
+    );
     assert_eq!(
         broken
             .op(&op("acme.orders.v1.Orders/Create"))

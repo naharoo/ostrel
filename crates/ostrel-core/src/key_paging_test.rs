@@ -33,7 +33,11 @@ fn a_page_holds_the_first_keys_in_key_order_whatever_order_the_entries_come_in()
 
 #[test]
 fn the_page_after_a_cursor_starts_at_the_first_key_past_it() {
-    let paged = page_by_key(entries(&["a", "b", "c", "d"]), Clone::clone, &page(Some("b"), 2));
+    let paged = page_by_key(
+        entries(&["a", "b", "c", "d"]),
+        Clone::clone,
+        &page(Some("b"), 2),
+    );
 
     assert_eq!(keys(&paged), ["c", "d"]);
     assert_eq!(next(&paged), None);

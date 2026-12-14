@@ -131,7 +131,8 @@ fn record() -> CallRecord {
             contract: "acme.orders.v1".to_owned(),
             revision: 4,
             content_hash: "sha256:abc".to_owned(),
-            exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse as i32,
+            exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse
+                as i32,
             tenant: "acme".to_owned(),
             scope: "billing-ui".to_owned(),
             client_id: "billing-ui".to_owned(),

@@ -17,8 +17,8 @@ fn page(after: Option<&str>, limit: u32) -> Page {
 async fn orders() -> (FakeBackend, LatestRevisions) {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
-    let latest = Arc::into_inner(synced_revisions(&backend).await)
-        .expect("the test holds the only handle");
+    let latest =
+        Arc::into_inner(synced_revisions(&backend).await).expect("the test holds the only handle");
     (backend, latest)
 }
 
@@ -81,7 +81,10 @@ async fn a_page_of_ops_asks_the_backend_for_the_members_of_its_own_ops_alone() {
     let paged = list_ops(&latest, &backend, &page(None, 2)).await.unwrap();
 
     assert_eq!(ids(&paged), wanted[..2]);
-    assert_eq!(paged.next.map(|cursor| cursor.to_string()), Some(wanted[1].clone()));
+    assert_eq!(
+        paged.next.map(|cursor| cursor.to_string()),
+        Some(wanted[1].clone())
+    );
     let asked: Vec<String> = backend
         .take_calls()
         .into_iter()
@@ -98,7 +101,9 @@ async fn the_page_after_a_cursor_starts_at_the_next_op_even_if_that_op_is_gone()
     let (backend, latest) = orders().await;
     let all = ids(&list_ops(&latest, &backend, &page(None, 500)).await.unwrap());
 
-    let after = list_ops(&latest, &backend, &page(Some(&all[1]), 2)).await.unwrap();
+    let after = list_ops(&latest, &backend, &page(Some(&all[1]), 2))
+        .await
+        .unwrap();
 
     assert_eq!(ids(&after), all[2..4]);
 }
