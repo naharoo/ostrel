@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 axum = { workspace = true, features = ["json", "tokio"] }
 base64 = { workspace = true }
+futures-util = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core" }
@@ -22,7 +23,6 @@ tokio = { workspace = true, features = ["macros"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
-futures-util = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util"] }
 tower = { workspace = true, features = ["util"] }
 

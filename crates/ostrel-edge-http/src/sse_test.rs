@@ -137,7 +137,8 @@ async fn a_body_that_was_dropped_is_reported_at_once_and_by_every_later_write() 
 async fn a_write_that_waited_for_the_body_is_reported_when_the_body_is_dropped_meanwhile() {
     let (writer, body) = sse_channel();
     writer.keepalive().await;
-    let waiting = writer.event(&SseEvent::new("a", &json!(1)));
+    let event = SseEvent::new("a", &json!(1));
+    let waiting = writer.event(&event);
     let mut waiting = std::pin::pin!(waiting);
     assert!(futures_util::FutureExt::now_or_never(&mut waiting).is_none());
 
