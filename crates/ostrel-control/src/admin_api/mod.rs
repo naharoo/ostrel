@@ -418,3 +418,7 @@ mod reads_test;
 #[cfg(test)]
 #[path = "calls_test.rs"]
 mod calls_test;
+
+#[cfg(test)]
+#[path = "call_detail_test.rs"]
+mod call_detail_test;
