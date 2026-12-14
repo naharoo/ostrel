@@ -1,17 +1,33 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{
-    ContractChange, ContractChanges, PutRevision, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, Seq,
+    ContractChange, ContractChanges, PutRevision, Retention, Revision, RevisionMeta,
+    RevisionNumber, RevisionWrite, Seq,
 };
 use ostrel_proto::identifiers::{ContractPackage, Ts};
 
 /// Contract revisions and the global contracts change sequence.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct ContractsState {
     seq: Seq,
     contracts: BTreeMap<ContractPackage, Contract>,
+    retained: NonZeroU32,
+    retained_for: Duration,
+}
+
+impl Default for ContractsState {
+    fn default() -> Self {
+        let retention = Retention::default();
+        Self {
+            seq: Seq::default(),
+            contracts: BTreeMap::new(),
+            retained: retention.revisions,
+            retained_for: retention.revision_age,
+        }
+    }
 }
 
 /// A contract that has had at least one revision. Deleting it removes its revisions but keeps its last
@@ -62,6 +78,40 @@ impl From<ContractsError> for BackendError {
 }
 
 impl ContractsState {
+    /// Keeps the latest `retention.revisions` revisions of a contract, and an older one for
+    /// `retention.revision_age` after the revision that replaced it was pushed.
+    pub(crate) fn keep(&mut self, retention: Retention) {
+        self.retained = retention.revisions;
+        self.retained_for = retention.revision_age;
+    }
+
+    /// Deletes up to `batch` revisions that are older than the retained count and whose bound has passed at
+    /// `now`, the ones replaced earliest first; how many. The sequence does not move: a node holds only the
+    /// latest revision of a contract, which a sweep never deletes.
+    pub(crate) fn sweep(&mut self, now: Ts, batch: usize) -> usize {
+        let retained = usize::try_from(self.retained.get()).unwrap_or(usize::MAX);
+        let age = i64::try_from(self.retained_for.as_micros()).unwrap_or(i64::MAX);
+        let mut due: Vec<(Ts, ContractPackage, RevisionNumber)> = Vec::new();
+        for (package, contract) in &self.contracts {
+            let beyond = contract.revisions.len().saturating_sub(retained);
+            let replaced_by = contract.revisions.values().skip(1);
+            for (old, replacement) in contract.revisions.values().zip(replaced_by).take(beyond) {
+                let replaced_at = replacement.meta.pushed_at;
+                if replaced_at.unix_micros().saturating_add(age) <= now.unix_micros() {
+                    due.push((replaced_at, package.clone(), old.meta.revision));
+                }
+            }
+        }
+        due.sort();
+        due.truncate(batch);
+        for (_, package, revision) in &due {
+            if let Some(contract) = self.contracts.get_mut(package) {
+                contract.revisions.remove(revision);
+            }
+        }
+        due.len()
+    }
+
     /// Content equal to the latest revision's is checked before the sequence, so a replayed push is unchanged
     /// rather than a mismatch.
     pub(crate) fn put_revision(

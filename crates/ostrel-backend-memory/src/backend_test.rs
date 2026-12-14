@@ -1,18 +1,19 @@
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
 use std::sync::Mutex as TestMutex;
 use std::time::Duration;
 
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
-    DedupRecordState, QuotaCheck, ResolveReason, ResolveTarget, StreamDirection, Target, Transition,
+    DedupRecordState, QuotaCheck, ResolveReason, ResolveTarget, Retention, RevisionWrite, Seq,
+    StreamDirection, SweepKind, Target, Transition,
 };
 use ostrel_backend::{BackendError, ManualClock};
-use ostrel_proto::identifiers::{AttemptNumber, Branch};
+use ostrel_proto::identifiers::{AttemptNumber, Branch, ContractPackage};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 
 use super::*;
-use crate::UnsupportedFeature;
 use crate::state::test_support::{
     DEDUP_KEY, DEDUP_SCOPE, create, dispatch_to, idempotent_call, new_call,
 };
@@ -239,16 +240,6 @@ async fn a_claimed_node_lease_reappears_once_its_claim_ends() {
     assert_eq!(reappeared.len(), 1);
 }
 
-fn unsupported_feature(error: &BackendError) -> Option<UnsupportedFeature> {
-    let BackendError::Internal { source } = error else {
-        return None;
-    };
-    match source.downcast_ref::<MemoryBackendError>()? {
-        MemoryBackendError::Unsupported { feature } => Some(*feature),
-        MemoryBackendError::NotImplemented { .. } | MemoryBackendError::StatePoisoned => None,
-    }
-}
-
 #[tokio::test]
 async fn a_dispatch_to_the_unassigned_queue_is_applied() {
     let (backend, _clock) = manual_clock_backend();
@@ -279,18 +270,6 @@ async fn sweeping_a_batch_of_no_records_is_an_invalid_argument() {
     assert!(
         matches!(&error, BackendError::Invalid { detail } if detail == "a sweep needs a batch of at least one"),
         "{error:?}"
-    );
-}
-
-#[tokio::test]
-async fn sweeping_revisions_fails_naming_revision_retention() {
-    let (backend, _clock) = manual_clock_backend();
-
-    let error = backend.sweep(SweepKind::Revisions, 10).await.unwrap_err();
-
-    assert_eq!(
-        unsupported_feature(&error),
-        Some(UnsupportedFeature::RevisionRetention)
     );
 }
 
@@ -570,4 +549,39 @@ async fn a_policy_without_an_idle_timeout_gives_an_append_no_idle_entry() {
         Vec::new(),
         "a call with no idle timeout never goes idle"
     );
+}
+
+#[tokio::test]
+async fn a_revision_sweep_keeps_the_count_and_the_age_the_backend_was_given() {
+    let clock = Arc::new(ManualClock::new(ts(1_000)));
+    let backend = MemoryBackend::new(Arc::<ManualClock>::clone(&clock)).with_retention(Retention {
+        revisions: NonZeroU32::MIN,
+        revision_age: Duration::from_micros(500),
+        ..Retention::default()
+    });
+    let orders: ContractPackage = "acme.orders.v1".parse().unwrap();
+    for (seq, content) in [(0, "one"), (1, "two")] {
+        backend
+            .put_revision(revision_write(&orders, content), Seq::from(seq))
+            .await
+            .unwrap();
+        clock.advance(Duration::from_micros(100)).unwrap();
+    }
+
+    assert_eq!(backend.sweep(SweepKind::Revisions, 10).await.unwrap(), 0);
+    clock.advance(Duration::from_micros(400)).unwrap();
+    assert_eq!(backend.sweep(SweepKind::Revisions, 10).await.unwrap(), 1);
+    assert_eq!(backend.revisions(&orders).await.unwrap().len(), 1);
+}
+
+fn revision_write(package: &ContractPackage, content: &'static str) -> RevisionWrite {
+    let digest = if content == "one" { "1" } else { "2" };
+    RevisionWrite {
+        package: package.clone(),
+        content_hash: format!("sha256:{digest:0>64}").parse().unwrap(),
+        descriptor_set: bytes::Bytes::from_static(content.as_bytes()),
+        pushed_by: "admin".to_owned(),
+        forced: false,
+        change_summary: String::new(),
+    }
 }

@@ -50,11 +50,9 @@ impl MemoryBackend {
     /// The same Backend keeping what `retention` says.
     #[must_use]
     pub fn with_retention(mut self, retention: Retention) -> Self {
-        self.state
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .audit
-            .keep_for(retention.audit);
+        let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+        state.audit.keep_for(retention.audit);
+        state.contracts.keep(retention);
         self
     }
 
@@ -345,7 +343,7 @@ impl Backend for MemoryBackend {
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
         let batch = positive_batch(batch, "a sweep")?;
         let (mut state, now) = self.lock_at_now()?;
-        Ok(state.sweep(kind, batch, now)?)
+        Ok(state.sweep(kind, batch, now))
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
