@@ -56,3 +56,27 @@ fn the_retention_comes_from_the_audit_and_registry_sections() {
     assert_eq!(retention.audit, std::time::Duration::from_secs(7_200));
     assert_eq!(retention.revisions.get(), 5);
 }
+
+#[test]
+fn the_revision_age_is_the_longest_timeout_plus_the_longer_of_result_retention_and_dedup_window_plus_a_day() {
+    let config = config(&format!(
+        "{MINIMAL}caps:\n  max_timeout: 3h\n  max_result_retention: 2d\n  max_dedup_window: 36h\n"
+    ));
+
+    assert_eq!(
+        retention(&config).revision_age,
+        Duration::from_hours(3 + 48 + 24)
+    );
+}
+
+#[test]
+fn the_revision_age_takes_the_dedup_window_where_it_is_longer_than_result_retention() {
+    let config = config(&format!(
+        "{MINIMAL}caps:\n  max_timeout: 3h\n  max_result_retention: 1h\n  max_dedup_window: 36h\n"
+    ));
+
+    assert_eq!(
+        retention(&config).revision_age,
+        Duration::from_hours(3 + 36 + 24)
+    );
+}

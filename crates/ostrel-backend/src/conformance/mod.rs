@@ -51,6 +51,7 @@ mod quotas;
 mod recording_backend;
 mod reselection;
 mod resolution;
+mod revision_retention;
 mod results;
 mod retrying;
 mod samples;
@@ -70,6 +71,14 @@ pub use admission::{
     f72_admit_replayed_by_call_id_returns_the_same_admission,
     f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
     f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
+};
+pub use revision_retention::{
+    f376_a_revision_within_the_retained_count_is_kept_whatever_its_age,
+    f377_a_revision_beyond_the_count_is_kept_until_the_bound_has_passed_since_it_stopped_being_the_latest,
+    f378_the_latest_revision_is_never_swept_however_old,
+    f379_the_revisions_of_two_contracts_are_swept_independently,
+    f380_a_revision_sweep_deletes_the_oldest_up_to_its_batch_and_a_second_finds_nothing_more,
+    f381_a_revision_sweep_leaves_the_contracts_sequence_and_the_revision_numbers_as_they_were,
 };
 pub use audit::{
     f70_appended_audit_events_are_listed_newest_first_with_every_field,
@@ -528,6 +537,7 @@ use crate::{BackendError, BoxError, ManualClockError};
 pub const CONFORMANCE_RETENTION: Retention = Retention {
     audit: Duration::from_secs(3_600),
     revisions: NonZeroU32::MIN.saturating_add(2),
+    revision_age: Duration::from_secs(7_200),
 };
 
 /// Why a conformance test failed other than by a failed assertion.
@@ -580,6 +590,12 @@ macro_rules! run_conformance {
             f371_an_audit_listing_examines_a_bounded_number_of_entries_and_hands_out_a_cursor_to_go_on,
             f374_an_audit_event_dated_past_backend_time_is_kept_until_its_own_time_has_passed_retention,
             f375_an_audit_listing_does_not_examine_entries_appended_before_the_oldest_it_could_return,
+            f376_a_revision_within_the_retained_count_is_kept_whatever_its_age,
+            f377_a_revision_beyond_the_count_is_kept_until_the_bound_has_passed_since_it_stopped_being_the_latest,
+            f378_the_latest_revision_is_never_swept_however_old,
+            f379_the_revisions_of_two_contracts_are_swept_independently,
+            f380_a_revision_sweep_deletes_the_oldest_up_to_its_batch_and_a_second_finds_nothing_more,
+            f381_a_revision_sweep_leaves_the_contracts_sequence_and_the_revision_numbers_as_they_were,
             f2_put_revision_first_write_is_revision_1_at_seq_1,
             f3_put_revision_with_the_latest_content_hash_is_unchanged,
             f4_put_revision_with_a_stale_expect_seq_is_a_seq_mismatch,

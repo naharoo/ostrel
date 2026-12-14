@@ -1,6 +1,7 @@
 //! The audit record of a node that has started.
 
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use ostrel_backend::types::Retention;
 use ostrel_config::{CanonicalConfig, ClusterConfig};
@@ -14,6 +15,7 @@ pub(super) fn retention(config: &ClusterConfig) -> Retention {
     Retention {
         audit: config.audit.retention.into(),
         revisions: NonZeroU32::new(config.registry.retained_revisions).unwrap_or(NonZeroU32::MIN),
+        revision_age: Duration::ZERO,
     }
 }
 
