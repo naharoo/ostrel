@@ -4,6 +4,8 @@ use ostrel_core::audit::{
     AuditAction, AuditActor, AuditEntry, AuditLog, AuditOutcome, AuditStorage,
 };
 
+use super::WriteError;
+
 const SURFACE: &str = "admin_api";
 
 /// What a record of a write that names no single thing names as its target.
@@ -115,7 +117,7 @@ pub(super) fn record_bulk_cancelled(
     actor: &Actor,
     filter: &str,
     cancelled: u64,
-    stopped_by: Option<&str>,
+    stopped_by: Option<&WriteError>,
     reason: &str,
 ) {
     let mut details = vec![
@@ -123,13 +125,17 @@ pub(super) fn record_bulk_cancelled(
         ("cancelled", cancelled.to_string()),
     ];
     if let Some(stopped_by) = stopped_by {
-        details.push(("partial", stopped_by.to_owned()));
+        details.push(("partial", stopped_by.to_string()));
     }
+    let outcome = match stopped_by {
+        Some(WriteError::Unconfirmed(_)) => AuditOutcome::Unconfirmed,
+        Some(WriteError::Unavailable(_) | WriteError::Internal(_)) | None => AuditOutcome::Accepted,
+    };
     details.push(("reason", reason.to_owned()));
     record_named(
         log,
         AuditAction::CallsBulkCancelled,
-        AuditOutcome::Accepted,
+        outcome,
         actor,
         BULK_TARGET,
         details,
@@ -215,6 +221,21 @@ pub(super) fn record_contract_deletion_refused(
         target,
         details,
     );
+}
+
+/// Records a write that failed: `denied` when the Backend did not make it, and `unconfirmed` when it may have.
+pub(super) fn record_failed_write(
+    log: &AuditLog,
+    action: AuditAction,
+    actor: &Actor,
+    target: &str,
+    error: &WriteError,
+) {
+    let outcome = match error {
+        WriteError::Unconfirmed(_) => AuditOutcome::Unconfirmed,
+        WriteError::Unavailable(_) | WriteError::Internal(_) => AuditOutcome::Denied,
+    };
+    record(log, action, outcome, actor, target, &error.to_string());
 }
 
 fn record(

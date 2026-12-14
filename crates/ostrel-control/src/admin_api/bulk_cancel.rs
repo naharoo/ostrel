@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 
 use super::calls::state_filter;
 use super::response::{self, ProblemResponse};
-use super::writes::BulkCancelled;
+use super::writes::{BulkCancelled, WriteError};
 use super::{AdminApiState, Caller, audit, command_body};
 
 const MEMBERS: [&str; 5] = ["op", "client_id", "tenant", "state", "reason"];
@@ -155,7 +155,9 @@ pub(super) async fn bulk_cancel(
                     })
                     .into_response()
                 }
-                Some(error) if done.cancelled == 0 => {
+                Some(error)
+                    if done.cancelled == 0 && !matches!(error, WriteError::Unconfirmed(_)) =>
+                {
                     audit::record_bulk_cancel_refused(&audit, &actor, &error.to_string());
                     stopped(&error, 0)
                 }
@@ -165,7 +167,7 @@ pub(super) async fn bulk_cancel(
                         &actor,
                         &named,
                         done.cancelled,
-                        Some(&error.to_string()),
+                        Some(&error),
                         reason.as_str(),
                     );
                     stopped(&error, done.cancelled)

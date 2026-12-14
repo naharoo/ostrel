@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
-use ostrel_core::audit::AuditLog;
+use ostrel_core::audit::{AuditAction, AuditLog};
 use ostrel_proto::identifiers::CallId;
 use serde::Serialize;
 
@@ -120,13 +120,16 @@ pub(super) async fn cancel_call(
                     response::missing(NO_SUCH_CALL).into_response(),
                     NO_SUCH_CALL,
                 ),
-                Err(error) => unmade(
-                    &audit,
-                    &actor,
-                    &target,
-                    response::write_problem(&error).into_response(),
-                    &error.to_string(),
-                ),
+                Err(error) => {
+                    audit::record_failed_write(
+                        &audit,
+                        AuditAction::CallCancelled,
+                        &actor,
+                        &target,
+                        &error,
+                    );
+                    response::write_problem(&error).into_response()
+                }
             }
         })
         .await

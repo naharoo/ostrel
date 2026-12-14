@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use ostrel_core::audit::AuditLog;
+use ostrel_core::audit::{AuditAction, AuditLog};
 use ostrel_proto::identifiers::ContractPackage;
 use serde::Serialize;
 
@@ -113,13 +113,16 @@ pub(super) async fn delete_contract(
                     conflict(CHANGED_TWICE.to_owned()).into_response(),
                     CHANGED_TWICE,
                 ),
-                Err(error) => unmade(
-                    &audit,
-                    &actor,
-                    &named,
-                    response::write_problem(&error).into_response(),
-                    &error.to_string(),
-                ),
+                Err(error) => {
+                    audit::record_failed_write(
+                        &audit,
+                        AuditAction::ContractDeleted,
+                        &actor,
+                        &named,
+                        &error,
+                    );
+                    response::write_problem(&error).into_response()
+                }
             }
         })
         .await

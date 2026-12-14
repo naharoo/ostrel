@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
-use ostrel_core::audit::AuditLog;
+use ostrel_core::audit::{AuditAction, AuditLog};
 use ostrel_proto::identifiers::RegId;
 use serde::Serialize;
 
@@ -100,13 +100,16 @@ pub(super) async fn remove_registration(
                     response::missing(NO_SUCH_REGISTRATION).into_response(),
                     NO_SUCH_REGISTRATION,
                 ),
-                Err(error) => unmade(
-                    &audit,
-                    &actor,
-                    &named,
-                    response::write_problem(&error).into_response(),
-                    &error.to_string(),
-                ),
+                Err(error) => {
+                    audit::record_failed_write(
+                        &audit,
+                        AuditAction::RegistrationForceRemoved,
+                        &actor,
+                        &named,
+                        &error,
+                    );
+                    response::write_problem(&error).into_response()
+                }
             }
         })
         .await
