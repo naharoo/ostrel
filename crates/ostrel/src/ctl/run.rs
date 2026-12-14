@@ -1,23 +1,38 @@
 //! Running one command of `ostrel ctl`.
 
+use ostrel_backend::Clock;
+use serde_json::Value;
+
 use super::api::Api;
 use super::args::CtlArgs;
 use super::error::CtlError;
 use super::plan::{Fetch, plan};
 use super::render::render;
 use crate::cli::Cli;
-use crate::control_client::{ControlClient, server_from};
+use crate::control_client::{ControlClient, Method, server_from};
 use crate::io::Io;
 use crate::run::Exit;
 use crate::token::{EnvironmentToken, TokenSource as _};
 
-/// Runs the command: what it answers to the output stream, why it could not to the error stream.
-pub async fn run(cli: &Cli, args: &CtlArgs, io: &mut Io<'_>) -> Exit {
-    match answer(cli, args, io).await {
-        Ok(text) => match io.out.write_all(text.as_bytes()) {
-            Ok(()) => Exit::Ok,
-            Err(unwritable) => refuse(io, &unwritable),
-        },
+/// What a command answered: the text for the output stream, and a note for the error stream.
+struct Answered {
+    out: String,
+    note: Option<&'static str>,
+}
+
+/// Runs the command: what it answers to the output stream, why it could not to the error stream. `clock`
+/// is what `--since` is counted back from.
+pub async fn run(cli: &Cli, args: &CtlArgs, io: &mut Io<'_>, clock: &dyn Clock) -> Exit {
+    match answer(cli, args, io, clock).await {
+        Ok(answered) => {
+            if let Some(note) = answered.note {
+                note_to(io, note);
+            }
+            match io.out.write_all(answered.out.as_bytes()) {
+                Ok(()) => Exit::Ok,
+                Err(unwritable) => refuse(io, &unwritable),
+            }
+        }
         Err(refusal) => {
             refuse(io, &refusal);
             refusal.exit()
@@ -25,38 +40,81 @@ pub async fn run(cli: &Cli, args: &CtlArgs, io: &mut Io<'_>) -> Exit {
     }
 }
 
-fn refuse(io: &mut Io<'_>, refusal: &dyn std::fmt::Display) -> Exit {
-    if writeln!(io.err, "{refusal}").is_err() {
-        tracing::warn!("a refusal could not be written to the error stream");
+fn note_to(io: &mut Io<'_>, note: &str) {
+    if writeln!(io.err, "{note}").is_err() {
+        tracing::warn!("a note could not be written to the error stream");
     }
+}
+
+fn refuse(io: &mut Io<'_>, refusal: &dyn std::fmt::Display) -> Exit {
+    note_to(io, &refusal.to_string());
     Exit::Failed
 }
 
-async fn answer(cli: &Cli, args: &CtlArgs, io: &Io<'_>) -> Result<String, CtlError> {
-    let server =
-        server_from(cli.server.as_deref(), io.secrets.env_var).ok_or(CtlError::NoServer)?;
+const MORE_REMAIN: &str = "more calls remain: run the command again, or give --all";
+
+async fn answer(
+    cli: &Cli,
+    args: &CtlArgs,
+    io: &Io<'_>,
+    clock: &dyn Clock,
+) -> Result<Answered, CtlError> {
+    let planned = plan(&args.command, clock.wall_now().unix_micros())?;
+    let server = server_from(cli.server.as_deref(), io.secrets.env_var).ok_or(CtlError::NoServer)?;
     let token = EnvironmentToken::new(&io.secrets)
         .token()
         .ok_or(CtlError::NoToken)?;
     let client = ControlClient::new(&server, token)?;
     let api = Api::new(&client);
-    let planned = plan(&args.command);
+    let mut note = None;
     let value = match &planned.fetch {
         Fetch::List { path, query, limit } => {
-            let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            api.list(path, &query, *limit).await?
+            api.list(path, &borrowed(query), *limit).await?
         }
-        Fetch::One {
-            method,
-            path,
-            query,
-            body,
-        } => {
-            let query: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            api.call(*method, path, &query, body.as_ref()).await?
+        Fetch::One { method, path, query, body } => {
+            api.call(*method, path, &borrowed(query), body.as_ref()).await?
+        }
+        Fetch::Bulk { path, body, all } => {
+            let (value, more) = bulk(&api, path, body, *all).await?;
+            note = more.then_some(MORE_REMAIN);
+            value
         }
     };
-    Ok(render(args.output, &planned.layout, &value))
+    Ok(Answered {
+        out: render(args.output, &planned.layout, &value),
+        note,
+    })
+}
+
+fn borrowed<'a>(query: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    query.iter().map(|(name, value)| (*name, value.as_str())).collect()
+}
+
+/// The answer of a bulk cancel and whether calls remain: the one answer of one request, or the sum of the
+/// answers of as many requests as it takes with `all`.
+async fn bulk(api: &Api<'_>, path: &str, body: &Value, all: bool) -> Result<(Value, bool), CtlError> {
+    let mut total = 0_u64;
+    loop {
+        let answered = api.call(Method::Post, path, &[], Some(body)).await?;
+        let cancelled = answered.get("cancelled").and_then(Value::as_u64);
+        let more = answered.get("more").and_then(Value::as_bool);
+        let (Some(cancelled), Some(more)) = (cancelled, more) else {
+            return Err(CtlError::Unexpected {
+                status: 200,
+                body: answered.to_string(),
+            });
+        };
+        total = total.saturating_add(cancelled);
+        if !all {
+            return Ok((answered, more));
+        }
+        if !more {
+            return Ok((serde_json::json!({"cancelled": total, "more": false}), false));
+        }
+        if cancelled == 0 {
+            return Err(CtlError::NoProgress);
+        }
+    }
 }
 
 #[cfg(test)]

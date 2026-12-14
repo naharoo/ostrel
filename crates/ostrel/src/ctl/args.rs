@@ -2,6 +2,7 @@
 
 use clap::builder::{NonEmptyStringValueParser, RangedI64ValueParser};
 use clap::{Args, Subcommand, ValueEnum};
+use ostrel_config::{ConfigDuration, parse_duration};
 
 /// What `ostrel ctl` takes: how to print, and which operation.
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -49,6 +50,175 @@ pub enum CtlCommand {
     Ops {
         #[command(subcommand)]
         command: OpsCommand,
+    },
+    /// The registrations of Responders.
+    Registrations {
+        #[command(subcommand)]
+        command: RegistrationsCommand,
+    },
+    /// The calls of the cluster.
+    Calls {
+        #[command(subcommand)]
+        command: CallsCommand,
+    },
+    /// The dedup records.
+    Dedup {
+        #[command(subcommand)]
+        command: DedupCommand,
+    },
+    /// The audit events.
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommand,
+    },
+}
+
+/// The longest reason the Admin API takes, in characters.
+const LONGEST_REASON: usize = 256;
+
+/// A reason for a cancel: given, and short enough for the Admin API.
+fn reason(text: &str) -> Result<String, String> {
+    let length = text.chars().count();
+    if length == 0 {
+        return Err("the reason is empty".to_owned());
+    }
+    if length > LONGEST_REASON {
+        return Err(format!(
+            "the reason is {length} characters; at most {LONGEST_REASON} are accepted"
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+/// A span of time in the duration grammar of the config.
+fn span(text: &str) -> Result<ConfigDuration, String> {
+    parse_duration(text).map_err(|refusal| refusal.to_string())
+}
+
+/// The states a call is listed or cancelled by, spelled as the Admin API spells them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CallState {
+    #[value(name = "ADMITTED")]
+    Admitted,
+    #[value(name = "WAITING")]
+    Waiting,
+    #[value(name = "QUEUED")]
+    Queued,
+    #[value(name = "RUNNING")]
+    Running,
+    #[value(name = "BACKOFF")]
+    Backoff,
+    #[value(name = "COMPLETED")]
+    Completed,
+    #[value(name = "NON_TERMINAL")]
+    NonTerminal,
+}
+
+impl CallState {
+    pub(crate) fn wire_name(self) -> &'static str {
+        match self {
+            Self::Admitted => "ADMITTED",
+            Self::Waiting => "WAITING",
+            Self::Queued => "QUEUED",
+            Self::Running => "RUNNING",
+            Self::Backoff => "BACKOFF",
+            Self::Completed => "COMPLETED",
+            Self::NonTerminal => "NON_TERMINAL",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum RegistrationsCommand {
+    /// List the live registrations.
+    List {
+        /// Only the registrations of this op.
+        #[arg(long, value_parser = name())]
+        op: Option<String>,
+        /// Only the registrations of this group.
+        #[arg(long, value_parser = name())]
+        group: Option<String>,
+        #[command(flatten)]
+        list: ListArgs,
+    },
+    /// Remove a registration; an operator only. Its Session may register again.
+    Deregister {
+        #[arg(value_parser = name())]
+        reg_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum CallsCommand {
+    /// List call summaries.
+    List {
+        /// Only the calls of this op.
+        #[arg(long, value_parser = name())]
+        op: Option<String>,
+        /// Only the calls in this state.
+        #[arg(long, value_enum, ignore_case = true)]
+        state: Option<CallState>,
+        /// Only the calls of this tenant.
+        #[arg(long, value_parser = name())]
+        tenant: Option<String>,
+        #[command(flatten)]
+        list: ListArgs,
+    },
+    /// Show the record of a call.
+    Get {
+        #[arg(value_parser = name())]
+        call_id: String,
+    },
+    /// Cancel a call; an operator only.
+    Cancel {
+        #[arg(value_parser = name())]
+        call_id: String,
+        /// Why, in at most 256 characters; it is recorded.
+        #[arg(long, value_parser = reason)]
+        reason: String,
+    },
+    /// Cancel the calls a filter names, at most 1,000 per request; an operator only.
+    CancelBulk {
+        #[arg(long, value_parser = name())]
+        op: Option<String>,
+        #[arg(long, value_parser = name())]
+        client_id: Option<String>,
+        #[arg(long, value_parser = name())]
+        tenant: Option<String>,
+        /// The calls in this state; the calls in progress where no state is named.
+        #[arg(long, value_enum, ignore_case = true)]
+        state: Option<CallState>,
+        /// Why, in at most 256 characters; it is recorded.
+        #[arg(long, value_parser = reason)]
+        reason: String,
+        /// Repeat the request until no call is left, where it asks once.
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum DedupCommand {
+    /// Show the dedup record of an op, a scope and an idempotency key; an operator only.
+    Get {
+        #[arg(long, value_parser = name())]
+        op: String,
+        #[arg(long, value_parser = name())]
+        scope: String,
+        #[arg(long, value_parser = name())]
+        key: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum AuditCommand {
+    /// List the audit events, newest first; an admin only.
+    List {
+        /// Only the events of this long ago or less, as `1h` or `1h30m`.
+        #[arg(long, value_parser = span)]
+        since: Option<ConfigDuration>,
+        #[command(flatten)]
+        list: ListArgs,
     },
 }
 

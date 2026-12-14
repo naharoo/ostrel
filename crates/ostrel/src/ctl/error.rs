@@ -24,6 +24,12 @@ pub(crate) enum CtlError {
         detail: Option<String>,
         kind: Option<String>,
     },
+    #[error("cancel-bulk needs at least one filter: --op, --client-id, --tenant or --state")]
+    NoFilter,
+    #[error(
+        "the control plane cancelled no call and says more remain: stopping instead of asking again"
+    )]
+    NoProgress,
     #[error("the control plane answered {status}: {body}")]
     Unexpected { status: u16, body: String },
     #[error("the control plane answered {status} without `items`: {body}")]
@@ -75,6 +81,8 @@ impl CtlError {
             } if kind == UNCONFIRMED => Exit::Unconfirmed,
             Self::NoServer
             | Self::NoToken
+            | Self::NoFilter
+            | Self::NoProgress
             | Self::Client(_)
             | Self::Problem { .. }
             | Self::Unexpected { .. }
