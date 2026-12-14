@@ -229,6 +229,7 @@ pub async fn f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_ca
                 client_id: Some("client-a".to_owned()),
                 tenant: Some("tenant-a".to_owned()),
                 state: Some(StateFilter::Is(CallState::Admitted)),
+                since: None,
             },
             vec![admitted.call_id],
         ),
@@ -239,6 +240,7 @@ pub async fn f129_calls_lists_the_calls_matching_every_field_of_its_filter_by_ca
                 client_id: Some("client-a".to_owned()),
                 tenant: Some("tenant-a".to_owned()),
                 state: Some(StateFilter::NonTerminal),
+                since: None,
             },
             by_call_id(vec![admitted.call_id, queued.call_id]),
         ),
@@ -409,6 +411,64 @@ pub async fn f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out
     assert!(
         matches!(rejected, Err(BackendError::Invalid { .. })),
         "a cursor that is no call id is invalid: {rejected:?}"
+    );
+    Ok(())
+}
+
+pub async fn f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let first = admit_for(backend, &create(), "client-a", "tenant-a").await?;
+    fixture.clock().advance(Duration::from_millis(1))?;
+    let second_at = backend.now().await?;
+    let second = admit_for(backend, &create(), "client-a", "tenant-a").await?;
+    fixture.clock().advance(Duration::from_millis(1))?;
+    let third = admit_for(backend, &refund(), "client-a", "tenant-a").await?;
+    let since = |at: Ts, op: Option<OpId>| CallFilter {
+        op,
+        since: Some(at),
+        ..CallFilter::default()
+    };
+    let listing = |filter: CallFilter| backend.calls(filter, first_page(limit(100)));
+
+    assert_eq!(
+        ids(&listing(since(conformance_start(), None)).await?.items),
+        by_call_id(vec![first.call_id, second.call_id, third.call_id]),
+        "a call admitted at the time it is listed since is listed"
+    );
+    assert_eq!(
+        ids(&listing(since(second_at, None)).await?.items),
+        by_call_id(vec![second.call_id, third.call_id]),
+        "a listing since a time includes the calls admitted at that time and nothing before"
+    );
+    assert_eq!(
+        ids(&listing(since(later(second_at, Duration::from_micros(1)), None)).await?.items),
+        vec![third.call_id],
+        "one microsecond later leaves out the call admitted at that time"
+    );
+    assert_eq!(
+        ids(&listing(since(second_at, Some(create()))).await?.items),
+        vec![second.call_id],
+        "since narrows with the other fields of the filter"
+    );
+    assert_eq!(
+        ids(&listing(since(later(second_at, Duration::from_secs(60)), None)).await?.items),
+        Vec::<CallId>::new(),
+        "a time after every admission lists nothing"
+    );
+    assert_eq!(
+        all_pages(
+            backend,
+            &since(second_at, None),
+            1
+        )
+        .await?,
+        by_call_id(vec![second.call_id, third.call_id]),
+        "pages of one call list the calls since a time once each"
     );
     Ok(())
 }
