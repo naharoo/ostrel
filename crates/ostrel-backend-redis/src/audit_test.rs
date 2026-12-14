@@ -24,6 +24,12 @@ fn page(after: Option<&str>, limit: u32) -> Page {
     }
 }
 
+fn reply(examined_up_to: &str, rows: Vec<Value>) -> Value {
+    let mut values = vec![Value::BulkString(examined_up_to.as_bytes().to_vec())];
+    values.extend(rows);
+    Value::Array(values)
+}
+
 fn row(stream_id: &str, event: &AuditEvent) -> Value {
     Value::Array(vec![
         Value::BulkString(stream_id.as_bytes().to_vec()),
@@ -32,7 +38,7 @@ fn row(stream_id: &str, event: &AuditEvent) -> Value {
 }
 
 #[test]
-fn an_append_sends_the_id_the_time_the_action_the_retention_and_the_encoding() {
+fn an_append_sends_the_time_the_action_the_retention_the_bound_the_budget_and_the_encoding() {
     let e = event("a1", "contract.pushed", 1_500);
 
     let appending = AuditAppending::new(&e, RETENTION).unwrap();
@@ -40,10 +46,11 @@ fn an_append_sends_the_id_the_time_the_action_the_retention_and_the_encoding() {
     assert_eq!(
         appending.args(),
         &ScriptArgs::new()
-            .text("a1")
             .text(1_500)
             .text("contract.pushed")
             .text(3_600_000_000_u64)
+            .text(60_000_000_u64)
+            .text(100)
             .bytes(&e.encode_to_vec())
     );
 }
@@ -84,6 +91,8 @@ fn a_listing_asks_one_item_more_than_the_page_and_sends_what_it_matches() {
             .text("control.denied")
             .text(42)
             .text(3_600_000_000_u64)
+            .text(100)
+            .text(60_000_000_u64)
     );
 }
 
@@ -99,6 +108,8 @@ fn a_listing_that_matches_everything_sends_empty_and_negative_filters() {
             .text("")
             .text(-1)
             .text(3_600_000_000_u64)
+            .text(100)
+            .text(60_000_000_u64)
     );
 }
 
@@ -126,11 +137,14 @@ fn only_a_stream_id_is_a_cursor() {
 #[test]
 fn a_page_with_one_row_more_than_its_limit_has_a_next_cursor_at_its_last_item() {
     let listing = AuditListing::new(&AuditFilter::default(), &page(None, 2), RETENTION).unwrap();
-    let rows = Value::Array(vec![
-        row("30-0", &event("c", "x", 3)),
-        row("20-0", &event("b", "x", 2)),
-        row("10-0", &event("a", "x", 1)),
-    ]);
+    let rows = reply(
+        "",
+        vec![
+            row("30-0", &event("c", "x", 3)),
+            row("20-0", &event("b", "x", 2)),
+            row("10-0", &event("a", "x", 1)),
+        ],
+    );
 
     let paged = listing.page(rows).unwrap();
 
@@ -146,21 +160,49 @@ fn a_page_with_one_row_more_than_its_limit_has_a_next_cursor_at_its_last_item() 
 #[test]
 fn a_page_with_no_more_rows_than_its_limit_has_no_next_cursor() {
     let listing = AuditListing::new(&AuditFilter::default(), &page(None, 2), RETENTION).unwrap();
-    let rows = Value::Array(vec![
-        row("20-0", &event("b", "x", 2)),
-        row("10-0", &event("a", "x", 1)),
-    ]);
+    let rows = reply(
+        "",
+        vec![
+            row("20-0", &event("b", "x", 2)),
+            row("10-0", &event("a", "x", 1)),
+        ],
+    );
 
     assert_eq!(listing.page(rows).unwrap().next, None);
 }
 
 #[test]
+fn a_page_whose_call_examined_its_budget_has_a_next_cursor_where_it_stopped_even_with_no_items() {
+    let listing = AuditListing::new(&AuditFilter::default(), &page(None, 2), RETENTION).unwrap();
+
+    assert_eq!(
+        listing.page(reply("7-2", Vec::new())).unwrap(),
+        Paged {
+            items: Vec::new(),
+            next: Some(Cursor::try_from("7-2").unwrap()),
+        }
+    );
+    assert_eq!(
+        listing
+            .page(reply("7-2", vec![row("9-0", &event("a", "x", 1))]))
+            .unwrap(),
+        Paged {
+            items: vec![event("a", "x", 1)],
+            next: Some(Cursor::try_from("7-2").unwrap()),
+        }
+    );
+}
+
+#[test]
 fn a_row_that_is_no_encoded_event_is_an_unexpected_reply_that_shows_no_content() {
     let listing = AuditListing::new(&AuditFilter::default(), &page(None, 2), RETENTION).unwrap();
-    let rows = Value::Array(vec![Value::Array(vec![
-        Value::BulkString(b"10-0".to_vec()),
-        Value::BulkString(vec![0xff, 0xff, 0xff]),
-    ])]);
+    let rows = reply(
+        "",
+        vec![Value::Array(vec![
+            Value::BulkString(b"10-0".to_vec()),
+            Value::BulkString(vec![0xff, 0xff, 0xff]),
+        ])],
+    );
 
     let error = listing.page(rows).unwrap_err();
 
@@ -178,9 +220,18 @@ fn a_row_that_is_no_encoded_event_is_an_unexpected_reply_that_shows_no_content()
 }
 
 #[test]
-fn an_append_replies_ok_and_nothing_else() {
-    assert!(AuditAppending::outcome(Value::Array(vec![Value::BulkString(b"ok".to_vec())])).is_ok());
-    assert!(
-        AuditAppending::outcome(Value::Array(vec![Value::BulkString(b"nope".to_vec())])).is_err()
+fn an_append_replies_ok_or_that_its_time_is_beyond_the_bound_and_nothing_else() {
+    let appending = AuditAppending::new(&event("a1", "x", 1), RETENTION).unwrap();
+    let tagged = |tag: &str| Value::Array(vec![Value::BulkString(tag.as_bytes().to_vec())]);
+
+    appending.outcome(tagged("ok")).unwrap();
+    let BackendError::Invalid { detail } = appending.outcome(tagged("beyond_bound")).unwrap_err()
+    else {
+        panic!("expected an invalid event");
+    };
+    assert_eq!(
+        detail,
+        "audit event a1 is dated beyond the bound past the Backend's time"
     );
+    assert!(appending.outcome(tagged("nope")).is_err());
 }

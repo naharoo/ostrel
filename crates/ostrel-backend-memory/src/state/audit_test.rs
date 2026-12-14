@@ -73,17 +73,36 @@ fn a_sweep_deletes_the_oldest_expired_events_up_to_its_batch() {
 }
 
 #[test]
-fn an_id_kept_again_after_its_event_was_deleted_is_a_new_event() {
+fn an_event_appended_again_with_its_id_is_kept_again_after_the_first() {
     let mut state = state();
     state.append(event("a", "x", 1_000), ts(1_000)).unwrap();
-    state.append(event("a", "x", 2_000), ts(2_000)).unwrap();
+    state.append(event("a", "y", 1_001), ts(1_001)).unwrap();
 
     assert_eq!(
         state
-            .list(&AuditFilter::default(), &page(10), ts(2_000))
+            .list(&AuditFilter::default(), &page(10), ts(1_001))
             .unwrap()
             .items,
-        vec![event("a", "x", 2_000)]
+        vec![event("a", "y", 1_001), event("a", "x", 1_000)]
+    );
+}
+
+#[test]
+fn an_event_dated_beyond_the_bound_past_now_is_refused_and_one_at_the_bound_is_kept() {
+    let mut state = state();
+    let bound = i64::try_from(AUDIT_FUTURE_BOUND.as_micros()).unwrap();
+
+    state
+        .append(event("a", "x", 1_000 + bound), ts(1_000))
+        .unwrap();
+    assert_eq!(
+        state
+            .append(event("b", "x", 1_001 + bound), ts(1_000))
+            .unwrap_err(),
+        AuditError::BeyondFutureBound {
+            id: "b".to_owned(),
+            at_unix_us: 1_001 + bound
+        }
     );
 }
 

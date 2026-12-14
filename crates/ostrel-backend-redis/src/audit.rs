@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{AuditEvent, AuditFilter, Cursor, Page, Paged};
+use ostrel_backend::types::{
+    AUDIT_FUTURE_BOUND, AUDIT_SCAN_BUDGET, AuditEvent, AuditFilter, Cursor, Page, Paged,
+};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
 use prost::Message as _;
@@ -19,6 +21,8 @@ pub(crate) enum AuditError {
     BeforeUnixEpoch { id: String, at_unix_us: i64 },
     #[error("the audit listing did not hand out cursor {cursor}")]
     ForeignCursor { cursor: Cursor },
+    #[error("audit event {id} is dated beyond the bound past the Backend's time")]
+    BeyondFutureBound { id: String },
 }
 
 impl From<AuditError> for BackendError {
@@ -29,11 +33,12 @@ impl From<AuditError> for BackendError {
     }
 }
 
-/// The append of one audit event: its id, its time, its action and its encoding, with the retention that
-/// deletes the events before it.
+/// The append of one audit event: its time, its action and its encoding, with the retention that deletes the
+/// events before it, the bound its time may lie past the Backend's and how many entries one append looks at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AuditAppending {
     args: ScriptArgs,
+    id: String,
 }
 
 impl AuditAppending {
@@ -54,11 +59,13 @@ impl AuditAppending {
         }
         Ok(Self {
             args: ScriptArgs::new()
-                .text(&event.id)
                 .text(event.at_unix_us)
                 .text(&event.action)
                 .text(retention.as_micros())
+                .text(AUDIT_FUTURE_BOUND.as_micros())
+                .text(AUDIT_SCAN_BUDGET)
                 .bytes(&event.encode_to_vec()),
+            id: event.id.clone(),
         })
     }
 
@@ -66,18 +73,22 @@ impl AuditAppending {
         &self.args
     }
 
-    pub(crate) fn outcome(reply: Value) -> Result<()> {
+    pub(crate) fn outcome(&self, reply: Value) -> Result<()> {
         let mut reply = Fields::new(ScriptName::AppendAudit, reply)?;
         let tag = reply.text()?;
-        if tag != "ok" {
-            return Err(reply.unknown_tag(&tag));
+        match tag.as_str() {
+            "ok" => reply.finish(),
+            "beyond_bound" => Err(AuditError::BeyondFutureBound {
+                id: self.id.clone(),
+            }
+            .into()),
+            _ => Err(reply.unknown_tag(&tag)),
         }
-        reply.finish()
     }
 }
 
 /// A page of the audit events matching a filter, newest appended first, resuming before the stream id its
-/// cursor names.
+/// cursor names. A call that examines as many entries as its budget returns what it found with a cursor to go on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct AuditListing {
     args: ScriptArgs,
@@ -104,19 +115,24 @@ impl AuditListing {
                 .text(u64::from(page.limit.get()) + 1)
                 .text(filter.action.as_deref().unwrap_or(""))
                 .text(filter.since.map_or(-1, Ts::unix_micros))
-                .text(retention.as_micros()),
+                .text(retention.as_micros())
+                .text(AUDIT_SCAN_BUDGET)
+                .text(AUDIT_FUTURE_BOUND.as_micros()),
             limit,
         })
     }
 
     /// The cursor, one item more than the page holds (which tells whether a next page exists), the action and
-    /// the time to match, each empty or negative where nothing is asked, and the retention.
+    /// the time to match, each empty or negative where nothing is asked, the retention, how many entries a call
+    /// examines and the bound an event's time may lie past the Backend's.
     pub(crate) fn args(&self) -> &ScriptArgs {
         &self.args
     }
 
     pub(crate) fn page(&self, reply: Value) -> Result<Paged<AuditEvent>> {
-        let mut rows = Fields::new(ScriptName::Audit, reply)?
+        let mut reply = Fields::new(ScriptName::Audit, reply)?;
+        let examined_up_to = reply.text()?;
+        let mut rows = reply
             .rows()?
             .into_iter()
             .map(|mut row| {
@@ -137,7 +153,7 @@ impl AuditListing {
             rows.last()
                 .and_then(|(stream_id, _)| Cursor::try_from(stream_id.as_str()).ok())
         } else {
-            None
+            Cursor::try_from(examined_up_to).ok()
         };
         Ok(Paged {
             items: rows.into_iter().map(|(_, event)| event).collect(),

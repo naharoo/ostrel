@@ -381,28 +381,6 @@ pub async fn f365_an_audit_append_deletes_what_retention_has_expired<F: BackendF
     Ok(())
 }
 
-pub async fn f366_an_audit_event_appended_again_by_id_is_kept_once<F: BackendFactory>(
-    factory: &F,
-) -> Result<(), ConformanceError> {
-    let fixture = ConformanceFixture::new(factory).await?;
-    let backend = fixture.backend();
-    let appended = event("a1", "contract.pushed", conformance_start());
-    backend.append_audit(appended.clone()).await?;
-    backend.append_audit(appended.clone()).await?;
-    let changed = AuditEvent {
-        action: "control.denied".to_owned(),
-        ..appended.clone()
-    };
-    backend.append_audit(changed).await?;
-
-    assert_eq!(
-        all(backend, AuditFilter::default()).await?,
-        vec![appended],
-        "an event sent again, or again with other content under its id, is kept once as first appended"
-    );
-    Ok(())
-}
-
 pub async fn f367_an_audit_event_without_an_id_or_an_action_is_refused_and_nothing_is_kept<
     F: BackendFactory,
 >(

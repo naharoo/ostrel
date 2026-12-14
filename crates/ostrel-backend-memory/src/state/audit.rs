@@ -1,9 +1,11 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{AuditEvent, AuditFilter, Cursor, Page, Paged, Retention};
+use ostrel_backend::types::{
+    AUDIT_FUTURE_BOUND, AUDIT_SCAN_BUDGET, AuditEvent, AuditFilter, Cursor, Page, Paged, Retention,
+};
 use ostrel_proto::identifiers::Ts;
 
 use super::sweep::{batch_size, count};
@@ -16,6 +18,8 @@ pub(crate) enum AuditError {
     MissingAction { id: String },
     #[error("audit event {id} is dated {at_unix_us} µs, before the Unix epoch")]
     BeforeUnixEpoch { id: String, at_unix_us: i64 },
+    #[error("audit event {id} is dated {at_unix_us} µs, beyond the bound past the Backend's time")]
+    BeyondFutureBound { id: String, at_unix_us: i64 },
     #[error("the audit listing did not hand out cursor {cursor}")]
     ForeignCursor { cursor: Cursor },
 }
@@ -41,7 +45,6 @@ struct Stored {
 pub(crate) struct AuditState {
     retention: Duration,
     events: VecDeque<Stored>,
-    ids: HashSet<String>,
     next_seq: u64,
 }
 
@@ -50,7 +53,6 @@ impl Default for AuditState {
         Self {
             retention: Retention::default().audit,
             events: VecDeque::new(),
-            ids: HashSet::new(),
             next_seq: 0,
         }
     }
@@ -61,7 +63,7 @@ impl AuditState {
         self.retention = retention;
     }
 
-    /// Deletes the oldest events whose retention ended, then keeps `event` unless an event of its id is kept.
+    /// Deletes the oldest events whose retention ended, then keeps `event` after the ones kept before it.
     pub(crate) fn append(&mut self, event: AuditEvent, now: Ts) -> Result<(), AuditError> {
         if event.id.is_empty() {
             return Err(AuditError::MissingId);
@@ -75,12 +77,17 @@ impl AuditState {
                 id: event.id,
             });
         }
-        self.expire(now, usize::MAX);
-        if self.ids.insert(event.id.clone()) {
-            let seq = self.next_seq;
-            self.next_seq += 1;
-            self.events.push_back(Stored { seq, event });
+        let bound = i64::try_from(AUDIT_FUTURE_BOUND.as_micros()).unwrap_or(i64::MAX);
+        if event.at_unix_us > now.unix_micros().saturating_add(bound) {
+            return Err(AuditError::BeyondFutureBound {
+                at_unix_us: event.at_unix_us,
+                id: event.id,
+            });
         }
+        self.expire(now, usize::MAX);
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.events.push_back(Stored { seq, event });
         Ok(())
     }
 
@@ -93,22 +100,35 @@ impl AuditState {
     ) -> Result<Paged<AuditEvent>, AuditError> {
         let before = page.after.as_ref().map(parse_cursor).transpose()?;
         let limit = batch_size(page.limit);
-        let mut matching = self
+        let wanted = limit.saturating_add(1);
+        let mut scanned = Vec::new();
+        let mut matching = Vec::new();
+        for stored in self
             .events
             .iter()
             .rev()
             .filter(|stored| before.is_none_or(|seq| stored.seq < seq))
-            .filter(|stored| self.is_kept(&stored.event, now) && matches(filter, &stored.event));
-        let items: Vec<&Stored> = matching.by_ref().take(limit).collect();
-        let has_more = matching.next().is_some();
-        let next = if has_more {
-            items.last().map(|stored| cursor_of(stored.seq))
+            .take(AUDIT_SCAN_BUDGET)
+        {
+            scanned.push(stored);
+            if self.is_kept(&stored.event, now) && matches(filter, &stored.event) {
+                matching.push(stored);
+                if matching.len() == wanted {
+                    break;
+                }
+            }
+        }
+        let next = if matching.len() > limit {
+            matching.get(limit - 1).map(|stored| cursor_of(stored.seq))
+        } else if scanned.len() == AUDIT_SCAN_BUDGET {
+            scanned.last().map(|stored| cursor_of(stored.seq))
         } else {
             None
         };
         Ok(Paged {
-            items: items
+            items: matching
                 .into_iter()
+                .take(limit)
                 .map(|stored| stored.event.clone())
                 .collect(),
             next,
@@ -128,8 +148,7 @@ impl AuditState {
                 .front()
                 .is_some_and(|stored| !self.is_kept(&stored.event, now))
         {
-            if let Some(stored) = self.events.pop_front() {
-                self.ids.remove(&stored.event.id);
+            if self.events.pop_front().is_some() {
                 deleted += 1;
             }
         }
