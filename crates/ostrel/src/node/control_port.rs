@@ -15,10 +15,11 @@ use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
+use ostrel_core::contract_listing::{ContractView, find_contract, list_contracts};
 use ostrel_core::key_paging::page_by_key;
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
-use ostrel_proto::identifiers::{CallId, OpId};
+use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::ContractPipeline;
 
@@ -219,6 +220,28 @@ fn dedup_read(
     }
 }
 
+/// The contracts read of this node: the latest revision of every contract it holds, paged by package.
+fn contracts_read(
+    latest: &'static LatestRevisions,
+) -> impl Fn(Page) -> ReadFuture<Paged<ContractView>> + Send + Sync + 'static {
+    move |page| {
+        Box::pin(async move {
+            Ok(page_by_key(
+                list_contracts(latest),
+                |view| view.package.to_string(),
+                &page,
+            ))
+        })
+    }
+}
+
+/// The contract read of this node: the latest revision of one contract it holds.
+fn contract_read(
+    latest: &'static LatestRevisions,
+) -> impl Fn(ContractPackage) -> ReadFuture<Option<ContractView>> + Send + Sync + 'static {
+    move |package| Box::pin(async move { Ok(find_contract(latest, &package)) })
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -242,6 +265,8 @@ pub fn admin_api(
         listeners: Read::new(listeners_read(listeners)),
         clients: Read::new(clients_read(client_auth)),
         dedup: Read::new(dedup_read(parts.backend)),
+        contracts: Read::new(contracts_read(parts.latest)),
+        contract: Read::new(contract_read(parts.latest)),
     };
     router(AdminApiState {
         auth,

@@ -56,6 +56,8 @@ const NODES_PATH: &str = "/api/v1/nodes";
 const LISTENERS_PATH: &str = "/api/v1/listeners";
 const CLIENTS_PATH: &str = "/api/v1/clients";
 const DEDUP_PATH: &str = "/api/v1/dedup";
+const CONTRACTS_PATH: &str = "/api/v1/contracts";
+const CONTRACT_PATH: &str = "/api/v1/contracts/{pkg}";
 const OPS_PATH: &str = "/api/v1/ops";
 const OP_PATH: &str = "/api/v1/ops/{op}";
 const REGISTRATIONS_PATH: &str = "/api/v1/registrations";
@@ -242,6 +244,7 @@ pub fn router(state: AdminApiState) -> Router {
             ),
         )
         .merge(listing_routes())
+        .merge(contract_routes())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(state)
@@ -292,6 +295,31 @@ fn listing_routes() -> Router<AdminApiState> {
                 Verb::Get,
                 ControlRole::Operator,
                 |state, _caller, request| async move { dedup::dedup(&state, request.uri()).await },
+            ),
+        )
+}
+
+/// The routes that read the contracts and their revisions.
+fn contract_routes() -> Router<AdminApiState> {
+    Router::new()
+        .route(
+            CONTRACTS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    contracts::contracts(&state, request.uri()).await
+                },
+            ),
+        )
+        .route(
+            CONTRACT_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    contracts::contract_detail(&state, request).await
+                },
             ),
         )
 }

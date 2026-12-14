@@ -582,3 +582,43 @@ mod config_read {
         assert_eq!(read(()).await, Ok(CanonicalConfig::clone(&canonical)));
     }
 }
+
+mod contracts_read {
+    use std::num::NonZeroU32;
+
+    use ostrel_core::call_listing::Page;
+
+    use super::*;
+
+    fn empty_latest() -> &'static LatestRevisions {
+        let config = ClusterConfig::from_yaml(CONFIG).expect("the fixture's config parses");
+        let cel = CelCompiler::new(
+            CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
+        );
+        let rules = Arc::new(ContractRules::new(
+            ClusterPolicy::from_config(&config).expect("the default policy holds"),
+            cel,
+            config.listeners.clone(),
+            config.quotas.clone(),
+        ));
+        Box::leak(Box::new(LatestRevisions::new(rules)))
+    }
+
+    #[tokio::test]
+    async fn a_node_that_holds_no_contract_lists_none_and_finds_none() {
+        let latest = empty_latest();
+        let page = Page {
+            after: None,
+            limit: NonZeroU32::new(50).unwrap(),
+        };
+
+        let listed = contracts_read(latest)(page).await.unwrap();
+        let found = contract_read(latest)("acme.orders.v1".parse().unwrap())
+            .await
+            .unwrap();
+
+        assert!(listed.items.is_empty());
+        assert_eq!(listed.next, None);
+        assert!(found.is_none());
+    }
+}
