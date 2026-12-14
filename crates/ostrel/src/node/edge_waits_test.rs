@@ -293,7 +293,11 @@ async fn the_hold_and_the_poll_of_an_http_request_sleep_under_the_label_of_their
     ));
     let waits = http_waits_that(true, &local).await;
 
-    for (kind, wait) in [("http-hold", &waits.hold), ("http-poll", &waits.poll)] {
+    for (kind, wait) in [
+        ("http-hold", &waits.hold),
+        ("http-poll", &waits.poll),
+        ("http-keepalive", &waits.keepalive),
+    ] {
         let id = format!("edge_waits_test_http_{kind}");
         let label = format!("{kind}:{id}");
         let instance = wait.for_instance(&id);
@@ -326,7 +330,11 @@ async fn a_node_that_announces_no_instances_names_none_of_the_waits_of_an_http_r
     ));
     let waits = http_waits_that(false, &local).await;
 
-    for (kind, wait) in [("http-hold", &waits.hold), ("http-poll", &waits.poll)] {
+    for (kind, wait) in [
+        ("http-hold", &waits.hold),
+        ("http-poll", &waits.poll),
+        ("http-keepalive", &waits.keepalive),
+    ] {
         let id = format!("edge_waits_test_http_quiet_{kind}");
         let instance = wait.for_instance(&id);
         let mut sleeping = instance.sleep(SLEEP);

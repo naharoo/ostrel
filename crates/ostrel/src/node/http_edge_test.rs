@@ -1,4 +1,6 @@
-use ostrel_config::{ByteSize, ClusterConfig, HttpListenerConfig};
+use std::time::Duration;
+
+use ostrel_config::{ByteSize, ClusterConfig, ConfigDuration, HttpListenerConfig};
 
 use super::*;
 
@@ -29,4 +31,21 @@ fn a_listener_that_sets_a_body_limit_is_held_to_it_and_not_to_the_cap() {
     };
 
     assert_eq!(body_limit(&http, &config), 3 * 1024);
+}
+
+#[test]
+fn the_waits_of_the_http_calls_are_the_ones_the_listener_and_the_housekeeping_name_each_alone() {
+    let mut config = config_with_request_cap(ByteSize::from_kib(7));
+    config.housekeeping.poll_interval = ConfigDuration::from_secs(4);
+    let http = HttpListenerConfig {
+        max_sync_wait: ConfigDuration::from_secs(6),
+        sse_keepalive_interval: ConfigDuration::from_secs(9),
+        ..HttpListenerConfig::default()
+    };
+
+    let settings = calls_settings(&http, &config);
+
+    assert_eq!(settings.max_sync_wait, Duration::from_secs(6));
+    assert_eq!(settings.poll_interval, Duration::from_secs(4));
+    assert_eq!(settings.sse_keepalive_interval, Duration::from_secs(9));
 }
