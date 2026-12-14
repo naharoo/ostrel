@@ -82,9 +82,7 @@ pub(super) async fn revisions(state: &AdminApiState, request: Request) -> Respon
 }
 
 /// The package and revision number a request's path names, if it names both.
-pub(super) async fn revision_of(
-    request: Request,
-) -> Option<(ContractPackage, RevisionNumber)> {
+pub(super) async fn revision_of(request: Request) -> Option<(ContractPackage, RevisionNumber)> {
     let (package, number) = path::params::<(String, String)>(request).await?;
     let number = number
         .parse::<u32>()

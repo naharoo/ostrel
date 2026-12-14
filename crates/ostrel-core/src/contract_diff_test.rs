@@ -65,8 +65,7 @@ async fn the_diff_runs_from_the_revision_it_is_against_to_the_revision_it_is_of(
         vec![BreakingEntry {
             rule: "FIELD_DELETED",
             path: "acme.orders.v1.CreateOrder.quantity".to_owned(),
-            detail: "field 2 was deleted without reserving both its number and its name"
-                .to_owned(),
+            detail: "field 2 was deleted without reserving both its number and its name".to_owned(),
         }]
     );
     assert_eq!(
@@ -172,10 +171,7 @@ async fn a_revision_whose_options_do_not_resolve_under_the_config_cannot_be_chec
         .await
         .unwrap_err();
 
-    assert!(
-        matches!(refused, DiffError::Unreadable(_)),
-        "{refused:?}"
-    );
+    assert!(matches!(refused, DiffError::Unreadable(_)), "{refused:?}");
 }
 
 #[tokio::test]

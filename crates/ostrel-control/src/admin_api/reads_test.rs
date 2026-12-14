@@ -528,11 +528,7 @@ async fn a_client_that_follows_the_cursors_through_empty_pages_reaches_every_rec
     let mut path = "/api/v1/audit".to_owned();
 
     for _ in 0..4 {
-        let answer = send(
-            app(paged_by_cursor()),
-            get(&path, Some(token.expose())),
-        )
-        .await;
+        let answer = send(app(paged_by_cursor()), get(&path, Some(token.expose()))).await;
         assert_eq!(answer.status, StatusCode::OK);
         reached.extend(
             answer.body["items"]

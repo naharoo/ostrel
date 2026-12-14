@@ -9,11 +9,11 @@
 use std::collections::BTreeMap;
 
 use ostrel_proto::identifiers::ContractPackage;
+use prost_reflect::prost::Message;
 use prost_reflect::{
     Cardinality, DescriptorPool, DynamicMessage, EnumDescriptor, FieldDescriptor, Kind,
     MessageDescriptor, MethodDescriptor, ServiceDescriptor,
 };
-use prost_reflect::prost::Message;
 
 /// What kind of element of a contract a change concerns, in the order a diff lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -363,7 +363,6 @@ fn compare_services(
         }
     }
 }
-
 
 fn compare_options(
     name: &str,

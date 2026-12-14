@@ -92,7 +92,12 @@ pub(super) async fn diff(state: &AdminApiState, request: Request) -> Response {
     let Some((package, revision)) = revision_of(request).await else {
         return response::missing(NO_SUCH_REVISION).into_response();
     };
-    match state.reads.diff.read((package.clone(), revision, against)).await {
+    match state
+        .reads
+        .diff
+        .read((package.clone(), revision, against))
+        .await
+    {
         Ok(Some(diff)) => Json(body(&package.to_string(), &diff)).into_response(),
         Ok(None) => response::missing(NO_SUCH_REVISION).into_response(),
         Err(error) => response::read_problem(&error).into_response(),

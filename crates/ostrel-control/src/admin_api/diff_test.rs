@@ -2,9 +2,7 @@ use axum::http::StatusCode;
 use ostrel_core::contract_diff::{BreakingEntry, RevisionDiff};
 use ostrel_core::contract_listing::RevisionNumber;
 use ostrel_proto::identifiers::ContractPackage;
-use ostrel_registry::structural_diff::{
-    ChangeKind, ElementKind, StructuralChange, StructuralDiff,
-};
+use ostrel_registry::structural_diff::{ChangeKind, ElementKind, StructuralChange, StructuralDiff};
 use serde_json::json;
 
 use super::*;
@@ -142,13 +140,18 @@ async fn a_query_that_does_not_name_a_revision_to_compare_with_is_refused_and_no
         ("?against=-1", "the `against` must be a revision number"),
         ("?against=1&against=2", "the query names `against` twice"),
         ("?against=1&op=x", "the query has an unknown parameter `op`"),
-        ("?against=1&limit=5", "the query has an unknown parameter `limit`"),
-        ("?against=1&cursor=a", "the query has an unknown parameter `cursor`"),
+        (
+            "?against=1&limit=5",
+            "the query has an unknown parameter `limit`",
+        ),
+        (
+            "?against=1&cursor=a",
+            "the query has an unknown parameter `cursor`",
+        ),
     ] {
         let (app, queries) = diffing(|| Ok(Some(identical(1))));
 
-        let (status, body) =
-            get_json(app, &format!("{PATH}/3/diff{query}"), &viewer_token()).await;
+        let (status, body) = get_json(app, &format!("{PATH}/3/diff{query}"), &viewer_token()).await;
 
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
         assert_eq!(body["detail"], detail, "{query}");
