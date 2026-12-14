@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ostrel_auth::client::ClientSummary;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
-use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary};
+use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 pub use ostrel_core::op_listing::OpView;
 use ostrel_proto::identifiers::{CallId, OpId};
@@ -80,4 +80,6 @@ pub struct AdminReads {
     pub listeners: Read<Page, Paged<ListenerConfig>>,
     /// The Clients of the client registry, by id.
     pub clients: Read<Page, Paged<ClientSummary>>,
+    /// The Dedup Record of an op, scope and idempotency key, if the Backend holds one.
+    pub dedup: Read<(OpId, String, String), Option<DedupRecord>>,
 }

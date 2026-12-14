@@ -483,6 +483,44 @@ mod clients_read {
     }
 }
 
+mod dedup_read {
+    use ostrel_backend::conformance::FaultyBackend;
+
+    use super::*;
+
+    const CREATE: &str = "acme.orders.v1.Orders/Create";
+
+    fn query() -> (OpId, String, String) {
+        (CREATE.parse().unwrap(), "acme".to_owned(), "k".to_owned())
+    }
+
+    #[tokio::test]
+    async fn a_key_the_backend_holds_no_record_for_reads_as_none() {
+        let backend: &'static dyn Backend =
+            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+
+        let found = dedup_read(backend)(query()).await.unwrap();
+
+        assert_eq!(found, None);
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_did_not_answer_is_an_unavailable_read() {
+        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(Arc::new(
+            SystemClock,
+        )))));
+        faulty.faults().make_unavailable(1);
+        let backend: &'static dyn Backend = faulty;
+
+        let refused = dedup_read(backend)(query()).await.unwrap_err();
+
+        assert_eq!(
+            refused,
+            ReadError::Unavailable("the Backend did not answer".to_owned())
+        );
+    }
+}
+
 mod read_failure {
     use super::*;
 

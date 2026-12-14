@@ -20,6 +20,8 @@ pub(super) enum QueryError {
     Unknown(String),
     #[error("the query names `{0}` twice")]
     Repeated(String),
+    #[error("the query needs `{0}`")]
+    Missing(&'static str),
     #[error("the query's `{0}` is empty")]
     Empty(&'static str),
     #[error("the `limit` must be a whole number from 1 to 500")]
@@ -68,6 +70,21 @@ impl Query {
             Some(value) if value.is_empty() => Err(QueryError::Empty(name)),
             Some(value) => Ok(Some(value)),
         }
+    }
+
+    /// The value of a filter the query must name.
+    pub(super) fn required(&self, name: &'static str) -> Result<&str, QueryError> {
+        self.filter(name)?.ok_or(QueryError::Missing(name))
+    }
+
+    /// Refuses a query that names `cursor` or `limit`, for a read that answers one thing, not a list.
+    pub(super) fn refuse_paging(&self) -> Result<(), QueryError> {
+        for name in ["cursor", "limit"] {
+            if self.values.contains_key(name) {
+                return Err(QueryError::Unknown(name.to_owned()));
+            }
+        }
+        Ok(())
     }
 
     /// The `since` filter.

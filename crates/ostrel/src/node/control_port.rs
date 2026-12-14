@@ -14,7 +14,7 @@ use ostrel_control::admin_api::{
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
-use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary};
+use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
 use ostrel_core::key_paging::page_by_key;
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
@@ -206,6 +206,20 @@ fn clients_read(
     }
 }
 
+/// The dedup read of this node: the Dedup Record its Backend holds for an op, scope and key.
+fn dedup_read(
+    backend: &'static dyn Backend,
+) -> impl Fn((OpId, String, String)) -> ReadFuture<Option<DedupRecord>> + Send + Sync + 'static {
+    move |(op, scope, key)| {
+        Box::pin(async move {
+            backend
+                .dedup_record(&op, &scope, &key)
+                .await
+                .map_err(|error| read_failure(&error, "the dedup record"))
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -228,6 +242,7 @@ pub fn admin_api(
         nodes: Read::new(nodes_read(parts.backend)),
         listeners: Read::new(listeners_read(listeners)),
         clients: Read::new(clients_read(client_auth)),
+        dedup: Read::new(dedup_read(parts.backend)),
     };
     router(AdminApiState {
         auth,

@@ -131,3 +131,28 @@ fn a_since_that_is_not_such_a_time_is_refused_with_the_rule() {
         "the `since` must be microseconds since the Unix epoch"
     );
 }
+
+#[test]
+fn a_required_parameter_the_query_does_not_name_is_missing_and_an_empty_one_is_empty() {
+    let query = parse("?scope=", &["op", "scope"]).unwrap();
+
+    assert_eq!(query.required("op"), Err(QueryError::Missing("op")));
+    assert_eq!(query.required("scope"), Err(QueryError::Empty("scope")));
+    assert_eq!(
+        parse("?op=x", &["op"]).unwrap().required("op"),
+        Ok("x")
+    );
+}
+
+#[test]
+fn a_read_of_one_thing_refuses_a_cursor_and_a_limit() {
+    assert_eq!(
+        parse("?cursor=a", &[]).unwrap().refuse_paging(),
+        Err(QueryError::Unknown("cursor".to_owned()))
+    );
+    assert_eq!(
+        parse("?limit=3", &[]).unwrap().refuse_paging(),
+        Err(QueryError::Unknown("limit".to_owned()))
+    );
+    assert_eq!(parse("", &[]).unwrap().refuse_paging(), Ok(()));
+}

@@ -4,6 +4,7 @@ mod audit;
 mod audit_events;
 mod call_detail;
 mod clients;
+mod dedup;
 mod calls;
 mod config;
 mod identity;
@@ -53,6 +54,7 @@ const CONFIG_PATH: &str = "/api/v1/config";
 const NODES_PATH: &str = "/api/v1/nodes";
 const LISTENERS_PATH: &str = "/api/v1/listeners";
 const CLIENTS_PATH: &str = "/api/v1/clients";
+const DEDUP_PATH: &str = "/api/v1/dedup";
 const OPS_PATH: &str = "/api/v1/ops";
 const OP_PATH: &str = "/api/v1/ops/{op}";
 const REGISTRATIONS_PATH: &str = "/api/v1/registrations";
@@ -254,6 +256,14 @@ pub fn router(state: AdminApiState) -> Router {
                 Verb::Get,
                 ControlRole::Viewer,
                 |state, _caller, request| async move { clients::clients(&state, request.uri()).await },
+            ),
+        )
+        .route(
+            DEDUP_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Operator,
+                |state, _caller, request| async move { dedup::dedup(&state, request.uri()).await },
             ),
         )
         .route(
