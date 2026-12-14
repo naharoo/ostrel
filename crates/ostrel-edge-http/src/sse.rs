@@ -93,8 +93,10 @@ pub(crate) fn sse_channel() -> (SseWriter, Body) {
     let stream = futures_util::stream::unfold(
         (queued, taken_by, None),
         |(mut queued, taken_by, owed): (mpsc::Receiver<Chunk>, _, Option<Credits>)| async move {
-            if let Some(credit) = owed {
-                taken_by.send(credit).ok();
+            if let Some(credit) = owed
+                && taken_by.send(credit).is_err()
+            {
+                tracing::trace!("the credit of a chunk was taken after its conversation ended");
             }
             queued.recv().await.map(|chunk| {
                 (

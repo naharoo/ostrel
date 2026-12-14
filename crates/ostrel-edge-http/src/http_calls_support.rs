@@ -474,8 +474,10 @@ impl Gate {
     /// Ends every sleep that was asked for and not yet ended.
     pub(crate) fn end_all(&self) {
         for sleeper in self.sleepers.lock().unwrap().iter_mut() {
-            if let Some(wake) = sleeper.wake.take() {
-                wake.send(()).ok();
+            if let Some(wake) = sleeper.wake.take()
+                && wake.send(()).is_err()
+            {
+                tracing::trace!("a sleep that was dropped was not ended");
             }
         }
     }

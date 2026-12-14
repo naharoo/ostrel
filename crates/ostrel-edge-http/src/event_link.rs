@@ -1,6 +1,8 @@
 //! The party of an accepted call as the body of an event stream reaches it: what the conversation of the core
 //! sends it is written as events, and what it sends is nothing but leaving.
 
+use std::future::Future;
+
 use ostrel_core::attachments::Finished;
 use ostrel_core::call_conversation::{
     Answered, Asked, BranchSink, Cause, Drained, Open, PartyLink,
@@ -228,8 +230,8 @@ impl StreamSink for ItemEvents<'_> {
         }
     }
 
-    async fn credits(&mut self, _credits: Credits) -> Open {
-        Open::Yes
+    fn credits(&mut self, _credits: Credits) -> impl Future<Output = Open> + Send {
+        std::future::ready(Open::Yes)
     }
 }
 

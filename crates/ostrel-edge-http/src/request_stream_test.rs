@@ -79,9 +79,11 @@ impl Connection {
             .unwrap_or_else(|| panic!("a blank line ends {text:?}"))
             .split('\n')
             .peekable();
-        let id = lines
-            .next_if(|line| line.starts_with("id: "))
-            .map(|line| line[4..].parse().expect("a number"));
+        let id = lines.next_if(|line| line.starts_with("id: ")).map(|line| {
+            line.strip_prefix("id: ")
+                .and_then(|number| number.parse().ok())
+                .expect("a number")
+        });
         let name = lines
             .next()
             .and_then(|line| line.strip_prefix("event: "))
@@ -107,6 +109,15 @@ impl Connection {
     }
 }
 
+/// Whether the next read of the channel waits for the test to let it go.
+#[derive(Default, PartialEq)]
+enum Reads {
+    #[default]
+    Free,
+    Held,
+    Inside,
+}
+
 #[derive(Default)]
 struct Inner {
     window: u64,
@@ -115,8 +126,7 @@ struct Inner {
     cursor: usize,
     reads: usize,
     fail_reads_from: Option<usize>,
-    holding: bool,
-    inside_read: bool,
+    reads_are: Reads,
     /// How many items the Responder still writes when it is granted credit, `None` where the test appended them.
     responder: Option<usize>,
     blocked: bool,
@@ -171,7 +181,7 @@ impl Channel {
     }
 
     fn hold_reads(&self) {
-        self.inner.lock().unwrap().holding = true;
+        self.inner.lock().unwrap().reads_are = Reads::Held;
     }
 
     /// The Responder writes `items` items of the length of their number, as the credit it is granted allows.
@@ -203,8 +213,12 @@ impl Channel {
                 .sum::<u64>()
     }
 
+    fn locked(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap()
+    }
+
     fn read(&self) -> Result<Batch, ReadFailed> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.locked();
         let read = inner.reads;
         inner.reads += 1;
         if inner.fail_reads_from.is_some_and(|from| read >= from) {
@@ -260,8 +274,8 @@ impl Channel {
             Box::pin(async move {
                 let holding = {
                     let mut inner = channel.inner.lock().unwrap();
-                    let holding = std::mem::take(&mut inner.holding);
-                    inner.inside_read = holding;
+                    let holding = inner.reads_are == Reads::Held;
+                    inner.reads_are = if holding { Reads::Inside } else { Reads::Free };
                     holding
                 };
                 if holding {
@@ -568,7 +582,7 @@ async fn left_while_draining(drop_first: bool) -> Vec<String> {
     let response = invoke(&rig).await;
     channel
         .until("the conversation is inside a read", |inner| {
-            inner.inside_read
+            inner.reads_are == Reads::Inside
         })
         .await;
 
@@ -582,8 +596,7 @@ async fn left_while_draining(drop_first: bool) -> Vec<String> {
     channel.release.add_permits(1);
 
     rig.keepalive.dropped(1).await;
-    let cancels = channel.inner.lock().unwrap().cancels.clone();
-    cancels
+    channel.inner.lock().unwrap().cancels.clone()
 }
 
 #[tokio::test(start_paused = true)]
