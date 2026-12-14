@@ -1,6 +1,6 @@
 # 0381. The config tree serialises with the key names it is read with, and a secret as its reference
 
-- Status: Accepted
+- Status: Accepted. Amended by [0393](0393-an-inline-client-secret-hash-is-rendered-as-a-digest-of-it-never-as-itself.md)
 - Date: 2026-12-14
 
 ## Context

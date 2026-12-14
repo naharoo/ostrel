@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use serde::de::IgnoredAny;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest as _, Sha256};
 
 use super::auth::default_clock_skew;
 use crate::secret::{SecretKeys, deserialize_checked, serialize_secret};
@@ -259,12 +261,30 @@ impl Serialize for ClientAuthConfig {
     }
 }
 
+const INLINE_HASH_MARKER: &str = "inline:sha256:";
+
+/// What a rendering of the config shows of an inline hash: a digest of it, so a changed hash is a changed
+/// config and nothing offline-guessable is served. A marker renders to itself.
+fn inline_hash_marker(hash: &str) -> String {
+    if hash.starts_with(INLINE_HASH_MARKER) {
+        return hash.to_owned();
+    }
+    let mut marker = String::from(INLINE_HASH_MARKER);
+    for byte in Sha256::digest(hash.as_bytes()) {
+        // Writing to a String cannot fail.
+        let _infallible = write!(marker, "{byte:02x}");
+    }
+    marker
+}
+
 impl Serialize for ClientSecretMethod {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let Self { hash } = self;
         let mut map = serializer.serialize_map(None)?;
         match hash {
-            ClientSecretHash::Inline(hash) => map.serialize_entry("hash", hash)?,
+            ClientSecretHash::Inline(hash) => {
+                map.serialize_entry("hash", &inline_hash_marker(hash))?;
+            }
             ClientSecretHash::Reference(reference) => {
                 serialize_secret(&mut map, "hash", reference)?;
             }
