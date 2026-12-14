@@ -33,7 +33,6 @@ fn entry(element: ElementKind, name: &str, change: ChangeKind) -> Shown {
 fn identical_revisions_have_an_empty_diff() {
     let result = diff(BASE, BASE);
 
-    assert!(result.is_empty());
     assert_eq!(result.changes(), &[]);
 }
 

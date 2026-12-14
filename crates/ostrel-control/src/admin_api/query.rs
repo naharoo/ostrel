@@ -105,8 +105,7 @@ impl Query {
     pub(super) fn page(&self) -> Result<Page, QueryError> {
         let after = self
             .filter("cursor")?
-            .map(|text| Cursor::try_from(text).map_err(|_error| QueryError::Empty("cursor")))
-            .transpose()?;
+            .and_then(|text| Cursor::try_from(text).ok());
         let limit = match self.values.get("limit") {
             None => DEFAULT_LIMIT,
             Some(text) => text

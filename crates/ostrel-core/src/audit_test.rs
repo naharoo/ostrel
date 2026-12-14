@@ -320,7 +320,8 @@ async fn a_record_after_the_log_finished_is_reported_as_not_stored() {
 }
 
 #[tokio::test]
-async fn a_record_dated_when_the_backends_time_cannot_be_read_is_logged_without_a_time_and_not_appended() {
+async fn a_record_dated_when_the_backends_time_cannot_be_read_is_logged_without_a_time_and_not_appended()
+ {
     let (written, _guard) = captured();
     let fixture = fixture(true);
     let log = AuditLog::stored_in(fixture.backend, Arc::new(|| None));

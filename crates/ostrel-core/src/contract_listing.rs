@@ -77,8 +77,7 @@ pub async fn list_revisions(
     backend: &dyn Backend,
     package: &ContractPackage,
 ) -> Result<Option<Vec<RevisionMeta>>, BackendError> {
-    let mut revisions = backend.revisions(package).await?;
-    revisions.sort_by_key(|meta| meta.revision);
+    let revisions = backend.revisions(package).await?;
     Ok((!revisions.is_empty()).then_some(revisions))
 }
 

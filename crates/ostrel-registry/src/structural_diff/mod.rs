@@ -89,10 +89,6 @@ impl StructuralDiff {
     pub fn changes(&self) -> &[StructuralChange] {
         &self.changes
     }
-
-    pub fn is_empty(&self) -> bool {
-        self.changes.is_empty()
-    }
 }
 
 /// What differs between `old` and `new`, among the elements of `package`.

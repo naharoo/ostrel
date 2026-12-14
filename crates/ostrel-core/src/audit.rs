@@ -98,7 +98,7 @@ pub type AuditClock = Arc<dyn Fn() -> Option<Ts> + Send + Sync>;
 const QUEUE_CAPACITY: usize = 256;
 
 /// How often the Backend takes a record of a request nobody verified, from one peer address.
-pub const UNVERIFIED_PEER_INTERVAL: Duration = Duration::from_secs(10);
+pub(crate) const UNVERIFIED_PEER_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How many peer addresses the log remembers storing a record of; one more address is not stored, since an
 /// unverified peer must not be able to make the log grow.

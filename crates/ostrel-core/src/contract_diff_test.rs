@@ -164,7 +164,7 @@ async fn a_revision_against_itself_differs_in_nothing() {
         .unwrap();
 
         assert_eq!(diff.breaking, Vec::<BreakingEntry>::new(), "{revision}");
-        assert!(diff.structural.is_empty(), "{revision}");
+        assert!(diff.structural.changes().is_empty(), "{revision}");
     }
 }
 

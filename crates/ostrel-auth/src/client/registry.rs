@@ -128,7 +128,7 @@ impl ClientRegistry {
     }
 
     /// The summary of every Client, by id.
-    pub fn summaries(&self) -> Vec<ClientSummary> {
+    pub(crate) fn summaries(&self) -> Vec<ClientSummary> {
         self.clients
             .values()
             .map(RegisteredClient::summary)
