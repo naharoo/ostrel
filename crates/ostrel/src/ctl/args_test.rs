@@ -191,7 +191,7 @@ fn a_name_that_is_empty_is_refused() {
         assert_eq!(
             refused,
             format!(
-                "error: invalid value '' for '{value}': a value is required\n\nFor more information, try '--help'.\n"
+                "error: a value is required for '{value}' but none was supplied\n\nFor more information, try '--help'.\n"
             ),
         );
     }

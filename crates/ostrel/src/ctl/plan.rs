@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::args::{ConfigCommand, CtlCommand, NodesCommand};
+use super::args::{ConfigCommand, ContractsCommand, CtlCommand, NodesCommand, OpsCommand};
 use super::render::Layout;
 use super::table::Column;
 use crate::control_client::Method;
@@ -34,6 +34,56 @@ const NODES: &[Column] = &[
     Column::time("STARTED", "startedAtUnixUs"),
 ];
 
+const CONTRACTS: &[Column] = &[
+    Column::text("PACKAGE", "package"),
+    Column::text("REVISION", "revision"),
+    Column::text("HASH", "contentHash"),
+    Column::text("PUSHED_BY", "pushedBy"),
+    Column::time("PUSHED", "pushedAtUnixUs"),
+    Column::text("FORCED", "forced"),
+    Column::text("OPS", "opCount"),
+    Column::text("DEPRECATED", "deprecatedOpCount"),
+];
+
+const REVISIONS: &[Column] = &[
+    Column::text("REVISION", "revision"),
+    Column::text("HASH", "contentHash"),
+    Column::text("PUSHED_BY", "pushedBy"),
+    Column::time("PUSHED", "pushedAtUnixUs"),
+    Column::text("FORCED", "forced"),
+];
+
+const OPS: &[Column] = &[
+    Column::text("OP", "op"),
+    Column::text("CONTRACT", "contract"),
+    Column::text("REVISION", "revision"),
+    Column::text("PATTERN", "pattern"),
+    Column::text("DEPRECATED", "deprecated"),
+    Column::text("VALID", "valid"),
+    Column::text("GROUPS", "liveGroups"),
+    Column::text("REGISTRATIONS", "liveRegistrations"),
+];
+
+/// A name as one segment of a path: everything but the characters a name is made of is percent-encoded, the
+/// `/` of an op id included.
+pub(crate) fn segment(name: &str) -> String {
+    name.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+fn single(method: Method, path: String, query: Vec<(&'static str, String)>, layout: Layout) -> Plan {
+    Plan {
+        fetch: Fetch::One { method, path, query, body: None },
+        layout,
+    }
+}
+
 fn listing(path: &str, limit: Option<u16>, layout: Layout) -> Plan {
     Plan {
         fetch: Fetch::List {
@@ -52,15 +102,39 @@ pub(crate) fn plan(command: &CtlCommand) -> Plan {
         } => listing("/api/v1/nodes", list.limit, Layout::Rows(NODES)),
         CtlCommand::Config {
             command: ConfigCommand::Get,
-        } => Plan {
-            fetch: Fetch::One {
-                method: Method::Get,
-                path: "/api/v1/config".to_owned(),
-                query: Vec::new(),
-                body: None,
-            },
-            layout: Layout::Document,
+        } => single(Method::Get, "/api/v1/config".to_owned(), Vec::new(), Layout::Document),
+        CtlCommand::Contracts { command } => contracts(command),
+        CtlCommand::Ops { command } => match command {
+            OpsCommand::List(list) => listing("/api/v1/ops", list.limit, Layout::Rows(OPS)),
+            OpsCommand::Get { op } => single(
+                Method::Get,
+                format!("/api/v1/ops/{}", segment(op)),
+                Vec::new(),
+                Layout::Detail,
+            ),
         },
+    }
+}
+
+fn contracts(command: &ContractsCommand) -> Plan {
+    let contract = |package: &str| format!("/api/v1/contracts/{}", segment(package));
+    match command {
+        ContractsCommand::List(list) => listing("/api/v1/contracts", list.limit, Layout::Rows(CONTRACTS)),
+        ContractsCommand::Get { package } => single(Method::Get, contract(package), Vec::new(), Layout::Detail),
+        ContractsCommand::Revisions { package, list } => listing(
+            &format!("{}/revisions", contract(package)),
+            list.limit,
+            Layout::Rows(REVISIONS),
+        ),
+        ContractsCommand::Diff { package, revision, against } => single(
+            Method::Get,
+            format!("{}/revisions/{revision}/diff", contract(package)),
+            vec![("against", against.to_string())],
+            Layout::Detail,
+        ),
+        ContractsCommand::Delete { package } => {
+            single(Method::Delete, contract(package), Vec::new(), Layout::Detail)
+        }
     }
 }
 
