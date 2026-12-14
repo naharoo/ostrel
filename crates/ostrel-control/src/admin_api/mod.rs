@@ -1,6 +1,10 @@
-//! The Admin API of the control port: the contract check and push endpoints.
+//! The Admin API of the control port: the contract check and push endpoints and the reads.
 
 mod audit;
+mod audit_events;
+mod identity;
+mod query;
+mod reads;
 mod request;
 mod response;
 
@@ -17,10 +21,10 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
-use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal};
+use axum::routing::{MethodRouter, get, post};
+use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal, ControlRole};
 use ostrel_auth::token_issuers::BearerToken;
 use ostrel_core::audit::AuditLog;
 use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport, PushRequest};
@@ -28,8 +32,12 @@ use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport
 use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 
+pub use self::reads::{AdminReads, Read, ReadError, ReadFuture};
+
 pub const CONTRACT_CHECK_PATH: &str = "/api/v1/contracts:check";
 pub const CONTRACT_PUSH_PATH: &str = "/api/v1/contracts:push";
+const ME_PATH: &str = "/api/v1/me";
+const AUDIT_PATH: &str = "/api/v1/audit";
 
 /// Reads the current time; `SystemTime::now` in production.
 pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -106,13 +114,58 @@ pub struct AdminApiState {
     pub now: WallClock,
     /// Where the control port's audit records go.
     pub audit: Arc<AuditLog>,
+    pub reads: AdminReads,
 }
 
-/// The Admin API's routes.
+/// A route that answers a request once its principal holds the role the route declares.
+fn gated<H, Fut>(method: Method, required: ControlRole, handler: H) -> MethodRouter<AdminApiState>
+where
+    H: Fn(AdminApiState, Caller, Request) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Response> + Send + 'static,
+{
+    let serve = move |State(state): State<AdminApiState>, request: Request| {
+        let handler = handler.clone();
+        let method = request.method().clone();
+        let path = request.uri().path().to_owned();
+        let token = bearer_token(&request);
+        let ip = peer_address(&request);
+        async move {
+            match authorize(&state, token, ip, required, &method, &path).await {
+                Ok(caller) => handler(state, caller, request).await,
+                Err(refusal) => refusal,
+            }
+        }
+    };
+    if method == Method::GET {
+        get(serve)
+    } else {
+        post(serve)
+    }
+}
+
+/// The Admin API's routes. Every route declares the role it needs, through `gated`.
 pub fn router(state: AdminApiState) -> Router {
     Router::new()
-        .route(CONTRACT_CHECK_PATH, post(check_contract))
-        .route(CONTRACT_PUSH_PATH, post(push_contract))
+        .route(
+            CONTRACT_CHECK_PATH,
+            gated(Method::POST, ControlRole::Viewer, check_contract),
+        )
+        .route(
+            CONTRACT_PUSH_PATH,
+            gated(Method::POST, ControlRole::Viewer, push_contract),
+        )
+        .route(
+            ME_PATH,
+            gated(Method::GET, ControlRole::Viewer, |_state, caller, _request| {
+                std::future::ready(identity::me(&caller))
+            }),
+        )
+        .route(
+            AUDIT_PATH,
+            gated(Method::GET, ControlRole::Admin, |state, _caller, request| async move {
+                audit_events::audit_events(&state, request.uri()).await
+            }),
+        )
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(state)
@@ -124,25 +177,20 @@ enum Operation {
     Push,
 }
 
-async fn check_contract(State(state): State<AdminApiState>, request: Request) -> Response {
-    contract_endpoint(state, request, Operation::Check).await
+async fn check_contract(state: AdminApiState, caller: Caller, request: Request) -> Response {
+    contract_endpoint(state, caller, request, Operation::Check).await
 }
 
-async fn push_contract(State(state): State<AdminApiState>, request: Request) -> Response {
-    contract_endpoint(state, request, Operation::Push).await
+async fn push_contract(state: AdminApiState, caller: Caller, request: Request) -> Response {
+    contract_endpoint(state, caller, request, Operation::Push).await
 }
 
 async fn contract_endpoint(
     state: AdminApiState,
+    caller: Caller,
     request: Request,
     operation: Operation,
 ) -> Response {
-    let token = bearer_token(&request);
-    let ip = peer_address(&request);
-    let caller = match authenticate(&state, token, ip).await {
-        Ok(caller) => caller,
-        Err(refusal) => return refusal,
-    };
     let upload = match request::read(request).await {
         Ok(upload) => upload,
         Err(refused) => return response::upload_problem(&refused).into_response(),
@@ -187,6 +235,28 @@ async fn contract_endpoint(
 struct Caller {
     principal: ControlPrincipal,
     actor: Actor,
+}
+
+/// The caller of a request whose principal holds `required`, or the refusal to answer with.
+async fn authorize(
+    state: &AdminApiState,
+    token: Result<BearerToken, String>,
+    ip: Option<String>,
+    required: ControlRole,
+    method: &Method,
+    path: &str,
+) -> Result<Caller, Response> {
+    let caller = authenticate(state, token, ip).await?;
+    let held = caller.principal.role;
+    if held.holds(required) {
+        return Ok(caller);
+    }
+    let reason = format!(
+        "the `{required}` role is required and the bearer token grants `{held}`"
+    );
+    let detail = format!("{method} {path} needs the `{required}` role and the bearer token grants `{held}`");
+    audit::record_control_denied(&state.audit, &caller.actor, &detail).await;
+    Err(forbidden(reason))
 }
 
 async fn authenticate(
@@ -320,3 +390,7 @@ async fn method_not_allowed() -> Response {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "reads_test.rs"]
+mod reads_test;

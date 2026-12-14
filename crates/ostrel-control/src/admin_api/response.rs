@@ -9,6 +9,8 @@ use ostrel_registry::pipeline::{
 };
 use serde::Serialize;
 
+use super::query::QueryError;
+use super::reads::ReadError;
 use super::request::UploadError;
 
 pub(super) const PROBLEM_JSON: &str = "application/problem+json";
@@ -205,6 +207,38 @@ pub(super) fn upload_problem(error: &UploadError) -> ProblemResponse {
         | UploadError::UnreadableBody => (BAD_REQUEST, "Bad request", StatusCode::BAD_REQUEST),
     };
     ProblemResponse::new(kind, title, status, error.to_string())
+}
+
+/// The problem the Admin API answers a malformed query with.
+pub(super) fn query_problem(error: &QueryError) -> ProblemResponse {
+    ProblemResponse::new(
+        BAD_REQUEST,
+        "Bad request",
+        StatusCode::BAD_REQUEST,
+        error.to_string(),
+    )
+}
+
+/// The problem the Admin API answers a read that failed with.
+pub(super) fn read_problem(error: &ReadError) -> ProblemResponse {
+    let detail = error.to_string();
+    match error {
+        ReadError::Invalid(_) => {
+            ProblemResponse::new(BAD_REQUEST, "Bad request", StatusCode::BAD_REQUEST, detail)
+        }
+        ReadError::Unavailable(_) => ProblemResponse::new(
+            UNAVAILABLE,
+            "Unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+            detail,
+        ),
+        ReadError::Internal(_) => ProblemResponse::new(
+            INTERNAL,
+            "Internal error",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            detail,
+        ),
+    }
 }
 
 /// What a failed check or push answers with.
