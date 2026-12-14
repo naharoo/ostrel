@@ -1,0 +1,43 @@
+use super::*;
+
+async fn call(url: &str, path: &str) -> (u16, String) {
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        reqwest::Client::new().get(format!("{url}{path}")).send(),
+    )
+    .await
+    .expect("the scripted port answers within the bound")
+    .expect("the scripted port is reachable");
+    let status = answered.status().as_u16();
+    (status, answered.text().await.expect("a body"))
+}
+
+#[tokio::test]
+async fn the_answers_come_in_order_and_what_was_asked_is_recorded() {
+    let control = ScriptedControl::start(vec![
+        Answer::json(200, "{\"a\":1}"),
+        Answer::problem(404, "{\"b\":2}"),
+    ])
+    .await;
+
+    let first = call(&control.url, "/one?x=1").await;
+    let second = call(&control.url, "/two").await;
+    let third = call(&control.url, "/three").await;
+
+    assert_eq!(first, (200, "{\"a\":1}".to_owned()));
+    assert_eq!(second, (404, "{\"b\":2}".to_owned()));
+    assert_eq!(third, (599, "unscripted".to_owned()));
+    let seen: Vec<_> = control
+        .seen()
+        .into_iter()
+        .map(|seen| (seen.method, seen.path, seen.query))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("GET".to_owned(), "/one".to_owned(), Some("x=1".to_owned())),
+            ("GET".to_owned(), "/two".to_owned(), None),
+            ("GET".to_owned(), "/three".to_owned(), None),
+        ]
+    );
+}

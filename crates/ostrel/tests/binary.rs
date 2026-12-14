@@ -430,14 +430,14 @@ fn a_node_keeps_answering_after_a_contract_is_pushed_to_it() -> Ok {
     );
 
     let mut push = Command::new(OSTREL)
-        .args(["--config", &config, "contract", "push", "--control"])
+        .args(["--config", &config, "contract", "push", "--server"])
         .arg(format!("http://127.0.0.1:{control}"))
-        .args(["--package", "acme.orders.v1", "--proto-path"])
+        .args(["--package", "acme.orders.v1", "-I"])
         .arg(&contracts)
-        .arg("--proto-path")
+        .arg("-I")
         .arg(&protos)
         .arg(contracts.join("acme/orders/v1/orders.proto"))
-        .env("OSTREL_CONTROL_TOKEN", "dev")
+        .env("OSTREL_TOKEN", "dev")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;

@@ -47,7 +47,7 @@ use crate::wait::{GRACE, Stalled, bounded, until};
 use ostrel_proto::identifiers::Ts;
 
 /// The environment variable the CLI reads its control token from.
-const CONTROL_TOKEN_VAR: &str = "OSTREL_CONTROL_TOKEN";
+const CONTROL_TOKEN_VAR: &str = "OSTREL_TOKEN";
 
 /// What a cluster is made of.
 #[derive(Debug, Clone)]
