@@ -2021,7 +2021,7 @@ impl FakeNode {
     /// The cancel the call's own stream sends, with what its party is to the call.
     fn cancelling_from_stream(&self) -> RequestCancel {
         let node = self.clone();
-        Arc::new(move |party, call_id, reason, role| {
+        Arc::new(move |party, call_id, reason, role, _surface| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked()

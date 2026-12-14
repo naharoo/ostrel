@@ -14,7 +14,7 @@ use ostrel_backend::types::{Invocation, RevisionNumber};
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{
-    AuthzDefaults, ClientAuthConfig, ClusterConfig, ConfigDuration, SecretRef, SecretSource,
+    AuthzDefaults, ClientAuthConfig, ClusterConfig, ConfigDuration, ListenerKind, SecretRef, SecretSource,
     TenancyConfig,
 };
 use ostrel_core::admission::caller::{Caller, CallerAuth};
@@ -258,6 +258,7 @@ async fn cancelling_a_call_that_does_not_exist_answers_that_it_is_not_there() {
             CallId::generate(),
             CancelReason::try_from("a test").expect("a reason"),
             role,
+            ListenerKind::Grpc,
         )
         .await;
 

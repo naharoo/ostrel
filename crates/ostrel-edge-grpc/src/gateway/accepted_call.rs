@@ -1,5 +1,6 @@
 //! The frames an accepted request-response call exchanges until its `Final`.
 
+use ostrel_config::ListenerKind;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attachment, Finished};
 use ostrel_core::call_conversation::{
@@ -65,6 +66,7 @@ pub(crate) async fn serve<F: Send>(
         drain: &service.drain,
         keepalive_interval: service.keepalive_interval,
         departure: Departure::CancelsUnlessDraining,
+        surface: ListenerKind::Grpc,
     };
     converse_until_settled(seams, party, attachment, role, frames, &mut link).await;
 }

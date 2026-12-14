@@ -172,7 +172,7 @@ pub(crate) fn unused_calls() -> CallUseCases {
         look_up_after_cancel: Arc::new(|_, _, _| {
             unreachable!("the look up after a cancel is programmed")
         }),
-        cancel: Arc::new(|_, _, _, _| unreachable!("no stream cancel")),
+        cancel: Arc::new(|_, _, _, _, _| unreachable!("no stream cancel")),
         cancel_unruled: Arc::new(|_, _, _| unreachable!("no unruled cancel")),
         cancel_on: Arc::new(|_, _, _, _| unreachable!("the cancel is programmed")),
         cancel_by_key: Arc::new(|_, _, _, _, _| unreachable!("the cancel by key is programmed")),

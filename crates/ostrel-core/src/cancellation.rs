@@ -2,7 +2,9 @@
 
 use ostrel_backend::types::{CallRecord, CallSelector, CancelRequest};
 use ostrel_backend::{Backend, BackendError, Clock, system_time};
-use ostrel_config::ListenerConfig;
+use std::sync::Arc;
+
+use ostrel_config::{ListenerConfig, ListenerKind};
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
 
@@ -14,6 +16,7 @@ use crate::admission::caller::Caller;
 use crate::admission::idempotency_key::{IdempotencyKey, KeyError};
 use crate::admission::rejection::Rejection;
 use crate::attachments::CallRefused;
+use crate::audit::{AuditAction, AuditActor, AuditEntry, AuditLog, AuditOutcome, AuditStorage};
 use crate::attachments::lookup::{internal, rejected};
 use crate::call_authz::{CallAuthz, ScopeRefused, log_refusal};
 use crate::operator_cancel::OperatorCancels;
@@ -89,6 +92,7 @@ pub struct Cancellations<'a> {
     backend: &'a dyn Backend,
     clock: &'a dyn Clock,
     authz: CallAuthz<'a>,
+    audit: Option<Arc<AuditLog>>,
 }
 
 impl<'a> Cancellations<'a> {
@@ -97,6 +101,16 @@ impl<'a> Cancellations<'a> {
             backend,
             clock,
             authz,
+            audit: None,
+        }
+    }
+
+    /// The same cancels, each of which a party makes taking effect recorded as `call.cancelled` in `audit`.
+    #[must_use]
+    pub fn audited_by(self, audit: Arc<AuditLog>) -> Self {
+        Self {
+            audit: Some(audit),
+            ..self
         }
     }
 
@@ -109,7 +123,7 @@ impl<'a> Cancellations<'a> {
     /// A party the op's cancel rule refuses is answered `NotFound`, exactly as a party that named a call that
     /// does not exist, so a cancel never confirms a call id. The principal the record and the audit log keep
     /// is the one the node authenticated, never one a caller supplied.
-    pub async fn cancel(
+    pub(crate) async fn cancel(
         &self,
         party: &Caller,
         call_id: CallId,
@@ -136,11 +150,14 @@ impl<'a> Cancellations<'a> {
         call_id: CallId,
         reason: &CancelReason,
         role: CallRole,
+        surface: ListenerKind,
     ) -> Result<CancelResult, CallRefused> {
-        match role {
+        let result = match role {
             CallRole::MadeTheCall => self.cancel_unruled(call_id, &party.client.id, reason).await,
             CallRole::Attached => self.cancel(party, call_id, reason).await,
-        }
+        }?;
+        self.record_made(party, reason, surface, &result);
+        Ok(result)
     }
 
     /// A standalone cancel by call id of a party on `listener`: a call whose op the listener does not show is
@@ -165,7 +182,9 @@ impl<'a> Cancellations<'a> {
             log_refusal(&hidden);
             return Ok(CancelResult::NotFound);
         }
-        self.cancel_read(party, call_id, &record, reason).await
+        let result = self.cancel_read(party, call_id, &record, reason).await?;
+        self.record_made(party, reason, listener.kind, &result);
+        Ok(result)
     }
 
     /// Cancels the call `call_id` because the caller of its stream left, which is the node acting and not the
@@ -269,7 +288,8 @@ impl<'a> Cancellations<'a> {
             log_refusal(&not_authorized);
             return Ok(CancelResult::NotFound);
         }
-        self.backend
+        let result = self
+            .backend
             .cancel(
                 CallSelector::CallId(held.call_id),
                 CancelRequest {
@@ -278,7 +298,43 @@ impl<'a> Cancellations<'a> {
                 },
             )
             .await
-            .map_err(KeyCancelRefused::Backend)
+            .map_err(KeyCancelRefused::Backend)?;
+        self.record_made(party, reason, listener.kind, &result);
+        Ok(result)
+    }
+
+    /// Records the cancel of `party` as `call.cancelled` when the Backend made it. A cancel that made nothing,
+    /// a repeat of one already made or of a call already finished, is not an event, and one that found no call
+    /// or failed is not recorded here. The record joins the audit queue, so the answer never waits for it.
+    fn record_made(
+        &self,
+        party: &Caller,
+        reason: &CancelReason,
+        surface: ListenerKind,
+        result: &CancelResult,
+    ) {
+        let (CancelResult::Stopping { call_id, moved } | CancelResult::Finished { call_id, moved, .. }) =
+            result
+        else {
+            return;
+        };
+        let (Some(audit), Made::New) = (&self.audit, moved.made) else {
+            return;
+        };
+        audit.record(AuditEntry {
+            action: AuditAction::CallCancelled,
+            actor: AuditActor {
+                surface: surface.name().to_owned(),
+                subject: String::new(),
+                client_id: party.client.id.clone(),
+                ip: String::new(),
+            },
+            target: call_id.to_string(),
+            details: vec![("reason", reason.as_str().to_owned())],
+            outcome: AuditOutcome::Accepted,
+            trace_id: String::new(),
+            storage: AuditStorage::Always,
+        });
     }
 }
 

@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ostrel_config::ListenerKind;
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     BranchResult, Executed, Outcome, OutcomeCode, Progress, RejectReason,
@@ -170,7 +171,7 @@ fn unused_calls() -> CallUseCases {
         poll_progress: Arc::new(|_| unreachable!("the poll with progress is programmed")),
         look_up: Arc::new(|_, _, _| unreachable!("the conversation looks nothing up")),
         look_up_after_cancel: Arc::new(|_, _, _| unreachable!("no lookup after a cancel")),
-        cancel: Arc::new(|_, _, _, _| unreachable!("the cancel is programmed")),
+        cancel: Arc::new(|_, _, _, _, _| unreachable!("the cancel is programmed")),
         cancel_unruled: Arc::new(|_, _, _| unreachable!("the unruled cancel is programmed")),
         cancel_on: Arc::new(|_, _, _, _| unreachable!("the conversation cancels on no listener")),
         cancel_by_key: Arc::new(|_, _, _, _, _| unreachable!("the conversation cancels no key")),
@@ -231,6 +232,7 @@ async fn converse_every(
             drain: &drain.signal(),
             keepalive_interval,
             departure: Departure::Cancels,
+            surface: ListenerKind::Http,
         },
         &calling_client(),
         Attachment::new(call_id, deadline()),
@@ -382,12 +384,13 @@ async fn a_party_that_cancels_has_its_cancel_asked_of_the_node_and_the_call_read
         Waiting::Answered(finished(Vec::new())),
     ]);
     let seen = Arc::clone(&asked_to_cancel);
-    calls.cancel = Arc::new(move |party, id, reason, role| {
+    calls.cancel = Arc::new(move |party, id, reason, role, surface| {
         seen.lock().expect("the cancels lock").push((
             party.client.id,
             id,
             reason.into_string(),
             role,
+            surface,
         ));
         Box::pin(async { Ok(CancelResult::NotFound) })
     });
@@ -411,7 +414,8 @@ async fn a_party_that_cancels_has_its_cancel_asked_of_the_node_and_the_call_read
             calling_client().client.id,
             call_id,
             "changed my mind".to_owned(),
-            CallRole::MadeTheCall
+            CallRole::MadeTheCall,
+            ListenerKind::Http
         )]
     );
     assert_eq!(
@@ -567,6 +571,7 @@ async fn streaming_caller_leaves(
             drain: &drain.signal(),
             keepalive_interval: KEEPALIVE,
             departure,
+            surface: ListenerKind::Grpc,
         },
         &calling_client(),
         Attachment::new(call_id, deadline()),
@@ -1088,6 +1093,7 @@ async fn departed_caller_cancelled(departure: Departure, draining: bool) -> Vec<
             drain: &drain.signal(),
             keepalive_interval: KEEPALIVE,
             departure,
+            surface: ListenerKind::Grpc,
         },
         &calling_client(),
         call_id,

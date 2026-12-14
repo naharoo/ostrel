@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::Duration;
 
+use ostrel_config::ListenerKind;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Outcome, Progress};
 
@@ -181,6 +182,8 @@ pub struct Seams<'a> {
     pub drain: &'a DrainSignal,
     pub keepalive_interval: Duration,
     pub departure: Departure,
+    /// The kind of listener the party is connected through, which its cancels are audited under.
+    pub surface: ListenerKind,
 }
 
 /// Reads the call for the party waiting on it until it has its outcome, serving what the party sends
@@ -572,7 +575,7 @@ async fn request_cancel(
     role: CallRole,
     reason: CancelReason,
 ) {
-    match (seams.calls.cancel)(party.clone(), call_id, reason, role).await {
+    match (seams.calls.cancel)(party.clone(), call_id, reason, role, seams.surface).await {
         Ok(result) => {
             tracing::debug!(?result, %call_id, "a party cancelled the call it waits on");
         }

@@ -4,6 +4,7 @@
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
+use ostrel_config::ListenerKind;
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished};
@@ -161,6 +162,7 @@ impl HttpCalls {
                     drain: &self.drain,
                     keepalive_interval: self.settings.sse_keepalive_interval,
                     departure: Departure::CancelsUnlessDraining,
+                    surface: ListenerKind::Http,
                 };
                 let accepted = json!({
                     "callId": attachment.call_id().to_string(),
