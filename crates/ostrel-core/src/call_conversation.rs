@@ -304,7 +304,6 @@ async fn converse<L: PartyLink>(
                     Answered::ReadAgain => poll_due = None,
                     Answered::Over(over) => return over,
                 }
-                stream_poll.arm_if_idle(link);
             }
         }
     }
@@ -484,14 +483,6 @@ impl StreamPoll {
                 self.due = None;
             }
             None => std::future::pending().await,
-        }
-    }
-
-    /// Arms the poll if the stream needs one and none is waiting, as it does after something the party sent made
-    /// the stream need a pass.
-    fn arm_if_idle<L: PartyLink>(&mut self, link: &L) {
-        if self.due.is_none() && link.streaming() && link.stream_polls() {
-            self.due = Some(self.wait.sleep(STREAM_POLL_INTERVAL));
         }
     }
 

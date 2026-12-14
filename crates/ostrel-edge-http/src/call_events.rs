@@ -8,8 +8,8 @@ use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished};
 use ostrel_core::call_conversation::{
-    BranchFrames, Departure, Given, Open, PartyLink, ProgressFrames, Seams,
-    cancel_departed_caller, converse_until_settled, send_branches,
+    BranchFrames, Departure, Given, Open, PartyLink, ProgressFrames, Seams, cancel_departed_caller,
+    converse_until_settled, send_branches,
 };
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::call_revision::CallTelling;

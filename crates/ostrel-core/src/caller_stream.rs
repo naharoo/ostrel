@@ -76,7 +76,8 @@ pub struct CallerStream {
     items: ChannelWriter,
     credits: ChannelGrants,
     /// The last grant of credits could not be made: the credit it asked for waits in `credits` for a grant, and
-    /// the Responder may sit at zero credit with nothing in flight to bring another.
+    /// the Responder may sit at zero credit with nothing in flight to bring another. The poll that reads the
+    /// channels while the Responder may still send makes it again.
     grant_failed: bool,
     forward: Option<StreamForward>,
 }
@@ -112,10 +113,10 @@ impl CallerStream {
         })
     }
 
-    /// Whether the channels are read again at the poll: the Responder may still send, the caller waits for
-    /// credit, or a grant of credits failed and is made again.
+    /// Whether the channels are read again at the poll: the Responder may still send, or the caller waits for
+    /// credit.
     pub fn polls(&self) -> bool {
-        self.grant_failed || self.forward.as_ref().is_some_and(StreamForward::polls)
+        self.forward.as_ref().is_some_and(StreamForward::polls)
     }
 
     /// Sends the caller what the Responder wrote since the last time and the credits it granted. Whether the

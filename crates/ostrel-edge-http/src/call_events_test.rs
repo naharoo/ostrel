@@ -865,7 +865,8 @@ async fn a_followed_call_is_told_in_the_revision_its_own_record_names_and_never_
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_op_that_takes_items_from_its_caller_and_sends_none_back_is_refused_over_an_event_stream_too() {
+async fn an_op_that_takes_items_from_its_caller_and_sends_none_back_is_refused_over_an_event_stream_too()
+ {
     let mut admitted = admitted_call();
     admitted.exchange_pattern = ExchangePattern::StreamRequest;
     let call_id = admitted.call_id;

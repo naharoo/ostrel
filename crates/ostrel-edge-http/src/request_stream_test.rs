@@ -111,6 +111,13 @@ impl Connection {
     }
 }
 
+/// What the first read of the call does besides answering: reports progress, and waits for the test to let it go.
+#[derive(Default, Clone, Copy)]
+struct FirstRead {
+    reports_progress: bool,
+    held: bool,
+}
+
 /// Whether the next read of the channel waits for the test to let it go.
 #[derive(Default, PartialEq)]
 enum Reads {
@@ -138,10 +145,8 @@ struct Inner {
     finish: bool,
     /// Every grant the Backend was asked for, failed or not.
     attempts: usize,
-    /// The first read of the call reports progress.
-    progress: bool,
-    /// The first read of the call waits for the test to let it go.
-    polls_held: bool,
+    /// What the first read of the call does besides answering.
+    first_read: FirstRead,
     /// How many of the next grants the Backend fails.
     grants_to_fail: usize,
     failed_grants: usize,
@@ -197,11 +202,11 @@ impl Channel {
     }
 
     fn report_progress(&self) {
-        self.inner.lock().unwrap().progress = true;
+        self.inner.lock().unwrap().first_read.reports_progress = true;
     }
 
     fn hold_the_first_read_of_the_call(&self) {
-        self.inner.lock().unwrap().polls_held = true;
+        self.inner.lock().unwrap().first_read.held = true;
     }
 
     fn fail_the_next_grants(&self, count: usize) {
@@ -329,10 +334,7 @@ impl Channel {
                 let granted = {
                     let mut inner = channel.inner.lock().unwrap();
                     inner.attempts += 1;
-                    inner.pending = (
-                        inner.pending.0 + items,
-                        inner.pending.1 + bytes,
-                    );
+                    inner.pending = (inner.pending.0 + items, inner.pending.1 + bytes);
                     if inner.pending == (0, 0) {
                         Ok(())
                     } else if inner.grants_to_fail > 0 {
@@ -374,9 +376,8 @@ impl Channel {
             Box::pin(async move {
                 let (finish, held, progress) = {
                     let mut inner = channel.inner.lock().unwrap();
-                    let held = std::mem::take(&mut inner.polls_held);
-                    let progress = std::mem::take(&mut inner.progress);
-                    (inner.finish, held, progress)
+                    let first = std::mem::take(&mut inner.first_read);
+                    (inner.finish, first.held, first.reports_progress)
                 };
                 if held {
                     channel
@@ -746,10 +747,7 @@ async fn a_request_response_caller_first_found_gone_by_a_progress_event_leaves_i
 
     rig.keepalive.dropped(1).await;
 
-    assert_eq!(
-        channel.inner.lock().unwrap().cancels,
-        Vec::<String>::new()
-    );
+    assert_eq!(channel.inner.lock().unwrap().cancels, Vec::<String>::new());
 }
 
 #[tokio::test(start_paused = true)]

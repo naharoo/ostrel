@@ -23,7 +23,11 @@ fn what_a_call_takes_is_read_as_items_and_as_credits_apart() {
         (Takes::Items, true, false),
         (Takes::Both, true, true),
     ] {
-        assert_eq!((takes.items(), takes.credits()), (items, credits), "{takes:?}");
+        assert_eq!(
+            (takes.items(), takes.credits()),
+            (items, credits),
+            "{takes:?}"
+        );
     }
 }
 

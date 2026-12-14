@@ -1017,7 +1017,8 @@ fn detached(call_id: CallId) -> Vec<(CallId, String, String)> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_streaming_caller_first_found_gone_by_a_progress_report_has_its_call_cancelled_as_detached() {
+async fn a_streaming_caller_first_found_gone_by_a_progress_report_has_its_call_cancelled_as_detached()
+ {
     let (call_id, cancelled) = unreachable_at_the_first_write(true, FirstWrite::Progress).await;
 
     assert_eq!(cancelled, detached(call_id));
@@ -1092,12 +1093,12 @@ async fn departed_caller_cancelled(departure: Departure, draining: bool) -> Vec<
         call_id,
     )
     .await;
-    let asked = cancelled.lock().unwrap().clone();
-    asked
+    cancelled.lock().unwrap().clone()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_departed_caller_found_while_the_node_drains_has_nothing_cancelled_unless_the_rule_always_cancels() {
+async fn a_departed_caller_found_while_the_node_drains_has_nothing_cancelled_unless_the_rule_always_cancels()
+ {
     assert_eq!(
         departed_caller_cancelled(Departure::CancelsUnlessDraining, true).await,
         Vec::<String>::new()
@@ -1109,7 +1110,8 @@ async fn a_departed_caller_found_while_the_node_drains_has_nothing_cancelled_unl
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_departed_caller_found_while_the_node_does_not_drain_has_its_call_cancelled_as_detached() {
+async fn a_departed_caller_found_while_the_node_does_not_drain_has_its_call_cancelled_as_detached()
+{
     assert_eq!(
         departed_caller_cancelled(Departure::CancelsUnlessDraining, false).await,
         vec!["CALLER_DETACHED".to_owned()]

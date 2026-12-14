@@ -1451,8 +1451,7 @@ fn a_report(percent: u32, micros_after_start: i64) -> Polled {
                 message: String::new(),
                 at: None,
             },
-            read_at: Ts::try_from(1_800_000_000_000_000 + micros_after_start)
-                .expect("an instant"),
+            read_at: Ts::try_from(1_800_000_000_000_000 + micros_after_start).expect("an instant"),
         }),
     }
 }
@@ -1477,7 +1476,11 @@ async fn a_request_stream_caller_first_found_gone_by_a_progress_frame_has_its_ca
     )
     .await;
     for _ in 0..2 {
-        let sent = streaming.next().await.expect("a frame").expect("not a status");
+        let sent = streaming
+            .next()
+            .await
+            .expect("a frame")
+            .expect("not a status");
         assert!(matches!(sent.frame, Some(Frame::Progress(_))), "{sent:?}");
     }
     polls.asked_at_least(1).await;
@@ -1506,12 +1509,9 @@ async fn a_streaming_caller_that_leaves_a_draining_node_is_not_cancelled_as_deta
         drop(streaming.client);
 
         assert!(
-            within_real_time(
-                "the end of the stream",
-                next_frame(&mut streaming.server)
-            )
-            .await
-            .is_none(),
+            within_real_time("the end of the stream", next_frame(&mut streaming.server))
+                .await
+                .is_none(),
             "{pattern:?}: the conversation ended"
         );
         assert_eq!(
