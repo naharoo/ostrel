@@ -55,7 +55,7 @@ Legend — *Level*: A = attempt-level (produced by a responder attempt), C = cal
 ## 12.4 Application errors
 
 - Declared in the op's `errors` list. Handlers return them via the generated typed error union; the SDK sends `AppError{type, payload, retryable, message}`.
-- The receiving node validates: `type` is declared for the op (else → `RESPONDER_FAILED/UNDECLARED_ERROR`), payload decodes as that type (else → `RESPONDER_FAILED/INVALID_RESPONSE`).
+- The receiving node validates: `type` is declared for the op (else → `RESPONDER_FAILED/UNDECLARED_ERROR`), payload decodes as that type (else → `RESPONDER_FAILED/INVALID_RESPONSE`), and **[SD]** the payload fits `caps.max_response_bytes` as a result's does (else → `RESPONDER_FAILED/INVALID_RESPONSE`).
 - Any other exception/error escaping the handler → SDK reports `RESPONDER_FAILED` with sanitized detail.
 
 ## 12.5 Call-level executed

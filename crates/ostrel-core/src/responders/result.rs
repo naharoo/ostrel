@@ -5,7 +5,7 @@ use ostrel_backend::types::{AppErrorBlob, AttemptResult};
 use ostrel_config::ByteSize;
 use ostrel_proto::detail_code::{INVALID_RESPONSE, UNDECLARED_ERROR};
 use ostrel_proto::ostrel::gateway::v1::AppError;
-use ostrel_registry::schema_validation::PayloadSchema;
+use ostrel_registry::schema_validation::{PayloadError, PayloadSchema};
 use prost::Message as _;
 use prost_reflect::{DescriptorPool, DynamicMessage};
 
@@ -130,7 +130,7 @@ pub fn validated_result(reported: PayloadResult, schema: &ResultSchema<'_>) -> A
     }
 }
 
-/// An application error the op declares and whose payload decodes as its type, else the failure it becomes.
+/// An application error the op declares and whose payload fits the response limit and decodes as its type, else the failure it becomes.
 fn declared_error(
     schema: &ResultSchema<'_>,
     r#type: String,
@@ -143,6 +143,14 @@ fn declared_error(
             &format!("the op does not declare the error type {type}"),
             UNDECLARED_ERROR,
         );
+    }
+    let size = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+    if size > schema.max_response_bytes.bytes() {
+        let too_large = PayloadError::TooLarge {
+            size,
+            limit: schema.max_response_bytes,
+        };
+        return failed(&too_large.to_string(), INVALID_RESPONSE);
     }
     let decodes = schema
         .pool
