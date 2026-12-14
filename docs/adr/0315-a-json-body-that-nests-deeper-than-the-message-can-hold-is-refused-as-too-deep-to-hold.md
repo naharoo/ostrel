@@ -1,6 +1,6 @@
 # 0315. A JSON body that nests deeper than the message can hold is refused as `TooDeepToHold`
 
-- Status: Accepted
+- Status: Accepted. Amends [0307](0307-the-json-nesting-is-bounded-by-a-bracket-scan-and-unknown-keys-are-listed-with-their-paths.md)
 - Date: 2026-12-13
 
 ## Context

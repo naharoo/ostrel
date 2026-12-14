@@ -1,6 +1,6 @@
 # 0313. A route that does not take the method is 405 by the one status mapping, and `RateLimit` is deferred for the quota's window, not its name
 
-- Status: Accepted
+- Status: Accepted. Amends [0306](0306-every-outcome-is-told-to-an-http-caller-by-one-status-mapping.md)
 - Date: 2026-12-13
 
 ## Context

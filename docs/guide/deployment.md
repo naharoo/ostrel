@@ -120,10 +120,11 @@ containers:
 - Run the migrate Job (`args: ["migrate", "--config", …]`) before each rollout; a node refuses to start on a layout older than it requires.
 - `/readyz` is 200 only when the Backend answers, contracts are loaded, keys are present and the node is not draining; `/livez` never depends on the Backend ([§6.3](../spec/06-deployment-runtime.md)).
 - `terminationGracePeriodSeconds` must be at least `node.drain_timeout` + 5 s (defaults: 30 s + 5 s → 40 is comfortable).
+- A listener with `tls: { cert_file, key_file }` terminates TLS itself, on a gRPC or an HTTP port alike; omit it where the mesh or ingress terminates TLS. The node reads both files again every 5 seconds, so a renewed certificate (a rotated Kubernetes secret, for one) is served to new connections without a restart and open connections are untouched. Replace the two files together, as a symlink swap does: a pair that does not match, or a file that cannot be read, is warned about once and the certificate in use stays.
 
 ### Rollouts and graceful drain
 
-On SIGTERM a node immediately turns `/readyz` to 503, stops accepting connections, and moves everyone elsewhere: gRPC connections get GOAWAY, Responder Sessions get `GoAway{DRAINING}` and resume on another node keeping their in-flight work, Callers on request-response calls get a `Moved` frame and re-attach transparently, SSE consumers get a `reconnect` event. **In-flight unary calls are not affected by a rolling restart**: their state is in the Backend; only streaming calls on the draining node end, with `STREAM_INTERRUPTED`, after a short flush grace ([§6.5](../spec/06-deployment-runtime.md)).
+On SIGTERM a node immediately turns `/readyz` to 503, stops accepting connections, and moves everyone elsewhere: gRPC connections get GOAWAY, Responder Sessions get `GoAway{DRAINING}` and resume on another node keeping their in-flight work, Callers on request-response calls get a `Moved` frame and re-attach transparently, SSE consumers following a request-response call or a Broadcast get a `reconnect` event, and a synchronous HTTP request still waiting is answered `202` with its `Location`, so no async call is lost. **In-flight unary calls are not affected by a rolling restart**: their state is in the Backend; only streaming calls on the draining node end, with `STREAM_INTERRUPTED`, after a short flush grace ([§6.5](../spec/06-deployment-runtime.md)).
 
 ### Service mesh and load balancers
 

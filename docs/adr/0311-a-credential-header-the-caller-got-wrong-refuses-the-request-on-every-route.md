@@ -1,6 +1,6 @@
 # 0311. A credential header the caller got wrong refuses the request on every route, and a public listener does not read `Ostrel-On-Behalf-Of`
 
-- Status: Accepted
+- Status: Accepted. Amends [0304](0304-a-caller-is-identified-before-the-content-type-and-the-text-of-a-credential-refusal-is-the-carriers.md)
 - Date: 2026-12-13
 
 ## Context

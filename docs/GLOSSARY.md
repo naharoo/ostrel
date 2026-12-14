@@ -177,6 +177,21 @@ Rules:
 | **Dedup Window** | How long a dedup record lives after admission. |
 | **Dedup Record** | Backend record mapping `(op, scope, key)` to a call and request hash. |
 | **Delivery mode** | `AT_MOST_ONCE` or `AT_LEAST_ONCE`. |
+| **Conversation** | What a listener holds with the party of an accepted call until the call settles or the party leaves: it opens the watch of the call while reading, reads the call, sends the branches before the outcome, the progress reports and the keepalive, reacts to a drain and cancels the call of a caller that left. It is written once in `ostrel-core` (`call_conversation`) as an event source, and each listener frames what it sends. Not the stream a Responder keeps with its node, which is a Session. |
+| **Party link** | The `PartyLink` trait of a Conversation: what the party of an accepted call is sent, what it sends and the stream it holds, which a listener implements over its own framing (gRPC frames, SSE events). |
+| **Departure** | A caller found gone from its call: it detached, closed its stream or a write to it failed. One rule on both listeners decides what it is taken for: the call of a streaming caller is cancelled `CANCELLED/CALLER_DETACHED`, unless the node was draining when the caller was found gone, since a drain cuts connections and the drain then ends the call instead. |
+| **Telling** | The revision a call ran under, held as what a listener needs of it (`CallTelling`): whether the op is deprecated there and how the call's result and declared error are told as JSON. A result is always told in the revision of its own call, never in the latest. Not the verb: an outcome or a result is *told* to a caller. |
+
+## HTTP edge
+
+| Term | Definition |
+|---|---|
+| **Call resource** | What `/v1/calls/{call_id}` names on an `http` listener: the status of a call, read and optionally waited on, its cancel (`:cancel`) and its event stream (`/events`). It exists for a call the party may see; a call that is unknown, not exposed or not visible to it is `404`. A call resource that exists is `200` whatever the outcome, which is data of the body. |
+| **Problem document** | The body of an HTTP answer to an outcome that is not `OK`: RFC 9457 `application/problem+json` carrying the outcome, built in one place from the one mapping of outcome to status. |
+| **Long-poll** | A `GET` of a call resource with `Prefer: wait=N` (at most 60 s): it answers when the call's state or cancel flag differs from the first read, or when the wait runs out, with what it last read. A progress report alone does not end it. |
+| **Event stream** | A call told as server-sent events: `GET /v1/calls/{call_id}/events`, or an invoke that asks for `text/event-stream`. Its data is JSON whatever the request was. When the node drains, the event stream of a request-stream ends with `final` `STREAM_INTERRUPTED`, since it cannot be resumed, and any other is told `reconnect` with the call id. |
+| **Following a call** | Reading the Conversation of a call as an event stream: the current state first (`accepted`, or `final` for a call that ended), then `progress`, `branch` and `final` events. Following is the HTTP edge's way of attaching, and is allowed only for the calls an Attach is. |
+| **Preflight** | The `OPTIONS` request a browser sends before a cross-origin request. A listener with CORS answers it before authentication, since the browser sends no `Authorization` on it. |
 
 ## Security
 

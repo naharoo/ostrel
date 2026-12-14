@@ -1,6 +1,6 @@
 # 0282. A data listener with TLS terminates it, one without serves plaintext, and material that cannot be loaded aborts the start
 
-- Status: Accepted. Amended by [0287](0287-a-connection-of-a-port-with-a-connection-limit-holds-its-place-only-until-its-first-request.md), [0289](0289-a-tls-key-or-certificate-the-library-refuses-is-reported-as-what-it-is-and-as-the-librarys-words-where-the-cause-cannot-be-told.md)
+- Status: Accepted. Amended by [0287](0287-a-connection-of-a-port-with-a-connection-limit-holds-its-place-only-until-its-first-request.md), [0289](0289-a-tls-key-or-certificate-the-library-refuses-is-reported-as-what-it-is-and-as-the-librarys-words-where-the-cause-cannot-be-told.md), [0348](0348-a-listeners-tls-material-is-read-again-on-the-nodes-clock-and-a-reload-that-fails-keeps-the-old.md)
 - Date: 2026-12-13
 
 ## Context

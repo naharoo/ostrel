@@ -1,6 +1,6 @@
 # 0325. A status of a call needs its revision only where it tells a result or a declared error
 
-- Status: Accepted
+- Status: Accepted. Amends [0317](0317-a-result-the-node-cannot-tell-is-internal-and-never-a-result-left-out.md)
 - Date: 2026-12-14
 
 ## Context

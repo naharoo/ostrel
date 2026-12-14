@@ -7,13 +7,13 @@ Clients reach Ostrel through one of two edges, and authenticate as workloads, as
 | Edge | For | Supports |
 |---|---|---|
 | **gRPC listener** | SDKs (Rust, Java, TypeScript, Python) — Callers and Responders | everything: all four exchange patterns, Sessions, attach, Broadcast, progress |
-| **HTTP+SSE listener** | browsers, curl, anything that speaks HTTP | request-response (sync, async, long-poll) and request-stream over server-sent events |
+| **HTTP+SSE listener** | browsers, curl, anything that speaks HTTP | request-response (sync, async, long-poll), Broadcast as one document or as server-sent events, and request-stream over server-sent events; an op whose caller sends items (stream-request, channel) is refused `400` with detail code `PATTERN_UNSUPPORTED` |
 
 Which ops a listener serves is decided by visibility labels: an op's `expose: ["internal", "public"]` meets the listener's `expose:` list. An internal-only op simply does not exist on the public listener.
 
 ## Workload authentication
 
-Ostrel is its clients' OAuth 2.0 authorization server: a client presents its credentials at the token endpoint (`POST /oauth2/token`, served on gRPC listeners with `serve_oauth` and on the control port) and gets a short-lived access token that every data-plane request carries. SDKs do all of this automatically, including refresh at two-thirds of the token's lifetime.
+Ostrel is its clients' OAuth 2.0 authorization server: a client presents its credentials at the token endpoint (`POST /oauth2/token`, served on every listener with `serve_oauth` — on by default for gRPC listeners, optional on HTTP ones — and on the control port) and gets a short-lived access token that every data-plane request carries. SDKs do all of this automatically, including refresh at two-thirds of the token's lifetime.
 
 Three credential methods:
 
@@ -51,6 +51,8 @@ Every SDK reads the same environment variables; programmatic configuration overr
 | private key | `OSTREL_PRIVATE_KEY_FILE` (+ `OSTREL_KEY_ID`) | for `private_key_jwt` |
 | TLS | `OSTREL_TLS_CA_FILE` | system roots / plaintext inside the mesh |
 
+The SDK reads the certificate authority file again on its own clock, so a renewed authority is picked up without a restart; a file it cannot use leaves the one in use, and calls in flight are not touched.
+
 So in the pod above, connecting from Rust is one line:
 
 ```rust
@@ -75,6 +77,8 @@ curl -X POST https://api.acme.com/v1/ops/acme.orders.v1.Orders/Create \
 
 JSON is transcoded to protobuf against the op's contract (Responders always receive protobuf); the answer is the response message, or an RFC 9457 problem document carrying the outcome and any declared application error. Useful headers: `Ostrel-Timeout` and `Ostrel-Max-Attempts` tighten the op's policy (never loosen), `Ostrel-Call-Id` on every response names the call.
 
+A synchronous request waits for its call up to the listener's `max_sync_wait` (60 s by default) or the call's deadline, whichever is first. A call that is still going then is answered `202 Accepted` with a `Location` — read it as the async flow below does — so a long call needs no special request, only a client that follows `Location`. Send `Idempotency-Key` on an op that takes its key from a header; on an op whose key is a request field the header is ignored, as on gRPC, and the same request sent over either edge attaches to the same call.
+
 Long calls, asynchronously:
 
 ```sh
@@ -87,7 +91,13 @@ curl -N -H "Authorization: Bearer $TOKEN" …/v1/calls/c_01J…/events          
 curl -X POST -H "Authorization: Bearer $TOKEN" …/v1/calls/c_01J…:cancel -d '{"reason": "user aborted"}'
 ```
 
-A request-stream op streams its items as server-sent events — `POST` the request with `Accept: text/event-stream` and read `item`, `progress` and `final` events; backpressure flows from how fast the response body is drained ([§24.5](../spec/24-edge-http.md)).
+A Broadcast op answers one document, `{"outcome": …, "branches": […]}`, with `Accept: application/json` (a Broadcast that outlasts `max_sync_wait` is answered `202` like any call), the protobuf `ostrel.gateway.v1.Final` with `Accept: application/x-protobuf`, and `branch` events then `final` with `Accept: text/event-stream`.
+
+A request-stream op streams its items as server-sent events — `POST` the request with `Accept: text/event-stream` and read `item`, `progress` and `final` events; backpressure flows from how fast the response body is drained ([§24.5](../spec/24-edge-http.md)). The data of every event is JSON, whatever the request was. A request-stream cannot be resumed or followed from another request: a client that leaves cancels the call, and a node that drains ends the stream with `final` and `STREAM_INTERRUPTED`. The events of any other call, read at `/events`, end with `event: reconnect` and the call id when the node drains: open `/events` again, and the call is where it was.
+
+### From a browser
+
+A listener with a `cors` block answers a browser's preflight `OPTIONS` without authentication and names the `Ostrel-*` response headers and `Location` as readable, so a page holding only a user token can make the same calls. Credentials are never allowed cross-site: a user token travels in `Authorization`, and there are no cookies.
 
 ## What the SDK handles for you
 

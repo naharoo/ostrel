@@ -1,6 +1,6 @@
 # 0312. A header a call takes once is read once, in one place, and `Accept` is a list
 
-- Status: Accepted
+- Status: Accepted. Amends [0305](0305-the-edge-negotiates-media-types-by-accept-with-quality-and-answers-a-cross-origin-request-by-exact-origin.md)
 - Date: 2026-12-13
 
 ## Context

@@ -1,6 +1,6 @@
 # 0316. The keys of an issuer being unavailable are a kind for each issuer
 
-- Status: Accepted
+- Status: Accepted. Amends [0308](0308-the-refusal-of-a-user-token-is-said-once-in-an-interval-for-each-kind.md)
 - Date: 2026-12-13
 
 ## Context

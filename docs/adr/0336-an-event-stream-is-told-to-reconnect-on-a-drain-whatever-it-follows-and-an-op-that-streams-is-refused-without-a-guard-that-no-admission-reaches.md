@@ -1,6 +1,6 @@
 # 0336. An event stream is told to reconnect on a drain whatever it follows, and an op that streams is refused without a guard that no admission reaches
 
-- Status: Accepted. Amended by [0350](0350-the-servability-check-of-the-admission-is-the-one-home-of-which-exchange-patterns-an-http-listener-carries.md) and [0353](0353-the-reconnect-event-of-a-drain-carries-the-call-id.md)
+- Status: Accepted. Amended by [0350](0350-the-servability-check-of-the-admission-is-the-one-home-of-which-exchange-patterns-an-http-listener-carries.md), [0346](0346-a-draining-node-ends-an-sse-request-stream-with-an-interrupted-final-and-an-event-stream-with-reconnect.md) and [0353](0353-the-reconnect-event-of-a-drain-carries-the-call-id.md)
 - Date: 2026-12-14
 
 ## Context

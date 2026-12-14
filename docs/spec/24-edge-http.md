@@ -78,9 +78,9 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 - `id` = item seq. SSE resumption (`Last-Event-ID`) is **not** supported (streams cannot resume); a reconnect starts a new call.
 - Backpressure: the node grants credits to the responder only as the HTTP response body drains (bounded by `window_items`/`window_bytes`).
 - Keepalive comment `: ka` every `sse_keepalive_interval`.
-- Drain/interruption: after `node.stream_drain_grace` the call ends `STREAM_INTERRUPTED` and the body ends with `event: final` carrying it, after the items flushed in the grace; never `reconnect` ([ADR 0346](../adr/0346-a-draining-node-ends-an-sse-request-stream-with-an-interrupted-final-and-an-event-stream-with-reconnect.md)).
+- Drain/interruption: after `node.stream_drain_grace` the call ends `STREAM_INTERRUPTED` and the body ends with `event: final` carrying it, after the items flushed in the grace; never `reconnect` [SD] ([ADR 0346](../adr/0346-a-draining-node-ends-an-sse-request-stream-with-an-interrupted-final-and-an-event-stream-with-reconnect.md)).
 - Client disconnect: cancels the call (`CANCELLED/CALLER_DETACHED`, [§16.7](16-streaming.md)), unless the node is draining when the body is found dropped: the drain, not the caller, ended it [SD] ([ADR 0340](../adr/0340-a-caller-found-gone-while-the-node-drains-is-not-a-departure-and-each-listener-says-so.md), [ADR 0342](../adr/0342-a-departure-is-one-rule-on-both-edges-and-a-write-that-finds-the-caller-gone-is-one-too.md)).
-- The `final` event of a request-stream tells the outcome alone: what the call produced was sent as `item` events. An item the revision cannot tell ends the stream with `final` and an `INTERNAL` outcome [SD] ([ADR 0338](../adr/0338-a-request-stream-over-sse-grants-an-item-back-to-the-responder-when-the-body-is-polled-past-it.md), [ADR 0339](../adr/0339-an-item-the-revision-cannot-tell-ends-the-stream-with-an-internal-final-and-cancels-the-call.md), [ADR 0344](../adr/0344-an-item-the-node-cannot-tell-ends-the-call-interrupted-and-not-as-the-departure-of-its-caller.md)). The call itself ends `STREAM_INTERRUPTED`, not as a departure of the client.
+- The `final` event of a request-stream tells the outcome alone: what the call produced was sent as `item` events [SD] ([ADR 0338](../adr/0338-a-request-stream-over-sse-grants-an-item-back-to-the-responder-when-the-body-is-polled-past-it.md)). An item the revision cannot tell ends the stream with `final` and an `INTERNAL` outcome [SD] ([ADR 0338](../adr/0338-a-request-stream-over-sse-grants-an-item-back-to-the-responder-when-the-body-is-polled-past-it.md), [ADR 0339](../adr/0339-an-item-the-revision-cannot-tell-ends-the-stream-with-an-internal-final-and-cancels-the-call.md), [ADR 0344](../adr/0344-an-item-the-node-cannot-tell-ends-the-call-interrupted-and-not-as-the-departure-of-its-caller.md)). The call itself ends `STREAM_INTERRUPTED`, not as a departure of the client [SD] ([ADR 0344](../adr/0344-an-item-the-node-cannot-tell-ends-the-call-interrupted-and-not-as-the-departure-of-its-caller.md)).
 
 ## 24.6 JSON mapping
 
@@ -101,11 +101,11 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 | `REJECTED/INVALID_ARGUMENT` | 400 |
 | `REJECTED/NOT_FOUND` | 404 |
 | `REJECTED/PAYLOAD_TOO_LARGE` | 413 |
-| `REJECTED/UNSUPPORTED` | 415 (unsupported content type; `detailCode: CONTENT_TYPE_UNSUPPORTED`) or 400 (exchange pattern not supported on HTTP; `detailCode: PATTERN_UNSUPPORTED`) |
+| `REJECTED/UNSUPPORTED` | 415 (unsupported content type; `detailCode: CONTENT_TYPE_UNSUPPORTED`) or 400 (exchange pattern not supported on HTTP; `detailCode: PATTERN_UNSUPPORTED`); the detail codes [SD] ([ADR 0296](../adr/0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md)) |
 | `REJECTED/UNSUPPORTED` with `detailCode: ACCEPT_UNSUPPORTED`: an `Accept` that cannot be met, also a `REQUEST_STREAM` op called without `Accept: text/event-stream` | 406 [SD] |
 | `REJECTED/UNSUPPORTED` with `detailCode: METHOD_NOT_ALLOWED`: a route that does not take the method, answered with `Allow` | 405 [SD] |
 | `REJECTED/INCOMPATIBLE_CONTRACT`, `REJECTED/SDK_UNSUPPORTED` | 502 [SD] (neither is produced by a call made over HTTP) |
-| `STREAM_INTERRUPTED` | none: it reaches an HTTP caller only as the `outcome` of an SSE `final` event, since a stream is not readable through `/v1/calls` [SD] |
+| `STREAM_INTERRUPTED` | none: it reaches an HTTP caller as the `outcome` of an SSE `final` event, and in the `CallStatus` that `POST /v1/calls/{call_id}:cancel` of a call that streams answers with `200`, since a stream is otherwise not readable through `/v1/calls` [SD] ([ADR 0337](../adr/0337-a-call-of-an-op-that-streams-is-refused-to-an-attach-and-a-status-read-in-the-core.md)) |
 | `REJECTED/POLICY_INVALID` | 503 |
 | `THROTTLED` | 429 + `Retry-After` |
 | `OVERLOADED` | 503 + `Retry-After` |
@@ -119,7 +119,7 @@ data: {"outcome":{"code":"OK","executed":"YES","attempts":1}}
 | `INCOMPLETE` | 502 [SD] (problem+json with a `branches` array of per-branch outcomes/results) |
 | `INTERNAL` | 500 |
 
-An `UNSUPPORTED` rejection with no detail code is `400` [SD]. One mapping, from the outcome, serves every rejection and every outcome [SD] ([ADR 0306](../adr/0306-every-outcome-is-told-to-an-http-caller-by-one-status-mapping.md)). The detail code of a rejection decides between the rows of `REJECTED/UNSUPPORTED` ([ADR 0296](../adr/0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md)).
+An `UNSUPPORTED` rejection with no detail code is `400` [SD]. One mapping, from the outcome, serves every rejection and every outcome [SD] ([ADR 0306](../adr/0306-every-outcome-is-told-to-an-http-caller-by-one-status-mapping.md)). The detail code of a rejection decides between the rows of `REJECTED/UNSUPPORTED` [SD] ([ADR 0296](../adr/0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md)).
 
 Error bodies are RFC 9457 `application/problem+json`:
 

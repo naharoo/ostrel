@@ -1,6 +1,6 @@
 # 0310. An `Accept` that cannot be met is 406, and that exception is stated before the general 415 and 400 rule
 
-- Status: Accepted
+- Status: Accepted. Amends [0296](0296-an-unsupported-content-type-is-415-and-an-unsupported-pattern-400-by-detail-code.md)
 - Date: 2026-12-13
 
 ## Context

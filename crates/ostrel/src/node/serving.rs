@@ -386,8 +386,7 @@ impl From<u32> for Transport {
     }
 }
 
-/// How often a port that terminates TLS looks at its certificate and key files again. It is shorter than
-/// [`TLS_HANDSHAKE_BOUND`], so that a poll never outlives a handshake it did not wait for.
+/// How often a port that terminates TLS looks at its certificate and key files again.
 pub(super) const TLS_RELOAD_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How long a client has to complete the TLS handshake of a connection that holds one of the places of its port.
