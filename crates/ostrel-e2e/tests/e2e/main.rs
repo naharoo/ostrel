@@ -90,6 +90,7 @@ mod stream_invocation;
 mod stream_items;
 mod stream_opening;
 mod stream_window;
+mod streaming_attach_refused;
 
 mod sdk_streams;
 mod session;

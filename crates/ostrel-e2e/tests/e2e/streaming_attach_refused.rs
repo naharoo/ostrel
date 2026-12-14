@@ -1,0 +1,125 @@
+//! A call of an op that streams is attached to by no one: `Attach` over gRPC and the events of the call over HTTP
+//! each refuse it as an unsupported exchange pattern, and the call goes on running untouched.
+
+use ostrel_e2e::raw_client::{RawError, call_header};
+use ostrel_proto::ostrel::gateway::v1::{
+    Executed as WireExecuted, GetCallRequest, OutcomeCode as WireCode, RejectReason,
+};
+use serde_json::json;
+use tonic::Code;
+
+use crate::http_support::{Request, Web, client_token, http_listener, web_url};
+use crate::session::result_frame;
+use crate::stream_capability::{CALLER_WITH_STREAMS, CHAT, UPLOAD, WATCH, streaming_billing};
+use crate::stream_invocation::{header_frame, invocation_of, item, serving};
+use crate::support::{
+    BILLING_PACKAGE, Test, accepted_call_id, attach_header_frame, cluster_with, final_of,
+    on_a_manual_clock, triple, with_tokens_out_of_reach_of_the_clock,
+};
+
+/// The mutation that fails it: `ensure_attachable` lets a call of an op that streams through, so the attach
+/// and the follow of the call are answered as a call that streams is never answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_of_an_op_that_streams_is_attached_to_by_no_edge_and_goes_on_running() -> Test {
+    let mut options = on_a_manual_clock(1);
+    options.extra.more_listeners = vec![http_listener(&Web::of_clients())];
+    let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
+    let contract = streaming_billing()?;
+    let pushed = cluster
+        .push_everywhere(0, BILLING_PACKAGE, &contract.descriptor_set)
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    let raw = cluster.raw_client(0).await?;
+    let url = web_url(&cluster)?;
+    let token = client_token(&cluster).await?;
+
+    for op in [WATCH, UPLOAD, CHAT] {
+        let mut session = serving(&raw, &contract, op).await?;
+        let mut call = raw.invoke_listing(CALLER_WITH_STREAMS);
+        call.send(header_frame(call_header(op, item(op)))).await?;
+        let call_id = accepted_call_id(&mut call).await?;
+        let invocation = invocation_of(&mut session).await?;
+        let attempt = invocation.r#ref.ok_or("the invocation names no attempt")?;
+
+        let mut attaching = raw.attach();
+        attaching.send(attach_header_frame(call_id)).await?;
+        let attached = final_of(&mut attaching).await?;
+        let followed = Request::get(&format!("{url}/v1/calls/{call_id}/events"))
+            .bearer(&token)
+            .header("accept", "text/event-stream")
+            .send()
+            .await?;
+        let read = raw
+            .get_call(GetCallRequest {
+                call_id: call_id.to_string(),
+                include_result: true,
+                on_behalf_of: String::new(),
+            })
+            .await;
+
+        let outcome = attached
+            .outcome
+            .as_ref()
+            .ok_or("the final of the attach has no outcome")?;
+        assert_eq!(
+            (
+                triple(outcome),
+                outcome.reject_reason(),
+                outcome.detail.as_str(),
+                outcome.call_id.as_str(),
+                attached.payload.as_slice()
+            ),
+            (
+                (WireCode::Rejected, WireExecuted::No, "PATTERN_UNSUPPORTED"),
+                RejectReason::Unsupported,
+                "only a call of a request-response op can be attached to",
+                call_id.to_string().as_str(),
+                &[][..]
+            ),
+            "{op}: the attach"
+        );
+        assert_eq!(followed.status, 400, "{op}: {followed:?}");
+        let problem = followed.json()?;
+        assert_eq!(
+            problem,
+            json!({
+                "appError": null,
+                "callId": call_id.to_string(),
+                "detail": "only a call of a request-response op can be attached to",
+                "outcome": {
+                    "attempts": 0,
+                    "code": "REJECTED",
+                    "detailCode": "PATTERN_UNSUPPORTED",
+                    "executed": "NO",
+                    "rejectReason": "UNSUPPORTED"
+                },
+                "retryAfterMs": null,
+                "status": 400,
+                "title": "Rejected",
+                "type": "urn:ostrel:outcome:REJECTED"
+            }),
+            "{op}: the events of the call"
+        );
+        let Err(RawError::Status(refused)) = read else {
+            return Err(format!("{op}: the read of the call was answered: {read:?}").into());
+        };
+        assert_eq!(
+            (refused.code(), refused.message()),
+            (
+                Code::Unimplemented,
+                "only a call of a request-response op can be attached to"
+            ),
+            "{op}: the read of the call"
+        );
+
+        session.send(result_frame(&attempt, op)).await?;
+        let done = final_of(&mut call).await?;
+        let done = done.outcome.ok_or("the final of the call has no outcome")?;
+        assert_eq!(
+            triple(&done),
+            (WireCode::Ok, WireExecuted::Yes, ""),
+            "{op}: the call ran to its end"
+        );
+    }
+    Ok(())
+}
