@@ -43,8 +43,11 @@ const READER_WINDOW: u32 = 128;
 const SHORTEST_EVENT: u32 = 45;
 
 /// How many items of the Responder the node may have written past what the reader has read, besides the window:
-/// the events that fit in the window of the reader's stream, and the one chunk the connection holds back for
-/// want of room.
+/// the events that fit in the window of the reader's stream, and the one chunk the event channel of the body
+/// holds before the connection takes it. That slot is also the slack a credit given at the moment an item is
+/// written into the channel, and not when the body is polled past it, would use, so the scenarios below bound
+/// the Backend by about twice the window and do not tell those two rules apart: the unit test
+/// `the_credit_of_a_chunk_is_reported_when_the_body_is_polled_past_it_and_not_before` of the event writer does.
 const IN_TRANSIT: u64 = (READER_WINDOW.div_ceil(SHORTEST_EVENT) + 1) as u64;
 
 /// The window of `Watch` in these scenarios, with no limit on how many items it carries: the Responder writes
@@ -306,8 +309,9 @@ impl Backend {
     }
 }
 
-/// The mutation that fails it: the conversation grants an item back as it forwards it, not as the body is polled
-/// past it, so the reader's window does not stop the Responder, which then sends every one of its items.
+/// The mutation that fails it: an item is granted back to the Responder with no relation to the reader, so the
+/// Responder is not held at the window and sends items it was never credited for. A credit given as the item is
+/// written into the event channel, and not as the body is polled past it, is not told apart here.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reader_that_reads_nothing_holds_the_backend_to_the_window_and_leaving_cancels_the_call()
 -> Test {
@@ -372,8 +376,9 @@ async fn a_reader_that_reads_nothing_holds_the_backend_to_the_window_and_leaving
     Ok(())
 }
 
-/// The mutation that fails it: the body gives credit back before the connection took the event, so the
-/// Backend takes more than the window past what the reader has read.
+/// The mutation that fails it: credit is given back for items the reader has not taken, so the Backend takes more
+/// than the window and the events in transit past what the reader has read. A credit given one step early, as the
+/// event is written into the channel, stays within that bound; the unit test of the event writer fails it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reader_that_reads_one_event_at_a_time_is_sent_every_item_in_order_with_the_backend_within_the_window()
 -> Test {
