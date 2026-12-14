@@ -40,9 +40,9 @@ impl Default for Drain {
 }
 
 impl DrainSignal {
-    /// Whether the node drains now.
-    pub fn is_draining(&self) -> bool {
-        *self.draining.borrow()
+    /// Whether the node drains now. A node whose switch is gone is gone with it, as it is for [`Self::drained`].
+    pub(crate) fn is_draining(&self) -> bool {
+        *self.draining.borrow() || self.draining.has_changed().is_err()
     }
 
     /// Resolves once the node drains. A node whose switch is gone is gone with it, so its streams move too.

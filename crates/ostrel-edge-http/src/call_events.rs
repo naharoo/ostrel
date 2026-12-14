@@ -8,8 +8,8 @@ use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished};
 use ostrel_core::call_conversation::{
-    BranchFrames, Departure, Given, Open, PartyLink as _, ProgressFrames, Seams,
-    converse_until_settled, send_branches,
+    BranchFrames, Departure, Given, Open, PartyLink, ProgressFrames, Seams,
+    cancel_departed_caller, converse_until_settled, send_branches,
 };
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::call_revision::CallTelling;
@@ -43,11 +43,12 @@ enum Start {
     /// The call ended and no longer keeps its result: the outcome says how it ended.
     Expired(Outcome),
     /// The call goes on: it is followed until it ends.
-    Going {
-        attachment: Attachment,
-        role: CallRole,
-    },
+    Going { attachment: Attachment },
 }
+
+/// The role a followed call's party converses in. Nothing a party sends over an event stream asks the node to
+/// cancel on its behalf, so no role is told apart: the cancel of a streaming caller that left is the node's own.
+const FOLLOWING: CallRole = CallRole::Attached;
 
 impl HttpCalls {
     /// `GET /v1/calls/{id}/events`: the current state of the call first, then what follows from it. A call that
@@ -73,10 +74,7 @@ impl HttpCalls {
             (self.calls.attach)(caller.clone(), call_id, None, None, self.listener.clone()).await;
         let start = match attached {
             Ok(Attached::Finished(finished)) => Start::Ended(finished),
-            Ok(Attached::Waiting(attachment)) => Start::Going {
-                attachment,
-                role: CallRole::Attached,
-            },
+            Ok(Attached::Waiting(attachment)) => Start::Going { attachment },
             Err(expired @ CallRefused::ResultExpired { .. }) => Start::Expired(expired.outcome()),
             Err(refused) => return problem(&refused.outcome(), &ProblemExtras::default()),
         };
@@ -115,18 +113,12 @@ impl HttpCalls {
             })
             .await
             .ok();
-        let role = if admitted.attached {
-            CallRole::Attached
-        } else {
-            CallRole::MadeTheCall
-        };
         self.follow(
             caller,
             admitted.call_id,
             telling,
             Start::Going {
                 attachment: Attachment::of_caller(admitted),
-                role,
             },
             CallerStream::of(admitted),
         )
@@ -193,14 +185,7 @@ impl HttpCalls {
                 }
                 link.end_finished(finished).await;
             }
-            Start::Going { attachment, role } => {
-                let accepted = json!({
-                    "callId": attachment.call_id().to_string(),
-                    "deadline": instant(&timestamp(attachment.deadline())),
-                });
-                if let Open::No = link.send_event(SseEvent::new("accepted", &accepted)).await {
-                    return;
-                }
+            Start::Going { attachment } => {
                 let waits = self.conversation_waits();
                 let seams = Seams {
                     calls: &self.calls,
@@ -209,11 +194,21 @@ impl HttpCalls {
                     keepalive_interval: self.settings.sse_keepalive_interval,
                     departure: Departure::CancelsUnlessDraining,
                 };
+                let accepted = json!({
+                    "callId": attachment.call_id().to_string(),
+                    "deadline": instant(&timestamp(attachment.deadline())),
+                });
+                if let Open::No = link.send_event(SseEvent::new("accepted", &accepted)).await {
+                    if PartyLink::streaming(&*link) {
+                        cancel_departed_caller(seams, caller, attachment.call_id()).await;
+                    }
+                    return;
+                }
                 converse_until_settled(
                     seams,
                     caller,
                     attachment,
-                    role,
+                    FOLLOWING,
                     (BranchFrames::Wanted, ProgressFrames::Wanted),
                     link,
                 )

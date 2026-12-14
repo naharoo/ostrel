@@ -26,7 +26,7 @@ pub enum Takes {
 }
 
 impl Takes {
-    pub fn of(pattern: ExchangePattern) -> Self {
+    fn of(pattern: ExchangePattern) -> Self {
         match pattern {
             ExchangePattern::Unspecified | ExchangePattern::RequestResponse => Self::Nothing,
             ExchangePattern::RequestStream => Self::Credits,
@@ -75,6 +75,9 @@ pub struct CallerStream {
     takes: Takes,
     items: ChannelWriter,
     credits: ChannelGrants,
+    /// The last grant of credits could not be made: the credit it asked for waits in `credits` for a grant, and
+    /// the Responder may sit at zero credit with nothing in flight to bring another.
+    grant_failed: bool,
     forward: Option<StreamForward>,
 }
 
@@ -94,6 +97,7 @@ impl CallerStream {
             takes,
             items: ChannelWriter::up(admitted.call_id),
             credits: ChannelGrants::down(admitted.call_id),
+            grant_failed: false,
             forward: Some(StreamForward::new(
                 takes
                     .credits()
@@ -108,10 +112,10 @@ impl CallerStream {
         })
     }
 
-    /// Whether the channels are read again at the poll: the Responder may still send, or the caller waits for
-    /// credit.
+    /// Whether the channels are read again at the poll: the Responder may still send, the caller waits for
+    /// credit, or a grant of credits failed and is made again.
     pub fn polls(&self) -> bool {
-        self.forward.as_ref().is_some_and(StreamForward::polls)
+        self.grant_failed || self.forward.as_ref().is_some_and(StreamForward::polls)
     }
 
     /// Sends the caller what the Responder wrote since the last time and the credits it granted. Whether the
@@ -131,6 +135,9 @@ impl CallerStream {
         cause: Cause,
         sink: &mut impl StreamSink,
     ) -> (Open, bool) {
+        if self.grant_failed {
+            self.grant(calls, 0, 0).await;
+        }
         let Some(forward) = self.forward.take() else {
             return (Open::Yes, false);
         };
@@ -167,7 +174,7 @@ impl CallerStream {
         }
     }
 
-    pub fn takes(&self) -> Takes {
+    fn takes(&self) -> Takes {
         self.takes
     }
 
@@ -203,13 +210,31 @@ impl CallerStream {
         }
     }
 
-    /// Grants the Responder `items` and `bytes` more to send. A grant the Backend could not take is carried by
-    /// the next one.
+    /// Ends the call `STREAM_INTERRUPTED`: the node failed to send its caller what the Responder wrote, which the
+    /// caller did not cause. Whether the Backend took it.
+    pub async fn end_interrupted(&self, calls: &CallUseCases) -> bool {
+        match (calls.interrupt_stream)(self.call_id).await {
+            Ok(()) => true,
+            Err(failed) => {
+                tracing::warn!(reason = %failed, call_id = %self.call_id, "the call whose stream the node could not tell could not be ended");
+                false
+            }
+        }
+    }
+
+    /// Grants the Responder `items` and `bytes` more to send. A grant the Backend could not take is made again at
+    /// the next pass over the channels, which a caller that has nothing more to send, as over an event stream,
+    /// would never bring by itself.
     pub async fn grant(&mut self, calls: &CallUseCases, items: u32, bytes: u64) {
         let (grants, granted) = (calls.grant_credits)(self.credits.clone(), items, bytes).await;
         self.credits = grants;
+        self.grant_failed = granted.is_err();
         if let Err(failed) = granted {
-            tracing::warn!(reason = %failed, "credits a caller granted could not be granted; the next credits carry them");
+            tracing::warn!(reason = %failed, "credits a caller granted could not be granted; they are granted again at the next pass");
         }
     }
 }
+
+#[cfg(test)]
+#[path = "caller_stream_test.rs"]
+mod caller_stream_test;

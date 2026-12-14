@@ -64,7 +64,7 @@ pub(crate) async fn serve<F: Send>(
         waits: &service.waits,
         drain: &service.drain,
         keepalive_interval: service.keepalive_interval,
-        departure: Departure::Cancels,
+        departure: Departure::CancelsUnlessDraining,
     };
     converse_until_settled(seams, party, attachment, role, frames, &mut link).await;
 }

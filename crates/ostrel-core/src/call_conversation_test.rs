@@ -35,6 +35,7 @@ struct Link {
     drained: Drained,
     open_for: usize,
     forwarded: Vec<Cause>,
+    ended_by_node: bool,
 }
 
 impl Link {
@@ -48,6 +49,7 @@ impl Link {
                 drained: Drained::Complete,
                 open_for: usize::MAX,
                 forwarded: Vec::new(),
+                ended_by_node: false,
             },
             events,
         )
@@ -118,6 +120,10 @@ impl PartyLink for Link {
 
     fn stream_polls(&self) -> bool {
         false
+    }
+
+    fn call_ended_by_node(&self) -> bool {
+        self.ended_by_node
     }
 
     fn drain_stream(&mut self) -> impl Future<Output = Drained> + Send {
@@ -1036,4 +1042,76 @@ async fn a_caller_with_no_stream_first_found_gone_by_a_branch_leaves_its_call_ru
     let (_call_id, cancelled) = unreachable_at_the_first_write(false, FirstWrite::Branch).await;
 
     assert_eq!(cancelled, Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_caller_found_gone_after_the_node_ended_its_call_has_nothing_to_cancel() {
+    let call_id = CallId::generate();
+    let mut calls = unused_calls();
+    calls.poll = polling(vec![Waiting::Poll { after: LONG }]);
+    let (mut link, _events) = Link::new();
+    link.streaming = true;
+    link.ended_by_node = true;
+    link.asked.push_back(Asked::Gone);
+
+    converse_with(
+        &calls,
+        &Drain::new(),
+        &mut link,
+        call_id,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+    )
+    .await;
+}
+
+async fn departed_caller_cancelled(departure: Departure, draining: bool) -> Vec<String> {
+    let call_id = CallId::generate();
+    let cancelled = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    let seen = Arc::clone(&cancelled);
+    calls.cancel_unruled = Arc::new(move |_, _, reason| {
+        seen.lock()
+            .expect("the cancels lock")
+            .push(reason.into_string());
+        Box::pin(async { Ok(CancelResult::NotFound) })
+    });
+    let drain = Drain::new();
+    if draining {
+        drain.start();
+    }
+    let waits = Waits::on_runtime();
+    cancel_departed_caller(
+        Seams {
+            calls: &calls,
+            waits: &waits,
+            drain: &drain.signal(),
+            keepalive_interval: KEEPALIVE,
+            departure,
+        },
+        &calling_client(),
+        call_id,
+    )
+    .await;
+    let asked = cancelled.lock().unwrap().clone();
+    asked
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_departed_caller_found_while_the_node_drains_has_nothing_cancelled_unless_the_rule_always_cancels() {
+    assert_eq!(
+        departed_caller_cancelled(Departure::CancelsUnlessDraining, true).await,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        departed_caller_cancelled(Departure::Cancels, true).await,
+        vec!["CALLER_DETACHED".to_owned()]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_departed_caller_found_while_the_node_does_not_drain_has_its_call_cancelled_as_detached() {
+    assert_eq!(
+        departed_caller_cancelled(Departure::CancelsUnlessDraining, false).await,
+        vec!["CALLER_DETACHED".to_owned()]
+    );
 }

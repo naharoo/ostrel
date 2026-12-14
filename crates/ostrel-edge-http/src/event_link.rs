@@ -35,6 +35,8 @@ pub(crate) struct EventLink {
     branch_untold: bool,
     /// The channels of a call whose Responder streams to the caller.
     stream: Option<StreamSide>,
+    /// The node ended the call because an item could not be told, which the client did not cause.
+    interrupted: bool,
 }
 
 struct StreamSide {
@@ -49,6 +51,7 @@ impl EventLink {
             telling,
             branch_untold: false,
             stream: None,
+            interrupted: false,
         }
     }
 
@@ -178,8 +181,17 @@ impl PartyLink for EventLink {
         let mut items = ItemEvents {
             writer: &self.writer,
             telling: self.telling.as_ref(),
+            untold: false,
         };
-        side.stream.forward(&side.calls, cause, &mut items).await
+        let open = side.stream.forward(&side.calls, cause, &mut items).await;
+        if items.untold {
+            self.interrupted = side.stream.end_interrupted(&side.calls).await;
+        }
+        open
+    }
+
+    fn call_ended_by_node(&self) -> bool {
+        self.interrupted
     }
 
     fn stream_polls(&self) -> bool {
@@ -193,8 +205,13 @@ impl PartyLink for EventLink {
         let mut items = ItemEvents {
             writer: &self.writer,
             telling: self.telling.as_ref(),
+            untold: false,
         };
-        side.stream.drain(&side.calls, &mut items).await
+        let drained = side.stream.drain(&side.calls, &mut items).await;
+        if items.untold {
+            self.interrupted = side.stream.end_interrupted(&side.calls).await;
+        }
+        drained
     }
 }
 
@@ -203,6 +220,8 @@ impl PartyLink for EventLink {
 struct ItemEvents<'a> {
     writer: &'a SseWriter,
     telling: Option<&'a CallTelling>,
+    /// An item could not be told.
+    untold: bool,
 }
 
 impl StreamSink for ItemEvents<'_> {
@@ -221,6 +240,7 @@ impl StreamSink for ItemEvents<'_> {
                 let outcome = untold_result_outcome(None);
                 let document = json!({ "outcome": bare_outcome_document(&outcome) });
                 self.writer.event(&SseEvent::new("final", &document)).await;
+                self.untold = true;
                 return Open::No;
             }
         };
