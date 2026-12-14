@@ -234,6 +234,70 @@ observability:
         (yaml, planted, paths)
     }
 
+    const PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNo";
+
+    fn with_inline_hash(phc: &str) -> String {
+        format!(
+            "\
+cluster:
+  name: test
+backend:
+  kind: memory
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+auth:
+  client:
+    issuer: https://ostrel.example.com
+    signing_keys_env: SIGNING
+    clients:
+      - id: inline
+        methods:
+          client_secret:
+            hash: '{phc}'
+"
+        )
+    }
+
+    #[test]
+    fn an_inline_client_secret_hash_is_not_in_the_canonical_bytes_but_its_digest_is() {
+        let rendered = canonical(&with_inline_hash(PHC));
+        let text = text(&rendered);
+        assert!(!text.contains(PHC), "{text}");
+        assert!(!text.contains("c2FsdHNhbHQ"), "{text}");
+        let mut digest = String::new();
+        for byte in Sha256::digest(PHC.as_bytes()) {
+            write!(digest, "{byte:02x}").unwrap();
+        }
+        assert!(
+            text.contains(&format!("\"hash\":\"inline:sha256:{digest}\"")),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn another_inline_hash_is_another_config_hash() {
+        let other = PHC.replace("aGFzaGhhc2hoYXNo", "b3RoZXJvdGhlcm90aGVy");
+        assert_ne!(
+            canonical(&with_inline_hash(PHC)).hash(),
+            canonical(&with_inline_hash(&other)).hash()
+        );
+    }
+
+    #[test]
+    fn the_rendering_of_an_inline_hash_renders_to_itself() {
+        let first = canonical(&with_inline_hash(PHC));
+        let marker = text(&first)
+            .split("\"hash\":\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap()
+            .to_owned();
+        let second = canonical(&with_inline_hash(&marker));
+        assert_eq!(text(&second), text(&first));
+    }
+
     #[test]
     fn no_secret_value_is_in_the_canonical_bytes() {
         let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("planted-secrets");
