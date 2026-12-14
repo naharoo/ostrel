@@ -258,3 +258,51 @@ mod calls_read {
         );
     }
 }
+
+mod read_failure {
+    use super::*;
+
+    fn source() -> Box<dyn std::error::Error + Send + Sync> {
+        "the connection broke".into()
+    }
+
+    #[test]
+    fn a_cursor_the_backend_refuses_is_the_callers_mistake() {
+        let error = BackendError::Invalid {
+            detail: "bad cursor".to_owned(),
+        };
+
+        assert_eq!(
+            read_failure(&error, "the calls"),
+            ReadError::Invalid("the cursor was not issued by this listing".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_backend_that_did_not_answer_is_unavailable_whether_or_not_it_executed() {
+        for error in [
+            BackendError::NotExecuted { source: source() },
+            BackendError::Ambiguous { source: source() },
+        ] {
+            assert_eq!(
+                read_failure(&error, "the calls"),
+                ReadError::Unavailable("the Backend did not answer".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn any_other_failure_is_internal_and_names_the_read_but_not_the_cause() {
+        for error in [
+            BackendError::Internal { source: source() },
+            BackendError::Conflict {
+                detail: "a secret detail".to_owned(),
+            },
+        ] {
+            assert_eq!(
+                read_failure(&error, "the calls"),
+                ReadError::Internal("the calls could not be read".to_owned())
+            );
+        }
+    }
+}
