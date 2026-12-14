@@ -1,6 +1,6 @@
 # 0390. A bulk cancel names what it cancels, counts what it cancelled and stops at the first failure
 
-- Status: Accepted. Amended by [0400](0400-claims-of-earlier-adrs-the-code-did-not-bear-out-and-two-small-rules-of-the-read-side.md), [0401](0401-a-write-of-the-admin-api-and-its-audit-record-are-one-unit-the-request-does-not-own.md), [0402](0402-a-write-the-backend-may-have-applied-is-unconfirmed-and-never-denied.md)
+- Status: Accepted. Amended by [0400](0400-claims-of-earlier-adrs-the-code-did-not-bear-out-and-two-small-rules-of-the-read-side.md), [0401](0401-a-write-of-the-admin-api-and-its-audit-record-are-one-unit-the-request-does-not-own.md), [0402](0402-a-write-the-backend-may-have-applied-is-unconfirmed-and-never-denied.md), [0404](0404-a-bulk-cancel-is-bounded-by-a-cap-and-its-record-says-how-far-it-got.md), [0405](0405-a-write-body-over-the-limit-is-413-a-body-not-sent-as-json-is-415-and-the-in-use-refusal-is-a-problem.md)
 - Date: 2026-12-14
 
 ## Context
