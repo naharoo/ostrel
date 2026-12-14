@@ -82,15 +82,30 @@ pub(super) fn record_control_denied(log: &AuditLog, actor: &Actor, details: &str
 }
 
 /// Records a cancel an operator made of a call.
-pub(super) fn record_call_cancelled(log: &AuditLog, actor: &Actor, target: &str, reason: &str) {
+pub(super) fn record_call_cancelled(
+    log: &AuditLog,
+    actor: &Actor,
+    target: &str,
+    reason: &str,
+    made: bool,
+) {
+    let mut details = vec![("reason", reason.to_owned())];
+    push_effect(&mut details, made);
     record_named(
         log,
         AuditAction::CallCancelled,
         AuditOutcome::Accepted,
         actor,
         target,
-        vec![("reason", reason.to_owned())],
+        details,
     );
+}
+
+/// A write that changed nothing says so: the attempt was authorised and made, and had no effect.
+fn push_effect(details: &mut Vec<(&'static str, String)>, made: bool) {
+    if !made {
+        details.push(("effect", "none".to_owned()));
+    }
 }
 
 /// Records a cancel of a call that was refused or could not be made.
@@ -195,14 +210,22 @@ pub(super) fn record_registration_removal_refused(
 }
 
 /// Records a contract an admin deleted.
-pub(super) fn record_contract_deleted(log: &AuditLog, actor: &Actor, target: &str, revision: u32) {
+pub(super) fn record_contract_deleted(
+    log: &AuditLog,
+    actor: &Actor,
+    target: &str,
+    revision: u32,
+    made: bool,
+) {
+    let mut details = vec![("revision", revision.to_string())];
+    push_effect(&mut details, made);
     record_named(
         log,
         AuditAction::ContractDeleted,
         AuditOutcome::Accepted,
         actor,
         target,
-        vec![("revision", revision.to_string())],
+        details,
     );
 }
 

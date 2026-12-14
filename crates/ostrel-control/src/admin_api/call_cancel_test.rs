@@ -93,6 +93,7 @@ async fn a_call_the_cancel_finished_answers_its_outcome() {
         answer,
         json!({
             "callId": CALL,
+            "made": true,
             "state": "COMPLETED",
             "outcome": {"code": "CANCELLED", "executed": "NO", "attempts": 0},
         })
@@ -114,7 +115,7 @@ async fn a_call_the_cancel_is_stopping_answers_that_it_is_running_and_asked_to_s
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         answer,
-        json!({"callId": CALL, "state": "RUNNING", "cancelRequested": true})
+        json!({"callId": CALL, "state": "RUNNING", "cancelRequested": true, "made": true})
     );
 }
 

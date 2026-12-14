@@ -27,6 +27,7 @@ struct CancelBody {
     state: &'static str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     cancel_requested: bool,
+    made: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     outcome: Option<OutcomeBody>,
 }
@@ -36,13 +37,14 @@ impl From<CancelAnswer> for CancelBody {
         let CancelAnswer {
             call_id,
             outcome,
-            made: _,
+            made,
         } = answer;
         let finished = outcome.is_some();
         Self {
             call_id: call_id.to_string(),
             state: if finished { "COMPLETED" } else { "RUNNING" },
             cancel_requested: !finished,
+            made,
             outcome: outcome.map(OutcomeBody::from),
         }
     }
@@ -114,7 +116,13 @@ pub(super) async fn cancel_call(
         .run(async move {
             match write.make(command).await {
                 Ok(Some(answer)) => {
-                    audit::record_call_cancelled(&audit, &actor, &target, reason.as_str());
+                    audit::record_call_cancelled(
+                        &audit,
+                        &actor,
+                        &target,
+                        reason.as_str(),
+                        answer.made,
+                    );
                     Json(CancelBody::from(answer)).into_response()
                 }
                 Ok(None) => unmade(
