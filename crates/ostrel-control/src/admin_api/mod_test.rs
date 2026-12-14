@@ -20,7 +20,7 @@ use super::*;
 use crate::admin_api::request::MAX_BODY_BYTES;
 use crate::admin_api::test_support::{
     CONTENT_HASH, CapturedLog, admin_token, check_report, control_auth, foreign_issuer_token,
-    forged_token, now, push_report, roleless_token, scripted_check, scripted_push, viewer_token,
+    forged_token, now, push_report, roleless_token, scripted_check, scripted_push, unreachable_read, viewer_token,
 };
 
 const CHECK_PATH: &str = "/api/v1/contracts:check";
@@ -53,6 +53,9 @@ fn app(check: ContractCheck, push: ContractPush) -> Router {
         audit: Arc::new(AuditLog::log_only(Arc::new(|| {
             Ts::try_from(1_800_000_000_000_000).unwrap()
         }))),
+        reads: AdminReads {
+            audit: unreachable_read(),
+        },
     })
 }
 

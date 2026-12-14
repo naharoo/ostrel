@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 
+use crate::admin_api::{Read, ReadError};
+
 pub(crate) const NOW: u64 = 1_800_000_000;
 pub(crate) const CORP: &str = "https://login.acme.com";
 pub(crate) const AUDIENCE: &str = "ostrel-control";
@@ -140,6 +142,11 @@ pub(crate) fn admin_token() -> BearerToken {
     )
 }
 
+/// A token whose subject holds the operator role and no more.
+pub(crate) fn operator_token() -> BearerToken {
+    token("olga", Some("olga@acme.com"), Some(&["ostrel-operators"]))
+}
+
 /// A token whose subject holds the viewer role only.
 pub(crate) fn viewer_token() -> BearerToken {
     token("ann", Some("ann@acme.com"), Some(&[]))
@@ -244,6 +251,40 @@ pub(crate) fn scripted_push(
         Box::pin(async move { answer })
     });
     (push, calls)
+}
+
+/// The queries a scripted read received.
+pub(crate) struct Queries<Q>(Arc<Mutex<Vec<Q>>>);
+
+impl<Q> Clone for Queries<Q> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<Q: Clone> Queries<Q> {
+    pub(crate) fn received(&self) -> Vec<Q> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// A read that answers `answer` and records what it was asked.
+pub(crate) fn scripted_read<Q: Clone + Send + 'static, T: Send + 'static>(
+    answer: impl Fn() -> Result<T, ReadError> + Send + Sync + 'static,
+) -> (Read<Q, T>, Queries<Q>) {
+    let queries = Queries(Arc::new(Mutex::new(Vec::new())));
+    let recorded = queries.clone();
+    let read = Read::new(move |query: Q| {
+        recorded.0.lock().unwrap().push(query);
+        let answer = answer();
+        Box::pin(async move { answer })
+    });
+    (read, queries)
+}
+
+/// A read no test of the route using it may reach.
+pub(crate) fn unreachable_read<Q: Send + 'static, T: Send + 'static>() -> Read<Q, T> {
+    Read::new(|_query: Q| panic!("the route did not ask for this read"))
 }
 
 /// The log output a tracing subscriber writes for the current thread.
