@@ -94,7 +94,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, migrate(1));
     refuses!(backend, put_revision(write, Seq::ZERO));
     refuses!(backend, delete_contract(&package, Seq::ZERO));
-    refuses!(backend, revisions(&package));
     refuses!(backend, registrations(RegFilter::default(), page()));
     refuses!(backend, put_dek(WrappedDek::default()));
     refuses!(backend, dek(&DekId::generate()));
@@ -1756,6 +1755,30 @@ async fn the_fake_reads_the_revisions_it_stores() {
 
     assert_eq!(stored, Some(revision));
     assert_eq!(unknown, None);
+}
+
+#[tokio::test]
+async fn the_fake_lists_the_metadata_of_the_revisions_it_stores_and_can_fail_the_listing() {
+    let backend = FakeBackend::new(backend_clock());
+    let (first, second) = (
+        orders_revision(ORDERS_CONTRACT, 1),
+        orders_revision(ORDERS_CONTRACT, 2),
+    );
+    backend.store_revision(first.clone());
+    backend.store_revision(second.clone());
+    let package = first.meta.package.clone();
+
+    let listed = backend.revisions(&package).await.unwrap();
+    let unknown = backend
+        .revisions(&"acme.other.v1".parse().unwrap())
+        .await
+        .unwrap();
+    backend.fail(FailingMethod::Revisions, 1);
+    let failed = backend.revisions(&package).await;
+
+    assert_eq!(listed, vec![first.meta, second.meta]);
+    assert_eq!(unknown, Vec::new());
+    assert!(matches!(failed, Err(BackendError::NotExecuted { .. })));
 }
 
 const LEASE_TTL: Duration = Duration::from_secs(30);
