@@ -590,7 +590,7 @@ mod contracts_read {
 
     use super::*;
 
-    fn empty_latest() -> &'static LatestRevisions {
+    pub(super) fn empty_latest() -> &'static LatestRevisions {
         let config = ClusterConfig::from_yaml(CONFIG).expect("the fixture's config parses");
         let cel = CelCompiler::new(
             CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
@@ -620,5 +620,113 @@ mod contracts_read {
         assert!(listed.items.is_empty());
         assert_eq!(listed.next, None);
         assert!(found.is_none());
+    }
+}
+
+mod revisions_read {
+    use std::num::NonZeroU32;
+
+    use bytes::Bytes;
+    use ostrel_backend::conformance::FaultyBackend;
+    use ostrel_backend::types::{RevisionWrite, Seq};
+    use ostrel_core::audit::Cursor;
+    use ostrel_proto::canonical_descriptor_set::ContentHash;
+
+    use super::*;
+
+    fn package() -> ContractPackage {
+        "acme.orders.v1".parse().unwrap()
+    }
+
+    fn page(after: Option<&str>, limit: u32) -> Page {
+        Page {
+            after: after.map(|text| Cursor::try_from(text).unwrap()),
+            limit: NonZeroU32::new(limit).unwrap(),
+        }
+    }
+
+    async fn push(backend: &dyn Backend, hash_digit: usize) {
+        let seq = backend.contracts(Seq::ZERO).await.unwrap().seq;
+        let hash: ContentHash = format!("sha256:{}", format!("{hash_digit:x}").repeat(64))
+            .parse()
+            .unwrap();
+        backend
+            .put_revision(
+                RevisionWrite {
+                    package: package(),
+                    content_hash: hash,
+                    descriptor_set: Bytes::from_static(b"not a descriptor set"),
+                    pushed_by: "orders-team".to_owned(),
+                    forced: false,
+                    change_summary: String::new(),
+                },
+                seq,
+            )
+            .await
+            .unwrap();
+    }
+
+    fn memory() -> &'static dyn Backend {
+        Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))))
+    }
+
+    #[tokio::test]
+    async fn the_read_pages_the_history_by_revision_number_so_that_ten_follows_nine() {
+        let backend = memory();
+        for digit in 0..11 {
+            push(backend, digit).await;
+        }
+
+        let first = revisions_read(backend)((package(), page(None, 10)))
+            .await
+            .unwrap()
+            .unwrap();
+        let cursor = first.next.clone().unwrap();
+        let second = revisions_read(backend)((package(), page(Some(cursor.as_str()), 10)))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let numbers = |paged: &Paged<RevisionMeta>| -> Vec<u32> {
+            paged.items.iter().map(|meta| meta.revision.get()).collect()
+        };
+        assert_eq!(numbers(&first), (1..=10).collect::<Vec<_>>());
+        assert_eq!(cursor.as_str(), "0000000010");
+        assert_eq!(numbers(&second), vec![11]);
+        assert_eq!(second.next, None);
+    }
+
+    #[tokio::test]
+    async fn a_package_the_backend_holds_nothing_of_has_no_history_and_no_revision() {
+        let backend = memory();
+        let latest = super::contracts_read::empty_latest();
+
+        let history = revisions_read(backend)((package(), page(None, 10)))
+            .await
+            .unwrap();
+        let revision = revision_read(backend, latest)((package(), RevisionNumber::FIRST))
+            .await
+            .unwrap();
+
+        assert!(history.is_none());
+        assert!(revision.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_did_not_answer_is_an_unavailable_read() {
+        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(Arc::new(
+            SystemClock,
+        )))));
+        faulty.faults().make_unavailable(1);
+        let backend: &'static dyn Backend = faulty;
+
+        let refused = revisions_read(backend)((package(), page(None, 10)))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            refused,
+            ReadError::Unavailable("the Backend did not answer".to_owned())
+        );
     }
 }

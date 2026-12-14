@@ -59,6 +59,8 @@ const CLIENTS_PATH: &str = "/api/v1/clients";
 const DEDUP_PATH: &str = "/api/v1/dedup";
 const CONTRACTS_PATH: &str = "/api/v1/contracts";
 const CONTRACT_PATH: &str = "/api/v1/contracts/{pkg}";
+const REVISIONS_PATH: &str = "/api/v1/contracts/{pkg}/revisions";
+const REVISION_PATH: &str = "/api/v1/contracts/{pkg}/revisions/{n}";
 const OPS_PATH: &str = "/api/v1/ops";
 const OP_PATH: &str = "/api/v1/ops/{op}";
 const REGISTRATIONS_PATH: &str = "/api/v1/registrations";
@@ -320,6 +322,26 @@ fn contract_routes() -> Router<AdminApiState> {
                 ControlRole::Viewer,
                 |state, _caller, request| async move {
                     contracts::contract_detail(&state, request).await
+                },
+            ),
+        )
+        .route(
+            REVISIONS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    revisions::revisions(&state, request).await
+                },
+            ),
+        )
+        .route(
+            REVISION_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    revisions::revision_detail(&state, request).await
                 },
             ),
         )

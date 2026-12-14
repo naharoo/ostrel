@@ -15,7 +15,10 @@ use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
-use ostrel_core::contract_listing::{ContractView, find_contract, list_contracts};
+use ostrel_core::contract_listing::{
+    ContractView, RevisionMeta, RevisionNumber, find_contract, find_revision, list_contracts,
+    list_revisions,
+};
 use ostrel_core::key_paging::page_by_key;
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
@@ -242,6 +245,41 @@ fn contract_read(
     move |package| Box::pin(async move { Ok(find_contract(latest, &package)) })
 }
 
+/// The revisions read of this node: the revisions its Backend holds of a contract, paged by revision number.
+/// The cursor is the number padded to ten digits, so that the order of the keys is the order of the numbers.
+fn revisions_read(
+    backend: &'static dyn Backend,
+) -> impl Fn((ContractPackage, Page)) -> ReadFuture<Option<Paged<RevisionMeta>>> + Send + Sync + 'static
+{
+    move |(package, page)| {
+        Box::pin(async move {
+            list_revisions(backend, &package)
+                .await
+                .map(|history| {
+                    history.map(|metas| {
+                        page_by_key(metas, |meta| format!("{:010}", meta.revision.get()), &page)
+                    })
+                })
+                .map_err(|error| read_failure(&error, "the revisions"))
+        })
+    }
+}
+
+/// The revision read of this node: one revision of a contract, as its Backend stores it.
+fn revision_read(
+    backend: &'static dyn Backend,
+    latest: &'static LatestRevisions,
+) -> impl Fn((ContractPackage, RevisionNumber)) -> ReadFuture<Option<ContractView>> + Send + Sync + 'static
+{
+    move |(package, number)| {
+        Box::pin(async move {
+            find_revision(latest, backend, &package, number)
+                .await
+                .map_err(|error| read_failure(&error, "the revision"))
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -267,6 +305,8 @@ pub fn admin_api(
         dedup: Read::new(dedup_read(parts.backend)),
         contracts: Read::new(contracts_read(parts.latest)),
         contract: Read::new(contract_read(parts.latest)),
+        revisions: Read::new(revisions_read(parts.backend)),
+        revision: Read::new(revision_read(parts.backend, parts.latest)),
     };
     router(AdminApiState {
         auth,
