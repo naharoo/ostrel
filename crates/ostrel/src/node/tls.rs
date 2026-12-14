@@ -2,7 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use ostrel_config::{ListenerConfig, ListenerTls};
 use rustls::pki_types::pem::PemObject as _;
@@ -51,14 +51,14 @@ impl std::error::Error for TlsProblems {}
 
 /// The acceptor of each Listener of the config, in order: none for one that sets no `tls`, and for the rest
 /// the acceptor its files make, or every problem of every Listener's files.
-pub fn acceptors(listeners: &[ListenerConfig]) -> Result<Vec<Option<TlsAcceptor>>, TlsProblems> {
+pub fn acceptors(listeners: &[ListenerConfig]) -> Result<Vec<Option<Reloadable>>, TlsProblems> {
     let mut problems = Vec::new();
     let mut acceptors = Vec::with_capacity(listeners.len());
     for (index, listener) in listeners.iter().enumerate() {
         match listener
             .tls
             .as_ref()
-            .map(|tls| acceptor(&format!("listeners[{index}]"), tls))
+            .map(|tls| Reloadable::loaded(&format!("listeners[{index}]"), tls))
         {
             None => acceptors.push(None),
             Some(Ok(acceptor)) => acceptors.push(Some(acceptor)),
@@ -70,6 +70,150 @@ pub fn acceptors(listeners: &[ListenerConfig]) -> Result<Vec<Option<TlsAcceptor>
     } else {
         Err(TlsProblems(problems))
     }
+}
+
+/// The acceptor a port hands each connection it accepts, which the files it was made from can replace.
+///
+/// A connection takes the acceptor current at its accept and finishes its handshake with it, so a replacement
+/// reaches the connections accepted after it and never one in flight. The acceptor sits behind a lock that is
+/// held only to clone it, never across a handshake or any other wait.
+#[derive(Clone)]
+pub struct Reloadable {
+    shared: Arc<Swapped>,
+}
+
+struct Swapped {
+    acceptor: RwLock<TlsAcceptor>,
+    /// Absent: the acceptor was not made from files, and nothing replaces it.
+    source: Option<Source>,
+}
+
+struct Source {
+    key: String,
+    files: ListenerTls,
+    seen: Mutex<Seen>,
+}
+
+/// What the last look at the files found, so that material is neither rebuilt nor complained of twice.
+#[derive(Default)]
+struct Seen {
+    /// The contents of the certificate file and the key file the held acceptor, or the last refusal, was made of.
+    contents: Option<(Vec<u8>, Vec<u8>)>,
+    /// The last files that could not be read, which is said once however many looks find them so.
+    unreadable: Option<TlsUnusable>,
+}
+
+/// What a look at the files of a [`Reloadable`] came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reload {
+    /// The files hold what they held at the last look, or the acceptor has no files.
+    Unchanged,
+    /// The files hold new material, which every connection accepted from now on is served with.
+    Replaced,
+    /// The new material cannot be used, and the acceptor it replaces stays in use.
+    Kept(TlsUnusable),
+}
+
+impl From<TlsAcceptor> for Reloadable {
+    fn from(acceptor: TlsAcceptor) -> Self {
+        Self {
+            shared: Arc::new(Swapped {
+                acceptor: RwLock::new(acceptor),
+                source: None,
+            }),
+        }
+    }
+}
+
+impl Reloadable {
+    /// The acceptor of the Listener at config key `listener`, made of the files its `tls` names, which
+    /// [`Reloadable::reload`] looks at again.
+    pub fn loaded(listener: &str, tls: &ListenerTls) -> Result<Self, TlsUnusable> {
+        let contents = contents_of(listener, tls).ok();
+        let acceptor = acceptor(listener, tls)?;
+        Ok(Self {
+            shared: Arc::new(Swapped {
+                acceptor: RwLock::new(acceptor),
+                source: Some(Source {
+                    key: listener.to_owned(),
+                    files: tls.clone(),
+                    seen: Mutex::new(Seen {
+                        contents,
+                        unreadable: None,
+                    }),
+                }),
+            }),
+        })
+    }
+
+    /// The acceptor for the connection that is accepted now.
+    pub fn acceptor(&self) -> TlsAcceptor {
+        self.shared
+            .acceptor
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether the files this was made from are looked at again.
+    pub fn reloads(&self) -> bool {
+        self.shared.source.is_some()
+    }
+
+    /// Looks at the files again. New material that loads replaces the acceptor; material that does not leaves
+    /// the acceptor as it is and is said in the log once, so that a listener never drops to plaintext or to
+    /// nothing for a renewal that went wrong.
+    pub fn reload(&self) -> Reload {
+        let Some(source) = &self.shared.source else {
+            return Reload::Unchanged;
+        };
+        let mut seen = source.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let contents = match contents_of(&source.key, &source.files) {
+            Ok(contents) => contents,
+            Err(problem) => {
+                if seen.unreadable.as_ref() != Some(&problem) {
+                    Self::say_kept(source, &problem);
+                    seen.unreadable = Some(problem.clone());
+                }
+                return Reload::Kept(problem);
+            }
+        };
+        seen.unreadable = None;
+        if seen.contents.as_ref() == Some(&contents) {
+            return Reload::Unchanged;
+        }
+        seen.contents = Some(contents);
+        match acceptor(&source.key, &source.files) {
+            Ok(replacement) => {
+                *self
+                    .shared
+                    .acceptor
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner) = replacement;
+                tracing::info!(listener = %source.key, "the TLS material of a listener was reloaded");
+                Reload::Replaced
+            }
+            Err(problem) => {
+                Self::say_kept(source, &problem);
+                Reload::Kept(problem)
+            }
+        }
+    }
+
+    fn say_kept(source: &Source, problem: &TlsUnusable) {
+        tracing::warn!(
+            listener = %source.key,
+            %problem,
+            "the TLS material of a listener could not be reloaded; the material it serves stays in use"
+        );
+    }
+}
+
+fn contents_of(listener: &str, tls: &ListenerTls) -> Result<(Vec<u8>, Vec<u8>), TlsUnusable> {
+    Ok((
+        read(&format!("{listener}.tls.cert_file"), &tls.cert_file)?,
+        read(&format!("{listener}.tls.key_file"), &tls.key_file)?,
+    ))
 }
 
 /// The acceptor of the Listener at config key `listener` (such as `listeners[2]`), which negotiates HTTP/2 or

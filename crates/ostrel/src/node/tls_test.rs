@@ -413,3 +413,22 @@ fn a_refusal_is_logged_once_for_the_same_bad_material_and_again_for_other() {
         logs.text()
     );
 }
+
+#[test]
+fn a_file_that_stays_unreadable_is_said_once_however_many_looks_find_it_so() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, tls) = loaded_from(dir.path(), "a.test");
+    let (logs, _guard) = crate::test_support::logging();
+    std::fs::remove_file(&tls.key_file).expect("the key is removed");
+
+    let _first = reloadable.reload();
+    let _second = reloadable.reload();
+    let _third = reloadable.reload();
+
+    assert_eq!(
+        logs.text().matches("could not be reloaded").count(),
+        1,
+        "{}",
+        logs.text()
+    );
+}

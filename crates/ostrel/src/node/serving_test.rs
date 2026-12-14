@@ -1459,7 +1459,7 @@ fn transport_with_tls(dir: &std::path::Path, name: &str) -> (Transport, String) 
     let acceptor =
         crate::node::tls::acceptor("listeners[0]", &tls).expect("the test's own material loads");
     let transport = Transport {
-        tls: Some(acceptor),
+        tls: Some(acceptor.into()),
         ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
     };
     (transport, issued.cert_pem)
@@ -2144,4 +2144,225 @@ async fn a_first_request_whose_header_is_incomplete_is_ended_at_the_idle_bound_w
 
     assert_eq!(ends_without_an_answer(&mut slow).await, Vec::<u8>::new());
     node.finish().await;
+}
+
+/// How far the clock of the reload tests moves: the wait of the reload of a port's TLS material.
+const RELOAD: Duration = TLS_RELOAD_INTERVAL;
+
+struct Rotating {
+    tls: ostrel_config::ListenerTls,
+    node: Serving,
+    clock: &'static ostrel_backend::ManualClock,
+    served: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Rotating {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().expect("a directory");
+        let issued = crate::test_support::issued("ostrel.test");
+        let tls = crate::test_support::listener_tls(dir.path(), &issued);
+        let reloadable = crate::node::tls::Reloadable::loaded("listeners[0]", &tls)
+            .expect("the test's own material loads");
+        let clock = manual();
+        let node = Serving::start(
+            Transport {
+                tls: Some(reloadable),
+                ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
+            },
+            clock,
+        )
+        .await;
+        until_waits(clock, 1).await;
+        Self {
+            tls,
+            node,
+            clock,
+            served: issued.cert_pem,
+            _dir: dir,
+        }
+    }
+
+    /// Replaces the files with the material of a new certificate, and answers what a client trusts that
+    /// trusts it.
+    fn rotate(&self) -> String {
+        let issued = crate::test_support::issued("ostrel.test");
+        std::fs::write(&self.tls.cert_file, &issued.cert_pem).expect("written");
+        std::fs::write(&self.tls.key_file, &issued.key_pem).expect("written");
+        issued.cert_pem
+    }
+
+    /// Moves the clock to the next poll of the material, and returns once the poll has been made and the next
+    /// one is waited for.
+    async fn until_polled(&self) {
+        self.clock.advance(RELOAD).expect("the clock moves");
+        until_waits(self.clock, 1).await;
+    }
+
+    async fn handshake(
+        &self,
+        trusting: &str,
+    ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+        let tcp = TcpStream::connect(self.node.address)
+            .await
+            .expect("connects");
+        let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
+        tokio::time::timeout(PATIENCE, connector_trusting(trusting).connect(name, tcp))
+            .await
+            .expect("the handshake ends")
+    }
+}
+
+/// Lets the node wait on the clock of the test for `sleepers` waits. Nothing but the waits of the node put a
+/// sleeper on this clock, so the yields only bound a failure that says what never happened.
+async fn until_waits(clock: &ostrel_backend::ManualClock, sleepers: usize) {
+    for _ in 0..100_000 {
+        if clock.sleepers() == sleepers {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!(
+        "the node never waited on its clock: {} waits",
+        clock.sleepers()
+    );
+}
+
+#[tokio::test]
+async fn material_rotated_on_disk_is_served_from_the_poll_after_it_and_not_before() {
+    let rotating = Rotating::start().await;
+    let rotated = rotating.rotate();
+
+    let before = rotating.handshake(&rotated).await;
+    rotating.until_polled().await;
+    let after = rotating.handshake(&rotated).await;
+
+    assert!(
+        before.is_err(),
+        "until the poll the node serves the certificate it started with"
+    );
+    let mut secured = after.expect("the handshake with the new certificate completes");
+    assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
+    drop(secured);
+    rotating.node.finish().await;
+}
+
+#[tokio::test]
+async fn a_connection_open_when_the_material_rotates_lives_on_and_the_next_handshake_gets_the_new_material()
+ {
+    let rotating = Rotating::start().await;
+    let mut open = rotating
+        .handshake(&rotating.served)
+        .await
+        .expect("the handshake with the first certificate completes");
+    assert!(requested(&mut open).await.starts_with("HTTP/1.1 200"));
+    let rotated = rotating.rotate();
+
+    rotating.until_polled().await;
+
+    let answer = requested(&mut open).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let next = rotating.handshake(&rotated).await;
+    assert!(next.is_ok(), "{:?}", next.err());
+    let old = rotating.handshake(&rotating.served).await;
+    assert!(
+        old.is_err(),
+        "a client that trusts only the first certificate no longer completes a handshake"
+    );
+    drop((open, next));
+    rotating.node.finish().await;
+}
+
+#[tokio::test]
+async fn a_handshake_not_begun_when_the_material_rotates_finishes_on_the_material_its_connection_was_accepted_with()
+ {
+    let rotating = Rotating::start().await;
+    let tcp = TcpStream::connect(rotating.node.address)
+        .await
+        .expect("connects");
+    until_open(&rotating.node.connections, 1).await;
+    until_waits(rotating.clock, 2).await;
+    rotating.rotate();
+
+    rotating.clock.advance(RELOAD).expect("the clock moves");
+    until_waits(rotating.clock, 2).await;
+    let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
+    let mut secured = tokio::time::timeout(
+        PATIENCE,
+        connector_trusting(&rotating.served).connect(name, tcp),
+    )
+    .await
+    .expect("the handshake ends")
+    .expect("the connection accepted before the poll is served what it was accepted with");
+
+    assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
+    drop(secured);
+    rotating.node.finish().await;
+}
+
+#[tokio::test]
+async fn material_that_cannot_be_loaded_keeps_the_old_material_serving_and_says_so_once() {
+    let rotating = Rotating::start().await;
+    let (logs, _guard) = logging();
+    std::fs::write(&rotating.tls.cert_file, "this is no certificate").expect("written");
+
+    rotating.until_polled().await;
+    rotating.until_polled().await;
+
+    let mut secured = rotating
+        .handshake(&rotating.served)
+        .await
+        .expect("the material the node started with is still served");
+    assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
+    let text = logs.text();
+    assert_eq!(
+        text.matches("could not be reloaded").count(),
+        1,
+        "the same bad material is said once: {text}"
+    );
+    assert!(text.contains("WARN"), "{text}");
+    assert!(text.contains("listeners[0].tls.cert_file"), "{text}");
+    drop(secured);
+    rotating.node.finish().await;
+}
+
+#[tokio::test]
+async fn material_that_was_refused_is_served_once_it_is_fixed() {
+    let rotating = Rotating::start().await;
+    std::fs::write(&rotating.tls.cert_file, "this is no certificate").expect("written");
+    rotating.until_polled().await;
+
+    let fixed = rotating.rotate();
+    rotating.until_polled().await;
+
+    let secured = rotating.handshake(&fixed).await;
+    assert!(secured.is_ok(), "{:?}", secured.err());
+    drop(secured);
+    rotating.node.finish().await;
+}
+
+#[test]
+fn a_listener_of_either_kind_that_sets_tls_reloads_it() {
+    let dir = tempfile::tempdir().expect("a directory");
+    for kind in [
+        ostrel_config::ListenerKind::Grpc,
+        ostrel_config::ListenerKind::Http,
+    ] {
+        let issued = crate::test_support::issued("ostrel.test");
+        let own = dir.path().join(format!("{kind:?}"));
+        std::fs::create_dir(&own).expect("a directory");
+        let tls = crate::test_support::listener_tls(&own, &issued);
+        let mut listener = crate::dev::settings::DevSettings::built_in()
+            .config
+            .listeners
+            .remove(0);
+        listener.kind = kind;
+        listener.tls = Some(tls.clone());
+        let reloadable = crate::node::tls::Reloadable::loaded("listeners[0]", &tls)
+            .expect("the test's own material loads");
+
+        let transport = Transport::of_listener(&listener, Some(reloadable));
+
+        assert!(transport.tls.is_some_and(|tls| tls.reloads()), "{kind:?}");
+    }
 }
