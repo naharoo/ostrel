@@ -7,11 +7,8 @@ use std::sync::Arc;
 
 use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary};
-use ostrel_core::membership_listing::GroupInfo;
-use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_registry::op_policy::EffectiveOpPolicy;
-use ostrel_registry::pipeline::RevisionNumber;
+pub use ostrel_core::op_listing::OpView;
+use ostrel_proto::identifiers::{CallId, OpId};
 
 /// What a read can fail with, as the Admin API reports it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -55,22 +52,6 @@ impl<Q, T> Read<Q, T> {
     pub(super) async fn read(&self, query: Q) -> Result<T, ReadError> {
         (self.call)(query).await
     }
-}
-
-/// An op of a latest revision as the Admin API shows it: what its contract declares, what the node's config makes
-/// of it, and the groups serving it now.
-#[derive(Debug, Clone)]
-pub struct OpView {
-    pub id: OpId,
-    pub contract: ContractPackage,
-    pub revision: RevisionNumber,
-    pub pattern: ExchangePattern,
-    pub deprecated: bool,
-    /// Why the op is invalid under the node's config; empty for a valid op.
-    pub invalid_reasons: Vec<String>,
-    /// Absent when the op's options no longer read into a policy.
-    pub policy: Option<EffectiveOpPolicy>,
-    pub groups: Vec<GroupInfo>,
 }
 
 /// Every read of the Admin API.

@@ -13,7 +13,8 @@ use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary};
-use ostrel_proto::identifiers::CallId;
+use ostrel_core::op_listing::{OpView, find_op, list_ops};
+use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::ContractPipeline;
 
@@ -104,6 +105,34 @@ fn call_read(
     }
 }
 
+/// The ops read of this node: the ops of its latest revisions, with the groups serving each.
+fn ops_read(
+    backend: &'static dyn Backend,
+    latest: &'static LatestRevisions,
+) -> impl Fn(Page) -> ReadFuture<Paged<OpView>> + Send + Sync + 'static {
+    move |page| {
+        Box::pin(async move {
+            list_ops(latest, backend, &page)
+                .await
+                .map_err(|error| read_failure(&error, "the ops"))
+        })
+    }
+}
+
+/// The op read of this node: one op of its latest revisions.
+fn op_read(
+    backend: &'static dyn Backend,
+    latest: &'static LatestRevisions,
+) -> impl Fn(OpId) -> ReadFuture<Option<OpView>> + Send + Sync + 'static {
+    move |id| {
+        Box::pin(async move {
+            find_op(latest, backend, &id)
+                .await
+                .map_err(|error| read_failure(&error, "the op"))
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -116,6 +145,8 @@ pub fn admin_api(
         audit: Read::new(audit_read(Arc::clone(&audit))),
         calls: Read::new(calls_read(parts.backend)),
         call: Read::new(call_read(parts.backend)),
+        ops: Read::new(ops_read(parts.backend, parts.latest)),
+        op: Read::new(op_read(parts.backend, parts.latest)),
     };
     router(AdminApiState {
         auth,
