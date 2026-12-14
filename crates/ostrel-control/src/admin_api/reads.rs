@@ -8,6 +8,7 @@ use std::sync::Arc;
 use ostrel_config::CanonicalConfig;
 use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary};
+use ostrel_core::membership_listing::{RegFilter, RegistrationInfo};
 pub use ostrel_core::op_listing::OpView;
 use ostrel_proto::identifiers::{CallId, OpId};
 
@@ -70,4 +71,6 @@ pub struct AdminReads {
     pub ops: Read<Page, Paged<OpView>>,
     /// One op of the latest revisions.
     pub op: Read<OpId, Option<OpView>>,
+    /// The live registrations the filter matches, by registration id.
+    pub registrations: Read<(RegFilter, Page), Paged<RegistrationInfo>>,
 }

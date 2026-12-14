@@ -7,6 +7,7 @@ mod calls;
 mod config;
 mod identity;
 mod ops;
+mod registrations;
 mod path;
 mod query;
 mod reads;
@@ -48,6 +49,7 @@ const CALL_PATH: &str = "/api/v1/calls/{id}";
 const CONFIG_PATH: &str = "/api/v1/config";
 const OPS_PATH: &str = "/api/v1/ops";
 const OP_PATH: &str = "/api/v1/ops/{op}";
+const REGISTRATIONS_PATH: &str = "/api/v1/registrations";
 
 /// Reads the current time; `SystemTime::now` in production.
 pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -210,6 +212,16 @@ pub fn router(state: AdminApiState) -> Router {
                 Verb::Get,
                 ControlRole::Viewer,
                 |state, _caller, request| async move { ops::op_detail(&state, request).await },
+            ),
+        )
+        .route(
+            REGISTRATIONS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    registrations::registrations(&state, request.uri()).await
+                },
             ),
         )
         .route(
@@ -468,3 +480,7 @@ mod call_detail_test;
 #[cfg(test)]
 #[path = "ops_test.rs"]
 mod ops_test;
+
+#[cfg(test)]
+#[path = "registrations_test.rs"]
+mod registrations_test;

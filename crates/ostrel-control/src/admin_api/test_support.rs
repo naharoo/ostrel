@@ -291,6 +291,7 @@ pub(crate) fn unreachable_reads() -> AdminReads {
         config: unreachable_read(),
         ops: unreachable_read(),
         op: unreachable_read(),
+        registrations: unreachable_read(),
     }
 }
 
@@ -373,3 +374,59 @@ impl Write for LogWriter {
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;
+
+/// The Admin API over `reads`, with no contract pipeline and an audit log that only logs.
+pub(crate) fn app_over(reads: AdminReads) -> axum::Router {
+    let (check, _) = scripted_check(|| unreachable!("no check is asked"));
+    let (push, _) = scripted_push(|| unreachable!("no push is asked"));
+    crate::admin_api::router(crate::admin_api::AdminApiState {
+        auth: Arc::new(control_auth()),
+        check,
+        push,
+        now: Arc::new(now),
+        audit: Arc::new(ostrel_core::audit::AuditLog::log_only(Arc::new(|| {
+            Some(ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000).unwrap())
+        }))),
+        reads,
+    })
+}
+
+/// A GET of `path` bearing `token`: the status and the body as text.
+pub(crate) async fn get_text(
+    app: axum::Router,
+    path: &str,
+    token: &BearerToken,
+) -> (axum::http::StatusCode, String) {
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::builder()
+        .method(axum::http::Method::GET)
+        .uri(path)
+        .header(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", token.expose()),
+        )
+        .body(axum::body::Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [10, 0, 0, 1],
+            40_000,
+        ))));
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+/// A GET of `path` bearing `token`: the status and the body as JSON.
+pub(crate) async fn get_json(
+    app: axum::Router,
+    path: &str,
+    token: &BearerToken,
+) -> (axum::http::StatusCode, Value) {
+    let (status, text) = get_text(app, path, token).await;
+    (status, serde_json::from_str(&text).unwrap())
+}
