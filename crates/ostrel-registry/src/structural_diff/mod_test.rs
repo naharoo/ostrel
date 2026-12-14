@@ -138,10 +138,7 @@ fn a_field_whose_type_cardinality_or_name_changed_says_what_changed() {
 #[test]
 fn an_enum_and_its_values_are_added_removed_and_renamed_each_under_its_own_name() {
     let with_enum = format!("{BASE}\nenum Kind {{ KIND_UNSPECIFIED = 0; KIND_RUSH = 1; }}\n");
-    let value_added = BASE.replace(
-        "STATUS_OPEN = 1;",
-        "STATUS_OPEN = 1; STATUS_CLOSED = 2;",
-    );
+    let value_added = BASE.replace("STATUS_OPEN = 1;", "STATUS_OPEN = 1; STATUS_CLOSED = 2;");
     let value_renamed = BASE.replace("STATUS_OPEN = 1;", "STATUS_ACTIVE = 1;");
 
     assert_eq!(
@@ -192,9 +189,8 @@ fn an_enum_and_its_values_are_added_removed_and_renamed_each_under_its_own_name(
 
 #[test]
 fn a_service_added_or_removed_shows_once_without_its_ops() {
-    let with_service = format!(
-        "{BASE}\nservice Refunds {{ rpc Issue(CreateOrder) returns (Order); }}\n"
-    );
+    let with_service =
+        format!("{BASE}\nservice Refunds {{ rpc Issue(CreateOrder) returns (Order); }}\n");
 
     assert_eq!(
         shown(BASE, &with_service),
@@ -323,9 +319,21 @@ fn the_changes_come_in_a_stable_order_whatever_the_order_of_the_declarations() {
     assert_eq!(
         first,
         vec![
-            entry(ElementKind::Message, "acme.orders.v1.Alpha", ChangeKind::Added),
-            entry(ElementKind::Message, "acme.orders.v1.Zed", ChangeKind::Added),
-            entry(ElementKind::Field, "acme.orders.v1.Order.note", ChangeKind::Added),
+            entry(
+                ElementKind::Message,
+                "acme.orders.v1.Alpha",
+                ChangeKind::Added
+            ),
+            entry(
+                ElementKind::Message,
+                "acme.orders.v1.Zed",
+                ChangeKind::Added
+            ),
+            entry(
+                ElementKind::Field,
+                "acme.orders.v1.Order.note",
+                ChangeKind::Added
+            ),
             entry(ElementKind::Enum, "acme.orders.v1.Kind", ChangeKind::Added),
         ]
     );
