@@ -13,41 +13,28 @@ const CHUNKS_IN_FLIGHT: usize = 1;
 
 /// An event as the client reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SseEvent {
+pub(crate) struct SseEvent {
     name: &'static str,
-    id: Option<u64>,
     data: String,
 }
 
 impl SseEvent {
     /// An event whose data is the compact JSON of `data`.
-    pub fn new(name: &'static str, data: &Value) -> Self {
+    pub(crate) fn new(name: &'static str, data: &Value) -> Self {
         Self::from_text(name, &data.to_string())
     }
 
     /// An event whose data is `text`, each of its lines a `data` field of its own: a line break in the text can
     /// never end the event.
-    pub fn from_text(name: &'static str, text: &str) -> Self {
+    pub(crate) fn from_text(name: &'static str, text: &str) -> Self {
         Self {
             name,
-            id: None,
             data: text.to_owned(),
         }
     }
 
-    #[must_use]
-    pub fn with_id(mut self, id: u64) -> Self {
-        self.id = Some(id);
-        self
-    }
-
-    pub fn to_bytes(&self) -> Bytes {
+    pub(crate) fn to_bytes(&self) -> Bytes {
         let mut text = String::new();
-        if let Some(id) = self.id {
-            text.push_str("id: ");
-            text.push_str(&id.to_string());
-            text.push('\n');
-        }
         text.push_str("event: ");
         text.push_str(self.name);
         text.push('\n');
@@ -63,7 +50,7 @@ impl SseEvent {
 
 /// Whether a write reached the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Sent {
+pub(crate) enum Sent {
     Delivered,
     /// The body was dropped: the client left, or the connection was cut. What that means is for whoever sees
     /// the whole of the node, not for the writer.
@@ -72,13 +59,13 @@ pub enum Sent {
 
 /// Writes into the body of a response.
 #[derive(Debug)]
-pub struct SseWriter {
+pub(crate) struct SseWriter {
     chunks: mpsc::Sender<Bytes>,
 }
 
 /// A writer and the body it writes into. The body is bounded: a write waits for the connection to take what was
 /// written before it.
-pub fn sse_channel() -> (SseWriter, Body) {
+pub(crate) fn sse_channel() -> (SseWriter, Body) {
     let (chunks, taken) = mpsc::channel(CHUNKS_IN_FLIGHT);
     let stream = futures_util::stream::unfold(taken, |mut taken| async move {
         taken
@@ -90,17 +77,17 @@ pub fn sse_channel() -> (SseWriter, Body) {
 }
 
 impl SseWriter {
-    pub async fn event(&self, event: &SseEvent) -> Sent {
+    pub(crate) async fn event(&self, event: &SseEvent) -> Sent {
         self.write(event.to_bytes()).await
     }
 
     /// A comment, which keeps the connection from being taken for an idle one.
-    pub async fn keepalive(&self) -> Sent {
+    pub(crate) async fn keepalive(&self) -> Sent {
         self.write(Bytes::from_static(b": ka\n\n")).await
     }
 
     /// Resolves once the body was dropped, without a write having to find out.
-    pub async fn closed(&self) {
+    pub(crate) async fn closed(&self) {
         self.chunks.closed().await;
     }
 

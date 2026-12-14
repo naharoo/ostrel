@@ -85,32 +85,20 @@ fn deadline() -> Ts {
     Ts::try_from(1_800_000_030_000_000).expect("an instant")
 }
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "it builds one answer of a list of answers, which are results"
-)]
-fn waiting(call_id: CallId) -> Result<Attached, CallRefused> {
-    Ok(Attached::Waiting(Attachment::new(call_id, deadline())))
+fn waiting(call_id: CallId) -> Attached {
+    Attached::Waiting(Attachment::new(call_id, deadline()))
 }
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "it builds one answer of a list of answers, which are results"
-)]
-fn ended(code: OutcomeCode, response: &'static [u8]) -> Result<Attached, CallRefused> {
-    Ok(Attached::Finished(finished(code, response)))
+fn ended(code: OutcomeCode, response: &'static [u8]) -> Attached {
+    Attached::Finished(finished(code, response))
 }
 
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "it builds one answer of a list of answers, which are results"
-)]
-fn polled(waiting: Waiting) -> Result<Polled, CallRefused> {
-    Ok(Polled {
+fn polled(waiting: Waiting) -> Polled {
+    Polled {
         branches: Vec::new(),
         waiting,
         progress: None,
-    })
+    }
 }
 
 fn pending() -> Waiting {
@@ -176,7 +164,10 @@ async fn a_call_nobody_has_is_not_found_and_no_stream_begins() {
 async fn the_events_of_a_call_that_streams_are_refused_as_the_core_refuses_an_attach_to_it() {
     let call_id = CallId::generate();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![Err(CallRefused::NotAttachable { call_id })], &Log::default());
+    calls.attach = attaching(
+        vec![Err(CallRefused::NotAttachable { call_id })],
+        &Log::default(),
+    );
     let rig = rig(&the_node(), calls, unreadable());
 
     let response = follow(&rig, call_id).await;
@@ -185,7 +176,10 @@ async fn the_events_of_a_call_that_streams_are_refused_as_the_core_refuses_an_at
     let problem = json_of(response).await;
     assert_eq!(problem["outcome"]["code"], json!("REJECTED"));
     assert_eq!(problem["outcome"]["rejectReason"], json!("UNSUPPORTED"));
-    assert_eq!(problem["outcome"]["detailCode"], json!("PATTERN_UNSUPPORTED"));
+    assert_eq!(
+        problem["outcome"]["detailCode"],
+        json!("PATTERN_UNSUPPORTED")
+    );
     assert_eq!(problem["callId"], json!(call_id.to_string()));
 }
 
@@ -204,7 +198,7 @@ async fn an_id_that_names_no_call_is_not_found_without_asking_the_node() {
 async fn a_call_that_ended_is_sent_its_result_as_a_final_event_and_the_body_ends() {
     let call_id = CallId::generate();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![ended(OutcomeCode::Ok, b"abc")], &Log::default());
+    calls.attach = attaching(vec![Ok(ended(OutcomeCode::Ok, b"abc"))], &Log::default());
     let rig = rig(&the_node(), calls, reading_telling(telling(false)));
 
     let response = follow(&rig, call_id).await;
@@ -277,7 +271,10 @@ async fn a_refusal_that_is_no_final_outcome_of_the_call_is_answered_with_its_sta
 async fn a_cancelled_call_is_told_without_the_revision_it_ran_under() {
     let call_id = CallId::generate();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![ended(OutcomeCode::Cancelled, b"")], &Log::default());
+    calls.attach = attaching(
+        vec![Ok(ended(OutcomeCode::Cancelled, b""))],
+        &Log::default(),
+    );
     let rig = rig(&the_node(), calls, unreadable());
 
     let mut events = Events::of(follow(&rig, call_id).await);
@@ -294,7 +291,7 @@ async fn a_result_the_node_cannot_tell_is_a_final_event_of_an_internal_outcome_a
  {
     let call_id = CallId::generate();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![ended(OutcomeCode::Ok, b"abc")], &Log::default());
+    calls.attach = attaching(vec![Ok(ended(OutcomeCode::Ok, b"abc"))], &Log::default());
     let rig = rig(&the_node(), calls, unreadable());
 
     let response = follow(&rig, call_id).await;
@@ -353,7 +350,7 @@ async fn the_final_event_of_a_declared_error_carries_its_payload_told_by_the_rev
 async fn an_op_deprecated_in_the_revision_of_the_call_says_so_on_the_stream() {
     let call_id = CallId::generate();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![ended(OutcomeCode::Ok, b"")], &Log::default());
+    calls.attach = attaching(vec![Ok(ended(OutcomeCode::Ok, b""))], &Log::default());
     let rig = rig(&the_node(), calls, reading_telling(telling(true)));
 
     let response = follow(&rig, call_id).await;
@@ -377,7 +374,10 @@ async fn an_events_request_that_does_not_accept_an_event_stream_is_told_what_the
 
     assert_eq!(refused.status(), StatusCode::NOT_ACCEPTABLE);
     let problem = json_of(refused).await;
-    assert_eq!(problem["outcome"]["detailCode"], json!("ACCEPT_UNSUPPORTED"));
+    assert_eq!(
+        problem["outcome"]["detailCode"],
+        json!("ACCEPT_UNSUPPORTED")
+    );
     assert_eq!(
         problem["detail"],
         json!("the events of a call are served as text/event-stream")
@@ -388,7 +388,10 @@ async fn an_events_request_that_does_not_accept_an_event_stream_is_told_what_the
 async fn an_accept_that_is_not_an_event_stream_is_not_acceptable_and_a_wildcard_is_served() {
     let call_id = CallId::generate();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![ended(OutcomeCode::Cancelled, b"")], &Log::default());
+    calls.attach = attaching(
+        vec![Ok(ended(OutcomeCode::Cancelled, b""))],
+        &Log::default(),
+    );
     let rig = rig(&the_node(), calls, unreadable());
 
     let refused = rig
@@ -421,7 +424,7 @@ async fn a_call_in_progress_is_sent_accepted_then_its_progress_and_then_its_fina
     let call_id = CallId::generate();
     let log = Log::default();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![waiting(call_id)], &log);
+    calls.attach = attaching(vec![Ok(waiting(call_id))], &log);
     calls.poll_branches = polling_branches(
         vec![
             Ok(Polled {
@@ -436,8 +439,8 @@ async fn a_call_in_progress_is_sent_accepted_then_its_progress_and_then_its_fina
                     read_at: Ts::try_from(1_800_000_001_000_000).expect("an instant"),
                 }),
             }),
-            polled(pending()),
-            polled(Waiting::Answered(finished(OutcomeCode::Ok, b"abc"))),
+            Ok(polled(pending())),
+            Ok(polled(Waiting::Answered(finished(OutcomeCode::Ok, b"abc")))),
         ],
         &log,
     );
@@ -468,8 +471,8 @@ async fn a_call_that_is_followed_is_kept_alive_each_interval_on_the_keepalive_wa
     let call_id = CallId::generate();
     let log = Log::default();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![waiting(call_id)], &log);
-    calls.poll_branches = polling_branches(vec![polled(pending())], &log);
+    calls.attach = attaching(vec![Ok(waiting(call_id))], &log);
+    calls.poll_branches = polling_branches(vec![Ok(polled(pending()))], &log);
     let rig = rig(&the_node(), calls, unreadable());
     let mut events = Events::of(follow(&rig, call_id).await);
     assert_eq!(events.next().await, accepted_event(call_id));
@@ -492,7 +495,7 @@ async fn the_branches_of_a_broadcast_that_ended_meanwhile_are_sent_in_order_befo
     let call_id = CallId::generate();
     let log = Log::default();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![waiting(call_id)], &log);
+    calls.attach = attaching(vec![Ok(waiting(call_id))], &log);
     calls.poll_branches = polling_branches(
         vec![
             Ok(Polled {
@@ -500,7 +503,7 @@ async fn the_branches_of_a_broadcast_that_ended_meanwhile_are_sent_in_order_befo
                 waiting: pending(),
                 progress: None,
             }),
-            polled(pending()),
+            Ok(polled(pending())),
             Ok(Polled {
                 branches: vec![branch("us", OutcomeCode::Ok, b"bb")],
                 waiting: Waiting::Answered(finished(OutcomeCode::Ok, b"")),
@@ -582,7 +585,7 @@ async fn a_branch_the_node_cannot_tell_ends_the_stream_with_an_internal_final_th
     let call_id = CallId::generate();
     let log = Log::default();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![waiting(call_id)], &log);
+    calls.attach = attaching(vec![Ok(waiting(call_id))], &log);
     let mut ended = finished(OutcomeCode::Ok, b"");
     ended.outcome.call_id = call_id.to_string();
     ended.outcome.attempts = 3;
@@ -617,12 +620,16 @@ async fn a_branch_the_node_cannot_tell_ends_the_stream_with_an_internal_final_th
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_call_that_ended_between_two_connections_is_sent_its_final_at_once_by_the_second() {
+async fn a_call_followed_again_after_it_ended_is_sent_its_final_at_once_and_the_second_connection_waits_for_nothing()
+ {
     let call_id = CallId::generate();
     let log = Log::default();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![waiting(call_id), ended(OutcomeCode::Ok, b"abc")], &log);
-    calls.poll_branches = polling_branches(vec![polled(pending())], &log);
+    calls.attach = attaching(
+        vec![Ok(waiting(call_id)), Ok(ended(OutcomeCode::Ok, b"abc"))],
+        &log,
+    );
+    calls.poll_branches = polling_branches(vec![Ok(polled(pending()))], &log);
     let rig = rig(&the_node(), calls, reading_telling(telling(false)));
     let mut first = Events::of(follow(&rig, call_id).await);
     assert_eq!(first.next().await, accepted_event(call_id));
@@ -648,7 +655,7 @@ async fn a_call_that_cannot_be_read_while_it_is_followed_ends_with_a_final_of_th
     let call_id = CallId::generate();
     let log = Log::default();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![waiting(call_id)], &log);
+    calls.attach = attaching(vec![Ok(waiting(call_id))], &log);
     calls.poll_branches = polling_branches(vec![Err(CallRefused::NotFound { call_id })], &log);
     let rig = rig(&the_node(), calls, unreadable());
 
@@ -667,8 +674,8 @@ async fn a_draining_node_tells_a_followed_call_to_reconnect_and_ends_the_stream(
     let call_id = CallId::generate();
     let log = Log::default();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![waiting(call_id)], &log);
-    calls.poll_branches = polling_branches(vec![polled(pending())], &log);
+    calls.attach = attaching(vec![Ok(waiting(call_id))], &log);
+    calls.poll_branches = polling_branches(vec![Ok(polled(pending()))], &log);
     let rig = rig(&the_node(), calls, unreadable());
     let mut events = Events::of(follow(&rig, call_id).await);
     assert_eq!(events.next().await, accepted_event(call_id));
@@ -688,8 +695,8 @@ async fn a_client_that_left_ends_what_is_followed_for_it_and_cancels_nothing() {
     let call_id = CallId::generate();
     let log = Log::default();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![waiting(call_id)], &log);
-    calls.poll_branches = polling_branches(vec![polled(pending())], &log);
+    calls.attach = attaching(vec![Ok(waiting(call_id))], &log);
+    calls.poll_branches = polling_branches(vec![Ok(polled(pending()))], &log);
     calls.cancel_unruled = cancelling_unruled(&log);
     let rig = rig(&the_node(), calls, unreadable());
     let mut events = Events::of(follow(&rig, call_id).await);
@@ -718,7 +725,10 @@ async fn an_invoke_that_asks_for_an_event_stream_is_sent_accepted_then_its_final
     let log = Log::default();
     let mut calls = unused_calls();
     calls.poll_branches = polling_branches(
-        vec![polled(Waiting::Answered(finished(OutcomeCode::Ok, b"abc")))],
+        vec![Ok(polled(Waiting::Answered(finished(
+            OutcomeCode::Ok,
+            b"abc",
+        ))))],
         &log,
     );
     let node = Node::default().programmed(Ok((calling_client(), admitted)));
@@ -761,7 +771,10 @@ async fn an_invoke_over_an_event_stream_is_told_in_the_revision_the_call_was_adm
     let log = Log::default();
     let mut calls = unused_calls();
     calls.poll_branches = polling_branches(
-        vec![polled(Waiting::Answered(finished(OutcomeCode::Ok, b"abc")))],
+        vec![Ok(polled(Waiting::Answered(finished(
+            OutcomeCode::Ok,
+            b"abc",
+        ))))],
         &log,
     );
     let node = Node::default().programmed(Ok((calling_client(), admitted.clone())));
@@ -832,7 +845,7 @@ async fn a_followed_call_is_told_in_the_revision_its_own_record_names_and_never_
     let call_id = CallId::generate();
     let log = Log::default();
     let mut calls = unused_calls();
-    calls.attach = attaching(vec![ended(OutcomeCode::Ok, b"abc")], &log);
+    calls.attach = attaching(vec![Ok(ended(OutcomeCode::Ok, b"abc"))], &log);
     let rig = rig(
         &the_node(),
         calls,

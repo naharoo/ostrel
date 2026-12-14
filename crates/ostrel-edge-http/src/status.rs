@@ -20,7 +20,7 @@ pub struct ProblemExtras {
 
 /// The outcome of a call whose result the node cannot tell, in place of the result: what the call did is kept as
 /// the outcome it ended with said, when it is known.
-pub fn untold_result_outcome(ended: Option<&Outcome>) -> Outcome {
+pub(crate) fn untold_result_outcome(ended: Option<&Outcome>) -> Outcome {
     Outcome {
         code: OutcomeCode::Internal.into(),
         executed: ended.map_or(Executed::Unknown.into(), |outcome| outcome.executed),

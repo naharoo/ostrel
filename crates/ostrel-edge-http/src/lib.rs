@@ -2,18 +2,18 @@
 
 pub mod body;
 pub mod call_document;
-pub mod call_events;
+mod call_events;
 pub mod call_resource;
 pub mod cors;
 pub mod edge;
-pub mod event_link;
+mod event_link;
 pub mod http_calls;
 pub mod negotiation;
 pub mod oauth;
 pub mod prefer;
 pub mod request_headers;
 pub mod route;
-pub mod sse;
+mod sse;
 pub mod status;
 
 #[cfg(test)]

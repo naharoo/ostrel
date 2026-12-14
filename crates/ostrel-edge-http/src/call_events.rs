@@ -127,13 +127,13 @@ impl HttpCalls {
         )
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "the reason is a constant short text, which a cancel reason always takes"
+    )]
     async fn cancel_unserved(&self, caller: &Caller, admitted: &AdmittedCall) {
-        if admitted.attached {
-            return;
-        }
-        let Ok(reason) = CancelReason::try_from(STREAM_NOT_SERVED) else {
-            return;
-        };
+        let reason = CancelReason::try_from(STREAM_NOT_SERVED)
+            .expect("the reason of a refused stream is a short text");
         if let Err(refused) =
             (self.calls.cancel_unruled)(admitted.call_id, caller.client.id.clone(), reason).await
         {

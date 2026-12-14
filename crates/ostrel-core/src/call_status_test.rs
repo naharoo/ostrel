@@ -42,7 +42,8 @@ fn a_call_no_party_may_have_is_refused_with_the_outcome_of_an_unknown_call() {
 }
 
 #[test]
-fn the_status_of_a_call_that_streams_is_refused_with_the_outcome_of_a_pattern_that_cannot_be_attached() {
+fn the_status_of_a_call_that_streams_is_refused_with_the_outcome_of_a_pattern_that_cannot_be_attached()
+ {
     let call_id = CallId::generate();
 
     let refused = call_status(call_id, Err(CallRefused::NotAttachable { call_id }), true)

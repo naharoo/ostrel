@@ -45,12 +45,15 @@ struct Sleeper {
 struct DroppedMark {
     dropped: Arc<AtomicUsize>,
     announce: Arc<Notify>,
+    ran_out: bool,
 }
 
 impl Drop for DroppedMark {
     fn drop(&mut self) {
-        self.dropped.fetch_add(1, Ordering::SeqCst);
-        self.announce.notify_one();
+        if !self.ran_out {
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+            self.announce.notify_one();
+        }
     }
 }
 
@@ -76,10 +79,12 @@ impl Gate {
             let mark = DroppedMark {
                 dropped: Arc::clone(&gate.dropped),
                 announce: Arc::clone(&gate.announce_drop),
+                ran_out: false,
             };
             Box::pin(async move {
-                let _mark = mark;
+                let mut mark = mark;
                 drop(woken.await);
+                mark.ran_out = true;
             })
         })
     }

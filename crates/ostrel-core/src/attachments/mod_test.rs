@@ -2266,10 +2266,8 @@ fn not_attachable_outcome(call_id: CallId) -> Outcome {
 #[tokio::test]
 async fn a_call_of_a_streaming_op_cannot_be_attached_to_whatever_its_pattern() {
     for pattern in STREAMING_PATTERNS {
-        let node = Node::of(
-            CallFixture::admitted_stream_of(pattern, CallSettings::default()).await,
-        )
-        .await;
+        let node =
+            Node::of(CallFixture::admitted_stream_of(pattern, CallSettings::default()).await).await;
 
         let refused = node
             .attachments()
@@ -2301,10 +2299,8 @@ async fn a_call_of_a_streaming_op_cannot_be_attached_to_whatever_its_pattern() {
 #[tokio::test]
 async fn a_call_of_a_streaming_op_cannot_be_looked_up_whatever_its_pattern() {
     for pattern in STREAMING_PATTERNS {
-        let node = Node::of(
-            CallFixture::admitted_stream_of(pattern, CallSettings::default()).await,
-        )
-        .await;
+        let node =
+            Node::of(CallFixture::admitted_stream_of(pattern, CallSettings::default()).await).await;
 
         let refused = node
             .attachments()

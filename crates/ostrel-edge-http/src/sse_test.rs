@@ -36,16 +36,6 @@ fn an_event_is_its_name_and_its_data_and_a_blank_line() {
 }
 
 #[test]
-fn an_event_with_an_id_names_it_before_the_event() {
-    let event = SseEvent::new("item", &json!({"orderId": "o-1"})).with_id(7);
-
-    assert_eq!(
-        event.to_bytes().as_ref(),
-        b"id: 7\nevent: item\ndata: {\"orderId\":\"o-1\"}\n\n"
-    );
-}
-
-#[test]
 fn data_that_holds_a_line_break_is_sent_one_data_line_each_so_that_it_cannot_end_the_event() {
     let event = SseEvent::from_text("note", "first\nsecond\r\nthird");
 

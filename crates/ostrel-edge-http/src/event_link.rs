@@ -12,7 +12,9 @@ use ostrel_core::call_revision::CallTelling;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode, Progress};
 use serde_json::{Value, json};
 
-use crate::call_document::{branch_document, final_document, outcome_document, progress_document};
+use crate::call_document::{
+    bare_outcome_document, branch_document, final_document, progress_document,
+};
 use crate::sse::{Sent, SseEvent, SseWriter};
 use crate::status::untold_result_outcome;
 
@@ -22,7 +24,7 @@ const ITEMS_NOT_FORWARDED: &str = "not every item the Responder sent could be fo
 /// The events of one followed call. The data of every event is JSON, whatever the request was, and told in
 /// the revision the call ran under; where that revision could not be read, what only it tells ends the stream
 /// with an `INTERNAL` outcome and is never left out.
-pub struct EventLink {
+pub(crate) struct EventLink {
     writer: SseWriter,
     telling: Option<CallTelling>,
     /// A branch could not be told: the stream goes on without branches until the call ends, and its final says
@@ -31,7 +33,7 @@ pub struct EventLink {
 }
 
 impl EventLink {
-    pub fn new(writer: SseWriter, telling: Option<CallTelling>) -> Self {
+    pub(crate) fn new(writer: SseWriter, telling: Option<CallTelling>) -> Self {
         Self {
             writer,
             telling,
@@ -47,8 +49,7 @@ impl EventLink {
     }
 
     async fn end_with(&self, outcome: &Outcome) {
-        let document = outcome_document(outcome, None)
-            .map_or_else(|_untold| json!({}), |outcome| json!({ "outcome": outcome }));
+        let document = json!({ "outcome": bare_outcome_document(outcome) });
         self.send_event(SseEvent::new("final", &document)).await;
     }
 

@@ -84,7 +84,7 @@ pub fn call_document(
 
 /// The document of the final event of a call that finished: its outcome and, for a call that is not a Broadcast
 /// and ended `OK`, its result. The branches of a Broadcast were sent as events of their own before it.
-pub fn final_document(
+pub(crate) fn final_document(
     finished: &Finished,
     telling: Option<&CallTelling>,
 ) -> Result<Value, DocumentRefused> {
@@ -128,7 +128,7 @@ pub fn branches_document(
 }
 
 /// The outcome and result of one branch of a Broadcast.
-pub fn branch_document(
+pub(crate) fn branch_document(
     branch: &BranchResult,
     telling: Option<&CallTelling>,
 ) -> Result<Value, DocumentRefused> {
@@ -152,6 +152,19 @@ pub fn outcome_document(
     outcome: &Outcome,
     telling: Option<&CallTelling>,
 ) -> Result<Value, DocumentRefused> {
+    let mut document = outcome_members(outcome);
+    if let Some(error) = &outcome.app_error {
+        document.insert("appError".to_owned(), app_error_document(error, telling)?);
+    }
+    Ok(Value::Object(document))
+}
+
+/// The outcome of a refusal or of a result the node cannot tell, which declare no error and so need no revision.
+pub(crate) fn bare_outcome_document(outcome: &Outcome) -> Value {
+    Value::Object(outcome_members(outcome))
+}
+
+fn outcome_members(outcome: &Outcome) -> Map<String, Value> {
     let mut document = Map::new();
     document.insert("code".to_owned(), json!(outcome.code().as_str_name()));
     document.insert(
@@ -172,10 +185,7 @@ pub fn outcome_document(
     if !outcome.call_id.is_empty() {
         document.insert("callId".to_owned(), json!(outcome.call_id));
     }
-    if let Some(error) = &outcome.app_error {
-        document.insert("appError".to_owned(), app_error_document(error, telling)?);
-    }
-    Ok(Value::Object(document))
+    document
 }
 
 fn app_error_document(
@@ -199,7 +209,7 @@ pub fn app_error_payload(
     told(&telling.declared_error_json(error)?)
 }
 
-pub fn progress_document(progress: &Progress) -> Value {
+pub(crate) fn progress_document(progress: &Progress) -> Value {
     let mut document = Map::new();
     if let Some(percent) = progress.percent {
         document.insert("percent".to_owned(), json!(percent));
@@ -211,7 +221,7 @@ pub fn progress_document(progress: &Progress) -> Value {
     Value::Object(document)
 }
 
-pub fn instant(timestamp: &Timestamp) -> String {
+pub(crate) fn instant(timestamp: &Timestamp) -> String {
     timestamp.to_string()
 }
 

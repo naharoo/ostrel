@@ -106,7 +106,7 @@ pub fn response_form(
 /// Whether a call can be followed as events for a request with this `Accept`: it is missing, or the most specific
 /// range that covers the event stream (the type itself, then `text/*`, then `*/*`) has a quality above zero. Unlike
 /// a status, which is written in the form the request is in, a call that is followed has one form.
-pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
+pub(crate) fn accepts_event_stream(headers: &HeaderMap) -> bool {
     let mut lines = headers.get_all(header::ACCEPT).iter().peekable();
     if lines.peek().is_none() {
         return true;

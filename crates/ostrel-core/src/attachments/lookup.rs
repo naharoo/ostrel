@@ -317,10 +317,7 @@ impl PartialEq for CallRefused {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::NotFound { call_id: ours }, Self::NotFound { call_id: theirs })
-            | (
-                Self::NotAttachable { call_id: ours },
-                Self::NotAttachable { call_id: theirs },
-            )
+            | (Self::NotAttachable { call_id: ours }, Self::NotAttachable { call_id: theirs })
             | (Self::OpNotAnOpId { call_id: ours }, Self::OpNotAnOpId { call_id: theirs })
             | (
                 Self::NoPolicySnapshot { call_id: ours },
