@@ -228,3 +228,7 @@ impl HttpCalls {
 #[cfg(test)]
 #[path = "call_events_test.rs"]
 mod call_events_test;
+
+#[cfg(test)]
+#[path = "request_stream_test.rs"]
+mod request_stream_test;

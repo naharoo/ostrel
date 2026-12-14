@@ -528,6 +528,90 @@ async fn a_streaming_caller_that_leaves_has_its_call_cancelled_as_detached() {
     );
 }
 
+/// A streaming caller that leaves, whose conversation takes a departure as `departure` says, and the cancels asked
+/// of the node meanwhile.
+async fn streaming_caller_leaves(
+    departure: Departure,
+    draining: bool,
+) -> (CallId, Vec<(CallId, String, String)>) {
+    let call_id = CallId::generate();
+    let cancelled = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    calls.poll = polling(vec![Waiting::Poll { after: LONG }]);
+    let seen = Arc::clone(&cancelled);
+    calls.cancel_unruled = Arc::new(move |id, client, reason| {
+        seen.lock()
+            .expect("the cancels lock")
+            .push((id, client, reason.into_string()));
+        Box::pin(async { Ok(CancelResult::NotFound) })
+    });
+    let (mut link, _events) = Link::new();
+    link.streaming = true;
+    link.asked.push_back(Asked::Gone);
+    let drain = Drain::new();
+    if draining {
+        drain.start();
+    }
+    let waits = Waits::on_runtime();
+    converse_until_settled(
+        Seams {
+            calls: &calls,
+            waits: &waits,
+            drain: &drain.signal(),
+            keepalive_interval: KEEPALIVE,
+            departure,
+        },
+        &calling_client(),
+        Attachment::new(call_id, deadline()),
+        CallRole::MadeTheCall,
+        (BranchFrames::Declined, ProgressFrames::Declined),
+        &mut link,
+    )
+    .await;
+    let asked = cancelled.lock().unwrap().clone();
+    (call_id, asked)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_caller_that_leaves_a_draining_node_that_does_not_take_it_for_a_departure_leaves_its_call_running()
+ {
+    let (_call_id, cancelled) =
+        streaming_caller_leaves(Departure::CancelsUnlessDraining, true).await;
+
+    assert_eq!(cancelled, Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_caller_that_leaves_a_node_that_is_not_draining_has_its_call_cancelled_whatever_the_departure_rule()
+ {
+    let (call_id, cancelled) =
+        streaming_caller_leaves(Departure::CancelsUnlessDraining, false).await;
+
+    assert_eq!(
+        cancelled,
+        vec![(
+            call_id,
+            calling_client().client.id,
+            "CALLER_DETACHED".to_owned()
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_caller_that_leaves_a_draining_node_whose_departure_always_cancels_has_its_call_cancelled()
+ {
+    let (call_id, cancelled) = streaming_caller_leaves(Departure::Cancels, true).await;
+
+    assert_eq!(
+        cancelled,
+        vec![(
+            call_id,
+            calling_client().client.id,
+            "CALLER_DETACHED".to_owned()
+        )]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_caller_with_no_stream_that_leaves_leaves_its_call_running() {
     let call_id = CallId::generate();

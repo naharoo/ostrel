@@ -4,6 +4,8 @@ use axum::body::Body;
 use futures_util::{FutureExt as _, StreamExt as _};
 use serde_json::json;
 
+use ostrel_core::stream_reader::Credits;
+
 use super::{Sent, SseEvent, sse_channel};
 
 const FAILURE_BOUND: Duration = Duration::from_secs(30);
@@ -140,4 +142,57 @@ async fn a_write_that_waited_for_the_body_is_reported_when_the_body_is_dropped_m
             .expect("the write ends"),
         Sent::BodyDropped
     );
+}
+
+#[test]
+fn an_event_with_an_id_names_it_before_its_name() {
+    let event = SseEvent::new("item", &json!({"a": 1})).with_id(7);
+
+    assert_eq!(
+        event.to_bytes().as_ref(),
+        b"id: 7\nevent: item\ndata: {\"a\":1}\n\n"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_credit_of_a_chunk_is_reported_when_the_body_is_polled_past_it_and_not_before() {
+    let (mut writer, body) = sse_channel();
+    let mut body = stream_of(body);
+    let credit = Credits { items: 1, bytes: 5 };
+    let event = SseEvent::new("item", &json!(1));
+
+    assert_eq!(
+        writer.event_with_credit(&event, credit).await,
+        Sent::Delivered
+    );
+    assert_eq!(next_chunk(&mut body).await, "event: item\ndata: 1\n\n");
+    assert_eq!(
+        writer.taken().now_or_never(),
+        None,
+        "the chunk was handed to the connection, which has not asked for another"
+    );
+    assert!(body.next().now_or_never().is_none());
+
+    assert_eq!(writer.taken().await, Some(credit));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_chunk_that_carries_no_credit_reports_none_when_the_body_is_polled_past_it() {
+    let (mut writer, body) = sse_channel();
+    let mut body = stream_of(body);
+
+    writer.keepalive().await;
+    next_chunk(&mut body).await;
+    assert!(body.next().now_or_never().is_none());
+
+    assert_eq!(writer.taken().now_or_never(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_credits_of_a_body_that_was_dropped_end_with_none() {
+    let (mut writer, body) = sse_channel();
+
+    drop(body);
+
+    assert_eq!(writer.taken().await, None);
 }
