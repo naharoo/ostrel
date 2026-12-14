@@ -25,6 +25,9 @@ pub enum ReadError {
     /// The read could not be answered now or by this node's configuration.
     #[error("{0}")]
     Unavailable(String),
+    /// The read cannot be answered while the state it asks of is as it is, so asking again changes nothing.
+    #[error("{0}")]
+    Conflict(String),
     /// The read failed for a reason a caller is not told.
     #[error("{0}")]
     Internal(String),

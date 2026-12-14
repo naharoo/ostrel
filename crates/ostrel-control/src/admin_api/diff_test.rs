@@ -204,6 +204,10 @@ async fn a_read_that_failed_answers_by_what_failed() {
             ReadError::Internal("the revisions could not be compared".to_owned()),
             StatusCode::INTERNAL_SERVER_ERROR,
         ),
+        (
+            ReadError::Conflict("revision 1 does not read under this node's config".to_owned()),
+            StatusCode::CONFLICT,
+        ),
     ] {
         let detail = error.to_string();
         let (app, _queries) = diffing(move || Err(error.clone()));

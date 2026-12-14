@@ -51,8 +51,11 @@ pub enum DiffError {
     #[error("the Backend could not be read: {0}")]
     Backend(#[from] BackendError),
     /// A revision's ops do not read under the node's config, so the rules cannot be run on it.
-    #[error("a revision does not read under the node's config: {0}")]
-    Unreadable(String),
+    #[error("revision {revision} does not read under the node's config: {cause}")]
+    Unreadable {
+        revision: RevisionNumber,
+        cause: String,
+    },
 }
 
 /// The difference from revision `old` to revision `new` of `package`; `None` when the node cannot read either
@@ -70,15 +73,18 @@ pub async fn diff_revisions(
     let Some(older) = latest.admitted_revision(backend, package, old).await? else {
         return Ok(None);
     };
-    let read = |revision| {
+    let read = |revision, number| {
         latest
             .descriptors_of(revision)
-            .map_err(|error| DiffError::Unreadable(error.to_string()))
+            .map_err(|error| DiffError::Unreadable {
+                revision: number,
+                cause: error.to_string(),
+            })
     };
-    let older_descriptors = read(&older)?;
+    let older_descriptors = read(&older, old)?;
     let every_op_in_use: BTreeSet<OpId> = older_descriptors.ops().cloned().collect();
     let breaking =
-        match check_breaking_changes(&older_descriptors, &read(&newer)?, &every_op_in_use) {
+        match check_breaking_changes(&older_descriptors, &read(&newer, new)?, &every_op_in_use) {
             Ok(_) => Vec::new(),
             Err(changes) => changes.as_slice().iter().map(BreakingEntry::from).collect(),
         };

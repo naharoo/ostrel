@@ -739,15 +739,20 @@ mod diff_failure {
     }
 
     #[test]
-    fn a_revision_that_does_not_read_is_unavailable_and_its_cause_stays_in_the_node() {
-        let failure = diff_failure(&DiffError::Unreadable(
-            "the Op Policy of acme.orders.v1.Orders/Create does not resolve".to_owned(),
-        ));
+    fn a_revision_that_does_not_read_is_a_conflict_that_names_it_and_its_cause_stays_in_the_node() {
+        for revision in [1, 7] {
+            let failure = diff_failure(&DiffError::Unreadable {
+                revision: RevisionNumber::try_from(revision).unwrap(),
+                cause: "the Op Policy of acme.orders.v1.Orders/Create does not resolve".to_owned(),
+            });
 
-        assert_eq!(
-            failure,
-            ReadError::Unavailable("a revision does not read under this node's config".to_owned())
-        );
+            assert_eq!(
+                failure,
+                ReadError::Conflict(format!(
+                    "revision {revision} does not read under this node's config, so it cannot be compared"
+                ))
+            );
+        }
     }
 
     #[test]

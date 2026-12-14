@@ -206,7 +206,10 @@ async fn a_revision_whose_options_do_not_resolve_under_the_config_cannot_be_chec
         .await
         .unwrap_err();
 
-    assert!(matches!(refused, DiffError::Unreadable(_)), "{refused:?}");
+    assert!(
+        matches!(&refused, DiffError::Unreadable { revision, .. } if *revision == number(2)),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test]

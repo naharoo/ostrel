@@ -307,7 +307,7 @@ fn diff_read(
 fn diff_failure(error: &DiffError) -> ReadError {
     match error {
         DiffError::Backend(error) => read_failure(error, "the revisions"),
-        DiffError::Unreadable(_) => {
+        DiffError::Unreadable { .. } => {
             ReadError::Unavailable("a revision does not read under this node's config".to_owned())
         }
     }

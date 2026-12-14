@@ -261,6 +261,9 @@ pub(super) fn read_problem(error: &ReadError) -> ProblemResponse {
         ReadError::Invalid(_) => {
             ProblemResponse::new(BAD_REQUEST, "Bad request", StatusCode::BAD_REQUEST, detail)
         }
+        ReadError::Conflict(_) => {
+            ProblemResponse::new(CONFLICT, "Conflict", StatusCode::CONFLICT, detail)
+        }
         ReadError::Unavailable(_) => ProblemResponse::new(
             UNAVAILABLE,
             "Unavailable",
