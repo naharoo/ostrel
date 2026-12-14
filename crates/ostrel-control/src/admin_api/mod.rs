@@ -223,6 +223,33 @@ pub fn router(state: AdminApiState) -> Router {
             ),
         )
         .route(
+            CONFIG_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Admin,
+                |state, _caller, _request| async move { config::config(&state).await },
+            ),
+        )
+        .route(
+            AUDIT_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Admin,
+                |state, _caller, request| async move {
+                    audit_events::audit_events(&state, request.uri()).await
+                },
+            ),
+        )
+        .merge(listing_routes())
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+        .with_state(state)
+}
+
+/// The routes that list what the Backend, the config or the client registry hold.
+fn listing_routes() -> Router<AdminApiState> {
+    Router::new()
+        .route(
             REGISTRATIONS_PATH,
             gated(
                 Verb::Get,
@@ -266,27 +293,6 @@ pub fn router(state: AdminApiState) -> Router {
                 |state, _caller, request| async move { dedup::dedup(&state, request.uri()).await },
             ),
         )
-        .route(
-            CONFIG_PATH,
-            gated(
-                Verb::Get,
-                ControlRole::Admin,
-                |state, _caller, _request| async move { config::config(&state).await },
-            ),
-        )
-        .route(
-            AUDIT_PATH,
-            gated(
-                Verb::Get,
-                ControlRole::Admin,
-                |state, _caller, request| async move {
-                    audit_events::audit_events(&state, request.uri()).await
-                },
-            ),
-        )
-        .fallback(not_found)
-        .method_not_allowed_fallback(method_not_allowed)
-        .with_state(state)
 }
 
 /// Which of the two contract endpoints a request addresses.

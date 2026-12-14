@@ -8,7 +8,7 @@ use axum::Json;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::call_listing::{DedupRecord, DedupRecordState};
-use ostrel_proto::identifiers::OpId;
+use ostrel_proto::identifiers::{OpId, Ts};
 use serde::Serialize;
 
 use super::AdminApiState;
@@ -47,7 +47,7 @@ impl From<DedupRecord> for DedupBody {
             state,
             cached,
             admitted_at_unix_us: admitted_at.unix_micros(),
-            expires_at_unix_us: expires_at.map(|at| at.unix_micros()),
+            expires_at_unix_us: expires_at.map(Ts::unix_micros),
         }
     }
 }
