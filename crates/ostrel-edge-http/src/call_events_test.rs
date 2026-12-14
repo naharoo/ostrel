@@ -173,6 +173,23 @@ async fn a_call_nobody_has_is_not_found_and_no_stream_begins() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_events_of_a_call_that_streams_are_refused_as_the_core_refuses_an_attach_to_it() {
+    let call_id = CallId::generate();
+    let mut calls = unused_calls();
+    calls.attach = attaching(vec![Err(CallRefused::NotAttachable { call_id })], &Log::default());
+    let rig = rig(&the_node(), calls, unreadable());
+
+    let response = follow(&rig, call_id).await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let problem = json_of(response).await;
+    assert_eq!(problem["outcome"]["code"], json!("REJECTED"));
+    assert_eq!(problem["outcome"]["rejectReason"], json!("UNSUPPORTED"));
+    assert_eq!(problem["outcome"]["detailCode"], json!("PATTERN_UNSUPPORTED"));
+    assert_eq!(problem["callId"], json!(call_id.to_string()));
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_id_that_names_no_call_is_not_found_without_asking_the_node() {
     let rig = rig(&the_node(), unused_calls(), unreadable());
 

@@ -851,7 +851,15 @@ impl CallFixture {
 
     /// A call of a channel op that no responder claimed yet, whose stream idles out after `IDLE_TIMEOUT`.
     pub(crate) async fn admitted_stream(settings: CallSettings) -> Self {
-        let fixture = Self::built(settings, ExchangePattern::Channel, streaming_policy).await;
+        Self::admitted_stream_of(ExchangePattern::Channel, settings).await
+    }
+
+    /// A call of an op of the streaming `pattern` that no responder claimed yet.
+    pub(crate) async fn admitted_stream_of(
+        pattern: ExchangePattern,
+        settings: CallSettings,
+    ) -> Self {
+        let fixture = Self::built(settings, pattern, streaming_policy).await;
         fixture.backend.take_calls();
         fixture
     }
