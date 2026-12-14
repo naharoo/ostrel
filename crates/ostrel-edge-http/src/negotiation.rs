@@ -103,9 +103,9 @@ pub fn response_form(
         .ok_or(NegotiationRefused::Accept)
 }
 
-/// Whether a call can be followed as events for a request with this `Accept`: it is missing, or it lists the
-/// event stream, or a wildcard that covers it, with a quality above zero. Unlike a status, which is written in
-/// the form the request is in, a call that is followed has one form.
+/// Whether a call can be followed as events for a request with this `Accept`: it is missing, or the most specific
+/// range that covers the event stream (the type itself, then `text/*`, then `*/*`) has a quality above zero. Unlike
+/// a status, which is written in the form the request is in, a call that is followed has one form.
 pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
     let mut lines = headers.get_all(header::ACCEPT).iter().peekable();
     if lines.peek().is_none() {
@@ -115,12 +115,17 @@ pub fn accepts_event_stream(headers: &HeaderMap) -> bool {
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(','))
         .map(Media::parse)
-        .any(|media| {
-            matches!(
-                media.essence.as_str(),
-                "text/event-stream" | "text/*" | "*/*"
-            ) && media.weight() > 0
+        .filter_map(|media| {
+            let specificity = match media.essence.as_str() {
+                "text/event-stream" => 3,
+                "text/*" => 2,
+                "*/*" => 1,
+                _ => return None,
+            };
+            Some((specificity, media.weight()))
         })
+        .max()
+        .is_some_and(|(_, weight)| weight > 0)
 }
 
 /// A media type with its parameters, as a header lists it.

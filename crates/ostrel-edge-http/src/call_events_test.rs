@@ -359,10 +359,10 @@ async fn an_events_request_that_does_not_accept_an_event_stream_is_told_what_the
         .await;
 
     assert_eq!(refused.status(), StatusCode::NOT_ACCEPTABLE);
-    let outcome = json_of(refused).await["outcome"].clone();
-    assert_eq!(outcome["detailCode"], json!("ACCEPT_UNSUPPORTED"));
+    let problem = json_of(refused).await;
+    assert_eq!(problem["outcome"]["detailCode"], json!("ACCEPT_UNSUPPORTED"));
     assert_eq!(
-        outcome["detail"],
+        problem["detail"],
         json!("the events of a call are served as text/event-stream")
     );
 }

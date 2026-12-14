@@ -25,11 +25,18 @@ const ITEMS_NOT_FORWARDED: &str = "not every item the Responder sent could be fo
 pub struct EventLink {
     writer: SseWriter,
     telling: Option<CallTelling>,
+    /// A branch could not be told: the stream goes on without branches until the call ends, and its final says
+    /// the result cannot be told, with what the call did.
+    branch_untold: bool,
 }
 
 impl EventLink {
     pub fn new(writer: SseWriter, telling: Option<CallTelling>) -> Self {
-        Self { writer, telling }
+        Self {
+            writer,
+            telling,
+            branch_untold: false,
+        }
     }
 
     pub(crate) async fn send_event(&self, event: SseEvent) -> Open {
@@ -52,12 +59,15 @@ impl EventLink {
 
 impl BranchSink for EventLink {
     async fn branch(&mut self, result: BranchResult) -> Open {
+        if self.branch_untold {
+            return Open::Yes;
+        }
         match branch_document(&result, self.telling.as_ref()) {
             Ok(document) => self.send_event(SseEvent::new("branch", &document)).await,
             Err(refused) => {
                 tracing::warn!(group = %result.group, reason = %refused, "a branch cannot be told");
-                self.end_untold(None).await;
-                Open::No
+                self.branch_untold = true;
+                Open::Yes
             }
         }
     }
@@ -79,6 +89,10 @@ impl PartyLink for EventLink {
     }
 
     async fn end_finished(&mut self, finished: Finished) {
+        if self.branch_untold {
+            self.end_untold(Some(&finished.outcome)).await;
+            return;
+        }
         match final_document(&finished, self.telling.as_ref()) {
             Ok(document) => {
                 self.send_event(SseEvent::new("final", &document)).await;

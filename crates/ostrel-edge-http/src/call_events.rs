@@ -23,7 +23,7 @@ use serde_json::json;
 use tracing::Instrument as _;
 
 use crate::call_document::instant;
-use crate::call_resource::{not_acceptable, unknown_call};
+use crate::call_resource::unknown_call;
 use crate::edge::refusal;
 use crate::event_link::EventLink;
 use crate::http_calls::{HttpCalls, TellingOf};
@@ -59,7 +59,11 @@ impl HttpCalls {
         headers: &HeaderMap,
     ) -> Response {
         if !accepts_event_stream(headers) {
-            return not_acceptable();
+            return refusal(
+                RejectReason::Unsupported,
+                ACCEPT_UNSUPPORTED,
+                "the events of a call are served as text/event-stream",
+            );
         }
         let Ok(call_id) = call_id.parse::<CallId>() else {
             return unknown_call();
