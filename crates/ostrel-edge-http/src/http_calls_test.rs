@@ -175,8 +175,9 @@ async fn a_call_that_ended_with_nothing_to_tell_is_answered_with_its_own_status_
         calls.poll = polling(answered(finished(OutcomeCode::ResponderLost, b"")), &log);
         let rig = rig(&node_admitting(admitted_call()), calls, unreadable());
         let headers: Vec<(&str, &str)> = form_header
-            .map(|value| vec![("content-type", value), ("accept", value)])
-            .unwrap_or_default();
+            .into_iter()
+            .flat_map(|value| [("content-type", value), ("accept", value)])
+            .collect();
 
         let response = rig.call(Method::POST, CREATE, &headers, body).await;
 

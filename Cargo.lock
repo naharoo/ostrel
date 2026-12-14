@@ -2374,6 +2374,7 @@ dependencies = [
  "ostrel-sdk",
  "prost",
  "prost-build",
+ "prost-types",
  "protox",
  "reqwest",
  "serde_json",
