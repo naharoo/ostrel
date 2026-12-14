@@ -75,6 +75,8 @@ struct FakeState {
     put_revision_calls: u32,
     next_put_revision: NextPutRevision,
     refuse_next_delete: bool,
+    /// Another node deletes the contract just before the next `delete_contract`.
+    another_node_deletes_before_the_next_delete: bool,
     calls_queries: Vec<(CallFilter, Page)>,
     contracts_calls: u32,
     revision_reads: u32,
@@ -113,6 +115,14 @@ impl FakeBackend {
     /// does.
     pub(crate) fn lose_the_answer_of_the_next_put_revision(&self) {
         self.state.lock().unwrap().next_put_revision = NextPutRevision::AnswerLost;
+    }
+
+    /// Another node deletes the contract just before the next `delete_contract`, so that one finds it gone.
+    pub(crate) fn delete_before_the_next_delete_contract(&self) {
+        self.state
+            .lock()
+            .unwrap()
+            .another_node_deletes_before_the_next_delete = true;
     }
 
     /// The next `delete_contract` fails as `NotExecuted` and deletes nothing.
@@ -343,7 +353,11 @@ impl FakeState {
 
     fn delete(&mut self, package: &ContractPackage, expect_seq: Seq) -> PutRevision {
         let Some(revisions) = self.revisions.remove(package) else {
-            panic!("the fake deletes only stored contracts");
+            let revision = *self
+                .last_numbers
+                .get(package)
+                .expect("the fake deletes only contracts it stored");
+            return PutRevision::Unchanged { revision };
         };
         if expect_seq != self.seq {
             self.revisions.insert(package.clone(), revisions);
@@ -475,6 +489,10 @@ impl Backend for FakeBackend {
             let interleaved = state.interleaved_writes.remove(0);
             let current = state.seq;
             state.put(interleaved, current);
+        }
+        if std::mem::take(&mut state.another_node_deletes_before_the_next_delete) {
+            let current = state.seq;
+            state.delete(package, current);
         }
         Ok(state.delete(package, expect_seq))
     }

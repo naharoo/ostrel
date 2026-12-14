@@ -13,6 +13,8 @@ use crate::latest_revisions::LatestRevisions;
 pub struct ContractDeleted {
     /// The last revision the contract had.
     pub revision: RevisionNumber,
+    /// Whether this deletion removed the revisions; false when another node had deleted the contract by then.
+    pub made: bool,
 }
 
 /// Why a contract was not deleted.
@@ -57,7 +59,10 @@ pub async fn delete_contract(
                 if let Err(error) = revisions.sync(backend).await {
                     tracing::warn!(%error, %package, "the deletion is not yet seen by this node; following the notification");
                 }
-                return Ok(ContractDeleted { revision });
+                return Ok(ContractDeleted {
+                    revision,
+                    made: true,
+                });
             }
             PutRevision::SeqMismatch { current } if rerun => {
                 return Err(DeleteError::Conflict { current });

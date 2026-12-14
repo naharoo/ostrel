@@ -49,7 +49,8 @@ async fn a_contract_none_of_whose_ops_is_in_use_is_deleted_with_all_its_revision
     assert_eq!(
         deleted,
         ContractDeleted {
-            revision: revision(2)
+            revision: revision(2),
+            made: true,
         }
     );
     assert_eq!(backend.stored_revisions(&package()), Vec::new());
