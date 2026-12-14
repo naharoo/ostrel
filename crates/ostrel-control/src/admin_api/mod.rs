@@ -274,6 +274,7 @@ async fn authenticate(
 ) -> Result<Caller, Response> {
     let token = match token {
         Ok(token) => token,
+        Err(_unread) if state.auth.asks_no_token() => BearerToken::new(String::new()),
         Err(detail) => {
             let actor = Actor::unauthenticated(ip);
             audit::record_control_denied(&state.audit, &actor, &detail).await;

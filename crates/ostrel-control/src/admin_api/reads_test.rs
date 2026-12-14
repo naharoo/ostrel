@@ -448,7 +448,7 @@ async fn a_control_port_that_asks_no_token_ignores_the_one_it_is_sent() {
 }
 
 #[tokio::test]
-async fn a_control_port_that_asks_no_token_still_refuses_a_header_that_is_no_bearer_header_as_nothing_at_all() {
+async fn a_control_port_that_asks_no_token_ignores_a_header_that_is_no_bearer_header() {
     let mut request = get("/api/v1/me", None);
     request
         .headers_mut()
