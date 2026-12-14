@@ -1685,3 +1685,11 @@ async fn a_cancel_by_key_reads_the_wall_time_of_the_clock_the_node_gave_it() {
         "at the instant the rule opens the cancel completes the call: {at_the_instant:?}"
     );
 }
+
+#[test]
+fn a_refusal_of_the_op_keeps_the_detail_code_of_its_rejection() {
+    let outcome = KeyCancelRefused::Op(Rejection::UserAuthNotAccepted).outcome();
+
+    assert_eq!(outcome.reject_reason(), RejectReason::Unauthenticated);
+    assert_eq!(outcome.detail_code, "USER_AUTH_NOT_ACCEPTED");
+}

@@ -32,8 +32,12 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, Finished, Polled, Reported, Waiting,
 };
+use ostrel_core::call_use_cases::{
+    AppendEnd, AppendItem, CallUseCases, GrantCredits, LookUpAfterCancel, ReadStream, TellCredits,
+};
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
+use ostrel_core::drain::{Drain, DrainSignal};
 use ostrel_core::responders::{
     AskedHeartbeat, Claimed, InvocationTypes, RegisterError, RegisterRefused, ReportId,
     ResponderInstance, ResponderSessions, Resumed, SessionId, SessionTerms, SessionToken,
@@ -41,11 +45,7 @@ use ostrel_core::responders::{
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::stream_reader::{Batch, Forward};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
-use ostrel_edge_grpc::gateway::drain::{Drain, DrainSignal};
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
-use ostrel_edge_grpc::gateway::use_cases::{
-    AppendEnd, AppendItem, CallUseCases, GrantCredits, LookUpAfterCancel, ReadStream, TellCredits,
-};
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -177,6 +177,7 @@ fn listener() -> ListenerConfig {
         max_concurrent_streams_per_connection: 1_000,
         keepalive: KeepaliveConfig::default(),
         trusted_proxies: Vec::new(),
+        max_message_bytes: ostrel_config::ByteSize::from_mib(32),
         http: None,
     }
 }
@@ -388,7 +389,7 @@ impl Node {
             keepalive_interval: Duration::from_secs(30),
             claim_interval: Duration::from_secs(1),
             stops: ostrel_core::stop_notices::StopNotices::new(),
-            waits: ostrel_edge_grpc::gateway::waits::Waits::on_runtime(),
+            waits: ostrel_core::waits::Waits::on_runtime(),
         })
     }
 }
@@ -1474,5 +1475,150 @@ async fn an_attach_whose_capabilities_name_progress_is_sent_the_report_of_its_ca
 fn nothing_to_look_up_after_a_cancel() -> LookUpAfterCancel {
     Arc::new(|_party, call_id, _listener| {
         Box::pin(async move { Err(CallRefused::NotFound { call_id }) })
+    })
+}
+
+/// The service of `node` on a listener whose largest message is `largest` bytes.
+fn on_a_listener_taking(node: Node, largest: u64) -> Fixture<GatewayService> {
+    let mut service = node.service()?;
+    service.authentication = CallerAuthentication::new(
+        ListenerConfig {
+            max_message_bytes: ostrel_config::ByteSize::from_bytes(largest),
+            ..listener()
+        },
+        caller_auth()?,
+        Arc::new(|| at(NOW)),
+    );
+    Ok(service)
+}
+
+fn a_call_of_a_kilobyte() -> CallHeader {
+    CallHeader {
+        payload: Some(vec![b'x'; 1024]),
+        ..create()
+    }
+}
+
+#[tokio::test]
+async fn a_message_past_the_largest_message_of_the_listener_is_refused() -> Fixture<()> {
+    let token = access_token().await?;
+    let node = Node::default();
+
+    let answer = call(
+        on_a_listener_taking(node, 512)?,
+        "Invoke",
+        &[header(a_call_of_a_kilobyte())],
+        Some(&token),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::OutOfRange);
+    assert!(
+        answer.frames()?.is_empty(),
+        "a refused rpc carries no frame"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_same_message_within_the_largest_message_of_the_listener_is_taken() -> Fixture<()> {
+    let call_id = CallId::generate();
+    let token = access_token().await?;
+    let node = Node {
+        admit: Some(Ok(admitted_call(call_id)?)),
+        poll: Some(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "the response".into(),
+            branches: Vec::new(),
+        })),
+        look_up: None,
+        ..Node::default()
+    };
+
+    let answer = call(
+        on_a_listener_taking(node, 2048)?,
+        "Invoke",
+        &[header(a_call_of_a_kilobyte())],
+        Some(&token),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::Ok);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_the_node_would_send_past_the_largest_message_of_the_listener_is_not_sent()
+-> Fixture<()> {
+    let call_id = CallId::generate();
+    let token = access_token().await?;
+    let node = Node {
+        admit: Some(Ok(admitted_call(call_id)?)),
+        poll: Some(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: vec![b'y'; 1024].into(),
+            branches: Vec::new(),
+        })),
+        look_up: None,
+        ..Node::default()
+    };
+
+    let answer = call(
+        on_a_listener_taking(node, 512)?,
+        "Invoke",
+        &[header(create())],
+        Some(&token),
+    )
+    .await?;
+
+    assert_eq!(answer.code, Code::OutOfRange);
+    assert!(
+        answer.message.ends_with("the limit is: 512 bytes"),
+        "{}",
+        answer.message
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_message_of_exactly_the_largest_message_of_the_listener_is_taken_and_one_byte_more_is_not()
+-> Fixture<()> {
+    let token = access_token().await?;
+    let frame = header(CallHeader {
+        payload: Some(vec![b'x'; 400]),
+        ..create()
+    });
+    let exact = u64::try_from(prost::Message::encoded_len(&frame))?;
+
+    let at_the_limit = call(
+        on_a_listener_taking(answering_ok()?, exact)?,
+        "Invoke",
+        std::slice::from_ref(&frame),
+        Some(&token),
+    )
+    .await?;
+    let past_the_limit = call(
+        on_a_listener_taking(answering_ok()?, exact - 1)?,
+        "Invoke",
+        std::slice::from_ref(&frame),
+        Some(&token),
+    )
+    .await?;
+
+    assert_eq!(at_the_limit.code, Code::Ok);
+    assert_eq!(past_the_limit.code, Code::OutOfRange);
+    Ok(())
+}
+
+fn answering_ok() -> Fixture<Node> {
+    Ok(Node {
+        admit: Some(Ok(admitted_call(CallId::generate())?)),
+        poll: Some(Waiting::Answered(Finished {
+            outcome: ok_outcome(),
+            response: "the response".into(),
+            branches: Vec::new(),
+        })),
+        look_up: None,
+        ..Node::default()
     })
 }

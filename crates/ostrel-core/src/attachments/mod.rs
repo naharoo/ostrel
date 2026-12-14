@@ -192,6 +192,7 @@ impl<'a> Attachments<'a> {
         self.authz
             .authorize_attach(party, call_id, &record)
             .map_err(|not_authorized| refusing(call_id, &not_authorized))?;
+        lookup::ensure_attachable(call_id, &record)?;
         Ok(record)
     }
 

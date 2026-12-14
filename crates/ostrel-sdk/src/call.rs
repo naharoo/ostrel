@@ -8,12 +8,8 @@ use std::time::Duration;
 use ostrel_proto::canonical_descriptor_set::ContentHash;
 use ostrel_proto::identifiers::{GroupName, OpId};
 use ostrel_proto::ostrel::gateway::v1::CallHeader;
+use ostrel_proto::reserved_metadata::is_reserved;
 use uuid::{Builder, Uuid};
-
-/// The names Ostrel keeps for itself, which no caller's metadata may use.
-const RESERVED_NAMES: [&str; 4] = ["authorization", "traceparent", "tracestate", "baggage"];
-/// The prefixes Ostrel and gRPC keep for themselves.
-const RESERVED_PREFIXES: [&str; 2] = ["ostrel-", "grpc-"];
 
 /// One request-response call a caller makes, with the options it tightens. Every value it carries was parsed
 /// when it was set, so nothing is checked again on the way to the wire.
@@ -326,11 +322,7 @@ impl FromStr for MetadataName {
         {
             return Err(MetadataNameError::IllegalCharacter { character });
         }
-        if RESERVED_NAMES.contains(&name)
-            || RESERVED_PREFIXES
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-        {
+        if is_reserved(name) {
             return Err(MetadataNameError::Reserved);
         }
         Ok(Self(name.to_owned()))

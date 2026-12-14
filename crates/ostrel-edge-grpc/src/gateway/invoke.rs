@@ -1,7 +1,7 @@
 //! One `Invoke`: the call its header asks for, admitted and answered with the frames of its stream.
 
-use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller_options::CallOptions;
+use ostrel_core::admission::{AdmissionRequest, PayloadForm};
 use ostrel_core::attachments::Attachment;
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::cancellation::CallRole;
@@ -15,12 +15,12 @@ use tracing::Instrument as _;
 use crate::gateway::GatewayService;
 use crate::gateway::accepted_call::{self, BranchFrames, Client, ProgressFrames, Request};
 use crate::gateway::authentication::AuthenticatedCaller;
-use crate::gateway::caller_stream::{CallerStream, StreamFrame, Takes};
 use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
 };
 use crate::gateway::frames::{accepted, final_outcome};
 use crate::gateway::status::{ProtocolViolation, parse_cancel_reason};
+use ostrel_core::caller_stream::{CallerStream, StreamFrame, Takes};
 
 /// Serves one `Invoke` of a caller the node authenticated: it reads the call header, admits the call and
 /// answers with the frames of its stream. Only a frame the protocol does not allow fails the RPC; every
@@ -174,6 +174,7 @@ fn admission(
         client_token: authenticated.client_token().map(str::to_owned),
         user_token: named(header.on_behalf_of),
         payload: header.payload,
+        payload_form: PayloadForm::Protobuf,
         type_name: named(header.type_name),
         metadata: header.metadata.into_iter().collect(),
         options: CallOptions {

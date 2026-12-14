@@ -5,17 +5,13 @@ mod attach;
 mod caller_stream;
 mod cancel_by_key;
 mod invoke;
-mod stream_forward;
 
 pub mod authentication;
 pub mod call_status;
-pub mod drain;
 pub mod frame_stream;
 pub mod frames;
 pub mod session;
 pub mod status;
-pub mod use_cases;
-pub mod waits;
 
 #[cfg(test)]
 mod handed_waits;
@@ -43,18 +39,14 @@ use tonic::{Request, Response, Status, Streaming};
 use self::accepted_call::{BranchFrames, ProgressFrames};
 use self::authentication::{AuthenticatedCaller, CallerAuthentication};
 use self::call_status::{call_status, cancel_status};
-use self::drain::DrainSignal;
 use self::frame_stream::{FrameStream, single_frame};
 use self::frames::final_outcome;
 use self::session::hello::MetadataSdk;
 use self::session::use_cases::ResponderUseCases;
 use self::status::{ProtocolViolation, parse_call_id, parse_cancel_reason, rejection_status};
-use self::use_cases::CallUseCases;
-use self::waits::Waits;
-
-/// The largest message the Gateway service decodes or encodes, which bounds every payload a caller sends or
-/// reads together with its framing.
-pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
+use ostrel_core::call_use_cases::CallUseCases;
+use ostrel_core::drain::DrainSignal;
+use ostrel_core::waits::Waits;
 
 /// What one gRPC Listener serves the Gateway service with. The composition root binds each use case to
 /// `ostrel-core`, which owns every rule a call passes.
@@ -85,11 +77,15 @@ pub struct GatewayService {
     pub logged_user_attributes: Vec<String>,
 }
 
-/// The Gateway service as a gRPC server, which the composition root serves on the Listener's port.
+/// The Gateway service as a gRPC server, which the composition root serves on the Listener's port. It decodes
+/// and encodes no message past the Listener's `max_message_bytes`, which bounds every payload a caller sends or
+/// reads together with its framing.
 pub fn server(service: GatewayService) -> GatewayServer<GatewayService> {
+    let largest = usize::try_from(service.authentication.listener().max_message_bytes.bytes())
+        .unwrap_or(usize::MAX);
     GatewayServer::new(service)
-        .max_decoding_message_size(MAX_MESSAGE_BYTES)
-        .max_encoding_message_size(MAX_MESSAGE_BYTES)
+        .max_decoding_message_size(largest)
+        .max_encoding_message_size(largest)
 }
 
 /// The capability a caller lists to be sent a frame per branch of a Broadcast.
@@ -319,3 +315,7 @@ async fn refused_call(rejection: Rejection) -> FrameStream<InvokeServerFrame> {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "unary_refusal_test.rs"]
+mod unary_refusal_test;

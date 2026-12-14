@@ -204,6 +204,25 @@ async fn every_refusal_of_the_core_has_the_status_the_spec_gives_it() {
 }
 
 #[tokio::test]
+async fn a_refusal_of_the_op_that_carries_a_detail_code_keeps_it_in_the_status() {
+    let node = FakeNode::new();
+    node.will_cancel_by_key(Err(KeyCancelRefused::Op(Rejection::UserAuthNotAccepted)));
+
+    let refusal = cancel_by_key(&node, by_key(OP, KEY))
+        .await
+        .expect_err("the core refused");
+
+    assert_eq!(refusal.code(), Code::Unauthenticated);
+    assert_eq!(
+        refusal
+            .metadata()
+            .get("ostrel-detail-code")
+            .map(|code| code.to_str().expect("text")),
+        Some("USER_AUTH_NOT_ACCEPTED")
+    );
+}
+
+#[tokio::test]
 async fn a_backend_that_failed_answers_internal_without_its_cause() {
     let node = FakeNode::new();
     node.will_cancel_by_key(Err(KeyCancelRefused::Backend(

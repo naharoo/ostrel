@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ostrel_auth::token_issuers::BearerToken;
+use ostrel_auth::user_auth::{REFUSAL_LOG_INTERVAL, UserAuth};
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::node_clock::{NodeClock, system_time};
@@ -8,7 +10,11 @@ use ostrel_proto::identifiers::Ts;
 
 use ostrel_backend::Sleep;
 
-use super::{steady_clock, wall_clock, warmup_clock};
+use clap::Parser as _;
+
+use crate::node::start::Start;
+
+use super::{refusal_log, steady_clock, wall_clock, warmup_clock};
 
 struct SteppedWall {
     time: Ts,
@@ -154,5 +160,115 @@ async fn the_reading_the_limits_are_decided_on_moves_forward_when_the_host_wall_
     assert_eq!(
         read().duration_since(before).ok(),
         Some(Duration::from_millis(50))
+    );
+}
+
+/// What a subscriber wrote, one entry for each line.
+#[derive(Clone, Default)]
+struct Lines(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Lines {
+    fn all(&self) -> Vec<String> {
+        self.0.lock().map_or_default(|lines| lines.clone())
+    }
+}
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if let Ok(mut lines) = self.0.lock() {
+            lines.push(String::from_utf8_lossy(bytes).trim_end().to_owned());
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Lines {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+async fn refuse(users: &UserAuth) {
+    users
+        .attributes(
+            &BearerToken::new("garbage".to_owned()),
+            std::time::SystemTime::UNIX_EPOCH,
+        )
+        .await
+        .expect_err("a token that is no token is refused");
+}
+
+#[tokio::test]
+async fn the_refusal_of_a_user_token_is_said_once_in_the_interval_of_the_clock_it_is_given() {
+    let lines = Lines::default();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+    let users = UserAuth::verified(None)
+        .logging_refusals_by(refusal_log(Arc::clone(&clock) as Arc<dyn Clock>));
+
+    refuse(&users).await;
+    refuse(&users).await;
+    let said_before_the_interval = lines.all().len();
+    clock
+        .advance(
+            REFUSAL_LOG_INTERVAL
+                .checked_sub(Duration::from_micros(1))
+                .expect("an interval"),
+        )
+        .expect("the clock advances");
+    refuse(&users).await;
+    let said_just_before_the_interval_ends = lines.all().len();
+    clock
+        .advance(Duration::from_micros(1))
+        .expect("the clock advances");
+    refuse(&users).await;
+
+    assert_eq!(said_before_the_interval, 1, "{:?}", lines.all());
+    assert_eq!(said_just_before_the_interval_ends, 1, "{:?}", lines.all());
+    assert_eq!(lines.all().len(), 2, "{:?}", lines.all());
+    assert!(
+        lines.all()[1].contains("refusals_not_said=2"),
+        "{:?}",
+        lines.all()
+    );
+}
+
+#[tokio::test]
+async fn a_serve_start_says_the_refusal_of_a_user_token_in_the_interval_of_the_clock_it_is_given() {
+    let lines = Lines::default();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(lines.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    let clock = Arc::new(ManualClock::new(Ts::UNIX_EPOCH));
+    let cli = crate::cli::Cli::try_parse_from(["ostrel", "--config", "/unused.yaml", "serve"])
+        .expect("the command line parses");
+    let users = Start::Serve { cli: &cli }.user_auth(None, Arc::clone(&clock) as Arc<dyn Clock>);
+
+    refuse(&users).await;
+    refuse(&users).await;
+    clock
+        .advance(REFUSAL_LOG_INTERVAL)
+        .expect("the clock advances");
+    refuse(&users).await;
+
+    assert_eq!(lines.all().len(), 2, "{:?}", lines.all());
+    assert!(
+        lines.all()[1].contains("refusals_not_said=1"),
+        "{:?}",
+        lines.all()
     );
 }

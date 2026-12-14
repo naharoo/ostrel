@@ -1,3 +1,4 @@
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ostrel_config::{CelExpression, ConfigDuration, SigningAlgorithm, TokenIssuer};
@@ -318,4 +319,221 @@ async fn an_unverified_path_with_configured_issuers_gives_the_fixed_mapping_to_a
 #[test]
 fn an_unverified_path_with_configured_issuers_still_warms_nothing() {
     assert_eq!(configured_dev_user_auth().warmup_targets().len(), 0);
+}
+
+// The line that says why a user token was refused is throttled for each kind of refusal.
+
+#[derive(Clone, Default)]
+struct Said(Arc<Mutex<Vec<String>>>);
+
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{}{value:?}", self.0);
+        } else if field.name() == "refusals_not_said" {
+            self.0 = format!("{} [not said: {value:?}]", self.0);
+        } else if field.name() == "issuer" {
+            self.0 = format!("{} [issuer: {value:?}]", self.0);
+        }
+    }
+}
+
+impl tracing::Subscriber for Said {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Fields(String::new());
+        event.record(&mut fields);
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", event.metadata().level(), fields.0));
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// A clock a test moves, in microseconds.
+#[derive(Clone, Default)]
+struct Moved(Arc<std::sync::atomic::AtomicU64>);
+
+impl Moved {
+    fn forward(&self, by: Duration) {
+        self.0.fetch_add(
+            u64::try_from(by.as_micros()).unwrap(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+    }
+
+    fn log(&self) -> RefusalLog {
+        let clock = Arc::clone(&self.0);
+        RefusalLog::new(
+            REFUSAL_LOG_INTERVAL,
+            Arc::new(move || {
+                Duration::from_micros(clock.load(std::sync::atomic::Ordering::SeqCst))
+            }),
+        )
+    }
+}
+
+fn throttled(clock: &Moved) -> UserAuth {
+    UserAuth::verified(Some(trusted())).logging_refusals_by(clock.log())
+}
+
+async fn refuse_forged(auth: &UserAuth) -> IssuedTokenError {
+    let forged = BearerToken::new(unsigned_token(&json!({"alg": "none"}), &claims()));
+    auth.attributes(&forged, at(NOW)).await.unwrap_err()
+}
+
+#[tokio::test]
+async fn a_refusal_is_said_at_once_and_the_ones_that_follow_within_the_interval_are_counted_not_said()
+ {
+    let said = Said::default();
+    let _logging = tracing::subscriber::set_default(said.clone());
+    let clock = Moved::default();
+    let auth = throttled(&clock);
+
+    let first = refuse_forged(&auth).await;
+    clock.forward(Duration::from_secs(1));
+    let second = refuse_forged(&auth).await;
+    clock.forward(Duration::from_micros(8_999_999));
+    let third = refuse_forged(&auth).await;
+
+    assert_eq!(first, second);
+    assert_eq!(second, third);
+    let lines = said.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+}
+
+#[tokio::test]
+async fn the_refusal_that_follows_the_interval_is_said_with_how_many_were_left_unsaid() {
+    let said = Said::default();
+    let _logging = tracing::subscriber::set_default(said.clone());
+    let clock = Moved::default();
+    let auth = throttled(&clock);
+    refuse_forged(&auth).await;
+    refuse_forged(&auth).await;
+    refuse_forged(&auth).await;
+    clock.forward(REFUSAL_LOG_INTERVAL);
+
+    refuse_forged(&auth).await;
+    clock.forward(REFUSAL_LOG_INTERVAL);
+    refuse_forged(&auth).await;
+
+    let lines = said.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].contains("[not said: 0]"), "{lines:?}");
+    assert!(lines[1].contains("[not said: 2]"), "{lines:?}");
+    assert!(lines[2].contains("[not said: 0]"), "{lines:?}");
+}
+
+#[tokio::test]
+async fn a_failure_of_the_issuers_keys_is_said_though_a_refusal_of_another_kind_was_said_just_now()
+{
+    let said = Said::default();
+    let _logging = tracing::subscriber::set_default(said.clone());
+    let clock = Moved::default();
+    let down = FakeFetcher::answering(vec![Err(crate::test_support::not_found())]);
+    let issuers = TokenIssuers::new(
+        vec![(issuer(), down.fetch_key_set())],
+        &CelCompiler::new(CelLimits::try_from(&ostrel_config::CelLimitsConfig::default()).unwrap()),
+        JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
+    )
+    .unwrap();
+    let auth = UserAuth::verified(Some(issuers)).logging_refusals_by(clock.log());
+
+    refuse_forged(&auth).await;
+    let keys_down = auth.attributes(&signed(&claims()), at(NOW)).await;
+
+    assert!(
+        matches!(keys_down, Err(IssuedTokenError::Keys(_))),
+        "{keys_down:?}"
+    );
+    let lines = said.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("INFO "), "{lines:?}");
+    assert!(lines[1].starts_with("WARN "), "{lines:?}");
+}
+
+const OTHER_IDP: &str = "https://other-idp.acme.com";
+
+fn issuers_whose_keys_are_both_down() -> TokenIssuers {
+    let other = TokenIssuer {
+        name: "other-idp".to_owned(),
+        issuer: OTHER_IDP.to_owned(),
+        ..issuer()
+    };
+    let down = || FakeFetcher::answering(vec![Err(crate::test_support::not_found())]);
+    TokenIssuers::new(
+        vec![
+            (issuer(), down().fetch_key_set()),
+            (other, down().fetch_key_set()),
+        ],
+        &CelCompiler::new(CelLimits::try_from(&ostrel_config::CelLimitsConfig::default()).unwrap()),
+        JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_keys_of_one_issuer_being_down_does_not_hide_those_of_another_being_down() {
+    let said = Said::default();
+    let _logging = tracing::subscriber::set_default(said.clone());
+    let clock = Moved::default();
+    let auth = UserAuth::verified(Some(issuers_whose_keys_are_both_down()))
+        .logging_refusals_by(clock.log());
+    let of_issuer = |iss: &str| {
+        signed(
+            &json!({"iss": iss, "sub": "ann", "aud": "ostrel-api", "iat": NOW, "exp": NOW + 600}),
+        )
+    };
+
+    auth.attributes(&of_issuer(IDP), at(NOW)).await.unwrap_err();
+    clock.forward(Duration::from_secs(1));
+    auth.attributes(&of_issuer(OTHER_IDP), at(NOW))
+        .await
+        .unwrap_err();
+    clock.forward(Duration::from_secs(1));
+    auth.attributes(&of_issuer(IDP), at(NOW)).await.unwrap_err();
+
+    let lines = said.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains(&format!("[issuer: {IDP}]")), "{lines:?}");
+    assert!(lines[0].contains("[not said: 0]"), "{lines:?}");
+    assert!(
+        lines[1].contains(&format!("[issuer: {OTHER_IDP}]")),
+        "{lines:?}"
+    );
+    assert!(lines[1].contains("[not said: 0]"), "{lines:?}");
+}
+
+#[tokio::test]
+async fn a_refusal_right_after_the_one_said_for_the_second_interval_is_not_said() {
+    let said = Said::default();
+    let _logging = tracing::subscriber::set_default(said.clone());
+    let clock = Moved::default();
+    let auth = throttled(&clock);
+    refuse_forged(&auth).await;
+    clock.forward(REFUSAL_LOG_INTERVAL);
+    refuse_forged(&auth).await;
+
+    clock.forward(Duration::from_secs(1));
+    refuse_forged(&auth).await;
+
+    let lines = said.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 2, "{lines:?}");
 }

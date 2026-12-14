@@ -10,7 +10,9 @@ use ostrel_backend::{BackendError, Clock, ManualClock};
 use ostrel_config::{ConfigDuration, HousekeepingConfig};
 use ostrel_proto::identifiers::{Branch, CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
-use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{
+    BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, RejectReason,
+};
 
 use super::*;
 use crate::test_support::reported;
@@ -2242,3 +2244,121 @@ async fn an_attachment_that_waits_reads_its_call_again_when_the_clock_reaches_th
 }
 
 const A_MICROSECOND: Duration = Duration::from_micros(1);
+
+const STREAMING_PATTERNS: [ExchangePattern; 3] = [
+    ExchangePattern::RequestStream,
+    ExchangePattern::StreamRequest,
+    ExchangePattern::Channel,
+];
+
+fn not_attachable_outcome(call_id: CallId) -> Outcome {
+    Outcome {
+        code: OutcomeCode::Rejected.into(),
+        executed: Executed::No.into(),
+        reject_reason: RejectReason::Unsupported.into(),
+        detail: "only a call of a request-response op can be attached to".to_owned(),
+        detail_code: "PATTERN_UNSUPPORTED".to_owned(),
+        call_id: call_id.to_string(),
+        ..Outcome::default()
+    }
+}
+
+#[tokio::test]
+async fn a_call_of_a_streaming_op_cannot_be_attached_to_whatever_its_pattern() {
+    for pattern in STREAMING_PATTERNS {
+        let node =
+            Node::of(CallFixture::admitted_stream_of(pattern, CallSettings::default()).await).await;
+
+        let refused = node
+            .attachments()
+            .attach(
+                &calling_client(),
+                node.call_id(),
+                None,
+                None,
+                &listener("internal"),
+            )
+            .await
+            .expect_err("a stream is followed by the party that made it alone");
+
+        assert_eq!(
+            refused,
+            CallRefused::NotAttachable {
+                call_id: node.call_id()
+            },
+            "{pattern:?}"
+        );
+        assert_eq!(
+            refused.outcome(),
+            not_attachable_outcome(node.call_id()),
+            "{pattern:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_of_a_streaming_op_cannot_be_looked_up_whatever_its_pattern() {
+    for pattern in STREAMING_PATTERNS {
+        let node =
+            Node::of(CallFixture::admitted_stream_of(pattern, CallSettings::default()).await).await;
+
+        let refused = node
+            .attachments()
+            .look_up(&calling_client(), node.call_id(), &listener("internal"))
+            .await
+            .expect_err("the status of a stream is not read");
+
+        assert_eq!(
+            refused,
+            CallRefused::NotAttachable {
+                call_id: node.call_id()
+            },
+            "{pattern:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_party_the_attach_rule_refuses_is_not_told_that_a_call_streams() {
+    let node = Node::of(
+        CallFixture::admitted_stream_of(ExchangePattern::RequestStream, CallSettings::default())
+            .await,
+    )
+    .await;
+
+    let refused = node
+        .attachments()
+        .attach(
+            &caller("billing-app", ""),
+            node.call_id(),
+            None,
+            None,
+            &listener("internal"),
+        )
+        .await
+        .expect_err("a party the rules refuse waits on nothing");
+
+    assert_eq!(
+        refused,
+        CallRefused::NotFound {
+            call_id: node.call_id()
+        }
+    );
+}
+
+#[tokio::test]
+async fn the_answer_to_a_cancel_of_a_streaming_call_is_still_given() {
+    let node = Node::of(
+        CallFixture::admitted_stream_of(ExchangePattern::RequestStream, CallSettings::default())
+            .await,
+    )
+    .await;
+
+    let answer = node
+        .attachments()
+        .look_up_after_cancel(&calling_client(), node.call_id(), &listener("internal"))
+        .await
+        .expect("a stream is cancelled by the party that made it, and told how it stands");
+
+    assert!(matches!(answer, CancelAnswer::Status(_)), "{answer:?}");
+}

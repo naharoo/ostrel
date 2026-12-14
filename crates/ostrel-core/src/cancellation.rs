@@ -55,7 +55,10 @@ impl KeyCancelRefused {
                 "permission denied".to_owned(),
             ),
             Self::InvalidKey(error) => rejected(RejectReason::InvalidArgument, error.to_string()),
-            Self::Op(rejection) => rejected(rejection.reason(), rejection.detail()),
+            Self::Op(rejection) => Outcome {
+                detail_code: rejection.detail_code().to_owned(),
+                ..rejected(rejection.reason(), rejection.detail())
+            },
             Self::ScopeUnresolved => rejected(
                 RejectReason::InvalidArgument,
                 "the party's dedup scope could not be resolved".to_owned(),

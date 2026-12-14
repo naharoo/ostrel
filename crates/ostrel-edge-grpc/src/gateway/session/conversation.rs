@@ -28,7 +28,7 @@ use crate::gateway::session::frames::{
 use crate::gateway::session::invocations::invocation;
 use crate::gateway::session::use_cases::Session;
 use crate::gateway::status::{INTERNAL_DETAIL, ProtocolViolation, refused_write};
-use crate::gateway::use_cases::ItemDirection;
+use ostrel_core::call_use_cases::ItemDirection;
 
 /// The reason a stream the Session itself ended is told ended for: the outcome the call ends with.
 const STREAM_INTERRUPTED: &str = "STREAM_INTERRUPTED";
@@ -129,7 +129,7 @@ async fn when_continuing(reg_id: Option<RegId>) -> RegId {
 }
 
 /// The wait of this Session's claim ticks, which the node tells apart from the ticks of every other Session.
-fn claim_ticks(service: &GatewayService, session: &Session) -> crate::gateway::waits::Wait {
+fn claim_ticks(service: &GatewayService, session: &Session) -> ostrel_core::waits::Wait {
     service
         .waits
         .claim

@@ -22,9 +22,10 @@ OSTREL DEV MODE. THIS NODE IS NOT SECURE: DO NOT LET ANYONE ELSE REACH IT.
 - The Backend is in memory and belongs to this process: nothing survives a
   restart, and no second node can share it.
 - Listening on loopback only:
-    listener `dev`  127.0.0.1:7700
-    control         127.0.0.1:7790
-    ops             127.0.0.1:9090
+    listener `dev`       127.0.0.1:7700
+    listener `dev-http`  127.0.0.1:7710
+    control              127.0.0.1:7790
+    ops                  127.0.0.1:9090
 - Config: the built-in dev config.
 ================================================================================
 "
@@ -58,9 +59,10 @@ OSTREL DEV MODE. THIS NODE IS NOT SECURE: DO NOT LET ANYONE ELSE REACH IT.
 - The Backend is in memory and belongs to this process: nothing survives a
   restart, and no second node can share it.
 - Listening on loopback only:
-    listener `dev`  127.0.0.1:7700
-    control         127.0.0.1:7790
-    ops             127.0.0.1:9090
+    listener `dev`       127.0.0.1:7700
+    listener `dev-http`  127.0.0.1:7710
+    control              127.0.0.1:7790
+    ops                  127.0.0.1:9090
 - Config: the file `/etc/ostrel/ostrel.yaml`.
 - Ignored from it, so none of what they protect applies here:
     backend.kind: redis, backend.redis, auth.client
@@ -94,10 +96,11 @@ OSTREL DEV MODE. THIS NODE IS NOT SECURE: DO NOT LET ANYONE ELSE REACH IT.
 - The Backend is in memory and belongs to this process: nothing survives a
   restart, and no second node can share it.
 - Listening on loopback only:
-    listener `dev`     127.0.0.1:7700
-    listener `second`  localhost:7701
-    control            127.0.0.1:7790
-    ops                127.0.0.1:9090
+    listener `dev`       127.0.0.1:7700
+    listener `dev-http`  127.0.0.1:7710
+    listener `second`    localhost:7701
+    control              127.0.0.1:7790
+    ops                  127.0.0.1:9090
 - Config: the built-in dev config.
 ================================================================================
 "

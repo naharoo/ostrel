@@ -136,6 +136,56 @@ fn a_declared_error_is_recorded_as_the_attempts_application_error() {
     );
 }
 
+/// `payload` as a declared error, checked with a response limit of `limit` bytes.
+fn declared_error_under(payload: Vec<u8>, limit: u64) -> AttemptResult {
+    let pool = pool();
+    let response = response_schema(&pool);
+    checked(
+        ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload,
+            retryable: false,
+            message: "no stock left".to_owned(),
+        },
+        &ResultSchema {
+            response: &response,
+            pool: &pool,
+            declared_errors: &[OUT_OF_STOCK.to_owned()],
+            max_response_bytes: ByteSize::from_bytes(limit),
+        },
+    )
+}
+
+#[test]
+fn a_declared_error_whose_payload_is_exactly_the_response_limit_is_recorded() {
+    let payload = encoded(&pool(), OUT_OF_STOCK, "sku", &"s".repeat(30));
+    let limit = payload.len() as u64;
+
+    let result = declared_error_under(payload, limit);
+
+    assert!(
+        matches!(result, AttemptResult::AppError { .. }),
+        "a payload at the limit is recorded, not {result:?}"
+    );
+}
+
+#[test]
+fn a_declared_error_whose_payload_is_one_byte_over_the_response_limit_ends_the_attempt_invalid_response()
+ {
+    let payload = encoded(&pool(), OUT_OF_STOCK, "sku", &"s".repeat(30));
+    let limit = payload.len() as u64 - 1;
+
+    let result = declared_error_under(payload, limit);
+
+    assert_eq!(
+        result,
+        AttemptResult::Failed {
+            detail: "payload is 32 bytes, over the limit of 31 bytes".to_owned(),
+            detail_code: INVALID_RESPONSE.to_owned(),
+        }
+    );
+}
+
 #[test]
 fn a_retryable_declared_error_keeps_the_flag_the_responder_set() {
     let pool = pool();

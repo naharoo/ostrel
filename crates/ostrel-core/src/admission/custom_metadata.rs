@@ -5,6 +5,7 @@ use std::fmt;
 
 use ostrel_config::{ByteSize, MetadataConfig};
 use ostrel_proto::ostrel::internal::v1::CallMetadata;
+use ostrel_proto::reserved_metadata::is_reserved;
 
 /// A metadata entry Ostrel refuses to forward.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,11 +46,6 @@ impl fmt::Display for MetadataViolation {
         }
     }
 }
-
-/// The names Ostrel reserves for itself and never forwards.
-const RESERVED_NAMES: [&str; 4] = ["authorization", "traceparent", "tracestate", "baggage"];
-/// The prefixes Ostrel reserves for itself and never forwards.
-const RESERVED_PREFIXES: [&str; 2] = ["ostrel-", "grpc-"];
 
 /// The metadata of a call, as the responders receive it.
 pub fn validate_metadata(
@@ -99,14 +95,6 @@ pub fn validate_metadata(
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
     })
-}
-
-/// Whether a metadata key is one Ostrel reserves for itself.
-fn is_reserved(key: &str) -> bool {
-    RESERVED_NAMES.contains(&key)
-        || RESERVED_PREFIXES
-            .iter()
-            .any(|prefix| key.starts_with(prefix))
 }
 
 #[cfg(test)]

@@ -20,10 +20,10 @@ use ostrel_backend::{Clock, wait_on};
 use ostrel_config::HostPort;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
-use tokio_rustls::TlsAcceptor;
 use tower::Service as _;
 
 use super::drain::Switch;
+use super::tls::Reloadable;
 
 /// An address a node could not take, which is a start it must abort.
 #[derive(Debug, thiserror::Error)]
@@ -329,11 +329,13 @@ pub(super) struct Transport {
     /// The number of HTTP/2 streams a connection may have open at once.
     max_concurrent_streams: u32,
     /// Absent: the port serves plaintext, as a node behind a mesh or an ingress that terminates TLS does.
-    tls: Option<TlsAcceptor>,
+    tls: Option<Reloadable>,
     /// Absent: the port holds as many connections as it is offered.
     max_connections: Option<u32>,
     /// Absent: a connection may hold its place however long it sends no request.
     first_request_bound: Option<Duration>,
+    /// Absent: an HTTP/1.1 connection may idle between two requests however long it likes.
+    http1_idle_bound: Option<Duration>,
     /// Absent: the port sends no PING.
     keepalive: Option<Keepalive>,
 }
@@ -350,13 +352,17 @@ impl Transport {
     /// The transport of a data Listener, whose connection limit and keepalive its config states.
     pub(super) fn of_listener(
         listener: &ostrel_config::ListenerConfig,
-        tls: Option<TlsAcceptor>,
+        tls: Option<Reloadable>,
     ) -> Self {
         Self {
             max_concurrent_streams: listener.max_concurrent_streams_per_connection,
             tls,
             max_connections: Some(listener.max_connections),
             first_request_bound: Some(FIRST_REQUEST_BOUND),
+            http1_idle_bound: Some(
+                listener.keepalive.interval.as_duration()
+                    + listener.keepalive.timeout.as_duration(),
+            ),
             keepalive: Some(Keepalive {
                 interval: listener.keepalive.interval.as_duration(),
                 timeout: listener.keepalive.timeout.as_duration(),
@@ -374,10 +380,14 @@ impl From<u32> for Transport {
             tls: None,
             max_connections: None,
             first_request_bound: None,
+            http1_idle_bound: None,
             keepalive: None,
         }
     }
 }
+
+/// How often a port that terminates TLS looks at its certificate and key files again.
+pub(super) const TLS_RELOAD_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How long a client has to complete the TLS handshake of a connection that holds one of the places of its port.
 const TLS_HANDSHAKE_BOUND: Duration = Duration::from_secs(10);
@@ -442,22 +452,23 @@ pub(super) async fn serving(
         connections,
         clock,
     };
-    let mut builder = Builder::new(TokioExecutor::new());
-    let mut http2 = builder.http2();
-    let _http2 = http2.max_concurrent_streams(Some(transport.max_concurrent_streams));
-    if let Some(keepalive) = transport.keepalive {
-        let _http2 = http2
-            .timer(ClockTimer::new(clock))
-            .keep_alive_interval(Some(keepalive.interval))
-            .keep_alive_timeout(keepalive.timeout);
-    }
+    let builder = connection_builder(clock, &transport);
     let draining = GracefulShutdown::new();
     let mut stop = std::pin::pin!(stop);
     let mut refusals = RefusalLog::new(clock);
+    let reloading = transport.tls.as_ref().filter(|tls| tls.reloads());
+    let mut reload_due = Box::pin(reload_wait(clock, reloading.is_some()));
     loop {
         let (mut io, peer) = tokio::select! {
             accepted = listener.accept() => accepted,
             () = &mut stop => break,
+            () = &mut reload_due => {
+                if let Some(tls) = reloading {
+                    let _looked = tls.reload();
+                }
+                reload_due = Box::pin(reload_wait(clock, true));
+                continue;
+            }
         };
         if let Some(places) = &places {
             let Ok(place) = Arc::clone(places).try_acquire_owned() else {
@@ -482,7 +493,7 @@ pub(super) async fn serving(
         });
         let watcher = draining.watcher();
         let builder = builder.clone();
-        let acceptor = transport.tls.clone();
+        let acceptor = transport.tls.as_ref().map(Reloadable::acceptor);
         let bound = transport.first_request_bound;
         drop(tokio::spawn(async move {
             let waiting = FirstRequest {
@@ -530,6 +541,36 @@ pub(super) async fn serving(
     }
     drop(listener);
     draining.shutdown().await;
+}
+
+/// The wait for the next look at the TLS files of a port, which never ends for a port that has none.
+async fn reload_wait(clock: &dyn Clock, reloads: bool) {
+    if reloads {
+        wait_on(clock, TLS_RELOAD_INTERVAL).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// How the connections of a port speak HTTP: the streams HTTP/2 allows, the PING that ends a silent peer and
+/// the wait for the next request of an HTTP/1.1 connection, which run on the node's clock.
+fn connection_builder(clock: &'static dyn Clock, transport: &Transport) -> Builder<TokioExecutor> {
+    let mut builder = Builder::new(TokioExecutor::new());
+    let mut http2 = builder.http2();
+    let _http2 = http2.max_concurrent_streams(Some(transport.max_concurrent_streams));
+    if let Some(keepalive) = transport.keepalive {
+        let _http2 = http2
+            .timer(ClockTimer::new(clock))
+            .keep_alive_interval(Some(keepalive.interval))
+            .keep_alive_timeout(keepalive.timeout);
+    }
+    if let Some(bound) = transport.http1_idle_bound {
+        let _http1 = builder
+            .http1()
+            .timer(ClockTimer::new(clock))
+            .header_read_timeout(bound);
+    }
+    builder
 }
 
 /// The bound on the time a connection holds its place without a request.

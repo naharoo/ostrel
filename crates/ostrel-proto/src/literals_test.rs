@@ -264,3 +264,14 @@ fn the_detail_codes_a_node_and_an_sdk_name_are_spelled_once_here() {
         "USER_ATTRIBUTE_NOT_REPRESENTABLE"
     );
 }
+
+#[test]
+fn the_detail_codes_of_the_http_edge_are_spelled_once_here() {
+    assert_eq!(detail_code::PATTERN_UNSUPPORTED, "PATTERN_UNSUPPORTED");
+    assert_eq!(
+        detail_code::CONTENT_TYPE_UNSUPPORTED,
+        "CONTENT_TYPE_UNSUPPORTED"
+    );
+    assert_eq!(detail_code::ACCEPT_UNSUPPORTED, "ACCEPT_UNSUPPORTED");
+    assert_eq!(detail_code::METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED");
+}

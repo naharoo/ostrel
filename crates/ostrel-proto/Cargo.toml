@@ -24,5 +24,9 @@ tonic-prost-build = { workspace = true }
 proptest = { workspace = true }
 protox = { workspace = true }
 
+[package.metadata.cargo-machete]
+# The generated gRPC code names tonic and tonic-prost; no hand-written source does
+ignored = ["tonic", "tonic-prost"]
+
 [lints]
 workspace = true

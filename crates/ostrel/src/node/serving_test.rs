@@ -13,6 +13,7 @@ use tokio::sync::{Notify, oneshot};
 use ostrel_backend::SystemClock;
 
 use super::*;
+use crate::test_support::logging;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -184,6 +185,220 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
         .await
         .expect("serving ends once its last request is answered")
         .expect("serving does not panic");
+}
+
+/// What a request on a kept-alive HTTP/1.1 connection that arrives after the stop was asked meets: a request that
+/// is already on the wire while the one before it is still answered is held open by the slow handler. The first
+/// answer is released once serving has taken the stop, which on this runtime's one thread is after it began its
+/// graceful shutdown, so the order does not depend on which task wakes first.
+#[tokio::test]
+async fn a_request_that_follows_one_in_flight_on_a_connection_when_the_stop_is_asked_never_reaches_the_router()
+ {
+    let (listener, address) = on_loopback().await;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            "/slow",
+            get({
+                let (started, release) = (Arc::clone(&started), Arc::clone(&release));
+                move || async move {
+                    started.notify_one();
+                    release.notified().await;
+                    "first"
+                }
+            }),
+        )
+        .route(
+            "/later",
+            get({
+                let reached = Arc::clone(&reached);
+                move || async move {
+                    let _before = reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    "second"
+                }
+            }),
+        );
+    let (stop, stopped) = oneshot::channel::<()>();
+    let stop_seen = Arc::new(Notify::new());
+    let serving = tokio::spawn(serving(
+        listener,
+        Connections::new(),
+        &SystemClock,
+        router,
+        CONTROL_AND_OPS_STREAM_LIMIT,
+        {
+            let stop_seen = Arc::clone(&stop_seen);
+            async move {
+                let _asked = stopped.await;
+                stop_seen.notify_one();
+            }
+        },
+    ));
+    let mut connection = TcpStream::connect(address).await.expect("the node accepts");
+    connection
+        .write_all(b"GET /slow HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the first request is sent");
+    tokio::time::timeout(PATIENCE, started.notified())
+        .await
+        .expect("the first handler started");
+    connection
+        .write_all(b"GET /later HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the second request is on the wire while the first is in flight");
+
+    let _asked = stop.send(());
+    tokio::time::timeout(PATIENCE, stop_seen.notified())
+        .await
+        .expect("serving saw the stop and began its graceful shutdown");
+    release.notify_one();
+
+    let mut answers = String::new();
+    tokio::time::timeout(PATIENCE, connection.read_to_string(&mut answers))
+        .await
+        .expect("the node ends the connection after the answer in flight")
+        .expect("the answers are read");
+    assert!(
+        answers.starts_with("HTTP/1.1 200 OK") && answers.ends_with("first"),
+        "{answers:?} is the answer in flight"
+    );
+    assert!(
+        answers.to_ascii_lowercase().contains("connection: close"),
+        "{answers:?} says the connection ends with it"
+    );
+    assert_eq!(
+        answers.matches("HTTP/1.1").count(),
+        1,
+        "{answers:?} holds the one answer"
+    );
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends once its connection is gone")
+        .expect("serving does not panic");
+    assert_eq!(
+        reached.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the request of the window reached no handler"
+    );
+}
+
+/// A kept-alive connection with nothing in flight is closed as the stop is asked, so a request sent afterwards
+/// meets a closed connection and no handler.
+#[tokio::test]
+async fn an_idle_kept_alive_connection_is_closed_when_the_stop_is_asked() {
+    let (listener, address) = on_loopback().await;
+    let (stop, serving) = serving_on(listener, &Connections::new(), peer_router());
+    let mut connection = TcpStream::connect(address).await.expect("the node accepts");
+    let answer = requested(&mut connection).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    let _asked = stop.send(());
+
+    let mut rest = Vec::new();
+    let read = tokio::time::timeout(PATIENCE, connection.read_to_end(&mut rest))
+        .await
+        .expect("the node closes the idle connection")
+        .expect("the end is read");
+    assert_eq!(read, 0, "nothing more is sent: {rest:?}");
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends")
+        .expect("serving does not panic");
+}
+
+/// An event stream of two events, the second of which is sent when the application says so.
+struct TwoEvents {
+    sent_first: bool,
+    done: bool,
+    ends: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl hyper::body::Body for TwoEvents {
+    type Data = bytes::Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<bytes::Bytes>, io::Error>>> {
+        if !self.sent_first {
+            self.sent_first = true;
+            return Poll::Ready(Some(Ok(hyper::body::Frame::data("first\n".into()))));
+        }
+        if self.done {
+            return Poll::Ready(None);
+        }
+        match self.ends.as_mut().poll(cx) {
+            Poll::Ready(()) => {
+                self.done = true;
+                Poll::Ready(Some(Ok(hyper::body::Frame::data("last\n".into()))))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+/// A body that outlives the stop is ended by the application and by nothing the port does: the port waits for
+/// it, so a stream that watches no drain signal runs the node's drain to its timeout and is cut there.
+#[tokio::test]
+async fn an_event_stream_the_application_ends_after_the_stop_ends_the_port_without_a_cut() {
+    let (listener, address) = on_loopback().await;
+    let ends = Arc::new(Notify::new());
+    let router = Router::new().route(
+        "/events",
+        get({
+            let ends = Arc::clone(&ends);
+            move || {
+                let ends = Arc::clone(&ends);
+                async move {
+                    axum::body::Body::new(TwoEvents {
+                        sent_first: false,
+                        done: false,
+                        ends: Box::pin(async move { ends.notified().await }),
+                    })
+                }
+            }
+        }),
+    );
+    let connections = Connections::new();
+    let (stop, serving) = serving_on(listener, &connections, router);
+    let mut client = TcpStream::connect(address).await.expect("the node accepts");
+    client
+        .write_all(b"GET /events HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the request is sent");
+    let mut seen = String::new();
+    while !seen.contains("first") {
+        let mut chunk = vec![0_u8; 1024];
+        let read = tokio::time::timeout(PATIENCE, client.read(&mut chunk))
+            .await
+            .expect("the first event arrives")
+            .expect("it is read");
+        seen.push_str(&String::from_utf8_lossy(&chunk[..read]));
+    }
+
+    let _asked = stop.send(());
+    ends.notify_one();
+
+    tokio::time::timeout(PATIENCE, client.read_to_string(&mut seen))
+        .await
+        .expect("the stream ends once the application ends it")
+        .expect("the rest is read");
+    assert!(
+        seen.contains("last"),
+        "{seen:?} is the event sent after the stop was asked"
+    );
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends once its stream is over")
+        .expect("serving does not panic");
+    assert_eq!(connections.open(), 0);
+    assert!(
+        !*connections.shared.cut.borrow(),
+        "the port ended without cutting a connection"
+    );
 }
 
 #[tokio::test]
@@ -1154,47 +1369,6 @@ async fn a_connection_that_is_open_when_the_stop_is_asked_does_not_hold_the_port
     assert_eq!(connections.open(), 0);
 }
 
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self {
-        self.clone()
-    }
-}
-
-impl Logs {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
-    }
-}
-
-fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(logs.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
-    (logs, crate::test_support::set_logger(subscriber))
-}
-
 /// A listener on a socket that is bound and never listens, whose every `accept` fails with `EINVAL`.
 fn failing_to_accept() -> tokio::net::TcpListener {
     let socket = bind_socket("127.0.0.1:0".parse().expect("an address"))
@@ -1388,7 +1562,7 @@ fn transport_with_tls(dir: &std::path::Path, name: &str) -> (Transport, String) 
     let acceptor =
         crate::node::tls::acceptor("listeners[0]", &tls).expect("the test's own material loads");
     let transport = Transport {
-        tls: Some(acceptor),
+        tls: Some(acceptor.into()),
         ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
     };
     (transport, issued.cert_pem)
@@ -1900,6 +2074,65 @@ async fn a_tcp_client_that_never_starts_the_tls_handshake_gives_its_place_back_a
     node.finish().await;
 }
 
+const IDLE_BOUND: Duration = Duration::from_secs(30);
+
+fn idling_at_most(bound: Duration) -> Transport {
+    Transport {
+        http1_idle_bound: Some(bound),
+        ..bounded(None).0
+    }
+}
+
+#[tokio::test]
+async fn an_http1_connection_that_answered_a_request_and_idles_gives_its_place_back_at_the_idle_bound()
+ {
+    let clock = manual();
+    let node = Serving::start(idling_at_most(IDLE_BOUND), clock).await;
+    let mut idle = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut idle).await.starts_with("HTTP/1.1 200"));
+    until_a_keepalive_waits(clock, 1).await;
+
+    frees_the_place_at(clock, &node, IDLE_BOUND).await;
+
+    assert_eq!(ends_without_an_answer(&mut idle).await, Vec::<u8>::new());
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_request_that_arrives_within_the_idle_bound_starts_the_bound_again() {
+    let clock = manual();
+    let node = Serving::start(idling_at_most(IDLE_BOUND), clock).await;
+    let mut working = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
+    until_a_keepalive_waits(clock, 1).await;
+    clock
+        .advance(IDLE_BOUND.checked_sub(A_MICROSECOND).expect("a bound"))
+        .expect("the clock moves");
+    assert!(requested(&mut working).await.starts_with("HTTP/1.1 200"));
+    until_a_keepalive_waits(clock, 1).await;
+
+    frees_the_place_at(clock, &node, IDLE_BOUND).await;
+
+    assert_eq!(ends_without_an_answer(&mut working).await, Vec::<u8>::new());
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_port_with_no_idle_bound_keeps_the_place_of_an_http1_connection_however_far_the_clock_moves()
+ {
+    let clock = manual();
+    let node = Serving::start(bounded(None).0, clock).await;
+    let mut idle = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut idle).await.starts_with("HTTP/1.1 200"));
+
+    clock.advance(IDLE_BOUND * 100).expect("the clock moves");
+
+    assert!(requested(&mut idle).await.starts_with("HTTP/1.1 200"));
+    assert_eq!(node.connections.open(), 1);
+    drop(idle);
+    node.finish().await;
+}
+
 #[tokio::test]
 async fn a_connection_that_sent_a_request_keeps_its_place_however_far_the_clock_moves() {
     let clock = manual();
@@ -1951,4 +2184,288 @@ async fn a_flood_of_refused_connections_is_logged_once_and_then_counted_each_int
     assert!(text.contains("refused=50"), "{text}");
     drop(held);
     node.finish().await;
+}
+
+#[test]
+fn a_data_listener_idles_an_http1_connection_as_long_as_it_waits_on_a_silent_http2_peer() {
+    let listener = ostrel_config::ListenerConfig {
+        name: "public".to_owned(),
+        kind: ostrel_config::ListenerKind::Http,
+        bind: HostPort::all_interfaces(7710),
+        tls: None,
+        expose: vec!["internal".to_owned()],
+        require_client_auth: true,
+        accept_user_auth: true,
+        serve_oauth: None,
+        max_connections: 10_000,
+        max_concurrent_streams_per_connection: 1_000,
+        keepalive: ostrel_config::KeepaliveConfig {
+            interval: ostrel_config::ConfigDuration::from_secs(7),
+            timeout: ostrel_config::ConfigDuration::from_secs(5),
+        },
+        trusted_proxies: Vec::new(),
+        max_message_bytes: ostrel_config::ByteSize::from_mib(32),
+        http: None,
+    };
+
+    let transport = Transport::of_listener(&listener, None);
+
+    assert_eq!(transport.http1_idle_bound, Some(Duration::from_secs(12)));
+}
+
+#[test]
+fn the_control_port_and_the_ops_port_set_no_idle_bound() {
+    assert_eq!(
+        Transport::from(CONTROL_AND_OPS_STREAM_LIMIT).http1_idle_bound,
+        None
+    );
+}
+
+/// The header read timeout of hyper starts when the connection is first read, so the one bound a listener sets for
+/// the idle gap of an HTTP/1.1 connection is also the bound of its first request when it is shorter than
+/// `FIRST_REQUEST_BOUND`.
+#[tokio::test]
+async fn a_first_request_whose_header_is_incomplete_is_ended_at_the_idle_bound_when_that_is_shorter_than_the_first_request_bound()
+ {
+    let clock = manual();
+    let shorter = Duration::from_secs(5);
+    let node = Serving::start(idling_at_most(shorter), clock).await;
+    let mut slow = TcpStream::connect(node.address).await.expect("connects");
+    slow.write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n")
+        .await
+        .expect("a part of the request is sent");
+    until_a_keepalive_waits(clock, 2).await;
+
+    clock
+        .advance(shorter.checked_sub(A_MICROSECOND).expect("a bound"))
+        .expect("the clock moves");
+    assert_eq!(node.connections.open(), 1, "the place is still held");
+    clock.advance(A_MICROSECOND).expect("the clock moves");
+    tokio::time::timeout(PATIENCE, node.connections.none_open())
+        .await
+        .expect("the place is given back when the clock reaches the idle bound");
+
+    assert_eq!(ends_without_an_answer(&mut slow).await, Vec::<u8>::new());
+    node.finish().await;
+}
+
+/// How far the clock of the reload tests moves: the wait of the reload of a port's TLS material.
+const RELOAD: Duration = TLS_RELOAD_INTERVAL;
+
+struct Rotating {
+    tls: ostrel_config::ListenerTls,
+    node: Serving,
+    clock: &'static ostrel_backend::ManualClock,
+    served: String,
+    _dir: tempfile::TempDir,
+}
+
+impl Rotating {
+    async fn start() -> Self {
+        let dir = tempfile::tempdir().expect("a directory");
+        let issued = crate::test_support::issued("ostrel.test");
+        let tls = crate::test_support::listener_tls(dir.path(), &issued);
+        let reloadable =
+            Reloadable::loaded("listeners[0]", &tls).expect("the test's own material loads");
+        let clock = manual();
+        let node = Serving::start(
+            Transport {
+                tls: Some(reloadable),
+                ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
+            },
+            clock,
+        )
+        .await;
+        until_waits(clock, 1).await;
+        Self {
+            tls,
+            node,
+            clock,
+            served: issued.cert_pem,
+            _dir: dir,
+        }
+    }
+
+    /// Replaces the files with the material of a new certificate, and answers what a client trusts that
+    /// trusts it.
+    fn rotate(&self) -> String {
+        let issued = crate::test_support::issued("ostrel.test");
+        std::fs::write(&self.tls.cert_file, &issued.cert_pem).expect("written");
+        std::fs::write(&self.tls.key_file, &issued.key_pem).expect("written");
+        issued.cert_pem
+    }
+
+    /// Moves the clock to the next poll of the material, and returns once the poll has been made and the next
+    /// one is waited for.
+    async fn until_polled(&self) {
+        self.clock.advance(RELOAD).expect("the clock moves");
+        until_waits(self.clock, 1).await;
+    }
+
+    async fn handshake(
+        &self,
+        trusting: &str,
+    ) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+        let tcp = TcpStream::connect(self.node.address)
+            .await
+            .expect("connects");
+        let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
+        tokio::time::timeout(PATIENCE, connector_trusting(trusting).connect(name, tcp))
+            .await
+            .expect("the handshake ends")
+    }
+}
+
+/// Lets the node wait on the clock of the test for `sleepers` waits. Nothing but the waits of the node put a
+/// sleeper on this clock, so the yields only bound a failure that says what never happened.
+async fn until_waits(clock: &ostrel_backend::ManualClock, sleepers: usize) {
+    for _ in 0..100_000 {
+        if clock.sleepers() == sleepers {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!(
+        "the node never waited on its clock: {} waits",
+        clock.sleepers()
+    );
+}
+
+#[tokio::test]
+async fn material_rotated_on_disk_is_served_from_the_poll_after_it_and_not_before() {
+    let rotating = Rotating::start().await;
+    let rotated = rotating.rotate();
+
+    let before = rotating.handshake(&rotated).await;
+    rotating.until_polled().await;
+    let after = rotating.handshake(&rotated).await;
+
+    assert!(
+        before.is_err(),
+        "until the poll the node serves the certificate it started with"
+    );
+    let mut secured = after.expect("the handshake with the new certificate completes");
+    assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
+    drop(secured);
+    rotating.node.finish().await;
+}
+
+#[tokio::test]
+async fn a_connection_open_when_the_material_rotates_lives_on_and_the_next_handshake_gets_the_new_material()
+ {
+    let rotating = Rotating::start().await;
+    let mut open = rotating
+        .handshake(&rotating.served)
+        .await
+        .expect("the handshake with the first certificate completes");
+    assert!(requested(&mut open).await.starts_with("HTTP/1.1 200"));
+    let rotated = rotating.rotate();
+
+    rotating.until_polled().await;
+
+    let answer = requested(&mut open).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let next = rotating.handshake(&rotated).await;
+    assert!(next.is_ok(), "{:?}", next.err());
+    let old = rotating.handshake(&rotating.served).await;
+    assert!(
+        old.is_err(),
+        "a client that trusts only the first certificate no longer completes a handshake"
+    );
+    drop((open, next));
+    rotating.node.finish().await;
+}
+
+#[tokio::test]
+async fn a_handshake_not_begun_when_the_material_rotates_finishes_on_the_material_its_connection_was_accepted_with()
+ {
+    let rotating = Rotating::start().await;
+    let tcp = TcpStream::connect(rotating.node.address)
+        .await
+        .expect("connects");
+    until_open(&rotating.node.connections, 1).await;
+    until_waits(rotating.clock, 2).await;
+    rotating.rotate();
+
+    rotating.clock.advance(RELOAD).expect("the clock moves");
+    until_waits(rotating.clock, 2).await;
+    let name = rustls::pki_types::ServerName::try_from("ostrel.test").expect("a name");
+    let mut secured = tokio::time::timeout(
+        PATIENCE,
+        connector_trusting(&rotating.served).connect(name, tcp),
+    )
+    .await
+    .expect("the handshake ends")
+    .expect("the connection accepted before the poll is served what it was accepted with");
+
+    assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
+    drop(secured);
+    rotating.node.finish().await;
+}
+
+#[tokio::test]
+async fn material_that_cannot_be_loaded_keeps_the_old_material_serving_and_says_so_once() {
+    let rotating = Rotating::start().await;
+    let (logs, _guard) = logging();
+    std::fs::write(&rotating.tls.cert_file, "this is no certificate").expect("written");
+
+    rotating.until_polled().await;
+    rotating.until_polled().await;
+
+    let mut secured = rotating
+        .handshake(&rotating.served)
+        .await
+        .expect("the material the node started with is still served");
+    assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
+    let text = logs.text();
+    assert_eq!(
+        text.matches("could not be reloaded").count(),
+        1,
+        "the same bad material is said once: {text}"
+    );
+    assert!(text.contains("WARN"), "{text}");
+    assert!(text.contains("listeners[0].tls.cert_file"), "{text}");
+    drop(secured);
+    rotating.node.finish().await;
+}
+
+#[tokio::test]
+async fn material_that_was_refused_is_served_once_it_is_fixed() {
+    let rotating = Rotating::start().await;
+    std::fs::write(&rotating.tls.cert_file, "this is no certificate").expect("written");
+    rotating.until_polled().await;
+
+    let fixed = rotating.rotate();
+    rotating.until_polled().await;
+
+    let secured = rotating.handshake(&fixed).await;
+    assert!(secured.is_ok(), "{:?}", secured.err());
+    drop(secured);
+    rotating.node.finish().await;
+}
+
+#[test]
+fn a_listener_of_either_kind_that_sets_tls_reloads_it() {
+    let dir = tempfile::tempdir().expect("a directory");
+    for kind in [
+        ostrel_config::ListenerKind::Grpc,
+        ostrel_config::ListenerKind::Http,
+    ] {
+        let issued = crate::test_support::issued("ostrel.test");
+        let own = dir.path().join(format!("{kind:?}"));
+        std::fs::create_dir(&own).expect("a directory");
+        let tls = crate::test_support::listener_tls(&own, &issued);
+        let mut listener = crate::dev::settings::DevSettings::built_in()
+            .config
+            .listeners
+            .remove(0);
+        listener.kind = kind;
+        listener.tls = Some(tls.clone());
+        let reloadable =
+            Reloadable::loaded("listeners[0]", &tls).expect("the test's own material loads");
+
+        let transport = Transport::of_listener(&listener, Some(reloadable));
+
+        assert!(transport.tls.is_some_and(|tls| tls.reloads()), "{kind:?}");
+    }
 }

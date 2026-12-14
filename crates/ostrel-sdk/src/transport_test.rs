@@ -1556,3 +1556,234 @@ mod on_a_time_source {
         drop(silent);
     }
 }
+
+/// A certificate for the loopback address a gateway of a test is reached at, and its key.
+struct Identity {
+    cert_pem: String,
+    key_pem: String,
+}
+
+fn identity_of_loopback() -> Identity {
+    let issued = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()])
+        .expect("a certificate for the test's own gateway");
+    Identity {
+        cert_pem: issued.cert.pem(),
+        key_pem: issued.signing_key.serialize_pem(),
+    }
+}
+
+/// A node that serves the Gateway service over TLS with `identity`.
+async fn served_over_tls(node: FakeNode, identity: &Identity) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the test's own port");
+    let address = listener.local_addr().expect("the test's own address");
+    let tls = tonic::transport::ServerTlsConfig::new().identity(
+        tonic::transport::Identity::from_pem(&identity.cert_pem, &identity.key_pem),
+    );
+    tokio::spawn(async move {
+        let _served = Server::builder()
+            .tls_config(tls)
+            .expect("the test's own material")
+            .add_service(GatewayServer::new(node))
+            .serve_with_incoming(TcpIncoming::from(listener))
+            .await;
+    });
+    address
+}
+
+async fn status_read(rpcs: &GatewayRpcs) -> Result<CallStatus, Status> {
+    (rpcs.call_status)(
+        GetCallRequest {
+            call_id: CALL.to_owned(),
+            include_result: false,
+            on_behalf_of: String::new(),
+        },
+        token(),
+    )
+    .await
+}
+
+/// A connection over TLS to a gateway, whose authority file the test writes and whose time it moves.
+async fn tls_connection(
+    address: SocketAddr,
+    authority: &Path,
+) -> (GatewayRpcs, crate::manual_time::ManualTime) {
+    let endpoint: Endpoint = format!("https://{address}")
+        .parse()
+        .expect("the test's own endpoint");
+    let manual = crate::manual_time::ManualTime::new();
+    let rpcs = Connection::to(&endpoint, Some(authority))
+        .await
+        .expect("a lazy connection needs no node yet")
+        .rpcs(&manual.time());
+    manual.until_asleep(waits::AUTHORITY_RELOAD, 1).await;
+    (rpcs, manual)
+}
+
+async fn polled(manual: &crate::manual_time::ManualTime) {
+    manual.advance(AUTHORITY_RELOAD_INTERVAL);
+    manual
+        .until_due(
+            waits::AUTHORITY_RELOAD,
+            &[manual.moment() + AUTHORITY_RELOAD_INTERVAL],
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_gateway_the_authority_of_the_start_does_not_sign_is_trusted_once_the_file_names_its_authority_and_the_poll_has_come()
+ {
+    let gateway = identity_of_loopback();
+    let (node, _detaches) = FakeNode::new();
+    let address = served_over_tls(node, &gateway).await;
+    let authority = written("authority.pem", self_signed().as_bytes());
+    let (rpcs, manual) = tls_connection(address, &authority).await;
+    let before = status_read(&rpcs).await;
+
+    std::fs::write(&authority, &gateway.cert_pem).expect("the authority is rotated");
+    let not_yet = status_read(&rpcs).await;
+    polled(&manual).await;
+    let after = status_read(&rpcs).await;
+
+    assert_eq!(
+        before.err().map(|status| status.code()),
+        Some(tonic::Code::Unavailable)
+    );
+    assert_eq!(
+        not_yet.err().map(|status| status.code()),
+        Some(tonic::Code::Unavailable),
+        "until the poll the channel trusts the authority it started with"
+    );
+    assert_eq!(
+        after.expect("the gateway is trusted now").payload,
+        b"the response".to_vec()
+    );
+}
+
+#[tokio::test]
+async fn an_authority_file_that_cannot_be_used_keeps_the_authority_in_use_and_says_so_once() {
+    let gateway = identity_of_loopback();
+    let (node, _detaches) = FakeNode::new();
+    let address = served_over_tls(node, &gateway).await;
+    let authority = written("authority.pem", gateway.cert_pem.as_bytes());
+    let (rpcs, manual) = tls_connection(address, &authority).await;
+    assert!(status_read(&rpcs).await.is_ok());
+    let (logs, _guard) = crate::responder::test_support::captured();
+
+    std::fs::write(&authority, "this is no certificate").expect("the authority is damaged");
+    polled(&manual).await;
+    polled(&manual).await;
+
+    assert!(
+        status_read(&rpcs).await.is_ok(),
+        "the authority the channel started with still verifies the gateway"
+    );
+    let text = logs.text();
+    assert_eq!(
+        text.matches("could not be reloaded").count(),
+        1,
+        "the same bad file is said once: {text}"
+    );
+    assert!(text.contains("WARN"), "{text}");
+}
+
+#[tokio::test]
+async fn an_authority_file_that_vanished_keeps_the_authority_in_use() {
+    let gateway = identity_of_loopback();
+    let (node, _detaches) = FakeNode::new();
+    let address = served_over_tls(node, &gateway).await;
+    let authority = written("authority.pem", gateway.cert_pem.as_bytes());
+    let (rpcs, manual) = tls_connection(address, &authority).await;
+    let (logs, _guard) = crate::responder::test_support::captured();
+
+    std::fs::remove_file(&authority).expect("the authority is removed");
+    polled(&manual).await;
+
+    assert!(status_read(&rpcs).await.is_ok());
+    assert!(
+        logs.text().contains("could not be reloaded"),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test]
+async fn an_authority_file_that_did_not_change_is_never_swapped_for_a_new_channel() {
+    let gateway = identity_of_loopback();
+    let (node, _detaches) = FakeNode::new();
+    let address = served_over_tls(node, &gateway).await;
+    let authority = written("authority.pem", gateway.cert_pem.as_bytes());
+    let endpoint: Endpoint = format!("https://{address}")
+        .parse()
+        .expect("the test's own endpoint");
+    let manual = crate::manual_time::ManualTime::new();
+    let connection = Connection::to(&endpoint, Some(&authority))
+        .await
+        .expect("a lazy connection needs no node yet");
+    let current = Arc::clone(&connection.current);
+    let _rpcs = connection.rpcs(&manual.time());
+    manual.until_asleep(waits::AUTHORITY_RELOAD, 1).await;
+    let swaps = || current.swaps.load(Ordering::SeqCst);
+
+    std::fs::write(&authority, gateway.cert_pem.as_bytes()).expect("the file is written again");
+    polled(&manual).await;
+    manual.until_asleep(waits::AUTHORITY_RELOAD, 1).await;
+    polled(&manual).await;
+    manual.until_asleep(waits::AUTHORITY_RELOAD, 1).await;
+    let unchanged = swaps();
+    std::fs::write(&authority, self_signed().as_bytes()).expect("the authority is rotated");
+    polled(&manual).await;
+    manual.until_asleep(waits::AUTHORITY_RELOAD, 1).await;
+
+    assert_eq!(
+        unchanged, 0,
+        "a file with the contents in use swaps nothing"
+    );
+    assert_eq!(swaps(), 1, "a file with other contents swaps once");
+}
+
+#[tokio::test]
+async fn an_authority_file_that_holds_no_certificate_is_refused_at_the_start() {
+    let endpoint: Endpoint = "https://ostrel.ostrel.svc:7700"
+        .parse()
+        .expect("the test's own endpoint");
+    let authority = written(
+        "ostrel-sdk-no-certificate-authority.pem",
+        b"this is no certificate",
+    );
+
+    let refused = Connection::to(&endpoint, Some(&authority))
+        .await
+        .expect_err("a file with no certificate verifies nothing");
+
+    assert!(
+        matches!(&refused, ConnectError::AuthorityUnusable { path } if *path == authority),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the certificate authority in `{}` cannot verify a gateway",
+            authority.display()
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_plaintext_connection_and_one_with_the_system_roots_poll_nothing() {
+    let manual = crate::manual_time::ManualTime::new();
+    let plain: Endpoint = "http://127.0.0.1:1".parse().expect("an endpoint");
+    let rooted: Endpoint = "https://127.0.0.1:1".parse().expect("an endpoint");
+
+    let _plain = Connection::to(&plain, None)
+        .await
+        .expect("connects lazily")
+        .rpcs(&manual.time());
+    let _rooted = Connection::to(&rooted, None)
+        .await
+        .expect("connects lazily")
+        .rpcs(&manual.time());
+
+    assert_eq!(manual.asleep(waits::AUTHORITY_RELOAD), 0);
+}

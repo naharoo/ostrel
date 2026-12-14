@@ -18,7 +18,7 @@ use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, TraceContext};
 use super::*;
 use crate::admission::caller::CallerAuth;
 use crate::admission::caller_options::CallOptions;
-use crate::admission::{AdmissionPipeline, AdmissionRequest};
+use crate::admission::{AdmissionPipeline, AdmissionRequest, PayloadForm};
 use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall, TransitionReply};
@@ -88,6 +88,7 @@ async fn queued_in(op: &str, group_name: &str) -> Fixture {
         )),
         user_token: None,
         payload: Some(create_order_payload(2)),
+        payload_form: PayloadForm::Protobuf,
         type_name: None,
         metadata: BTreeMap::new(),
         options: CallOptions::default(),

@@ -48,6 +48,7 @@ demo:
     cargo run --package ostrel-e2e --example m2_demo --locked
     cargo run --package ostrel-e2e --example m3_demo --locked
     cargo run --package ostrel-e2e --example m4_demo --locked
+    cargo run --package ostrel-e2e --example m5_demo --locked
 
 # API docs, rustdoc warnings denied
 doc:
@@ -69,8 +70,13 @@ bench *args:
     cargo build --release --locked --package ostrel-e2e --bin ostrel-e2e-responder
     cargo run --release --locked --package ostrel-bench -- {{args}}
 
+# Dependencies a crate declares and never uses; installs the pinned tool when the machine lacks it
+machete:
+    command -v cargo-machete >/dev/null || cargo binstall -y cargo-machete@0.10.1 || cargo install cargo-machete --locked --version 0.10.1
+    cargo machete
+
 # The done-gate: everything a change must pass
-ready: fmt-check lint arch test doc deny
+ready: fmt-check lint arch test doc deny machete
 
 # Everything CI runs
 ci: ready e2e demo

@@ -77,6 +77,10 @@ pub enum ViolationKind {
     NotPositive,
     #[error("must be at most {limit}")]
     TooLarge { limit: u64 },
+    #[error(
+        "must be at least {least} bytes, the larger of `caps.max_request_bytes` and `caps.max_response_bytes` and the framing of a message"
+    )]
+    TooSmallForCaps { least: u64 },
     #[error("must be between 0 and 1")]
     NotARatio,
     #[error("must be lowercase")]

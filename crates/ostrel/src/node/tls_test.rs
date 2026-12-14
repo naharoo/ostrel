@@ -279,3 +279,184 @@ fn every_listener_whose_material_cannot_be_used_is_reported_at_once_in_the_order
         ]))
     );
 }
+
+fn loaded_from(dir: &Path, name: &str) -> (Reloadable, ListenerTls) {
+    let tls = tls_in(dir, name);
+    (
+        Reloadable::loaded(KEY, &tls).expect("the material loads"),
+        tls,
+    )
+}
+
+fn rotated_to(tls: &ListenerTls, name: &str) {
+    let material = issued(name);
+    std::fs::write(&tls.cert_file, &material.cert_pem).expect("the test writes its own file");
+    std::fs::write(&tls.key_file, &material.key_pem).expect("the test writes its own file");
+}
+
+#[test]
+fn material_that_did_not_change_is_not_swapped() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, _tls) = loaded_from(dir.path(), "a.test");
+
+    assert_eq!(reloadable.reload(), Reload::Unchanged);
+}
+
+#[test]
+fn material_that_changed_and_loads_replaces_the_acceptor() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, tls) = loaded_from(dir.path(), "a.test");
+    rotated_to(&tls, "a.test");
+
+    assert_eq!(reloadable.reload(), Reload::Replaced);
+    assert_eq!(
+        reloadable.reload(),
+        Reload::Unchanged,
+        "the new material is the one held now"
+    );
+}
+
+#[test]
+fn a_certificate_that_is_no_certificate_keeps_the_acceptor_and_says_which_file_is_at_fault() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, tls) = loaded_from(dir.path(), "a.test");
+    std::fs::write(&tls.cert_file, "this is no certificate").expect("written");
+
+    assert_eq!(
+        reloadable.reload(),
+        Reload::Kept(TlsUnusable::NoCertificate {
+            key: "listeners[2].tls.cert_file".to_owned(),
+            path: tls.cert_file,
+        })
+    );
+}
+
+#[test]
+fn a_key_that_does_not_belong_to_the_new_certificate_keeps_the_acceptor() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, tls) = loaded_from(dir.path(), "a.test");
+    std::fs::write(&tls.cert_file, issued("b.test").cert_pem).expect("written");
+
+    assert_eq!(
+        reloadable.reload(),
+        Reload::Kept(TlsUnusable::KeyMismatch {
+            key: "listeners[2].tls.key_file".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_file_that_vanished_keeps_the_acceptor_and_comes_back_as_the_same_material_unchanged() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, tls) = loaded_from(dir.path(), "a.test");
+    let kept = std::fs::read_to_string(&tls.key_file).expect("the key");
+    std::fs::remove_file(&tls.key_file).expect("the key is removed");
+
+    assert_eq!(
+        reloadable.reload(),
+        Reload::Kept(TlsUnusable::Unreadable {
+            key: "listeners[2].tls.key_file".to_owned(),
+            path: tls.key_file.clone(),
+            kind: io::ErrorKind::NotFound,
+        })
+    );
+    std::fs::write(&tls.key_file, kept).expect("written");
+    assert_eq!(reloadable.reload(), Reload::Unchanged);
+}
+
+#[test]
+fn material_that_was_refused_loads_once_it_is_fixed() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, tls) = loaded_from(dir.path(), "a.test");
+    std::fs::write(&tls.cert_file, "this is no certificate").expect("written");
+    assert!(matches!(reloadable.reload(), Reload::Kept(_)));
+
+    rotated_to(&tls, "a.test");
+
+    assert_eq!(reloadable.reload(), Reload::Replaced);
+}
+
+#[test]
+fn an_acceptor_made_from_no_files_never_reloads() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let tls = tls_in(dir.path(), "a.test");
+    let fixed = Reloadable::from(acceptor(KEY, &tls).expect("the material loads"));
+    rotated_to(&tls, "b.test");
+
+    assert_eq!(fixed.reload(), Reload::Unchanged);
+}
+
+#[test]
+fn a_refusal_is_logged_once_for_the_same_bad_material_and_again_for_other() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, tls) = loaded_from(dir.path(), "a.test");
+    let (logs, _guard) = crate::test_support::logging();
+
+    std::fs::write(&tls.cert_file, "this is no certificate").expect("written");
+    let _first = reloadable.reload();
+    let _second = reloadable.reload();
+    let once = logs.text().matches("could not be reloaded").count();
+    std::fs::write(&tls.cert_file, "no certificate either").expect("written");
+    let _third = reloadable.reload();
+
+    assert_eq!(once, 1, "{}", logs.text());
+    assert_eq!(
+        logs.text().matches("could not be reloaded").count(),
+        2,
+        "{}",
+        logs.text()
+    );
+    assert!(logs.text().contains("WARN"), "{}", logs.text());
+    assert!(
+        logs.text().contains("listeners[2].tls.cert_file"),
+        "{}",
+        logs.text()
+    );
+}
+
+#[test]
+fn a_file_that_stays_unreadable_is_said_once_however_many_looks_find_it_so() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, tls) = loaded_from(dir.path(), "a.test");
+    let (logs, _guard) = crate::test_support::logging();
+    std::fs::remove_file(&tls.key_file).expect("the key is removed");
+
+    let _first = reloadable.reload();
+    let _second = reloadable.reload();
+    let _third = reloadable.reload();
+
+    assert_eq!(
+        logs.text().matches("could not be reloaded").count(),
+        1,
+        "{}",
+        logs.text()
+    );
+}
+
+#[test]
+fn a_fault_that_comes_back_after_another_is_said_again_though_its_material_was_seen_before() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, tls) = loaded_from(dir.path(), "a.test");
+    let key = std::fs::read(&tls.key_file).expect("the key is read");
+    std::fs::write(&tls.cert_file, "this is no certificate").expect("written");
+    let first = reloadable.reload();
+    std::fs::remove_file(&tls.key_file).expect("the key is removed");
+    let unreadable = reloadable.reload();
+    let (logs, _guard) = crate::test_support::logging();
+    std::fs::write(&tls.key_file, key).expect("the key comes back");
+
+    let returned = reloadable.reload();
+
+    assert!(matches!(first, Reload::Kept(_)), "{first:?}");
+    assert!(matches!(unreadable, Reload::Kept(_)), "{unreadable:?}");
+    assert!(
+        matches!(&returned, Reload::Kept(problem) if problem.to_string().contains("a.test")),
+        "{returned:?}"
+    );
+    assert_eq!(
+        logs.text().matches("could not be reloaded").count(),
+        1,
+        "the certificate that is no certificate is the fault again: {}",
+        logs.text()
+    );
+}

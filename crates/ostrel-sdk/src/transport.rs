@@ -4,7 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     AttachClientFrame, AttachHeader, CancelRequest, Detach, GetCallRequest, InvokeClientFrame,
     SessionClientFrame, attach_client_frame, invoke_client_frame,
 };
+use rustls::pki_types::pem::PemObject as _;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, channel, unbounded_channel};
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig};
@@ -62,10 +63,81 @@ pub enum ConnectError {
 
 /// One connection pool to a gateway listener. It connects when the first rpc needs it and reconnects by
 /// itself, so a caller whose node went away reaches the next one the listener's address resolves to.
+///
+/// Where the endpoint is verified against a named authority, the file of that authority is read again every
+/// [`AUTHORITY_RELOAD_INTERVAL`] on the client's time: the rpcs that start after a change are made over a
+/// channel that trusts the new authority, and a file that cannot be used leaves the authority in use.
 #[derive(Debug)]
 pub(crate) struct Connection {
+    current: Arc<Current>,
+    authority: Option<PathBuf>,
+}
+
+/// The channel the rpcs of a connection start on, which a reload of the authority replaces. The lock is held
+/// only to clone a channel.
+#[derive(Debug)]
+struct Current {
+    parts: RwLock<Parts>,
+    /// What the authority file held when the channel in use was made.
+    loaded: Mutex<Vec<u8>>,
+    /// How many times a reload replaced the channel.
+    #[cfg(test)]
+    swaps: std::sync::atomic::AtomicUsize,
+}
+
+#[derive(Debug, Clone)]
+struct Parts {
     shared: Channel,
     endpoint: tonic::transport::Endpoint,
+}
+
+/// How often a client that verifies its gateway against a named authority reads the file of that authority
+/// again.
+pub(crate) const AUTHORITY_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
+
+impl Current {
+    fn parts(&self) -> Parts {
+        self.parts
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn channel(&self) -> Channel {
+        self.parts().shared
+    }
+
+    /// Reads the authority file again and, if it holds something new that can be used, makes the rpcs that
+    /// start from now on over a channel that trusts it. Whether the file was refused is for the caller to say
+    /// once: it answers the reason.
+    async fn reload(&self, authority: &Path) -> Result<(), String> {
+        let pem = read_authority(authority)
+            .await
+            .map_err(|error| error.to_string())?;
+        if *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) == pem {
+            return Ok(());
+        }
+        let endpoint = self
+            .parts()
+            .endpoint
+            .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(&pem)))
+            .map_err(|error| {
+                format!(
+                    "the certificate authority in `{}` cannot verify a gateway: {error}",
+                    authority.display()
+                )
+            })?;
+        let replacement = Parts {
+            shared: endpoint.connect_lazy(),
+            endpoint,
+        };
+        *self.parts.write().unwrap_or_else(PoisonError::into_inner) = replacement;
+        *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) = pem;
+        #[cfg(test)]
+        self.swaps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        tracing::info!(authority = %authority.display(), "the certificate authority of the gateway channel was reloaded");
+        Ok(())
+    }
 }
 
 impl Connection {
@@ -80,37 +152,78 @@ impl Connection {
         };
         let mut channel = tonic::transport::Endpoint::from_shared(endpoint.as_str().to_owned())
             .map_err(|_no_endpoint| unusable())?;
+        let mut loaded = Vec::new();
+        let mut named = None;
         if endpoint.is_tls() {
-            channel = channel
-                .tls_config(tls(authority).await?)
-                .map_err(|_no_tls| unusable())?;
+            let (config, pem) = tls(authority).await?;
+            channel = channel.tls_config(config).map_err(|_no_tls| unusable())?;
+            if let Some(pem) = pem {
+                loaded = pem;
+                named = authority.map(Path::to_path_buf);
+            }
         }
         Ok(Self {
-            shared: channel.connect_lazy(),
-            endpoint: channel,
+            current: Arc::new(Current {
+                parts: RwLock::new(Parts {
+                    shared: channel.connect_lazy(),
+                    endpoint: channel,
+                }),
+                loaded: Mutex::new(loaded),
+                #[cfg(test)]
+                swaps: std::sync::atomic::AtomicUsize::new(0),
+            }),
+            authority: named,
         })
+    }
+
+    /// Reads the authority again every [`AUTHORITY_RELOAD_INTERVAL`] for as long as the rpcs live.
+    fn reload_authority(&self, time: &Time) {
+        let Some(authority) = self.authority.clone() else {
+            return;
+        };
+        let current = Arc::downgrade(&self.current);
+        let time = time.clone();
+        drop(tokio::spawn(async move {
+            let mut refused = None;
+            loop {
+                time.sleep(waits::AUTHORITY_RELOAD, AUTHORITY_RELOAD_INTERVAL)
+                    .await;
+                let Some(current) = current.upgrade() else {
+                    return;
+                };
+                match current.reload(&authority).await {
+                    Ok(()) => refused = None,
+                    Err(reason) => {
+                        if refused.as_ref() != Some(&reason) {
+                            tracing::warn!(%reason, "the certificate authority of the gateway channel could not be reloaded; the one in use stays");
+                            refused = Some(reason);
+                        }
+                    }
+                }
+            }
+        }));
     }
 
     /// The rpcs of the Gateway service over this connection. Each carries the caller's access token, the sdk
     /// it comes from and the optional features it uses, which a gateway listener asks of every rpc.
     pub(crate) fn rpcs(self, time: &Time) -> GatewayRpcs {
+        self.reload_authority(time);
         let (invoke_time, attach_time) = (time.clone(), time.clone());
-        let invoking = self.shared.clone();
-        let attaching = self.shared.clone();
-        let streaming = self.shared.clone();
-        let cancelling = self.shared.clone();
-        let sessioning = self.shared.clone();
-        let reading = self.shared;
-        let endpoint = self.endpoint;
+        let invoking = Arc::clone(&self.current);
+        let attaching = Arc::clone(&self.current);
+        let streaming = Arc::clone(&self.current);
+        let cancelling = Arc::clone(&self.current);
+        let sessioning = Arc::clone(&self.current);
+        let reading = self.current;
         GatewayRpcs {
             invoke: Arc::new(move |header, token, following, link| {
                 let time = invoke_time.clone();
-                let shared = invoking.clone();
-                let endpoint = endpoint.clone();
+                let current = Arc::clone(&invoking);
                 Box::pin(async move {
+                    let parts = current.parts();
                     let mut client = GatewayClient::new(match link {
-                        Link::Shared => shared,
-                        Link::Fresh => endpoint.connect_lazy(),
+                        Link::Shared => parts.shared,
+                        Link::Fresh => parts.endpoint.connect_lazy(),
                     });
                     let (detach, signals) = channel(DETACHES);
                     let frames = ClientFrames::new(
@@ -131,7 +244,7 @@ impl Connection {
             stream: streaming_rpc(streaming),
             attach: Arc::new(move |header: AttachHeader, token, following| {
                 let time = attach_time.clone();
-                let mut client = GatewayClient::new(attaching.clone());
+                let mut client = GatewayClient::new(attaching.channel());
                 Box::pin(async move {
                     let (detach, signals) = channel(DETACHES);
                     let frames = ClientFrames::new(
@@ -150,7 +263,7 @@ impl Connection {
                 })
             }),
             cancel: Arc::new(move |request: CancelRequest, token| {
-                let mut client = GatewayClient::new(cancelling.clone());
+                let mut client = GatewayClient::new(cancelling.channel());
                 Box::pin(async move {
                     let answer = client
                         .cancel(identified(request, &token, CAPABILITIES)?)
@@ -162,7 +275,7 @@ impl Connection {
                 })
             }),
             call_status: Arc::new(move |request: GetCallRequest, token| {
-                let mut client = GatewayClient::new(reading.clone());
+                let mut client = GatewayClient::new(reading.channel());
                 Box::pin(async move {
                     let answer = client
                         .get_call(identified(request, &token, CAPABILITIES)?)
@@ -171,7 +284,7 @@ impl Connection {
                 })
             }),
             session: Arc::new(move |hello, token| {
-                let mut client = GatewayClient::new(sessioning.clone());
+                let mut client = GatewayClient::new(sessioning.channel());
                 Box::pin(async move {
                     let (outgoing, frames) = channel(SESSION_FRAMES);
                     let capabilities = RESPONDER_CAPABILITIES.join(",");
@@ -192,10 +305,10 @@ impl Connection {
     }
 }
 
-/// The rpc that opens the `Invoke` stream of a streaming call, over `channel`.
-fn streaming_rpc(channel: Channel) -> Streaming {
+/// The rpc that opens the `Invoke` stream of a streaming call, over the channel in use when it starts.
+fn streaming_rpc(current: Arc<Current>) -> Streaming {
     Arc::new(move |header, token| {
-        let mut client = GatewayClient::new(channel.clone());
+        let mut client = GatewayClient::new(current.channel());
         Box::pin(async move {
             let (up, frames) = unbounded_channel();
             let request = UpFrames {
@@ -229,23 +342,35 @@ fn attach_frame(frame: attach_client_frame::Frame) -> AttachClientFrame {
     AttachClientFrame { frame: Some(frame) }
 }
 
-/// The roots a TLS gateway's certificate is verified against.
-async fn tls(authority: Option<&Path>) -> Result<ClientTlsConfig, ConnectError> {
+/// The roots a TLS gateway's certificate is verified against, and what the authority file held when they were
+/// made, which is nothing for the system roots.
+async fn tls(authority: Option<&Path>) -> Result<(ClientTlsConfig, Option<Vec<u8>>), ConnectError> {
     let Some(path) = authority else {
-        return Ok(ClientTlsConfig::new().with_native_roots());
+        return Ok((ClientTlsConfig::new().with_native_roots(), None));
     };
+    let pem = read_authority(path).await?;
+    Ok((
+        ClientTlsConfig::new().ca_certificate(Certificate::from_pem(&pem)),
+        Some(pem),
+    ))
+}
+
+async fn read_authority(path: &Path) -> Result<Vec<u8>, ConnectError> {
     let pem = tokio::fs::read(path)
         .await
         .map_err(|error| ConnectError::AuthorityUnreadable {
             path: path.to_path_buf(),
             kind: error.kind(),
         })?;
-    if pem.is_empty() {
+    let certificates = rustls::pki_types::CertificateDer::pem_slice_iter(&pem)
+        .filter_map(Result::ok)
+        .count();
+    if certificates == 0 {
         return Err(ConnectError::AuthorityUnusable {
             path: path.to_path_buf(),
         });
     }
-    Ok(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem)))
+    Ok(pem)
 }
 
 /// The request of one rpc, naming the caller's token, the sdk and the features it uses.

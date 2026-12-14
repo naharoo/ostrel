@@ -4,23 +4,15 @@ use std::time::Duration;
 
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::attachments::{Attachment, Finished};
-use ostrel_core::node_clock::system_time;
-use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{
     Accepted, BranchResult, Credits, Final, InvokeServerFrame, Item, Keepalive, Moved, Outcome,
     Progress, invoke_server_frame::Frame,
 };
-use prost_types::Timestamp;
+
+pub use ostrel_core::wire_time::{timestamp, wire_duration};
 
 /// Why a node moves a call stream: it is draining, and the call goes on elsewhere.
 pub const DRAINING: &str = "DRAINING";
-
-/// The longest duration the wire holds. A timeout beyond it outlasts every call, which is what a caller
-/// reading the saturated value learns too.
-const LONGEST_DURATION: prost_types::Duration = prost_types::Duration {
-    seconds: i64::MAX,
-    nanos: 999_999_999,
-};
 
 /// The first frame of a call this node admitted, with the policy the admission decided and the interval at
 /// which this node keeps a call stream alive.
@@ -100,16 +92,6 @@ pub fn credits_frame(items: u32, bytes: u64) -> InvokeServerFrame {
 
 pub fn keepalive() -> InvokeServerFrame {
     frame(Frame::Keepalive(Keepalive {}))
-}
-
-/// The wire form of a Backend instant.
-pub fn timestamp(instant: Ts) -> Timestamp {
-    Timestamp::from(system_time(instant))
-}
-
-/// The wire form of a duration, saturated at the longest the wire holds.
-pub fn wire_duration(duration: Duration) -> prost_types::Duration {
-    prost_types::Duration::try_from(duration).unwrap_or(LONGEST_DURATION)
 }
 
 fn frame(frame: Frame) -> InvokeServerFrame {

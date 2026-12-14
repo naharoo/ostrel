@@ -8,7 +8,9 @@ use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
 use ostrel_auth::tenancy::TenantUnresolved;
 use ostrel_auth::token_issuers::IssuedTokenError;
-use ostrel_proto::detail_code::{USER_ATTRIBUTE_NOT_REPRESENTABLE, USER_AUTH_NOT_ACCEPTED};
+use ostrel_proto::detail_code::{
+    PATTERN_UNSUPPORTED, USER_ATTRIBUTE_NOT_REPRESENTABLE, USER_AUTH_NOT_ACCEPTED,
+};
 use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -21,6 +23,7 @@ use crate::admission::custom_metadata::MetadataViolation;
 use crate::admission::idempotency_key::KeyError;
 use crate::attachments::result_expired_outcome;
 use crate::capabilities::StreamsNotListed;
+use crate::json_transcoding::TranscodeError;
 use crate::policy_snapshot::UnrepresentableDuration;
 use crate::quotas::definition::QuotaDefinitionError;
 use crate::supported_semantics::UnsupportedFeature;
@@ -33,6 +36,11 @@ const SDK_UNSUPPORTED: &str = "the sdk of this request is older than this releas
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rejection {
     ClientTokenMissing,
+    /// An `authorization` header that is not text. Naming what is wrong with a credential helps guessing at
+    /// one, so the header's own shape is all a refusal describes.
+    AuthorizationNotText,
+    /// An `authorization` header that carries no bearer token.
+    AuthorizationNotABearerToken,
     ClientTokenInvalid(AccessTokenError),
     UserTokenRequired,
     /// A user token on a listener with `accept_user_auth: false`, refused before it is read.
@@ -62,6 +70,8 @@ pub enum Rejection {
         read_by: String,
     },
     Payload(PayloadError),
+    /// A JSON body that is not the JSON of the op's request message.
+    JsonPayload(TranscodeError),
     Metadata(MetadataViolation),
     PermissionDenied(Denial),
     TimeoutNotPositive,
@@ -98,6 +108,8 @@ impl Rejection {
     pub fn reason(&self) -> RejectReason {
         match self {
             Self::ClientTokenMissing
+            | Self::AuthorizationNotText
+            | Self::AuthorizationNotABearerToken
             | Self::ClientTokenInvalid(_)
             | Self::UserTokenRequired
             | Self::UserAuthNotAccepted
@@ -117,6 +129,7 @@ impl Rejection {
             | Self::PayloadMissing
             | Self::FirstItemRequired { .. }
             | Self::Payload(_)
+            | Self::JsonPayload(_)
             | Self::Metadata(_)
             | Self::TimeoutNotPositive
             | Self::TimeoutUnderAMillisecond
@@ -144,14 +157,31 @@ impl Rejection {
             USER_AUTH_NOT_ACCEPTED
         } else if matches!(self, Self::UserAttributeNotRepresentable { .. }) {
             USER_ATTRIBUTE_NOT_REPRESENTABLE
+        } else if matches!(self, Self::ListenerUnsupported { .. }) {
+            PATTERN_UNSUPPORTED
         } else {
             ""
         }
     }
 
-    /// The detail the caller is told.
+    /// The detail the caller is told, in the words of the gRPC edge.
     pub fn detail(&self) -> String {
+        self.detail_via(CredentialCarrier::Metadata)
+    }
+
+    /// The detail the caller is told, naming what carries its credentials as the caller knows it. The
+    /// judgement of a request is the same on every edge, and only this text is each edge's own.
+    pub fn detail_via(&self, carrier: CredentialCarrier) -> String {
         match self {
+            Self::AuthorizationNotText => {
+                format!("the authorization {} is not text", carrier.name())
+            }
+            Self::AuthorizationNotABearerToken => {
+                format!(
+                    "the authorization {} carries no bearer token",
+                    carrier.name()
+                )
+            }
             Self::Payload(error) => error.to_string(),
             Self::AdmissionInvalid(detail) => detail.clone(),
             Self::Metadata(violation) => violation.to_string(),
@@ -185,6 +215,7 @@ impl Rejection {
             | Self::SdkUnsupported
             | Self::OpInvalid
             | Self::PayloadMissing
+            | Self::JsonPayload(_)
             | Self::PermissionDenied(_)
             | Self::TimeoutNotPositive
             | Self::TimeoutUnderAMillisecond
@@ -209,6 +240,9 @@ impl fmt::Display for Rejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ClientTokenMissing => f.write_str("the client access token is missing"),
+            Self::AuthorizationNotText | Self::AuthorizationNotABearerToken => {
+                f.write_str(&self.detail_via(CredentialCarrier::Unspecified))
+            }
             Self::ClientTokenInvalid(_) => f.write_str("the client access token is not valid"),
             Self::UserTokenRequired => f.write_str("a user token is required"),
             Self::UserAuthNotAccepted => f.write_str("the listener does not accept user tokens"),
@@ -243,6 +277,7 @@ impl fmt::Display for Rejection {
             Self::PayloadMissing => f.write_str("the call has no request payload"),
             Self::FirstItemRequired { read_by } => f.write_str(&first_item_required(read_by)),
             Self::Payload(error) => write!(f, "{error}"),
+            Self::JsonPayload(error) => write!(f, "{error}"),
             Self::Metadata(violation) => write!(f, "{violation}"),
             Self::PermissionDenied(_) => f.write_str("permission denied"),
             Self::TimeoutNotPositive => f.write_str("the caller's timeout is not positive"),
@@ -288,6 +323,27 @@ fn first_item_required(read_by: &str) -> String {
     format!(
         "the header carries no first item, which the op's {read_by} reads: send the first item as the header payload"
     )
+}
+
+/// What carries the credentials of a request on the wire, which the text of a refusal names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialCarrier {
+    /// gRPC metadata.
+    Metadata,
+    /// HTTP headers.
+    Header,
+    /// None of them: where a refusal is written down by something that is not the caller's answer.
+    Unspecified,
+}
+
+impl CredentialCarrier {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Metadata => "metadata",
+            Self::Header => "header",
+            Self::Unspecified => "credential",
+        }
+    }
 }
 
 /// How a call ended before or at its admission.
@@ -362,14 +418,19 @@ impl AdmissionError {
         }
     }
 
-    /// The outcome the caller gets.
+    /// The outcome the caller gets, told in the words of the gRPC edge.
     pub fn outcome(&self) -> Outcome {
+        self.outcome_via(CredentialCarrier::Metadata)
+    }
+
+    /// The outcome the caller gets, naming what carries its credentials as the caller knows it.
+    pub fn outcome_via(&self, carrier: CredentialCarrier) -> Outcome {
         match self {
             Self::Rejected(rejection) => Outcome {
                 code: OutcomeCode::Rejected.into(),
                 executed: Executed::No.into(),
                 reject_reason: rejection.reason().into(),
-                detail: rejection.detail(),
+                detail: rejection.detail_via(carrier),
                 detail_code: rejection.detail_code().to_owned(),
                 ..Outcome::default()
             },

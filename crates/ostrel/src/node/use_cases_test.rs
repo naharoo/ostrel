@@ -17,10 +17,10 @@ use ostrel_config::{
     AuthzDefaults, ClientAuthConfig, ClusterConfig, ConfigDuration, SecretRef, SecretSource,
     TenancyConfig,
 };
-use ostrel_core::admission::AdmissionRequest;
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::admission::rejection::Rejection;
+use ostrel_core::admission::{AdmissionRequest, PayloadForm};
 use ostrel_core::attachments::CallRefused;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::CallRole;
@@ -275,6 +275,7 @@ async fn admitting_a_call_of_an_op_no_contract_declares_is_refused() {
         client_token: None,
         user_token: None,
         payload: None,
+        payload_form: PayloadForm::Protobuf,
         type_name: None,
         metadata: BTreeMap::new(),
         options: CallOptions::default(),

@@ -9,7 +9,7 @@ message Outcome {
   RejectReason reject_reason = 3; // only for REJECTED
   AppError app_error = 4;         // only for APP_ERROR
   string detail = 5;              // sanitized human-readable detail (§12.6)
-  string detail_code = 6;         // machine code, e.g. "INVALID_RESPONSE", "PROGRESS_TIMEOUT", "DRAIN_TIMEOUT", "USER_AUTH_NOT_ACCEPTED", "USER_ATTRIBUTE_NOT_REPRESENTABLE"
+  string detail_code = 6;         // machine code, e.g. "INVALID_RESPONSE", "PROGRESS_TIMEOUT", "DRAIN_TIMEOUT", "USER_AUTH_NOT_ACCEPTED", "USER_ATTRIBUTE_NOT_REPRESENTABLE", "PATTERN_UNSUPPORTED", "CONTENT_TYPE_UNSUPPORTED", "ACCEPT_UNSUPPORTED", "METHOD_NOT_ALLOWED"
   uint32 attempts = 7;            // attempts made
   google.protobuf.Duration retry_after = 8;   // hint for THROTTLED / OVERLOADED / NO_RESPONDERS
   string call_id = 9;             // empty for REJECTED/THROTTLED (no call created)
@@ -50,12 +50,12 @@ Legend — *Level*: A = attempt-level (produced by a responder attempt), C = cal
 
 ## 12.3 REJECTED reasons
 
-`UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT` (also a call whose user holds an integer attribute a protobuf `Value` cannot carry exactly, `detail_code: USER_ATTRIBUTE_NOT_REPRESENTABLE` [SD]), `NOT_FOUND` (unknown op, not exposed on this listener, unknown call_id), `PAYLOAD_TOO_LARGE`, `UNSUPPORTED` (exchange pattern/dispatch/content type not supported on this listener), `POLICY_INVALID` (op marked INVALID, [§7.3](07-configuration.md); a policy value or expression the node cannot apply; a quota that cannot be enforced, [§26](26-quotas-capacity.md)), `INCOMPATIBLE_CONTRACT` (registration only), `SDK_UNSUPPORTED` (SDK below support window, [§30.9](30-sdks-codegen.md)).
+`UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT` (also a call whose user holds an integer attribute a protobuf `Value` cannot carry exactly, `detail_code: USER_ATTRIBUTE_NOT_REPRESENTABLE` [SD]), `NOT_FOUND` (unknown op, not exposed on this listener, unknown call_id), `PAYLOAD_TOO_LARGE`, `UNSUPPORTED` (exchange pattern/dispatch/content type not supported on this listener; `detail_code: PATTERN_UNSUPPORTED` for an exchange pattern or dispatch, `CONTENT_TYPE_UNSUPPORTED` for a content type, `ACCEPT_UNSUPPORTED` for an `Accept`, `METHOD_NOT_ALLOWED` for a method a route does not take [SD]), `POLICY_INVALID` (op marked INVALID, [§7.3](07-configuration.md); a policy value or expression the node cannot apply; a quota that cannot be enforced, [§26](26-quotas-capacity.md)), `INCOMPATIBLE_CONTRACT` (registration only), `SDK_UNSUPPORTED` (SDK below support window, [§30.9](30-sdks-codegen.md)).
 
 ## 12.4 Application errors
 
 - Declared in the op's `errors` list. Handlers return them via the generated typed error union; the SDK sends `AppError{type, payload, retryable, message}`.
-- The receiving node validates: `type` is declared for the op (else → `RESPONDER_FAILED/UNDECLARED_ERROR`), payload decodes as that type (else → `RESPONDER_FAILED/INVALID_RESPONSE`).
+- The receiving node validates: `type` is declared for the op (else → `RESPONDER_FAILED/UNDECLARED_ERROR`), payload decodes as that type (else → `RESPONDER_FAILED/INVALID_RESPONSE`), and **[SD]** the payload fits `caps.max_response_bytes` as a result's does (else → `RESPONDER_FAILED/INVALID_RESPONSE`).
 - Any other exception/error escaping the handler → SDK reports `RESPONDER_FAILED` with sanitized detail.
 
 ## 12.5 Call-level executed

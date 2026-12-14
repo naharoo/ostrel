@@ -879,3 +879,115 @@ fn a_thread_that_does_not_end_stalls_naming_what_it_was_joined_for() {
     );
     drop(release);
 }
+
+const HTTP_LISTENER: &str = "dev-http";
+
+/// The longest a request waits for its call, which the drive of the 202 test passes by moving the clock.
+const SHORT_SYNC_WAIT: &str = "1s";
+
+async fn client_token(address: SocketAddr) -> Result<String, Box<dyn Error>> {
+    let issued = reqwest::Client::new()
+        .post(format!("http://{address}/oauth2/token"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("grant_type=client_credentials&client_id=testkit&client_secret=unused")
+        .send()
+        .await?;
+    assert_eq!(issued.status().as_u16(), 200);
+    issued.json::<serde_json::Value>().await?["access_token"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "the token endpoint issued no access token".into())
+}
+
+/// The `Location` of a `202` is a path of the listener that answered it, and the call it names is read there.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_location_of_an_accepted_call_resolves_on_the_listener_that_issued_it() -> TestResult {
+    let clock = Arc::new(ManualClock::new(SystemClock.now()));
+    let mut settings = DevSettings::built_in().on_free_ports();
+    settings.config.responders.lease_ttl = LEASE_OUTLASTING_THE_CLOCK.parse()?;
+    let http = settings
+        .config
+        .listeners
+        .iter_mut()
+        .find(|listener| listener.name == HTTP_LISTENER)
+        .ok_or("the dev config has no http listener")?;
+    http.http = Some(ostrel_config::HttpListenerConfig {
+        max_sync_wait: SHORT_SYNC_WAIT.parse()?,
+        ..ostrel_config::HttpListenerConfig::default()
+    });
+    let node = Node::start_on(settings, Arc::clone(&clock) as Arc<dyn Clock>).await?;
+    node.push(PACKAGE, DESCRIPTOR_SET).await?;
+    let client = node.client().await?;
+    let started = CallLog::new();
+    let handlers = Stuck {
+        started: started.clone(),
+    }
+    .handlers()?;
+    let responder = Responder::start(
+        client
+            .serve(handlers)
+            .only(&[Orders::CANCEL, Orders::MOVE])
+            .group("warehouse")
+            .capacity(1)
+            .drain_timeout(Duration::from_millis(100)),
+    )
+    .await?;
+    let address = node
+        .ports()
+        .listener(HTTP_LISTENER)
+        .ok_or("the node serves no http listener")?;
+    let token = client_token(address).await?;
+
+    let accepted = advancing(
+        &clock,
+        SLOW_STEP,
+        "the accepted call being answered",
+        DRIVEN_PATIENCE,
+        reqwest::Client::new()
+            .post(format!("http://{address}/v1/ops/{}", Orders::MOVE))
+            .bearer_auth(&token)
+            .header("content-type", "application/json")
+            .body(r#"{"orderId":"o-1"}"#)
+            .send(),
+    )
+    .await??;
+
+    assert_eq!(accepted.status().as_u16(), 202);
+    let location = accepted
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("the 202 names no Location")?
+        .to_owned();
+    let call_id = accepted
+        .headers()
+        .get("ostrel-call-id")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("the 202 names no call")?
+        .to_owned();
+    assert_eq!(location, format!("/v1/calls/{call_id}"));
+    let read = reqwest::Client::new()
+        .get(format!("http://{address}{location}"))
+        .bearer_auth(&token)
+        .send()
+        .await?;
+    assert_eq!(read.status().as_u16(), 200);
+    assert_eq!(
+        read.headers()
+            .get("ostrel-call-id")
+            .and_then(|value| value.to_str().ok()),
+        Some(call_id.as_str())
+    );
+    let handled = advancing(
+        &clock,
+        SLOW_STEP,
+        "the handler starting",
+        DRIVEN_PATIENCE,
+        started.wait_for(1),
+    )
+    .await?;
+    assert_eq!(handled, ["o-1"]);
+    responder.stop().await?;
+    node.shutdown().await?;
+    Ok(())
+}

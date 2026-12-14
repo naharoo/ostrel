@@ -71,6 +71,7 @@ async fn fixture() -> Fixture {
         client_token: Some(access_token("orders-app", system_time(start()))),
         user_token: None,
         payload: Some(valid_payload()),
+        payload_form: PayloadForm::Protobuf,
         type_name: None,
         metadata: BTreeMap::new(),
         options: CallOptions::default(),
@@ -321,11 +322,14 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
                 fixture.request.op = "acme.orders.v1.Orders/Upload".to_owned();
                 fixture.request.listener = listener("internal-http");
             }),
-            rejected(
-                OutcomeCode::Rejected,
-                RejectReason::Unsupported,
-                "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
-            ),
+            Outcome {
+                detail_code: "PATTERN_UNSUPPORTED".to_owned(),
+                ..rejected(
+                    OutcomeCode::Rejected,
+                    RejectReason::Unsupported,
+                    "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
+                )
+            },
             Vec::new(),
         ),
         (
@@ -964,6 +968,7 @@ async fn a_backend_time_beyond_the_largest_time_is_rejected() {
         )),
         user_token: None,
         payload: Some(valid_payload()),
+        payload_form: PayloadForm::Protobuf,
         type_name: None,
         metadata: BTreeMap::new(),
         options: CallOptions::default(),
@@ -1023,6 +1028,7 @@ async fn a_deadline_beyond_the_largest_time_is_rejected() {
         )),
         user_token: None,
         payload: Some(valid_payload()),
+        payload_form: PayloadForm::Protobuf,
         type_name: None,
         metadata: BTreeMap::new(),
         options: CallOptions::default(),
@@ -1756,6 +1762,7 @@ async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixtu
         client_token: Some(access_token("orders-app", system_time(start()))),
         user_token: None,
         payload: Some(payload),
+        payload_form: PayloadForm::Protobuf,
         type_name: None,
         metadata: BTreeMap::new(),
         options: CallOptions::default(),
@@ -3485,6 +3492,7 @@ async fn a_call_refused_before_its_quotas_are_checked_takes_no_local_rate_and_se
     let valid = fixture.request.clone();
     let without_payload = AdmissionRequest {
         payload: None,
+        payload_form: PayloadForm::Protobuf,
         ..valid.clone()
     };
     fixture.backend.take_calls();
@@ -4234,6 +4242,30 @@ async fn a_caller_that_does_not_list_streams_is_refused_every_streaming_exchange
                     "the {pattern} exchange pattern needs the caller to list the streams capability"
                 ),
             ),
+            "op {name}"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "op {name}");
+    }
+}
+
+#[tokio::test]
+async fn an_http_listener_refuses_every_exchange_pattern_that_takes_items_from_its_caller() {
+    for (name, pattern) in [("Upload", "STREAM_REQUEST"), ("Chat", "CHANNEL")] {
+        let mut fixture = streaming_fixture(name, StreamsCapability::Listed).await;
+        fixture.request.listener = listener("internal-http");
+
+        assert_eq!(
+            refusal_of(&fixture).await,
+            Outcome {
+                detail_code: "PATTERN_UNSUPPORTED".to_owned(),
+                ..rejected(
+                    OutcomeCode::Rejected,
+                    RejectReason::Unsupported,
+                    &format!(
+                        "the listener cannot carry the {pattern} exchange pattern with UNICAST dispatch"
+                    ),
+                )
+            },
             "op {name}"
         );
         assert_eq!(fixture.backend.admitted(), Vec::new(), "op {name}");
@@ -5554,4 +5586,202 @@ async fn a_user_attribute_a_value_holds_exactly_is_admitted_and_delivered() {
             9_007_199_254_740_992.0
         ))
     );
+}
+
+fn json_request(fixture: &mut Fixture, body: &str) {
+    fixture.request.payload = Some(body.as_bytes().to_vec());
+    fixture.request.payload_form = PayloadForm::Json;
+}
+
+fn orders_contract_with(old: &str, new: &str) -> String {
+    assert!(ORDERS_CONTRACT.contains(old), "the contract has {old}");
+    ORDERS_CONTRACT.replacen(old, new, 1)
+}
+
+const CREATE_ORDER_MESSAGE: &str = "message CreateOrder { string sku = 1; uint32 quantity = 2; }";
+
+#[tokio::test]
+async fn a_json_request_is_stored_as_the_protobuf_of_the_same_request() {
+    let mut fixture = fixture().await;
+    json_request(&mut fixture, r#"{"sku":"A-1","quantity":2}"#);
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(stored_call(&fixture).record.request, valid_payload());
+}
+
+#[tokio::test]
+async fn the_json_form_and_the_protobuf_form_of_one_request_claim_one_request_hash() {
+    let mut json = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut json, "stamp-1");
+    json_request(&mut json, r#"{"sku":"A-1"}"#);
+    let mut protobuf = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut protobuf, "stamp-1");
+    let mut other = keyed_fixture("Stamp", stamped()).await;
+    header_key(&mut other, "stamp-1");
+    json_request(&mut other, r#"{"sku":"B-2"}"#);
+
+    let mut hashes = Vec::new();
+    for fixture in [&json, &protobuf, &other] {
+        pipeline(fixture)
+            .admit(fixture.request.clone())
+            .await
+            .unwrap();
+        hashes.push(stored_call(fixture).dedup.unwrap().request_hash);
+    }
+
+    assert_eq!(hashes[0], hashes[1]);
+    assert_ne!(hashes[0], hashes[2]);
+}
+
+#[tokio::test]
+async fn an_empty_body_is_the_same_request_whether_it_came_as_json_or_as_protobuf() {
+    let mut json = keyed_fixture("Stamp", Vec::new()).await;
+    header_key(&mut json, "stamp-1");
+    json_request(&mut json, "");
+    let mut protobuf = keyed_fixture("Stamp", Vec::new()).await;
+    header_key(&mut protobuf, "stamp-1");
+
+    let mut stored = Vec::new();
+    for fixture in [&json, &protobuf] {
+        pipeline(fixture)
+            .admit(fixture.request.clone())
+            .await
+            .unwrap();
+        stored.push(stored_call(fixture));
+    }
+
+    assert_eq!(stored[0].record.request, Vec::<u8>::new());
+    assert_eq!(stored[0].record.request, stored[1].record.request);
+    assert_eq!(
+        stored[0].dedup.as_ref().unwrap().request_hash,
+        stored[1].dedup.as_ref().unwrap().request_hash
+    );
+}
+
+#[tokio::test]
+async fn a_json_request_is_read_by_the_revision_the_admission_resolves() {
+    let mut fixture = fixture().await;
+    json_request(&mut fixture, r#"{"sku":"A-1","note":"gift"}"#);
+
+    assert_eq!(
+        refusal_of(&fixture).await,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the JSON names fields the message does not have: note"
+        )
+    );
+
+    let newer = orders_contract_with(
+        CREATE_ORDER_MESSAGE,
+        "message CreateOrder { string sku = 1; uint32 quantity = 2; string note = 3; }",
+    );
+    fixture.backend.store_revision(orders_revision(&newer, 2));
+    fixture.latest.sync(&fixture.backend).await.unwrap();
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(admitted.revision, 2);
+    let stored = stored_call(&fixture);
+    assert_eq!(stored.record.revision, 2);
+    assert_eq!(
+        stored.record.request,
+        [&b"\x0a\x03A-1"[..], b"\x1a\x04gift"].concat()
+    );
+}
+
+#[tokio::test]
+async fn an_op_that_ignores_unknown_json_keys_drops_them_and_every_other_op_rejects_them() {
+    let ignoring = orders_contract_with(
+        "rpc Create(CreateOrder) returns (Order);",
+        "rpc Create(CreateOrder) returns (Order) { option (ostrel.op) = { json_unknown_fields: IGNORE }; }",
+    );
+    let fixture = keyed_fixture_of(&ignoring, "Create", Vec::new()).await;
+    let mut ignoring_fixture = fixture;
+    ignoring_fixture.request.op = CREATE.to_owned();
+    json_request(
+        &mut ignoring_fixture,
+        r#"{"sku":"A-1","quantity":2,"extra":true}"#,
+    );
+    let mut rejecting = self::fixture().await;
+    json_request(&mut rejecting, r#"{"sku":"A-1","quantity":2,"extra":true}"#);
+
+    pipeline(&ignoring_fixture)
+        .admit(ignoring_fixture.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        stored_call(&ignoring_fixture).record.request,
+        valid_payload()
+    );
+    assert_eq!(
+        refusal_of(&rejecting).await,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::InvalidArgument,
+            "the JSON names fields the message does not have: extra"
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_limit_of_the_op_is_measured_on_the_protobuf_the_json_becomes() {
+    let mut at_limit = fixture().await;
+    at_limit.request.op = "acme.orders.v1.Orders/Small".to_owned();
+    json_request(&mut at_limit, r#"{"sku":"AB"}"#);
+    let mut over = fixture().await;
+    over.request.op = "acme.orders.v1.Orders/Small".to_owned();
+    json_request(&mut over, r#"{"sku":"AB","quantity":1}"#);
+
+    pipeline(&at_limit)
+        .admit(at_limit.request.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(stored_call(&at_limit).record.request, b"\x0a\x02AB");
+    assert_eq!(
+        refusal_of(&over).await,
+        rejected(
+            OutcomeCode::Rejected,
+            RejectReason::PayloadTooLarge,
+            "payload is 6 bytes, over the limit of 4 bytes"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_body_that_is_not_the_json_of_the_request_is_refused_before_anything_is_written() {
+    let deep = "[".repeat(65);
+    for (body, detail) in [
+        (deep.as_str(), "the JSON nests deeper than 64 levels"),
+        (r#"{"sku":"A-1","quantity":"many"}"#, ""),
+    ] {
+        let mut fixture = fixture().await;
+        json_request(&mut fixture, body);
+
+        let outcome = refusal_of(&fixture).await;
+
+        assert_eq!(outcome.code, i32::from(OutcomeCode::Rejected));
+        assert_eq!(
+            outcome.reject_reason,
+            i32::from(RejectReason::InvalidArgument)
+        );
+        assert!(
+            outcome.detail.starts_with(if detail.is_empty() {
+                "the body is not the JSON of the message: "
+            } else {
+                detail
+            }),
+            "{}",
+            outcome.detail
+        );
+        assert_eq!(fixture.backend.admitted().len(), 0);
+    }
 }

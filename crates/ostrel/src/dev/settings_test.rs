@@ -102,13 +102,22 @@ fn the_built_in_settings_serve_one_grpc_listener_the_control_port_and_the_ops_po
             .iter()
             .map(|listener| (listener.name.as_str(), listener.kind))
             .collect::<Vec<_>>(),
-        [("dev", ostrel_config::ListenerKind::Grpc)]
+        [
+            ("dev", ostrel_config::ListenerKind::Grpc),
+            ("dev-http", ostrel_config::ListenerKind::Http)
+        ]
     );
     assert_eq!(
         binds(&settings),
-        ["127.0.0.1:7700", "127.0.0.1:7790", "127.0.0.1:9090"]
+        [
+            "127.0.0.1:7700",
+            "127.0.0.1:7710",
+            "127.0.0.1:7790",
+            "127.0.0.1:9090"
+        ]
     );
     assert!(settings.config.listeners[0].require_client_auth);
+    assert!(settings.config.listeners[1].require_client_auth);
 }
 
 #[test]
@@ -467,7 +476,7 @@ fn free_ports_ask_for_port_zero_on_every_bind_of_the_built_in_settings() {
 
     assert_eq!(
         binds(&settings),
-        ["127.0.0.1:0", "127.0.0.1:0", "127.0.0.1:0"]
+        ["127.0.0.1:0", "127.0.0.1:0", "127.0.0.1:0", "127.0.0.1:0"]
     );
 }
 

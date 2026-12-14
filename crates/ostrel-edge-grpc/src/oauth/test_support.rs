@@ -1,4 +1,4 @@
-//! A client auth with fixed keys and Clients, shared by the OAuth route unit tests.
+//! A client auth with fixed keys and Clients, which the Gateway service's unit tests authenticate callers with.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -13,7 +13,7 @@ use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
     ConfigDuration, SecretRef, SecretSource,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub(crate) const ISSUER: &str = "https://ostrel.internal.acme.com";
 pub(crate) const NOW: u64 = 1_800_000_000;
@@ -63,14 +63,6 @@ pub(crate) fn client_auth_config() -> ClientAuthConfig {
         ],
         clients_files: Vec::new(),
     }
-}
-
-/// The published JWKS of [`client_auth`]: the active P-256 key `sk-2` and the verify-only Ed25519 key `sk-1`.
-pub(crate) fn expected_jwks() -> Value {
-    json!({"keys": [
-        {"kty": "EC", "crv": "P-256", "x": P256_X, "y": P256_Y, "kid": "sk-2", "use": "sig", "alg": "ES256"},
-        {"kty": "OKP", "crv": "Ed25519", "x": ED25519_X, "kid": "sk-1", "use": "sig", "alg": "EdDSA"},
-    ]})
 }
 
 pub(crate) fn client_auth() -> ClientAuth {

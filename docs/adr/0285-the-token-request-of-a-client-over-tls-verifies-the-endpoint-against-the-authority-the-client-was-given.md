@@ -1,6 +1,6 @@
 # 0285. The token request of a client over TLS verifies the endpoint against the authority the client was given
 
-- Status: Accepted
+- Status: Accepted. Amended by [0349](0349-the-certificate-authority-of-a-gateway-channel-is-read-again-on-the-clients-time-and-an-unusable-file-keeps-the-one-in-use.md)
 - Date: 2026-12-13
 
 ## Context

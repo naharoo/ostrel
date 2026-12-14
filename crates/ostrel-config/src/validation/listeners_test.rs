@@ -4,6 +4,9 @@ use crate::{
     ListenerConfig, ListenerKind, UserTokens, ViolationKind,
 };
 
+/// The floor above the larger cap, spelled out so that changing the allowance fails a test.
+const LARGEST_CAP_FLOOR_OVERHEAD: u64 = 17;
+
 fn listener(name: &str, kind: &str, bind: &str) -> ListenerConfig {
     parse_section(&format!(
         "{{ name: {name}, kind: {kind}, bind: \"{bind}\" }}"
@@ -628,4 +631,133 @@ fn describes_the_violation_with_both_ways_to_fix_it() {
         message,
         "no caller could authenticate: set `accept_user_auth` or `require_client_auth` on the listener"
     );
+}
+
+fn config_with_message_limit(
+    message: ByteSize,
+    request: ByteSize,
+    response: ByteSize,
+) -> ClusterConfig {
+    let mut grpc = listener("internal", "grpc", "0.0.0.0:7700");
+    grpc.max_message_bytes = message;
+    let mut config = config_with_listeners(vec![grpc]);
+    config.caps.max_request_bytes = request;
+    config.caps.max_response_bytes = response;
+    config
+}
+
+#[test]
+fn rejects_a_zero_largest_message() {
+    let config = config_with_message_limit(
+        ByteSize::from_bytes(0),
+        ByteSize::from_mib(1),
+        ByteSize::from_mib(1),
+    );
+
+    assert_eq!(
+        violations(&config),
+        violation("listeners[0].max_message_bytes", ViolationKind::NotPositive)
+    );
+}
+
+#[test]
+fn rejects_a_largest_message_below_the_request_cap() {
+    let config = config_with_message_limit(
+        ByteSize::from_mib(2),
+        ByteSize::from_mib(3),
+        ByteSize::from_mib(1),
+    );
+
+    assert_eq!(
+        violations(&config),
+        violation(
+            "listeners[0].max_message_bytes",
+            ViolationKind::TooSmallForCaps {
+                least: 3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD
+            }
+        )
+    );
+}
+
+#[test]
+fn rejects_a_largest_message_below_the_response_cap() {
+    let config = config_with_message_limit(
+        ByteSize::from_mib(2),
+        ByteSize::from_mib(1),
+        ByteSize::from_mib(3),
+    );
+
+    assert_eq!(
+        violations(&config),
+        violation(
+            "listeners[0].max_message_bytes",
+            ViolationKind::TooSmallForCaps {
+                least: 3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD
+            }
+        )
+    );
+}
+
+#[test]
+fn rejects_a_largest_message_exactly_the_larger_cap() {
+    let config = config_with_message_limit(
+        ByteSize::from_mib(3),
+        ByteSize::from_mib(1),
+        ByteSize::from_mib(3),
+    );
+
+    assert_eq!(
+        violations(&config),
+        violation(
+            "listeners[0].max_message_bytes",
+            ViolationKind::TooSmallForCaps {
+                least: 3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD
+            }
+        )
+    );
+}
+
+#[test]
+fn rejects_a_largest_message_one_byte_short_of_the_larger_cap_and_its_framing() {
+    let config = config_with_message_limit(
+        ByteSize::from_bytes(3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD - 1),
+        ByteSize::from_mib(3),
+        ByteSize::from_mib(1),
+    );
+
+    assert_eq!(
+        violations(&config),
+        violation(
+            "listeners[0].max_message_bytes",
+            ViolationKind::TooSmallForCaps {
+                least: 3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD
+            }
+        )
+    );
+}
+
+#[test]
+fn accepts_a_largest_message_of_the_larger_cap_and_its_framing() {
+    for (request, response) in [
+        (ByteSize::from_mib(3), ByteSize::from_mib(1)),
+        (ByteSize::from_mib(1), ByteSize::from_mib(3)),
+    ] {
+        let config = config_with_message_limit(
+            ByteSize::from_bytes(3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD),
+            request,
+            response,
+        );
+
+        assert_eq!(violations(&config), Vec::new());
+    }
+}
+
+#[test]
+fn a_largest_message_is_not_checked_on_an_http_listener() {
+    let mut http = listener("web", "http", "0.0.0.0:8080");
+    http.max_message_bytes = ByteSize::from_bytes(0);
+    let mut config = config_with_listeners(vec![http]);
+    config.caps.max_request_bytes = ByteSize::from_mib(64);
+
+    assert_eq!(violations(&config), Vec::new());
 }

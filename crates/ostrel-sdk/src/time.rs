@@ -137,6 +137,8 @@ pub mod waits {
     pub const RECONNECT_BACKOFF: Wait = Wait::named("sdk-reconnect-backoff");
     /// The moment a Responder that shut down stops waiting for its handlers.
     pub const RECONNECT_DEADLINE: Wait = Wait::named("sdk-reconnect-deadline");
+    /// The wait between two reads of the certificate authority file of a gateway channel.
+    pub const AUTHORITY_RELOAD: Wait = Wait::named("sdk-authority-reload");
     /// The time an attempt has left, after which its handler is told its deadline passed.
     pub const HANDLER_DEADLINE: Wait = Wait::named("sdk-handler-deadline");
 }

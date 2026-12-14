@@ -113,6 +113,18 @@ pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";
 /// instance is `stream-poll:<call id>`.
 pub const STREAM_POLL_LABEL: &str = "stream-poll";
 
+/// The label of the loops that read again a call an HTTP request waits on, whether a synchronous request or a
+/// call resource that is long-polled: an instance is `http-poll:<call id>`.
+pub const HTTP_POLL_LABEL: &str = "http-poll";
+
+/// The label of the waits that end what an HTTP request waits for at a bound, `max_sync_wait` or `Prefer: wait`: an
+/// instance is `http-hold:<call id>`.
+pub const HTTP_HOLD_LABEL: &str = "http-hold";
+
+/// The label of the loops that tell an event stream of the HTTP edge it is still answering: an instance is
+/// `http-keepalive:<call id>`.
+pub const HTTP_KEEPALIVE_LABEL: &str = "http-keepalive";
+
 /// The label of the marks of the call streams whose watch of their call holds a live subscription: an instance is
 /// `call-watch:<call id>`, which exists exactly as long as the subscription does.
 pub const CALL_WATCH_LABEL: &str = "call-watch";

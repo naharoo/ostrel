@@ -880,3 +880,19 @@ async fn an_attach_the_node_refuses_for_another_op_ends_with_that_refusal_and_se
         "the call is not read for a party that was refused"
     );
 }
+
+#[tokio::test]
+async fn an_attach_to_a_call_that_streams_is_answered_with_the_final_of_the_refusal_the_core_gave()
+{
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach(Err(CallRefused::NotAttachable { call_id }));
+
+    let mut attach = attach(&node, header(to_call(call_id))).await;
+
+    assert_eq!(
+        attach.next_frame().await,
+        final_outcome(CallRefused::NotAttachable { call_id }.outcome(), &[]),
+    );
+    assert!(attach.ended().await);
+}

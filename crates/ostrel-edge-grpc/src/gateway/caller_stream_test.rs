@@ -1,16 +1,16 @@
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::stream_opening::Window;
-use ostrel_core::attachments::{Finished, Waiting};
+use ostrel_core::attachments::{Finished, Polled, Reported, Waiting};
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::responders::BackendError;
 use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
 };
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
     CallHeader, CancelCall, Credits, Detach, ExchangePattern, HalfClose, InvokeClientFrame,
-    InvokeServerFrame, Item, invoke_client_frame, invoke_server_frame::Frame,
+    InvokeServerFrame, Item, Progress, invoke_client_frame, invoke_server_frame::Frame,
 };
 use std::time::Duration;
 use tonic::{Code, Status};
@@ -24,8 +24,8 @@ use crate::gateway::test_support::{
     CallChanges, ChannelWrite, FakeNode, admitted_call, authenticated_client, cancel_stopping,
     ok_outcome, within_real_time,
 };
-use crate::gateway::use_cases::ItemDirection;
-use crate::gateway::waits::Waits;
+use ostrel_core::call_use_cases::ItemDirection;
+use ostrel_core::waits::Waits;
 
 /// One streaming `Invoke` after its `Accepted` frame.
 struct Streaming {
@@ -48,6 +48,16 @@ async fn streaming(node: &FakeNode, call: AdmittedCall) -> Streaming {
 
 /// A streaming `Invoke` whose header names `on_behalf_of` as the user token it acts for.
 async fn streaming_naming(node: &FakeNode, call: AdmittedCall, on_behalf_of: &str) -> Streaming {
+    streaming_sent(node, call, on_behalf_of, ProgressFrames::Declined).await
+}
+
+/// A streaming `Invoke` whose caller is sent the progress of its call, if `progress` says so.
+async fn streaming_sent(
+    node: &FakeNode,
+    call: AdmittedCall,
+    on_behalf_of: &str,
+    progress: ProgressFrames,
+) -> Streaming {
     waiting_for_an_hour(node);
     node.will_admit(Ok(call));
     let (client, frames) = frame_channel::<InvokeClientFrame>();
@@ -63,7 +73,7 @@ async fn streaming_naming(node: &FakeNode, call: AdmittedCall, on_behalf_of: &st
         &node.service(),
         authenticated_client().await,
         BranchFrames::Declined,
-        ProgressFrames::Declined,
+        progress,
         StreamsCapability::Listed,
         Box::pin(frames),
     )
@@ -1427,4 +1437,87 @@ async fn a_gap_found_before_the_call_was_answered_is_never_followed_by_a_final_f
     assert_eq!(status.code(), Code::Unavailable);
     assert!(after.is_none());
     drop(client);
+}
+
+fn a_report(percent: u32, micros_after_start: i64) -> Polled {
+    Polled {
+        branches: Vec::new(),
+        waiting: Waiting::Poll {
+            after: Duration::from_secs(3_600),
+        },
+        progress: Some(Reported {
+            report: Progress {
+                percent: Some(percent),
+                message: String::new(),
+                at: None,
+            },
+            read_at: Ts::try_from(1_800_000_000_000_000 + micros_after_start).expect("an instant"),
+        }),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_stream_caller_first_found_gone_by_a_progress_frame_has_its_call_cancelled_as_detached()
+ {
+    let polls = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        attachment_poll: polls.wait(),
+        ..Waits::on_runtime()
+    });
+    let call_id = CallId::generate();
+    for (percent, seconds) in [(40, 0), (50, 10), (60, 20)] {
+        node.will_poll_with_progress(Ok(a_report(percent, seconds * 1_000_000)));
+    }
+    let mut streaming = streaming_sent(
+        &node,
+        call_of(ExchangePattern::RequestStream, call_id),
+        "",
+        ProgressFrames::Wanted,
+    )
+    .await;
+    for _ in 0..2 {
+        let sent = streaming
+            .next()
+            .await
+            .expect("a frame")
+            .expect("not a status");
+        assert!(matches!(sent.frame, Some(Frame::Progress(_))), "{sent:?}");
+    }
+    polls.asked_at_least(1).await;
+    node.will_cancel(Ok(cancel_stopping(call_id)));
+    drop(streaming.server);
+
+    polls.end(0);
+    node.until_cancels(1).await;
+
+    assert_eq!(
+        cancelled_calls(&node),
+        vec![(call_id, "CALLER_DETACHED".to_owned())]
+    );
+    drop(streaming.client);
+}
+
+#[tokio::test]
+async fn a_streaming_caller_that_leaves_a_draining_node_is_not_cancelled_as_detached() {
+    for pattern in STREAMING_PATTERNS {
+        let node = FakeNode::new();
+        let call_id = CallId::generate();
+        let mut streaming = streaming(&node, call_of(pattern, call_id)).await;
+        node.will_cancel(Ok(cancel_stopping(call_id)));
+        node.drain();
+
+        drop(streaming.client);
+
+        assert!(
+            within_real_time("the end of the stream", next_frame(&mut streaming.server))
+                .await
+                .is_none(),
+            "{pattern:?}: the conversation ended"
+        );
+        assert_eq!(
+            cancelled_calls(&node),
+            Vec::new(),
+            "{pattern:?}: a connection the drain cut is not a caller that left"
+        );
+    }
 }

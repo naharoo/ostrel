@@ -3,7 +3,7 @@
 //! shape are compiled against the sdk they call.
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ostrel_codegen::contract::Contract;
 use ostrel_codegen::parameters::RustStubParameters;
@@ -19,24 +19,34 @@ const CONTRACT_FILES: [&str; 4] = [
     "acme/passport/v1/passport.proto",
 ];
 const BROADCAST_FILE: &str = "acme/broadcast/v1/broadcast.proto";
+const FORMS_FILE: &str = "acme/forms/v1/forms.proto";
 const CONTRACTS: &str = "../ostrel-codegen/contracts";
+/// The next revision of the contracts that have one, under the same file names.
+const NEXT_REVISIONS: &str = "../ostrel-codegen/contracts_next";
 const OSTREL_PROTO: &str = "../../proto";
 const MESSAGES_PATH: &str = "pb";
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed={CONTRACTS}");
+    println!("cargo::rerun-if-changed={NEXT_REVISIONS}");
     println!("cargo::rerun-if-changed={OSTREL_PROTO}");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
     for contract_file in CONTRACT_FILES {
         generate(&out_dir, contract_file)?;
     }
-    describe_messages_only(&out_dir, BROADCAST_FILE)?;
+    describe_messages_only(&out_dir, BROADCAST_FILE, "acme.broadcast.v1")?;
+    describe_messages_only(&out_dir, FORMS_FILE, "acme.forms.v1")?;
+    describe_next_revision(&out_dir, FORMS_FILE, "acme.forms.v1")?;
     Ok(())
 }
 
 /// A contract the generator refuses (a Broadcast op) is compiled for its messages and its canonical descriptor
 /// set, and its stub is not generated.
-fn describe_messages_only(out_dir: &PathBuf, contract_file: &str) -> Result<(), Box<dyn Error>> {
+fn describe_messages_only(
+    out_dir: &PathBuf,
+    contract_file: &str,
+    package: &str,
+) -> Result<(), Box<dyn Error>> {
     let mut compiler = protox::Compiler::new([CONTRACTS, OSTREL_PROTO])?;
     compiler
         .include_imports(true)
@@ -47,12 +57,32 @@ fn describe_messages_only(out_dir: &PathBuf, contract_file: &str) -> Result<(), 
         .compile_fds(compiler.file_descriptor_set())?;
     let canonical = canonicalize(&compiler.encode_file_descriptor_set())?;
     std::fs::write(
-        out_dir.join("acme.broadcast.v1.descriptor"),
+        out_dir.join(format!("{package}.descriptor")),
         canonical.as_bytes(),
     )?;
     std::fs::write(
-        out_dir.join("acme.broadcast.v1.hash"),
+        out_dir.join(format!("{package}.hash")),
         canonical.content_hash().as_str(),
+    )?;
+    Ok(())
+}
+
+/// The canonical descriptor set of the next revision of a contract: no message types, which the revision it
+/// follows already generated under the same names.
+fn describe_next_revision(
+    out_dir: &Path,
+    contract_file: &str,
+    package: &str,
+) -> Result<(), Box<dyn Error>> {
+    let mut compiler = protox::Compiler::new([NEXT_REVISIONS, OSTREL_PROTO])?;
+    compiler
+        .include_imports(true)
+        .include_source_info(true)
+        .open_file(contract_file)?;
+    let canonical = canonicalize(&compiler.encode_file_descriptor_set())?;
+    std::fs::write(
+        out_dir.join(format!("{package}.next.descriptor")),
+        canonical.as_bytes(),
     )?;
     Ok(())
 }

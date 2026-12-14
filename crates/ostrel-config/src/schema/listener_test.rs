@@ -29,6 +29,15 @@ fn listener_defaults_match_the_spec() {
     );
     assert_eq!(listener.http, None);
     assert_eq!(listener.trusted_proxies, []);
+    assert_eq!(listener.max_message_bytes, ByteSize::from_mib(32));
+}
+
+#[test]
+fn a_listener_may_set_its_largest_message() {
+    let listener: ListenerConfig =
+        parse_section("name: a\nkind: grpc\nbind: h:1\nmax_message_bytes: 8MiB\n");
+
+    assert_eq!(listener.max_message_bytes, ByteSize::from_mib(8));
 }
 
 #[test]

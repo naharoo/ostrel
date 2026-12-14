@@ -5,6 +5,7 @@ pub mod broadcast_contract;
 pub mod call_log;
 pub mod drive;
 pub mod example_contract;
+pub mod forms_contract;
 #[cfg(feature = "node")]
 pub mod node;
 pub mod passport_contract;

@@ -1,0 +1,295 @@
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use ostrel_auth::cel::{AttributeValue, ClientIdentity};
+use ostrel_proto::identifiers::Ts;
+use ostrel_proto::ostrel::gateway::v1::RejectReason;
+
+use super::*;
+use crate::test_support::{
+    LOCAL_START_MICROS, access_token, authz_defaults, client_auth, listener, system_time,
+    tenant_expression, user_auth,
+};
+
+const CLIENT: &str = "orders-app";
+
+fn now() -> SystemTime {
+    system_time(Ts::try_from(LOCAL_START_MICROS).expect("a timestamp"))
+}
+
+fn caller_auth() -> CallerAuth {
+    CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
+}
+
+fn authentication_on(listener_name: &str) -> CallerAuthentication {
+    CallerAuthentication::new(
+        listener(listener_name),
+        caller_auth().with_user_auth(user_auth()),
+        Arc::new(now),
+    )
+}
+
+fn authentication() -> CallerAuthentication {
+    authentication_on("internal")
+}
+
+fn bearer() -> String {
+    format!("Bearer {}", access_token(CLIENT, now()))
+}
+
+fn identified(authenticated: &AuthenticatedCaller) -> &Caller {
+    authenticated
+        .caller()
+        .expect("the client its token names identifies the caller")
+}
+
+#[test]
+fn the_client_a_bearer_token_names_is_the_caller() {
+    let token = access_token(CLIENT, now());
+
+    let authenticated = authentication()
+        .authenticate(Some(&format!("Bearer {token}")))
+        .expect("a valid token authenticates");
+
+    assert_eq!(identified(&authenticated).client.id, CLIENT);
+    assert_eq!(authenticated.client_token(), Some(token.as_str()));
+}
+
+#[test]
+fn a_request_without_authorization_is_refused_for_the_missing_client_token() {
+    let refusal = authentication()
+        .authenticate(None)
+        .expect_err("a listener that requires client auth refuses a request with no token");
+
+    assert_eq!(refusal, Rejection::ClientTokenMissing);
+}
+
+#[test]
+fn a_token_that_does_not_verify_is_refused() {
+    let refusal = authentication()
+        .authenticate(Some("Bearer not.a.token"))
+        .expect_err("a forged token is refused");
+
+    assert_eq!(refusal.reason(), RejectReason::Unauthenticated);
+    assert_eq!(refusal.detail(), "the client access token is not valid");
+}
+
+#[test]
+fn a_scheme_other_than_bearer_is_refused_with_no_detail_code() {
+    let refusal = authentication()
+        .authenticate(Some("Basic bGVnYWN5LWJhdGNoOnMzY3IzdA=="))
+        .expect_err("only bearer tokens authenticate");
+
+    assert_eq!(refusal, Rejection::AuthorizationNotABearerToken);
+    assert_eq!(refusal.reason(), RejectReason::Unauthenticated);
+    assert_eq!(
+        refusal.detail(),
+        "the authorization metadata carries no bearer token"
+    );
+    assert_eq!(refusal.detail_code(), "");
+}
+
+#[test]
+fn a_credential_naming_no_scheme_is_refused_as_no_bearer_token() {
+    let refusal = authentication()
+        .authenticate(Some("an.opaque.credential"))
+        .expect_err("a credential without a scheme is no bearer token");
+
+    assert_eq!(refusal, Rejection::AuthorizationNotABearerToken);
+}
+
+#[test]
+fn an_empty_bearer_token_is_refused_as_no_bearer_token() {
+    let refusal = authentication()
+        .authenticate(Some("Bearer    "))
+        .expect_err("an empty token is no token");
+
+    assert_eq!(refusal, Rejection::AuthorizationNotABearerToken);
+}
+
+#[test]
+fn an_authorization_that_is_not_text_is_refused_with_no_detail_code() {
+    let refusal = Rejection::AuthorizationNotText;
+
+    assert_eq!(refusal.reason(), RejectReason::Unauthenticated);
+    assert_eq!(refusal.detail(), "the authorization metadata is not text");
+    assert_eq!(refusal.detail_code(), "");
+}
+
+#[test]
+fn the_bearer_scheme_matches_in_any_letter_case() {
+    let token = access_token(CLIENT, now());
+
+    let authenticated = authentication()
+        .authenticate(Some(&format!("bEaReR {token}")))
+        .expect("the scheme is case insensitive");
+
+    assert_eq!(identified(&authenticated).client.id, CLIENT);
+}
+
+#[test]
+fn an_expired_token_is_refused() {
+    let token = access_token(CLIENT, now());
+    let an_hour_later = CallerAuthentication::new(
+        listener("internal"),
+        caller_auth(),
+        Arc::new(|| now() + Duration::from_hours(1)),
+    );
+
+    let refusal = an_hour_later
+        .authenticate(Some(&format!("Bearer {token}")))
+        .expect_err("an expired token is refused");
+
+    assert_eq!(refusal.detail(), "the client access token is not valid");
+}
+
+#[test]
+fn the_token_of_an_authenticated_caller_stays_out_of_its_debug_output() {
+    let token = access_token(CLIENT, now());
+
+    let authenticated = authentication()
+        .authenticate(Some(&format!("Bearer {token}")))
+        .expect("a valid token authenticates");
+
+    let described = format!("{authenticated:?}");
+    assert!(
+        !described.contains(&token),
+        "an access token is a credential until it expires, got {described}"
+    );
+    assert!(
+        described.contains(CLIENT),
+        "the client it authenticated as is described, got {described}"
+    );
+}
+
+#[test]
+fn a_request_without_a_token_on_a_listener_that_requires_no_client_auth_is_judged_by_its_party() {
+    let authenticated = authentication_on("anonymous")
+        .authenticate(None)
+        .expect("what the request names as its user is not known yet");
+
+    assert_eq!(authenticated.caller(), None);
+    assert_eq!(authenticated.client_token(), None);
+}
+
+#[test]
+fn a_token_that_is_offered_is_judged_whatever_the_listener_requires() {
+    let refusal = authentication_on("anonymous")
+        .authenticate(Some("Bearer not.a.token"))
+        .expect_err("a token that is offered is judged");
+
+    assert_eq!(refusal.detail(), "the client access token is not valid");
+}
+
+#[tokio::test]
+async fn a_deferred_request_that_names_no_user_is_refused_for_the_user_token_it_lacks() {
+    let authentication = authentication_on("anonymous");
+    let authenticated = authentication.authenticate(None).expect("deferred");
+
+    let refusal = authentication
+        .party(&authenticated, "")
+        .await
+        .expect_err("neither a client nor a user identifies the caller");
+
+    assert_eq!(refusal, Rejection::UserTokenRequired);
+}
+
+#[tokio::test]
+async fn a_deferred_request_that_names_a_user_acts_as_that_user_alone() {
+    let authentication = authentication_on("anonymous");
+    let authenticated = authentication.authenticate(None).expect("deferred");
+
+    let party = authentication
+        .party(&authenticated, &access_token(CLIENT, now()))
+        .await
+        .expect("a user token identifies the caller");
+
+    assert_eq!(party.client, ClientIdentity::default());
+    assert_eq!(
+        party.user.get("subject"),
+        Some(&AttributeValue::String(CLIENT.to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_names_no_user_acts_as_its_client_alone() {
+    let authentication = authentication();
+    let authenticated = authentication
+        .authenticate(Some(&bearer()))
+        .expect("a valid token authenticates");
+
+    let party = authentication
+        .party(&authenticated, "")
+        .await
+        .expect("the Client is the party");
+
+    assert_eq!(&party, identified(&authenticated));
+}
+
+#[tokio::test]
+async fn a_user_the_listener_does_not_accept_is_refused_before_its_token_is_read() {
+    let mut not_accepting = listener("internal");
+    not_accepting.accept_user_auth = false;
+    let authentication = CallerAuthentication::new(not_accepting, caller_auth(), Arc::new(now));
+    let authenticated = authentication
+        .authenticate(Some(&bearer()))
+        .expect("a valid token authenticates");
+
+    let refusal = authentication
+        .party(&authenticated, "not-a-jwt")
+        .await
+        .expect_err("the listener accepts no user auth");
+
+    assert_eq!(refusal, Rejection::UserAuthNotAccepted);
+}
+
+#[tokio::test]
+async fn a_user_the_node_cannot_verify_is_refused() {
+    let authentication = authentication();
+    let authenticated = authentication
+        .authenticate(Some(&bearer()))
+        .expect("a valid token authenticates");
+
+    let refusal = authentication
+        .party(&authenticated, "not-a-jwt")
+        .await
+        .expect_err("a forged user token identifies nobody");
+
+    assert_eq!(refusal.reason(), RejectReason::Unauthenticated);
+    assert_eq!(refusal.detail(), "the user token is not valid");
+}
+
+#[test]
+fn a_session_on_a_listener_that_requires_no_client_auth_needs_a_client_token() {
+    let refusal = authentication_on("anonymous")
+        .authenticate_session(None)
+        .expect_err("a Session carries no call header, so no user can stand for it");
+
+    assert_eq!(refusal, Rejection::ClientTokenMissing);
+}
+
+#[test]
+fn a_session_on_a_listener_that_requires_no_client_auth_opens_with_a_client_token() {
+    let authenticated = authentication_on("anonymous")
+        .authenticate_session(Some(&bearer()))
+        .expect("a valid client token authenticates a Session wherever it opens");
+
+    assert!(authenticated.client_token().is_some());
+}
+
+#[test]
+fn a_session_on_a_listener_that_requires_client_auth_is_refused_without_a_token() {
+    let refusal = authentication()
+        .authenticate_session(None)
+        .expect_err("a Session needs a client token");
+
+    assert_eq!(refusal, Rejection::ClientTokenMissing);
+}
+
+#[test]
+fn the_listener_and_the_instant_are_the_ones_it_was_built_with() {
+    let authentication = authentication();
+
+    assert_eq!(authentication.listener().name, "internal");
+    assert_eq!(authentication.now(), now());
+}

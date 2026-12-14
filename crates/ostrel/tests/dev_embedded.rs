@@ -268,8 +268,9 @@ async fn until_no_task_is_alive() -> Ok {
 }
 
 /// The ports a start has bound when it stops at `step`: the ops port, then the control port, then the data
-/// listener. A `match` without a wildcard, so that a step added to the start is a step this test must place.
-fn bound_before(step: StartStep) -> (bool, bool, bool) {
+/// listeners, of which the built-in dev config has two. A `match` without a wildcard, so that a step added to
+/// the start is a step this test must place.
+fn bound_before(step: StartStep) -> (bool, bool, usize) {
     match step {
         StartStep::Config
         | StartStep::ClientAuth
@@ -277,10 +278,10 @@ fn bound_before(step: StartStep) -> (bool, bool, bool) {
         | StartStep::Lease
         | StartStep::Contracts
         | StartStep::Housekeeping
-        | StartStep::Ops => (false, false, false),
-        StartStep::Control => (true, false, false),
-        StartStep::Listener => (true, true, false),
-        StartStep::Listening => (true, true, true),
+        | StartStep::Ops => (false, false, 0),
+        StartStep::Control => (true, false, 0),
+        StartStep::Listener => (true, true, 0),
+        StartStep::Listening => (true, true, 2),
     }
 }
 
@@ -342,19 +343,19 @@ async fn an_embedded_node_stops_at_every_step_of_its_start_having_given_back_wha
         let lines = logs.lines();
         assert_eq!(count_of(&lines, STOPPED), 1, "{step:?}");
         assert_eq!(count_of(&lines, READY), 0, "{step:?}");
-        let (ops, control, listener) = bound_before(step);
+        let (ops, control, listeners) = bound_before(step);
         assert_eq!(
             (
                 logs.port("ops").is_some(),
                 logs.port("control").is_some(),
                 logs.port("listener").is_some()
             ),
-            (ops, control, listener),
+            (ops, control, listeners > 0),
             "the ports bound by a start stopped at {step:?}"
         );
         assert_eq!(
             count_of(&lines, BOUND),
-            usize::from(ops) + usize::from(control) + usize::from(listener),
+            usize::from(ops) + usize::from(control) + listeners,
             "{step:?}"
         );
         assert_eq!(

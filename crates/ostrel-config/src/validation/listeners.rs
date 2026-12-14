@@ -20,6 +20,9 @@ pub(super) fn check_listeners(
         let key = format!("listeners[{index}]");
         names.check(report, format!("{key}.name"), &listener.name);
         check_listener(&key, listener, trusts_a_user_issuer, report);
+        if listener.kind == ListenerKind::Grpc {
+            check_message_limit(&key, listener, config, report);
+        }
     }
     check_bind_conflicts(config, report);
 }
@@ -171,3 +174,31 @@ pub(super) fn check_default_expose(config: &ClusterConfig, report: &mut Report) 
 #[cfg(test)]
 #[path = "listeners_test.rs"]
 mod listeners_test;
+
+/// What a gRPC message adds to the payload it carries, at most: the 5 bytes the gRPC framing puts before every
+/// message, and the tag and the length of two nested length-delimited fields (the frame member and the payload
+/// field), each a one-byte tag and a length of at most 5 bytes.
+const MESSAGE_FRAMING_BYTES: u64 = 5 + 2 * (1 + 5);
+
+fn check_message_limit(
+    key: &str,
+    listener: &ListenerConfig,
+    config: &ClusterConfig,
+    report: &mut Report,
+) {
+    let key = format!("{key}.max_message_bytes");
+    let largest = listener.max_message_bytes.bytes();
+    if largest == 0 {
+        report.push(key, ViolationKind::NotPositive);
+        return;
+    }
+    let least = config
+        .caps
+        .max_request_bytes
+        .bytes()
+        .max(config.caps.max_response_bytes.bytes())
+        .saturating_add(MESSAGE_FRAMING_BYTES);
+    if largest < least {
+        report.push(key, ViolationKind::TooSmallForCaps { least });
+    }
+}

@@ -21,8 +21,8 @@ use tracing::Instrument as _;
 use crate::gateway::GatewayService;
 use crate::gateway::session::use_cases::Session;
 use crate::gateway::status::ProtocolViolation;
-use crate::gateway::stream_forward::{Cause, Passed, StreamForward};
-use crate::gateway::waits::{Sleeping, Wait};
+use ostrel_core::stream_forward::{Cause, Passed, StreamForward};
+use ostrel_core::waits::{Sleeping, Wait};
 
 /// The most steps one Session has in flight at once, with the reports and heartbeats that wait for one to end. At
 /// the bound the conversation reads no frame, so a Responder that sends faster than the Backend answers waits on
