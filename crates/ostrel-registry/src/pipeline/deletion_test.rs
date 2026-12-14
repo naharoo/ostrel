@@ -180,3 +180,20 @@ async fn a_backend_that_did_not_take_the_deletion_fails_it_and_the_contract_stay
     );
     assert_eq!(backend.stored_revisions(&package()).len(), 1);
 }
+
+#[tokio::test]
+async fn a_contract_another_node_deleted_meanwhile_is_deleted_by_that_node_and_not_by_this_one() {
+    let (backend, revisions) = holding_orders();
+    backend.delete_before_the_next_delete_contract();
+
+    let deleted = delete(&backend, &revisions).await;
+
+    assert_eq!(
+        deleted.unwrap(),
+        ContractDeleted {
+            revision: revision(1),
+            made: false,
+        }
+    );
+    assert_eq!(backend.stored_revisions(&package()), Vec::new());
+}
