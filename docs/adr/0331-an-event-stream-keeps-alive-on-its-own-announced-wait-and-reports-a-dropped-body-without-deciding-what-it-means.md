@@ -1,6 +1,6 @@
 # 0331. An event stream keeps alive on its own announced wait and reports a dropped body without deciding what it means
 
-- Status: Accepted
+- Status: Accepted. Amended by [0336](0336-an-event-stream-is-told-to-reconnect-on-a-drain-whatever-it-follows-and-an-op-that-streams-is-refused-without-a-guard-that-no-admission-reaches.md)
 - Date: 2026-12-14
 
 ## Context

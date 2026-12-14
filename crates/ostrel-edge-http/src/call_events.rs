@@ -127,6 +127,8 @@ impl HttpCalls {
         )
     }
 
+    /// Cancels the call the admission created for a request the edge refuses. A streaming op takes no idempotency
+    /// key, so no admission joins another party's call to it: the call cancelled is the caller's own.
     #[expect(
         clippy::expect_used,
         reason = "the reason is a constant short text, which a cancel reason always takes"

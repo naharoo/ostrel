@@ -1,6 +1,6 @@
 # 0332. An invoke over an event stream is served for a request-response op, and an op that streams is refused and cancelled
 
-- Status: Accepted
+- Status: Accepted. Amended by [0336](0336-an-event-stream-is-told-to-reconnect-on-a-drain-whatever-it-follows-and-an-op-that-streams-is-refused-without-a-guard-that-no-admission-reaches.md)
 - Date: 2026-12-14
 
 ## Context
