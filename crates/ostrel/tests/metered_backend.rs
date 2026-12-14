@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ostrel::node::metered_backend::MeteredBackend;
-use ostrel_backend::conformance::BackendFactory;
+use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION};
 use ostrel_backend::{BoxError, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::metrics::{BuildInfo, Metrics};
@@ -20,10 +20,10 @@ impl BackendFactory for MeteredMemoryBackendFactory {
         &self,
         clock: Arc<ManualClock>,
     ) -> impl Future<Output = Result<MeteredBackend, BoxError>> + Send {
-        let memory: &'static MemoryBackend = Box::leak(Box::new(MemoryBackend::new(Arc::clone(
-            &clock,
-        )
-            as Arc<dyn Clock>)));
+        let memory: &'static MemoryBackend = Box::leak(Box::new(
+            MemoryBackend::new(Arc::clone(&clock) as Arc<dyn Clock>)
+                .with_retention(CONFORMANCE_RETENTION),
+        ));
         async move {
             let node_clock: &'static NodeClock = Box::leak(Box::new(
                 NodeClock::sync(clock as Arc<dyn Clock>, memory).await?,

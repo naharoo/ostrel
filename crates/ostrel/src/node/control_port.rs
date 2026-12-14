@@ -7,6 +7,7 @@ use axum::Router;
 use ostrel_auth::control::ControlAuth;
 use ostrel_backend::Backend;
 use ostrel_control::admin_api::{AdminApiState, ContractCheck, ContractPush, router};
+use ostrel_core::audit::AuditLog;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::ContractPipeline;
 
@@ -40,6 +41,7 @@ pub fn admin_api(
     parts: ContractParts,
     auth: Arc<ControlAuth>,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    audit: Arc<AuditLog>,
 ) -> Router {
     let (check, push) = contract_endpoints(parts);
     router(AdminApiState {
@@ -47,6 +49,7 @@ pub fn admin_api(
         check,
         push,
         now,
+        audit,
     })
 }
 

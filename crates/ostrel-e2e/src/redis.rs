@@ -142,6 +142,32 @@ impl Redis {
         Ok(crate::node_records::node_ids(&self.keys("*node:*").await?))
     }
 
+    /// The action of each audit event the cluster keeps, in the order they were appended: none where the cluster
+    /// has appended none.
+    pub async fn audit_actions(&self) -> Result<Vec<String>, RedisUnavailable> {
+        let keys = self.keys("*audit").await?;
+        let [stream] = keys.as_slice() else {
+            return Ok(Vec::new());
+        };
+        let mut read = self
+            .container
+            .exec(ExecCommand::new([
+                self.server.cli(),
+                "EVAL",
+                "local actions = {} for _, entry in ipairs(redis.call('XRANGE', KEYS[1], '-', '+')) do \
+                 for i = 1, #entry[2], 2 do if entry[2][i] == 'a' then actions[#actions + 1] = entry[2][i + 1] end end end \
+                 return actions",
+                "1",
+                stream,
+            ]))
+            .await?;
+        let stdout = read.stdout_to_vec().await?;
+        Ok(String::from_utf8_lossy(&stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect())
+    }
+
     /// The keys that match `pattern`, sorted.
     pub async fn keys(&self, pattern: &str) -> Result<Vec<String>, RedisUnavailable> {
         let mut scanned = self

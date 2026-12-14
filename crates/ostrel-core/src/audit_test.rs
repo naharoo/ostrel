@@ -66,14 +66,20 @@ fn entry() -> AuditEntry {
 }
 
 struct Fixture {
-    backend: Arc<FaultyBackend<FakeBackend>>,
+    backend: &'static FaultyBackend<FakeBackend>,
     log: AuditLog,
 }
 
 fn fixture(store_in_backend: bool) -> Fixture {
     let clock = Arc::new(ManualClock::new(Ts::try_from(AT).unwrap()));
-    let backend = Arc::new(FaultyBackend::new(FakeBackend::new(Arc::clone(&clock))));
-    let log = AuditLog::new(backend.clone(), clock, store_in_backend);
+    let backend: &'static FaultyBackend<FakeBackend> =
+        Box::leak(Box::new(FaultyBackend::new(FakeBackend::new(clock))));
+    let now: AuditClock = Arc::new(|| Ts::try_from(AT).unwrap());
+    let log = if store_in_backend {
+        AuditLog::stored_in(backend, now)
+    } else {
+        AuditLog::log_only(now)
+    };
     Fixture { backend, log }
 }
 

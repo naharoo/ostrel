@@ -350,3 +350,38 @@ async fn accepted_revision<Out>(
     })
     .await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_node_that_started_appends_node_started_and_the_control_port_appends_what_it_does_and_refuses()
+-> Test {
+    let cluster = cluster_with(options(2)).await?;
+    let started = cluster.redis.audit_actions().await?;
+
+    let pushed = cluster.push(0, BILLING_PACKAGE, DESCRIPTOR_SET).await?;
+    let refused = cluster
+        .push_with(1, None, BILLING_PACKAGE, DESCRIPTOR_SET, false)
+        .await?;
+
+    assert_eq!(pushed.status, 200);
+    assert_eq!(refused.status, 401);
+    assert_eq!(
+        started
+            .iter()
+            .filter(|action| *action == "node.started")
+            .count(),
+        2,
+        "each of the two nodes appended node.started: {started:?}"
+    );
+    assert_eq!(
+        started.first().map(String::as_str),
+        Some("node.started"),
+        "{started:?}"
+    );
+    let appended = cluster.redis.audit_actions().await?;
+    assert_eq!(
+        appended.get(started.len()..),
+        Some(["contract.pushed".to_owned(), "control.denied".to_owned()].as_slice()),
+        "the push and the refusal were appended, in that order, after what the start appended: {appended:?}"
+    );
+    Ok(())
+}

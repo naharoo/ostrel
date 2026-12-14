@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use ostrel_backend::types::Retention;
 use ostrel_backend::{Backend, BackendError, Clock, LAYOUT_VERSION, SystemClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_backend_redis::{ConnectError, RedisBackend, RedisSettings, SettingsError};
@@ -46,19 +47,20 @@ pub async fn open(
     config: &BackendConfig,
     secrets: &SecretSource<'_>,
 ) -> Result<OpenedBackend, BackendOpenError> {
-    open_on(config, secrets, Arc::new(SystemClock)).await
+    open_on(config, secrets, Arc::new(SystemClock), Retention::default()).await
 }
 
-/// Opens the Backend the config names, with `clock` as the time the in-memory Backend reads. Redis keeps the
-/// time of its own server, so it ignores the clock.
+/// Opens the Backend the config names, with `clock` as the time the in-memory Backend reads, keeping what
+/// `retention` says. Redis keeps the time of its own server, so it ignores the clock.
 pub async fn open_on(
     config: &BackendConfig,
     secrets: &SecretSource<'_>,
     clock: Arc<dyn Clock>,
+    retention: Retention,
 ) -> Result<OpenedBackend, BackendOpenError> {
     let backend: Box<dyn Backend> = match config.kind {
         BackendKind::Memory => {
-            let backend = MemoryBackend::new(clock);
+            let backend = MemoryBackend::new(clock).with_retention(retention);
             backend.migrate(LAYOUT_VERSION).await?;
             Box::new(backend)
         }
@@ -70,6 +72,7 @@ pub async fn open_on(
                     kind: BackendKind::Redis,
                 })?;
             let (settings, warning) = redis_settings(redis, secrets)?;
+            let settings = settings.with_retention(retention);
             if let Some(warning) = warning {
                 tracing::warn!("{warning}");
             }

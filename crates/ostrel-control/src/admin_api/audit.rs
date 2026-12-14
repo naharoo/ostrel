@@ -1,10 +1,8 @@
-//! The audit log lines of the control port's contract endpoints.
+//! The audit records of the control port's contract endpoints, written through the node's audit log.
 
-use tracing::info;
+use ostrel_core::audit::{AuditAction, AuditActor, AuditEntry, AuditLog, AuditOutcome};
 
 const SURFACE: &str = "admin_api";
-
-const AUDIT_TARGET: &str = "ostrel::audit";
 
 /// Who acted on the control port.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,7 +13,7 @@ pub(super) struct Actor {
 
 impl Actor {
     /// The actor of a request refused before its token named a subject. No subject is known, so the peer's
-    /// address alone identifies it and the audit line carries an empty subject.
+    /// address alone identifies it and the audit record carries an empty subject.
     pub(super) fn unauthenticated(ip: Option<String>) -> Self {
         Self {
             subject: String::new(),
@@ -25,44 +23,83 @@ impl Actor {
 }
 
 /// Records an accepted push.
-pub(super) fn record_push(actor: &Actor, target: &str, details: &str) {
-    record("contract.pushed", actor, target, "accepted", details);
+pub(super) async fn record_push(log: &AuditLog, actor: &Actor, target: &str, details: &str) {
+    record(
+        log,
+        AuditAction::ContractPushed,
+        AuditOutcome::Accepted,
+        actor,
+        target,
+        details,
+    )
+    .await;
 }
 
 /// Records an accepted push that overrode breaking changes.
-pub(super) fn record_forced_push(actor: &Actor, target: &str, details: &str) {
-    record("contract.pushed_forced", actor, target, "accepted", details);
+pub(super) async fn record_forced_push(log: &AuditLog, actor: &Actor, target: &str, details: &str) {
+    record(
+        log,
+        AuditAction::ContractPushedForced,
+        AuditOutcome::Accepted,
+        actor,
+        target,
+        details,
+    )
+    .await;
 }
 
 /// Records a push the registry's ownership rules denied.
-pub(super) fn record_ownership_denied(actor: &Actor, target: &str, details: &str) {
+pub(super) async fn record_ownership_denied(
+    log: &AuditLog,
+    actor: &Actor,
+    target: &str,
+    details: &str,
+) {
     record(
-        "contract.ownership_denied",
+        log,
+        AuditAction::ContractOwnershipDenied,
+        AuditOutcome::Denied,
         actor,
         target,
-        "denied",
         details,
-    );
+    )
+    .await;
 }
 
-/// Records a request the control plane refused for want of a role.
-pub(super) fn record_control_denied(actor: &Actor, details: &str) {
-    record("control.denied", actor, "", "denied", details);
+/// Records a request the control plane refused: for want of a role, a token that does not verify, or an
+/// `Authorization` header that carries no bearer token.
+pub(super) async fn record_control_denied(log: &AuditLog, actor: &Actor, details: &str) {
+    record(
+        log,
+        AuditAction::ControlDenied,
+        AuditOutcome::Denied,
+        actor,
+        "",
+        details,
+    )
+    .await;
 }
 
-fn record(action: &str, actor: &Actor, target: &str, outcome: &str, details: &str) {
-    info!(
-        target: AUDIT_TARGET,
-        action = ?action,
-        surface = ?SURFACE,
-        subject = ?actor.subject,
-        ip = ?actor.ip,
-        target = ?target,
-        outcome = ?outcome,
-        details = ?details,
-    );
+async fn record(
+    log: &AuditLog,
+    action: AuditAction,
+    outcome: AuditOutcome,
+    actor: &Actor,
+    target: &str,
+    details: &str,
+) {
+    log.record(AuditEntry {
+        action,
+        actor: AuditActor {
+            surface: SURFACE.to_owned(),
+            subject: actor.subject.clone(),
+            client_id: String::new(),
+            ip: actor.ip.clone().unwrap_or_default(),
+        },
+        target: target.to_owned(),
+        details: vec![("detail", details.to_owned())],
+        outcome,
+        trace_id: String::new(),
+    })
+    .await;
 }
-
-#[cfg(test)]
-#[path = "audit_test.rs"]
-mod audit_test;

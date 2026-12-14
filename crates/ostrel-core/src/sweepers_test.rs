@@ -80,6 +80,8 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
             SweepKind::Nodes,
             SweepKind::Dedup,
             SweepKind::Quotas,
+            SweepKind::Streams,
+            SweepKind::Audit,
         ]
     );
     assert_eq!(
@@ -87,14 +89,9 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
             .into_iter()
             .filter(|kind| !SWEPT.contains(kind))
             .collect::<Vec<_>>(),
-        vec![
-            SweepKind::Streams,
-            SweepKind::Revisions,
-            SweepKind::Deks,
-            SweepKind::Audit,
-        ],
-        "stream channels, DEKs and audit events arrive with the milestones that create them, \
-         and no sweep is given the retention revisions would be measured against"
+        vec![SweepKind::Revisions, SweepKind::Deks],
+        "DEKs arrive with the milestone that creates them, and no sweep is given the retention \
+         revisions would be measured against"
     );
 }
 
@@ -365,6 +362,8 @@ async fn a_pass_sweeps_the_dedup_records_and_answers_after_the_calls_and_their_l
             (SweepKind::Nodes, batch),
             (SweepKind::Dedup, batch),
             (SweepKind::Quotas, batch),
+            (SweepKind::Streams, batch),
+            (SweepKind::Audit, batch),
         ]
     );
 }

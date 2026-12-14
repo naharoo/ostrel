@@ -8,6 +8,7 @@ use ostrel_auth::client::Federation;
 use ostrel_auth::control::ControlAuth;
 use ostrel_auth::token_issuers::TokenIssuers;
 use ostrel_auth::user_auth::UserAuth;
+use ostrel_backend::types::Retention;
 use ostrel_backend::{Clock, SystemClock};
 use ostrel_config::{BackendConfig, ClusterConfig, SecretSource, UserTokens};
 
@@ -99,9 +100,10 @@ impl Start<'_> {
     pub(super) async fn open_backend(
         &self,
         config: &BackendConfig,
+        retention: Retention,
         secrets: &SecretSource<'_>,
     ) -> Result<OpenedBackend, BackendOpenError> {
-        backend::open_on(config, secrets, self.local_clock()).await
+        backend::open_on(config, secrets, self.local_clock(), retention).await
     }
 
     /// The step an embedding has the start stop at, if it named one.

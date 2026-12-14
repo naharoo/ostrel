@@ -10,6 +10,7 @@ pub mod housekeeping;
 mod http_edge;
 mod key_sets;
 pub mod metered_backend;
+mod node_started;
 pub mod ops_port;
 pub mod readiness;
 pub mod serving;
@@ -42,6 +43,7 @@ use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::drain::Drain;
 use ostrel_core::jitter::IntervalJitter;
 use ostrel_core::metrics::{BuildInfo, Metrics};
+use ostrel_core::audit::{AuditClock, AuditLog};
 use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
@@ -220,7 +222,9 @@ async fn starting(
     let client = start.client_auth(&config, secrets, checked.federation)?;
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
-    let opened = start.open_backend(&config.backend, secrets).await?;
+    let opened = start
+        .open_backend(&config.backend, node_started::retention(&config), secrets)
+        .await?;
     let unmeasured: &'static dyn Backend = Box::leak(decorate(opened.backend));
     check_layout(unmeasured.layout_version().await?)?;
     unless_asked_to_stop!(checkpoints, StartStep::Lease);
@@ -250,6 +254,7 @@ async fn starting(
         clock,
         Arc::clone(&metrics),
     )));
+    let audit = Arc::new(audit_log(&config, backend, clock));
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
         backend,
         clock.local(),
@@ -262,6 +267,13 @@ async fn starting(
     taken.lease(lease);
     lease.renew().await?;
     housekeeping::probe_once(backend, &readiness).await?;
+    audit
+        .record(node_started::node_started(
+            version::BINARY_VERSION,
+            &config,
+            node_id,
+        ))
+        .await;
     unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();
@@ -355,6 +367,7 @@ async fn starting(
             },
             Arc::new(control_auth),
             wall_clock(clock),
+            Arc::clone(&audit),
         );
         let admin_api = match (&client, config.auth.client.as_ref()) {
             (Some(client), Some(client_config)) => {
@@ -610,6 +623,24 @@ struct Loops<'a> {
 }
 
 /// Hands the stops the Backend announces to this node to its Sessions, for a Backend that announces anything.
+/// The audit log of a node: its records go to the log, and to the Backend when `audit.store_in_backend` says.
+fn audit_log(
+    config: &ClusterConfig,
+    backend: &'static dyn Backend,
+    clock: &'static NodeClock,
+) -> AuditLog {
+    let now: AuditClock = Arc::new(move || {
+        clock
+            .backend_now()
+            .unwrap_or_else(|_out_of_range| clock.local_now())
+    });
+    if config.audit.store_in_backend {
+        AuditLog::stored_in(backend, now)
+    } else {
+        AuditLog::log_only(now)
+    }
+}
+
 async fn follow_stop_notices(
     backend: &'static dyn Backend,
     clock: &'static NodeClock,

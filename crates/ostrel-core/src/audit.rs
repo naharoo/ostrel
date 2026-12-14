@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use ostrel_backend::types::{AuditEvent, audit_event};
-use ostrel_backend::{Backend, Clock};
+use ostrel_backend::Backend;
+use ostrel_proto::identifiers::Ts;
 use prost_types::value::Kind;
 use prost_types::{Struct, Value};
 use tracing::{error, info};
@@ -73,33 +74,39 @@ pub struct AuditEntry {
     pub trace_id: String,
 }
 
+/// Backend time, as the node reads it; the root fills it from its `Clock`.
+pub type AuditClock = Arc<dyn Fn() -> Ts + Send + Sync>;
+
 /// Writes audit records to the log and, when `audit.store_in_backend` is on, to the Backend.
 ///
 /// The log line is written first and always. An append the Backend does not take is reported on the log and
 /// does not undo or refuse the action it records, which has happened by then; the line is then the only copy.
 pub struct AuditLog {
-    backend: Arc<dyn Backend>,
-    clock: Arc<dyn Clock>,
-    store_in_backend: bool,
+    backend: Option<&'static dyn Backend>,
+    now: AuditClock,
 }
 
 impl AuditLog {
-    /// A log whose records are dated by `clock`, which is Backend time.
-    pub fn new(backend: Arc<dyn Backend>, clock: Arc<dyn Clock>, store_in_backend: bool) -> Self {
+    /// A log that writes its records to the log alone, dated by `now`.
+    pub fn log_only(now: AuditClock) -> Self {
+        Self { backend: None, now }
+    }
+
+    /// A log that also appends its records to `backend`, dated by `now`.
+    pub fn stored_in(backend: &'static dyn Backend, now: AuditClock) -> Self {
         Self {
-            backend,
-            clock,
-            store_in_backend,
+            backend: Some(backend),
+            now,
         }
     }
 
     pub async fn record(&self, entry: AuditEntry) {
-        let event = event_of(entry, Uuid::now_v7().to_string(), self.clock.now().unix_micros());
+        let event = event_of(entry, Uuid::now_v7().to_string(), (self.now)().unix_micros());
         log_line(&event);
-        if !self.store_in_backend {
+        let Some(backend) = self.backend else {
             return;
-        }
-        if let Err(source) = self.backend.append_audit(event.clone()).await {
+        };
+        if let Err(source) = backend.append_audit(event.clone()).await {
             error!(
                 target: AUDIT_TARGET,
                 id = %event.id,

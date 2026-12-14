@@ -22,6 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal};
 use ostrel_auth::token_issuers::BearerToken;
+use ostrel_core::audit::AuditLog;
 use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport, PushRequest};
 
 use self::audit::Actor;
@@ -103,6 +104,8 @@ pub struct AdminApiState {
     pub push: ContractPush,
     /// The clock the token's claims are checked against.
     pub now: WallClock,
+    /// Where the control port's audit records go.
+    pub audit: Arc<AuditLog>,
 }
 
 /// The Admin API's routes.
@@ -156,19 +159,25 @@ async fn contract_endpoint(
     match operation {
         Operation::Check => match state.check.check(caller.principal, pipeline_request).await {
             Ok(report) => Json(ContractResponse::checked(&report)).into_response(),
-            Err(error) => failure(&error, &caller.actor, &upload.package),
+            Err(error) => failure(&state, &error, &caller.actor, &upload.package).await,
         },
         Operation::Push => match state.push.push(caller.principal, pipeline_request).await {
             Ok(report) => {
                 let details = report.checked.change_summary();
                 if upload.force {
-                    audit::record_forced_push(&caller.actor, &upload.package, &details);
+                    audit::record_forced_push(
+                        &state.audit,
+                        &caller.actor,
+                        &upload.package,
+                        &details,
+                    )
+                    .await;
                 } else {
-                    audit::record_push(&caller.actor, &upload.package, &details);
+                    audit::record_push(&state.audit, &caller.actor, &upload.package, &details).await;
                 }
                 Json(ContractResponse::pushed(&report)).into_response()
             }
-            Err(error) => failure(&error, &caller.actor, &upload.package),
+            Err(error) => failure(&state, &error, &caller.actor, &upload.package).await,
         },
     }
 }
@@ -186,7 +195,11 @@ async fn authenticate(
 ) -> Result<Caller, Response> {
     let token = match token {
         Ok(token) => token,
-        Err(detail) => return Err(unauthorized(detail)),
+        Err(detail) => {
+            let actor = Actor::unauthenticated(ip);
+            audit::record_control_denied(&state.audit, &actor, &detail).await;
+            return Err(unauthorized(detail));
+        }
     };
     match state.auth.authenticate(&token, (state.now)()).await {
         Ok(principal) => Ok(Caller {
@@ -199,12 +212,12 @@ async fn authenticate(
         Err(error) => Err(match error {
             ControlAuthError::NoRole { subject } => {
                 let actor = Actor { subject, ip };
-                audit::record_control_denied(&actor, NO_ROLE_DETAIL);
+                audit::record_control_denied(&state.audit, &actor, NO_ROLE_DETAIL).await;
                 forbidden(NO_ROLE_DETAIL.to_owned())
             }
             ControlAuthError::Token(_) | ControlAuthError::MissingSubject => {
                 let actor = Actor::unauthenticated(ip);
-                audit::record_control_denied(&actor, &error.to_string());
+                audit::record_control_denied(&state.audit, &actor, &error.to_string()).await;
                 unauthorized(INVALID_TOKEN_DETAIL.to_owned())
             }
         }),
@@ -246,10 +259,15 @@ fn peer_address(request: &Request) -> Option<String> {
         .map(|ConnectInfo(peer)| peer.ip().to_string())
 }
 
-fn failure(error: &PipelineError, actor: &Actor, package: &str) -> Response {
+async fn failure(
+    state: &AdminApiState,
+    error: &PipelineError,
+    actor: &Actor,
+    package: &str,
+) -> Response {
     let failure = response::pipeline_failure(error, package);
     if failure.ownership_denied {
-        audit::record_ownership_denied(actor, package, &failure.detail);
+        audit::record_ownership_denied(&state.audit, actor, package, &failure.detail).await;
     }
     failure.problem.into_response()
 }

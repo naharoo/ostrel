@@ -2170,6 +2170,7 @@ dependencies = [
  "futures-core",
  "ostrel-auth",
  "ostrel-config",
+ "ostrel-core",
  "ostrel-proto",
  "ostrel-registry",
  "ring",
