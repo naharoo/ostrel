@@ -13,12 +13,11 @@ use crate::jitter::{IntervalJitter, wait_a_jittered};
 /// The record families the core loop's calls leave behind: a terminal call and the result it kept once their
 /// retention has passed, the registrations and nodes whose leases ran out, the Dedup Records and the answers to
 /// duplicates whose window or deadline has passed, and the rate keys that can no longer throttle and the
-/// concurrency slots of calls that ended, the stream channels of calls that ended, and the audit events whose
-/// retention has passed.
+/// concurrency slots of calls that ended, the stream channels of calls that ended, the audit events whose
+/// retention has passed, and the contract revisions beyond the retained count whose bound has passed.
 ///
-/// DEKs arrive with the milestone that creates them. Revisions are not swept: both Backends refuse the kind
-/// until they are given the retention it is measured against.
-pub const SWEPT: [SweepKind; 8] = [
+/// DEKs arrive with the milestone that creates them.
+pub const SWEPT: [SweepKind; 9] = [
     SweepKind::Calls,
     SweepKind::Results,
     SweepKind::Registrations,
@@ -27,6 +26,7 @@ pub const SWEPT: [SweepKind; 8] = [
     SweepKind::Quotas,
     SweepKind::Streams,
     SweepKind::Audit,
+    SweepKind::Revisions,
 ];
 
 /// How much longer a node waits between sweeps on a Backend that expires its own records.

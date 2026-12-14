@@ -15,8 +15,19 @@ pub(super) fn retention(config: &ClusterConfig) -> Retention {
     Retention {
         audit: config.audit.retention.into(),
         revisions: NonZeroU32::new(config.registry.retained_revisions).unwrap_or(NonZeroU32::MIN),
-        revision_age: Duration::ZERO,
+        revision_age: revision_age(config),
     }
+}
+
+/// How long a revision outlives the push that replaced it: long enough for any call that was admitted against it
+/// to have ended and left the Backend, and a day more.
+fn revision_age(config: &ClusterConfig) -> Duration {
+    let caps = &config.caps;
+    Duration::from(caps.max_timeout)
+        .saturating_add(Duration::from(
+            caps.max_result_retention.max(caps.max_dedup_window),
+        ))
+        .saturating_add(Duration::from_hours(24))
 }
 
 pub(super) fn node_started(version: &str, config: &CanonicalConfig, node_id: NodeId) -> AuditEntry {

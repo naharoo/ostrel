@@ -1328,7 +1328,7 @@ async fn a_sweep_of_a_fake_that_holds_no_record_of_a_family_deletes_nothing() {
 }
 
 #[tokio::test]
-async fn the_fake_refuses_a_sweep_of_revisions_and_one_of_no_record() {
+async fn the_fake_sweeps_no_revision_and_refuses_a_sweep_of_no_record() {
     let backend = FakeBackend::new(backend_clock());
     backend.fail(FailingMethod::Sweep, 1);
 
@@ -1340,9 +1340,10 @@ async fn the_fake_refuses_a_sweep_of_revisions_and_one_of_no_record() {
         matches!(failed, Err(BackendError::NotExecuted { .. })),
         "{failed:?}"
     );
-    assert!(
-        matches!(revisions, Err(BackendError::Internal { .. })),
-        "the retention revisions are measured against is not part of a sweep: {revisions:?}"
+    assert_eq!(
+        revisions.unwrap(),
+        0,
+        "the fake keeps no revision to delete"
     );
     assert!(
         matches!(batchless, Err(BackendError::Invalid { .. })),

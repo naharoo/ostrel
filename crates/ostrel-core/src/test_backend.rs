@@ -1389,12 +1389,12 @@ impl FakeBackend {
             SweepKind::Results => sweep_results(&mut state, now, limit),
             SweepKind::Registrations => sweep_registrations(&mut state, now, limit),
             SweepKind::Nodes => sweep_nodes(&mut state, now, limit),
-            SweepKind::Revisions => {
-                drop(state);
-                return self.refused("sweep of revisions beyond a retention it is not given");
-            }
             SweepKind::Streams => streams::sweep(&mut state, now, limit),
-            SweepKind::Dedup | SweepKind::Deks | SweepKind::Audit | SweepKind::Quotas => 0,
+            SweepKind::Dedup
+            | SweepKind::Deks
+            | SweepKind::Audit
+            | SweepKind::Quotas
+            | SweepKind::Revisions => 0,
         };
         Ok(u64::try_from(swept).unwrap_or(u64::MAX))
     }
