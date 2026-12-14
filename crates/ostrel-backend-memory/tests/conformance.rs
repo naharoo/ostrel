@@ -3,7 +3,7 @@
 use std::future::ready;
 use std::sync::Arc;
 
-use ostrel_backend::conformance::BackendFactory;
+use ostrel_backend::conformance::{BackendFactory, CONFORMANCE_RETENTION};
 use ostrel_backend::{BoxError, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 
@@ -16,7 +16,9 @@ impl BackendFactory for MemoryBackendFactory {
         &self,
         clock: Arc<ManualClock>,
     ) -> impl Future<Output = Result<MemoryBackend, BoxError>> + Send {
-        ready(Ok(MemoryBackend::new(clock)))
+        ready(Ok(
+            MemoryBackend::new(clock).with_retention(CONFORMANCE_RETENTION),
+        ))
     }
 }
 

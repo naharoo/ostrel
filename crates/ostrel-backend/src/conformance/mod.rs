@@ -9,6 +9,7 @@
 
 mod admission;
 mod admission_codes;
+mod audit;
 mod broadcast;
 mod call_listing;
 mod cancel_by_key;
@@ -61,6 +62,7 @@ mod superseding;
 mod unclaimed_failures;
 mod waiting;
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 pub use admission::{
@@ -68,6 +70,18 @@ pub use admission::{
     f72_admit_replayed_by_call_id_returns_the_same_admission,
     f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
     f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
+};
+pub use audit::{
+    f70_appended_audit_events_are_listed_newest_first_with_every_field,
+    f359_an_audit_listing_by_action_returns_only_that_action,
+    f360_an_audit_listing_since_a_time_includes_that_time_and_nothing_before,
+    f361_an_audit_cursor_holds_across_an_append_and_the_last_page_has_no_next,
+    f362_an_audit_cursor_that_was_not_handed_out_is_invalid,
+    f363_an_audit_event_is_absent_once_its_retention_has_passed_without_a_sweep,
+    f364_the_audit_sweep_deletes_only_expired_events_up_to_its_batch,
+    f365_an_audit_append_deletes_what_retention_has_expired,
+    f366_an_audit_event_appended_again_by_id_is_kept_once,
+    f367_an_audit_event_without_an_id_or_an_action_is_refused_and_nothing_is_kept,
 };
 pub use broadcast::{
     f41_a_broadcast_collects_by_all_first_ok_and_quorum_with_their_early_exits,
@@ -500,7 +514,14 @@ pub use unclaimed_failures::{
     f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due,
 };
 
+use crate::types::Retention;
 use crate::{BackendError, BoxError, ManualClockError};
+
+/// What every Backend the factory creates must keep, so the tests know when a record is past its retention.
+pub const CONFORMANCE_RETENTION: Retention = Retention {
+    audit: Duration::from_secs(3_600),
+    revisions: NonZeroU32::MIN.saturating_add(2),
+};
 
 /// Why a conformance test failed other than by a failed assertion.
 #[derive(Debug, thiserror::Error)]
@@ -538,6 +559,16 @@ macro_rules! run_conformance {
         $crate::run_conformance!(
             $factory;
             f1_now_is_monotonic_non_decreasing,
+            f70_appended_audit_events_are_listed_newest_first_with_every_field,
+            f359_an_audit_listing_by_action_returns_only_that_action,
+            f360_an_audit_listing_since_a_time_includes_that_time_and_nothing_before,
+            f361_an_audit_cursor_holds_across_an_append_and_the_last_page_has_no_next,
+            f362_an_audit_cursor_that_was_not_handed_out_is_invalid,
+            f363_an_audit_event_is_absent_once_its_retention_has_passed_without_a_sweep,
+            f364_the_audit_sweep_deletes_only_expired_events_up_to_its_batch,
+            f365_an_audit_append_deletes_what_retention_has_expired,
+            f366_an_audit_event_appended_again_by_id_is_kept_once,
+            f367_an_audit_event_without_an_id_or_an_action_is_refused_and_nothing_is_kept,
             f2_put_revision_first_write_is_revision_1_at_seq_1,
             f3_put_revision_with_the_latest_content_hash_is_unchanged,
             f4_put_revision_with_a_stale_expect_seq_is_a_seq_mismatch,
