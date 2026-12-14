@@ -106,3 +106,110 @@ fn a_group_without_its_verb_is_a_usage_error() {
     assert!(parsed(&["ctl", "nodes"]).is_err());
     assert!(parsed(&["ctl"]).is_err());
 }
+
+#[test]
+fn contracts_take_the_verbs_of_the_spec() {
+    let revisions = |command| CtlCommand::Contracts { command };
+
+    assert_eq!(
+        parsed(&["ctl", "contracts", "get", "a.b"])
+            .expect("parses")
+            .command,
+        revisions(ContractsCommand::Get {
+            package: "a.b".to_owned()
+        })
+    );
+    assert_eq!(
+        parsed(&["ctl", "contracts", "revisions", "a.b", "--limit", "5"])
+            .expect("parses")
+            .command,
+        revisions(ContractsCommand::Revisions {
+            package: "a.b".to_owned(),
+            list: ListArgs { limit: Some(5) }
+        })
+    );
+    assert_eq!(
+        parsed(&["ctl", "contracts", "diff", "a.b", "3", "2"])
+            .expect("parses")
+            .command,
+        revisions(ContractsCommand::Diff {
+            package: "a.b".to_owned(),
+            revision: 3,
+            against: 2
+        })
+    );
+    assert_eq!(
+        parsed(&["ctl", "contracts", "delete", "a.b"])
+            .expect("parses")
+            .command,
+        revisions(ContractsCommand::Delete {
+            package: "a.b".to_owned()
+        })
+    );
+    assert_eq!(
+        parsed(&["ctl", "contracts", "list"])
+            .expect("parses")
+            .command,
+        revisions(ContractsCommand::List(ListArgs { limit: None }))
+    );
+}
+
+#[test]
+fn ops_take_list_and_get() {
+    assert_eq!(
+        parsed(&["ctl", "ops", "get", "a.b/C"])
+            .expect("parses")
+            .command,
+        CtlCommand::Ops {
+            command: OpsCommand::Get {
+                op: "a.b/C".to_owned()
+            }
+        }
+    );
+    assert_eq!(
+        parsed(&["ctl", "ops", "list"]).expect("parses").command,
+        CtlCommand::Ops {
+            command: OpsCommand::List(ListArgs { limit: None })
+        }
+    );
+}
+
+#[test]
+fn a_name_that_is_empty_is_refused() {
+    for arguments in [
+        ["ctl", "contracts", "get", ""],
+        ["ctl", "contracts", "delete", ""],
+        ["ctl", "ops", "get", ""],
+    ] {
+        let refused = parsed(&arguments).expect_err("an empty name");
+        let value = if arguments[1] == "ops" {
+            "<OP>"
+        } else {
+            "<PACKAGE>"
+        };
+
+        assert_eq!(
+            refused,
+            format!(
+                "error: invalid value '' for '{value}': a value is required\n\nFor more information, try '--help'.\n"
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_revision_below_one_or_not_a_number_is_refused() {
+    assert_eq!(
+        parsed(&["ctl", "contracts", "diff", "a.b", "0", "1"]),
+        Err("error: invalid value '0' for '<REVISION>': 0 is not in 1..=4294967295\n\nFor more information, try '--help'.\n".to_owned())
+    );
+    assert_eq!(
+        parsed(&["ctl", "contracts", "diff", "a.b", "3", "x"]),
+        Err("error: invalid value 'x' for '<AGAINST>': invalid digit found in string\n\nFor more information, try '--help'.\n".to_owned())
+    );
+}
+
+#[test]
+fn a_diff_needs_both_revisions() {
+    assert!(parsed(&["ctl", "contracts", "diff", "a.b", "3"]).is_err());
+}

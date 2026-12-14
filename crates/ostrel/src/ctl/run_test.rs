@@ -11,7 +11,7 @@ use crate::cli::{Cli, Command};
 use crate::io::Io;
 use crate::run::Exit;
 use crate::test_support::refusing;
-use crate::test_support::scripted_control::{Answer, ScriptedControl};
+use crate::test_support::scripted_control::{Answer, ScriptedControl, Seen};
 
 const BOUND: Duration = Duration::from_secs(10);
 const TOKEN: &str = "the-secret-token";
@@ -392,5 +392,209 @@ async fn a_401_says_to_log_in_or_set_the_variable() {
     assert_eq!(
         ran.err,
         "Unauthorized (401): the token is expired\nlog in or set `OSTREL_TOKEN` to a token the control plane accepts\n"
+    );
+}
+
+const CONTRACT_ROW: &str = "{\"items\":[{\"package\":\"acme.orders.v1\",\"revision\":3,\"contentHash\":\"sha256:abc\",\"pushedBy\":\"alice\",\"pushedAtUnixUs\":1700000000000000,\"forced\":false,\"opCount\":4,\"deprecatedOpCount\":1}]}";
+
+async fn once(arguments: &[&str], answer: Answer) -> (Ran, Vec<Seen>) {
+    let control = ScriptedControl::start(vec![answer]).await;
+    let mut all = vec!["--server", &control.url, "ctl"];
+    all.extend_from_slice(arguments);
+    let ran = ctl(&all, &environment(None)).await;
+    (ran, control.seen())
+}
+
+fn request(seen: &Seen) -> (&str, &str, Option<&str>) {
+    (
+        seen.method.as_str(),
+        seen.path.as_str(),
+        seen.query.as_deref(),
+    )
+}
+
+#[tokio::test]
+async fn contracts_list_prints_a_row_per_contract() {
+    let (ran, seen) = once(&["contracts", "list"], Answer::json(200, CONTRACT_ROW)).await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(ran.out, "PACKAGE         REVISION  HASH        PUSHED_BY  PUSHED                FORCED  OPS  DEPRECATED
+acme.orders.v1  3         sha256:abc  alice      2023-11-14T22:13:20Z  false   4    1
+");
+    assert_eq!(
+        request(&seen[0]),
+        ("GET", "/api/v1/contracts", Some("limit=500"))
+    );
+}
+
+#[tokio::test]
+async fn contracts_get_prints_the_latest_revision_member_by_member() {
+    let answer = "{\"package\":\"acme.orders.v1\",\"revision\":3,\"pushedAtUnixUs\":1700000000000000,\"ops\":[{\"op\":\"acme.orders.v1/Create\"}]}";
+    let (ran, seen) = once(
+        &["contracts", "get", "acme.orders.v1"],
+        Answer::json(200, answer),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "ops             [{\"op\":\"acme.orders.v1/Create\"}]
+package         acme.orders.v1
+pushedAtUnixUs  2023-11-14T22:13:20Z
+revision        3
+"
+    );
+    assert_eq!(
+        request(&seen[0]),
+        ("GET", "/api/v1/contracts/acme.orders.v1", None)
+    );
+}
+
+#[tokio::test]
+async fn contracts_revisions_lists_the_history_of_one_package() {
+    let answer = "{\"items\":[{\"revision\":2,\"contentHash\":\"sha256:old\",\"pushedBy\":\"bob\",\"pushedAtUnixUs\":1700000000000000,\"forced\":true},{\"revision\":3,\"contentHash\":\"sha256:abc\",\"pushedBy\":\"alice\",\"pushedAtUnixUs\":1700000000000000,\"forced\":false}]}";
+    let (ran, seen) = once(
+        &["contracts", "revisions", "acme.orders.v1"],
+        Answer::json(200, answer),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "REVISION  HASH        PUSHED_BY  PUSHED                FORCED
+2         sha256:old  bob        2023-11-14T22:13:20Z  true
+3         sha256:abc  alice      2023-11-14T22:13:20Z  false
+"
+    );
+    assert_eq!(
+        request(&seen[0]),
+        (
+            "GET",
+            "/api/v1/contracts/acme.orders.v1/revisions",
+            Some("limit=500")
+        )
+    );
+}
+
+#[tokio::test]
+async fn contracts_diff_asks_the_diff_of_the_first_revision_against_the_second() {
+    let answer = "{\"package\":\"acme.orders.v1\",\"revision\":3,\"against\":2,\"compatible\":true,\"breaking\":[],\"structural\":[{\"element\":\"fields\",\"name\":\"x\",\"change\":\"added\"}]}";
+    let (ran, seen) = once(
+        &["contracts", "diff", "acme.orders.v1", "3", "2"],
+        Answer::json(200, answer),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "against     2
+breaking    []
+compatible  true
+package     acme.orders.v1
+revision    3
+structural  [{\"change\":\"added\",\"element\":\"fields\",\"name\":\"x\"}]
+"
+    );
+    assert_eq!(
+        request(&seen[0]),
+        (
+            "GET",
+            "/api/v1/contracts/acme.orders.v1/revisions/3/diff",
+            Some("against=2")
+        )
+    );
+}
+
+#[tokio::test]
+async fn contracts_delete_deletes_and_prints_what_was_removed() {
+    let (ran, seen) = once(
+        &["contracts", "delete", "acme.orders.v1"],
+        Answer::json(200, "{\"package\":\"acme.orders.v1\",\"revision\":3}"),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "package   acme.orders.v1
+revision  3
+"
+    );
+    assert_eq!(
+        request(&seen[0]),
+        ("DELETE", "/api/v1/contracts/acme.orders.v1", None)
+    );
+}
+
+#[tokio::test]
+async fn contracts_delete_refused_for_an_op_in_use_prints_the_problem() {
+    let problem = "{\"title\":\"Conflict\",\"status\":409,\"detail\":\"op acme.orders.v1/Create has a live registration\"}";
+    let (ran, _) = once(
+        &["contracts", "delete", "acme.orders.v1"],
+        Answer::problem(409, problem),
+    )
+    .await;
+
+    assert_eq!(ran.exit, Exit::Failed);
+    assert_eq!(ran.out, "");
+    assert_eq!(
+        ran.err,
+        "Conflict (409): op acme.orders.v1/Create has a live registration\n"
+    );
+}
+
+#[tokio::test]
+async fn an_unconfirmed_delete_leaves_with_the_code_of_its_own() {
+    let problem = "{\"type\":\"urn:ostrel:control:unconfirmed\",\"title\":\"Unconfirmed\",\"status\":503,\"detail\":\"the Backend did not answer\"}";
+    let (ran, _) = once(
+        &["contracts", "delete", "acme.orders.v1"],
+        Answer::problem(503, problem),
+    )
+    .await;
+
+    assert_eq!(ran.exit, Exit::Unconfirmed);
+    assert_eq!(ran.exit.code(), 3);
+    assert_eq!(ran.out, "");
+    assert_eq!(
+        ran.err,
+        "Unconfirmed (503): the Backend did not answer\nthe write may have been applied: read the state before repeating it\n"
+    );
+}
+
+#[tokio::test]
+async fn ops_list_prints_a_row_per_op() {
+    let answer = "{\"items\":[{\"op\":\"acme.orders.v1/Create\",\"contract\":\"acme.orders.v1\",\"revision\":3,\"pattern\":\"UNARY\",\"deprecated\":false,\"valid\":true,\"liveGroups\":2,\"liveRegistrations\":5}]}";
+    let (ran, seen) = once(&["ops", "list"], Answer::json(200, answer)).await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(ran.out, "OP                     CONTRACT        REVISION  PATTERN  DEPRECATED  VALID  GROUPS  REGISTRATIONS
+acme.orders.v1/Create  acme.orders.v1  3         UNARY    false       true   2       5
+");
+    assert_eq!(request(&seen[0]), ("GET", "/api/v1/ops", Some("limit=500")));
+}
+
+#[tokio::test]
+async fn ops_get_percent_encodes_the_slash_of_the_op_id() {
+    let answer = "{\"op\":\"acme.orders.v1/Create\",\"valid\":true,\"groups\":[{\"group\":\"g\",\"liveRegistrations\":1}]}";
+    let (ran, seen) = once(
+        &["ops", "get", "acme.orders.v1/Create"],
+        Answer::json(200, answer),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "groups  [{\"group\":\"g\",\"liveRegistrations\":1}]
+op      acme.orders.v1/Create
+valid   true
+"
+    );
+    assert_eq!(
+        request(&seen[0]),
+        ("GET", "/api/v1/ops/acme.orders.v1%2FCreate", None)
     );
 }
