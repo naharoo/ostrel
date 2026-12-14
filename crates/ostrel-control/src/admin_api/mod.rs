@@ -694,6 +694,9 @@ mod abandoned_request_test;
 #[cfg(test)]
 #[path = "bulk_cancel_test.rs"]
 mod bulk_cancel_test;
+#[cfg(test)]
+#[path = "unconfirmed_write_test.rs"]
+mod unconfirmed_write_test;
 
 #[cfg(test)]
 #[path = "registration_removal_test.rs"]
