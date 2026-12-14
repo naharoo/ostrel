@@ -683,3 +683,7 @@ mod bulk_cancel_test;
 #[cfg(test)]
 #[path = "registration_removal_test.rs"]
 mod registration_removal_test;
+
+#[cfg(test)]
+#[path = "contract_deletion_test.rs"]
+mod contract_deletion_test;

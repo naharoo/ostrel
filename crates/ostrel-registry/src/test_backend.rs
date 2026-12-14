@@ -74,6 +74,7 @@ struct FakeState {
     interleaved_writes: Vec<RevisionWrite>,
     put_revision_calls: u32,
     next_put_revision: NextPutRevision,
+    refuse_next_delete: bool,
     calls_queries: Vec<(CallFilter, Page)>,
     contracts_calls: u32,
     revision_reads: u32,
@@ -112,6 +113,11 @@ impl FakeBackend {
     /// does.
     pub(crate) fn lose_the_answer_of_the_next_put_revision(&self) {
         self.state.lock().unwrap().next_put_revision = NextPutRevision::AnswerLost;
+    }
+
+    /// The next `delete_contract` fails as `NotExecuted` and deletes nothing.
+    pub(crate) fn refuse_next_delete_contract(&self) {
+        self.state.lock().unwrap().refuse_next_delete = true;
     }
 
     pub(crate) fn delete(&self, package: &ContractPackage) {
@@ -339,10 +345,10 @@ impl FakeState {
         let Some(revisions) = self.revisions.remove(package) else {
             panic!("the fake deletes only stored contracts");
         };
-        assert_eq!(
-            expect_seq, self.seq,
-            "the fake deletes at the current sequence"
-        );
+        if expect_seq != self.seq {
+            self.revisions.insert(package.clone(), revisions);
+            return PutRevision::SeqMismatch { current: self.seq };
+        }
         let seq = self.seq.next().unwrap();
         self.seq = seq;
         self.changed_at.insert(package.clone(), seq);
@@ -459,7 +465,18 @@ impl Backend for FakeBackend {
         package: &ContractPackage,
         expect_seq: Seq,
     ) -> Result<PutRevision> {
-        Ok(self.state.lock().unwrap().delete(package, expect_seq))
+        let mut state = self.state.lock().unwrap();
+        if std::mem::take(&mut state.refuse_next_delete) {
+            return Err(BackendError::NotExecuted {
+                source: "the fake Backend refuses the deletion".into(),
+            });
+        }
+        if !state.interleaved_writes.is_empty() {
+            let interleaved = state.interleaved_writes.remove(0);
+            let current = state.seq;
+            state.put(interleaved, current);
+        }
+        Ok(state.delete(package, expect_seq))
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {

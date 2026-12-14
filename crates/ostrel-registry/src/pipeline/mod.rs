@@ -27,6 +27,7 @@ macro_rules! error_list {
 }
 
 mod breaking;
+mod deletion;
 mod expressions;
 mod linked;
 mod naming;

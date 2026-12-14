@@ -329,6 +329,7 @@ pub(crate) fn unreachable_writes() -> AdminWrites {
         cancel: unreachable_write(),
         cancel_matching: unreachable_write(),
         remove_registration: unreachable_write(),
+        delete_contract: unreachable_write(),
     }
 }
 
