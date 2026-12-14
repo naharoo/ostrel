@@ -299,7 +299,7 @@ async fn a_call_is_read_by_its_id_with_its_branches_and_attempts() {
         "idempotencyKey": "order-77",
         "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
         "callerNode": NODE,
-        "stopGraceMs": 5000,
+        "stopGraceUs": 5_000_000_i64,
         "pinnedGroup": "billing",
         "admittedAtUnixUs": 1_800_000_000_000_000_i64,
         "deadlineUnixUs": 1_800_000_030_000_000_i64,
