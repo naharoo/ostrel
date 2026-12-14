@@ -57,8 +57,9 @@ Cheap now and breaking afterwards, because each changes a public type that users
 
 | Item | What is missing, and why it waits |
 |---|---|
+| Revision retention | `registry.retained_revisions` reaches both adapters and `sweep(Revisions)` is still refused by both. The sweep keeps the latest revisions and never removes one before the age bound of [§9](spec/09-registry.md), which needs the capability caps and the time each revision stopped being the latest at the adapter, and a revision a live call names. Owner: the stage after the audit log of M6a. Waiting costs the Backend every revision ever pushed. |
+| The audit trace id | An audit record carries the trace id its request had, or empty; the control port reads none from a request header yet. Owner: M6b with the spans. Waiting costs a cross-reference from an audit record to a trace. |
 | `ostrel ctl` | [§29.4](spec/29-control-plane.md), whole. It is a usage error today. |
-| Auditing a malformed `Authorization` header on the control port | Only a token that verified and was rejected is audited. The audit log is M6. |
 | The rest of the metrics of [§28.3](spec/28-observability.md) | The sampled gauges (`calls_in_flight`, `queue_depth`, `registrations`, `responder_free_credits`) and the edge counters (`connections`, `sessions`, `auth_failures`). The metrics for features that arrive later (`kms`) come with those features. |
 | Spans and `span_id` in logs | The nodes emit no span, and no log line carries `span_id`, though the Backend stores one span id on each call and one on each attempt ([ADR 0190](adr/0190-span-ids-are-stored-on-the-call-and-on-each-attempt-the-node-draws-them-and-the-backend-keeps-the-first.md)) and the node draws them. The spans of [§28.1](spec/28-observability.md) come with the exporter, and `Invocation.trace` is still the caller's own context, not the attempt span's. |
 | User attributes in spans | `observability.trace_user_attributes` is read and checked and copies nothing, because the nodes emit no span. Owner: M6, with the spans. Waiting costs nothing a log line or a metric shows; the attributes of `log_user_attributes` are in the lines of a call. |

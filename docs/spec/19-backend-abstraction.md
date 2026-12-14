@@ -227,6 +227,8 @@ pub trait Backend: Send + Sync + 'static {
 }
 ```
 
+`append_audit` is idempotent by `AuditEvent.id` (the first event of an id is kept), refuses an event without an id or an action or dated before the Unix epoch, and deletes the events whose retention ended; `audit` lists the events matching `AuditFilter` newest appended first, hides any whose time plus `audit.retention` has passed, and pages by a position cursor ([ADR 0355](../adr/0355-an-audit-listing-is-newest-appended-first-and-pages-by-a-position-cursor.md)). An adapter is given `audit.retention` and `registry.retained_revisions` when the node builds it, since `sweep` takes neither ([ADR 0356](../adr/0356-the-adapters-are-given-the-retention-at-construction-and-their-trims-agree-by-reads-that-hide-what-trims-leave.md)); `sweep(Audit, batch)` deletes up to `batch` expired events, and `sweep(Revisions, batch)` is refused until revision retention is built.
+
 Relative to the method set sketched during design (capabilities, now, put_revision, contracts, node_heartbeat, register, renew, deregister, members, admit, dispatch, claim_invocations, complete, progress, cancel, call, append/read, claim_expired, sweep, subscribe/notify), this spec adds methods needed to make every transition semantic and atomic: `wait`, `resolve` (node/reaper outcomes), `grant` and `stream_state` (stream credits), `ack_expired`, read-only listing methods for the control plane, contract deletion/history, DEK and audit storage, layout/migrate. All follow [§19.1](19-backend-abstraction.md).
 
 Key types (abbreviated; full definitions in `ostrel-backend/src/types/`):
