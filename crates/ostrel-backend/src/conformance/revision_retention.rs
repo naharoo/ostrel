@@ -126,7 +126,10 @@ pub async fn f377_a_revision_beyond_the_count_is_kept_until_the_bound_has_passed
     push_series(&fixture, &orders, &series("orders", Duration::ZERO, 4)).await?;
     let first_stopped_being_latest = STEP;
 
-    move_to(&fixture, first_stopped_being_latest + age() - MICRO)?;
+    move_to(
+        &fixture,
+        (first_stopped_being_latest + age()).saturating_sub(MICRO),
+    )?;
     assert_eq!(
         backend.sweep(SweepKind::Revisions, 10).await?,
         0,
@@ -183,7 +186,7 @@ pub async fn f379_the_revisions_of_two_contracts_are_swept_independently<F: Back
     let orders = package("acme.orders.v1");
     let billing = package("acme.billing.v1");
     push_series(&fixture, &orders, &series("orders", Duration::ZERO, 4)).await?;
-    let billing_from = age() - STEP * 6;
+    let billing_from = age().saturating_sub(STEP * 6);
     push_series(&fixture, &billing, &series("billing", billing_from, 4)).await?;
 
     move_to(&fixture, STEP + age())?;

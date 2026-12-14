@@ -124,7 +124,9 @@ async fn the_sweepers_of_a_node_delete_a_revision_once_the_age_the_config_sums_t
     );
     let age = Duration::from_hours(1 + 1 + 24);
 
-    clock.advance(age - Duration::from_micros(1)).unwrap();
+    clock
+        .advance(age.saturating_sub(Duration::from_micros(1)))
+        .unwrap();
     let before = sweepers.pass().await;
     clock.advance(Duration::from_micros(1)).unwrap();
     let after = sweepers.pass().await;
