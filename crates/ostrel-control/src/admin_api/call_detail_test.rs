@@ -9,7 +9,7 @@ use bytes::Bytes;
 use ostrel_core::audit::AuditLog;
 use ostrel_core::call_listing::{
     AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, CollectRule, DecidedOutcome,
-    DispatchedAttempt, ForwardedToken, SpanId, StoppingMark,
+    DispatchedAttempt, ForwardedToken, SessionId, SpanId, StoppingMark,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch, CallId, GroupName, NodeId, RegId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -83,7 +83,7 @@ fn first_attempt() -> AttemptRecord {
         group: "billing".parse::<GroupName>().unwrap(),
         reg_id: REG.parse::<RegId>().unwrap(),
         client_id: "billing-svc".to_owned(),
-        session_id: SESSION.parse().unwrap(),
+        session_id: SessionId::try_from(SESSION).unwrap(),
         node_id: NODE.parse::<NodeId>().unwrap(),
         labels: [("zone".to_owned(), "a".to_owned())].into_iter().collect(),
         claimed_at: ts(1_800_000_001_000_000),

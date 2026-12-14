@@ -219,6 +219,16 @@ pub(super) fn query_problem(error: &QueryError) -> ProblemResponse {
     )
 }
 
+/// The problem the Admin API answers a request for something it does not hold.
+pub(super) fn missing(detail: &str) -> ProblemResponse {
+    ProblemResponse::new(
+        NOT_FOUND,
+        "Not found",
+        StatusCode::NOT_FOUND,
+        detail.to_owned(),
+    )
+}
+
 /// The problem the Admin API answers a read that failed with.
 pub(super) fn read_problem(error: &ReadError) -> ProblemResponse {
     let detail = error.to_string();

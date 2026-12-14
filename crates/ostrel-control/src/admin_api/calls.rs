@@ -33,7 +33,7 @@ struct CallSummaryBody {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct OutcomeBody {
+pub(super) struct OutcomeBody {
     code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     executed: Option<String>,
@@ -63,7 +63,7 @@ struct CallsPage {
     next: Option<String>,
 }
 
-fn state_name(state: CallState) -> &'static str {
+pub(super) fn state_name(state: CallState) -> &'static str {
     match state {
         CallState::Admitted => "ADMITTED",
         CallState::Waiting => "WAITING",
@@ -92,7 +92,7 @@ fn state_filter(name: &str) -> Result<StateFilter, QueryError> {
     .ok_or(QueryError::InvalidState)
 }
 
-fn enum_name<E: TryFrom<i32>>(value: i32, name: impl Fn(&E) -> &'static str) -> String {
+pub(super) fn enum_name<E: TryFrom<i32>>(value: i32, name: impl Fn(&E) -> &'static str) -> String {
     E::try_from(value).map_or_else(
         |_unknown| format!("UNKNOWN_{value}"),
         |known| name(&known).to_owned(),

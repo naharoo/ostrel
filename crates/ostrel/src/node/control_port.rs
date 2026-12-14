@@ -12,7 +12,8 @@ use ostrel_control::admin_api::{
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
-use ostrel_core::call_listing::{CallFilter, CallSummary};
+use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary};
+use ostrel_proto::identifiers::CallId;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::ContractPipeline;
 
@@ -89,6 +90,20 @@ fn calls_read(
     }
 }
 
+/// The call read of this node: the record its Backend holds of one call.
+fn call_read(
+    backend: &'static dyn Backend,
+) -> impl Fn(CallId) -> ReadFuture<Option<CallRecord>> + Send + Sync + 'static {
+    move |call_id| {
+        Box::pin(async move {
+            backend
+                .call(&call_id)
+                .await
+                .map_err(|error| read_failure(&error, "the call"))
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -100,6 +115,7 @@ pub fn admin_api(
     let reads = AdminReads {
         audit: Read::new(audit_read(Arc::clone(&audit))),
         calls: Read::new(calls_read(parts.backend)),
+        call: Read::new(call_read(parts.backend)),
     };
     router(AdminApiState {
         auth,
