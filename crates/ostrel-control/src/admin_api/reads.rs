@@ -9,7 +9,7 @@ use ostrel_auth::client::ClientSummary;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
-use ostrel_core::contract_listing::ContractView;
+use ostrel_core::contract_listing::{ContractView, RevisionMeta, RevisionNumber};
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 pub use ostrel_core::op_listing::OpView;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
@@ -87,4 +87,8 @@ pub struct AdminReads {
     pub contracts: Read<Page, Paged<ContractView>>,
     /// The latest revision of one contract, if the node holds it.
     pub contract: Read<ContractPackage, Option<ContractView>>,
+    /// The revisions the Backend holds of a contract, by revision number; none when it holds none.
+    pub revisions: Read<(ContractPackage, Page), Option<Paged<RevisionMeta>>>,
+    /// One stored revision of a contract, if the node can read it.
+    pub revision: Read<(ContractPackage, RevisionNumber), Option<ContractView>>,
 }

@@ -18,6 +18,7 @@ mod reads;
 mod registrations;
 mod request;
 mod response;
+mod revisions;
 
 #[cfg(test)]
 mod test_support;
@@ -581,3 +582,7 @@ mod registrations_test;
 #[cfg(test)]
 #[path = "contracts_test.rs"]
 mod contracts_test;
+
+#[cfg(test)]
+#[path = "revisions_test.rs"]
+mod revisions_test;

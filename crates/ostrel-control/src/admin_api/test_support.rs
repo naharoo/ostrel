@@ -298,6 +298,8 @@ pub(crate) fn unreachable_reads() -> AdminReads {
         dedup: unreachable_read(),
         contracts: unreachable_read(),
         contract: unreachable_read(),
+        revisions: unreachable_read(),
+        revision: unreachable_read(),
     }
 }
 
