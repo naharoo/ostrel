@@ -476,3 +476,77 @@ async fn a_control_port_that_asks_no_token_ignores_a_header_that_is_no_bearer_he
 
     assert_eq!(answer.status, StatusCode::OK);
 }
+
+fn paged_by_cursor() -> AdminReads {
+    let audit = Read::new(|(_filter, page): AuditQuery| {
+        let answer = match page.after.as_ref().map(Cursor::as_str) {
+            None => (Vec::new(), Some("c1")),
+            Some("c1") => (vec![record("a1")], Some("c2")),
+            Some("c2") => (Vec::new(), Some("c3")),
+            Some("c3") => (vec![record("a2")], None),
+            Some(other) => panic!("the route made up the cursor {other}"),
+        };
+        let paged = Paged {
+            items: answer.0,
+            next: answer.1.map(|cursor| Cursor::try_from(cursor).unwrap()),
+        };
+        Box::pin(async move { Ok(paged) }) as ReadFuture<Paged<AuditRecord>>
+    });
+    AdminReads {
+        audit,
+        ..unreachable_reads()
+    }
+}
+
+#[tokio::test]
+async fn an_empty_page_with_a_next_and_a_short_page_pass_through_unchanged() {
+    let token = admin_token();
+
+    let empty = send(
+        app(paged_by_cursor()),
+        get("/api/v1/audit", Some(token.expose())),
+    )
+    .await;
+    let short = send(
+        app(paged_by_cursor()),
+        get("/api/v1/audit?cursor=c1", Some(token.expose())),
+    )
+    .await;
+
+    assert_eq!(empty.status, StatusCode::OK);
+    assert_eq!(empty.body, json!({"items": [], "next": "c1"}));
+    assert_eq!(short.status, StatusCode::OK);
+    assert_eq!(short.body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(short.body["items"][0]["id"], "a1");
+    assert_eq!(short.body["next"], "c2");
+}
+
+#[tokio::test]
+async fn a_client_that_follows_the_cursors_through_empty_pages_reaches_every_record() {
+    let token = admin_token();
+    let mut reached = Vec::new();
+    let mut path = "/api/v1/audit".to_owned();
+
+    for _ in 0..4 {
+        let answer = send(
+            app(paged_by_cursor()),
+            get(&path, Some(token.expose())),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK);
+        reached.extend(
+            answer.body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_str().unwrap().to_owned()),
+        );
+        match answer.body["next"].as_str() {
+            Some(next) => path = format!("/api/v1/audit?cursor={next}"),
+            None => break,
+        }
+    }
+
+    assert_eq!(reached, vec!["a1".to_owned(), "a2".to_owned()]);
+    assert_eq!(path, "/api/v1/audit?cursor=c3");
+}
