@@ -485,7 +485,11 @@ async fn an_unknown_path_is_not_found() {
     let (check, _check_calls) = scripted_check(|| Ok(check_report()));
     let (push, _push_calls) = scripted_push(|| Ok(push_report()));
 
-    let answer = send(app(check, push), post("/api/v1/no-such-route", &json_body())).await;
+    let answer = send(
+        app(check, push),
+        post("/api/v1/no-such-route", &json_body()),
+    )
+    .await;
 
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     assert_eq!(answer.body["type"], "urn:ostrel:control:not-found");
