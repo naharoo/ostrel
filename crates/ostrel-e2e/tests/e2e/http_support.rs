@@ -96,7 +96,7 @@ impl<'a> Web<'a> {
     }
 }
 
-fn http_listener(web: &Web<'_>) -> String {
+pub(crate) fn http_listener(web: &Web<'_>) -> String {
     let limit = web.body_limit.map_or_else(String::new, |limit| {
         format!("\n      max_body_bytes: {limit}")
     });

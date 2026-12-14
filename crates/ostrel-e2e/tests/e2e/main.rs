@@ -42,6 +42,7 @@ mod http_accepted;
 mod http_cors;
 mod http_dedup;
 mod http_events_drain;
+mod http_request_stream_drain;
 mod http_statuses;
 mod http_support;
 mod http_sync_decode;

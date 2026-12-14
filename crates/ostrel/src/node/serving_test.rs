@@ -298,6 +298,99 @@ async fn an_idle_kept_alive_connection_is_closed_when_the_stop_is_asked() {
         .expect("serving does not panic");
 }
 
+/// An event stream of two events, the second of which is sent when the application says so.
+struct TwoEvents {
+    sent_first: bool,
+    done: bool,
+    ends: Pin<Box<dyn Future<Output = ()> + Send>>,
+}
+
+impl hyper::body::Body for TwoEvents {
+    type Data = bytes::Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<bytes::Bytes>, io::Error>>> {
+        if !self.sent_first {
+            self.sent_first = true;
+            return Poll::Ready(Some(Ok(hyper::body::Frame::data("first\n".into()))));
+        }
+        if self.done {
+            return Poll::Ready(None);
+        }
+        match self.ends.as_mut().poll(cx) {
+            Poll::Ready(()) => {
+                self.done = true;
+                Poll::Ready(Some(Ok(hyper::body::Frame::data("last\n".into()))))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+/// A body that outlives the stop is ended by the application and by nothing the port does: the port waits for
+/// it, so a stream that watches no drain signal runs the node's drain to its timeout and is cut there.
+#[tokio::test]
+async fn an_event_stream_the_application_ends_after_the_stop_ends_the_port_without_a_cut() {
+    let (listener, address) = on_loopback().await;
+    let ends = Arc::new(Notify::new());
+    let router = Router::new().route(
+        "/events",
+        get({
+            let ends = Arc::clone(&ends);
+            move || {
+                let ends = Arc::clone(&ends);
+                async move {
+                    axum::body::Body::new(TwoEvents {
+                        sent_first: false,
+                        done: false,
+                        ends: Box::pin(async move { ends.notified().await }),
+                    })
+                }
+            }
+        }),
+    );
+    let connections = Connections::new();
+    let (stop, serving) = serving_on(listener, &connections, router);
+    let mut client = TcpStream::connect(address).await.expect("the node accepts");
+    client
+        .write_all(b"GET /events HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the request is sent");
+    let mut seen = String::new();
+    while !seen.contains("first") {
+        let mut chunk = vec![0_u8; 1024];
+        let read = tokio::time::timeout(PATIENCE, client.read(&mut chunk))
+            .await
+            .expect("the first event arrives")
+            .expect("it is read");
+        seen.push_str(&String::from_utf8_lossy(&chunk[..read]));
+    }
+
+    let _asked = stop.send(());
+    ends.notify_one();
+
+    tokio::time::timeout(PATIENCE, client.read_to_string(&mut seen))
+        .await
+        .expect("the stream ends once the application ends it")
+        .expect("the rest is read");
+    assert!(
+        seen.contains("last"),
+        "{seen:?} is the event sent after the stop was asked"
+    );
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends once its stream is over")
+        .expect("serving does not panic");
+    assert_eq!(connections.open(), 0);
+    assert!(
+        !*connections.shared.cut.borrow(),
+        "the port ended without cutting a connection"
+    );
+}
+
 #[tokio::test]
 async fn a_connection_a_port_serves_is_counted_while_it_is_open_and_not_after_the_client_closes_it()
 {
