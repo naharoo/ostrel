@@ -147,10 +147,7 @@ async fn a_bulk_whose_last_cancel_is_unconfirmed_ends_partial_and_says_so_even_w
             audited.contains("action=call.bulk_cancelled target=calls outcome=unconfirmed"),
             "{audited}"
         );
-        assert!(
-            audited.contains(&format!("cancelled={cancelled}")),
-            "{audited}"
-        );
+        assert!(audited.contains(&format!("count={cancelled}")), "{audited}");
         assert!(audited.contains(&format!("partial={DETAIL}")), "{audited}");
     }
 }

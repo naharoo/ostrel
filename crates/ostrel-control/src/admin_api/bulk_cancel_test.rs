@@ -57,7 +57,7 @@ async fn every_member_of_the_filter_reaches_the_write_with_the_operators_subject
     let (status, answer) = post_json(app, PATH, &operator_token(), &body).await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(answer, json!({"cancelled": 3}));
+    assert_eq!(answer, json!({"cancelled": 3, "more": false}));
     assert_eq!(
         commands.received(),
         vec![(
@@ -113,7 +113,7 @@ async fn one_member_is_a_filter_and_an_admin_may_cancel_too() {
             post_json(app, PATH, &admin_token(), &with_reason(member.clone())).await;
 
         assert_eq!(status, StatusCode::OK, "{member}");
-        assert_eq!(answer, json!({"cancelled": 0}), "{member}");
+        assert_eq!(answer, json!({"cancelled": 0, "more": false}), "{member}");
         assert_eq!(
             commands.received(),
             vec![(filter, "root".to_owned(), reason(), BulkProgress::default())],
@@ -263,7 +263,7 @@ async fn the_audit_record_names_the_filter_the_count_and_the_reason() {
     );
     assert!(
         audited.contains(&format!(
-            "details=cancelled=3; filter=op={CREATE},client_id=orders-app,tenant=acme,state=RUNNING; reason={REASON}"
+            "details=count=3; filter=op={CREATE},client_id=orders-app,tenant=acme,state=RUNNING; reason={REASON}"
         )),
         "{audited}"
     );
@@ -304,7 +304,7 @@ async fn a_bulk_the_backend_stopped_midway_says_it_was_partial_and_how_many_it_c
     assert!(audited.contains("outcome=accepted"), "{audited}");
     assert!(
         audited.contains(&format!(
-            "cancelled=2; filter=op={CREATE}; partial=the Backend did not answer; reason={REASON}"
+            "count=2; filter=op={CREATE}; partial=the Backend did not answer; reason={REASON}"
         )),
         "{audited}"
     );
@@ -341,6 +341,139 @@ async fn a_bulk_that_cancelled_nothing_before_the_backend_failed_is_not_partial(
     assert!(audited.contains("outcome=denied"), "{audited}");
     assert!(
         audited.contains("detail=the cancel could not be made"),
+        "{audited}"
+    );
+}
+
+#[tokio::test]
+async fn a_bulk_that_stopped_at_its_cap_says_matching_calls_may_remain_in_the_answer_and_the_record()
+ {
+    let (app, _commands) = bulk(|| {
+        Ok(BulkCancelled {
+            cancelled: 1_000,
+            more: true,
+            failure: None,
+        })
+    });
+    let log = CapturedLog::default();
+
+    let (status, answer) = {
+        let _guard = log.guard();
+        post_json(
+            app,
+            PATH,
+            &operator_token(),
+            &with_reason(json!({"op": CREATE})),
+        )
+        .await
+    };
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer, json!({"cancelled": 1000, "more": true}));
+    let audited = log.text();
+    assert!(
+        audited.contains(&format!(
+            "details=count=1000; filter=op={CREATE}; more=true; reason={REASON}"
+        )),
+        "{audited}"
+    );
+}
+
+#[tokio::test]
+async fn a_filter_value_with_a_comma_or_an_equals_sign_cannot_pass_for_another_member() {
+    let (app, _commands) = bulk(|| Ok(cancelled(1)));
+    let log = CapturedLog::default();
+
+    let (status, _answer) = {
+        let _guard = log.guard();
+        post_json(
+            app,
+            PATH,
+            &operator_token(),
+            &with_reason(json!({"tenant": "acme,op=x"})),
+        )
+        .await
+    };
+
+    assert_eq!(status, StatusCode::OK);
+    let audited = log.text();
+    assert!(audited.contains(r"filter=tenant=acme\,op\=x;"), "{audited}");
+}
+
+#[tokio::test]
+async fn a_bulk_that_failed_before_any_cancel_still_records_what_it_was_asked() {
+    let (app, _commands) = bulk(|| {
+        Ok(BulkCancelled {
+            cancelled: 0,
+            more: false,
+            failure: Some(WriteError::Unavailable(
+                "the Backend did not answer".to_owned(),
+            )),
+        })
+    });
+    let log = CapturedLog::default();
+
+    let (status, _answer) = {
+        let _guard = log.guard();
+        post_json(
+            app,
+            PATH,
+            &operator_token(),
+            &with_reason(json!({"op": CREATE})),
+        )
+        .await
+    };
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let audited = log.text();
+    assert!(
+        audited.contains("action=call.bulk_cancelled target=calls outcome=denied"),
+        "{audited}"
+    );
+    assert!(
+        audited.contains(&format!(
+            "count=0; filter=op={CREATE}; partial=the Backend did not answer; reason={REASON}"
+        )),
+        "{audited}"
+    );
+}
+
+#[tokio::test]
+async fn a_bulk_whose_task_panicked_leaves_one_record_with_the_count_so_far() {
+    let cancel_matching = Write::new(|(_, _, _, progress): BulkCommand| {
+        progress
+            .counter()
+            .fetch_add(2, std::sync::atomic::Ordering::SeqCst);
+        panic!("the bulk panicked after two cancels")
+    });
+    let app = app_writing(AdminWrites {
+        cancel_matching,
+        ..unreachable_writes()
+    });
+    let log = CapturedLog::default();
+
+    let (status, _answer) = {
+        let _guard = log.guard();
+        post_json(
+            app,
+            PATH,
+            &operator_token(),
+            &with_reason(json!({"op": CREATE})),
+        )
+        .await
+    };
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let audited = log.text();
+    assert_eq!(
+        audited.matches("action=call.bulk_cancelled").count(),
+        1,
+        "{audited}"
+    );
+    assert!(
+        audited.contains(&format!(
+            "count=2; filter=op={CREATE}; partial=the bulk did not finish; reason={REASON}"
+        )),
         "{audited}"
     );
 }
