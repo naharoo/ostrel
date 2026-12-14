@@ -237,8 +237,23 @@ impl Report {
     }
 
     fn http_url(&mut self, key: impl Into<String>, value: &str) {
-        if !is_http_url(value) {
+        let key = key.into();
+        if is_http_url(value) {
+            self.no_credentials(key, value);
+        } else {
             self.push(key, ViolationKind::InvalidUrl);
+        }
+    }
+
+    fn no_credentials(&mut self, key: impl Into<String>, value: &str) {
+        if carries_credentials(value) {
+            self.push(key, ViolationKind::CarriesCredentials);
+        }
+    }
+
+    fn no_credentials_if_set(&mut self, key: impl Into<String>, value: Option<&String>) {
+        if let Some(value) = value {
+            self.no_credentials(key, value);
         }
     }
 
@@ -283,6 +298,15 @@ impl<'a> UniqueNames<'a> {
     fn contains(&self, name: &str) -> bool {
         self.0.contains_key(name)
     }
+}
+
+/// Whether the authority of a URL holds `userinfo@`; a value without `://` has no authority.
+fn carries_credentials(value: &str) -> bool {
+    value.split_once("://").is_some_and(|(_, rest)| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    })
 }
 
 /// An absolute `http://` or `https://` URL with a non-empty authority and no whitespace.

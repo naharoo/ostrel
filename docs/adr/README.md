@@ -405,3 +405,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0391](0391-a-forced-removal-is-found-in-the-live-listing-answers-what-it-removed-and-bars-nothing.md) | A forced removal is found in the live listing, answers what it removed and bars nothing | Accepted |
 | [0392](0392-deleting-a-contract-is-refused-while-an-op-of-it-is-in-use-and-names-the-ops.md) | Deleting a contract is refused while an op of it is in use, and names the ops | Accepted |
 | [0393](0393-an-inline-client-secret-hash-is-rendered-as-a-digest-of-it-never-as-itself.md) | An inline client-secret hash is rendered as a digest of it, never as itself | Accepted. Amends [0381](0381-the-config-tree-serialises-with-the-key-names-it-is-read-with-and-a-secret-as-its-reference.md) |
+| [0394](0394-a-url-field-that-is-not-a-secret-may-not-carry-credentials.md) | A URL field that is not a secret may not carry credentials | Accepted |
