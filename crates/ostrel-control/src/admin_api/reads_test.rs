@@ -60,7 +60,13 @@ fn audit_app(
     answer: impl Fn() -> Result<Paged<AuditRecord>, ReadError> + Send + Sync + 'static,
 ) -> (Router, Queries<AuditQuery>) {
     let (audit, queries) = scripted_read(answer);
-    (app(AdminReads { audit }), queries)
+    (
+        app(AdminReads {
+            audit,
+            calls: unreachable_read(),
+        }),
+        queries,
+    )
 }
 
 fn empty_page() -> Result<Paged<AuditRecord>, ReadError> {
@@ -385,6 +391,7 @@ async fn a_read_that_cannot_be_answered_is_unavailable_and_one_that_fails_is_int
 async fn a_read_route_other_than_the_ones_built_is_not_found() {
     let app = app(AdminReads {
         audit: unreachable_read(),
+        calls: unreachable_read(),
     });
     let token = admin_token();
 

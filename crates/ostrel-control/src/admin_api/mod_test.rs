@@ -55,6 +55,7 @@ fn app(check: ContractCheck, push: ContractPush) -> Router {
         }))),
         reads: AdminReads {
             audit: unreachable_read(),
+            calls: unreachable_read(),
         },
     })
 }
