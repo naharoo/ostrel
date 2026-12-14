@@ -4249,6 +4249,30 @@ async fn a_caller_that_does_not_list_streams_is_refused_every_streaming_exchange
 }
 
 #[tokio::test]
+async fn an_http_listener_refuses_every_exchange_pattern_that_takes_items_from_its_caller() {
+    for (name, pattern) in [("Upload", "STREAM_REQUEST"), ("Chat", "CHANNEL")] {
+        let mut fixture = streaming_fixture(name, StreamsCapability::Listed).await;
+        fixture.request.listener = listener("internal-http");
+
+        assert_eq!(
+            refusal_of(&fixture).await,
+            Outcome {
+                detail_code: "PATTERN_UNSUPPORTED".to_owned(),
+                ..rejected(
+                    OutcomeCode::Rejected,
+                    RejectReason::Unsupported,
+                    &format!(
+                        "the listener cannot carry the {pattern} exchange pattern with UNICAST dispatch"
+                    ),
+                )
+            },
+            "op {name}"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "op {name}");
+    }
+}
+
+#[tokio::test]
 async fn a_caller_that_does_not_list_streams_is_told_an_unknown_op_before_anything_of_streams() {
     let mut fixture = streaming_fixture("Watch", StreamsCapability::NotListed).await;
     fixture.request.op = "acme.orders.v1.Streams/Missing".to_owned();
