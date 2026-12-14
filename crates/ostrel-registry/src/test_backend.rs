@@ -492,7 +492,12 @@ impl Backend for FakeBackend {
             let current = state.seq;
             state.delete(package, current);
         }
-        Ok(state.delete(package, expect_seq))
+        let deleted = state.delete(package, expect_seq);
+        if matches!(deleted, PutRevision::Written { .. }) {
+            state.unavailable_contracts_reads = state.unavailable_reads_after_a_write;
+            state.unavailable_reads_after_a_write = 0;
+        }
+        Ok(deleted)
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {

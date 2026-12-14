@@ -237,3 +237,24 @@ async fn a_push_of_the_same_contract_between_the_read_and_the_deletion_is_delete
     );
     assert_eq!(backend.stored_revisions(&package()), Vec::new());
 }
+
+#[tokio::test]
+async fn a_deletion_whose_read_back_failed_is_still_a_deletion_and_the_node_follows_it_later() {
+    let (backend, revisions) = holding_orders();
+    backend.fail_contracts_reads_after_the_next_write(1);
+
+    let deleted = delete(&backend, &revisions).await;
+
+    assert_eq!(
+        deleted.unwrap(),
+        ContractDeleted {
+            revision: revision(1),
+            made: true,
+        }
+    );
+    assert_eq!(backend.stored_revisions(&package()), Vec::new());
+    assert!(
+        revisions.contract(&package()).is_some(),
+        "the node has not read the deletion back yet"
+    );
+}
