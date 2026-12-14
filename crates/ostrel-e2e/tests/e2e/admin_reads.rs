@@ -8,13 +8,14 @@ use ostrel_e2e::wait::{GRACE, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_proto::ostrel::gateway::v1::Register;
 use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
-use ostrel_testkit::example_contract;
+use ostrel_testkit::example_contract::{self, Orders};
 use reqwest::Method;
 use serde_json::{Value, json};
 
 use crate::session::{Answer, billing_registration, open, register};
 use crate::support::{
-    BILLING_PACKAGE, LONG_CALL, Test, accepted, cluster_with, issue_call, options,
+    BILLING_PACKAGE, LONG_CALL, Test, accepted, busy_responder_cluster, cluster_with, create_call,
+    issue_call, options,
 };
 
 const ARCHIVE: &str = "acme.billing.v1.Invoices/Archive";
@@ -342,5 +343,138 @@ async fn an_operator_lists_a_running_call_and_cancels_it_a_viewer_is_refused_and
     assert_eq!(removed.status, 200, "{:?}", removed.body);
     assert_eq!(removed.body["regId"], json!(reg_id));
     assert_eq!(removed_again.status, 404, "{:?}", removed_again.body);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_calls_listing_filters_and_its_cursor_survives_a_call_admitted_between_two_pages()
+-> Test {
+    let busy = busy_responder_cluster().await?;
+    let mut created = Vec::new();
+    for number in 0..5 {
+        let order = Behaviour::Answer.order_id(&format!("paged-{number}"));
+        created.push(
+            accepted(&busy.caller, create_call(&order, LONG_CALL)?)
+                .await?
+                .call_id()
+                .to_string(),
+        );
+    }
+    for number in 0..2 {
+        let order = Behaviour::Answer.order_id(&format!("other-{number}"));
+        accepted(&busy.caller, issue_call(&order, LONG_CALL)?).await?;
+    }
+    let filter = format!("/calls?state=QUEUED&op={}", Orders::CREATE);
+    let query = format!("{filter}&limit=2");
+    until("the five calls are queued", GRACE, || async {
+        let listed = busy
+            .cluster
+            .admin_get(0, &format!("{filter}&limit=100"))
+            .await
+            .ok()?;
+        (items(&listed.body).len() == 5).then_some(())
+    })
+    .await?;
+
+    let first = busy.cluster.admin_get(0, &query).await?;
+    let late = accepted(
+        &busy.caller,
+        create_call(&Behaviour::Answer.order_id("paged-late"), LONG_CALL)?,
+    )
+    .await?
+    .call_id()
+    .to_string();
+    let mut seen: Vec<String> = ids_of(&first.body);
+    let mut next = first
+        .body
+        .get("next")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    while let Some(cursor) = next {
+        let page = busy
+            .cluster
+            .admin_get(0, &format!("{query}&cursor={cursor}"))
+            .await?;
+        assert_eq!(page.status, 200, "{:?}", page.body);
+        seen.extend(ids_of(&page.body));
+        next = page
+            .body
+            .get("next")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
+
+    let mut sorted = seen.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(seen, sorted, "the pages list by call id, each call once");
+    let originals: Vec<String> = seen
+        .iter()
+        .filter(|id| created.contains(id))
+        .cloned()
+        .collect();
+    let mut expected = created.clone();
+    expected.sort();
+    assert_eq!(
+        originals, expected,
+        "no call the first page did not reach is skipped"
+    );
+    let strangers: Vec<&String> = seen.iter().filter(|id| !created.contains(id)).collect();
+    assert!(
+        strangers.iter().all(|id| **id == late),
+        "only the call admitted between the pages may be added: {strangers:?}"
+    );
+    Ok(())
+}
+
+fn ids_of(body: &Value) -> Vec<String> {
+    items(body)
+        .iter()
+        .map(|item| text(item, "/callId"))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_clients_listing_shows_the_names_of_their_methods_and_no_secret_or_hash() -> Test {
+    let registry = ConfigOptions::default();
+    let client = registry
+        .clients
+        .first()
+        .ok_or("the default options have no client")?
+        .clone();
+    let secret = client.secret.clone().ok_or("the client has no secret")?;
+    let hash = client.secret_hash.clone().ok_or("the client has no hash")?;
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            options: registry,
+            ..Extra::default()
+        },
+        ..options(1)
+    })
+    .await?;
+
+    let listed = cluster.admin_get(0, "/clients").await?;
+
+    assert_eq!(listed.status, 200, "{:?}", listed.body);
+    let shown = listed.body.to_string();
+    assert!(!shown.contains(&secret), "the secret is shown: {shown}");
+    assert!(!shown.contains(&hash), "the hash is shown: {shown}");
+    let ours: Vec<Value> = items(&listed.body)
+        .into_iter()
+        .filter(|item| item["clientId"] == json!(client.id))
+        .collect();
+    assert_eq!(ours.len(), 1, "{shown}");
+    let mut keys: Vec<&String> = ours[0]
+        .as_object()
+        .ok_or("an item is no object")?
+        .keys()
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec!["clientId", "enabled", "labels", "methods"],
+        "{shown}"
+    );
+    assert_eq!(ours[0]["methods"], json!(["client_secret"]), "{shown}");
     Ok(())
 }
