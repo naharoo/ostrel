@@ -61,11 +61,7 @@ pub(super) fn http_routes(listener: &ListenerConfig, parts: HttpParts<'_>) -> Ro
         listener.clone(),
         telling(backend, latest),
         http_waits(clock),
-        HttpCallsSettings {
-            max_sync_wait: http.max_sync_wait.as_duration(),
-            poll_interval: config.housekeeping.poll_interval.as_duration(),
-            sse_keepalive_interval: http.sse_keepalive_interval.as_duration(),
-        },
+        calls_settings(&http, config),
         drain,
     );
     HttpEdge::new(
@@ -75,6 +71,14 @@ pub(super) fn http_routes(listener: &ListenerConfig, parts: HttpParts<'_>) -> Ro
         Arc::new(responses),
     )
     .router()
+}
+
+fn calls_settings(http: &HttpListenerConfig, config: &ClusterConfig) -> HttpCallsSettings {
+    HttpCallsSettings {
+        max_sync_wait: http.max_sync_wait.as_duration(),
+        poll_interval: config.housekeeping.poll_interval.as_duration(),
+        sse_keepalive_interval: http.sse_keepalive_interval.as_duration(),
+    }
 }
 
 fn body_limit(http: &HttpListenerConfig, config: &ClusterConfig) -> usize {
