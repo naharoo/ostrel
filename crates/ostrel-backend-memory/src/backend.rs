@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::{
@@ -34,8 +34,6 @@ const CAPABILITIES: Capabilities = Capabilities {
 /// The Backend that keeps all state in this process.
 pub struct MemoryBackend {
     clock: Arc<dyn Clock>,
-    #[expect(dead_code, reason = "read by the audit methods that follow")]
-    retention: Retention,
     state: Mutex<State>,
 }
 
@@ -44,15 +42,19 @@ impl MemoryBackend {
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
             clock,
-            retention: Retention::default(),
             state: Mutex::new(State::default()),
         }
     }
 
     /// The same Backend keeping what `retention` says.
     #[must_use]
-    pub fn with_retention(self, retention: Retention) -> Self {
-        Self { retention, ..self }
+    pub fn with_retention(mut self, retention: Retention) -> Self {
+        self.state
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .audit
+            .keep_for(retention.audit);
+        self
     }
 
     /// A transition that panicked while holding the lock may have left the state half-changed, so the state is
@@ -365,12 +367,14 @@ impl Backend for MemoryBackend {
         not_implemented("dek")
     }
 
-    async fn append_audit(&self, _e: AuditEvent) -> Result<()> {
-        not_implemented("append_audit")
+    async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.audit.append(e, now)?)
     }
 
-    async fn audit(&self, _f: AuditFilter, _page: Page) -> Result<Paged<AuditEvent>> {
-        not_implemented("audit")
+    async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.audit.list(&f, &page, now)?)
     }
 }
 

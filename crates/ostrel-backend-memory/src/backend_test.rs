@@ -117,7 +117,7 @@ async fn now_never_goes_back_when_the_clock_does() {
 #[tokio::test]
 async fn only_the_methods_beyond_the_core_loop_fail_as_not_implemented_naming_them() {
     let (backend, _clock) = manual_clock_backend();
-    let beyond_the_core_loop = ["put_dek", "dek", "append_audit", "audit"];
+    let beyond_the_core_loop = ["put_dek", "dek"];
 
     let not_implemented: Vec<&str> = call_every_method(&backend)
         .await

@@ -2,6 +2,7 @@
 
 mod admission;
 mod attempt_progress;
+mod audit;
 mod call_deadline;
 mod call_effects;
 mod call_snapshot;
@@ -34,6 +35,7 @@ pub(crate) mod test_support;
 mod time;
 mod waiting;
 
+use audit::AuditState;
 use calls::CallsState;
 use claim_replays::ClaimReplaysState;
 use contracts::ContractsState;
@@ -69,4 +71,5 @@ pub(crate) struct State {
     pub(crate) expiry: ExpiryState,
     pub(crate) notifications: NotificationsState,
     pub(crate) streams: StreamsState,
+    pub(crate) audit: AuditState,
 }

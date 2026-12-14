@@ -320,7 +320,7 @@ pub async fn f364_the_audit_sweep_deletes_only_expired_events_up_to_its_batch<
     }
     fixture
         .clock()
-        .advance(retention() - minute + Duration::from_secs(30) - minute)?;
+        .advance(retention() - Duration::from_secs(30))?;
 
     assert_eq!(
         backend.sweep(SweepKind::Calls, 10).await?,
