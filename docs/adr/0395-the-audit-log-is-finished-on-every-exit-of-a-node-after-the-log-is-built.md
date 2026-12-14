@@ -6,7 +6,7 @@
 
 ## Context
 
-[ADR 0373](0373-an-audit-record-is-queued-for-the-backend-and-the-request-never-waits-for-its-append.md) says every record that is not stored ends with an ERROR line. `AuditLog::finish` was awaited only at the end of the drained path, so a node stopped during its start, or one that aborted, left the worker to a runtime that was ending: records queued (`node.started` first) were lost without a line, and 0373 named only a killed process as an exception.
+[ADR 0373](0373-recording-an-audit-entry-never-waits-for-the-backend-and-what-cannot-be-stored-is-reported-with-its-id-and-action.md) says every record that is not stored ends with an ERROR line. `AuditLog::finish` was awaited only at the end of the drained path, so a node stopped during its start, or one that aborted, left the worker to a runtime that was ending: records queued (`node.started` first) were lost without a line, and 0373 named only a killed process as an exception.
 
 ## Decision
 
