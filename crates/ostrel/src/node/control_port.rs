@@ -12,6 +12,7 @@ use ostrel_control::admin_api::{
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
+use ostrel_core::call_listing::{CallFilter, CallSummary};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::ContractPipeline;
 
@@ -40,6 +41,22 @@ pub fn contract_endpoints(parts: ContractParts) -> (ContractCheck, ContractPush)
     )
 }
 
+/// What a read the Backend failed is reported as: a cursor it refuses as the caller's mistake, a Backend that did
+/// not answer as unavailable, and anything else as a failure whose cause stays in the node.
+fn read_failure(error: &BackendError, what: &str) -> ReadError {
+    match error {
+        BackendError::Invalid { .. } => {
+            ReadError::Invalid("the cursor was not issued by this listing".to_owned())
+        }
+        BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. } => {
+            ReadError::Unavailable("the Backend did not answer".to_owned())
+        }
+        BackendError::Conflict { .. } | BackendError::Internal { .. } => {
+            ReadError::Internal(format!("{what} could not be read"))
+        }
+    }
+}
+
 /// The audit read of this node: what its audit log stored, as the control plane asks for it.
 fn audit_read(
     log: Arc<AuditLog>,
@@ -52,16 +69,22 @@ fn audit_read(
                     "audit records are not stored in the Backend; set `audit.store_in_backend`"
                         .to_owned(),
                 ),
-                AuditListError::Backend(BackendError::Invalid { .. }) => {
-                    ReadError::Invalid("the cursor was not issued by this listing".to_owned())
-                }
-                AuditListError::Backend(
-                    BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. },
-                ) => ReadError::Unavailable("the Backend did not answer".to_owned()),
-                AuditListError::Backend(
-                    BackendError::Conflict { .. } | BackendError::Internal { .. },
-                ) => ReadError::Internal("the audit log could not be read".to_owned()),
+                AuditListError::Backend(error) => read_failure(&error, "the audit log"),
             })
+        })
+    }
+}
+
+/// The calls read of this node: the call summaries its Backend lists.
+fn calls_read(
+    backend: &'static dyn Backend,
+) -> impl Fn((CallFilter, Page)) -> ReadFuture<Paged<CallSummary>> + Send + Sync + 'static {
+    move |(filter, page)| {
+        Box::pin(async move {
+            backend
+                .calls(filter, page)
+                .await
+                .map_err(|error| read_failure(&error, "the calls"))
         })
     }
 }
@@ -76,6 +99,7 @@ pub fn admin_api(
     let (check, push) = contract_endpoints(parts);
     let reads = AdminReads {
         audit: Read::new(audit_read(Arc::clone(&audit))),
+        calls: Read::new(calls_read(parts.backend)),
     };
     router(AdminApiState {
         auth,
