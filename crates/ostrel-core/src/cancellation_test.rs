@@ -15,11 +15,11 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_config::{AuthzDefaults, CelExpression, ListenerKind};
 
 use super::*;
-use crate::audit::{AuditClock, AuditLog};
 use crate::admission::caller::Caller;
 use crate::admission::idempotency_key::KeyError;
 use crate::admission::rejection::Rejection;
 use crate::attachments::CallRefused;
+use crate::audit::{AuditClock, AuditLog};
 use crate::call_authz::CallAuthz;
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
@@ -1807,7 +1807,12 @@ async fn a_standalone_cancel_by_id_is_audited_with_the_surface_of_its_listener()
 
         audit
             .cancelling(&fixture, &cel, &defaults)
-            .cancel_on(&calling_client(), fixture.call_id, &reason(), &listener(name))
+            .cancel_on(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                &listener(name),
+            )
             .await
             .expect("the cancel is answered");
 
@@ -1838,10 +1843,7 @@ async fn a_cancel_by_key_is_audited_with_the_call_the_key_named() {
         .await
         .expect("the cancel is answered");
 
-    assert_eq!(
-        audit.records().await,
-        vec![recorded("grpc", call.call_id)]
-    );
+    assert_eq!(audit.records().await, vec![recorded("grpc", call.call_id)]);
 }
 
 #[tokio::test]
@@ -1894,14 +1896,18 @@ async fn a_cancel_that_found_no_call_or_was_refused_or_failed_is_not_audited() {
     assert_eq!(unknown, Ok(CancelResult::NotFound));
     assert_eq!(refused, Ok(CancelResult::NotFound));
     assert!(
-        matches!(failed, Err(CallRefused::Backend(BackendError::NotExecuted { .. }))),
+        matches!(
+            failed,
+            Err(CallRefused::Backend(BackendError::NotExecuted { .. }))
+        ),
         "{failed:?}"
     );
     assert_eq!(audit.records().await, vec![]);
 }
 
 #[tokio::test]
-async fn a_cancel_the_node_makes_because_the_caller_left_is_not_a_partys_cancel_and_is_not_audited() {
+async fn a_cancel_the_node_makes_because_the_caller_left_is_not_a_partys_cancel_and_is_not_audited()
+{
     let fixture = CallFixture::running(CallSettings::default()).await;
     let (cel, defaults) = (cel_compiler(), authz_defaults());
     let audit = Audited::new();

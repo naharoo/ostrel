@@ -16,8 +16,8 @@ use crate::admission::caller::Caller;
 use crate::admission::idempotency_key::{IdempotencyKey, KeyError};
 use crate::admission::rejection::Rejection;
 use crate::attachments::CallRefused;
-use crate::audit::{AuditAction, AuditActor, AuditEntry, AuditLog, AuditOutcome, AuditStorage};
 use crate::attachments::lookup::{internal, rejected};
+use crate::audit::{AuditAction, AuditActor, AuditEntry, AuditLog, AuditOutcome, AuditStorage};
 use crate::call_authz::{CallAuthz, ScopeRefused, log_refusal};
 use crate::operator_cancel::OperatorCancels;
 
@@ -313,8 +313,8 @@ impl<'a> Cancellations<'a> {
         surface: ListenerKind,
         result: &CancelResult,
     ) {
-        let (CancelResult::Stopping { call_id, moved } | CancelResult::Finished { call_id, moved, .. }) =
-            result
+        let (CancelResult::Stopping { call_id, moved }
+        | CancelResult::Finished { call_id, moved, .. }) = result
         else {
             return;
         };

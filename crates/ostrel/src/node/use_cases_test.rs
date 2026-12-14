@@ -14,8 +14,8 @@ use ostrel_backend::types::{Invocation, RevisionNumber};
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{
-    AuthzDefaults, ClientAuthConfig, ClusterConfig, ConfigDuration, ListenerKind, SecretRef, SecretSource,
-    TenancyConfig,
+    AuthzDefaults, ClientAuthConfig, ClusterConfig, ConfigDuration, ListenerKind, SecretRef,
+    SecretSource, TenancyConfig,
 };
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::caller_options::CallOptions;

@@ -434,13 +434,14 @@ async fn starting(
             CallAuthz::new(latest, cel, authz_defaults),
             &config.housekeeping,
         )));
-        let cancellations: &'static Cancellations<'static> =
-            Box::leak(Box::new(Cancellations::new(
+        let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
+            Cancellations::new(
                 backend,
                 clock.local(),
                 CallAuthz::new(latest, cel, authz_defaults),
             )
-            .audited_by(Arc::clone(&audit))));
+            .audited_by(Arc::clone(&audit)),
+        ));
         let (wake_requests, wake_queue) = wake_channel();
         let sessions: &'static ResponderSessions<'static> = Box::leak(Box::new(
             ResponderSessions::new(
