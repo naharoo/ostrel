@@ -44,7 +44,10 @@ impl RegistrationLease {
             .group
             .as_ref()
             .is_none_or(|group| self.registration.group == *group);
-        serves_op && in_group
+        let on_node = filter
+            .node
+            .is_none_or(|node| self.registration.node_id == node);
+        serves_op && in_group && on_node
     }
 
     fn info(&self) -> RegistrationInfo {

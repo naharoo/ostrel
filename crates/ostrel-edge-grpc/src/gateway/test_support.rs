@@ -594,6 +594,8 @@ pub(crate) struct Asked {
     pub(crate) registered: Vec<RegistrationRequest>,
     /// What the Session the node registered through listed of `streams`, at each registration, in order.
     pub(crate) registered_streams: Vec<StreamsCapability>,
+    /// The SDK the Session the node registered through declared, at each registration, in order.
+    pub(crate) registered_sdks: Vec<Option<String>>,
     pub(crate) resumed: Vec<ResumeRequest>,
     /// What the Session the node resumed listed of `streams`, at each resume, in order.
     pub(crate) resumed_streams: Vec<StreamsCapability>,
@@ -1419,6 +1421,7 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().registered.push(request);
+                node.asked().registered_sdks.push(session.instance.sdk.clone());
                 node.asked()
                     .registered_streams
                     .push(session.registrations.streams());

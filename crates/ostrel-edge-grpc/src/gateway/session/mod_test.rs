@@ -341,6 +341,27 @@ async fn a_registration_is_judged_with_the_streams_capability_the_hello_listed()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_registration_is_made_by_a_session_declaring_the_sdk_of_its_hello() {
+    let node = FakeNode::new();
+    node.will_register(Ok(registration()));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    assert_eq!(
+        node.asked().registered_sdks,
+        [Some("ostrel-rust/1.9.0".to_owned())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_resume_is_judged_with_the_streams_capability_the_hello_listed() {
     for (capabilities, expected) in [
         (vec!["resume"], StreamsCapability::NotListed),

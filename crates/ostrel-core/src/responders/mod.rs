@@ -76,11 +76,23 @@ pub use ostrel_backend::types::{
 pub struct ResponderInstance {
     pub session_id: SessionId,
     pub token: SessionToken,
+    /// The SDK the Session's `Hello` declared, as `<name>/<version>`; none when it named none.
+    pub sdk: Option<String>,
 }
 
 impl ResponderInstance {
     pub fn new(session_id: SessionId, token: SessionToken) -> Self {
-        Self { session_id, token }
+        Self {
+            session_id,
+            token,
+            sdk: None,
+        }
+    }
+
+    /// The instance of a Session that declared `sdk`.
+    #[must_use]
+    pub fn declaring(self, sdk: Option<String>) -> Self {
+        Self { sdk, ..self }
     }
 }
 
@@ -425,7 +437,7 @@ impl<'a> ResponderSessions<'a> {
                 capacity: accepted.capacity.get(),
                 labels: labels.as_map().clone(),
                 lease_ttl: self.lease_ttl(),
-                sdk: None,
+                sdk: instance.sdk.clone(),
             })
             .await
             .map_err(|error| match error {

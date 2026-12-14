@@ -640,6 +640,48 @@ async fn a_registration_reaches_the_backend_bound_to_the_session_and_its_node() 
 }
 
 #[tokio::test]
+async fn a_registration_reaches_the_backend_with_the_sdk_its_session_declared() {
+    let fixture = fixture().await;
+    let declaring = fixture
+        .instance
+        .clone()
+        .declaring(Some("ostrel-rust/1.4.2".to_owned()));
+    let mut held = SessionRegistrations::default();
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&declaring, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+
+    let (stored, _credits, _expires_at) = fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds the registration");
+    assert_eq!(stored.sdk, Some("ostrel-rust/1.4.2".to_owned()));
+}
+
+#[tokio::test]
+async fn a_registration_of_a_session_that_declared_no_sdk_reaches_the_backend_without_one() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+
+    let (stored, _credits, _expires_at) = fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds the registration");
+    assert_eq!(stored.sdk, None);
+}
+
+#[tokio::test]
 async fn a_registration_looks_for_the_calls_waiting_for_each_of_its_ops_once_the_backend_holds_it()
 {
     let fixture = fixture().await;

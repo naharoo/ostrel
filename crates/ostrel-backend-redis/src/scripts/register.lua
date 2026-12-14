@@ -10,6 +10,7 @@ local labels = {}
 for i = 1, tonumber(ARGV[labels_at]) do
   labels[ARGV[labels_at + 2 * i - 1]] = ARGV[labels_at + 2 * i]
 end
+local sdk = ARGV[labels_at + 2 * tonumber(ARGV[labels_at]) + 1]
 
 local now = backend_now()
 local expires_at = lease_end(now, tonumber(lease_ttl))
@@ -36,7 +37,7 @@ if stored[1] then
 end
 redis.call('HSET', reg, 'client', client, 'session', session, 'node', node_id, 'group', group, 'ops', ops_json,
   'capacity', capacity, 'advertised_credits', advertised_credits, 'labels', cjson.encode(labels),
-  'lease_ttl', lease_ttl, 'expires_at', digits(expires_at))
+  'lease_ttl', lease_ttl, 'sdk', sdk, 'expires_at', digits(expires_at))
 set_native_expiry(reg, expires_at)
 redis.call('ZADD', keys.regs(), 0, reg_id)
 index_registration(reg_id, group, ops, expires_at)

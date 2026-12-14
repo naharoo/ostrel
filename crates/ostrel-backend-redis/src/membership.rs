@@ -95,6 +95,7 @@ impl<'r> Registering<'r> {
         r.labels
             .iter()
             .fold(args, |args, (name, value)| args.text(name).text(value))
+            .text(r.sdk.as_deref().unwrap_or_default())
     }
 
     pub(crate) fn outcome(&self, reply: Value) -> Result<()> {
@@ -223,6 +224,7 @@ impl Listing {
                     .as_ref()
                     .map_or_default(ToString::to_string),
             )
+            .text(self.filter.node.map_or_default(|node| node.to_string()))
     }
 
     pub(crate) fn page(&self, reply: Value) -> Result<Paged<RegistrationInfo>> {
@@ -253,7 +255,7 @@ fn cursor_after(reg_id: RegId) -> Cursor {
 }
 
 /// Reads `reg_id, client, session, node, group, [ops], capacity, advertised_credits, [label, value, …],
-/// lease_ttl, expires_at`.
+/// lease_ttl, expires_at, sdk`, the SDK being empty text when the Session declared none.
 fn registration_info(mut row: Fields) -> Result<RegistrationInfo> {
     let reg_id = row.parse()?;
     let client_id = row.text()?;
@@ -275,6 +277,7 @@ fn registration_info(mut row: Fields) -> Result<RegistrationInfo> {
     }
     let lease_ttl = Duration::from_micros(row.number()?);
     let expires_at = row.ts()?;
+    let sdk = Some(row.text()?).filter(|declared| !declared.is_empty());
     row.finish()?;
     Ok(RegistrationInfo {
         registration: Registration {
@@ -287,7 +290,7 @@ fn registration_info(mut row: Fields) -> Result<RegistrationInfo> {
             capacity,
             labels,
             lease_ttl,
-            sdk: None,
+            sdk,
         },
         advertised_credits,
         expires_at,

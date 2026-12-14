@@ -684,6 +684,7 @@ async fn register_stores_the_registration_its_members_entries_and_its_listing_en
             ("group".to_owned(), "blue".to_owned()),
             ("labels".to_owned(), r#"{"zone":"a"}"#.to_owned()),
             ("lease_ttl".to_owned(), "30000000".to_owned()),
+            ("sdk".to_owned(), String::new()),
             ("node".to_owned(), r.node_id.to_string()),
             (
                 "ops".to_owned(),
