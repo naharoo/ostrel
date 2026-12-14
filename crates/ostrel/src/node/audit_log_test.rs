@@ -26,7 +26,8 @@ async fn started_with(yaml: &str) -> Vec<String> {
     ));
     let log = audit_log(&config, backend, node_clock);
 
-    log.record(node_started("1.2.3", &config, NodeId::generate()));
+    let canonical = ostrel_config::CanonicalConfig::of(&config).unwrap();
+    log.record(node_started("1.2.3", &canonical, NodeId::generate()));
     log.finish(std::future::pending()).await;
 
     let page = backend
