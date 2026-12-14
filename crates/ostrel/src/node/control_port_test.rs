@@ -207,3 +207,43 @@ mod audit_read {
         );
     }
 }
+
+mod calls_read {
+    use std::num::NonZeroU32;
+
+    use ostrel_core::call_listing::{CallFilter, Cursor, Page};
+
+    use super::*;
+
+    fn read() -> impl Fn((CallFilter, Page)) -> ReadFuture<Paged<CallSummary>> {
+        let backend: &'static dyn Backend =
+            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        calls_read(backend)
+    }
+
+    fn page(after: Option<&str>) -> Page {
+        Page {
+            after: after.map(|text| Cursor::try_from(text).unwrap()),
+            limit: NonZeroU32::new(10).unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_that_holds_no_calls_lists_none() {
+        let listed = read()((CallFilter::default(), page(None))).await.unwrap();
+
+        assert_eq!(listed, Paged { items: Vec::new(), next: None });
+    }
+
+    #[tokio::test]
+    async fn a_cursor_that_is_no_call_id_is_an_invalid_read() {
+        let refused = read()((CallFilter::default(), page(Some("not-a-call-id"))))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            refused,
+            ReadError::Invalid("the cursor was not issued by this listing".to_owned())
+        );
+    }
+}
