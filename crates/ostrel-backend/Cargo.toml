@@ -12,14 +12,14 @@ bytes = { workspace = true }
 futures-core = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }
 prost = { workspace = true }
-prost-types = { workspace = true }
+prost-types = { workspace = true, optional = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"] }
 
 [features]
 # The conformance suite and its fault injection: test support for Backend adapters, never built into a product.
-conformance = []
+conformance = ["dep:prost-types"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }

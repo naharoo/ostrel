@@ -776,6 +776,10 @@ async fn an_authorization_header_that_carries_no_bearer_token_is_audited_as_a_co
             )),
             "{detail}: {audited}"
         );
+        assert!(
+            !audited.contains("dXNlcjpwYXNz"),
+            "the content of the header is not recorded: {audited}"
+        );
         assert_eq!(calls.calls().len(), 0);
     }
 }

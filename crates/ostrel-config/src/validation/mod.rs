@@ -198,6 +198,7 @@ impl ClusterConfig {
         crypto::check(&self.crypto.payload_encryption, &mut report);
         observability::check_observability(&self.observability, &mut report);
         timing::check_housekeeping(&self.housekeeping, &mut report);
+        timing::check_retention(&self.audit, &self.registry, &mut report);
         report.into_result()
     }
 }

@@ -1,6 +1,6 @@
 # 0355. An audit listing is newest appended first and pages by a position cursor
 
-- Status: Accepted
+- Status: Accepted; Amended by [0370](0370-the-redis-audit-stream-is-one-stream-appended-with-xadd-and-trimmed-minid-and-an-append-is-not-idempotent-by-id.md), [0371](0371-an-audit-listing-examines-a-bounded-number-of-entries-and-may-return-a-short-page-with-a-cursor.md)
 - Date: 2026-12-14
 
 ## Context

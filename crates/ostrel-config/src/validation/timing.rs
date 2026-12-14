@@ -1,11 +1,17 @@
 use super::{Report, ViolationKind};
-use crate::{ConfigDuration, HousekeepingConfig, NodeConfig, RespondersConfig};
+use crate::{AuditConfig, ConfigDuration, HousekeepingConfig, NodeConfig, RegistryConfig, RespondersConfig};
 
 const MIN_HEARTBEATS_PER_LEASE_TTL: u32 = 3;
 
 /// The longest `housekeeping.invoke_keepalive_interval` a node accepts: a caller clamps the interval its
 /// `Accepted` frame names to one hour, so a longer one would be read as this one and break the stream early.
 const MAX_INVOKE_KEEPALIVE_INTERVAL: ConfigDuration = ConfigDuration::from_hours(1);
+
+/// An audit record kept for no time is never seen, and a revision sweep that keeps none would delete the latest.
+pub(super) fn check_retention(audit: &AuditConfig, registry: &RegistryConfig, report: &mut Report) {
+    report.positive_duration("audit.retention", audit.retention);
+    report.positive("registry.retained_revisions", registry.retained_revisions);
+}
 
 pub(super) fn check_node(node: &NodeConfig, report: &mut Report) {
     report.positive_duration("node.shutdown_grace", node.shutdown_grace);

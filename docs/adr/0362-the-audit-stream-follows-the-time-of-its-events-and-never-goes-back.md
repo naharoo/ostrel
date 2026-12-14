@@ -1,6 +1,6 @@
 # 0362. The Redis audit stream follows the time of its events and never goes back
 
-- Status: Accepted
+- Status: Superseded by [0370](0370-the-redis-audit-stream-is-one-stream-appended-with-xadd-and-trimmed-minid-and-an-append-is-not-idempotent-by-id.md)
 - Date: 2026-12-14
 
 ## Context

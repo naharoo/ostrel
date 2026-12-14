@@ -1,6 +1,6 @@
 # 0357. One audit log writes the record of the spec to the log and the Backend
 
-- Status: Accepted
+- Status: Accepted; Amended by [0372](0372-an-audit-event-dated-beyond-a-bound-past-the-backend-s-time-is-invalid.md), [0373](0373-recording-an-audit-entry-never-waits-for-the-backend-and-what-cannot-be-stored-is-reported-with-its-id-and-action.md), [0375](0375-a-value-cannot-forge-a-detail-or-a-line-of-an-audit-log-line.md)
 - Date: 2026-12-14
 
 ## Context

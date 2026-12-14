@@ -1,6 +1,6 @@
 # 0356. The adapters are given the retention at construction and their trims agree by reads that hide what a trim leaves
 
-- Status: Accepted
+- Status: Accepted; Amended by [0376](0376-the-config-rejects-an-audit-retention-of-zero-and-no-retained-revision.md)
 - Date: 2026-12-14
 
 ## Context
