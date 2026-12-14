@@ -1724,7 +1724,7 @@ async fn an_authority_file_that_did_not_change_is_never_swapped_for_a_new_channe
     let current = Arc::clone(&connection.current);
     let _rpcs = connection.rpcs(&manual.time());
     manual.until_asleep(waits::AUTHORITY_RELOAD, 1).await;
-    let swaps = || current.swaps.load(std::sync::atomic::Ordering::SeqCst);
+    let swaps = || current.swaps.load(Ordering::SeqCst);
 
     std::fs::write(&authority, gateway.cert_pem.as_bytes()).expect("the file is written again");
     polled(&manual).await;
