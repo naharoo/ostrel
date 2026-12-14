@@ -259,6 +259,99 @@ mod calls_read {
     }
 }
 
+mod registrations_read {
+    use std::collections::BTreeMap;
+    use std::num::NonZeroU32;
+
+    use ostrel_backend::conformance::FaultyBackend;
+    use ostrel_core::audit::Cursor;
+    use ostrel_proto::identifiers::{GroupName, NodeId, OpId, RegId};
+
+    use super::*;
+
+    const CREATE: &str = "acme.orders.v1.Orders/Create";
+
+    fn page(after: Option<&str>) -> Page {
+        Page {
+            after: after.map(|text| Cursor::try_from(text).unwrap()),
+            limit: NonZeroU32::new(10).unwrap(),
+        }
+    }
+
+    fn registration(node_id: NodeId) -> ostrel_backend::types::Registration {
+        ostrel_backend::types::Registration {
+            reg_id: RegId::generate(),
+            client_id: "orders-app".to_owned(),
+            session_id: ostrel_backend::types::SessionId::try_from("s1").unwrap(),
+            node_id,
+            group: "blue".parse::<GroupName>().unwrap(),
+            ops: vec![CREATE.parse::<OpId>().unwrap()],
+            capacity: 2,
+            labels: BTreeMap::new(),
+            lease_ttl: Duration::from_secs(30),
+            sdk: Some("ostrel-rust/1.4.2".to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_read_lists_what_the_backend_holds_for_the_node_asked_about() {
+        let backend: &'static dyn Backend =
+            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let (here, there) = (NodeId::generate(), NodeId::generate());
+        let on_here = registration(here);
+        backend.register(on_here.clone()).await.unwrap();
+        backend.register(registration(there)).await.unwrap();
+
+        let listed = registrations_read(backend)((
+            RegFilter {
+                node: Some(here),
+                ..RegFilter::default()
+            },
+            page(None),
+        ))
+        .await
+        .unwrap();
+
+        assert_eq!(
+            listed.items.iter().map(|info| info.registration.clone()).collect::<Vec<_>>(),
+            vec![on_here]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cursor_that_is_no_reg_id_is_an_invalid_read() {
+        let backend: &'static dyn Backend =
+            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+
+        let refused = registrations_read(backend)((RegFilter::default(), page(Some("nope"))))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            refused,
+            ReadError::Invalid("the cursor was not issued by this listing".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_did_not_answer_is_an_unavailable_read() {
+        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(Arc::new(
+            SystemClock,
+        )))));
+        faulty.faults().make_unavailable(1);
+        let backend: &'static dyn Backend = faulty;
+
+        let refused = registrations_read(backend)((RegFilter::default(), page(None)))
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            refused,
+            ReadError::Unavailable("the Backend did not answer".to_owned())
+        );
+    }
+}
+
 mod read_failure {
     use super::*;
 
