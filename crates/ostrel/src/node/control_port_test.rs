@@ -1390,7 +1390,10 @@ mod bindings {
                 session_id: SessionId::try_from("s1").unwrap(),
                 node_id: NodeId::generate(),
                 group: "blue".parse().unwrap(),
-                ops: vec![FORWARD.parse().unwrap(), "acme.tokens.v1.Tokens/Other".parse().unwrap()],
+                ops: vec![
+                    FORWARD.parse().unwrap(),
+                    "acme.tokens.v1.Tokens/Other".parse().unwrap(),
+                ],
                 capacity: 2,
                 labels: BTreeMap::new(),
                 lease_ttl: Duration::from_secs(30),
