@@ -197,3 +197,43 @@ async fn a_contract_another_node_deleted_meanwhile_is_deleted_by_that_node_and_n
     );
     assert_eq!(backend.stored_revisions(&package()), Vec::new());
 }
+
+fn holding_the_first_revision() -> (FakeBackend, LatestRevisions) {
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
+    (backend, LatestRevisions::new(rules()))
+}
+
+#[tokio::test]
+async fn a_push_of_the_same_contract_that_adds_an_op_in_use_between_the_read_and_the_deletion_is_asked_about_again()
+ {
+    let (backend, revisions) = holding_the_first_revision();
+    backend.add_member(&op(CANCEL), "eu");
+    backend.interleave_before_put(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+
+    let refused = delete(&backend, &revisions).await;
+
+    let Err(DeleteError::InUse { ops }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(ops, vec![op(CANCEL)]);
+    assert_eq!(backend.stored_revisions(&package()).len(), 2);
+}
+
+#[tokio::test]
+async fn a_push_of_the_same_contract_between_the_read_and_the_deletion_is_deleted_with_its_revision()
+ {
+    let (backend, revisions) = holding_the_first_revision();
+    backend.interleave_before_put(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+
+    let deleted = delete(&backend, &revisions).await;
+
+    assert_eq!(
+        deleted.unwrap(),
+        ContractDeleted {
+            revision: revision(2),
+            made: true,
+        }
+    );
+    assert_eq!(backend.stored_revisions(&package()), Vec::new());
+}
