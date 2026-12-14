@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ostrel_core::call_listing::CallFilter;
 use ostrel_core::operator_cancel::CancelReason;
-use ostrel_proto::identifiers::{CallId, RegId};
+use ostrel_proto::identifiers::{CallId, ContractPackage, RegId};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 /// What a write can fail with, as the Admin API reports it. A write that failed made no change the caller can
@@ -77,6 +77,20 @@ pub struct RemovedRegistration {
     pub ops: Vec<String>,
 }
 
+/// What came of the deletion of a contract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContractDeletion {
+    /// Every revision was deleted; the last one the contract had.
+    Deleted {
+        revision: u32,
+    },
+    NotFound,
+    /// Ops of the contract that have a live registration or a call that is not terminal.
+    InUse(Vec<String>),
+    /// Another node changed the contracts twice while the deletion ran.
+    Conflict,
+}
+
 /// Every write of the Admin API.
 #[derive(Clone)]
 pub struct AdminWrites {
@@ -86,4 +100,6 @@ pub struct AdminWrites {
     pub cancel_matching: Write<(CallFilter, String, CancelReason), BulkCancelled>,
     /// Removes the live registration, whatever Session holds it; none when no live registration has the id.
     pub remove_registration: Write<RegId, Option<RemovedRegistration>>,
+    /// Deletes every revision of the contract once none of its ops is in use.
+    pub delete_contract: Write<ContractPackage, ContractDeletion>,
 }

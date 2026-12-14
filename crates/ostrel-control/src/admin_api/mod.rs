@@ -9,6 +9,7 @@ mod calls;
 mod clients;
 mod command_body;
 mod config;
+mod contract_deletion;
 mod contracts;
 mod dedup;
 mod diff;
@@ -52,7 +53,8 @@ use self::response::{ContractResponse, ProblemResponse};
 
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
 pub use self::writes::{
-    AdminWrites, BulkCancelled, CancelAnswer, RemovedRegistration, Write, WriteError, WriteFuture,
+    AdminWrites, BulkCancelled, CancelAnswer, ContractDeletion, RemovedRegistration, Write,
+    WriteError, WriteFuture,
 };
 
 pub const CONTRACT_CHECK_PATH: &str = "/api/v1/contracts:check";
@@ -381,6 +383,16 @@ fn write_routes() -> Router<AdminApiState> {
                 ControlRole::Operator,
                 |state, caller, request| async move {
                     bulk_cancel::bulk_cancel(&state, &caller, request).await
+                },
+            ),
+        )
+        .route(
+            CONTRACT_PATH,
+            gated(
+                Verb::Delete,
+                ControlRole::Admin,
+                |state, caller, request| async move {
+                    contract_deletion::delete_contract(&state, &caller, request).await
                 },
             ),
         )

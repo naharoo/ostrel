@@ -822,3 +822,29 @@ mod cancel_write {
         assert_eq!(answered, Ok(None));
     }
 }
+
+mod delete_contract_write {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_package_the_node_does_not_hold_is_not_found() {
+        let config = ClusterConfig::from_yaml(CONFIG).expect("the fixture's config parses");
+        let cel = CelCompiler::new(
+            CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
+        );
+        let rules = Arc::new(ContractRules::new(
+            ClusterPolicy::from_config(&config).expect("the default policy holds"),
+            cel,
+            config.listeners.clone(),
+            config.quotas.clone(),
+        ));
+        let backend: &'static dyn Backend =
+            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let latest: &'static LatestRevisions = Box::leak(Box::new(LatestRevisions::new(rules)));
+        let write = delete_contract_write(backend, latest);
+
+        let answered = write("acme.orders.v1".parse().unwrap()).await;
+
+        assert_eq!(answered, Ok(ContractDeletion::NotFound));
+    }
+}

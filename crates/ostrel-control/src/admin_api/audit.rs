@@ -188,6 +188,35 @@ pub(super) fn record_registration_removal_refused(
     );
 }
 
+/// Records a contract an admin deleted.
+pub(super) fn record_contract_deleted(log: &AuditLog, actor: &Actor, target: &str, revision: u32) {
+    record_named(
+        log,
+        AuditAction::ContractDeleted,
+        AuditOutcome::Accepted,
+        actor,
+        target,
+        vec![("revision", revision.to_string())],
+    );
+}
+
+/// Records a deletion of a contract that was refused or could not be made.
+pub(super) fn record_contract_deletion_refused(
+    log: &AuditLog,
+    actor: &Actor,
+    target: &str,
+    details: &str,
+) {
+    record(
+        log,
+        AuditAction::ContractDeleted,
+        AuditOutcome::Denied,
+        actor,
+        target,
+        details,
+    );
+}
+
 fn record(
     log: &AuditLog,
     action: AuditAction,

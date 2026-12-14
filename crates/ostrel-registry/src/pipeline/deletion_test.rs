@@ -13,7 +13,7 @@ const CREATE: &str = "acme.orders.v1.Orders/Create";
 
 fn holding_orders() -> (FakeBackend, LatestRevisions) {
     let backend = FakeBackend::new();
-    backend.store(revision_write(&package(), &orders_set(V1)));
+    backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
     (backend, LatestRevisions::new(rules()))
 }
 
@@ -39,8 +39,10 @@ fn revision(number: u32) -> RevisionNumber {
 
 #[tokio::test]
 async fn a_contract_none_of_whose_ops_is_in_use_is_deleted_with_all_its_revisions() {
-    let (backend, revisions) = holding_orders();
+    let backend = FakeBackend::new();
+    backend.store(revision_write(&package(), &orders_set(V1)));
     backend.store(revision_write(&package(), &orders_set(V1_ADDITIVE)));
+    let revisions = LatestRevisions::new(rules());
 
     let deleted = delete(&backend, &revisions).await.unwrap();
 
@@ -93,7 +95,8 @@ async fn a_contract_with_a_live_registration_on_one_op_is_refused_naming_that_op
 }
 
 #[tokio::test]
-async fn a_contract_with_a_non_terminal_call_on_an_op_is_refused_and_a_finished_call_is_not_in_use() {
+async fn a_contract_with_a_non_terminal_call_on_an_op_is_refused_and_a_finished_call_is_not_in_use()
+{
     for state in [
         CallState::Admitted,
         CallState::Waiting,
@@ -168,7 +171,10 @@ async fn a_backend_that_did_not_take_the_deletion_fails_it_and_the_contract_stay
     let refused = delete(&backend, &revisions).await;
 
     assert!(
-        matches!(refused, Err(DeleteError::Backend(BackendError::NotExecuted { .. }))),
+        matches!(
+            refused,
+            Err(DeleteError::Backend(BackendError::NotExecuted { .. }))
+        ),
         "{refused:?}"
     );
     assert_eq!(backend.stored_revisions(&package()).len(), 1);

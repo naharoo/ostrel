@@ -31,6 +31,7 @@ pub enum AuditAction {
     CallCancelled,
     CallsBulkCancelled,
     RegistrationForceRemoved,
+    ContractDeleted,
 }
 
 impl AuditAction {
@@ -44,6 +45,7 @@ impl AuditAction {
             Self::CallCancelled => "call.cancelled",
             Self::CallsBulkCancelled => "call.bulk_cancelled",
             Self::RegistrationForceRemoved => "registration.force_removed",
+            Self::ContractDeleted => "contract.deleted",
         }
     }
 }

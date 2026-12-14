@@ -48,6 +48,7 @@ use ostrel_backend::{Backend, BackendError, Clock, system_time};
 use ostrel_config::OwnershipRule;
 use ostrel_proto::identifiers::{ContractPackage, OpId};
 
+pub use deletion::{ContractDeleted, DeleteError, delete_contract};
 pub use expressions::{CelError, CelErrors};
 pub use linked::{LinkError, LinkedContract};
 pub use naming::{NamingError, NamingErrors};

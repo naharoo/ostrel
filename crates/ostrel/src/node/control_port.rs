@@ -10,8 +10,8 @@ use ostrel_backend::Backend;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, AdminWrites, BulkCancelled, CancelAnswer, ContractCheck,
-    ContractPush, Read, ReadError, ReadFuture, RemovedRegistration, Write, WriteError, WriteFuture,
-    router,
+    ContractDeletion, ContractPush, Read, ReadError, ReadFuture, RemovedRegistration, Write,
+    WriteError, WriteFuture, router,
 };
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
@@ -29,7 +29,7 @@ use ostrel_core::operator_cancel::{CancelReason, CancelResult, OperatorCancels};
 use ostrel_core::registration_removal::RegistrationRemovals;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
 use ostrel_registry::latest_revisions::LatestRevisions;
-use ostrel_registry::pipeline::ContractPipeline;
+use ostrel_registry::pipeline::{ContractPipeline, DeleteError, delete_contract};
 
 /// The parts of a node the Admin API's contract endpoints read, which live as long as the process.
 #[derive(Clone, Copy)]
@@ -399,6 +399,28 @@ fn remove_registration_write(
     }
 }
 
+/// The deletion write of this node: the deletion of a contract through its Backend and its latest revisions.
+fn delete_contract_write(
+    backend: &'static dyn Backend,
+    latest: &'static LatestRevisions,
+) -> impl Fn(ContractPackage) -> WriteFuture<ContractDeletion> + Send + Sync + 'static {
+    move |package| {
+        Box::pin(async move {
+            match delete_contract(backend, latest, &package).await {
+                Ok(deleted) => Ok(ContractDeletion::Deleted {
+                    revision: deleted.revision.get(),
+                }),
+                Err(DeleteError::NotFound) => Ok(ContractDeletion::NotFound),
+                Err(DeleteError::InUse { ops }) => Ok(ContractDeletion::InUse(
+                    ops.iter().map(ToString::to_string).collect(),
+                )),
+                Err(DeleteError::Conflict { .. }) => Ok(ContractDeletion::Conflict),
+                Err(DeleteError::Backend(error)) => Err(write_failure(&error, "the deletion")),
+            }
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -432,6 +454,7 @@ pub fn admin_api(
         cancel: Write::new(cancel_write(parts.backend)),
         cancel_matching: Write::new(cancel_matching_write(parts.backend)),
         remove_registration: Write::new(remove_registration_write(parts.backend)),
+        delete_contract: Write::new(delete_contract_write(parts.backend, parts.latest)),
     };
     router(AdminApiState {
         auth,

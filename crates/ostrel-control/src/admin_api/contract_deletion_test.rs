@@ -108,14 +108,18 @@ async fn an_unknown_package_is_not_found_and_the_refusal_is_audited() {
     assert!(audited.contains("action=contract.deleted"), "{audited}");
     assert!(audited.contains(&format!("target={PACKAGE}")), "{audited}");
     assert!(audited.contains("outcome=denied"), "{audited}");
-    assert!(audited.contains("detail=no contract has this package"), "{audited}");
+    assert!(
+        audited.contains("detail=no contract has this package"),
+        "{audited}"
+    );
 }
 
 #[tokio::test]
 async fn a_malformed_package_is_not_found_and_nothing_is_deleted() {
     let (app, commands) = deleting(deleted);
 
-    let (status, answer) = delete_json(app, "/api/v1/contracts/Not-A-Package", &admin_token()).await;
+    let (status, answer) =
+        delete_json(app, "/api/v1/contracts/Not-A-Package", &admin_token()).await;
 
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(answer["detail"], "no contract has this package");
