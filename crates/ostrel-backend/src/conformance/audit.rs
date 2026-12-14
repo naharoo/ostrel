@@ -11,7 +11,9 @@ use super::{
     BackendFactory, CONFORMANCE_RETENTION, ConformanceError, ConformanceFixture, FaultyBackend,
     conformance_start,
 };
-use crate::types::{AuditEvent, AuditFilter, Page, SweepKind, audit_event};
+use crate::types::{
+    AUDIT_FUTURE_BOUND, AUDIT_SCAN_BUDGET, AuditEvent, AuditFilter, Page, SweepKind, audit_event,
+};
 use crate::{Backend, BackendError};
 
 const STEP: Duration = Duration::from_secs(1);
@@ -435,6 +437,141 @@ pub async fn f367_an_audit_event_without_an_id_or_an_action_is_refused_and_nothi
         all(backend, AuditFilter::default()).await?,
         Vec::new(),
         "a refused event is not kept"
+    );
+    Ok(())
+}
+
+pub async fn f369_audit_events_are_listed_in_the_order_they_were_appended_whatever_time_they_carry<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let early = conformance_start();
+    let late = fixture.clock().advance(STEP)?;
+    backend
+        .append_audit(event("a1", "contract.pushed", late))
+        .await?;
+    backend
+        .append_audit(event("a2", "contract.pushed", early))
+        .await?;
+    backend
+        .append_audit(event("a3", "contract.pushed", late))
+        .await?;
+
+    assert_eq!(
+        ids(&all(backend, AuditFilter::default()).await?),
+        vec!["a3", "a2", "a1"],
+        "a later append that carries an earlier time is listed by its append, not by its time"
+    );
+    let since = AuditFilter {
+        action: None,
+        since: Some(late),
+    };
+    assert_eq!(
+        ids(&all(backend, since).await?),
+        vec!["a3", "a1"],
+        "a time filter reads the time an event carries, wherever it sits in the order"
+    );
+    Ok(())
+}
+
+pub async fn f370_an_audit_event_dated_beyond_the_bound_past_backend_time_is_refused<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let now = conformance_start();
+    let at_the_bound = later(now, AUDIT_FUTURE_BOUND);
+    let beyond_the_bound = later(at_the_bound, Duration::from_micros(1));
+
+    backend
+        .append_audit(event("a1", "contract.pushed", at_the_bound))
+        .await?;
+    let refused = backend
+        .append_audit(event("a2", "contract.pushed", beyond_the_bound))
+        .await;
+
+    assert!(
+        matches!(refused, Err(BackendError::Invalid { .. })),
+        "an event dated beyond the bound past Backend time is invalid: {refused:?}"
+    );
+    assert_eq!(
+        ids(&all(backend, AuditFilter::default()).await?),
+        vec!["a1"],
+        "the event at the bound is kept and the one beyond it is not"
+    );
+    Ok(())
+}
+
+pub async fn f371_an_audit_listing_examines_a_bounded_number_of_entries_and_hands_out_a_cursor_to_go_on<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    backend
+        .append_audit(event("rare", "contract.pushed_forced", conformance_start()))
+        .await?;
+    let common = AUDIT_SCAN_BUDGET * 2 + 50;
+    let at = conformance_start();
+    for number in 0..common {
+        backend
+            .append_audit(event(
+                &format!("c{number}"),
+                "control.denied",
+                at,
+            ))
+            .await?;
+    }
+
+    let rare = AuditFilter {
+        action: Some("contract.pushed_forced".to_owned()),
+        since: None,
+    };
+    let first = backend.audit(rare.clone(), first_page(limit(10))).await?;
+    assert_eq!(
+        first.items,
+        Vec::new(),
+        "the newest entries are not the action asked for, and a call looks no further than its budget"
+    );
+    let after_first = first.next.ok_or(ConformanceError::Setup {
+        what: "a call that stopped at its budget hands out a cursor",
+    })?;
+    let second = backend
+        .audit(
+            rare.clone(),
+            Page {
+                after: Some(after_first),
+                limit: limit(10),
+            },
+        )
+        .await?;
+    assert_eq!(second.items, Vec::new());
+    let after_second = second.next.ok_or(ConformanceError::Setup {
+        what: "a second call that stopped at its budget hands out a cursor",
+    })?;
+    let third = backend
+        .audit(
+            rare,
+            Page {
+                after: Some(after_second),
+                limit: limit(10),
+            },
+        )
+        .await?;
+    assert_eq!(
+        ids(&third.items),
+        vec!["rare"],
+        "the cursor goes on from where the last call stopped, and no entry is skipped"
+    );
+    assert_eq!(
+        third.next, None,
+        "a call that reaches the oldest entry has no next"
     );
     Ok(())
 }
