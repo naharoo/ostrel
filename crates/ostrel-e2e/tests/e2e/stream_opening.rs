@@ -145,7 +145,7 @@ async fn a_stream_whose_channels_failed_to_open_reaches_no_responder_and_ends_wi
             Executed::Unknown,
             "BACKEND_AMBIGUOUS"
         ),
-        "the caller is told the Backend did not confirm the admission, and the id to attach with"
+        "the caller is told the Backend did not confirm the admission, and the id of the call it may have admitted"
     );
     assert_eq!(
         cluster.redis.call_field(&id, "s:up:gseq").await?,

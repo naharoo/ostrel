@@ -1,9 +1,11 @@
-//! A call of an op that streams is attached to by no one: `Attach` over gRPC and the events of the call over HTTP
-//! each refuse it as an unsupported exchange pattern, and the call goes on running untouched.
+//! A call of an op that streams is attached to by no one: `Attach` over gRPC, the status and the events of the call
+//! over HTTP and `GetCall` each refuse it as an unsupported exchange pattern, and the call goes on running
+//! untouched. A cancel of such a call that finished answers the outcome it ended with.
 
 use ostrel_e2e::raw_client::{RawError, call_header};
 use ostrel_proto::ostrel::gateway::v1::{
-    Executed as WireExecuted, GetCallRequest, OutcomeCode as WireCode, RejectReason,
+    CallState, CancelRequest, Executed as WireExecuted, GetCallRequest, OutcomeCode as WireCode,
+    RejectReason, cancel_request,
 };
 use serde_json::json;
 use tonic::Code;
@@ -49,6 +51,10 @@ async fn a_call_of_an_op_that_streams_is_attached_to_by_no_edge_and_goes_on_runn
             .header("accept", "text/event-stream")
             .send()
             .await?;
+        let status_read = Request::get(&format!("{url}/v1/calls/{call_id}"))
+            .bearer(&token)
+            .send()
+            .await?;
         let read = raw
             .get_call(GetCallRequest {
                 call_id: call_id.to_string(),
@@ -79,26 +85,32 @@ async fn a_call_of_an_op_that_streams_is_attached_to_by_no_edge_and_goes_on_runn
             "{op}: the attach"
         );
         assert_eq!(followed.status, 400, "{op}: {followed:?}");
-        let problem = followed.json()?;
+        let refused_as_streaming = json!({
+            "appError": null,
+            "callId": call_id.to_string(),
+            "detail": "only a call of a request-response op can be attached to",
+            "outcome": {
+                "attempts": 0,
+                "code": "REJECTED",
+                "detailCode": "PATTERN_UNSUPPORTED",
+                "executed": "NO",
+                "rejectReason": "UNSUPPORTED"
+            },
+            "retryAfterMs": null,
+            "status": 400,
+            "title": "Rejected",
+            "type": "urn:ostrel:outcome:REJECTED"
+        });
         assert_eq!(
-            problem,
-            json!({
-                "appError": null,
-                "callId": call_id.to_string(),
-                "detail": "only a call of a request-response op can be attached to",
-                "outcome": {
-                    "attempts": 0,
-                    "code": "REJECTED",
-                    "detailCode": "PATTERN_UNSUPPORTED",
-                    "executed": "NO",
-                    "rejectReason": "UNSUPPORTED"
-                },
-                "retryAfterMs": null,
-                "status": 400,
-                "title": "Rejected",
-                "type": "urn:ostrel:outcome:REJECTED"
-            }),
+            followed.json()?,
+            refused_as_streaming,
             "{op}: the events of the call"
+        );
+        assert_eq!(status_read.status, 400, "{op}: {status_read:?}");
+        assert_eq!(
+            status_read.json()?,
+            refused_as_streaming,
+            "{op}: the status of the call"
         );
         let Err(RawError::Status(refused)) = read else {
             return Err(format!("{op}: the read of the call was answered: {read:?}").into());
@@ -111,6 +123,14 @@ async fn a_call_of_an_op_that_streams_is_attached_to_by_no_edge_and_goes_on_runn
             ),
             "{op}: the read of the call"
         );
+        assert_eq!(
+            refused
+                .metadata()
+                .get("ostrel-detail-code")
+                .and_then(|code| code.to_str().ok()),
+            Some("PATTERN_UNSUPPORTED"),
+            "{op}: the read of the call names its detail code"
+        );
 
         session.send(result_frame(&attempt, op)).await?;
         let done = final_of(&mut call).await?;
@@ -119,6 +139,24 @@ async fn a_call_of_an_op_that_streams_is_attached_to_by_no_edge_and_goes_on_runn
             triple(&done),
             (WireCode::Ok, WireExecuted::Yes, ""),
             "{op}: the call ran to its end"
+        );
+        let cancelled = raw
+            .cancel(CancelRequest {
+                selector: Some(cancel_request::Selector::CallId(call_id.to_string())),
+                reason: "too late".to_owned(),
+                on_behalf_of: String::new(),
+            })
+            .await?
+            .status
+            .ok_or("the cancel answers no status")?;
+        let ended = cancelled
+            .outcome
+            .as_ref()
+            .ok_or("the cancel of a finished call answers no outcome")?;
+        assert_eq!(
+            (cancelled.state(), triple(ended)),
+            (CallState::Completed, (WireCode::Ok, WireExecuted::Yes, "")),
+            "{op}: a cancel of a call that finished answers the outcome the call ended with"
         );
     }
     Ok(())
