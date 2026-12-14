@@ -328,6 +328,9 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     }
 
     async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        if let Some(hold) = self.faults.audit_hold() {
+            hold.pass().await;
+        }
         self.deliver(|| self.inner.append_audit(e.clone())).await
     }
 

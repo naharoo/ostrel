@@ -441,7 +441,8 @@ async fn the_subscription_gate_counts_only_subscriptions() {
 }
 
 #[tokio::test]
-async fn an_audit_append_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass() {
+async fn an_audit_append_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass()
+ {
     let backend = Arc::new(faulty());
     let hold = backend.faults().hold_audit_appends();
     let appending = tokio::spawn({
@@ -454,7 +455,10 @@ async fn an_audit_append_held_at_its_gate_reaches_the_backend_only_once_released
 
     assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
     hold.release();
-    appending.await.unwrap().unwrap();
+    assert!(
+        appending.await.unwrap().is_err(),
+        "the recording Backend refuses every call it is not scripted for"
+    );
     assert_eq!(
         backend.inner().calls(),
         vec!["claim_expired", "append_audit"]
@@ -470,8 +474,8 @@ async fn the_audit_gate_counts_only_audit_appends() {
 
     claim_expired(&backend).await.unwrap();
     assert_eq!(hold.calls(), 0);
-    backend.append_audit(AuditEvent::default()).await.unwrap();
-    backend.append_audit(AuditEvent::default()).await.unwrap();
+    drop(backend.append_audit(AuditEvent::default()).await);
+    drop(backend.append_audit(AuditEvent::default()).await);
 
     assert_eq!(hold.calls(), 2);
 }
