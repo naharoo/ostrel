@@ -36,6 +36,7 @@ pub mod policy_snapshot;
 pub mod progress_timeout;
 pub mod quotas;
 pub mod reapers;
+pub mod registration_removal;
 pub mod responders;
 pub mod retry_decision;
 pub mod sdk_support;

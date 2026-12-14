@@ -328,6 +328,7 @@ pub(crate) fn unreachable_writes() -> AdminWrites {
     AdminWrites {
         cancel: unreachable_write(),
         cancel_matching: unreachable_write(),
+        remove_registration: unreachable_write(),
     }
 }
 
@@ -466,6 +467,16 @@ pub(crate) async fn post_json(
         Some(body.to_owned()),
     )
     .await;
+    (status, serde_json::from_str(&text).unwrap())
+}
+
+/// A DELETE of `path` bearing `token`: the status and the body as JSON.
+pub(crate) async fn delete_json(
+    app: axum::Router,
+    path: &str,
+    token: &BearerToken,
+) -> (axum::http::StatusCode, Value) {
+    let (status, text) = send_text(app, axum::http::Method::DELETE, path, token, None).await;
     (status, serde_json::from_str(&text).unwrap())
 }
 

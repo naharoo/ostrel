@@ -12,9 +12,10 @@ use ostrel_backend::types::{
     CancelRequest, CancelResult, Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest,
     Claimed, CollectRule, Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec, Event,
     ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, NewCall, Next,
-    NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration, Resolve, ResolveReason,
-    ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamDirection,
-    StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, quota_key_hash,
+    NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration, RegistrationInfo,
+    Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId,
+    StateFilter, StreamDirection, StreamItem, StreamRef, StreamState, SweepKind, Target,
+    Transition, WrappedDek, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_proto::identifiers::{
@@ -94,7 +95,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, migrate(1));
     refuses!(backend, put_revision(write, Seq::ZERO));
     refuses!(backend, delete_contract(&package, Seq::ZERO));
-    refuses!(backend, registrations(RegFilter::default(), page()));
     refuses!(backend, put_dek(WrappedDek::default()));
     refuses!(backend, dek(&DekId::generate()));
     refuses!(backend, audit(AuditFilter::default(), page()));
@@ -7502,4 +7502,103 @@ async fn the_fake_refuses_the_audit_events_both_adapters_refuse() {
         .await
         .unwrap();
     assert_eq!(backend.appended_audit().len(), 1);
+}
+
+#[tokio::test]
+async fn the_fake_lists_its_live_registrations_by_registration_id_a_page_at_a_time() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let reg_id = RegId::generate();
+        ids.push(reg_id.to_string());
+        backend
+            .register(registration(reg_id, &session, "eu", vec![create()], 4))
+            .await
+            .unwrap();
+    }
+    ids.sort();
+
+    let first = backend
+        .registrations(
+            RegFilter::default(),
+            Page {
+                after: None,
+                limit: NonZeroU32::new(2).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    let second = backend
+        .registrations(
+            RegFilter::default(),
+            Page {
+                after: first.next.clone(),
+                limit: NonZeroU32::new(2).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let listed = |paged: &Paged<RegistrationInfo>| {
+        paged
+            .items
+            .iter()
+            .map(|info| info.registration.reg_id.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&first), ids[..2].to_vec());
+    assert_eq!(listed(&second), ids[2..].to_vec());
+    assert_eq!(second.next, None);
+}
+
+#[tokio::test]
+async fn the_fake_lists_no_registration_that_was_deregistered_and_narrows_by_op() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+    let gone = RegId::generate();
+    let creating = RegId::generate();
+    let other = RegId::generate();
+    backend
+        .register(registration(gone, &session, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+    backend
+        .register(registration(creating, &session, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+    backend
+        .register(registration(
+            other,
+            &session,
+            "eu",
+            vec!["acme.orders.v1.Orders/Other".parse().unwrap()],
+            4,
+        ))
+        .await
+        .unwrap();
+    backend.deregister(&gone).await.unwrap();
+
+    let listed = backend
+        .registrations(
+            RegFilter {
+                op: Some(create()),
+                ..RegFilter::default()
+            },
+            Page {
+                after: None,
+                limit: NonZeroU32::new(10).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        listed
+            .items
+            .iter()
+            .map(|info| info.registration.reg_id)
+            .collect::<Vec<_>>(),
+        vec![creating]
+    );
 }

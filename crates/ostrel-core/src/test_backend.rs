@@ -4234,8 +4234,43 @@ impl Backend for FakeBackend {
         self.apply_members(op)
     }
 
-    async fn registrations(&self, _f: RegFilter, _page: Page) -> Result<Paged<RegistrationInfo>> {
-        self.refused("registrations")
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
+        let now = self.clock.now();
+        let after = page.after.as_ref().map(|cursor| cursor.as_str().to_owned());
+        let state = self.state();
+        let mut items: Vec<RegistrationInfo> = state
+            .registrations
+            .values()
+            .filter(|stored| stored.expires_at > now)
+            .filter(|stored| {
+                f.op.as_ref()
+                    .is_none_or(|op| stored.registration.ops.contains(op))
+                    && f.group
+                        .as_ref()
+                        .is_none_or(|group| stored.registration.group == *group)
+                    && f.node
+                        .as_ref()
+                        .is_none_or(|node| stored.registration.node_id == *node)
+            })
+            .filter(|stored| {
+                after
+                    .as_ref()
+                    .is_none_or(|after| stored.registration.reg_id.to_string() > *after)
+            })
+            .map(|stored| RegistrationInfo {
+                registration: stored.registration.clone(),
+                advertised_credits: stored.advertised_credits,
+                expires_at: stored.expires_at,
+            })
+            .collect();
+        items.sort_by_key(|info| info.registration.reg_id.to_string());
+        let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
+        let next = (items.len() > limit)
+            .then(|| items.get(limit - 1))
+            .flatten()
+            .and_then(|last| Cursor::try_from(last.registration.reg_id.to_string()).ok());
+        items.truncate(limit);
+        Ok(Paged { items, next })
     }
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
