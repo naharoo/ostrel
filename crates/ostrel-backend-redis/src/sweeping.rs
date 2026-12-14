@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+use std::time::Duration;
 
 use ostrel_backend::types::{Channel, SweepKind};
 use ostrel_backend::{BackendError, Result};
@@ -39,12 +40,14 @@ pub(crate) struct Sweeping {
 }
 
 impl Sweeping {
-    /// None for a kind the Redis Backend does not store yet: DEKs and audit events. Revision retention is a
-    /// registry setting `sweep` is not given, so sweeping revisions is unsupported.
+    /// None for a kind the Redis Backend does not store yet: DEKs. Revision retention is a registry setting
+    /// `sweep` is not given, so sweeping revisions is unsupported. `audit_retention` is how long an audit
+    /// event is kept.
     pub(crate) fn new(
         kind: SweepKind,
         batch: u32,
         keys: &Keys,
+        audit_retention: Duration,
     ) -> Result<Option<Self>, SweepError> {
         let batch = NonZeroU32::new(batch).ok_or(SweepError::NoBatch)?;
         let args = ScriptArgs::new().text(batch);
@@ -63,7 +66,8 @@ impl Sweeping {
             SweepKind::Dedup => sweeping(ScriptName::SweepDedup, args),
             SweepKind::Quotas => sweeping(ScriptName::SweepQuotas, args),
             SweepKind::Streams => sweeping(ScriptName::SweepStreams, args),
-            SweepKind::Deks | SweepKind::Audit => Ok(None),
+            SweepKind::Audit => sweeping(ScriptName::SweepAudit, args.text(audit_retention.as_micros())),
+            SweepKind::Deks => Ok(None),
         }
     }
 

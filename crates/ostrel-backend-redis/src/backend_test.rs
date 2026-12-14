@@ -396,6 +396,8 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "subscribe",
         "unsubscribe",
         "notify",
+        "append_audit",
+        "audit",
     ];
 
     let called = call_every_method(&backend).await;
@@ -412,7 +414,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 4);
+    assert_eq!(called.len() - implemented.len(), 2);
 }
 
 const ORDERS: &str = "acme.orders.v1";

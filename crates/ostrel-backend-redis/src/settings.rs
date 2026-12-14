@@ -26,7 +26,6 @@ pub struct RedisSettings {
     pub(crate) pubsub_connections: NonZeroU32,
     pub(crate) command_timeout: Duration,
     /// What the Backend keeps, which `sweep` is not told.
-    #[expect(dead_code, reason = "read by the audit methods that follow")]
     pub(crate) retention: Retention,
 }
 

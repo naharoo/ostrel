@@ -87,6 +87,9 @@ fn every_script_has_a_distinct_name() {
             "append",
             "stream_read",
             "sweep_streams",
+            "append_audit",
+            "audit",
+            "sweep_audit",
         ]
     );
 }

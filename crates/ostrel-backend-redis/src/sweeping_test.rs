@@ -1,5 +1,9 @@
+use std::time::Duration;
+
 use super::*;
 use crate::keys::KeyPrefix;
+
+const RETENTION: Duration = Duration::from_secs(3_600);
 
 fn keys() -> Keys {
     Keys::new(KeyPrefix::new("test:").unwrap())
@@ -24,7 +28,9 @@ fn invalid_detail(error: BackendError) -> String {
 }
 
 fn sweeping(kind: SweepKind, batch: u32) -> Sweeping {
-    Sweeping::new(kind, batch, &keys()).unwrap().unwrap()
+    Sweeping::new(kind, batch, &keys(), RETENTION)
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
@@ -62,15 +68,31 @@ fn registrations_are_swept_with_the_channel_their_membership_changes_are_publish
 }
 
 #[test]
-fn kinds_of_record_the_backend_never_stores_have_nothing_to_sweep() {
-    for kind in [SweepKind::Deks, SweepKind::Audit] {
-        assert_eq!(Sweeping::new(kind, 10, &keys()), Ok(None), "{kind:?}");
-    }
+fn deks_the_backend_never_stores_have_nothing_to_sweep() {
+    assert_eq!(
+        Sweeping::new(SweepKind::Deks, 10, &keys(), RETENTION),
+        Ok(None)
+    );
+}
+
+#[test]
+fn audit_events_are_swept_by_their_own_script_with_the_retention_in_microseconds() {
+    let sweeping = Sweeping::new(SweepKind::Audit, 7, &keys(), RETENTION)
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        (sweeping.script(), sweeping.args()),
+        (
+            ScriptName::SweepAudit,
+            &ScriptArgs::new().text(7).text(3_600_000_000_u64)
+        )
+    );
 }
 
 #[test]
 fn streams_are_swept_by_their_own_script() {
-    let sweeping = Sweeping::new(SweepKind::Streams, 7, &keys())
+    let sweeping = Sweeping::new(SweepKind::Streams, 7, &keys(), RETENTION)
         .unwrap()
         .unwrap();
 
@@ -82,7 +104,7 @@ fn streams_are_swept_by_their_own_script() {
 
 #[test]
 fn sweeping_revisions_needs_the_registrys_retention_which_is_unsupported() {
-    let error = Sweeping::new(SweepKind::Revisions, 10, &keys()).unwrap_err();
+    let error = Sweeping::new(SweepKind::Revisions, 10, &keys(), RETENTION).unwrap_err();
 
     assert_eq!(
         error,
@@ -112,7 +134,7 @@ fn a_sweep_of_no_records_is_invalid_whatever_its_kind() {
         SweepKind::Deks,
         SweepKind::Audit,
     ] {
-        let error = Sweeping::new(kind, 0, &keys()).unwrap_err();
+        let error = Sweeping::new(kind, 0, &keys(), RETENTION).unwrap_err();
 
         assert_eq!(error, SweepError::NoBatch, "{kind:?}");
         assert_eq!(

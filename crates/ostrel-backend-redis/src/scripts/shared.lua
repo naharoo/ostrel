@@ -10,6 +10,15 @@ local function key(name)
   return P .. name
 end
 
+-- The fields of a stream entry, as `XRANGE` replies them in a flat list, by name.
+local function stream_fields(flat)
+  local fields = {}
+  for i = 1, #flat, 2 do
+    fields[flat[i]] = flat[i + 1]
+  end
+  return fields
+end
+
 local keys = {
   contracts_seq = function() return key('contracts:seq') end,
   contracts_log = function() return key('contracts:log') end,
@@ -17,6 +26,8 @@ local keys = {
   contract_blob = function(package, revision)
     return key('contract:' .. package .. ':blob:' .. digits(revision))
   end,
+  audit = function() return key('audit') end,
+  audit_ids = function() return key('audit:ids') end,
   nodes = function() return key('nodes') end,
   node = function(node_id) return key('node:' .. node_id) end,
   reg = function(reg_id) return key('reg:' .. reg_id) end,

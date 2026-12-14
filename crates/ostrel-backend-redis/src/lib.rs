@@ -2,6 +2,7 @@
 
 mod admission;
 mod attempt_progress;
+mod audit;
 mod backend;
 mod call_listing;
 mod call_record;
