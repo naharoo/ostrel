@@ -1,6 +1,6 @@
 # 0391. A forced removal is found in the live listing, answers what it removed and bars nothing
 
-- Status: Accepted
+- Status: Accepted. Amended by [0401](0401-a-write-of-the-admin-api-and-its-audit-record-are-one-unit-the-request-does-not-own.md)
 - Date: 2026-12-14
 
 ## Context
