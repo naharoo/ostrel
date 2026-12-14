@@ -334,7 +334,7 @@ async fn an_operator_lists_a_running_call_and_cancels_it_a_viewer_is_refused_and
         detail.body["cancel"]["reason"],
         json!("the operator says stop")
     );
-    assert_eq!(detail.body["cancel"]["by"], json!(OPERATOR));
+    assert_eq!(detail.body["cancel"]["by"], json!(format!("control:{OPERATOR}")));
     assert_audited(&call_id, &audited, &refusals);
     assert_eq!(removed.status, 200, "{:?}", removed.body);
     assert_eq!(removed.body["regId"], json!(reg_id));

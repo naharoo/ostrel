@@ -1,5 +1,6 @@
 //! The audit records of the control port's contract endpoints, written through the node's audit log.
 
+use ostrel_config::OPERATOR_BY_PREFIX;
 use ostrel_core::audit::{
     AuditAction, AuditActor, AuditEntry, AuditLog, AuditOutcome, AuditStorage,
 };
@@ -21,6 +22,12 @@ pub(super) struct Actor {
 }
 
 impl Actor {
+    /// What a call's cancel keeps as its `by` when this actor made the cancel: the subject, marked as an operator's
+    /// so that it cannot pass for a Client's.
+    pub(super) fn operator_by(&self) -> String {
+        format!("{OPERATOR_BY_PREFIX}{}", self.subject)
+    }
+
     /// The actor of a request refused before its token named a subject. No subject is known, so the peer's
     /// address alone identifies it and the audit record carries an empty subject.
     pub(super) fn unauthenticated(ip: Option<String>) -> Self {

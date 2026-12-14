@@ -180,7 +180,7 @@ pub(super) async fn bulk_cancel(
     let progress = BulkProgress::default();
     let command = (
         filter,
-        caller.actor.subject.clone(),
+        caller.actor.operator_by(),
         reason.clone(),
         progress.clone(),
     );

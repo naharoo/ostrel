@@ -18,6 +18,10 @@ pub use auth::{
 use std::collections::HashMap;
 use std::fmt;
 
+/// What the `by` of a call's cancel begins with when an operator of the control plane made the cancel, and so
+/// what no Client id may begin with.
+pub const OPERATOR_BY_PREFIX: &str = "control:";
+
 use crate::{
     BackendKind, ClusterConfig, ConfigDuration, DekScope, KeyProviderKind, ListenerKind, QuotaKind,
     RedisMode,

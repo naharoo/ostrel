@@ -1,6 +1,6 @@
 # 0389. An operator's cancel is a use case of its own that no call rule judges
 
-- Status: Accepted. Amended by [0401](0401-a-write-of-the-admin-api-and-its-audit-record-are-one-unit-the-request-does-not-own.md), [0402](0402-a-write-the-backend-may-have-applied-is-unconfirmed-and-never-denied.md), [0403](0403-a-write-that-changed-nothing-is-recorded-as-having-had-no-effect.md)
+- Status: Accepted. Amended by [0401](0401-a-write-of-the-admin-api-and-its-audit-record-are-one-unit-the-request-does-not-own.md), [0402](0402-a-write-the-backend-may-have-applied-is-unconfirmed-and-never-denied.md), [0403](0403-a-write-that-changed-nothing-is-recorded-as-having-had-no-effect.md), [0406](0406-an-operators-cancel-names-the-control-subject-with-a-prefix-a-client-id-may-not-have.md)
 - Date: 2026-12-14
 
 ## Context

@@ -101,7 +101,7 @@ pub(super) async fn cancel_call(
             return refused(state, caller, text, error.answer(), error.detail());
         }
     };
-    let command = (id, caller.actor.subject.clone(), reason.clone());
+    let command = (id, caller.actor.operator_by(), reason.clone());
     let audit = Arc::clone(&state.audit);
     let actor = caller.actor.clone();
     let write = state.writes.cancel.clone();

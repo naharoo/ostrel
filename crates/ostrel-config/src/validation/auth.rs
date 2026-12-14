@@ -1,4 +1,4 @@
-use super::{Report, UniqueNames, Violation, ViolationKind};
+use super::{OPERATOR_BY_PREFIX, Report, UniqueNames, Violation, ViolationKind};
 use crate::{AuthConfig, ClientAuthConfig, ControlAuthConfig, TokenIssuer};
 
 pub(super) fn check(auth: &AuthConfig, report: &mut Report) {
@@ -81,6 +81,14 @@ fn check_client(client: &ClientAuthConfig, report: &mut Report) {
     for (index, entry) in client.clients.iter().enumerate() {
         let key = format!("auth.client.clients[{index}]");
         client_ids.check(report, format!("{key}.id"), &entry.id);
+        if entry.id.starts_with(OPERATOR_BY_PREFIX) {
+            report.push(
+                format!("{key}.id"),
+                ViolationKind::ReservedPrefix {
+                    prefix: OPERATOR_BY_PREFIX,
+                },
+            );
+        }
         if let Some(method) = &entry.methods.private_key_jwt {
             report.no_credentials(
                 format!("{key}.methods.private_key_jwt.jwks_uri"),
