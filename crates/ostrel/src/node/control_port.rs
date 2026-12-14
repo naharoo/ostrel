@@ -9,7 +9,8 @@ use ostrel_auth::control::ControlAuth;
 use ostrel_backend::Backend;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_control::admin_api::{
-    AdminApiState, AdminReads, ContractCheck, ContractPush, Read, ReadError, ReadFuture, router,
+    AdminApiState, AdminReads, AdminWrites, CancelAnswer, ContractCheck, ContractPush, Read,
+    ReadError, ReadFuture, Write, WriteError, WriteFuture, router,
 };
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
@@ -23,6 +24,7 @@ use ostrel_core::contract_listing::{
 use ostrel_core::key_paging::page_by_key;
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
+use ostrel_core::operator_cancel::{CancelReason, CancelResult, OperatorCancels};
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::ContractPipeline;
@@ -309,6 +311,49 @@ fn diff_failure(error: &DiffError) -> ReadError {
     }
 }
 
+/// What a write the Backend failed is reported as: a Backend that did not answer as unavailable, and anything else
+/// as a failure whose cause stays in the node.
+fn write_failure(error: &BackendError, what: &str) -> WriteError {
+    match error {
+        BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. } => {
+            WriteError::Unavailable("the Backend did not answer".to_owned())
+        }
+        BackendError::Invalid { .. }
+        | BackendError::Conflict { .. }
+        | BackendError::Internal { .. } => {
+            WriteError::Internal(format!("{what} could not be made"))
+        }
+    }
+}
+
+/// The cancel write of this node: the operator's cancel of one call through its Backend.
+fn cancel_write(
+    backend: &'static dyn Backend,
+) -> impl Fn((CallId, String, CancelReason)) -> WriteFuture<Option<CancelAnswer>> + Send + Sync + 'static
+{
+    move |(call_id, by, reason)| {
+        Box::pin(async move {
+            match OperatorCancels::new(backend)
+                .cancel(call_id, &by, &reason)
+                .await
+            {
+                Ok(CancelResult::Stopping { call_id, .. }) => Ok(Some(CancelAnswer {
+                    call_id,
+                    outcome: None,
+                })),
+                Ok(CancelResult::Finished {
+                    call_id, outcome, ..
+                }) => Ok(Some(CancelAnswer {
+                    call_id,
+                    outcome: Some(outcome),
+                })),
+                Ok(CancelResult::NotFound) => Ok(None),
+                Err(error) => Err(write_failure(&error, "the cancel")),
+            }
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -338,6 +383,9 @@ pub fn admin_api(
         revision: Read::new(revision_read(parts.backend, parts.latest)),
         diff: Read::new(diff_read(parts.backend, parts.latest)),
     };
+    let writes = AdminWrites {
+        cancel: Write::new(cancel_write(parts.backend)),
+    };
     router(AdminApiState {
         auth,
         check,
@@ -345,6 +393,7 @@ pub fn admin_api(
         now,
         audit,
         reads,
+        writes,
     })
 }
 

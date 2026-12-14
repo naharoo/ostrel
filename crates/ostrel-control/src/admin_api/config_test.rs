@@ -17,7 +17,8 @@ use crate::admin_api::{AdminApiState, AdminReads, ReadError, router};
 
 use crate::admin_api::test_support::{
     CapturedLog, Queries, admin_token, control_auth, now, operator_token, roleless_token,
-    scripted_check, scripted_push, scripted_read, unreachable_reads, viewer_token,
+    scripted_check, scripted_push, scripted_read, unreachable_reads, unreachable_writes,
+    viewer_token,
 };
 
 const CONFIG: &str = "\
@@ -61,6 +62,7 @@ fn app(
         audit: Arc::new(AuditLog::log_only(Arc::new(|| {
             Some(Ts::try_from(1_800_000_000_000_000).unwrap())
         }))),
+        writes: unreachable_writes(),
         reads: AdminReads {
             config,
             ..unreachable_reads()

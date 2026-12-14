@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 
-use crate::admin_api::{AdminReads, AdminWrites, Read, ReadError, Write, WriteError};
+use crate::admin_api::{AdminReads, AdminWrites, Read, ReadError, WriteError};
+
+type AdminWrite<Q, T> = crate::admin_api::Write<Q, T>;
 
 pub(crate) const NOW: u64 = 1_800_000_000;
 pub(crate) const CORP: &str = "https://login.acme.com";
@@ -310,10 +312,10 @@ pub(crate) type Commands<Q> = Queries<Q>;
 /// A write that answers `answer` and records what it was commanded.
 pub(crate) fn scripted_write<Q: Clone + Send + 'static, T: Send + 'static>(
     answer: impl Fn() -> Result<T, WriteError> + Send + Sync + 'static,
-) -> (Write<Q, T>, Commands<Q>) {
+) -> (AdminWrite<Q, T>, Commands<Q>) {
     let commands = Queries(Arc::new(Mutex::new(Vec::new())));
     let recorded = commands.clone();
-    let write = Write::new(move |command: Q| {
+    let write = AdminWrite::new(move |command: Q| {
         recorded.0.lock().unwrap().push(command);
         let answer = answer();
         Box::pin(async move { answer })
@@ -329,8 +331,8 @@ pub(crate) fn unreachable_writes() -> AdminWrites {
 }
 
 /// A write no test of the route using it may reach.
-pub(crate) fn unreachable_write<Q: Send + 'static, T: Send + 'static>() -> Write<Q, T> {
-    Write::new(|_command: Q| panic!("the route did not ask for this write"))
+pub(crate) fn unreachable_write<Q: Send + 'static, T: Send + 'static>() -> AdminWrite<Q, T> {
+    AdminWrite::new(|_command: Q| panic!("the route did not ask for this write"))
 }
 
 /// A read no test of the route using it may reach.

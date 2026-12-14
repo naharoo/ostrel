@@ -28,6 +28,7 @@ pub enum AuditAction {
     ContractOwnershipDenied,
     ControlDenied,
     NodeStarted,
+    CallCancelled,
 }
 
 impl AuditAction {
@@ -38,6 +39,7 @@ impl AuditAction {
             Self::ContractOwnershipDenied => "contract.ownership_denied",
             Self::ControlDenied => "control.denied",
             Self::NodeStarted => "node.started",
+            Self::CallCancelled => "call.cancelled",
         }
     }
 }

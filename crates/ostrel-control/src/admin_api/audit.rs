@@ -76,6 +76,35 @@ pub(super) fn record_control_denied(log: &AuditLog, actor: &Actor, details: &str
     );
 }
 
+/// Records a cancel an operator made of a call.
+pub(super) fn record_call_cancelled(log: &AuditLog, actor: &Actor, target: &str, reason: &str) {
+    record_named(
+        log,
+        AuditAction::CallCancelled,
+        AuditOutcome::Accepted,
+        actor,
+        target,
+        vec![("reason", reason.to_owned())],
+    );
+}
+
+/// Records a cancel of a call that was refused or could not be made.
+pub(super) fn record_call_cancel_refused(
+    log: &AuditLog,
+    actor: &Actor,
+    target: &str,
+    details: &str,
+) {
+    record(
+        log,
+        AuditAction::CallCancelled,
+        AuditOutcome::Denied,
+        actor,
+        target,
+        details,
+    );
+}
+
 fn record(
     log: &AuditLog,
     action: AuditAction,
@@ -83,6 +112,24 @@ fn record(
     actor: &Actor,
     target: &str,
     details: &str,
+) {
+    record_named(
+        log,
+        action,
+        outcome,
+        actor,
+        target,
+        vec![("detail", details.to_owned())],
+    );
+}
+
+fn record_named(
+    log: &AuditLog,
+    action: AuditAction,
+    outcome: AuditOutcome,
+    actor: &Actor,
+    target: &str,
+    details: Vec<(&'static str, String)>,
 ) {
     log.record(AuditEntry {
         action,
@@ -93,7 +140,7 @@ fn record(
             ip: actor.ip.clone().unwrap_or_default(),
         },
         target: target.to_owned(),
-        details: vec![("detail", details.to_owned())],
+        details,
         outcome,
         trace_id: String::new(),
         storage: if actor.verified {

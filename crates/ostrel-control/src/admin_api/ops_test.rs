@@ -20,7 +20,7 @@ use tower::ServiceExt;
 use super::*;
 use crate::admin_api::test_support::{
     Queries, control_auth, now, scripted_check, scripted_push, scripted_read, unreachable_read,
-    unreachable_reads, viewer_token,
+    unreachable_reads, unreachable_writes, viewer_token,
 };
 
 const OP: &str = "acme.orders.v1.Orders/Create";
@@ -63,6 +63,7 @@ fn app(ops: Read<Page, Paged<OpView>>, op: Read<OpId, Option<OpView>>) -> Router
         audit: Arc::new(AuditLog::log_only(Arc::new(|| {
             Some(Ts::try_from(1_800_000_000_000_000).unwrap())
         }))),
+        writes: unreachable_writes(),
         reads: AdminReads {
             ops,
             op,

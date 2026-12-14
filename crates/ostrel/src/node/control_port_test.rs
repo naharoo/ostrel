@@ -766,3 +766,59 @@ mod diff_failure {
         }
     }
 }
+
+mod write_failure {
+    use super::*;
+
+    fn source() -> Box<dyn std::error::Error + Send + Sync> {
+        "the connection broke".into()
+    }
+
+    #[test]
+    fn a_backend_that_did_not_answer_is_unavailable_whether_or_not_it_executed() {
+        for error in [
+            BackendError::NotExecuted { source: source() },
+            BackendError::Ambiguous { source: source() },
+        ] {
+            assert_eq!(
+                write_failure(&error, "the cancel"),
+                WriteError::Unavailable("the Backend did not answer".to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn any_other_failure_is_internal_and_names_the_write_but_not_the_cause() {
+        for error in [
+            BackendError::Internal { source: source() },
+            BackendError::Conflict {
+                detail: "a secret detail".to_owned(),
+            },
+            BackendError::Invalid {
+                detail: "a secret detail".to_owned(),
+            },
+        ] {
+            assert_eq!(
+                write_failure(&error, "the cancel"),
+                WriteError::Internal("the cancel could not be made".to_owned())
+            );
+        }
+    }
+}
+
+mod cancel_write {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_call_the_backend_does_not_hold_answers_none() {
+        let backend: &'static dyn Backend =
+            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let write = cancel_write(backend);
+        let unknown: CallId = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01".parse().unwrap();
+        let reason = CancelReason::try_from("no longer needed".to_owned()).unwrap();
+
+        let answered = write((unknown, "olga".to_owned(), reason)).await;
+
+        assert_eq!(answered, Ok(None));
+    }
+}

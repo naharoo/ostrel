@@ -22,7 +22,7 @@ use tower::ServiceExt;
 use super::*;
 use crate::admin_api::test_support::{
     Queries, control_auth, now, scripted_check, scripted_push, scripted_read, unreachable_reads,
-    viewer_token,
+    unreachable_writes, viewer_token,
 };
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
@@ -199,6 +199,7 @@ fn app(
         audit: Arc::new(AuditLog::log_only(Arc::new(|| {
             Some(Ts::try_from(1_800_000_000_000_000).unwrap())
         }))),
+        writes: unreachable_writes(),
         reads: AdminReads {
             call,
             ..unreachable_reads()

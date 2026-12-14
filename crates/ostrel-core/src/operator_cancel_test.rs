@@ -66,8 +66,8 @@ async fn the_operator_is_not_the_client_that_made_the_call_and_that_does_not_mat
 
     assert_eq!(
         fixture.record().await.cancel.map(|mark| mark.by),
-        None,
-        "a call no attempt claimed is finished and carries no cancel mark"
+        Some(OPERATOR.to_owned()),
+        "the record names the operator, not the client that made the call"
     );
     assert_eq!(
         fixture

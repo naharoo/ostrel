@@ -400,3 +400,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0386](0386-the-structural-diff-of-two-revisions-is-a-pure-function-of-their-descriptor-pools.md) | The structural diff of two revisions is a pure function of their descriptor pools | Accepted |
 | [0387](0387-the-diff-route-runs-the-breaking-change-rules-from-the-revision-it-is-against-to-the-revision-of-its-path.md) | The diff route runs the breaking-change rules from the revision it is against to the revision of its path | Accepted |
 | [0388](0388-the-proto-text-of-a-revision-is-left-out-until-a-renderer-is-chosen.md) | The `.proto` text of a revision is left out until a renderer is chosen | Accepted |
+| [0389](0389-an-operators-cancel-is-a-use-case-of-its-own-that-no-call-rule-judges.md) | An operator's cancel is a use case of its own that no call rule judges | Accepted |

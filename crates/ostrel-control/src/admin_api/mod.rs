@@ -2,6 +2,7 @@
 
 mod audit;
 mod audit_events;
+mod call_cancel;
 mod call_detail;
 mod calls;
 mod clients;
@@ -20,6 +21,7 @@ mod registrations;
 mod request;
 mod response;
 mod revisions;
+mod writes;
 
 #[cfg(test)]
 mod test_support;
@@ -46,6 +48,7 @@ use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
+pub use self::writes::{AdminWrites, CancelAnswer, Write, WriteError, WriteFuture};
 
 pub const CONTRACT_CHECK_PATH: &str = "/api/v1/contracts:check";
 pub const CONTRACT_PUSH_PATH: &str = "/api/v1/contracts:push";
@@ -143,6 +146,7 @@ pub struct AdminApiState {
     /// Where the control port's audit records go.
     pub audit: Arc<AuditLog>,
     pub reads: AdminReads,
+    pub writes: AdminWrites,
 }
 
 /// The method a route answers.
@@ -250,6 +254,7 @@ pub fn router(state: AdminApiState) -> Router {
         )
         .merge(listing_routes())
         .merge(contract_routes())
+        .merge(write_routes())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(state)
@@ -355,6 +360,20 @@ fn contract_routes() -> Router<AdminApiState> {
                 |state, _caller, request| async move { diff::diff(&state, request).await },
             ),
         )
+}
+
+/// The routes that change what the Backend holds, each audited whether it is allowed or refused.
+fn write_routes() -> Router<AdminApiState> {
+    Router::new().route(
+        CALL_PATH,
+        gated(
+            Verb::Post,
+            ControlRole::Operator,
+            |state, caller, request| async move {
+                call_cancel::cancel_call(&state, &caller, request).await
+            },
+        ),
+    )
 }
 
 /// Which of the two contract endpoints a request addresses.

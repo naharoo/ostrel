@@ -12,6 +12,7 @@ use serde::Serialize;
 use super::query::QueryError;
 use super::reads::ReadError;
 use super::request::UploadError;
+use super::writes::WriteError;
 
 pub(super) const PROBLEM_JSON: &str = "application/problem+json";
 
@@ -227,6 +228,30 @@ pub(super) fn missing(detail: &str) -> ProblemResponse {
         StatusCode::NOT_FOUND,
         detail.to_owned(),
     )
+}
+
+/// The problem the Admin API answers a request whose body it cannot act on.
+pub(super) fn bad_request(detail: String) -> ProblemResponse {
+    ProblemResponse::new(BAD_REQUEST, "Bad request", StatusCode::BAD_REQUEST, detail)
+}
+
+/// The problem the Admin API answers a write that failed with.
+pub(super) fn write_problem(error: &WriteError) -> ProblemResponse {
+    let detail = error.to_string();
+    match error {
+        WriteError::Unavailable(_) => ProblemResponse::new(
+            UNAVAILABLE,
+            "Unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+            detail,
+        ),
+        WriteError::Internal(_) => ProblemResponse::new(
+            INTERNAL,
+            "Internal error",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            detail,
+        ),
+    }
 }
 
 /// The problem the Admin API answers a read that failed with.
