@@ -5,8 +5,8 @@ use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_testkit::forms_contract::Bookings;
 
 use crate::http_support::{
-    HoldingResponder, JSON, Request, SERVED_OPS, Web, booking_json, client_token,
-    cluster_of_forms, web_url,
+    HoldingResponder, JSON, Request, SERVED_OPS, Web, booking_json, client_token, cluster_of_forms,
+    web_url,
 };
 use crate::support::Test;
 
@@ -29,11 +29,9 @@ async fn a_draining_node_tells_the_event_stream_of_a_call_it_holds_to_reconnect(
         Ok::<(), Box<dyn std::error::Error>>(())
     };
 
-    let (answer, ()) = bounded(
-        "the stream of a draining node",
-        GRACE * 3,
-        async { tokio::try_join!(stream, drain_once_held) },
-    )
+    let (answer, ()) = bounded("the stream of a draining node", GRACE * 3, async {
+        tokio::try_join!(stream, drain_once_held)
+    })
     .await??;
 
     assert_eq!(answer.status, 200, "{answer:?}");
@@ -41,7 +39,9 @@ async fn a_draining_node_tells_the_event_stream_of_a_call_it_holds_to_reconnect(
     let body = String::from_utf8(answer.body.clone())?;
     let call_id = answer.call_id()?;
     assert!(
-        body.starts_with(&format!("event: accepted\ndata: {{\"callId\":\"{call_id}\",")),
+        body.starts_with(&format!(
+            "event: accepted\ndata: {{\"callId\":\"{call_id}\","
+        )),
         "{body}"
     );
     assert!(
