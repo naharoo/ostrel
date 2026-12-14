@@ -993,16 +993,25 @@ mod write_failure {
     }
 
     #[test]
-    fn a_backend_that_did_not_answer_is_unavailable_whether_or_not_it_executed() {
-        for error in [
-            BackendError::NotExecuted { source: source() },
-            BackendError::Ambiguous { source: source() },
-        ] {
-            assert_eq!(
-                write_failure(&error, "the cancel"),
-                WriteError::Unavailable("the Backend did not answer".to_owned())
-            );
-        }
+    fn a_backend_that_did_not_execute_the_write_is_unavailable() {
+        assert_eq!(
+            write_failure(
+                &BackendError::NotExecuted { source: source() },
+                "the cancel"
+            ),
+            WriteError::Unavailable("the Backend did not answer".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_backend_that_may_have_executed_the_write_is_unconfirmed_and_names_the_write() {
+        assert_eq!(
+            write_failure(&BackendError::Ambiguous { source: source() }, "the cancel"),
+            WriteError::Unconfirmed(
+                "the Backend did not confirm the cancel: it may have been applied, so check before repeating it"
+                    .to_owned()
+            )
+        );
     }
 
     #[test]

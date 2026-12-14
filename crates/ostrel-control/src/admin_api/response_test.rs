@@ -157,3 +157,19 @@ fn a_failure_of_every_kind_answers_with_its_own_problem() {
         assert!(!problem.ok);
     }
 }
+
+#[test]
+fn a_write_the_backend_did_not_confirm_is_a_503_that_says_it_may_have_been_applied() {
+    let problem = write_problem(&WriteError::Unconfirmed(
+        "the Backend did not confirm the cancel: it may have been applied, so check before repeating it"
+            .to_owned(),
+    ));
+
+    assert_eq!(problem.status, 503);
+    assert_eq!(problem.kind, "urn:ostrel:control:unconfirmed");
+    assert_eq!(problem.title, "Unconfirmed");
+    assert_eq!(
+        problem.detail,
+        "the Backend did not confirm the cancel: it may have been applied, so check before repeating it"
+    );
+}

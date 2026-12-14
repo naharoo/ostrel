@@ -56,6 +56,8 @@ impl AuditAction {
 pub enum AuditOutcome {
     Accepted,
     Denied,
+    /// A write the Backend did not confirm: it may or may not have been applied.
+    Unconfirmed,
 }
 
 impl AuditOutcome {
@@ -63,6 +65,7 @@ impl AuditOutcome {
         match self {
             Self::Accepted => "accepted",
             Self::Denied => "denied",
+            Self::Unconfirmed => "unconfirmed",
         }
     }
 }

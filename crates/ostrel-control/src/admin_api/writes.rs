@@ -12,13 +12,17 @@ use ostrel_proto::identifiers::{CallId, ContractPackage, RegId};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 use tokio::sync::Notify;
 
-/// What a write can fail with, as the Admin API reports it. A write that failed made no change the caller can
-/// count on, which the answer says and the audit record repeats.
+/// What a write can fail with, as the Admin API reports it. A write that failed, other than an unconfirmed one,
+/// made no change the caller can count on, which the answer says and the audit record repeats.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WriteError {
     /// The write could not be made now or by this node.
     #[error("{0}")]
     Unavailable(String),
+    /// The Backend did not say whether it made the write: it may have been applied, and the caller is told to
+    /// check before repeating it.
+    #[error("{0}")]
+    Unconfirmed(String),
     /// The write failed for a reason a caller is not told.
     #[error("{0}")]
     Internal(String),

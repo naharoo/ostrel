@@ -487,8 +487,13 @@ fn every_action_and_outcome_has_the_name_the_log_and_the_listing_use() {
         ]
     );
     assert_eq!(
-        [AuditOutcome::Accepted, AuditOutcome::Denied].map(AuditOutcome::name),
-        ["accepted", "denied"]
+        [
+            AuditOutcome::Accepted,
+            AuditOutcome::Denied,
+            AuditOutcome::Unconfirmed
+        ]
+        .map(AuditOutcome::name),
+        ["accepted", "denied", "unconfirmed"]
     );
 }
 

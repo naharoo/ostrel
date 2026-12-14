@@ -37,6 +37,7 @@ pub(super) const CONFLICT: &str = "urn:ostrel:control:conflict";
 /// The problem type of a request the Backend could not answer.
 pub(super) const UNAVAILABLE: &str = "urn:ostrel:control:unavailable";
 /// The problem type of a request that failed for a reason the Admin API does not expose.
+pub(super) const UNCONFIRMED: &str = "urn:ostrel:control:unconfirmed";
 pub(super) const INTERNAL: &str = "urn:ostrel:control:internal";
 
 /// One error or warning of a check or push: the element path, the wire code and the message.
@@ -242,6 +243,12 @@ pub(super) fn write_problem(error: &WriteError) -> ProblemResponse {
         WriteError::Unavailable(_) => ProblemResponse::new(
             UNAVAILABLE,
             "Unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+            detail,
+        ),
+        WriteError::Unconfirmed(_) => ProblemResponse::new(
+            UNCONFIRMED,
+            "Unconfirmed",
             StatusCode::SERVICE_UNAVAILABLE,
             detail,
         ),

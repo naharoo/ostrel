@@ -1,4 +1,5 @@
 //! A request the client abandons while its write is in flight: the write is made, so it is recorded.
+//! A write the Backend did not confirm: it may have been made, so it is never recorded as denied.
 
 use std::future::Future;
 
