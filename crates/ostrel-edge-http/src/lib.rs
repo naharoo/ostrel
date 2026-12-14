@@ -11,6 +11,7 @@ pub mod oauth;
 pub mod prefer;
 pub mod request_headers;
 pub mod route;
+pub mod sse;
 pub mod status;
 
 #[cfg(test)]
