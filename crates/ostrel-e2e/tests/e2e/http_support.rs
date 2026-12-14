@@ -118,9 +118,17 @@ const PRIVATE_LISTENER: &str =
 /// A cluster of one node with the forms contract pushed, whose listeners are `internal` (gRPC, client token
 /// required), `private` (gRPC) and [`WEB`] (HTTP).
 pub(crate) async fn cluster_of_forms(web: &Web<'_>) -> Result<Cluster, Box<dyn Error>> {
+    cluster_of_forms_on(web, options(1)).await
+}
+
+/// As [`cluster_of_forms`], on the nodes `base` describes.
+pub(crate) async fn cluster_of_forms_on(
+    web: &Web<'_>,
+    base: ClusterOptions,
+) -> Result<Cluster, Box<dyn Error>> {
     let mut extra = Extra {
         more_listeners: vec![http_listener(web), PRIVATE_LISTENER.to_owned()],
-        ..Extra::default()
+        ..base.extra
     };
     if web.denying_others {
         extra.options = ConfigOptions {
@@ -138,11 +146,7 @@ pub(crate) async fn cluster_of_forms(web: &Web<'_>) -> Result<Cluster, Box<dyn E
     if let Some(idp) = web.idp {
         extra.auth_lines.extend(user_auth_lines(idp, &["subject"]));
     }
-    let cluster = cluster_with(ClusterOptions {
-        extra,
-        ..options(1)
-    })
-    .await?;
+    let cluster = cluster_with(ClusterOptions { extra, ..base }).await?;
     let pushed = cluster
         .push_everywhere(0, forms_contract::PACKAGE, forms_contract::DESCRIPTOR_SET)
         .await?;
@@ -151,8 +155,13 @@ pub(crate) async fn cluster_of_forms(web: &Web<'_>) -> Result<Cluster, Box<dyn E
 }
 
 pub(crate) fn web_url(cluster: &Cluster) -> Result<String, Box<dyn Error>> {
+    web_url_of(cluster, 0)
+}
+
+/// The base URL of the HTTP listener of `node`.
+pub(crate) fn web_url_of(cluster: &Cluster, node: usize) -> Result<String, Box<dyn Error>> {
     cluster
-        .node(0)
+        .node(node)
         .listener_endpoint(WEB, "http")
         .ok_or_else(|| "the node did not say which port it took for the HTTP listener".into())
 }
@@ -192,7 +201,17 @@ impl HoldingResponder {
         ops: &[&str],
         credits: u32,
     ) -> Result<Self, Box<dyn Error>> {
-        let mut session = open(&cluster.raw_client(0).await?).await?;
+        Self::serving_on(cluster, 0, ops, credits).await
+    }
+
+    /// As [`HoldingResponder::serving`], on `node`.
+    pub(crate) async fn serving_on(
+        cluster: &Cluster,
+        node: usize,
+        ops: &[&str],
+        credits: u32,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut session = open(&cluster.raw_client(node).await?).await?;
         let Answer::Registered(registered) =
             register(&mut session, forms_registration(ops)).await?
         else {
