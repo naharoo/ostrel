@@ -3,6 +3,7 @@
 mod api;
 pub mod args;
 mod error;
+mod plan;
 mod render;
 pub mod run;
 mod table;

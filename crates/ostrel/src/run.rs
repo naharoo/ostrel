@@ -27,6 +27,8 @@ use ostrel_registry::pipeline::PushMode;
 pub enum Exit {
     Ok,
     Failed,
+    /// A write the Backend may have applied: not a refusal, and not to be repeated blindly.
+    Unconfirmed,
 }
 
 impl Exit {
@@ -34,6 +36,7 @@ impl Exit {
         match self {
             Self::Ok => 0,
             Self::Failed => 1,
+            Self::Unconfirmed => 3,
         }
     }
 }
@@ -227,6 +230,7 @@ pub async fn run_decorated(cli: &Cli, io: &mut Io<'_>, decorate: DecorateBackend
             let contracted = contracted(cli, io, endpoint, contract, mode).await;
             contract_answered(io, contracted)
         }
+        Command::Ctl(args) => crate::ctl::run::run(cli, args, io).await,
         Command::Keygen { kind, algorithm } => {
             answered(io, keygen::keys_document(*kind, *algorithm))
         }

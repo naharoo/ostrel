@@ -1,3 +1,88 @@
+//! Why a command of `ostrel ctl` did not answer.
+
+use serde_json::Value;
+
+use crate::control_client::ClientError;
+use crate::run::Exit;
+use crate::token::{SERVER_VAR, TOKEN_VAR};
+
+/// The problem type of a write the Backend may have applied.
+const UNCONFIRMED: &str = "urn:ostrel:control:unconfirmed";
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CtlError {
+    #[error("no control plane is named: give --server or set {SERVER_VAR}")]
+    NoServer,
+    #[error("no bearer token: log in or set `{TOKEN_VAR}`")]
+    NoToken,
+    #[error(transparent)]
+    Client(#[from] ClientError),
+    #[error("{}", problem_text(*status, title, detail.as_deref(), kind.as_deref()))]
+    Problem {
+        status: u16,
+        title: String,
+        detail: Option<String>,
+        kind: Option<String>,
+    },
+    #[error("the control plane answered {status}: {body}")]
+    Unexpected { status: u16, body: String },
+    #[error("the control plane answered {status} without `items`: {body}")]
+    NoItems { status: u16, body: String },
+}
+
+fn problem_text(status: u16, title: &str, detail: Option<&str>, kind: Option<&str>) -> String {
+    let mut text = format!("{title} ({status})");
+    if let Some(detail) = detail {
+        text.push_str(": ");
+        text.push_str(detail);
+    }
+    if status == 401 {
+        text.push_str(&format!(
+            "\nlog in or set `{TOKEN_VAR}` to a token the control plane accepts"
+        ));
+    }
+    if status == 503 && kind == Some(UNCONFIRMED) {
+        text.push_str("\nthe write may have been applied: read the state before repeating it");
+    }
+    text
+}
+
+impl CtlError {
+    /// The error an answer with an error status is: its problem, or the answer whole where it is none.
+    pub(crate) fn from_answer(status: u16, body: &Value) -> Self {
+        let text = |name: &str| body.get(name).and_then(Value::as_str).map(str::to_owned);
+        match text("title") {
+            Some(title) => Self::Problem {
+                status,
+                title,
+                detail: text("detail"),
+                kind: text("type"),
+            },
+            None => Self::Unexpected {
+                status,
+                body: body.to_string(),
+            },
+        }
+    }
+
+    /// What the process leaves with.
+    pub(crate) fn exit(&self) -> Exit {
+        match self {
+            Self::Problem {
+                status: 503,
+                kind: Some(kind),
+                ..
+            } if kind == UNCONFIRMED => Exit::Unconfirmed,
+            Self::NoServer
+            | Self::NoToken
+            | Self::Client(_)
+            | Self::Problem { .. }
+            | Self::Unexpected { .. }
+            | Self::NoItems { .. } => Exit::Failed,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "error_test.rs"]
 mod error_test;

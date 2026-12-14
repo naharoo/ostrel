@@ -22,7 +22,7 @@ use prost_types::FileDescriptorSet;
 use serde_json::{Value, json};
 
 use crate::config_check::{self, ConfigProblems, Secrets};
-use crate::control_client::{ClientError, ControlClient, Method};
+use crate::control_client::{ClientError, ControlClient, Method, server_from};
 use crate::token::{SERVER_VAR, TOKEN_VAR};
 
 /// Which of the two contract endpoints a run addresses.
@@ -336,10 +336,7 @@ pub fn control_url(
     flag: Option<&str>,
     env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<String, ContractRefused> {
-    flag.map(str::to_owned)
-        .or_else(|| env(SERVER_VAR).and_then(|value| value.into_string().ok()))
-        .filter(|url| !url.is_empty())
-        .ok_or(ContractRefused::NoControl)
+    server_from(flag, env).ok_or(ContractRefused::NoControl)
 }
 
 /// Calls the Admin API of the cluster `client` reaches.

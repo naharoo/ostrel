@@ -2,7 +2,17 @@
 
 use serde_json::Value;
 
-use crate::token::Token;
+use crate::token::{SERVER_VAR, Token};
+
+/// The control plane a command reaches: the `--server` flag, or else what `OSTREL_CONTROL_URL` holds.
+pub fn server_from(
+    flag: Option<&str>,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<String> {
+    flag.map(str::to_owned)
+        .or_else(|| env(SERVER_VAR).and_then(|value| value.into_string().ok()))
+        .filter(|server| !server.is_empty())
+}
 
 /// The verbs the Admin API is called with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

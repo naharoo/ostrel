@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::run::Exit;
 
-fn problem(status: u16, body: &serde_json::Value) -> CtlError {
+fn problem(status: u16, body: &Value) -> CtlError {
     CtlError::from_answer(status, body)
 }
 

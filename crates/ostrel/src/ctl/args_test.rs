@@ -46,7 +46,7 @@ fn the_three_outputs_are_named_as_the_spec_names_them() {
 fn an_output_the_spec_does_not_name_is_refused_with_the_ones_it_does() {
     assert_eq!(
         parsed(&["ctl", "--output", "xml", "nodes", "list"]),
-        Err("error: invalid value 'xml' for '--output <OUTPUT>'\n  [possible values: table, json, yaml]\n\nFor more information, try '--help'.\n".to_owned())
+        Err("error: invalid value 'xml' for '--output <OUTPUT>'\n  [possible values: table, json, yaml]\n\n  tip: a similar value exists: 'yaml'\n\nFor more information, try '--help'.\n".to_owned())
     );
 }
 
@@ -86,7 +86,7 @@ fn a_limit_outside_one_to_five_hundred_is_refused() {
 fn a_limit_that_is_not_a_number_is_refused() {
     assert_eq!(
         parsed(&["ctl", "nodes", "list", "--limit", "many"]),
-        Err("error: invalid value 'many' for '--limit <LIMIT>': `many` isn't a valid number\n\nFor more information, try '--help'.\n".to_owned())
+        Err("error: invalid value 'many' for '--limit <LIMIT>': invalid digit found in string\n\nFor more information, try '--help'.\n".to_owned())
     );
 }
 
