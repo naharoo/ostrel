@@ -521,6 +521,65 @@ mod dedup_read {
     }
 }
 
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
+    type Writer = Self;
+
+    fn make_writer(&self) -> Self {
+        self.clone()
+    }
+}
+
+impl Logs {
+    /// The `(level, msg, read, error)` of every line logged while `run` ran.
+    fn during<T>(run: impl FnOnce() -> T) -> (T, Vec<(String, String, String, String)>) {
+        let logs = Self::default();
+        let subscriber = crate::telemetry::json_subscriber(
+            tracing_subscriber::filter::LevelFilter::INFO,
+            logs.clone(),
+        );
+        let result = tracing::subscriber::with_default(subscriber, run);
+        let written = String::from_utf8(
+            logs.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .unwrap();
+        let text =
+            |line: &serde_json::Value, key: &str| line[key].as_str().unwrap_or_default().to_owned();
+        let lines = written
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .map(|line| {
+                (
+                    text(&line, "level"),
+                    text(&line, "msg"),
+                    text(&line, "read"),
+                    text(&line, "error"),
+                )
+            })
+            .collect();
+        (result, lines)
+    }
+}
+
 mod read_failure {
     use super::*;
 
@@ -566,6 +625,62 @@ mod read_failure {
                 ReadError::Internal("the calls could not be read".to_owned())
             );
         }
+    }
+
+    #[test]
+    fn an_internal_failure_logs_its_cause_at_error_with_the_name_of_the_read() {
+        for (error, cause) in [
+            (
+                BackendError::Internal { source: source() },
+                "the connection broke",
+            ),
+            (
+                BackendError::Conflict {
+                    detail: "a stale sequence".to_owned(),
+                },
+                "a stale sequence",
+            ),
+        ] {
+            let (reported, logged) = Logs::during(|| read_failure(&error, "the calls"));
+
+            assert_eq!(
+                reported,
+                ReadError::Internal("the calls could not be read".to_owned())
+            );
+            assert_eq!(logged.len(), 1, "{logged:?}");
+            let (level, msg, read, error) = &logged[0];
+            assert_eq!(
+                (level.as_str(), msg.as_str(), read.as_str()),
+                ("ERROR", "an Admin API read failed", "the calls")
+            );
+            assert!(error.contains(cause), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_failure_that_is_not_internal_logs_nothing() {
+        for error in [
+            BackendError::Invalid {
+                detail: "bad".to_owned(),
+            },
+            BackendError::NotExecuted { source: source() },
+        ] {
+            let (_reported, logged) = Logs::during(|| read_failure(&error, "the calls"));
+
+            assert_eq!(logged, Vec::new());
+        }
+    }
+
+    #[test]
+    fn a_single_read_the_backend_refuses_does_not_blame_a_cursor() {
+        let error = BackendError::Invalid {
+            detail: "bad key".to_owned(),
+        };
+
+        assert_eq!(
+            read_failure(&error, "the dedup record"),
+            ReadError::Invalid("the Backend refused to read the dedup record".to_owned())
+        );
     }
 }
 
@@ -753,6 +868,27 @@ mod diff_failure {
                 ))
             );
         }
+    }
+
+    #[test]
+    fn a_revision_that_does_not_read_logs_its_cause_at_error() {
+        let (_reported, logged) = Logs::during(|| {
+            diff_failure(&DiffError::Unreadable {
+                revision: RevisionNumber::try_from(2).unwrap(),
+                cause: "the Op Policy of acme.orders.v1.Orders/Create does not resolve".to_owned(),
+            })
+        });
+
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        let (level, msg, read, error) = &logged[0];
+        assert_eq!(
+            (level.as_str(), msg.as_str(), read.as_str()),
+            ("ERROR", "an Admin API read failed", "the revisions")
+        );
+        assert!(
+            error.contains("the Op Policy of acme.orders.v1.Orders/Create does not resolve"),
+            "{error}"
+        );
     }
 
     #[test]
