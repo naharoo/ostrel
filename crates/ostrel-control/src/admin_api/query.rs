@@ -32,6 +32,10 @@ pub(super) enum QueryError {
     InvalidState,
     #[error("the `op` is not an op id: {0}")]
     InvalidOp(String),
+    #[error("the `group` is not a group name: {0}")]
+    InvalidGroup(String),
+    #[error("the `node` is not a node id: {0}")]
+    InvalidNode(String),
 }
 
 /// The parameters of a read, each named once.
