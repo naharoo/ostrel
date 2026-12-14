@@ -1,7 +1,6 @@
 use bytes::Bytes;
 use ostrel_auth::cel::{Attributes, CelCompiler, CelLimits};
 use ostrel_auth::control::{ControlPrincipal, ControlRole};
-use ostrel_backend::SystemClock;
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::ClusterConfig;
 use ostrel_registry::ContractRules;
@@ -10,6 +9,15 @@ use ostrel_registry::pipeline::{PipelineError, PushMode, PushRequest};
 use std::time::Duration;
 
 use super::*;
+
+const CLOCK_AT: i64 = 1_800_000_000_000_000;
+
+/// The clock of every Backend of these tests: it stands still, so no assertion depends on the time they run.
+fn manual_clock() -> Arc<ostrel_backend::ManualClock> {
+    Arc::new(ostrel_backend::ManualClock::new(
+        ostrel_proto::identifiers::Ts::try_from(CLOCK_AT).unwrap(),
+    ))
+}
 
 const CONFIG: &str = "\
 cluster:
@@ -38,12 +46,11 @@ fn endpoints() -> (ContractCheck, ContractPush) {
         ContractPipeline::new(
             Arc::clone(&rules),
             &config.registry.ownership,
-            Arc::new(SystemClock),
+            manual_clock(),
         )
         .expect("there is no ownership rule to compile"),
     ));
-    let backend: &'static dyn Backend =
-        Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+    let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
     let latest: &'static LatestRevisions = Box::leak(Box::new(LatestRevisions::new(rules)));
     contract_endpoints(ContractParts {
         pipeline,
@@ -221,8 +228,7 @@ mod calls_read {
     use super::*;
 
     fn read() -> impl Fn((CallFilter, Page)) -> ReadFuture<Paged<CallSummary>> {
-        let backend: &'static dyn Backend =
-            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
         calls_read(backend)
     }
 
@@ -295,8 +301,7 @@ mod registrations_read {
 
     #[tokio::test]
     async fn the_read_lists_what_the_backend_holds_for_the_node_asked_about() {
-        let backend: &'static dyn Backend =
-            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
         let (here, there) = (NodeId::generate(), NodeId::generate());
         let on_here = registration(here);
         backend.register(on_here.clone()).await.unwrap();
@@ -324,8 +329,7 @@ mod registrations_read {
 
     #[tokio::test]
     async fn a_cursor_that_is_no_reg_id_is_an_invalid_read() {
-        let backend: &'static dyn Backend =
-            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
 
         let refused = registrations_read(backend)((RegFilter::default(), page(Some("nope"))))
             .await
@@ -339,9 +343,9 @@ mod registrations_read {
 
     #[tokio::test]
     async fn a_backend_that_did_not_answer_is_an_unavailable_read() {
-        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(Arc::new(
-            SystemClock,
-        )))));
+        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(
+            manual_clock(),
+        ))));
         faulty.faults().make_unavailable(1);
         let backend: &'static dyn Backend = faulty;
 
@@ -382,8 +386,7 @@ mod nodes_read {
 
     #[tokio::test]
     async fn the_read_pages_the_nodes_the_backend_lists_by_node_id() {
-        let backend: &'static dyn Backend =
-            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
         let mut nodes = vec![node("1.0.0"), node("1.1.0"), node("1.2.0")];
         for node in &nodes {
             backend
@@ -407,9 +410,9 @@ mod nodes_read {
 
     #[tokio::test]
     async fn a_backend_that_did_not_answer_is_an_unavailable_read() {
-        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(Arc::new(
-            SystemClock,
-        )))));
+        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(
+            manual_clock(),
+        ))));
         faulty.faults().make_unavailable(1);
         let backend: &'static dyn Backend = faulty;
 
@@ -573,8 +576,7 @@ mod dedup_read {
 
     #[tokio::test]
     async fn a_key_the_backend_holds_no_record_for_reads_as_none() {
-        let backend: &'static dyn Backend =
-            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
 
         let found = dedup_read(backend)(query()).await.unwrap();
 
@@ -583,9 +585,9 @@ mod dedup_read {
 
     #[tokio::test]
     async fn a_backend_that_did_not_answer_is_an_unavailable_read() {
-        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(Arc::new(
-            SystemClock,
-        )))));
+        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(
+            manual_clock(),
+        ))));
         faulty.faults().make_unavailable(1);
         let backend: &'static dyn Backend = faulty;
 
@@ -859,7 +861,7 @@ mod revisions_read {
     }
 
     fn memory() -> &'static dyn Backend {
-        Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))))
+        Box::leak(Box::new(MemoryBackend::new(manual_clock())))
     }
 
     #[tokio::test]
@@ -906,9 +908,9 @@ mod revisions_read {
 
     #[tokio::test]
     async fn a_backend_that_did_not_answer_is_an_unavailable_read() {
-        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(Arc::new(
-            SystemClock,
-        )))));
+        let faulty = Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(
+            manual_clock(),
+        ))));
         faulty.faults().make_unavailable(1);
         let backend: &'static dyn Backend = faulty;
 
@@ -1038,8 +1040,7 @@ mod cancel_write {
 
     #[tokio::test]
     async fn a_call_the_backend_does_not_hold_answers_none() {
-        let backend: &'static dyn Backend =
-            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
         let write = cancel_write(backend);
         let unknown: CallId = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01".parse().unwrap();
         let reason = CancelReason::try_from("no longer needed".to_owned()).unwrap();
@@ -1065,8 +1066,7 @@ mod delete_contract_write {
             config.listeners.clone(),
             config.quotas.clone(),
         ));
-        let backend: &'static dyn Backend =
-            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
         let latest: &'static LatestRevisions = Box::leak(Box::new(LatestRevisions::new(rules)));
         let write = delete_contract_write(backend, latest);
 
@@ -1083,10 +1083,13 @@ mod bindings {
     use std::path::Path;
 
     use bytes::Bytes;
-    use ostrel_backend::types::{DedupSpec, NewCall, RevisionNumber, RevisionWrite, Seq, SpanId};
+    use ostrel_backend::types::{
+        CallState, DedupSpec, NewCall, RevisionNumber, RevisionWrite, Seq, SpanId,
+    };
     use ostrel_core::call_listing::Page;
     use ostrel_proto::identifiers::CallId;
     use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+    use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
     use ostrel_proto::ostrel::internal::v1::policy_snapshot;
     use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
     use ostrel_proto::ostrel::{Delivery, Dispatch};
@@ -1139,8 +1142,7 @@ mod bindings {
     /// A Backend that holds two revisions of `acme.tokens.v1`, the second one with a field more, and the node's
     /// latest revisions synced from it.
     async fn two_revisions() -> (&'static dyn Backend, &'static LatestRevisions) {
-        let backend: &'static dyn Backend =
-            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
         put(backend, "tests/contracts").await;
         put(backend, "tests/contracts_next").await;
         let latest = contracts_read::empty_latest();
@@ -1273,8 +1275,7 @@ mod bindings {
     }
 
     async fn two_calls() -> (&'static dyn Backend, CallId, CallId) {
-        let backend: &'static dyn Backend =
-            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
         let op: OpId = FORWARD.parse().unwrap();
         let first = admitted_call(&op, "first-client", Some(("acme", "k1")));
         let second = admitted_call(&op, "second-client", Some(("k1", "acme")));
@@ -1295,6 +1296,77 @@ mod bindings {
         assert_eq!(found.init.client_id, "second-client");
         assert_eq!(other.init.client_id, "first-client");
         assert!(unknown.is_none());
+    }
+
+    fn reason() -> CancelReason {
+        CancelReason::try_from("the contract is being replaced".to_owned()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_cancel_write_answers_a_call_it_ended_as_made_and_the_same_cancel_again_as_not_made()
+     {
+        let (backend, first, second) = two_calls().await;
+        let write = cancel_write(backend);
+
+        let ended = write((first, "control:olga".to_owned(), reason()))
+            .await
+            .unwrap()
+            .unwrap();
+        let again = write((first, "control:olga".to_owned(), reason()))
+            .await
+            .unwrap()
+            .unwrap();
+        let untouched = backend.call(&second).await.unwrap().unwrap();
+
+        assert_eq!(ended.call_id, first);
+        assert_eq!(
+            ended.outcome.as_ref().map(|outcome| outcome.code),
+            Some(OutcomeCode::Cancelled.into())
+        );
+        assert!(ended.made);
+        assert_eq!(again.outcome, ended.outcome);
+        assert!(!again.made);
+        assert_eq!(untouched.state, CallState::Admitted);
+        assert!(untouched.cancel.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_bulk_write_cancels_the_calls_of_the_filter_and_no_other_and_counts_them_into_the_progress()
+     {
+        let (backend, _first, _second) = two_calls().await;
+        let other_op: OpId = "acme.tokens.v1.Tokens/Other".parse().unwrap();
+        backend
+            .admit(admitted_call(&other_op, "third-client", None))
+            .await
+            .unwrap();
+        let write = cancel_matching_write(backend);
+        let progress = BulkProgress::default();
+        let filter = CallFilter {
+            op: Some(FORWARD.parse().unwrap()),
+            ..CallFilter::default()
+        };
+
+        let done = write((
+            filter,
+            "control:olga".to_owned(),
+            reason(),
+            progress.clone(),
+        ))
+        .await
+        .unwrap();
+
+        assert_eq!(
+            done,
+            BulkCancelled {
+                cancelled: 2,
+                more: false,
+                failure: None,
+            }
+        );
+        assert_eq!(
+            progress.counter().load(std::sync::atomic::Ordering::SeqCst),
+            2
+        );
     }
 
     #[tokio::test]
