@@ -1,5 +1,6 @@
 //! A node: the sequence it starts in, the ports it serves, the loops it runs and the drain it ends with.
 
+mod audit_log;
 pub mod auth;
 pub mod control_port;
 pub mod drain;
@@ -254,7 +255,7 @@ async fn starting(
         clock,
         Arc::clone(&metrics),
     )));
-    let audit = Arc::new(audit_log(&config, backend, clock));
+    let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
         backend,
         clock.local(),
@@ -619,20 +620,6 @@ struct Loops<'a> {
     draws: Draws,
     /// Where the stops the Backend announces to this node are handed to the Sessions it serves.
     stops: StopNotices,
-}
-
-/// The audit log of a node: its records go to the log, and to the Backend when `audit.store_in_backend` says.
-fn audit_log(
-    config: &ClusterConfig,
-    backend: &'static dyn Backend,
-    clock: &'static NodeClock,
-) -> AuditLog {
-    let now: AuditClock = Arc::new(move || clock.backend_now().ok());
-    if config.audit.store_in_backend {
-        AuditLog::stored_in(backend, now)
-    } else {
-        AuditLog::log_only(now)
-    }
 }
 
 /// Hands the stops the Backend announces to this node to its Sessions, for a Backend that announces anything.

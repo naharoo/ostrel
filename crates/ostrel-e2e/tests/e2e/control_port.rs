@@ -355,15 +355,29 @@ async fn accepted_revision<Out>(
 async fn every_node_that_started_appends_node_started_and_the_control_port_appends_what_it_does_and_refuses()
 -> Test {
     let cluster = cluster_with(options(2)).await?;
-    let started = cluster.redis.audit_actions().await?;
+    let started = until(
+        "node.started of both nodes and the pushes of the setup",
+        GRACE,
+        || async {
+            let actions = cluster.redis.audit_actions().await.ok()?;
+            (actions.len() == 4).then_some(actions)
+        },
+    )
+    .await?;
 
     let pushed = cluster.push(0, BILLING_PACKAGE, DESCRIPTOR_SET).await?;
     let refused = cluster
-        .push_with(1, None, BILLING_PACKAGE, DESCRIPTOR_SET, false)
+        .push_with(0, None, BILLING_PACKAGE, DESCRIPTOR_SET, false)
         .await?;
+    let refused_again = cluster
+        .push_with(0, None, BILLING_PACKAGE, DESCRIPTOR_SET, false)
+        .await?;
+    let pushed_after = cluster.push(0, BILLING_PACKAGE, DESCRIPTOR_SET).await?;
 
     assert_eq!(pushed.status, 200);
+    assert_eq!(pushed_after.status, 200);
     assert_eq!(refused.status, 401);
+    assert_eq!(refused_again.status, 401);
     assert_eq!(
         started
             .iter()
@@ -377,11 +391,22 @@ async fn every_node_that_started_appends_node_started_and_the_control_port_appen
         Some("node.started"),
         "{started:?}"
     );
-    let appended = cluster.redis.audit_actions().await?;
+    let appended = until("the pushes and a refusal appended", GRACE, || async {
+        let actions = cluster.redis.audit_actions().await.ok()?;
+        (actions.len() >= started.len() + 3).then_some(actions)
+    })
+    .await?;
     assert_eq!(
         appended.get(started.len()..),
-        Some(["contract.pushed".to_owned(), "control.denied".to_owned()].as_slice()),
-        "the push and the refusal were appended, in that order, after what the start appended: {appended:?}"
+        Some(
+            [
+                "contract.pushed".to_owned(),
+                "control.denied".to_owned(),
+                "contract.pushed".to_owned()
+            ]
+            .as_slice()
+        ),
+        "the push, one refusal of the two from one peer and the push after them were appended, in that order, after what the start appended: {appended:?}"
     );
     Ok(())
 }
