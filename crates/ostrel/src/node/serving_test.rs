@@ -186,6 +186,117 @@ async fn a_request_in_flight_when_serving_is_asked_to_stop_is_still_answered() {
         .expect("serving does not panic");
 }
 
+/// What a request on a kept-alive HTTP/1.1 connection that arrives after the stop was asked meets: a request that
+/// is already on the wire while the one before it is still answered is held open by the slow handler.
+#[tokio::test]
+async fn a_request_that_follows_one_in_flight_on_a_connection_when_the_stop_is_asked_never_reaches_the_router()
+ {
+    let (listener, address) = on_loopback().await;
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let router = Router::new()
+        .route(
+            "/slow",
+            get({
+                let (started, release) = (Arc::clone(&started), Arc::clone(&release));
+                move || async move {
+                    started.notify_one();
+                    release.notified().await;
+                    "first"
+                }
+            }),
+        )
+        .route(
+            "/later",
+            get({
+                let reached = Arc::clone(&reached);
+                move || async move {
+                    let _before = reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    "second"
+                }
+            }),
+        );
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(serving(
+        listener,
+        Connections::new(),
+        &SystemClock,
+        router,
+        CONTROL_AND_OPS_STREAM_LIMIT,
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
+    let mut connection = TcpStream::connect(address).await.expect("the node accepts");
+    connection
+        .write_all(b"GET /slow HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the first request is sent");
+    tokio::time::timeout(PATIENCE, started.notified())
+        .await
+        .expect("the first handler started");
+    connection
+        .write_all(b"GET /later HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the second request is on the wire while the first is in flight");
+
+    let _asked = stop.send(());
+    release.notify_one();
+
+    let mut answers = String::new();
+    tokio::time::timeout(PATIENCE, connection.read_to_string(&mut answers))
+        .await
+        .expect("the node ends the connection after the answer in flight")
+        .expect("the answers are read");
+    assert!(
+        answers.starts_with("HTTP/1.1 200 OK") && answers.ends_with("first"),
+        "{answers:?} is the answer in flight"
+    );
+    assert!(
+        answers.to_ascii_lowercase().contains("connection: close"),
+        "{answers:?} says the connection ends with it"
+    );
+    assert_eq!(
+        answers.matches("HTTP/1.1").count(),
+        1,
+        "{answers:?} holds the one answer"
+    );
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends once its connection is gone")
+        .expect("serving does not panic");
+    assert_eq!(
+        reached.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the request of the window reached no handler"
+    );
+}
+
+/// A kept-alive connection with nothing in flight is closed as the stop is asked, so a request sent afterwards
+/// meets a closed connection and no handler.
+#[tokio::test]
+async fn an_idle_kept_alive_connection_is_closed_when_the_stop_is_asked() {
+    let (listener, address) = on_loopback().await;
+    let (stop, serving) = serving_on(listener, &Connections::new(), peer_router());
+    let mut connection = TcpStream::connect(address).await.expect("the node accepts");
+    let answer = requested(&mut connection).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    let _asked = stop.send(());
+
+    let mut rest = Vec::new();
+    let read = tokio::time::timeout(PATIENCE, connection.read_to_end(&mut rest))
+        .await
+        .expect("the node closes the idle connection")
+        .expect("the end is read");
+    assert_eq!(read, 0, "nothing more is sent: {rest:?}");
+    tokio::time::timeout(PATIENCE, serving)
+        .await
+        .expect("serving ends")
+        .expect("serving does not panic");
+}
+
 #[tokio::test]
 async fn a_connection_a_port_serves_is_counted_while_it_is_open_and_not_after_the_client_closes_it()
 {
