@@ -80,6 +80,9 @@ struct Current {
     parts: RwLock<Parts>,
     /// What the authority file held when the channel in use was made.
     loaded: Mutex<Vec<u8>>,
+    /// How many times a reload replaced the channel.
+    #[cfg(test)]
+    swaps: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Clone)]
@@ -130,6 +133,8 @@ impl Current {
         };
         *self.parts.write().unwrap_or_else(PoisonError::into_inner) = replacement;
         *self.loaded.lock().unwrap_or_else(PoisonError::into_inner) = pem;
+        #[cfg(test)]
+        self.swaps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         tracing::info!(authority = %authority.display(), "the certificate authority of the gateway channel was reloaded");
         Ok(())
     }
@@ -164,6 +169,8 @@ impl Connection {
                     endpoint: channel,
                 }),
                 loaded: Mutex::new(loaded),
+                #[cfg(test)]
+                swaps: std::sync::atomic::AtomicUsize::new(0),
             }),
             authority: named,
         })

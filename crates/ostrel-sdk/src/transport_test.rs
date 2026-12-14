@@ -1709,6 +1709,68 @@ async fn an_authority_file_that_vanished_keeps_the_authority_in_use() {
 }
 
 #[tokio::test]
+async fn an_authority_file_that_did_not_change_is_never_swapped_for_a_new_channel() {
+    let gateway = identity_of_loopback();
+    let (node, _detaches) = FakeNode::new();
+    let address = served_over_tls(node, &gateway).await;
+    let authority = written("authority.pem", gateway.cert_pem.as_bytes());
+    let endpoint: Endpoint = format!("https://{address}")
+        .parse()
+        .expect("the test's own endpoint");
+    let manual = crate::manual_time::ManualTime::new();
+    let connection = Connection::to(&endpoint, Some(&authority))
+        .await
+        .expect("a lazy connection needs no node yet");
+    let current = Arc::clone(&connection.current);
+    let _rpcs = connection.rpcs(&manual.time());
+    manual.until_asleep(waits::AUTHORITY_RELOAD, 1).await;
+    let swaps = || current.swaps.load(std::sync::atomic::Ordering::SeqCst);
+
+    std::fs::write(&authority, gateway.cert_pem.as_bytes()).expect("the file is written again");
+    polled(&manual).await;
+    manual.until_asleep(waits::AUTHORITY_RELOAD, 1).await;
+    polled(&manual).await;
+    manual.until_asleep(waits::AUTHORITY_RELOAD, 1).await;
+    let unchanged = swaps();
+    std::fs::write(&authority, self_signed().as_bytes()).expect("the authority is rotated");
+    polled(&manual).await;
+    manual.until_asleep(waits::AUTHORITY_RELOAD, 1).await;
+
+    assert_eq!(
+        unchanged, 0,
+        "a file with the contents in use swaps nothing"
+    );
+    assert_eq!(swaps(), 1, "a file with other contents swaps once");
+}
+
+#[tokio::test]
+async fn an_authority_file_that_holds_no_certificate_is_refused_at_the_start() {
+    let endpoint: Endpoint = "https://ostrel.ostrel.svc:7700"
+        .parse()
+        .expect("the test's own endpoint");
+    let authority = written(
+        "ostrel-sdk-no-certificate-authority.pem",
+        b"this is no certificate",
+    );
+
+    let refused = Connection::to(&endpoint, Some(&authority))
+        .await
+        .expect_err("a file with no certificate verifies nothing");
+
+    assert!(
+        matches!(&refused, ConnectError::AuthorityUnusable { path } if *path == authority),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the certificate authority in `{}` cannot verify a gateway",
+            authority.display()
+        )
+    );
+}
+
+#[tokio::test]
 async fn a_plaintext_connection_and_one_with_the_system_roots_poll_nothing() {
     let manual = crate::manual_time::ManualTime::new();
     let plain: Endpoint = "http://127.0.0.1:1".parse().expect("an endpoint");

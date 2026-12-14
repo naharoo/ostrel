@@ -37,7 +37,10 @@ pub struct Config {
     pub token_endpoint: Endpoint,
     pub credentials: Credentials,
     /// The file holding the certificate authority that signed the gateway's certificate, which replaces the
-    /// system roots. Only a TLS endpoint verifies a certificate at all.
+    /// system roots. Only a TLS endpoint verifies a certificate at all. The file is read again every 30
+    /// seconds, so a rotated authority is trusted by the rpcs that start after the change, and a file that
+    /// cannot be used then leaves the authority in use. A file that holds no PEM certificate is refused when
+    /// the client starts.
     pub certificate_authority: Option<PathBuf>,
 }
 
