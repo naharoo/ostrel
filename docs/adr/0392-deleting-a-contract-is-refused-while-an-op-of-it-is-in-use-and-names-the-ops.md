@@ -1,6 +1,6 @@
 # 0392. Deleting a contract is refused while an op of it is in use, and names the ops
 
-- Status: Accepted. Amended by [0401](0401-a-write-of-the-admin-api-and-its-audit-record-are-one-unit-the-request-does-not-own.md), [0402](0402-a-write-the-backend-may-have-applied-is-unconfirmed-and-never-denied.md)
+- Status: Accepted. Amended by [0401](0401-a-write-of-the-admin-api-and-its-audit-record-are-one-unit-the-request-does-not-own.md), [0402](0402-a-write-the-backend-may-have-applied-is-unconfirmed-and-never-denied.md), [0403](0403-a-write-that-changed-nothing-is-recorded-as-having-had-no-effect.md)
 - Date: 2026-12-14
 
 ## Context
