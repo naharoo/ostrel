@@ -609,7 +609,7 @@ async fn a_dev_control_port_asks_no_token_and_answers_a_request_with_none_as_it_
     .await?;
 
     assert!(served.is_ok());
-    assert_eq!(none, 400);
+    assert_eq!(none, 415);
     assert_eq!(anything, 400);
     Ok(())
 }
