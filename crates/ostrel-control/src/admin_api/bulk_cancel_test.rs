@@ -50,7 +50,7 @@ fn with_reason(filter: serde_json::Value) -> String {
 async fn every_member_of_the_filter_reaches_the_write_with_the_operators_subject_and_the_reason() {
     let (app, commands) = bulk(|| Ok(cancelled(3)));
     let body = with_reason(json!({
-        "op": CREATE, "clientId": "orders-app", "tenant": "acme", "state": "RUNNING",
+        "op": CREATE, "client_id": "orders-app", "tenant": "acme", "state": "RUNNING",
     }));
 
     let (status, answer) = post_json(app, PATH, &operator_token(), &body).await;
@@ -84,7 +84,7 @@ async fn one_member_is_a_filter_and_an_admin_may_cancel_too() {
             },
         ),
         (
-            json!({"clientId": "orders-app"}),
+            json!({"client_id": "orders-app"}),
             CallFilter {
                 client_id: Some("orders-app".to_owned()),
                 ..CallFilter::default()
@@ -130,7 +130,7 @@ async fn a_filter_that_names_nothing_is_refused_and_the_refusal_is_audited() {
         post_json(app, PATH, &operator_token(), &with_reason(json!({}))).await
     };
 
-    let detail = "the request's filter names none of `op`, `clientId`, `tenant` and `state`";
+    let detail = "the request's filter names none of `op`, `client_id`, `tenant` and `state`";
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(answer["detail"], detail);
     assert_eq!(commands.received(), Vec::new());
@@ -170,8 +170,8 @@ async fn a_body_that_is_not_a_filter_and_a_reason_is_refused_naming_what_is_wron
             "the request's `state` is not a call state",
         ),
         (
-            r#"{"client_id": "a", "reason": "r"}"#,
-            "the request has an unknown field `client_id`",
+            r#"{"clientId": "a", "reason": "r"}"#,
+            "the request has an unknown field `clientId`",
         ),
         (
             r#"{"op": "acme.orders.v1.Orders/Create", "reason": 7}"#,
@@ -244,7 +244,7 @@ async fn the_audit_record_names_the_filter_the_count_and_the_reason() {
     let (app, _commands) = bulk(|| Ok(cancelled(3)));
     let log = CapturedLog::default();
     let body = with_reason(json!({
-        "op": CREATE, "clientId": "orders-app", "tenant": "acme", "state": "RUNNING",
+        "op": CREATE, "client_id": "orders-app", "tenant": "acme", "state": "RUNNING",
     }));
 
     let (_status, _answer) = {
@@ -261,7 +261,7 @@ async fn the_audit_record_names_the_filter_the_count_and_the_reason() {
     );
     assert!(
         audited.contains(&format!(
-            "details=cancelled=3; filter=op={CREATE},clientId=orders-app,tenant=acme,state=RUNNING; reason={REASON}"
+            "details=cancelled=3; filter=op={CREATE},client_id=orders-app,tenant=acme,state=RUNNING; reason={REASON}"
         )),
         "{audited}"
     );

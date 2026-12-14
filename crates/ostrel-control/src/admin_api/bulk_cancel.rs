@@ -19,9 +19,9 @@ use super::response::{self, ProblemResponse};
 use super::writes::BulkCancelled;
 use super::{AdminApiState, Caller, audit, command_body};
 
-const MEMBERS: [&str; 5] = ["op", "clientId", "tenant", "state", "reason"];
+const MEMBERS: [&str; 5] = ["op", "client_id", "tenant", "state", "reason"];
 const NAMES_NOTHING: &str =
-    "the request's filter names none of `op`, `clientId`, `tenant` and `state`";
+    "the request's filter names none of `op`, `client_id`, `tenant` and `state`";
 
 #[derive(Serialize)]
 struct CancelledBody {
@@ -52,7 +52,7 @@ fn command(object: &Map<String, Value>) -> Result<Command, String> {
                 .map_err(|error| format!("the request's `op` is not an op id: {error}"))
         })
         .transpose()?;
-    let client_id = command_body::optional_text(object, "clientId")?;
+    let client_id = command_body::optional_text(object, "client_id")?;
     let tenant = command_body::optional_text(object, "tenant")?;
     let state = command_body::optional_text(object, "state")?
         .map(|name| {
@@ -60,7 +60,7 @@ fn command(object: &Map<String, Value>) -> Result<Command, String> {
                 .map_err(|_error| "the request's `state` is not a call state".to_owned())
         })
         .transpose()?;
-    let named = ["op", "clientId", "tenant", "state"]
+    let named = ["op", "client_id", "tenant", "state"]
         .into_iter()
         .filter_map(|member| {
             let text = object.get(member)?.as_str()?;
