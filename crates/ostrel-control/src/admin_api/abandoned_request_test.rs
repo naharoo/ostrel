@@ -51,6 +51,7 @@ async fn a_cancel_made_after_its_request_was_dropped_is_recorded() {
                 call_id: CALL.to_owned(),
                 ..Outcome::default()
             }),
+            made: true,
         }))
     });
     let writes = AdminWrites {
@@ -143,7 +144,12 @@ async fn a_registration_removed_after_its_request_was_dropped_is_recorded() {
 
 #[tokio::test]
 async fn a_contract_deleted_after_its_request_was_dropped_is_recorded() {
-    let (delete_contract, hold) = held_write(|| Ok(ContractDeletion::Deleted { revision: 2 }));
+    let (delete_contract, hold) = held_write(|| {
+        Ok(ContractDeletion::Deleted {
+            revision: 2,
+            made: true,
+        })
+    });
     let writes = AdminWrites {
         delete_contract,
         ..unreachable_writes()

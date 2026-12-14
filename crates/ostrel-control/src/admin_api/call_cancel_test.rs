@@ -47,6 +47,7 @@ fn finished() -> CancelAnswer {
     CancelAnswer {
         call_id: call_id(),
         outcome: Some(cancelled()),
+        made: true,
     }
 }
 
@@ -104,6 +105,7 @@ async fn a_call_the_cancel_is_stopping_answers_that_it_is_running_and_asked_to_s
         Ok(Some(CancelAnswer {
             call_id: call_id(),
             outcome: None,
+            made: true,
         }))
     });
 

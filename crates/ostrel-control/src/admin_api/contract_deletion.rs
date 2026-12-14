@@ -77,7 +77,7 @@ pub(super) async fn delete_contract(
         .tasks
         .run(async move {
             match write.make(package).await {
-                Ok(ContractDeletion::Deleted { revision }) => {
+                Ok(ContractDeletion::Deleted { revision, made: _ }) => {
                     audit::record_contract_deleted(&audit, &actor, &named, revision);
                     Json(DeletedBody {
                         package: named,

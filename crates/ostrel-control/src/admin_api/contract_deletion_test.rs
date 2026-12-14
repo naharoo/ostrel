@@ -27,7 +27,10 @@ fn deleting(
 }
 
 fn deleted() -> ContractDeletion {
-    ContractDeletion::Deleted { revision: 2 }
+    ContractDeletion::Deleted {
+        revision: 2,
+        made: true,
+    }
 }
 
 #[tokio::test]

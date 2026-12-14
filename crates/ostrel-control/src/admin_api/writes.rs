@@ -63,6 +63,8 @@ pub struct CancelAnswer {
     pub call_id: CallId,
     /// The final outcome, when the call is finished; none when its attempt is stopping.
     pub outcome: Option<Outcome>,
+    /// Whether this cancel changed the call; false when the call was finished or already stopping.
+    pub made: bool,
 }
 
 /// What a bulk cancel did.
@@ -89,6 +91,8 @@ pub enum ContractDeletion {
     /// Every revision was deleted; the last one the contract had.
     Deleted {
         revision: u32,
+        /// Whether this deletion removed the revisions; false when another node had deleted the contract first.
+        made: bool,
     },
     NotFound,
     /// Ops of the contract that have a live registration or a call that is not terminal.

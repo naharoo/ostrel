@@ -7,6 +7,7 @@ use axum::Router;
 use ostrel_auth::client::{ClientAuth, ClientSummary};
 use ostrel_auth::control::ControlAuth;
 use ostrel_backend::Backend;
+use ostrel_backend::types::Made;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, AdminWrites, BulkCancelled, CancelAnswer, ContractCheck,
@@ -375,15 +376,19 @@ fn cancel_write(
                 .cancel(call_id, &by, &reason)
                 .await
             {
-                Ok(CancelResult::Stopping { call_id, .. }) => Ok(Some(CancelAnswer {
+                Ok(CancelResult::Stopping { call_id, moved }) => Ok(Some(CancelAnswer {
                     call_id,
                     outcome: None,
+                    made: moved.made == Made::New,
                 })),
                 Ok(CancelResult::Finished {
-                    call_id, outcome, ..
+                    call_id,
+                    outcome,
+                    moved,
                 }) => Ok(Some(CancelAnswer {
                     call_id,
                     outcome: Some(outcome),
+                    made: moved.made == Made::New,
                 })),
                 Ok(CancelResult::NotFound) => Ok(None),
                 Err(error) => Err(write_failure(&error, "the cancel")),
@@ -445,6 +450,7 @@ fn delete_contract_write(
             match delete_contract(backend, latest, &package).await {
                 Ok(deleted) => Ok(ContractDeletion::Deleted {
                     revision: deleted.revision.get(),
+                    made: deleted.made,
                 }),
                 Err(DeleteError::NotFound) => Ok(ContractDeletion::NotFound),
                 Err(DeleteError::InUse { ops }) => Ok(ContractDeletion::InUse(

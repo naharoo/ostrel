@@ -33,7 +33,11 @@ struct CancelBody {
 
 impl From<CancelAnswer> for CancelBody {
     fn from(answer: CancelAnswer) -> Self {
-        let CancelAnswer { call_id, outcome } = answer;
+        let CancelAnswer {
+            call_id,
+            outcome,
+            made: _,
+        } = answer;
         let finished = outcome.is_some();
         Self {
             call_id: call_id.to_string(),
