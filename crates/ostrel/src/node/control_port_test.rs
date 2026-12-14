@@ -91,3 +91,119 @@ async fn a_push_runs_the_pipeline_against_what_the_node_holds() {
         "an empty descriptor set links to nothing"
     );
 }
+
+mod audit_read {
+    use std::num::NonZeroU32;
+
+    use ostrel_core::audit::{
+        AuditAction, AuditActor, AuditClock, AuditEntry, AuditFilter, AuditOutcome, Cursor, Page,
+    };
+    use ostrel_proto::identifiers::Ts;
+
+    use super::*;
+
+    const AT: i64 = 1_800_000_000_000_000;
+
+    fn first(limit: u32) -> Page {
+        Page {
+            after: None,
+            limit: NonZeroU32::new(limit).unwrap(),
+        }
+    }
+
+    fn entry(target: &str) -> AuditEntry {
+        AuditEntry {
+            action: AuditAction::ContractPushed,
+            actor: AuditActor {
+                surface: "admin_api".to_owned(),
+                subject: "ann".to_owned(),
+                client_id: String::new(),
+                ip: "10.0.0.1".to_owned(),
+            },
+            target: target.to_owned(),
+            details: vec![("detail", "compatible".to_owned())],
+            outcome: AuditOutcome::Accepted,
+            trace_id: String::new(),
+        }
+    }
+
+    fn clock() -> AuditClock {
+        Arc::new(|| Ts::try_from(AT).unwrap())
+    }
+
+    fn stored() -> Arc<AuditLog> {
+        let backend: &'static dyn Backend =
+            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        Arc::new(AuditLog::stored_in(backend, clock()))
+    }
+
+    #[tokio::test]
+    async fn the_read_lists_what_the_log_stored_newest_first_with_a_cursor_to_the_rest() {
+        let log = stored();
+        for target in ["acme.a.v1", "acme.b.v1", "acme.c.v1"] {
+            log.record(entry(target)).await;
+        }
+        let read = audit_read(Arc::clone(&log));
+
+        let page = read((AuditFilter::default(), first(2))).await.unwrap();
+
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|record| record.target.as_str())
+                .collect::<Vec<_>>(),
+            ["acme.c.v1", "acme.b.v1"]
+        );
+        let rest = read((
+            AuditFilter::default(),
+            Page {
+                after: page.next,
+                limit: NonZeroU32::new(2).unwrap(),
+            },
+        ))
+        .await
+        .unwrap();
+        assert_eq!(
+            rest.items
+                .iter()
+                .map(|record| record.target.as_str())
+                .collect::<Vec<_>>(),
+            ["acme.a.v1"]
+        );
+        assert_eq!(rest.next, None);
+    }
+
+    #[tokio::test]
+    async fn a_cursor_the_backend_did_not_issue_is_an_invalid_read() {
+        let read = audit_read(stored());
+
+        let refused = read((
+            AuditFilter::default(),
+            Page {
+                after: Some(Cursor::try_from("not-a-cursor").unwrap()),
+                limit: NonZeroU32::new(5).unwrap(),
+            },
+        ))
+        .await
+        .unwrap_err();
+
+        assert_eq!(
+            refused,
+            ReadError::Invalid("the cursor was not issued by this listing".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_node_that_keeps_no_audit_records_in_the_backend_says_so() {
+        let read = audit_read(Arc::new(AuditLog::log_only(clock())));
+
+        let refused = read((AuditFilter::default(), first(5))).await.unwrap_err();
+
+        assert_eq!(
+            refused,
+            ReadError::Unavailable(
+                "audit records are not stored in the Backend; set `audit.store_in_backend`".to_owned()
+            )
+        );
+    }
+}
