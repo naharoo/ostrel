@@ -15,11 +15,11 @@ use h2::client::SendRequest;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::{OpOptions, StreamOptions};
 use ostrel_proto::ostrel::gateway::v1::{
     AttemptRef, CancelAck, OutcomeCode, Result as WireResult, SessionItem, result as wire_result,
     session_client_frame, session_server_frame,
 };
+use ostrel_proto::ostrel::{OpOptions, StreamOptions};
 use ostrel_testkit::billing_contract::pb::Invoice;
 use prost::Message as _;
 use tokio::net::TcpStream;
@@ -163,7 +163,8 @@ impl SlowReader {
         let mut options = on_a_manual_clock(1);
         options.extra.more_listeners = vec![http_listener(&Web::of_clients())];
         let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
-        let contract = streaming_billing()?.with_op_options("Invoices", "Watch", the_window_of_the_op)?;
+        let contract =
+            streaming_billing()?.with_op_options("Invoices", "Watch", the_window_of_the_op)?;
         let pushed = cluster
             .push_everywhere(0, BILLING_PACKAGE, &contract.descriptor_set)
             .await?;
