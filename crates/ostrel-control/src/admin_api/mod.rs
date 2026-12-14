@@ -2,6 +2,7 @@
 
 mod audit;
 mod audit_events;
+mod calls;
 mod identity;
 mod query;
 mod reads;
@@ -38,6 +39,7 @@ pub const CONTRACT_CHECK_PATH: &str = "/api/v1/contracts:check";
 pub const CONTRACT_PUSH_PATH: &str = "/api/v1/contracts:push";
 const ME_PATH: &str = "/api/v1/me";
 const AUDIT_PATH: &str = "/api/v1/audit";
+const CALLS_PATH: &str = "/api/v1/calls";
 
 /// Reads the current time; `SystemTime::now` in production.
 pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -158,6 +160,12 @@ pub fn router(state: AdminApiState) -> Router {
             ME_PATH,
             gated(Method::GET, ControlRole::Viewer, |_state, caller, _request| {
                 std::future::ready(identity::me(&caller))
+            }),
+        )
+        .route(
+            CALLS_PATH,
+            gated(Method::GET, ControlRole::Viewer, |state, _caller, request| async move {
+                calls::calls(&state, request.uri()).await
             }),
         )
         .route(

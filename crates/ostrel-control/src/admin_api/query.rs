@@ -26,6 +26,12 @@ pub(super) enum QueryError {
     InvalidLimit,
     #[error("the `since` must be microseconds since the Unix epoch")]
     InvalidSince,
+    #[error(
+        "the `state` must be one of ADMITTED, WAITING, QUEUED, RUNNING, BACKOFF, COMPLETED or NON_TERMINAL"
+    )]
+    InvalidState,
+    #[error("the `op` is not an op id: {0}")]
+    InvalidOp(String),
 }
 
 /// The parameters of a read, each named once.

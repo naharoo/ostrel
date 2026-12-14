@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
+use ostrel_core::call_listing::{CallFilter, CallSummary};
 
 /// What a read can fail with, as the Admin API reports it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -56,4 +57,6 @@ impl<Q, T> Read<Q, T> {
 pub struct AdminReads {
     /// The stored audit records the filter matches, newest first.
     pub audit: Read<(AuditFilter, Page), Paged<AuditRecord>>,
+    /// The summaries of the calls the filter matches, by call id.
+    pub calls: Read<(CallFilter, Page), Paged<CallSummary>>,
 }
