@@ -578,7 +578,7 @@ async fn a_dev_node_whose_settings_file_names_a_public_listener_starts_and_acts_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_dev_control_port_accepts_any_bearer_token_and_refuses_a_request_with_none() -> Ok {
+async fn a_dev_control_port_asks_no_token_and_answers_a_request_with_none_as_it_does_one_with_any() -> Ok {
     let path = config_file("control", &production())?;
     let cli = dev_cli(&path)?;
     let secrets = recording!(Asked::new());
@@ -608,7 +608,7 @@ async fn a_dev_control_port_accepts_any_bearer_token_and_refuses_a_request_with_
     .await?;
 
     assert!(served.is_ok());
-    assert_eq!(none, 401);
+    assert_eq!(none, 400);
     assert_eq!(anything, 400);
     Ok(())
 }
