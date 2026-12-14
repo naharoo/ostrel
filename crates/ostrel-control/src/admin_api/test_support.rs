@@ -295,6 +295,7 @@ pub(crate) fn unreachable_reads() -> AdminReads {
         nodes: unreachable_read(),
         listeners: unreachable_read(),
         clients: unreachable_read(),
+        dedup: unreachable_read(),
     }
 }
 

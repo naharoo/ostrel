@@ -514,6 +514,10 @@ mod call_detail_test;
 mod ops_test;
 
 #[cfg(test)]
+#[path = "dedup_test.rs"]
+mod dedup_test;
+
+#[cfg(test)]
 #[path = "clients_test.rs"]
 mod clients_test;
 
