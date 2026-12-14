@@ -37,14 +37,14 @@ Response headers: `Ostrel-Call-Id`, `Ostrel-Outcome` (code), `Ostrel-Attempts`, 
 - Body: the request message (JSON per proto3 JSON mapping, or binary protobuf). JSON is transcoded to protobuf with the call's revision descriptors, inside the admission and against the revision it resolves, so the same request hashes alike on both edges [SD] ([ADR 0302](../adr/0302-a-json-request-is-transcoded-inside-the-admission-against-the-revision-it-resolves.md)); responders always receive protobuf. The path is read by the edge, percent-decoded once, whole: an encoded `/` or `:` is the character it stands for, and only a trailing `:cancel` cancels [SD] ([ADR 0303](../adr/0303-the-edge-parses-the-path-itself-and-decodes-it-once.md)).
 - **Sync** (default): the node waits up to `min(attachment deadline, http.max_sync_wait)`. If the call completes, the response is returned ([§24.7](24-edge-http.md)). If `max_sync_wait` elapses first, the node responds `202 Accepted` with `Location` (auto-async, `Preference-Applied` absent) [SD] — long synchronous requests are fragile through proxies.
 - **Async**: `Prefer: respond-async` → after admission, `202 Accepted`, `Location: /v1/calls/{call_id}`, `Ostrel-Call-Id`, body `{"callId": "...", "state": "QUEUED"}`.
-- Broadcast ops: with `Accept: application/json` the node waits for the call to finish and returns `{"outcome": {...}, "branches": [{"group": "...", "outcome": {...}, "result": {...}}]}`; with `Accept: application/x-protobuf` the body is `ostrel.gateway.v1.Final` [SD] ([ADR 0294](../adr/0294-the-protobuf-form-of-a-broadcast-response-is-the-gateway-final-message.md)); with `Accept: text/event-stream` it streams `branch` events then `final`.
+- Broadcast ops: `http.max_sync_wait` bounds this wait as it bounds every synchronous answer, and a Broadcast that outlasts it is answered `202 Accepted` with `Location` [SD] ([ADR 0351](../adr/0351-max-sync-wait-bounds-every-synchronous-answer-a-broadcast-answered-in-json-included.md)); within it, with `Accept: application/json` the node waits for the call to finish and returns `{"outcome": {...}, "branches": [{"group": "...", "outcome": {...}, "result": {...}}]}`; with `Accept: application/x-protobuf` the body is `ostrel.gateway.v1.Final` [SD] ([ADR 0294](../adr/0294-the-protobuf-form-of-a-broadcast-response-is-the-gateway-final-message.md)); with `Accept: text/event-stream` it streams `branch` events then `final`.
 
 ## 24.4 Call resources
 
 | Method & path | Purpose |
 |---|---|
 | `GET /v1/calls/{call_id}` | Status JSON (`CallStatus` in JSON form, result included if completed and retained). `Prefer: wait=N` (≤ 60 s) long-polls until state changes or N elapses. |
-| `GET /v1/calls/{call_id}/events` | SSE: `progress`, `branch`, `final`; on drain `reconnect`. On (re)connect the current state is sent first. |
+| `GET /v1/calls/{call_id}/events` | SSE: `progress`, `branch`, `final`; on drain `reconnect` carrying `{"callId": "..."}`. On (re)connect the current state is sent first. |
 | `POST /v1/calls/{call_id}:cancel` | Body `{"reason": "..."}` → 200 with `CallStatus`. |
 | `POST /v1/ops/{op}:cancel` | Body `{"idempotencyKey": "...", "reason": "..."}` → 200 with `CallStatus`, 404 if no record in the caller's scope. |
 

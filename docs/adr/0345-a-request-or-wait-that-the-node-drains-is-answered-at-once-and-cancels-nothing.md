@@ -1,6 +1,6 @@
 # 0345. A request that waits when the node drains is answered at once and cancels nothing
 
-- Status: Accepted
+- Status: Accepted. Amended by [0352](0352-a-long-poll-that-the-drain-ends-reads-the-call-once-more.md)
 - Date: 2026-12-14
 
 ## Context

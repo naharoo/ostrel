@@ -1,6 +1,6 @@
 # 0332. An invoke over an event stream is served for a request-response op, and an op that streams is refused and cancelled
 
-- Status: Accepted. Amended by [0336](0336-an-event-stream-is-told-to-reconnect-on-a-drain-whatever-it-follows-and-an-op-that-streams-is-refused-without-a-guard-that-no-admission-reaches.md) and [0338](0338-a-request-stream-over-sse-grants-an-item-back-to-the-responder-when-the-body-is-polled-past-it.md)
+- Status: Accepted. Amended by [0350](0350-the-servability-check-of-the-admission-is-the-one-home-of-which-exchange-patterns-an-http-listener-carries.md), [0336](0336-an-event-stream-is-told-to-reconnect-on-a-drain-whatever-it-follows-and-an-op-that-streams-is-refused-without-a-guard-that-no-admission-reaches.md) and [0338](0338-a-request-stream-over-sse-grants-an-item-back-to-the-responder-when-the-body-is-polled-past-it.md)
 - Date: 2026-12-14
 
 ## Context
