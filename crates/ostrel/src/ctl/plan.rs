@@ -26,7 +26,11 @@ pub(crate) enum Fetch {
         body: Option<Value>,
     },
     /// A bulk cancel: one request, or the same request until no call is left.
-    Bulk { path: String, body: Value, all: bool },
+    Bulk {
+        path: String,
+        body: Value,
+        all: bool,
+    },
 }
 
 pub(crate) struct Plan {
@@ -162,7 +166,12 @@ pub(crate) fn plan(command: &CtlCommand, now_unix_us: i64) -> Result<Plan, CtlEr
         } => listing("/api/v1/nodes", list.limit, Layout::Rows(NODES)),
         CtlCommand::Config {
             command: ConfigCommand::Get,
-        } => single(Method::Get, "/api/v1/config".to_owned(), Vec::new(), Layout::Document),
+        } => single(
+            Method::Get,
+            "/api/v1/config".to_owned(),
+            Vec::new(),
+            Layout::Document,
+        ),
         CtlCommand::Contracts { command } => contracts(command),
         CtlCommand::Ops { command } => match command {
             OpsCommand::List(list) => listing("/api/v1/ops", list.limit, Layout::Rows(OPS)),
@@ -180,7 +189,11 @@ pub(crate) fn plan(command: &CtlCommand, now_unix_us: i64) -> Result<Plan, CtlEr
         } => single(
             Method::Get,
             "/api/v1/dedup".to_owned(),
-            vec![("op", op.clone()), ("scope", scope.clone()), ("key", key.clone())],
+            vec![
+                ("op", op.clone()),
+                ("scope", scope.clone()),
+                ("key", key.clone()),
+            ],
             Layout::Detail,
         ),
         CtlCommand::Audit {
@@ -209,7 +222,12 @@ fn registrations(command: &RegistrationsCommand) -> Plan {
 fn calls(command: &CallsCommand) -> Result<Plan, CtlError> {
     let call = |id: &str| format!("/api/v1/calls/{}", segment(id));
     Ok(match command {
-        CallsCommand::List { op, state, tenant, list } => filtered(
+        CallsCommand::List {
+            op,
+            state,
+            tenant,
+            list,
+        } => filtered(
             "/api/v1/calls",
             vec![
                 ("op", op.clone()),
@@ -219,7 +237,9 @@ fn calls(command: &CallsCommand) -> Result<Plan, CtlError> {
             list.limit,
             Layout::Rows(CALLS),
         ),
-        CallsCommand::Get { call_id } => single(Method::Get, call(call_id), Vec::new(), Layout::Detail),
+        CallsCommand::Get { call_id } => {
+            single(Method::Get, call(call_id), Vec::new(), Layout::Detail)
+        }
         CallsCommand::Cancel { call_id, reason } => Plan {
             fetch: Fetch::One {
                 method: Method::Post,
@@ -229,7 +249,14 @@ fn calls(command: &CallsCommand) -> Result<Plan, CtlError> {
             },
             layout: Layout::Detail,
         },
-        CallsCommand::CancelBulk { op, client_id, tenant, state, reason, all } => {
+        CallsCommand::CancelBulk {
+            op,
+            client_id,
+            tenant,
+            state,
+            reason,
+            all,
+        } => {
             let filters = [
                 ("op", op.clone()),
                 ("client_id", client_id.clone()),
@@ -267,7 +294,12 @@ fn audit(since: Option<std::time::Duration>, list: &ListArgs, now_unix_us: i64) 
         let span_us = i64::try_from(span.as_micros()).unwrap_or(i64::MAX);
         now_unix_us.saturating_sub(span_us).max(0).to_string()
     });
-    filtered("/api/v1/audit", vec![("since", since)], list.limit, Layout::Rows(AUDIT))
+    filtered(
+        "/api/v1/audit",
+        vec![("since", since)],
+        list.limit,
+        Layout::Rows(AUDIT),
+    )
 }
 
 fn contracts(command: &ContractsCommand) -> Plan {

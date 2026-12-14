@@ -230,7 +230,9 @@ pub async fn run_decorated(cli: &Cli, io: &mut Io<'_>, decorate: DecorateBackend
             let contracted = contracted(cli, io, endpoint, contract, mode).await;
             contract_answered(io, contracted)
         }
-        Command::Ctl(args) => crate::ctl::run::run(cli, args, io, &ostrel_backend::SystemClock).await,
+        Command::Ctl(args) => {
+            crate::ctl::run::run(cli, args, io, &ostrel_backend::SystemClock).await
+        }
         Command::Keygen { kind, algorithm } => {
             answered(io, keygen::keys_document(*kind, *algorithm))
         }

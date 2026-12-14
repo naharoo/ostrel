@@ -142,3 +142,22 @@ On SIGTERM a node immediately turns `/readyz` to 503, stops accepting connection
 | Use for | dev, tests, single-box installs | production |
 
 Both adapters pass the same conformance suite, so semantics never differ — only durability and multi-node reach do ([§19](../spec/19-backend-abstraction.md)).
+
+## Operating a cluster from the command line
+
+`ostrel ctl` reads and operates a cluster through its control port. Name the control port with `--server` (or
+`OSTREL_CONTROL_URL`) and give a token in `OSTREL_TOKEN`:
+
+```sh
+export OSTREL_CONTROL_URL=https://ostrel.example:7790
+export OSTREL_TOKEN=…
+ostrel ctl nodes list
+ostrel ctl calls list --state running --op acme.orders.v1/Create
+ostrel ctl --output json audit list --since 1h
+ostrel ctl calls cancel c_… --reason "a stuck call"
+```
+
+`--output json` and `--output yaml` print the answer whole, which a script reads; the default table is for a
+person. A command that fails prints why on the error stream and leaves with 1. It leaves with 3 when it
+cannot tell whether a write was applied (the control plane answered that it may have been): read the state
+before you repeat it. `ostrel contract check` and `ostrel contract push` take the same `--server`.

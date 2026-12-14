@@ -26,6 +26,7 @@ mod collect_deadline;
 mod contract_cli;
 mod contract_revisions;
 mod control_port;
+mod ctl_cli;
 mod dead_group_member;
 mod deadlines;
 mod dedup;

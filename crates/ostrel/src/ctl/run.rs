@@ -60,7 +60,8 @@ async fn answer(
     clock: &dyn Clock,
 ) -> Result<Answered, CtlError> {
     let planned = plan(&args.command, clock.wall_now().unix_micros())?;
-    let server = server_from(cli.server.as_deref(), io.secrets.env_var).ok_or(CtlError::NoServer)?;
+    let server =
+        server_from(cli.server.as_deref(), io.secrets.env_var).ok_or(CtlError::NoServer)?;
     let token = EnvironmentToken::new(&io.secrets)
         .token()
         .ok_or(CtlError::NoToken)?;
@@ -68,11 +69,15 @@ async fn answer(
     let api = Api::new(&client);
     let mut note = None;
     let value = match &planned.fetch {
-        Fetch::List { path, query, limit } => {
-            api.list(path, &borrowed(query), *limit).await?
-        }
-        Fetch::One { method, path, query, body } => {
-            api.call(*method, path, &borrowed(query), body.as_ref()).await?
+        Fetch::List { path, query, limit } => api.list(path, &borrowed(query), *limit).await?,
+        Fetch::One {
+            method,
+            path,
+            query,
+            body,
+        } => {
+            api.call(*method, path, &borrowed(query), body.as_ref())
+                .await?
         }
         Fetch::Bulk { path, body, all } => {
             let (value, more) = bulk(&api, path, body, *all).await?;
@@ -87,12 +92,20 @@ async fn answer(
 }
 
 fn borrowed<'a>(query: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
-    query.iter().map(|(name, value)| (*name, value.as_str())).collect()
+    query
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect()
 }
 
 /// The answer of a bulk cancel and whether calls remain: the one answer of one request, or the sum of the
 /// answers of as many requests as it takes with `all`.
-async fn bulk(api: &Api<'_>, path: &str, body: &Value, all: bool) -> Result<(Value, bool), CtlError> {
+async fn bulk(
+    api: &Api<'_>,
+    path: &str,
+    body: &Value,
+    all: bool,
+) -> Result<(Value, bool), CtlError> {
     let mut total = 0_u64;
     loop {
         let answered = api.call(Method::Post, path, &[], Some(body)).await?;
@@ -109,7 +122,10 @@ async fn bulk(api: &Api<'_>, path: &str, body: &Value, all: bool) -> Result<(Val
             return Ok((answered, more));
         }
         if !more {
-            return Ok((serde_json::json!({"cancelled": total, "more": false}), false));
+            return Ok((
+                serde_json::json!({"cancelled": total, "more": false}),
+                false,
+            ));
         }
         if cancelled == 0 {
             return Err(CtlError::NoProgress);

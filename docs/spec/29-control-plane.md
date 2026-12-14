@@ -95,6 +95,15 @@ ostrel ctl audit list [--since 1h]
 ostrel contract check|push …        # top-level (CI-friendly), uses the same API
 ```
 
+### 29.4.1 What the commands print and leave with `[SD]`
+
+Decided once and kept ([ADR 0414](../adr/0414-the-contract-subcommands-take-the-specs-names-and-share-one-control-client-and-one-token-source.md), [ADR 0415](../adr/0415-ostrel-ctl-prints-an-answer-in-three-outputs-and-leaves-with-a-code-of-its-own-for-an-unconfirmed-write.md)).
+
+- `--server` is a global flag of the binary; `OSTREL_CONTROL_URL` names the control plane when it is absent. The token is read from `OSTREL_TOKEN`, never from a flag, and is never printed. `ostrel contract check|push` take the same `--server` and `OSTREL_TOKEN`, `-I <dir>` for the include paths of `.proto` sources and `--descriptor-set <file>` for a prebuilt set.
+- A `list` follows the cursors to the last page and prints the items of every page as one array; `--limit n` (1 to 500) asks one page of `n` instead. `--output json` is the answer pretty-printed, `--output yaml` the same document in block YAML, `--output table` plain columns, a time in RFC 3339 UTC and a duration in the unit suffixes of the config; `config get` prints the document as it was served.
+- `calls list` takes `--op`, `--state` (`ADMITTED`, `WAITING`, `QUEUED`, `RUNNING`, `BACKOFF`, `COMPLETED` or `NON_TERMINAL`, in either case) and `--tenant`; `calls cancel <call_id> --reason …` and `calls cancel-bulk --reason …` take a reason of at most 256 characters; `cancel-bulk` takes `--op`, `--client-id`, `--tenant` and `--state`, at least one of them (the CLI refuses it before any request), and asks once, saying when calls remain, unless given `--all`, which asks again until none is left; `audit list --since 1h` takes the duration grammar of the config and asks for the events of that long ago or less.
+- Exit codes: 0 for an answer; 1 for a refusal or a failure, printed on the error stream as `<title> (<status>): <detail>`; 2 for a command line that cannot be read; 3 for a write the Backend may have applied (a 503 of type `urn:ostrel:control:unconfirmed`), which is not to be repeated before the state is read.
+
 ## 29.5 MCP endpoint
 
 - Transport: MCP Streamable HTTP at `/mcp` on the control port; auth per [§25.4](25-auth.md).
