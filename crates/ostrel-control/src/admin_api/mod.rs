@@ -36,7 +36,7 @@ use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport
 use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 
-pub use self::reads::{AdminReads, Read, ReadError, ReadFuture};
+pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
 
 pub const CONTRACT_CHECK_PATH: &str = "/api/v1/contracts:check";
 pub const CONTRACT_PUSH_PATH: &str = "/api/v1/contracts:push";
@@ -44,6 +44,8 @@ const ME_PATH: &str = "/api/v1/me";
 const AUDIT_PATH: &str = "/api/v1/audit";
 const CALLS_PATH: &str = "/api/v1/calls";
 const CALL_PATH: &str = "/api/v1/calls/{id}";
+const OPS_PATH: &str = "/api/v1/ops";
+const OP_PATH: &str = "/api/v1/ops/{op}";
 
 /// Reads the current time; `SystemTime::now` in production.
 pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -190,6 +192,22 @@ pub fn router(state: AdminApiState) -> Router {
                 |state, _caller, request| async move {
                     call_detail::call_detail(&state, request).await
                 },
+            ),
+        )
+        .route(
+            OPS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { ops::ops(&state, request.uri()).await },
+            ),
+        )
+        .route(
+            OP_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { ops::op_detail(&state, request).await },
             ),
         )
         .route(

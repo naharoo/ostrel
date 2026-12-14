@@ -23,6 +23,7 @@ pub mod drain;
 pub mod jitter;
 pub mod key_paging;
 pub mod json_transcoding;
+pub mod membership_listing;
 pub mod metrics;
 pub mod node_clock;
 pub mod node_lease;

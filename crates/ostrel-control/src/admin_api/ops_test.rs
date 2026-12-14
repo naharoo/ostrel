@@ -19,7 +19,7 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::admin_api::test_support::{
-    Queries, control_auth, now, scripted_check, scripted_push, scripted_read, unreachable_reads,
+    Queries, control_auth, now, scripted_check, scripted_push, scripted_read, unreachable_read, unreachable_reads,
     viewer_token,
 };
 
@@ -78,14 +78,14 @@ fn listing(
     answer: impl Fn() -> Result<Paged<OpView>, ReadError> + Send + Sync + 'static,
 ) -> (Router, Queries<Page>) {
     let (ops, queries) = scripted_read(answer);
-    (app(ops, crate::admin_api::test_support::unreachable_read()), queries)
+    (app(ops, unreachable_read()), queries)
 }
 
 fn detail(
     answer: impl Fn() -> Result<Option<OpView>, ReadError> + Send + Sync + 'static,
 ) -> (Router, Queries<OpId>) {
     let (op, queries) = scripted_read(answer);
-    (app(crate::admin_api::test_support::unreachable_read(), op), queries)
+    (app(unreachable_read(), op), queries)
 }
 
 async fn get(app: Router, path: &str) -> (StatusCode, Value) {
@@ -138,7 +138,7 @@ async fn the_ops_are_listed_with_their_pattern_policy_summary_and_live_members()
                 "valid": true,
                 "dispatch": "UNICAST",
                 "delivery": "AT_MOST_ONCE",
-                "expose": ["public"],
+                "expose": ["internal"],
                 "liveGroups": 2,
                 "liveRegistrations": 3,
             }],
@@ -180,7 +180,7 @@ async fn an_op_that_is_invalid_lists_as_invalid_and_without_a_policy_that_does_n
 async fn an_op_names_the_layer_that_supplied_every_field_of_its_effective_policy() {
     let mut policy = builtin_policy();
     policy.timeout = Sourced::new(ConfigDuration::from_secs(5), SourceLayer::Op);
-    policy.expose = Sourced::new(vec!["internal".to_owned()], SourceLayer::Service);
+    policy.expose = Sourced::new(vec!["public".to_owned()], SourceLayer::Service);
     policy.group_max_in_flight.per_group.insert(
         "billing".parse().unwrap(),
         Sourced::new(4, SourceLayer::GroupOverride),
@@ -204,7 +204,7 @@ async fn an_op_names_the_layer_that_supplied_every_field_of_its_effective_policy
     assert_eq!(fields["timeout"], json!({"value": "5s", "source": "op"}));
     assert_eq!(
         fields["expose"],
-        json!({"value": ["internal"], "source": "service"})
+        json!({"value": ["public"], "source": "service"})
     );
     assert_eq!(
         fields["dispatch"],

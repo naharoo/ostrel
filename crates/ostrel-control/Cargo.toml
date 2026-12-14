@@ -11,6 +11,7 @@ axum = { workspace = true, features = ["json", "multipart", "query", "tokio"] }
 base64 = { workspace = true }
 bytes = { workspace = true }
 ostrel-auth = { path = "../ostrel-auth" }
+ostrel-config = { path = "../ostrel-config" }
 ostrel-core = { path = "../ostrel-core" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry" }
@@ -21,7 +22,6 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 futures-core = { workspace = true }
-ostrel-config = { path = "../ostrel-config" }
 ring = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 tower = { workspace = true, features = ["util"] }

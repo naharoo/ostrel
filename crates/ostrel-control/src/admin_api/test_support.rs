@@ -288,6 +288,8 @@ pub(crate) fn unreachable_reads() -> AdminReads {
         audit: unreachable_read(),
         calls: unreachable_read(),
         call: unreachable_read(),
+        ops: unreachable_read(),
+        op: unreachable_read(),
     }
 }
 
