@@ -21,6 +21,7 @@ pub mod capabilities;
 pub mod dispatch;
 pub mod drain;
 pub mod jitter;
+pub mod key_paging;
 pub mod json_transcoding;
 pub mod metrics;
 pub mod node_clock;
