@@ -224,6 +224,7 @@ async fn converse_every(
             waits: &waits,
             drain: &drain.signal(),
             keepalive_interval,
+            departure: Departure::Cancels,
         },
         &calling_client(),
         Attachment::new(call_id, deadline()),

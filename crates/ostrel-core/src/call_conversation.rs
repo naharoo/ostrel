@@ -155,6 +155,18 @@ pub trait PartyLink: BranchSink {
     fn drain_stream(&mut self) -> impl Future<Output = Drained> + Send;
 }
 
+/// What the departure of the caller of a streaming call is taken for, which a listener says: a drain of the node
+/// cuts the connections it serves, so on a listener where that is what the departure of a caller looks like, the
+/// departure of a caller while the node drains is the node's own and not the caller's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Departure {
+    /// The caller left whenever it did: the call is cancelled.
+    Cancels,
+    /// The caller left only if the node was not draining when it was found gone: the call is cancelled then, and
+    /// is the drain's to end otherwise.
+    CancelsUnlessDraining,
+}
+
 /// What the conversation of an accepted call reads and waits on, which the node owns.
 #[derive(Clone, Copy)]
 pub struct Seams<'a> {
@@ -162,6 +174,7 @@ pub struct Seams<'a> {
     pub waits: &'a Waits,
     pub drain: &'a DrainSignal,
     pub keepalive_interval: Duration,
+    pub departure: Departure,
 }
 
 /// Reads the call for the party waiting on it until it has its outcome, serving what the party sends
@@ -178,8 +191,14 @@ pub async fn converse_until_settled<L: PartyLink>(
     let call_id = attachment.call_id();
     let streaming = link.streaming();
     let over = converse(seams, party, attachment, role, frames, link).await;
-    if streaming && over == Over::PartyLeft {
+    if streaming && over == Over::PartyLeft && !seams.departure_is_a_drain() {
         cancel_of_departed_caller(seams, party, call_id).await;
+    }
+}
+
+impl Seams<'_> {
+    fn departure_is_a_drain(&self) -> bool {
+        self.departure == Departure::CancelsUnlessDraining && self.drain.is_draining()
     }
 }
 
