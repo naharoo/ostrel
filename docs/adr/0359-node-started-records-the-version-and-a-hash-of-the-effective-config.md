@@ -1,6 +1,6 @@
 # 0359. `node.started` records the version and a hash of the effective config
 
-- Status: Accepted
+- Status: Superseded by [0380](0380-the-config-hash-is-the-sha-256-of-the-canonical-rendering-of-the-effective-config.md)
 - Date: 2026-12-14
 
 ## Context
