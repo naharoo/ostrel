@@ -93,7 +93,10 @@ fn state_filter(name: &str) -> Result<StateFilter, QueryError> {
 }
 
 fn enum_name<E: TryFrom<i32>>(value: i32, name: impl Fn(&E) -> &'static str) -> String {
-    E::try_from(value).map_or_else(|_unknown| format!("UNKNOWN_{value}"), |known| name(&known).to_owned())
+    E::try_from(value).map_or_else(
+        |_unknown| format!("UNKNOWN_{value}"),
+        |known| name(&known).to_owned(),
+    )
 }
 
 impl From<Outcome> for OutcomeBody {

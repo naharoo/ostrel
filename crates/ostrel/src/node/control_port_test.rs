@@ -202,7 +202,8 @@ mod audit_read {
         assert_eq!(
             refused,
             ReadError::Unavailable(
-                "audit records are not stored in the Backend; set `audit.store_in_backend`".to_owned()
+                "audit records are not stored in the Backend; set `audit.store_in_backend`"
+                    .to_owned()
             )
         );
     }
@@ -232,7 +233,13 @@ mod calls_read {
     async fn a_node_that_holds_no_calls_lists_none() {
         let listed = read()((CallFilter::default(), page(None))).await.unwrap();
 
-        assert_eq!(listed, Paged { items: Vec::new(), next: None });
+        assert_eq!(
+            listed,
+            Paged {
+                items: Vec::new(),
+                next: None
+            }
+        );
     }
 
     #[tokio::test]

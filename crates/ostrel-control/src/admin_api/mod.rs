@@ -119,8 +119,15 @@ pub struct AdminApiState {
     pub reads: AdminReads,
 }
 
+/// The method a route answers.
+#[derive(Clone, Copy)]
+enum Verb {
+    Get,
+    Post,
+}
+
 /// A route that answers a request once its principal holds the role the route declares.
-fn gated<H, Fut>(method: Method, required: ControlRole, handler: H) -> MethodRouter<AdminApiState>
+fn gated<H, Fut>(verb: Verb, required: ControlRole, handler: H) -> MethodRouter<AdminApiState>
 where
     H: Fn(AdminApiState, Caller, Request) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Response> + Send + 'static,
@@ -138,10 +145,9 @@ where
             }
         }
     };
-    if method == Method::GET {
-        get(serve)
-    } else {
-        post(serve)
+    match verb {
+        Verb::Get => get(serve),
+        Verb::Post => post(serve),
     }
 }
 
@@ -150,29 +156,37 @@ pub fn router(state: AdminApiState) -> Router {
     Router::new()
         .route(
             CONTRACT_CHECK_PATH,
-            gated(Method::POST, ControlRole::Viewer, check_contract),
+            gated(Verb::Post, ControlRole::Viewer, check_contract),
         )
         .route(
             CONTRACT_PUSH_PATH,
-            gated(Method::POST, ControlRole::Viewer, push_contract),
+            gated(Verb::Post, ControlRole::Viewer, push_contract),
         )
         .route(
             ME_PATH,
-            gated(Method::GET, ControlRole::Viewer, |_state, caller, _request| {
-                std::future::ready(identity::me(&caller))
-            }),
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |_state, caller, _request| std::future::ready(identity::me(&caller)),
+            ),
         )
         .route(
             CALLS_PATH,
-            gated(Method::GET, ControlRole::Viewer, |state, _caller, request| async move {
-                calls::calls(&state, request.uri()).await
-            }),
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { calls::calls(&state, request.uri()).await },
+            ),
         )
         .route(
             AUDIT_PATH,
-            gated(Method::GET, ControlRole::Admin, |state, _caller, request| async move {
-                audit_events::audit_events(&state, request.uri()).await
-            }),
+            gated(
+                Verb::Get,
+                ControlRole::Admin,
+                |state, _caller, request| async move {
+                    audit_events::audit_events(&state, request.uri()).await
+                },
+            ),
         )
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
@@ -259,10 +273,9 @@ async fn authorize(
     if held.holds(required) {
         return Ok(caller);
     }
-    let reason = format!(
-        "the `{required}` role is required and the bearer token grants `{held}`"
-    );
-    let detail = format!("{method} {path} needs the `{required}` role and the bearer token grants `{held}`");
+    let reason = format!("the `{required}` role is required and the bearer token grants `{held}`");
+    let detail =
+        format!("{method} {path} needs the `{required}` role and the bearer token grants `{held}`");
     audit::record_control_denied(&state.audit, &caller.actor, &detail).await;
     Err(forbidden(reason))
 }

@@ -20,7 +20,8 @@ use super::*;
 use crate::admin_api::request::MAX_BODY_BYTES;
 use crate::admin_api::test_support::{
     CONTENT_HASH, CapturedLog, admin_token, check_report, control_auth, foreign_issuer_token,
-    forged_token, now, push_report, roleless_token, scripted_check, scripted_push, unreachable_read, viewer_token,
+    forged_token, now, push_report, roleless_token, scripted_check, scripted_push,
+    unreachable_read, viewer_token,
 };
 
 const CHECK_PATH: &str = "/api/v1/contracts:check";

@@ -2,9 +2,12 @@ use axum::http::Uri;
 
 use super::*;
 
+fn uri(query: &str) -> Uri {
+    format!("/api/v1/audit{query}").parse().unwrap()
+}
+
 fn parse(query: &str, allowed: &[&'static str]) -> Result<Query, QueryError> {
-    let uri: Uri = format!("/api/v1/audit{query}").parse().unwrap();
-    Query::parse(&uri, allowed)
+    Query::parse(&uri(query), allowed)
 }
 
 fn page(query: &str) -> Result<Page, QueryError> {
@@ -65,7 +68,10 @@ fn a_parameter_the_route_does_not_take_is_refused_by_name() {
     let refused = parse("?op=a.b", &[]).unwrap_err();
 
     assert_eq!(refused, QueryError::Unknown("op".to_owned()));
-    assert_eq!(refused.to_string(), "the query has an unknown parameter `op`");
+    assert_eq!(
+        refused.to_string(),
+        "the query has an unknown parameter `op`"
+    );
 }
 
 #[test]
@@ -78,7 +84,11 @@ fn a_parameter_named_twice_is_refused() {
 
 #[test]
 fn a_filter_is_read_decoded_and_an_absent_one_is_none() {
-    let query = parse("?action=contract.pushed&target=a%20b", &["action", "target", "tenant"]).unwrap();
+    let query = parse(
+        "?action=contract.pushed&target=a%20b",
+        &["action", "target", "tenant"],
+    )
+    .unwrap();
 
     assert_eq!(query.filter("action").unwrap(), Some("contract.pushed"));
     assert_eq!(query.filter("target").unwrap(), Some("a b"));
@@ -89,7 +99,10 @@ fn a_filter_is_read_decoded_and_an_absent_one_is_none() {
 fn an_empty_filter_is_refused() {
     let query = parse("?action=", &["action"]).unwrap();
 
-    assert_eq!(query.filter("action").unwrap_err(), QueryError::Empty("action"));
+    assert_eq!(
+        query.filter("action").unwrap_err(),
+        QueryError::Empty("action")
+    );
 }
 
 #[test]
@@ -107,7 +120,11 @@ fn since_is_microseconds_since_the_unix_epoch() {
 fn a_since_that_is_not_such_a_time_is_refused_with_the_rule() {
     for since in ["yesterday", "-5", "1.5", "99999999999999999999"] {
         let query = parse(&format!("?since={since}"), &["since"]).unwrap();
-        assert_eq!(query.since().unwrap_err(), QueryError::InvalidSince, "{since}");
+        assert_eq!(
+            query.since().unwrap_err(),
+            QueryError::InvalidSince,
+            "{since}"
+        );
     }
     assert_eq!(
         QueryError::InvalidSince.to_string(),

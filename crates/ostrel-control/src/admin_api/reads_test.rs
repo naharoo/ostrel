@@ -69,11 +69,11 @@ fn audit_app(
     )
 }
 
-fn empty_page() -> Result<Paged<AuditRecord>, ReadError> {
-    Ok(Paged {
+fn empty_page() -> Paged<AuditRecord> {
+    Paged {
         items: Vec::new(),
         next: None,
-    })
+    }
 }
 
 fn get(path: &str, token: Option<&str>) -> Request<Body> {
@@ -111,7 +111,7 @@ fn first(limit: u32) -> Page {
 
 #[tokio::test]
 async fn a_viewer_asking_for_the_audit_log_is_refused_and_the_refusal_is_audited() {
-    let (app, queries) = audit_app(empty_page);
+    let (app, queries) = audit_app(|| Ok(empty_page()));
     let token = viewer_token();
     let log = CapturedLog::default();
 
@@ -146,7 +146,7 @@ async fn a_viewer_asking_for_the_audit_log_is_refused_and_the_refusal_is_audited
 
 #[tokio::test]
 async fn an_operator_asking_for_the_audit_log_is_refused_naming_its_role() {
-    let (app, queries) = audit_app(empty_page);
+    let (app, queries) = audit_app(|| Ok(empty_page()));
     let token = operator_token();
 
     let answer = send(app, get("/api/v1/audit", Some(token.expose()))).await;
@@ -161,7 +161,7 @@ async fn an_operator_asking_for_the_audit_log_is_refused_naming_its_role() {
 
 #[tokio::test]
 async fn a_request_without_a_token_for_the_audit_log_is_unauthorized_and_reads_nothing() {
-    let (app, queries) = audit_app(empty_page);
+    let (app, queries) = audit_app(|| Ok(empty_page()));
 
     let answer = send(app, get("/api/v1/audit", None)).await;
 
@@ -174,19 +174,22 @@ async fn a_request_without_a_token_for_the_audit_log_is_unauthorized_and_reads_n
 async fn a_token_that_grants_no_role_is_forbidden_on_every_read() {
     let token = roleless_token();
     for path in ["/api/v1/me", "/api/v1/audit"] {
-        let (app, queries) = audit_app(empty_page);
+        let (app, queries) = audit_app(|| Ok(empty_page()));
 
         let answer = send(app, get(path, Some(token.expose()))).await;
 
         assert_eq!(answer.status, StatusCode::FORBIDDEN, "{path}");
-        assert_eq!(answer.body["detail"], "the bearer token grants no control role");
+        assert_eq!(
+            answer.body["detail"],
+            "the bearer token grants no control role"
+        );
         assert_eq!(queries.received().len(), 0);
     }
 }
 
 #[tokio::test]
 async fn a_post_to_a_read_is_a_method_not_allowed() {
-    let (app, _queries) = audit_app(empty_page);
+    let (app, _queries) = audit_app(|| Ok(empty_page()));
     let token = admin_token();
     let request = Request::builder()
         .method(Method::POST)
@@ -211,7 +214,7 @@ async fn me_names_the_subject_and_every_role_it_holds() {
             json!(["viewer", "operator", "admin"]),
         ),
     ] {
-        let (app, _queries) = audit_app(empty_page);
+        let (app, _queries) = audit_app(|| Ok(empty_page()));
 
         let answer = send(app, get("/api/v1/me", Some(token.expose()))).await;
 
@@ -223,7 +226,7 @@ async fn me_names_the_subject_and_every_role_it_holds() {
 
 #[tokio::test]
 async fn me_is_the_subject_of_the_token() {
-    let (app, _queries) = audit_app(empty_page);
+    let (app, _queries) = audit_app(|| Ok(empty_page()));
     let token = viewer_token();
 
     let answer = send(app, get("/api/v1/me", Some(token.expose()))).await;
@@ -236,19 +239,22 @@ async fn me_is_the_subject_of_the_token() {
 
 #[tokio::test]
 async fn an_audit_read_without_a_query_asks_the_first_fifty_of_everything() {
-    let (app, queries) = audit_app(empty_page);
+    let (app, queries) = audit_app(|| Ok(empty_page()));
     let token = admin_token();
 
     let answer = send(app, get("/api/v1/audit", Some(token.expose()))).await;
 
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(answer.body, json!({"items": []}));
-    assert_eq!(queries.received(), vec![(AuditFilter::default(), first(50))]);
+    assert_eq!(
+        queries.received(),
+        vec![(AuditFilter::default(), first(50))]
+    );
 }
 
 #[tokio::test]
 async fn an_audit_read_passes_its_filters_its_cursor_and_its_limit_to_the_read() {
-    let (app, queries) = audit_app(empty_page);
+    let (app, queries) = audit_app(|| Ok(empty_page()));
     let token = admin_token();
 
     let answer = send(
@@ -315,9 +321,18 @@ async fn an_audit_page_is_its_items_in_camel_case_and_the_cursor_of_the_next_pag
 async fn a_malformed_query_is_a_bad_request_with_the_exact_problem_and_no_read() {
     let token = admin_token();
     for (query, detail) in [
-        ("limit=0", "the `limit` must be a whole number from 1 to 500"),
-        ("limit=501", "the `limit` must be a whole number from 1 to 500"),
-        ("limit=many", "the `limit` must be a whole number from 1 to 500"),
+        (
+            "limit=0",
+            "the `limit` must be a whole number from 1 to 500",
+        ),
+        (
+            "limit=501",
+            "the `limit` must be a whole number from 1 to 500",
+        ),
+        (
+            "limit=many",
+            "the `limit` must be a whole number from 1 to 500",
+        ),
         ("cursor=", "the query's `cursor` is empty"),
         ("action=", "the query's `action` is empty"),
         (
@@ -327,7 +342,7 @@ async fn a_malformed_query_is_a_bad_request_with_the_exact_problem_and_no_read()
         ("op=a.b", "the query has an unknown parameter `op`"),
         ("action=a&action=b", "the query names `action` twice"),
     ] {
-        let (app, queries) = audit_app(empty_page);
+        let (app, queries) = audit_app(|| Ok(empty_page()));
 
         let answer = send(
             app,
@@ -348,7 +363,11 @@ async fn a_malformed_query_is_a_bad_request_with_the_exact_problem_and_no_read()
 
 #[tokio::test]
 async fn a_cursor_the_read_refuses_is_a_bad_request_with_the_reads_reason() {
-    let (app, _queries) = audit_app(|| Err(ReadError::Invalid("the cursor is not one this listing issued".to_owned())));
+    let (app, _queries) = audit_app(|| {
+        Err(ReadError::Invalid(
+            "the cursor is not one this listing issued".to_owned(),
+        ))
+    });
     let token = admin_token();
 
     let answer = send(app, get("/api/v1/audit?cursor=zzz", Some(token.expose()))).await;
@@ -404,7 +423,7 @@ fn open_app() -> Router {
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     router(AdminApiState {
-        auth: Arc::new(ostrel_auth::control::ControlAuth::open_to_anyone()),
+        auth: Arc::new(ControlAuth::open_to_anyone()),
         check,
         push,
         now: Arc::new(now),
@@ -412,7 +431,7 @@ fn open_app() -> Router {
             Ts::try_from(1_800_000_000_000_000).unwrap()
         }))),
         reads: AdminReads {
-            audit: scripted_read(empty_page).0,
+            audit: scripted_read(|| Ok(empty_page())).0,
             calls: unreachable_read(),
         },
     })

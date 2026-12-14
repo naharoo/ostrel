@@ -447,7 +447,11 @@ pub async fn f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and
         "a listing since a time includes the calls admitted at that time and nothing before"
     );
     assert_eq!(
-        ids(&listing(since(later(second_at, Duration::from_micros(1)), None)).await?.items),
+        ids(
+            &listing(since(later(second_at, Duration::from_micros(1)), None))
+                .await?
+                .items
+        ),
         vec![third.call_id],
         "one microsecond later leaves out the call admitted at that time"
     );
@@ -457,17 +461,16 @@ pub async fn f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and
         "since narrows with the other fields of the filter"
     );
     assert_eq!(
-        ids(&listing(since(later(second_at, Duration::from_secs(60)), None)).await?.items),
+        ids(
+            &listing(since(later(second_at, Duration::from_secs(60)), None))
+                .await?
+                .items
+        ),
         Vec::<CallId>::new(),
         "a time after every admission lists nothing"
     );
     assert_eq!(
-        all_pages(
-            backend,
-            &since(second_at, None),
-            1
-        )
-        .await?,
+        all_pages(backend, &since(second_at, None), 1).await?,
         by_call_id(vec![second.call_id, third.call_id]),
         "pages of one call list the calls since a time once each"
     );

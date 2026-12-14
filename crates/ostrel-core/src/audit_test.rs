@@ -227,10 +227,7 @@ fn first_page() -> Page {
 async fn a_log_that_stores_nothing_has_nothing_to_list() {
     let fixture = fixture(false);
 
-    let listed = fixture
-        .log
-        .list(AuditFilter::default(), first_page())
-        .await;
+    let listed = fixture.log.list(AuditFilter::default(), first_page()).await;
 
     assert!(
         matches!(listed, Err(AuditListError::NotStored)),
@@ -242,10 +239,7 @@ async fn a_log_that_stores_nothing_has_nothing_to_list() {
 async fn a_listing_the_backend_cannot_answer_is_the_backends_failure() {
     let fixture = fixture(true);
 
-    let listed = fixture
-        .log
-        .list(AuditFilter::default(), first_page())
-        .await;
+    let listed = fixture.log.list(AuditFilter::default(), first_page()).await;
 
     assert!(
         matches!(

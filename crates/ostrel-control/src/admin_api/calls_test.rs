@@ -72,10 +72,9 @@ async fn get(app: Router, path: &str) -> (StatusCode, Value) {
         .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
         .body(Body::empty())
         .unwrap();
-    request.extensions_mut().insert(ConnectInfo(std::net::SocketAddr::from((
-        [10, 0, 0, 1],
-        40_000,
-    ))));
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 40_000))));
     let response = app.oneshot(request).await.unwrap();
     let status = response.status();
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -91,16 +90,16 @@ fn first(limit: u32) -> Page {
     }
 }
 
-fn nothing() -> Result<Paged<CallSummary>, ReadError> {
-    Ok(Paged {
+fn nothing() -> Paged<CallSummary> {
+    Paged {
         items: Vec::new(),
         next: None,
-    })
+    }
 }
 
 #[tokio::test]
 async fn a_calls_read_without_a_query_asks_the_first_fifty_calls_of_every_kind() {
-    let (app, queries) = app(nothing);
+    let (app, queries) = app(|| Ok(nothing()));
 
     let (status, body) = get(app, "/api/v1/calls").await;
 
@@ -111,7 +110,7 @@ async fn a_calls_read_without_a_query_asks_the_first_fifty_calls_of_every_kind()
 
 #[tokio::test]
 async fn an_operator_reads_calls_too_because_each_role_holds_those_below_it() {
-    let (app, queries) = app(nothing);
+    let (app, queries) = app(|| Ok(nothing()));
     let token = operator_token();
     let mut request = Request::builder()
         .method(Method::GET)
@@ -119,10 +118,9 @@ async fn an_operator_reads_calls_too_because_each_role_holds_those_below_it() {
         .header(AUTHORIZATION, format!("Bearer {}", token.expose()))
         .body(Body::empty())
         .unwrap();
-    request.extensions_mut().insert(ConnectInfo(std::net::SocketAddr::from((
-        [10, 0, 0, 1],
-        40_000,
-    ))));
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 1], 40_000))));
 
     let response = app.oneshot(request).await.unwrap();
 
@@ -132,7 +130,7 @@ async fn an_operator_reads_calls_too_because_each_role_holds_those_below_it() {
 
 #[tokio::test]
 async fn every_filter_cursor_and_limit_reaches_the_read() {
-    let (app, queries) = app(nothing);
+    let (app, queries) = app(|| Ok(nothing()));
 
     let (status, _body) = get(
         app,
@@ -173,7 +171,7 @@ async fn a_state_is_named_as_the_wire_names_it_and_non_terminal_means_every_call
         ("COMPLETED", StateFilter::Is(CallState::Completed)),
         ("NON_TERMINAL", StateFilter::NonTerminal),
     ] {
-        let (app, queries) = app(nothing);
+        let (app, queries) = app(|| Ok(nothing()));
 
         let (status, _body) = get(app, &format!("/api/v1/calls?state={name}")).await;
 
@@ -208,7 +206,7 @@ async fn a_state_or_op_that_is_not_one_is_refused_with_the_rule_and_nothing_is_r
         ("op=a.b.v1.C/D&op=a.b.v1.C/E", "the query names `op` twice".to_owned()),
         ("page=2", "the query has an unknown parameter `page`".to_owned()),
     ] {
-        let (app, queries) = app(nothing);
+        let (app, queries) = app(|| Ok(nothing()));
 
         let (status, body) = get(app, &format!("/api/v1/calls?{query}")).await;
 
@@ -255,7 +253,7 @@ async fn a_completed_call_shows_its_outcome_without_the_payload_of_an_error() {
         executed: Executed::Yes.into(),
         app_error: Some(AppError {
             r#type: "acme.orders.v1.OutOfStock".to_owned(),
-            payload: SECRET.to_vec().into(),
+            payload: SECRET.to_vec(),
             retryable: true,
             message: "item 4111111111111111 is out of stock".to_owned(),
         }),
@@ -338,7 +336,11 @@ async fn a_rejection_names_its_reason_and_an_outcome_without_one_names_none() {
 
 #[tokio::test]
 async fn a_cursor_the_backend_refuses_is_a_bad_request() {
-    let (app, _queries) = app(|| Err(ReadError::Invalid("the cursor was not issued by this listing".to_owned())));
+    let (app, _queries) = app(|| {
+        Err(ReadError::Invalid(
+            "the cursor was not issued by this listing".to_owned(),
+        ))
+    });
 
     let (status, body) = get(app, &format!("/api/v1/calls?cursor={CALL}")).await;
 
