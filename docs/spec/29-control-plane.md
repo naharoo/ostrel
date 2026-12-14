@@ -33,6 +33,16 @@ Base path `/api/v1`. Cursor pagination (`?cursor=…&limit=…`, limit ≤ 500, 
 | `GET /config` | admin | effective config, secrets redacted, config hash |
 | `GET /audit?action=&since=` | admin | audit events |
 
+### 29.1.1 Answers and queries of the reads built so far `[SD]`
+
+The spec gives no JSON shapes; these are chosen once and kept ([ADR 0366](../adr/0366-admin-api-answers-are-camel-case-lists-are-items-and-next.md)). Members are camelCase; a list is `{"items": [...], "next": "<cursor>"}` with `next` absent on the last page; a time is microseconds since the Unix epoch in a member ending `UnixUs`. A query takes the parameters of its route and `cursor` and `limit` ([ADR 0365](../adr/0365-the-admin-api-pages-with-limit-and-cursor-and-takes-since-as-microseconds.md)): an unknown, repeated or empty parameter and a `limit` outside 1 to 500 are each a 400 problem naming it. A route needs its role and every role above it ([ADR 0363](../adr/0363-every-route-of-the-admin-api-declares-its-role-through-one-gate.md)); a refusal is a 403 and is audited as `control.denied`. A control port that asks no token, as `ostrel dev` has, answers every request as the admin `dev` ([ADR 0364](../adr/0364-a-control-port-that-asks-no-token-admits-a-request-without-one-as-an-admin.md)).
+
+| Route | Answer |
+|---|---|
+| `GET /me` | `{"subject", "role", "roles"}`, `roles` being every role held, the least privileged first |
+| `GET /audit?action=&since=` | items `{"id", "atUnixUs", "actor": {"surface", "subject", "clientId", "ip"}, "action", "target", "details": {name: text}, "outcome", "traceId"}`, newest first; a node that keeps no audit records in the Backend answers 503 |
+| `GET /calls?op=&state=&tenant=&client_id=&since=` | items `{"callId", "op", "state", "tenant", "scope", "clientId", "admittedAtUnixUs", "deadlineUnixUs", "outcome"?}` by call id; `state` is `ADMITTED`, `WAITING`, `QUEUED`, `RUNNING`, `BACKOFF`, `COMPLETED` or `NON_TERMINAL`; an `outcome` is `{"code", "executed"?, "rejectReason"?, "appError"?: {"type", "retryable"}, "detail"?, "detailCode"?, "attempts"}` and never a payload or the text of an error a Responder reported ([ADR 0367](../adr/0367-what-leaves-a-call-is-decided-by-one-allow-list-and-never-holds-a-payload-or-a-token.md)) |
+
 ## 29.2 UI
 
 - Server-rendered with `askama` templates and `htmx` (embedded asset), served at `/ui/` on the control port. No SPA, no external assets, no Node build step. Live views refresh via htmx polling (2 s) [SD].

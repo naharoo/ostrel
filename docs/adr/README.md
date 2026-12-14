@@ -374,3 +374,10 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0360](0360-an-authorization-header-that-carries-no-bearer-token-is-audited-as-a-control-denial.md) | An `Authorization` header that carries no bearer token is audited as a control denial | Accepted |
 | [0361](0361-the-node-runs-the-audit-and-streams-sweeps-and-leaves-the-revisions-sweep-to-its-own-stage.md) | The node runs the Audit and Streams sweeps and leaves the Revisions sweep to its own stage | Accepted |
 | [0362](0362-the-audit-stream-follows-the-time-of-its-events-and-never-goes-back.md) | The Redis audit stream follows the time of its events and never goes back | Accepted |
+| [0363](0363-every-route-of-the-admin-api-declares-its-role-through-one-gate.md) | Every route of the Admin API declares its role through one gate | Accepted |
+| [0364](0364-a-control-port-that-asks-no-token-admits-a-request-without-one-as-an-admin.md) | A control port that asks no token admits a request without one as an admin | Accepted |
+| [0365](0365-the-admin-api-pages-with-limit-and-cursor-and-takes-since-as-microseconds.md) | The Admin API pages with `limit` and `cursor` and takes `since` as microseconds | Accepted |
+| [0366](0366-admin-api-answers-are-camel-case-lists-are-items-and-next.md) | Admin API answers are camelCase, and a list is `items` and `next` | Accepted |
+| [0367](0367-what-leaves-a-call-is-decided-by-one-allow-list-and-never-holds-a-payload-or-a-token.md) | What leaves a call is decided by one allow-list and never holds a payload or a token | Accepted |
+| [0368](0368-the-admin-api-reads-through-closures-the-node-binds-and-reports-three-kinds-of-failure.md) | The Admin API reads through closures the node binds and reports three kinds of failure | Accepted |
+| [0369](0369-a-calls-filter-names-a-time-to-list-since.md) | A calls filter names a time to list since | Accepted |
