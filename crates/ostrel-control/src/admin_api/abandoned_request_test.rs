@@ -107,7 +107,7 @@ async fn a_bulk_cancel_made_after_its_request_was_dropped_is_recorded_with_its_c
         audited.contains("action=call.bulk_cancelled target=calls outcome=accepted"),
         "{audited}"
     );
-    assert!(audited.contains("cancelled=3"), "{audited}");
+    assert!(audited.contains("count=3"), "{audited}");
 }
 
 #[tokio::test]

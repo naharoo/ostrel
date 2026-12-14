@@ -125,28 +125,28 @@ pub(super) fn record_call_cancel_refused(
     );
 }
 
-/// Records the bulk cancel an operator made: the filter it named, how many calls it cancelled and, when the
-/// Backend stopped it, why.
-pub(super) fn record_bulk_cancelled(
-    log: &AuditLog,
-    actor: &Actor,
-    filter: &str,
-    cancelled: u64,
-    stopped_by: Option<&WriteError>,
-    reason: &str,
-) {
+/// Records the bulk cancel an operator made: the filter it named, how many calls it cancelled, whether it
+/// stopped at its cap and, when it was stopped, why. A bulk that was stopped before it cancelled anything is
+/// `denied`, unless the stop leaves it unconfirmed.
+pub(super) fn record_bulk_cancelled(log: &AuditLog, actor: &Actor, done: &BulkDone<'_>) {
     let mut details = vec![
-        ("filter", filter.to_owned()),
-        ("cancelled", cancelled.to_string()),
+        ("filter", done.filter.to_owned()),
+        ("count", done.cancelled.to_string()),
     ];
-    if let Some(stopped_by) = stopped_by {
+    if done.more {
+        details.push(("more", "true".to_owned()));
+    }
+    if let Some(stopped_by) = done.stopped_by {
         details.push(("partial", stopped_by.to_string()));
     }
-    let outcome = match stopped_by {
+    details.push(("reason", done.reason.to_owned()));
+    let outcome = match done.stopped_by {
         Some(WriteError::Unconfirmed(_)) => AuditOutcome::Unconfirmed,
+        Some(WriteError::Unavailable(_) | WriteError::Internal(_)) if done.cancelled == 0 => {
+            AuditOutcome::Denied
+        }
         Some(WriteError::Unavailable(_) | WriteError::Internal(_)) | None => AuditOutcome::Accepted,
     };
-    details.push(("reason", reason.to_owned()));
     record_named(
         log,
         AuditAction::CallsBulkCancelled,
@@ -155,6 +155,15 @@ pub(super) fn record_bulk_cancelled(
         BULK_TARGET,
         details,
     );
+}
+
+/// What a bulk cancel did, as its record keeps it.
+pub(super) struct BulkDone<'a> {
+    pub filter: &'a str,
+    pub cancelled: u64,
+    pub more: bool,
+    pub stopped_by: Option<&'a WriteError>,
+    pub reason: &'a str,
 }
 
 /// Records a bulk cancel that was refused or cancelled nothing before it failed.

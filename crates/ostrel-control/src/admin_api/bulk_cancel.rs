@@ -10,12 +10,14 @@ use axum::extract::Request;
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
+use ostrel_core::audit::AuditLog;
 use ostrel_core::call_listing::CallFilter;
 use ostrel_core::operator_cancel::CancelReason;
 use ostrel_proto::identifiers::OpId;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+use super::audit::{Actor, BulkDone};
 use super::calls::state_filter;
 use super::response::{self, ProblemResponse};
 use super::writes::{BulkCancelled, BulkProgress, WriteError};
@@ -28,6 +30,45 @@ const NAMES_NOTHING: &str =
 #[derive(Serialize)]
 struct CancelledBody {
     cancelled: u64,
+    more: bool,
+}
+
+/// What leaves a bulk's record when the task that runs it ends without an answer: a panic of the write, or a
+/// runtime that stops. The record says how far the bulk got and that nobody knows whether the last cancel was
+/// made.
+struct BulkGuard {
+    audit: Arc<AuditLog>,
+    actor: Actor,
+    filter: String,
+    reason: String,
+    progress: BulkProgress,
+    armed: bool,
+}
+
+impl BulkGuard {
+    fn finish(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BulkGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            audit::record_bulk_cancelled(
+                &self.audit,
+                &self.actor,
+                &BulkDone {
+                    filter: &self.filter,
+                    cancelled: self.progress.cancelled(),
+                    more: false,
+                    stopped_by: Some(&WriteError::Unconfirmed(
+                        "the bulk did not finish".to_owned(),
+                    )),
+                    reason: &self.reason,
+                },
+            );
+        }
+    }
 }
 
 /// A problem that says how far the bulk got before it failed.
@@ -44,6 +85,13 @@ struct Command {
     filter: CallFilter,
     named: String,
     reason: CancelReason,
+}
+
+/// A filter value as the record keeps it: the characters that separate members are escaped.
+fn escaped(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace(',', "\\,")
+        .replace('=', "\\=")
 }
 
 fn command(object: &Map<String, Value>) -> Result<Command, String> {
@@ -66,7 +114,7 @@ fn command(object: &Map<String, Value>) -> Result<Command, String> {
         .into_iter()
         .filter_map(|member| {
             let text = object.get(member)?.as_str()?;
-            Some(format!("{member}={text}"))
+            Some(format!("{member}={}", escaped(text)))
         })
         .collect::<Vec<_>>()
         .join(",");
@@ -133,12 +181,20 @@ pub(super) async fn bulk_cancel(
         filter,
         caller.actor.subject.clone(),
         reason.clone(),
-        progress,
+        progress.clone(),
     );
     state
         .writes
         .tasks
         .run(async move {
+            let mut guard = BulkGuard {
+                audit: Arc::clone(&audit),
+                actor: actor.clone(),
+                filter: named.clone(),
+                reason: reason.as_str().to_owned(),
+                progress: progress.clone(),
+                armed: true,
+            };
             let done = write
                 .make(command)
                 .await
@@ -147,38 +203,25 @@ pub(super) async fn bulk_cancel(
                     more: false,
                     failure: Some(error),
                 });
+            guard.finish();
+            audit::record_bulk_cancelled(
+                &audit,
+                &actor,
+                &BulkDone {
+                    filter: &named,
+                    cancelled: done.cancelled,
+                    more: done.more,
+                    stopped_by: done.failure.as_ref(),
+                    reason: reason.as_str(),
+                },
+            );
             match done.failure {
-                None => {
-                    audit::record_bulk_cancelled(
-                        &audit,
-                        &actor,
-                        &named,
-                        done.cancelled,
-                        None,
-                        reason.as_str(),
-                    );
-                    Json(CancelledBody {
-                        cancelled: done.cancelled,
-                    })
-                    .into_response()
-                }
-                Some(error)
-                    if done.cancelled == 0 && !matches!(error, WriteError::Unconfirmed(_)) =>
-                {
-                    audit::record_bulk_cancel_refused(&audit, &actor, &error.to_string());
-                    stopped(&error, 0)
-                }
-                Some(error) => {
-                    audit::record_bulk_cancelled(
-                        &audit,
-                        &actor,
-                        &named,
-                        done.cancelled,
-                        Some(&error),
-                        reason.as_str(),
-                    );
-                    stopped(&error, done.cancelled)
-                }
+                None => Json(CancelledBody {
+                    cancelled: done.cancelled,
+                    more: done.more,
+                })
+                .into_response(),
+                Some(error) => stopped(&error, done.cancelled),
             }
         })
         .await

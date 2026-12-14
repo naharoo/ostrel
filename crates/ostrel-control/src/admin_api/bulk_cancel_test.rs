@@ -340,7 +340,9 @@ async fn a_bulk_that_cancelled_nothing_before_the_backend_failed_is_not_partial(
     let audited = log.text();
     assert!(audited.contains("outcome=denied"), "{audited}");
     assert!(
-        audited.contains("detail=the cancel could not be made"),
+        audited.contains(&format!(
+            "count=0; filter=op={CREATE}; partial=the cancel could not be made; reason={REASON}"
+        )),
         "{audited}"
     );
 }
@@ -371,6 +373,11 @@ async fn a_bulk_that_stopped_at_its_cap_says_matching_calls_may_remain_in_the_an
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer, json!({"cancelled": 1000, "more": true}));
     let audited = log.text();
+    assert_eq!(
+        audited.matches("action=call.bulk_cancelled").count(),
+        1,
+        "{audited}"
+    );
     assert!(
         audited.contains(&format!(
             "details=count=1000; filter=op={CREATE}; more=true; reason={REASON}"
@@ -397,7 +404,10 @@ async fn a_filter_value_with_a_comma_or_an_equals_sign_cannot_pass_for_another_m
 
     assert_eq!(status, StatusCode::OK);
     let audited = log.text();
-    assert!(audited.contains(r"filter=tenant=acme\,op\=x;"), "{audited}");
+    assert!(
+        audited.contains(r"filter=tenant=acme\\,op\\=x;"),
+        "{audited}"
+    );
 }
 
 #[tokio::test]
