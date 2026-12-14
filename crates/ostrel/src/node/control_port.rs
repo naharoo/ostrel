@@ -303,13 +303,14 @@ fn diff_read(
 }
 
 /// What a diff that failed is reported as: the Backend's failures as every read reports them, and a revision
-/// whose ops do not read under this node's config as unavailable, without the text of what did not read.
+/// whose ops do not read under this node's config as a conflict that names the revision, without the text of
+/// what did not read.
 fn diff_failure(error: &DiffError) -> ReadError {
     match error {
         DiffError::Backend(error) => read_failure(error, "the revisions"),
-        DiffError::Unreadable { .. } => {
-            ReadError::Unavailable("a revision does not read under this node's config".to_owned())
-        }
+        DiffError::Unreadable { revision, .. } => ReadError::Conflict(format!(
+            "revision {revision} does not read under this node's config, so it cannot be compared"
+        )),
     }
 }
 
