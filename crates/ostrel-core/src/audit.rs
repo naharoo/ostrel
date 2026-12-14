@@ -1,0 +1,175 @@
+//! The audit log: one record per action that needs one, written to the log and, when asked, to the Backend.
+
+use std::sync::Arc;
+
+use ostrel_backend::types::{AuditEvent, audit_event};
+use ostrel_backend::{Backend, Clock};
+use prost_types::value::Kind;
+use prost_types::{Struct, Value};
+use tracing::{error, info};
+use uuid::Uuid;
+
+/// The log target of every audit line, and of the line that says one was not stored.
+pub const AUDIT_TARGET: &str = "ostrel::audit";
+
+/// What was done, as the name an operator filters on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditAction {
+    ContractPushed,
+    ContractPushedForced,
+    ContractOwnershipDenied,
+    ControlDenied,
+    NodeStarted,
+}
+
+impl AuditAction {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ContractPushed => "contract.pushed",
+            Self::ContractPushedForced => "contract.pushed_forced",
+            Self::ContractOwnershipDenied => "contract.ownership_denied",
+            Self::ControlDenied => "control.denied",
+            Self::NodeStarted => "node.started",
+        }
+    }
+}
+
+/// What came of the action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditOutcome {
+    Accepted,
+    Denied,
+}
+
+impl AuditOutcome {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Denied => "denied",
+        }
+    }
+}
+
+/// Who acted: the surface they came through, who they were, the client they used and where they came from.
+/// A part nothing says is empty.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditActor {
+    pub surface: String,
+    pub subject: String,
+    pub client_id: String,
+    pub ip: String,
+}
+
+/// An action to record; the log gives it the id and the time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditEntry {
+    pub action: AuditAction,
+    pub actor: AuditActor,
+    pub target: String,
+    /// Named facts about the action, in the order they are written.
+    pub details: Vec<(&'static str, String)>,
+    pub outcome: AuditOutcome,
+    /// The trace the request carried, or empty.
+    pub trace_id: String,
+}
+
+/// Writes audit records to the log and, when `audit.store_in_backend` is on, to the Backend.
+///
+/// The log line is written first and always. An append the Backend does not take is reported on the log and
+/// does not undo or refuse the action it records, which has happened by then; the line is then the only copy.
+pub struct AuditLog {
+    backend: Arc<dyn Backend>,
+    clock: Arc<dyn Clock>,
+    store_in_backend: bool,
+}
+
+impl AuditLog {
+    /// A log whose records are dated by `clock`, which is Backend time.
+    pub fn new(backend: Arc<dyn Backend>, clock: Arc<dyn Clock>, store_in_backend: bool) -> Self {
+        Self {
+            backend,
+            clock,
+            store_in_backend,
+        }
+    }
+
+    pub async fn record(&self, entry: AuditEntry) {
+        let event = event_of(entry, Uuid::now_v7().to_string(), self.clock.now().unix_micros());
+        log_line(&event);
+        if !self.store_in_backend {
+            return;
+        }
+        if let Err(source) = self.backend.append_audit(event.clone()).await {
+            error!(
+                target: AUDIT_TARGET,
+                id = %event.id,
+                action = %event.action,
+                error = %source,
+                "the audit record was not stored in the Backend; its log line is its only copy"
+            );
+        }
+    }
+}
+
+fn event_of(entry: AuditEntry, id: String, at_unix_us: i64) -> AuditEvent {
+    AuditEvent {
+        id,
+        at_unix_us,
+        actor: Some(audit_event::Actor {
+            surface: entry.actor.surface,
+            subject: entry.actor.subject,
+            client_id: entry.actor.client_id,
+            ip: entry.actor.ip,
+        }),
+        action: entry.action.name().to_owned(),
+        target: entry.target,
+        details: Some(Struct {
+            fields: entry
+                .details
+                .into_iter()
+                .map(|(name, text)| {
+                    (
+                        name.to_owned(),
+                        Value {
+                            kind: Some(Kind::StringValue(text)),
+                        },
+                    )
+                })
+                .collect(),
+        }),
+        outcome: entry.outcome.name().to_owned(),
+        trace_id: entry.trace_id,
+    }
+}
+
+fn log_line(event: &AuditEvent) {
+    let actor = event.actor.clone().unwrap_or_default();
+    let details = event
+        .details
+        .iter()
+        .flat_map(|details| details.fields.iter())
+        .map(|(name, value)| match &value.kind {
+            Some(Kind::StringValue(text)) => format!("{name}={text}"),
+            _ => name.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    info!(
+        target: AUDIT_TARGET,
+        id = %event.id,
+        ts = event.at_unix_us,
+        surface = %actor.surface,
+        subject = %actor.subject,
+        client_id = %actor.client_id,
+        ip = %actor.ip,
+        action = %event.action,
+        target = %event.target,
+        outcome = %event.outcome,
+        trace_id = %event.trace_id,
+        details = %details,
+    );
+}
+
+#[cfg(test)]
+#[path = "audit_test.rs"]
+mod audit_test;

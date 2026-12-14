@@ -644,6 +644,8 @@ struct FakeExpiryClaim {
 #[derive(Default)]
 struct FakeState {
     calls: Vec<FakeCall>,
+    /// The audit events appended, oldest first.
+    audit: Vec<AuditEvent>,
     seq: Seq,
     /// Every stored revision of each contract, oldest first, with the change sequence of its contract.
     contracts: BTreeMap<ContractPackage, (Seq, Vec<Revision>)>,
@@ -793,6 +795,11 @@ impl FakeBackend {
             calls_gate: Mutex::new(None),
             notifying: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// The audit events appended so far, oldest first.
+    pub(crate) fn appended_audit(&self) -> Vec<AuditEvent> {
+        self.state().audit.clone()
     }
 
     /// From now on the fake says it publishes notifications, so nodes subscribe to channels.
@@ -4690,8 +4697,9 @@ impl Backend for FakeBackend {
         self.refused("dek")
     }
 
-    async fn append_audit(&self, _e: AuditEvent) -> Result<()> {
-        self.refused("append_audit")
+    async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        self.state().audit.push(e);
+        Ok(())
     }
 
     async fn audit(&self, _f: AuditFilter, _page: Page) -> Result<Paged<AuditEvent>> {

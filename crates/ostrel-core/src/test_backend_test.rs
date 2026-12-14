@@ -98,7 +98,6 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, registrations(RegFilter::default(), page()));
     refuses!(backend, put_dek(WrappedDek::default()));
     refuses!(backend, dek(&DekId::generate()));
-    refuses!(backend, append_audit(AuditEvent::default()));
     refuses!(backend, audit(AuditFilter::default(), page()));
 }
 
@@ -7428,4 +7427,22 @@ async fn the_fake_refuses_to_end_a_call_that_is_not_a_stream() {
             "a stream end of a unary call is invalid"
         );
     }
+}
+
+#[tokio::test]
+async fn the_fake_keeps_the_audit_events_appended_to_it_in_order() {
+    let backend = FakeBackend::new(backend_clock());
+    let first = AuditEvent {
+        id: "a1".to_owned(),
+        ..AuditEvent::default()
+    };
+    let second = AuditEvent {
+        id: "a2".to_owned(),
+        ..AuditEvent::default()
+    };
+
+    backend.append_audit(first.clone()).await.unwrap();
+    backend.append_audit(second.clone()).await.unwrap();
+
+    assert_eq!(backend.appended_audit(), vec![first, second]);
 }
