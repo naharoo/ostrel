@@ -9,7 +9,7 @@ use ostrel_backend::types::{
     Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
     DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
     NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
+    RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
     SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
@@ -34,16 +34,25 @@ const CAPABILITIES: Capabilities = Capabilities {
 /// The Backend that keeps all state in this process.
 pub struct MemoryBackend {
     clock: Arc<dyn Clock>,
+    #[expect(dead_code, reason = "read by the audit methods that follow")]
+    retention: Retention,
     state: Mutex<State>,
 }
 
 impl MemoryBackend {
-    /// A Backend without state whose time comes from `clock`.
+    /// A Backend without state whose time comes from `clock`, keeping what [`Retention::default`] says.
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
             clock,
+            retention: Retention::default(),
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// The same Backend keeping what `retention` says.
+    #[must_use]
+    pub fn with_retention(self, retention: Retention) -> Self {
+        Self { retention, ..self }
     }
 
     /// A transition that panicked while holding the lock may have left the state half-changed, so the state is
