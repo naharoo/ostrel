@@ -2,6 +2,7 @@
 //! test did not program them, and a router that answers through [`HttpCalls`].
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,10 +10,15 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Response};
 use ostrel_core::attachments::{
-    CallLookup, CallRefused, CallState, CallWatch, CancelAnswer, Finished, InProgress, Waiting,
+    Attached, CallLookup, CallRefused, CallState, CallWatch, CancelAnswer, Finished, InProgress,
+    Polled, Waiting,
 };
 use ostrel_core::call_revision::{CallTelling, RevisionUnread};
-use ostrel_core::call_use_cases::{CallUseCases, LookUpAfterCancel, LookUpCall};
+use ostrel_core::call_use_cases::{
+    AttachToCall, CallUseCases, CancelUnruled, LookUpAfterCancel, LookUpCall,
+    PollAttachmentWithBranches,
+};
+use ostrel_core::drain::Drain;
 use ostrel_core::waits::Wait;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
@@ -25,10 +31,25 @@ use crate::test_support::{Node, access_token, listener, request, send};
 pub(crate) const MAX_SYNC_WAIT: Duration = Duration::from_secs(7);
 /// How often a read of a call resource looks again when nothing woke it.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// How often an event stream says it is alive.
+pub(crate) const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(11);
 
 struct Sleeper {
     after: Duration,
     wake: Option<oneshot::Sender<()>>,
+}
+
+/// Counts the sleeps that were dropped before they ended, which is how a test sees that what slept was ended.
+struct DroppedMark {
+    dropped: Arc<AtomicUsize>,
+    announce: Arc<Notify>,
+}
+
+impl Drop for DroppedMark {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::SeqCst);
+        self.announce.notify_one();
+    }
 }
 
 /// Waits that end when the test says so, and that say what they were asked for.
@@ -36,6 +57,8 @@ struct Sleeper {
 pub(crate) struct Gate {
     sleepers: Arc<Mutex<Vec<Sleeper>>>,
     registered: Arc<Notify>,
+    dropped: Arc<AtomicUsize>,
+    announce_drop: Arc<Notify>,
 }
 
 impl Gate {
@@ -48,7 +71,12 @@ impl Gate {
                 wake: Some(wake),
             });
             gate.registered.notify_one();
+            let mark = DroppedMark {
+                dropped: Arc::clone(&gate.dropped),
+                announce: Arc::clone(&gate.announce_drop),
+            };
             Box::pin(async move {
+                let _mark = mark;
                 drop(woken.await);
             })
         })
@@ -62,6 +90,17 @@ impl Gate {
                 return;
             }
             registered.await;
+        }
+    }
+
+    /// Resolves once `count` sleeps were dropped: what slept was ended without the sleep running out.
+    pub(crate) async fn dropped(&self, count: usize) {
+        loop {
+            let announced = self.announce_drop.notified();
+            if self.dropped.load(Ordering::SeqCst) >= count {
+                return;
+            }
+            announced.await;
         }
     }
 
@@ -210,11 +249,15 @@ pub(crate) struct Rig {
     pub(crate) router: Router,
     pub(crate) poll: Gate,
     pub(crate) hold: Gate,
+    pub(crate) keepalive: Gate,
+    pub(crate) drain: Drain,
 }
 
 pub(crate) fn rig(node: &Node, calls: CallUseCases, telling: ReadTelling) -> Rig {
     let poll = Gate::default();
     let hold = Gate::default();
+    let keepalive = Gate::default();
+    let drain = Drain::new();
     let answers = HttpCalls::new(
         calls,
         listener(true),
@@ -222,14 +265,23 @@ pub(crate) fn rig(node: &Node, calls: CallUseCases, telling: ReadTelling) -> Rig
         HttpWaits {
             poll: poll.wait(),
             hold: hold.wait(),
+            keepalive: keepalive.wait(),
         },
         HttpCallsSettings {
             max_sync_wait: MAX_SYNC_WAIT,
             poll_interval: POLL_INTERVAL,
+            sse_keepalive_interval: SSE_KEEPALIVE_INTERVAL,
         },
+        drain.signal(),
     );
     let router = node.router_answering(Arc::new(answers), true, false);
-    Rig { router, poll, hold }
+    Rig {
+        router,
+        poll,
+        hold,
+        keepalive,
+        drain,
+    }
 }
 
 impl Rig {
@@ -344,4 +396,49 @@ fn next_answer<T: Clone, E>(answers: &mut VecDeque<Result<T, E>>) -> Result<T, E
         Ok(only) => Ok(only.clone()),
         Err(_) => unreachable!("a refusal is answered once"),
     }
+}
+
+/// What each attach answers in turn, and the last answer again after that. It logs the caller, the call and the
+/// listener it was asked for.
+pub(crate) fn attaching(answers: Vec<Result<Attached, CallRefused>>, log: &Log) -> AttachToCall {
+    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    let log = log.clone();
+    Arc::new(move |party, call_id, timeout, expected_op, listener| {
+        log.add(&format!(
+            "attach {} {call_id} {} {timeout:?} {expected_op:?}",
+            party.client.id, listener.name
+        ));
+        let answers = Arc::clone(&answers);
+        Box::pin(async move { next_answer(&mut answers.lock().unwrap()) })
+    })
+}
+
+/// A read with branches that answers each read in turn and the last answer again after that.
+pub(crate) fn polling_branches(
+    answers: Vec<Result<Polled, CallRefused>>,
+    log: &Log,
+) -> PollAttachmentWithBranches {
+    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    let log = log.clone();
+    Arc::new(move |attachment, given| {
+        log.add(&format!(
+            "poll branches {} given {}",
+            attachment.call_id(),
+            given.len()
+        ));
+        let answers = Arc::clone(&answers);
+        Box::pin(async move { next_answer(&mut answers.lock().unwrap()) })
+    })
+}
+
+/// A cancel of a call whose caller left, which logs what it was asked.
+pub(crate) fn cancelling_unruled(log: &Log) -> CancelUnruled {
+    let log = log.clone();
+    Arc::new(move |call_id, client, reason| {
+        log.add(&format!(
+            "cancel unruled {call_id} {client} {}",
+            reason.as_str()
+        ));
+        Box::pin(async move { Ok(ostrel_core::cancellation::CancelResult::NotFound) })
+    })
 }

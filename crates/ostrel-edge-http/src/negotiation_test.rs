@@ -230,3 +230,49 @@ fn a_quality_is_zero_or_one_with_at_most_three_decimals() {
         );
     }
 }
+
+fn headers_accepting(values: &[&str]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for value in values {
+        headers.append(
+            axum::http::header::ACCEPT,
+            value.parse().expect("a header value"),
+        );
+    }
+    headers
+}
+
+#[test]
+fn a_call_is_followed_as_events_where_accept_is_missing_a_wildcard_or_the_event_stream_itself() {
+    for accepted in [
+        &[][..],
+        &["*/*"],
+        &["text/*"],
+        &["text/event-stream"],
+        &["application/json, text/event-stream;q=0.1"],
+        &["application/json", "text/event-stream"],
+    ] {
+        assert!(
+            accepts_event_stream(&headers_accepting(accepted)),
+            "{accepted:?}"
+        );
+    }
+}
+
+#[test]
+fn a_call_is_not_followed_as_events_where_accept_names_other_media_types_or_refuses_the_event_stream()
+ {
+    for refused in [
+        &["application/json"][..],
+        &["application/x-protobuf"],
+        &["application/*"],
+        &["text/event-stream;q=0"],
+        &["text/event-stream;q=0, application/json"],
+        &["text/plain"],
+    ] {
+        assert!(
+            !accepts_event_stream(&headers_accepting(refused)),
+            "{refused:?}"
+        );
+    }
+}
