@@ -1,0 +1,343 @@
+use super::*;
+
+use std::ffi::OsString;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+const SERVER: &str = "https://ostrel.acme.com";
+const OTHER: &str = "http://127.0.0.1:7600";
+
+fn credential(access: &str, expires: i64, refresh: Option<&str>) -> Credential {
+    Credential {
+        access: Token::new(access.to_owned()),
+        expires_at_unix: expires,
+        refresh: refresh.map(|text| RefreshToken::new(text.to_owned())),
+    }
+}
+
+fn store_in(directory: &Path) -> CredentialStore {
+    CredentialStore::at(directory.join("ostrel").join("credentials.json"))
+}
+
+fn mode_of(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+fn environment(pairs: &[(&'static str, &Path)]) -> impl Fn(&str) -> Option<OsString> {
+    let pairs: Vec<(&'static str, OsString)> = pairs
+        .iter()
+        .map(|(name, value)| (*name, value.as_os_str().to_owned()))
+        .collect();
+    move |name| {
+        pairs
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+            .map(|(_, value)| value.clone())
+    }
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn the_file_lives_under_xdg_config_home_when_it_is_set() {
+    let env = environment(&[
+        ("XDG_CONFIG_HOME", Path::new("/xdg")),
+        ("HOME", Path::new("/home/me")),
+    ]);
+
+    let store = CredentialStore::in_environment(&env).unwrap();
+
+    assert_eq!(store.path(), Path::new("/xdg/ostrel/credentials.json"));
+}
+
+#[test]
+fn the_file_lives_under_dot_config_of_the_home_otherwise() {
+    let env = environment(&[("HOME", Path::new("/home/me"))]);
+
+    let store = CredentialStore::in_environment(&env).unwrap();
+
+    assert_eq!(
+        store.path(),
+        Path::new("/home/me/.config/ostrel/credentials.json")
+    );
+}
+
+#[test]
+fn an_empty_xdg_config_home_counts_as_unset() {
+    let env = environment(&[
+        ("XDG_CONFIG_HOME", Path::new("")),
+        ("HOME", Path::new("/home/me")),
+    ]);
+
+    let store = CredentialStore::in_environment(&env).unwrap();
+
+    assert_eq!(
+        store.path(),
+        Path::new("/home/me/.config/ostrel/credentials.json")
+    );
+}
+
+#[test]
+fn with_neither_variable_there_is_no_place_for_the_file() {
+    let refusal = CredentialStore::in_environment(&|_| None).unwrap_err();
+
+    assert_eq!(
+        refusal.to_string(),
+        "no place for the credentials: set `XDG_CONFIG_HOME` or `HOME`"
+    );
+}
+
+#[test]
+fn a_server_never_logged_in_to_has_no_credential() {
+    let directory = tempfile::tempdir().unwrap();
+
+    assert!(store_in(directory.path()).find(SERVER).unwrap().is_none());
+}
+
+#[test]
+fn a_credential_is_written_as_the_document_the_format_names() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+
+    store
+        .put(SERVER, &credential("access-1", 1_800_000_000, Some("refresh-1")))
+        .unwrap();
+
+    assert_eq!(
+        read_json(store.path()),
+        json!({"servers": {SERVER: {
+            "accessToken": "access-1",
+            "expiresAtUnix": 1_800_000_000,
+            "refreshToken": "refresh-1",
+        }}})
+    );
+}
+
+#[test]
+fn a_credential_without_a_refresh_token_writes_none() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+
+    store.put(SERVER, &credential("access-1", 5, None)).unwrap();
+
+    assert_eq!(
+        read_json(store.path()),
+        json!({"servers": {SERVER: {"accessToken": "access-1", "expiresAtUnix": 5}}})
+    );
+}
+
+#[test]
+fn the_file_is_private_to_its_owner_in_a_directory_that_is_too() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+
+    store.put(SERVER, &credential("a", 1, Some("r"))).unwrap();
+
+    assert_eq!(mode_of(store.path()), 0o600);
+    assert_eq!(mode_of(store.path().parent().unwrap()), 0o700);
+}
+
+#[test]
+fn a_rewrite_keeps_the_file_private_and_leaves_no_other_file_behind() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("a", 1, None)).unwrap();
+
+    store.put(SERVER, &credential("b", 2, None)).unwrap();
+
+    assert_eq!(mode_of(store.path()), 0o600);
+    let names: Vec<PathBuf> = std::fs::read_dir(store.path().parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(names, vec![store.path().to_path_buf()]);
+}
+
+#[test]
+fn two_servers_live_in_one_file_and_are_found_apart() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+
+    store.put(SERVER, &credential("one", 10, Some("r1"))).unwrap();
+    store.put(OTHER, &credential("two", 20, None)).unwrap();
+
+    let first = store.find(SERVER).unwrap().unwrap();
+    let second = store.find(OTHER).unwrap().unwrap();
+    assert_eq!(
+        (first.access.bearer(), first.expires_at_unix, first.refresh.as_ref().map(RefreshToken::secret)),
+        ("one", 10, Some("r1"))
+    );
+    assert_eq!(
+        (second.access.bearer(), second.expires_at_unix, second.refresh.map(|r| r.secret().to_owned())),
+        ("two", 20, None)
+    );
+}
+
+#[test]
+fn a_second_login_to_a_server_replaces_its_entry_and_leaves_the_other() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("old", 10, Some("old-r"))).unwrap();
+    store.put(OTHER, &credential("kept", 20, None)).unwrap();
+
+    store.put(SERVER, &credential("new", 30, None)).unwrap();
+
+    assert_eq!(
+        read_json(store.path()),
+        json!({"servers": {
+            SERVER: {"accessToken": "new", "expiresAtUnix": 30},
+            OTHER: {"accessToken": "kept", "expiresAtUnix": 20},
+        }})
+    );
+}
+
+#[test]
+fn a_file_others_can_read_is_refused_when_read() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("a", 1, None)).unwrap();
+    std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let refusal = store.find(SERVER).unwrap_err();
+
+    let path = store.path().display();
+    assert_eq!(
+        refusal.to_string(),
+        format!("the credentials file `{path}` is accessible to others (mode 0644): run `chmod 600 {path}`")
+    );
+}
+
+#[test]
+fn a_file_the_group_can_write_is_refused_too() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("a", 1, None)).unwrap();
+    std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o620)).unwrap();
+
+    let refusal = store.find(SERVER).unwrap_err();
+
+    assert!(matches!(refusal, CredentialError::TooWide { mode: 0o620, .. }));
+}
+
+#[test]
+fn a_file_others_can_read_is_not_written_over() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("a", 1, None)).unwrap();
+    std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let before = std::fs::read(store.path()).unwrap();
+
+    let refusal = store.put(OTHER, &credential("b", 2, None)).unwrap_err();
+
+    assert!(matches!(refusal, CredentialError::TooWide { mode: 0o644, .. }));
+    assert_eq!(std::fs::read(store.path()).unwrap(), before);
+}
+
+#[test]
+fn a_file_that_is_not_the_format_is_refused_without_quoting_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("a", 1, None)).unwrap();
+    std::fs::write(store.path(), "{\"servers\": {\"s\": {\"accessToken\": \"planted-secret\", \"expiresAtUnix\": \"soon\"}}}").unwrap();
+
+    let refusal = store.find(SERVER).unwrap_err();
+
+    let path = store.path().display();
+    let text = refusal.to_string();
+    assert_eq!(
+        text,
+        format!("the credentials file `{path}` is not in the format `ostrel ctl login` writes (line 1, column 96): remove it and log in again")
+    );
+    assert!(!text.contains("planted-secret"));
+}
+
+#[test]
+fn forgetting_a_server_keeps_the_others() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("one", 10, None)).unwrap();
+    store.put(OTHER, &credential("two", 20, None)).unwrap();
+
+    store.forget(SERVER).unwrap();
+
+    assert!(store.find(SERVER).unwrap().is_none());
+    assert_eq!(store.find(OTHER).unwrap().unwrap().access.bearer(), "two");
+    assert_eq!(mode_of(store.path()), 0o600);
+}
+
+#[test]
+fn forgetting_the_last_server_removes_the_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("one", 10, None)).unwrap();
+
+    store.forget(SERVER).unwrap();
+
+    assert!(!store.path().exists());
+}
+
+#[test]
+fn forgetting_a_server_with_no_entry_changes_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(OTHER, &credential("two", 20, None)).unwrap();
+    let before = std::fs::read(store.path()).unwrap();
+
+    store.forget(SERVER).unwrap();
+
+    assert_eq!(std::fs::read(store.path()).unwrap(), before);
+}
+
+#[test]
+fn forgetting_with_no_file_succeeds_and_creates_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+
+    store.forget(SERVER).unwrap();
+
+    assert!(!store.path().exists());
+    assert!(!store.path().parent().unwrap().exists());
+}
+
+#[test]
+fn forgetting_in_a_file_others_can_read_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("a", 1, None)).unwrap();
+    std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o666)).unwrap();
+
+    let refusal = store.forget(SERVER).unwrap_err();
+
+    assert!(matches!(refusal, CredentialError::TooWide { mode: 0o666, .. }));
+    assert!(store.path().exists());
+}
+
+#[test]
+fn no_debug_output_holds_a_token() {
+    let held = credential("access-secret", 1, Some("refresh-secret"));
+
+    let shown = format!("{held:?} {held:#?} {:?}", held.refresh);
+
+    assert!(!shown.contains("access-secret"));
+    assert!(!shown.contains("refresh-secret"));
+    assert_eq!(
+        format!("{:?}", RefreshToken::new("x".to_owned())),
+        "RefreshToken(<redacted>)"
+    );
+}
+
+#[test]
+fn an_expired_login_says_to_log_in_again() {
+    let refusal = CredentialError::Expired {
+        server: SERVER.to_owned(),
+    };
+
+    assert_eq!(
+        refusal.to_string(),
+        "the login to `https://ostrel.acme.com` has expired: run `ostrel ctl login`"
+    );
+}
