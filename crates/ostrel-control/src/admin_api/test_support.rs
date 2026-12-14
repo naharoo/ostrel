@@ -323,6 +323,46 @@ pub(crate) fn scripted_write<Q: Clone + Send + 'static, T: Send + 'static>(
     (write, commands)
 }
 
+/// The gate of a held write: the test learns that the write has begun, and decides when it ends.
+pub(crate) struct Hold {
+    entered: Arc<tokio::sync::Semaphore>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+impl Hold {
+    /// Completes once the write has begun.
+    pub(crate) async fn entered(&self) {
+        self.entered.acquire().await.unwrap().forget();
+    }
+
+    /// Lets the write answer.
+    pub(crate) fn release(&self) {
+        self.release.add_permits(1);
+    }
+}
+
+/// A write that answers `answer` once its `Hold` releases it, however long the request that asked for it lives.
+pub(crate) fn held_write<Q: Send + 'static, T: Send + 'static>(
+    answer: impl Fn() -> Result<T, WriteError> + Send + Sync + 'static,
+) -> (AdminWrite<Q, T>, Hold) {
+    let entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let hold = Hold {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    };
+    let write = AdminWrite::new(move |_command: Q| {
+        entered.add_permits(1);
+        let release = Arc::clone(&release);
+        let answer = answer();
+        Box::pin(async move {
+            release.acquire().await.unwrap().forget();
+            answer
+        })
+    });
+    (write, hold)
+}
+
 /// Every write of the Admin API, none of which the test using it may reach; a test replaces the ones it scripts.
 pub(crate) fn unreachable_writes() -> AdminWrites {
     AdminWrites {
