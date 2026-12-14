@@ -6,6 +6,7 @@ mod call_detail;
 mod calls;
 mod clients;
 mod config;
+mod contracts;
 mod dedup;
 mod identity;
 mod listeners;
@@ -548,3 +549,7 @@ mod nodes_test;
 #[cfg(test)]
 #[path = "registrations_test.rs"]
 mod registrations_test;
+
+#[cfg(test)]
+#[path = "contracts_test.rs"]
+mod contracts_test;

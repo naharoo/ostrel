@@ -9,9 +9,10 @@ use ostrel_auth::client::ClientSummary;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
+use ostrel_core::contract_listing::ContractView;
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 pub use ostrel_core::op_listing::OpView;
-use ostrel_proto::identifiers::{CallId, OpId};
+use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
 
 /// What a read can fail with, as the Admin API reports it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -82,4 +83,8 @@ pub struct AdminReads {
     pub clients: Read<Page, Paged<ClientSummary>>,
     /// The Dedup Record of an op, scope and idempotency key, if the Backend holds one.
     pub dedup: Read<(OpId, String, String), Option<DedupRecord>>,
+    /// The latest revision of every contract the node holds, by package.
+    pub contracts: Read<Page, Paged<ContractView>>,
+    /// The latest revision of one contract, if the node holds it.
+    pub contract: Read<ContractPackage, Option<ContractView>>,
 }
