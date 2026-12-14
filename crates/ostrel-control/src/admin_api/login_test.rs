@@ -15,7 +15,11 @@ fn configured() -> Router {
     }))
 }
 
-async fn send(app: Router, method: Method, authorization: Option<&str>) -> (StatusCode, String, Value) {
+async fn send(
+    app: Router,
+    method: Method,
+    authorization: Option<&str>,
+) -> (StatusCode, String, Value) {
     let mut request = Request::builder().method(method).uri(PATH);
     if let Some(value) = authorization {
         request = request.header(AUTHORIZATION, value);
@@ -33,7 +37,11 @@ async fn send(app: Router, method: Method, authorization: Option<&str>) -> (Stat
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    (status, content_type, serde_json::from_slice(&bytes).unwrap())
+    (
+        status,
+        content_type,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 #[tokio::test]

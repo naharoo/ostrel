@@ -52,6 +52,7 @@ use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport
 use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 
+pub use self::login::{LOGIN_PATH, LoginDiscovery, login_route};
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
 pub use self::writes::{
     AdminWrites, BulkCancelled, BulkProgress, CancelAnswer, ContractDeletion, RemovedRegistration,

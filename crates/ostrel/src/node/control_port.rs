@@ -8,10 +8,10 @@ use ostrel_auth::client::{ClientAuth, ClientSummary};
 use ostrel_auth::control::ControlAuth;
 use ostrel_backend::Backend;
 use ostrel_backend::types::Made;
-use ostrel_config::{CanonicalConfig, ListenerConfig};
+use ostrel_config::{AuthConfig, CanonicalConfig, ListenerConfig};
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, AdminWrites, BulkCancelled, BulkProgress, CancelAnswer,
-    ContractCheck, ContractDeletion, ContractPush, Read, ReadError, ReadFuture,
+    ContractCheck, ContractDeletion, ContractPush, LoginDiscovery, Read, ReadError, ReadFuture,
     RemovedRegistration, Write, WriteError, WriteFuture, WriteTasks, router,
 };
 use ostrel_core::audit::{
@@ -472,6 +472,20 @@ fn delete_contract_write(
 pub struct Recording {
     pub audit: Arc<AuditLog>,
     pub tasks: WriteTasks,
+}
+
+/// What the CLI is told to log in with: the URL of the issuer `auth.control.cli` names, and its client id.
+pub fn login_discovery(auth: &AuthConfig) -> Option<LoginDiscovery> {
+    let control = auth.control.as_ref()?;
+    let cli = control.cli.as_ref()?;
+    let issuer = control
+        .issuers
+        .iter()
+        .find(|issuer| issuer.name == cli.issuer)?;
+    Some(LoginDiscovery {
+        issuer: issuer.issuer.clone(),
+        client_id: cli.client_id.clone(),
+    })
 }
 
 /// The Admin API's routes, bound to the node's contract pipeline.

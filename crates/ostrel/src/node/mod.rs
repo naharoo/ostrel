@@ -34,7 +34,7 @@ use ostrel_config::{
     BackendKind, CanonicalConfig, CanonicalConfigError, Cidr, ClientAuthConfig, ClusterConfig,
     ListenerConfig, ListenerKind, SecretSource,
 };
-use ostrel_control::admin_api::WriteTasks;
+use ostrel_control::admin_api::{WriteTasks, login_route};
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::attachments::Attachments;
@@ -380,6 +380,7 @@ async fn starting(
             config.listeners.clone().into(),
             client.as_ref().map(|client| Arc::clone(&client.auth)),
         );
+        let admin_api = admin_api.merge(login_route(control_port::login_discovery(&config.auth)));
         let admin_api = match (&client, config.auth.client.as_ref()) {
             (Some(client), Some(client_config)) => {
                 admin_api.merge(oauth_routes(client, clock, client_config, Vec::new()))
