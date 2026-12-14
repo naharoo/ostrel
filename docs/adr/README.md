@@ -388,3 +388,6 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0374](0374-a-control-denial-of-a-request-nobody-verified-is-stored-once-per-peer-address-per-interval.md) | A control denial of a request nobody verified is stored once per peer address per interval | Accepted |
 | [0375](0375-a-value-cannot-forge-a-detail-or-a-line-of-an-audit-log-line.md) | A value cannot forge a detail or a line of an audit log line | Accepted |
 | [0376](0376-the-config-rejects-an-audit-retention-of-zero-and-no-retained-revision.md) | The config rejects an audit retention of zero and no retained revision | Accepted |
+| [0377](0377-a-call-detail-names-every-field-it-shows-and-leaves-out-what-a-caller-or-a-responder-wrote.md) | A call detail names every field it shows and leaves out what a caller or a Responder wrote | Accepted |
+| [0378](0378-an-op-shows-its-effective-policy-field-by-field-with-the-layer-that-supplied-it.md) | An op shows its effective policy field by field with the layer that supplied it | Accepted |
+| [0379](0379-a-list-the-backend-returns-whole-is-paged-by-the-key-of-its-entries.md) | A list the Backend returns whole is paged by the key of its entries | Accepted |

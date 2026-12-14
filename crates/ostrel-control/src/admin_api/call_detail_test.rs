@@ -68,7 +68,7 @@ fn failed_outcome() -> Outcome {
         executed: Executed::Yes as i32,
         app_error: Some(AppError {
             r#type: "card_declined".to_owned(),
-            payload: ERROR_PAYLOAD.to_vec().into(),
+            payload: ERROR_PAYLOAD.to_vec(),
             retryable: true,
             message: ERROR_MESSAGE.to_owned(),
         }),
@@ -139,9 +139,9 @@ fn record() -> CallRecord {
             user_subject: "ann".to_owned(),
             user_issuer: "https://login.acme.com".to_owned(),
             idempotency_key: "order-77".to_owned(),
-            request: REQUEST_PAYLOAD.to_vec().into(),
-            forward: FORWARD_BLOB.to_vec().into(),
-            metadata: METADATA_BLOB.to_vec().into(),
+            request: REQUEST_PAYLOAD.to_vec(),
+            forward: FORWARD_BLOB.to_vec(),
+            metadata: METADATA_BLOB.to_vec(),
             trace: Some(TraceContext {
                 traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
                 tracestate: TRACESTATE.to_owned(),
@@ -171,7 +171,7 @@ fn record() -> CallRecord {
             branches: vec![BranchResult {
                 group: "billing".to_owned(),
                 outcome: Some(failed_outcome()),
-                payload: BRANCH_PAYLOAD.to_vec().into(),
+                payload: BRANCH_PAYLOAD.to_vec(),
             }],
         }),
         progress: Some(Progress {
@@ -370,7 +370,7 @@ async fn an_id_that_is_not_a_call_id_is_not_found_alike_and_asks_nothing() {
     let problem: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(problem["type"], "urn:ostrel:control:not-found");
     assert_eq!(problem["detail"], "no call has this id");
-    assert!(queries.received().is_empty());
+    assert_eq!(queries.received(), Vec::<CallId>::new());
 }
 
 #[tokio::test]

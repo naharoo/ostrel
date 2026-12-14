@@ -302,7 +302,10 @@ fn the_reasons_an_op_is_invalid_are_listed_as_text_and_a_valid_op_has_none() {
             .invalid_reason_texts(),
         errors.iter().map(ToString::to_string).collect::<Vec<_>>()
     );
-    assert!(create.validity().invalid_reason_texts().is_empty());
+    assert_eq!(
+        create.validity().invalid_reason_texts(),
+        Vec::<String>::new()
+    );
 }
 
 #[test]

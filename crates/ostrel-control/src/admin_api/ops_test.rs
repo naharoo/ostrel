@@ -249,5 +249,5 @@ async fn an_op_nobody_holds_and_an_id_that_is_no_op_id_are_each_not_found() {
     let (status, body) = get(app, "/api/v1/ops/not-an-op").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["detail"], "no op has this id");
-    assert!(queries.received().is_empty());
+    assert_eq!(queries.received(), Vec::<OpId>::new());
 }

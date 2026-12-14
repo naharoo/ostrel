@@ -12,8 +12,8 @@ use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::call_listing::{Cursor, Page};
 use ostrel_proto::identifiers::OpId;
-use ostrel_proto::ostrel::Quota;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::{Quota, RetryOn};
 use ostrel_registry::op_policy::{
     EffectiveOpPolicy, IdempotencyKeySource, PolicyField, SourceLayer, Sourced,
 };
@@ -92,8 +92,8 @@ fn duration(value: &ostrel_config::ConfigDuration) -> Value {
     json!(value.to_string())
 }
 
-fn optional<T>(value: &Option<T>, render: impl Fn(&T) -> Value) -> Value {
-    value.as_ref().map_or(Value::Null, render)
+fn optional<T>(value: Option<&T>, render: impl Fn(&T) -> Value) -> Value {
+    value.map_or(Value::Null, render)
 }
 
 fn quota(quota: &Quota) -> Value {
@@ -119,7 +119,7 @@ fn quota(quota: &Quota) -> Value {
     })
 }
 
-fn key_source(source: &Option<IdempotencyKeySource>) -> Value {
+fn key_source(source: Option<&IdempotencyKeySource>) -> Value {
     optional(source, |source| match source {
         IdempotencyKeySource::Field(path) => json!({"field": path}),
         IdempotencyKeySource::Header => json!({"header": true}),
@@ -132,9 +132,11 @@ fn value_of(policy: &EffectiveOpPolicy, field: PolicyField) -> Value {
         PolicyField::Dispatch => json!(policy.dispatch.value.as_str_name()),
         PolicyField::Delivery => json!(policy.delivery.value.as_str_name()),
         PolicyField::Timeout => duration(&policy.timeout.value),
-        PolicyField::AttemptTimeout => optional(&policy.attempt_timeout.value, duration),
+        PolicyField::AttemptTimeout => optional(policy.attempt_timeout.value.as_ref(), duration),
         PolicyField::WaitForResponder => duration(&policy.wait_for_responder.value),
-        PolicyField::IdempotencyKeySource => key_source(&policy.idempotency.key_source.value),
+        PolicyField::IdempotencyKeySource => {
+            key_source(policy.idempotency.key_source.value.as_ref())
+        }
         PolicyField::IdempotencyWindow => duration(&policy.idempotency.window.value),
         PolicyField::IdempotencyScope => json!(policy.idempotency.scope.value.as_str()),
         PolicyField::IdempotencyMaxCachedResultBytes => {
@@ -151,7 +153,7 @@ fn value_of(policy: &EffectiveOpPolicy, field: PolicyField) -> Value {
                 .retry_on
                 .value
                 .iter()
-                .map(|reason| reason.as_str_name())
+                .map(RetryOn::as_str_name)
                 .collect::<Vec<_>>()
         ),
         PolicyField::RetryPreferDifferentResponder => {
@@ -174,7 +176,7 @@ fn value_of(policy: &EffectiveOpPolicy, field: PolicyField) -> Value {
                 .collect::<Vec<_>>()
         ),
         PolicyField::GroupSelectionTarget => {
-            optional(&policy.group_selection.target.value, |target| {
+            optional(policy.group_selection.target.value.as_ref(), |target| {
                 json!(target.as_str())
             })
         }
@@ -186,7 +188,9 @@ fn value_of(policy: &EffectiveOpPolicy, field: PolicyField) -> Value {
         PolicyField::StreamMaxItems => json!(policy.stream.max_items.value),
         PolicyField::StreamIdleTimeout => duration(&policy.stream.idle_timeout.value),
         PolicyField::StreamValidateItems => json!(policy.stream.validate_items.value),
-        PolicyField::ProgressInterval => optional(&policy.progress_interval.value, duration),
+        PolicyField::ProgressInterval => {
+            optional(policy.progress_interval.value.as_ref(), duration)
+        }
         PolicyField::Quotas => Value::Array(policy.quotas.value.iter().map(quota).collect()),
         PolicyField::MaxRequestBytes => json!(policy.max_request_bytes.value.bytes()),
         PolicyField::MaxResponseBytes => json!(policy.max_response_bytes.value.bytes()),

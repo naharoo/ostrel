@@ -14,7 +14,7 @@ use ostrel_core::call_listing::{
     AttemptRecord, BranchRecord, CallRecord, CancelMark, CollectRule, DecidedOutcome,
     DispatchedAttempt, StoppingMark,
 };
-use ostrel_proto::identifiers::{Branch, CallId};
+use ostrel_proto::identifiers::{Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, Progress, TraceContext};
 use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use serde::Serialize;
@@ -284,7 +284,7 @@ impl From<AttemptRecord> for AttemptBody {
             lease_expires_at_unix_us: lease_expires_at.unix_micros(),
             stopping: stopping.map(Into::into),
             outcome: outcome.map(Into::into),
-            ended_at_unix_us: ended_at.map(|at| at.unix_micros()),
+            ended_at_unix_us: ended_at.map(Ts::unix_micros),
             span_id: span_id.to_string(),
         }
     }
@@ -366,16 +366,14 @@ impl From<CallRecord> for CallDetailBody {
             pinned_group,
             first_item_carried: _,
         } = init;
-        let traceparent = trace
-            .map(|trace| {
-                let TraceContext {
-                    traceparent,
-                    tracestate: _,
-                    baggage: _,
-                } = trace;
-                traceparent
-            })
-            .unwrap_or_default();
+        let traceparent = trace.map_or_else(String::new, |trace| {
+            let TraceContext {
+                traceparent,
+                tracestate: _,
+                baggage: _,
+            } = trace;
+            traceparent
+        });
         Self {
             call_id,
             op: op_id,
@@ -399,8 +397,8 @@ impl From<CallRecord> for CallDetailBody {
             pinned_group,
             admitted_at_unix_us: admitted_at.unix_micros(),
             deadline_unix_us: deadline.unix_micros(),
-            wait_until_unix_us: wait_until.map(|at| at.unix_micros()),
-            expires_at_unix_us: expires_at.map(|at| at.unix_micros()),
+            wait_until_unix_us: wait_until.map(Ts::unix_micros),
+            expires_at_unix_us: expires_at.map(Ts::unix_micros),
             span_id: span_id.to_string(),
             cancel: cancel.map(Into::into),
             collect: collect.map(Into::into),

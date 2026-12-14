@@ -55,7 +55,7 @@ async fn every_op_of_the_latest_revisions_is_listed_in_id_order_with_its_pattern
     assert_eq!(create.contract.to_string(), "acme.orders.v1");
     assert_eq!(create.revision.get(), 1);
     assert_eq!(create.pattern, ExchangePattern::RequestResponse);
-    assert!(create.invalid_reasons.is_empty());
+    assert_eq!(create.invalid_reasons, Vec::<String>::new());
     assert!(create.policy.is_some());
     let watch = all
         .items
@@ -88,9 +88,12 @@ async fn a_page_of_ops_asks_the_backend_for_the_members_of_its_own_ops_alone() {
     let asked: Vec<String> = backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Members { op } => Some(op.to_string()),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Members { op } = call {
+                Some(op.to_string())
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(asked, wanted[..2]);
