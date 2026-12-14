@@ -6,7 +6,7 @@ use ostrel_config::SecretSource;
 
 fn source_of<'a>(
     env: &'a dyn Fn(&str) -> Option<OsString>,
-    read_file: &'a dyn Fn(&std::path::Path) -> std::io::Result<String>,
+    read_file: &'a dyn Fn(&std::path::Path) -> std::io::Result<Vec<u8>>,
 ) -> SecretSource<'a> {
     SecretSource {
         env_var: env,
@@ -14,7 +14,7 @@ fn source_of<'a>(
     }
 }
 
-fn no_files(_: &std::path::Path) -> std::io::Result<String> {
+fn no_files(_: &std::path::Path) -> std::io::Result<Vec<u8>> {
     Err(std::io::Error::other("no files"))
 }
 

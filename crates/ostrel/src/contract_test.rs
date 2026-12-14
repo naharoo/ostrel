@@ -5,6 +5,7 @@ use bytes::Bytes;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::token::Token;
 
 const PACKAGE: &str = "acme.orders.v1";
 

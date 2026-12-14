@@ -20,6 +20,4 @@ pub mod token;
 pub mod version;
 
 #[cfg(test)]
-mod scripted_control;
-#[cfg(test)]
 mod test_support;

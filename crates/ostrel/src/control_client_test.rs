@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::scripted_control::{Answer, ScriptedControl};
 use crate::test_support::refusing;
+use crate::test_support::scripted_control::{Answer, ScriptedControl};
 
 const BOUND: Duration = Duration::from_secs(10);
 

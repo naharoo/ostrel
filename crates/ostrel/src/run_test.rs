@@ -99,15 +99,12 @@ fn a_refused_contract_writes_its_refusal_to_the_error_stream_alone() {
     let (mut out, mut err, mut input) = (Vec::new(), Vec::new(), &b""[..]);
     let mut io = io_over(&mut out, &mut err, &mut input, no_secrets());
 
-    let exit = contract_answered(
-        &mut io,
-        Err::<ContractAnswer, _>(ContractRefused::NoToken { var: "T" }),
-    );
+    let exit = contract_answered(&mut io, Err::<ContractAnswer, _>(ContractRefused::NoToken));
 
     assert_eq!(exit, Exit::Failed);
     assert_eq!(out, b"");
     assert_eq!(
         err,
-        b"a contract push needs a bearer token in the `T` environment variable\n"
+        b"a contract push needs a bearer token in the `OSTREL_TOKEN` environment variable\n"
     );
 }

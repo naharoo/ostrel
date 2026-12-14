@@ -8,15 +8,15 @@ use ostrel_config::SdkConfig;
 use ostrel_core::sdk_support::SupportWindow;
 
 use crate::backend::{self, BackendOpenError};
-use crate::cli::{
-    CONTROL_TOKEN_VAR, Cli, Command, ConfigCommand, ContractArgs, ContractCommand, SecretCommand,
-};
+use crate::cli::{Cli, Command, ConfigCommand, ContractArgs, ContractCommand, SecretCommand};
 use crate::config_check::{self, BackendReach, ConfigProblems, Secrets};
 use crate::contract::{
     self, ContractAcceptance, ContractAnswer, ContractEndpoint, ContractRefused,
 };
+use crate::control_client::ControlClient;
 use crate::io::Io;
 use crate::node::DecorateBackend;
+use crate::token::{EnvironmentToken, TokenSource as _};
 use crate::{keygen, secret_hash, version};
 use crate::{node, signals};
 use ostrel_registry::pipeline::PushMode;
@@ -112,28 +112,33 @@ async fn contracted(
     contract: &ContractArgs,
     mode: PushMode,
 ) -> Result<ContractAnswer, ContractRefused> {
-    let descriptor_set = contract::descriptor_set(&contract.files, &contract.proto_paths)?;
-    if contract.offline {
+    let cluster = if contract.offline {
+        None
+    } else {
+        Some(contract::control_url(
+            cli.server.as_deref(),
+            io.secrets.env_var,
+        )?)
+    };
+    let files: Vec<_> = contract
+        .files
+        .iter()
+        .chain(&contract.descriptor_set)
+        .cloned()
+        .collect();
+    let descriptor_set = contract::descriptor_set(&files, &contract.proto_paths)?;
+    let Some(url) = cluster else {
         return contract::offline(&cli.config, &contract.package, &descriptor_set, &io.secrets)
             .await
             .map(ContractAcceptance::into_answer);
-    }
-    let url = contract::control_url(contract)?;
-    let token = (io.secrets.env_var)(CONTROL_TOKEN_VAR)
-        .and_then(|token| token.into_string().ok())
-        .ok_or(ContractRefused::NoToken {
-            var: CONTROL_TOKEN_VAR,
-        })?;
-    contract::through_control(
-        url,
-        endpoint,
-        &contract.package,
-        &descriptor_set,
-        mode,
-        &token,
-    )
-    .await
-    .map(ContractAcceptance::into_answer)
+    };
+    let token = EnvironmentToken::new(&io.secrets)
+        .token()
+        .ok_or(ContractRefused::NoToken)?;
+    let client = ControlClient::new(&url, token)?;
+    contract::through_control(&client, endpoint, &contract.package, &descriptor_set, mode)
+        .await
+        .map(ContractAcceptance::into_answer)
 }
 
 pub async fn run(cli: &Cli, io: &mut Io<'_>) -> Exit {

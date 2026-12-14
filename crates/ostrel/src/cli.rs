@@ -10,10 +10,6 @@ use tracing::level_filters::LevelFilter;
 /// Where the config file is mounted in the Kubernetes objects Ostrel ships.
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/ostrel/ostrel.yaml";
 
-/// The environment variable the control plane's bearer token is read from. It is never a flag, so that it
-/// stays out of shell histories and out of the process listing of the machine the CLI runs on.
-pub const CONTROL_TOKEN_VAR: &str = "OSTREL_CONTROL_TOKEN";
-
 #[derive(Debug, Parser)]
 #[command(name = "ostrel", version, about = "The Ostrel RPC gateway")]
 pub struct Cli {
@@ -23,6 +19,9 @@ pub struct Cli {
     pub log_format: LogFormat,
     #[arg(long, global = true, value_enum, default_value_t = LogLevel::Info)]
     pub log_level: LogLevel,
+    /// The base URL of the cluster's control port; `OSTREL_CONTROL_URL` when the flag is absent.
+    #[arg(long, global = true)]
+    pub server: Option<String>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -123,17 +122,17 @@ pub struct ContractArgs {
     #[arg(long)]
     pub package: String,
     /// `.proto` sources, or encoded `FileDescriptorSet` files.
-    #[arg(required = true, num_args = 1..)]
+    #[arg(required_unless_present = "descriptor_set", num_args = 1..)]
     pub files: Vec<PathBuf>,
+    /// A prebuilt, encoded `FileDescriptorSet`, as `buf build -o` writes it.
+    #[arg(long = "descriptor-set")]
+    pub descriptor_set: Option<PathBuf>,
     /// Directories the imports of `.proto` sources are resolved against.
-    #[arg(long = "proto-path")]
+    #[arg(short = 'I', value_name = "DIR")]
     pub proto_paths: Vec<PathBuf>,
     /// Check against the config alone, which leaves the breaking-change check out.
     #[arg(long)]
     pub offline: bool,
-    /// The base URL of the cluster's control port.
-    #[arg(long, required_unless_present = "offline")]
-    pub control: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
