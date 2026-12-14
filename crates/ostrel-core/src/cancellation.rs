@@ -16,6 +16,7 @@ use crate::admission::rejection::Rejection;
 use crate::attachments::CallRefused;
 use crate::attachments::lookup::{internal, rejected};
 use crate::call_authz::{CallAuthz, ScopeRefused, log_refusal};
+use crate::operator_cancel::OperatorCancels;
 
 /// What the party of an accepted call's stream is to the call, which decides who judges a cancel it sends there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,14 +178,8 @@ impl<'a> Cancellations<'a> {
         by: &str,
         reason: &CancelReason,
     ) -> Result<CancelResult, CallRefused> {
-        self.backend
-            .cancel(
-                CallSelector::CallId(call_id),
-                CancelRequest {
-                    reason: reason.as_str().to_owned(),
-                    by: by.to_owned(),
-                },
-            )
+        OperatorCancels::new(self.backend)
+            .cancel(call_id, by, reason)
             .await
             .map_err(CallRefused::Backend)
     }

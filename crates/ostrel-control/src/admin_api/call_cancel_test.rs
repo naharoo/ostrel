@@ -1,5 +1,5 @@
 use axum::http::StatusCode;
-use ostrel_core::operator_cancel::CancelReason;
+use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use serde_json::json;

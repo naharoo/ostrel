@@ -11,7 +11,7 @@ use ostrel_backend::types::{CallFilter, CallSelector, CancelRequest, Made, Page,
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 
-pub use ostrel_backend::types::{CancelReason, CancelReasonError, CancelResult};
+use crate::cancellation::{CancelReason, CancelResult};
 
 /// How many calls of a bulk cancel one listing asks for.
 const PAGE_SIZE: NonZeroU32 = match NonZeroU32::new(100) {

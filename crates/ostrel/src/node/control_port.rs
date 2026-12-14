@@ -18,6 +18,7 @@ use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
+use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_core::contract_diff::{DiffError, RevisionDiff, diff_revisions};
 use ostrel_core::contract_listing::{
     ContractView, RevisionMeta, RevisionNumber, find_contract, find_revision, list_contracts,
@@ -26,7 +27,7 @@ use ostrel_core::contract_listing::{
 use ostrel_core::key_paging::page_by_key;
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
-use ostrel_core::operator_cancel::{CancelReason, CancelResult, OperatorCancels};
+use ostrel_core::operator_cancel::OperatorCancels;
 use ostrel_core::registration_removal::RegistrationRemovals;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
 use ostrel_registry::latest_revisions::LatestRevisions;

@@ -4,7 +4,7 @@
 use axum::body::Body;
 use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
-use ostrel_core::operator_cancel::{CancelReason, CancelReasonError};
+use ostrel_core::cancellation::{CancelReason, CancelReasonError};
 use serde_json::{Map, Value};
 
 use super::response;

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use ostrel_core::call_listing::CallFilter;
-use ostrel_core::operator_cancel::CancelReason;
+use ostrel_core::cancellation::CancelReason;
 use ostrel_proto::identifiers::{CallId, ContractPackage, RegId};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 use tokio::sync::Notify;
