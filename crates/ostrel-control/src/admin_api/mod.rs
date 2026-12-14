@@ -15,6 +15,7 @@ mod dedup;
 mod diff;
 mod identity;
 mod listeners;
+mod login;
 mod nodes;
 mod ops;
 mod path;

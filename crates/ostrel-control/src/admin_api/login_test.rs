@@ -1,0 +1,79 @@
+use axum::body::Body;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{Method, Request, StatusCode};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use super::*;
+
+const PATH: &str = "/api/v1/login";
+
+fn configured() -> Router {
+    login_route(Some(LoginDiscovery {
+        issuer: "https://login.acme.com".to_owned(),
+        client_id: "ostrel-cli".to_owned(),
+    }))
+}
+
+async fn send(app: Router, method: Method, authorization: Option<&str>) -> (StatusCode, String, Value) {
+    let mut request = Request::builder().method(method).uri(PATH);
+    if let Some(value) = authorization {
+        request = request.header(AUTHORIZATION, value);
+    }
+    let response = app
+        .oneshot(request.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .map(|value| value.to_str().unwrap().to_owned())
+        .unwrap_or_default();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, content_type, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn the_discovery_names_the_issuer_and_the_client_and_nothing_else() {
+    let (status, content_type, body) = send(configured(), Method::GET, None).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(content_type, "application/json");
+    assert_eq!(
+        body,
+        json!({"issuer": "https://login.acme.com", "clientId": "ostrel-cli"})
+    );
+}
+
+#[tokio::test]
+async fn the_discovery_asks_for_no_token_and_ignores_one_that_is_presented() {
+    let (status, _type, body) = send(configured(), Method::GET, Some("Bearer forged")).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["clientId"], "ostrel-cli");
+}
+
+#[tokio::test]
+async fn a_node_without_a_cli_login_answers_a_not_found_problem() {
+    let (status, content_type, body) = send(login_route(None), Method::GET, None).await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(content_type, "application/problem+json");
+    assert_eq!(body["type"], "urn:ostrel:control:not-found");
+    assert_eq!(body["title"], "Not found");
+    assert_eq!(body["status"], 404);
+    assert_eq!(
+        body["detail"],
+        "this control plane configures no `auth.control.cli`: use `OSTREL_TOKEN`"
+    );
+}
+
+#[tokio::test]
+async fn the_discovery_answers_nothing_but_a_get() {
+    let (status, _type, _body) = send(configured(), Method::POST, None).await;
+
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+}

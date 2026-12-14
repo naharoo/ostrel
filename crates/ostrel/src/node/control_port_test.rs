@@ -1522,3 +1522,34 @@ mod bindings {
         assert_eq!(by_second.call_id, second);
     }
 }
+
+mod login_discovery_of_the_config {
+    use ostrel_control::admin_api::LoginDiscovery;
+
+    use super::*;
+
+    fn config_with(cli: &str) -> ClusterConfig {
+        ClusterConfig::from_yaml(&format!(
+            "{CONFIG}auth:\n  control:\n    issuers:\n      - name: corp\n        issuer: https://login.acme.com\n        audiences: [ostrel-control]\n{cli}"
+        ))
+        .expect("the fixture's config parses")
+    }
+
+    #[test]
+    fn the_cli_names_an_issuer_whose_url_the_discovery_gives() {
+        let config = config_with("    cli:\n      issuer: corp\n      client_id: ostrel-cli\n");
+
+        assert_eq!(
+            login_discovery(&config.auth),
+            Some(LoginDiscovery {
+                issuer: "https://login.acme.com".to_owned(),
+                client_id: "ostrel-cli".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_config_without_a_cli_gives_no_discovery() {
+        assert_eq!(login_discovery(&config_with("").auth), None);
+    }
+}
