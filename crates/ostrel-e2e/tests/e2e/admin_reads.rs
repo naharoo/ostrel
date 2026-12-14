@@ -1,6 +1,6 @@
 //! The Admin API as an operator uses it: every read family through a real node on Redis.
 
-use ostrel_e2e::cluster::ClusterOptions;
+use ostrel_e2e::cluster::{Cluster, ClusterOptions, ControlAnswer};
 use ostrel_e2e::config_options::{ConfigOptions, ControlPrincipal, ControlRole};
 use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::node_config::Extra;
@@ -123,6 +123,15 @@ async fn an_operator_reads_contracts_revisions_the_diff_ops_registrations_nodes_
     assert_eq!(archive.len(), 1, "{:?}", ops.body);
     assert_eq!(archive[0]["liveRegistrations"], json!(1));
     assert_eq!(items(&nodes.body).len(), 2, "{:?}", nodes.body);
+    assert_config_is_what_the_nodes_audited(&cluster, &config, &started)?;
+    Ok(())
+}
+
+fn assert_config_is_what_the_nodes_audited(
+    cluster: &Cluster,
+    config: &ControlAnswer,
+    started: &ControlAnswer,
+) -> Test {
     let hash = config.body["hash"]
         .as_str()
         .ok_or("the config has no hash")?;
@@ -148,6 +157,75 @@ async fn an_operator_reads_contracts_revisions_the_diff_ops_registrations_nodes_
         "the hash the node serves is the one it audited at its start: {hash} in {started_hashes:?}"
     );
     Ok(())
+}
+
+/// The registration the Admin API lists, and the answers of removing it twice.
+async fn removed_registration(
+    cluster: &Cluster,
+    operator: &str,
+) -> Result<(String, ControlAnswer, ControlAnswer), Box<dyn std::error::Error>> {
+    let registrations = cluster.admin_get(0, "/registrations").await?;
+    let reg_id = items(&registrations.body)
+        .first()
+        .and_then(|item| item["regId"].as_str().map(str::to_owned))
+        .ok_or("the Responder's registration is not listed")?;
+    let removed = cluster
+        .admin_request(
+            0,
+            Method::DELETE,
+            &format!("/registrations/{reg_id}"),
+            operator,
+            None,
+        )
+        .await?;
+    let removed_again = cluster
+        .admin_request(
+            0,
+            Method::DELETE,
+            &format!("/registrations/{reg_id}"),
+            operator,
+            None,
+        )
+        .await?;
+    Ok((reg_id, removed, removed_again))
+}
+
+fn assert_audited(call_id: &str, audited: &ControlAnswer, refusals: &ControlAnswer) {
+    let cancels: Vec<(String, String, String)> = items(&audited.body)
+        .iter()
+        .map(|item| {
+            (
+                item["actor"]["subject"].as_str().unwrap_or("").to_owned(),
+                item["outcome"].as_str().unwrap_or("").to_owned(),
+                item["target"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        cancels,
+        vec![(
+            OPERATOR.to_owned(),
+            "accepted".to_owned(),
+            call_id.to_owned()
+        )],
+        "{:?}",
+        audited.body
+    );
+    let denied: Vec<(String, String)> = items(&refusals.body)
+        .iter()
+        .map(|item| {
+            (
+                item["actor"]["subject"].as_str().unwrap_or("").to_owned(),
+                item["outcome"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        denied,
+        vec![(VIEWER.to_owned(), "denied".to_owned())],
+        "{:?}",
+        refusals.body
+    );
 }
 
 const OPERATOR: &str = "e2e-operator";
@@ -239,29 +317,7 @@ async fn an_operator_lists_a_running_call_and_cancels_it_a_viewer_is_refused_and
         (!items(&answer.body).is_empty()).then_some(answer)
     })
     .await?;
-    let registrations = cluster.admin_get(0, "/registrations").await?;
-    let reg_id = items(&registrations.body)
-        .first()
-        .and_then(|item| item["regId"].as_str().map(str::to_owned))
-        .ok_or("the Responder's registration is not listed")?;
-    let removed = cluster
-        .admin_request(
-            0,
-            Method::DELETE,
-            &format!("/registrations/{reg_id}"),
-            &operator,
-            None,
-        )
-        .await?;
-    let removed_again = cluster
-        .admin_request(
-            0,
-            Method::DELETE,
-            &format!("/registrations/{reg_id}"),
-            &operator,
-            None,
-        )
-        .await?;
+    let (reg_id, removed, removed_again) = removed_registration(&cluster, &operator).await?;
     responder.release("answer").await?;
 
     assert_eq!(listed.status, 200);
@@ -281,37 +337,7 @@ async fn an_operator_lists_a_running_call_and_cancels_it_a_viewer_is_refused_and
         json!("the operator says stop")
     );
     assert_eq!(detail.body["cancel"]["by"], json!(OPERATOR));
-    let cancels: Vec<(String, String, String)> = items(&audited.body)
-        .iter()
-        .map(|item| {
-            (
-                item["actor"]["subject"].as_str().unwrap_or("").to_owned(),
-                item["outcome"].as_str().unwrap_or("").to_owned(),
-                item["target"].as_str().unwrap_or("").to_owned(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        cancels,
-        vec![(OPERATOR.to_owned(), "accepted".to_owned(), call_id.clone())],
-        "{:?}",
-        audited.body
-    );
-    let denied: Vec<(String, String)> = items(&refusals.body)
-        .iter()
-        .map(|item| {
-            (
-                item["actor"]["subject"].as_str().unwrap_or("").to_owned(),
-                item["outcome"].as_str().unwrap_or("").to_owned(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        denied,
-        vec![(VIEWER.to_owned(), "denied".to_owned())],
-        "{:?}",
-        refusals.body
-    );
+    assert_audited(&call_id, &audited, &refusals);
     assert_eq!(removed.status, 200, "{:?}", removed.body);
     assert_eq!(removed.body["regId"], json!(reg_id));
     assert_eq!(removed_again.status, 404, "{:?}", removed_again.body);
