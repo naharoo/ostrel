@@ -17,5 +17,12 @@ for _, entry in ipairs(redis.call('XRANGE', stream, '-', '+', 'COUNT', budget)) 
   end
   redis.call('XDEL', stream, entry[1])
 end
-redis.call('XADD', stream, '*', 'p', payload, 'a', action, 't', digits(at))
+-- The id's millisecond is the Backend's, never before the last entry's, so ids follow Backend time and stay
+-- ordered where a Backend's time is injected.
+local id_ms = math.floor(now / 1000)
+local last = redis.call('XREVRANGE', stream, '+', '-', 'COUNT', 1)
+if last[1] then
+  id_ms = math.max(id_ms, tonumber(string.match(last[1][1], '^(%d+)-')))
+end
+redis.call('XADD', stream, digits(id_ms) .. '-*', 'p', payload, 'a', action, 't', digits(at))
 return {'ok'}
