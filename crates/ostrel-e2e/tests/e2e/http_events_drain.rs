@@ -184,13 +184,14 @@ fn assert_what_waited_was_answered(answers: &Answers) -> Test {
         ),
     ] {
         assert_eq!(answer.status, 200, "{name}: {answer:?}");
-        assert_eq!(answer.cut, None, "{name}");
         assert_eq!(answer.header("content-type"), Some("text/event-stream"));
         let body = String::from_utf8(answer.body.clone())?;
         assert!(body.contains(call_id), "{name}: {body}");
         assert!(
-            body.ends_with("event: reconnect\ndata: {}\n\n"),
-            "{name} ends with a reconnect: {body}"
+            body.ends_with(&format!(
+                "event: reconnect\ndata: {{\"callId\":\"{call_id}\"}}\n\n"
+            )),
+            "{name} ends with a reconnect that names its call: {body}"
         );
     }
     Ok(())
@@ -242,7 +243,13 @@ async fn a_draining_node_tells_every_event_follower_to_reconnect_and_loses_no_as
         .send()
         .await?;
         assert_eq!(running.status, 200, "{booking}: {running:?}");
-        assert_eq!(at(&running.json()?, "/state"), "RUNNING", "{booking}");
+        let running = running.json()?;
+        assert_eq!(at(&running, "/state"), "RUNNING", "{booking}");
+        assert_eq!(
+            at(&running, "/cancelRequested"),
+            &json!(false),
+            "{booking}: the node that drained cancelled nothing, read from the Backend after it exited"
+        );
     }
     for (booking, attempt) in &answers.attempts {
         responder

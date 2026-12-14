@@ -682,8 +682,62 @@ async fn a_draining_node_tells_a_followed_call_to_reconnect_and_ends_the_stream(
 
     rig.drain.start();
 
-    assert_eq!(events.next().await, ("reconnect".to_owned(), json!({})));
+    assert_eq!(
+        events.next().await,
+        (
+            "reconnect".to_owned(),
+            json!({"callId": call_id.to_string()})
+        )
+    );
     events.ended().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_draining_node_tells_a_followed_broadcast_to_reconnect_after_the_branches_it_sent() {
+    let call_id = CallId::generate();
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.attach = attaching(vec![Ok(waiting(call_id))], &log);
+    calls.poll_branches = polling_branches(
+        vec![
+            Ok(Polled {
+                branches: vec![branch("eu", OutcomeCode::Ok, b"a")],
+                waiting: pending(),
+                progress: None,
+            }),
+            Ok(polled(pending())),
+        ],
+        &log,
+    );
+    calls.cancel_unruled = cancelling_unruled(&log);
+    let rig = rig(&the_node(), calls, reading_telling(telling(false)));
+    let mut events = Events::of(follow(&rig, call_id).await);
+    assert_eq!(events.next().await, accepted_event(call_id));
+    assert_eq!(
+        events.next().await,
+        (
+            "branch".to_owned(),
+            json!({"group": "eu", "outcome": outcome_json("OK", 1), "result": {"told": 1}})
+        )
+    );
+
+    rig.drain.start();
+
+    assert_eq!(
+        events.next().await,
+        (
+            "reconnect".to_owned(),
+            json!({"callId": call_id.to_string()})
+        )
+    );
+    events.ended().await;
+    assert!(
+        log.entries()
+            .iter()
+            .all(|entry| !entry.starts_with("cancel")),
+        "the drain cancels nothing: {:?}",
+        log.entries()
+    );
 }
 
 async fn once_the_conversation_ended(rig: &Rig) {

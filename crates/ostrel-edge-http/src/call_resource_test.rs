@@ -10,14 +10,14 @@ use ostrel_core::attachments::{
 use ostrel_core::cancellation::{CallMove, CancelResult, KeyCancelRefused, LedTo, Made, Moved};
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{
-    AppError, CallState as WireState, CallStatus, Executed, OutcomeCode,
+    AppError, BranchResult, CallState as WireState, CallStatus, Executed, Outcome, OutcomeCode,
 };
 use prost::Message as _;
 use serde_json::json;
 
 use crate::http_calls_support::{
-    Log, POLL_INTERVAL, finished, looking_up, looking_up_after_cancel, lookup_of, reading,
-    reading_logged, rig, running, telling, unreadable, unused_calls,
+    FAILURE_BOUND, Log, POLL_INTERVAL, answer_of, finished, looking_up, looking_up_after_cancel,
+    lookup_of, reading, reading_logged, rig, running, telling, unreadable, unused_calls,
 };
 use crate::test_support::{CLIENT, Node, header, json_of};
 
@@ -1137,10 +1137,16 @@ async fn a_cancel_by_key_that_took_effect_is_never_told_as_a_failure_when_the_re
 }
 
 #[tokio::test]
-async fn a_drain_that_starts_during_a_wait_answers_the_status_at_once_and_cancels_nothing() {
+async fn a_drain_that_starts_during_a_wait_reads_the_call_once_more_and_answers_what_it_finds() {
     let log = Log::default();
     let mut calls = unused_calls();
-    calls.look_up = looking_up(vec![Ok(running(CallState::Queued))], &log);
+    calls.look_up = looking_up(
+        vec![
+            Ok(running(CallState::Queued)),
+            Ok(running(CallState::Running)),
+        ],
+        &log,
+    );
     let rig = rig(&the_node(), calls, reading(telling(false)));
     let sent = rig
         .start(
@@ -1154,11 +1160,15 @@ async fn a_drain_that_starts_during_a_wait_answers_the_status_at_once_and_cancel
     rig.poll.asked(1).await;
     rig.hold.asked(1).await;
     rig.drain.start();
-    let response = sent.await.expect("the request is answered");
+    let response = answer_of(sent).await;
 
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(json_of(response).await["state"], json!("QUEUED"));
-    assert_eq!(log.entries().len(), 1);
+    assert_eq!(json_of(response).await["state"], json!("RUNNING"));
+    assert_eq!(
+        log.entries().len(),
+        2,
+        "the read once more as the drain ends the wait; nothing is cancelled"
+    );
 }
 
 #[tokio::test]
@@ -1168,15 +1178,77 @@ async fn a_wait_that_starts_on_a_draining_node_answers_the_status_at_once() {
     let rig = rig(&the_node(), calls, reading(telling(false)));
     rig.drain.start();
 
-    let response = rig
-        .call(
+    let response = tokio::time::timeout(
+        FAILURE_BOUND,
+        rig.call(
             Method::GET,
             &call_path(CallId::generate()),
             &[("prefer", "wait=5")],
             b"",
-        )
-        .await;
+        ),
+    )
+    .await
+    .expect("the request is answered");
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json_of(response).await["state"], json!("RUNNING"));
+}
+
+#[tokio::test]
+async fn the_status_of_a_call_that_streams_is_refused_as_the_core_refuses_an_attach_to_it() {
+    let call_id = CallId::generate();
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.look_up = looking_up(vec![Err(CallRefused::NotAttachable { call_id })], &log);
+    let rig = rig(&the_node(), calls, unreadable());
+
+    let response = rig.call(Method::GET, &call_path(call_id), &[], b"").await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        header(&response, "ostrel-outcome"),
+        Some("REJECTED".to_owned())
+    );
+    let problem = json_of(response).await;
+    assert_eq!(problem["outcome"]["rejectReason"], json!("UNSUPPORTED"));
+    assert_eq!(
+        problem["outcome"]["detailCode"],
+        json!("PATTERN_UNSUPPORTED")
+    );
+    assert_eq!(problem["callId"], json!(call_id.to_string()));
+}
+
+#[tokio::test]
+async fn a_broadcast_that_outlasted_the_sync_wait_is_read_with_its_branches_at_the_location_it_was_given()
+ {
+    let call_id = CallId::generate();
+    let mut ended = finished(OutcomeCode::Ok, b"");
+    ended.branches = vec![BranchResult {
+        group: "eu".to_owned(),
+        outcome: Some(Outcome {
+            code: OutcomeCode::Ok.into(),
+            executed: Executed::Yes.into(),
+            attempts: 1,
+            ..Outcome::default()
+        }),
+        payload: b"12".to_vec(),
+    }];
+    let mut calls = unused_calls();
+    calls.look_up = looking_up(vec![Ok(lookup_of(ended))], &Log::default());
+    let rig = rig(&the_node(), calls, reading(telling(false)));
+
+    let response = rig.call(Method::GET, &call_path(call_id), &[], b"").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let document = json_of(response).await;
+    assert_eq!(document["state"], json!("COMPLETED"));
+    assert_eq!(document["outcome"]["code"], json!("OK"));
+    assert_eq!(
+        document["branches"],
+        json!([{
+            "group": "eu",
+            "outcome": {"code": "OK", "executed": "YES", "detailCode": "", "attempts": 1},
+            "result": {"told": 2},
+        }])
+    );
 }

@@ -12,8 +12,8 @@ use prost::Message as _;
 use serde_json::json;
 
 use crate::http_calls_support::{
-    Log, MAX_SYNC_WAIT, finished, polling, reading, reading_logged, rig, telling, unreadable,
-    unused_calls,
+    Log, MAX_SYNC_WAIT, answer_of, finished, polling, reading, reading_logged, rig, telling,
+    unreadable, unused_calls,
 };
 use crate::test_support::{Node, admitted_call, calling_client, header, json_of};
 
@@ -688,7 +688,7 @@ async fn a_drain_that_starts_while_a_request_waits_answers_202_with_its_location
     rig.poll.asked(1).await;
     rig.hold.asked(1).await;
     rig.drain.start();
-    let response = sent.await.expect("the request is answered");
+    let response = answer_of(sent).await;
 
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert_eq!(
@@ -737,7 +737,7 @@ async fn a_call_that_ended_as_the_drain_started_is_answered_with_its_result_and_
     rig.poll.asked(1).await;
     rig.hold.asked(1).await;
     rig.drain.start();
-    let response = sent.await.expect("the request is answered");
+    let response = answer_of(sent).await;
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(json_of(response).await, json!({"told": 3}));
@@ -764,7 +764,7 @@ async fn a_call_the_poll_refuses_as_the_drain_starts_is_answered_as_the_refusal_
     rig.poll.asked(1).await;
     rig.hold.asked(1).await;
     rig.drain.start();
-    let response = sent.await.expect("the request is answered");
+    let response = answer_of(sent).await;
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }

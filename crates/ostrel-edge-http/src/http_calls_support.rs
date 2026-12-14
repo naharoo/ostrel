@@ -27,12 +27,20 @@ use tokio::sync::{Notify, oneshot};
 use crate::http_calls::{HttpCalls, HttpCallsSettings, HttpWaits, ReadTelling, TellingOf};
 use crate::test_support::{Node, access_token, listener, request, send};
 
+/// The answer of a request started on a task of its own, or a failure where none comes.
+pub(crate) async fn answer_of(sent: tokio::task::JoinHandle<Response<Body>>) -> Response<Body> {
+    tokio::time::timeout(FAILURE_BOUND, sent)
+        .await
+        .expect("the request is answered")
+        .expect("the request task ends")
+}
+
 /// The longest a synchronous request waits, distinct from every other duration of a test.
 pub(crate) const MAX_SYNC_WAIT: Duration = Duration::from_secs(7);
 /// How often a read of a call resource looks again when nothing woke it.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// How long a test waits for a condition before it reports the one it last saw.
-const FAILURE_BOUND: Duration = Duration::from_secs(30);
+pub(crate) const FAILURE_BOUND: Duration = Duration::from_secs(30);
 /// How often an event stream says it is alive.
 pub(crate) const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(11);
 
