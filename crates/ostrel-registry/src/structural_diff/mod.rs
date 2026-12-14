@@ -80,6 +80,12 @@ pub struct StructuralDiff {
 }
 
 impl StructuralDiff {
+    /// The diff of `changes`, put in order.
+    pub fn new(mut changes: Vec<StructuralChange>) -> Self {
+        changes.sort();
+        Self { changes }
+    }
+
     pub fn changes(&self) -> &[StructuralChange] {
         &self.changes
     }
@@ -100,8 +106,7 @@ pub fn structural_diff(
     compare_messages(old, new, package, &mut changes);
     compare_enums(old, new, package, &mut changes);
     compare_services(old, new, package, &mut changes);
-    changes.sort();
-    StructuralDiff { changes }
+    StructuralDiff::new(changes)
 }
 
 fn by_name<T>(items: impl Iterator<Item = T>, name: impl Fn(&T) -> String) -> BTreeMap<String, T> {

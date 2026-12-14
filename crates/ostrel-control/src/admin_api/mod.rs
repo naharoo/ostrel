@@ -8,6 +8,7 @@ mod clients;
 mod config;
 mod contracts;
 mod dedup;
+mod diff;
 mod identity;
 mod listeners;
 mod nodes;
@@ -608,3 +609,7 @@ mod contracts_test;
 #[cfg(test)]
 #[path = "revisions_test.rs"]
 mod revisions_test;
+
+#[cfg(test)]
+#[path = "diff_test.rs"]
+mod diff_test;

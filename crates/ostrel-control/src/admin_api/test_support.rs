@@ -300,6 +300,7 @@ pub(crate) fn unreachable_reads() -> AdminReads {
         contract: unreachable_read(),
         revisions: unreachable_read(),
         revision: unreachable_read(),
+        diff: unreachable_read(),
     }
 }
 
