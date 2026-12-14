@@ -150,3 +150,22 @@ async fn a_backend_that_did_not_take_the_removal_fails_it_and_the_registration_s
     );
     assert_eq!(backend.members(&op(CREATE)).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_backend_that_did_not_answer_the_listing_fails_the_removal_and_deregisters_nothing() {
+    let backend = FakeBackend::new(backend_clock());
+    let (reg_id, _held) = registered(&backend).await;
+    backend.fail(FailingMethod::Registrations, 1);
+
+    let error = RegistrationRemovals::new(&backend)
+        .remove(reg_id)
+        .await
+        .expect_err("the Backend did not answer the listing");
+
+    assert!(
+        matches!(error, BackendError::NotExecuted { .. }),
+        "{error:?}"
+    );
+    assert_eq!(deregistered(&backend.take_calls()), Vec::new());
+    assert_eq!(backend.members(&op(CREATE)).await.unwrap().len(), 1);
+}

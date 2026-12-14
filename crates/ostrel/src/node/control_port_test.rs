@@ -1083,11 +1083,16 @@ mod bindings {
     use std::path::Path;
 
     use bytes::Bytes;
+    use std::collections::BTreeMap;
+
     use ostrel_backend::types::{
-        CallState, DedupSpec, NewCall, RevisionNumber, RevisionWrite, Seq, SpanId,
+        CallState, ClaimId, ClaimRequest, DedupSpec, DispatchSpec, NewCall, Registration,
+        RevisionNumber, RevisionWrite, Seq, SessionId, SpanId, Target,
     };
     use ostrel_core::call_listing::Page;
-    use ostrel_proto::identifiers::CallId;
+    use ostrel_proto::identifiers::{
+        AttemptNumber, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
+    };
     use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
     use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
     use ostrel_proto::ostrel::internal::v1::policy_snapshot;
@@ -1283,6 +1288,133 @@ mod bindings {
         backend.admit(first).await.unwrap();
         backend.admit(second).await.unwrap();
         (backend, ids.0, ids.1)
+    }
+
+    /// A call a responder claimed, whose attempt is running.
+    async fn running_call() -> (&'static dyn Backend, CallId) {
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
+        let op: OpId = FORWARD.parse().unwrap();
+        let group: GroupName = "blue".parse().unwrap();
+        let registration = Registration {
+            reg_id: RegId::generate(),
+            client_id: "orders-app".to_owned(),
+            session_id: SessionId::try_from("s1").unwrap(),
+            node_id: NodeId::generate(),
+            group: group.clone(),
+            ops: vec![op.clone()],
+            capacity: 2,
+            labels: BTreeMap::new(),
+            lease_ttl: Duration::from_secs(30),
+            sdk: None,
+        };
+        backend.register(registration.clone()).await.unwrap();
+        let call = admitted_call(&op, "first-client", None);
+        let call_id = call.call_id;
+        backend.admit(call).await.unwrap();
+        let now = backend.now().await.unwrap();
+        backend
+            .dispatch(
+                &call_id,
+                DispatchSpec {
+                    target: Target::Group {
+                        span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                        branch: Branch::Unicast,
+                        group,
+                    },
+                    attempt: AttemptNumber::FIRST,
+                    queue_expires_at: Ts::try_from(now.unix_micros() + 30_000_000).unwrap(),
+                    avoid_session: None,
+                    collect: None,
+                },
+            )
+            .await
+            .unwrap();
+        let claimed = backend
+            .claim_invocations(ClaimRequest {
+                claim_id: ClaimId::try_from("claim-1").unwrap(),
+                reg_id: registration.reg_id,
+                session_id: registration.session_id,
+                node_id: registration.node_id,
+                max: 1,
+                lease_ttl: Duration::from_secs(30),
+                continuation: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(claimed.invocations.len(), 1, "the attempt is claimed");
+        (backend, call_id)
+    }
+
+    #[tokio::test]
+    async fn the_cancel_write_answers_a_call_whose_attempt_is_stopping_without_an_outcome_and_a_repeat_as_not_made()
+     {
+        let (backend, call_id) = running_call().await;
+        let write = cancel_write(backend);
+
+        let stopping = write((call_id, "control:olga".to_owned(), reason()))
+            .await
+            .unwrap()
+            .unwrap();
+        let again = write((call_id, "control:olga".to_owned(), reason()))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            stopping,
+            CancelAnswer {
+                call_id,
+                outcome: None,
+                made: true
+            }
+        );
+        assert_eq!(
+            again,
+            CancelAnswer {
+                call_id,
+                outcome: None,
+                made: false
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn the_removal_write_names_the_registration_it_removed_field_by_field_and_none_for_one_nobody_holds()
+     {
+        let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
+        let reg_id = RegId::generate();
+        backend
+            .register(Registration {
+                reg_id,
+                client_id: "orders-app".to_owned(),
+                session_id: SessionId::try_from("s1").unwrap(),
+                node_id: NodeId::generate(),
+                group: "blue".parse().unwrap(),
+                ops: vec![FORWARD.parse().unwrap(), "acme.tokens.v1.Tokens/Other".parse().unwrap()],
+                capacity: 2,
+                labels: BTreeMap::new(),
+                lease_ttl: Duration::from_secs(30),
+                sdk: None,
+            })
+            .await
+            .unwrap();
+        let write = remove_registration_write(backend);
+
+        let unknown = write(RegId::generate()).await;
+        let removed = write(reg_id).await;
+        let again = write(reg_id).await;
+
+        assert_eq!(unknown, Ok(None));
+        assert_eq!(
+            removed,
+            Ok(Some(RemovedRegistration {
+                reg_id,
+                client_id: "orders-app".to_owned(),
+                group: "blue".to_owned(),
+                ops: vec![FORWARD.to_owned(), "acme.tokens.v1.Tokens/Other".to_owned()],
+            }))
+        );
+        assert_eq!(again, Ok(None));
     }
 
     #[tokio::test]

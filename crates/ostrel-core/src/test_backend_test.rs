@@ -696,6 +696,21 @@ async fn the_fake_fails_the_membership_reads_a_test_scripts() {
 }
 
 #[tokio::test]
+async fn the_fake_fails_the_registration_listings_a_test_scripts() {
+    let backend = FakeBackend::new(backend_clock());
+
+    backend.fail(FailingMethod::Registrations, 1);
+    let failed = backend.registrations(RegFilter::default(), page()).await;
+    let listed = backend.registrations(RegFilter::default(), page()).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(listed.unwrap().items, Vec::new());
+}
+
+#[tokio::test]
 async fn the_fake_queues_an_admitted_call_and_drops_its_dispatch_watchdog() {
     let backend = FakeBackend::new(backend_clock());
     let call = dispatchable_call();
