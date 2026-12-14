@@ -19,11 +19,7 @@ const REASON: &str = "the orders contract is being replaced";
 
 /// Sends the request `send` makes over the app of `writes`, drops it once its write has begun, lets the write
 /// answer, waits until the node would have nothing left to wait for, and gives the log written meanwhile.
-async fn abandoned<F>(
-    writes: AdminWrites,
-    hold: Hold,
-    send: impl FnOnce(axum::Router) -> F,
-) -> String
+async fn abandoned<F>(writes: AdminWrites, hold: Hold, send: impl FnOnce(Router) -> F) -> String
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,

@@ -75,8 +75,8 @@ struct FakeState {
     put_revision_calls: u32,
     next_put_revision: NextPutRevision,
     refuse_next_delete: bool,
-    /// Another node deletes the contract just before the next `delete_contract`.
-    another_node_deletes_before_the_next_delete: bool,
+    /// How many of the next `delete_contract` calls find the contract deleted by another node just before.
+    deletions_by_another_node: u32,
     calls_queries: Vec<(CallFilter, Page)>,
     contracts_calls: u32,
     revision_reads: u32,
@@ -119,10 +119,7 @@ impl FakeBackend {
 
     /// Another node deletes the contract just before the next `delete_contract`, so that one finds it gone.
     pub(crate) fn delete_before_the_next_delete_contract(&self) {
-        self.state
-            .lock()
-            .unwrap()
-            .another_node_deletes_before_the_next_delete = true;
+        self.state.lock().unwrap().deletions_by_another_node += 1;
     }
 
     /// The next `delete_contract` fails as `NotExecuted` and deletes nothing.
@@ -490,7 +487,8 @@ impl Backend for FakeBackend {
             let current = state.seq;
             state.put(interleaved, current);
         }
-        if std::mem::take(&mut state.another_node_deletes_before_the_next_delete) {
+        if state.deletions_by_another_node > 0 {
+            state.deletions_by_another_node -= 1;
             let current = state.seq;
             state.delete(package, current);
         }

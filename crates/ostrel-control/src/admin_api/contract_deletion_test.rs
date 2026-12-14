@@ -1,11 +1,11 @@
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use ostrel_proto::identifiers::ContractPackage;
 use serde_json::json;
 
 use super::*;
 use crate::admin_api::test_support::{
     CapturedLog, Commands, admin_token, app_writing, delete_json, operator_token, roleless_token,
-    scripted_write, unreachable_writes, viewer_token,
+    scripted_write, send_full, unreachable_writes, viewer_token,
 };
 
 const PACKAGE: &str = "acme.orders.v1";
@@ -205,15 +205,8 @@ async fn a_deletion_the_backend_did_not_take_is_answered_as_it_failed_and_audite
 async fn the_refusal_for_ops_in_use_is_a_problem_document_by_its_content_type() {
     let (app, _commands) = deleting(|| Ok(ContractDeletion::InUse(vec![CREATE.to_owned()])));
 
-    let (status, content_type, _text) = crate::admin_api::test_support::send_full(
-        app,
-        axum::http::Method::DELETE,
-        PATH,
-        &admin_token(),
-        None,
-        None,
-    )
-    .await;
+    let (status, content_type, _text) =
+        send_full(app, Method::DELETE, PATH, &admin_token(), None, None).await;
 
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(content_type.as_deref(), Some("application/problem+json"));

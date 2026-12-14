@@ -372,11 +372,13 @@ async fn starting(
             },
             Arc::new(control_auth),
             wall_clock(clock),
-            Arc::clone(&audit),
+            control_port::Recording {
+                audit: Arc::clone(&audit),
+                tasks: write_tasks.clone(),
+            },
             Arc::clone(&canonical_config),
             config.listeners.clone().into(),
             client.as_ref().map(|client| Arc::clone(&client.auth)),
-            write_tasks.clone(),
         );
         let admin_api = match (&client, config.auth.client.as_ref()) {
             (Some(client), Some(client_config)) => {

@@ -466,17 +466,24 @@ fn delete_contract_write(
     }
 }
 
+/// What the node keeps of the writes the control port makes: its audit log, and the tasks the writes and their
+/// records run in, which the drain waits for.
+pub struct Recording {
+    pub audit: Arc<AuditLog>,
+    pub tasks: WriteTasks,
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
     auth: Arc<ControlAuth>,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
-    audit: Arc<AuditLog>,
+    recording: Recording,
     canonical_config: Arc<CanonicalConfig>,
     listeners: Arc<[ListenerConfig]>,
     client_auth: Option<Arc<ClientAuth>>,
-    tasks: WriteTasks,
 ) -> Router {
+    let Recording { audit, tasks } = recording;
     let (check, push) = contract_endpoints(parts);
     let reads = AdminReads {
         audit: Read::new(audit_read(Arc::clone(&audit))),

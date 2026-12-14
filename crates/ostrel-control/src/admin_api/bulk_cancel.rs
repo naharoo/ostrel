@@ -134,7 +134,7 @@ fn command(object: &Map<String, Value>) -> Result<Command, String> {
     })
 }
 
-fn stopped(error: &super::writes::WriteError, cancelled: u64) -> Response {
+fn stopped(error: &WriteError, cancelled: u64) -> Response {
     let problem = response::write_problem(error);
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut answer = (
