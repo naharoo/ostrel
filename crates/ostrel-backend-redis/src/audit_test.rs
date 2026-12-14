@@ -74,7 +74,7 @@ fn a_listing_asks_one_item_more_than_the_page_and_sends_what_it_matches() {
         since: Some(Ts::try_from(42).unwrap()),
     };
 
-    let listing = AuditListing::new(&filter, page(Some("17-3"), 5), RETENTION).unwrap();
+    let listing = AuditListing::new(&filter, &page(Some("17-3"), 5), RETENTION).unwrap();
 
     assert_eq!(
         listing.args(),
@@ -89,7 +89,7 @@ fn a_listing_asks_one_item_more_than_the_page_and_sends_what_it_matches() {
 
 #[test]
 fn a_listing_that_matches_everything_sends_empty_and_negative_filters() {
-    let listing = AuditListing::new(&AuditFilter::default(), page(None, 1), RETENTION).unwrap();
+    let listing = AuditListing::new(&AuditFilter::default(), &page(None, 1), RETENTION).unwrap();
 
     assert_eq!(
         listing.args(),
@@ -115,7 +115,8 @@ fn only_a_stream_id_is_a_cursor() {
     ] {
         let cursor = Cursor::try_from(text).unwrap();
         assert_eq!(
-            AuditListing::new(&AuditFilter::default(), page(Some(text), 1), RETENTION).unwrap_err(),
+            AuditListing::new(&AuditFilter::default(), &page(Some(text), 1), RETENTION)
+                .unwrap_err(),
             AuditError::ForeignCursor { cursor },
             "{text}"
         );
@@ -124,7 +125,7 @@ fn only_a_stream_id_is_a_cursor() {
 
 #[test]
 fn a_page_with_one_row_more_than_its_limit_has_a_next_cursor_at_its_last_item() {
-    let listing = AuditListing::new(&AuditFilter::default(), page(None, 2), RETENTION).unwrap();
+    let listing = AuditListing::new(&AuditFilter::default(), &page(None, 2), RETENTION).unwrap();
     let rows = Value::Array(vec![
         row("30-0", &event("c", "x", 3)),
         row("20-0", &event("b", "x", 2)),
@@ -144,7 +145,7 @@ fn a_page_with_one_row_more_than_its_limit_has_a_next_cursor_at_its_last_item() 
 
 #[test]
 fn a_page_with_no_more_rows_than_its_limit_has_no_next_cursor() {
-    let listing = AuditListing::new(&AuditFilter::default(), page(None, 2), RETENTION).unwrap();
+    let listing = AuditListing::new(&AuditFilter::default(), &page(None, 2), RETENTION).unwrap();
     let rows = Value::Array(vec![
         row("20-0", &event("b", "x", 2)),
         row("10-0", &event("a", "x", 1)),
@@ -155,7 +156,7 @@ fn a_page_with_no_more_rows_than_its_limit_has_no_next_cursor() {
 
 #[test]
 fn a_row_that_is_no_encoded_event_is_an_unexpected_reply_that_shows_no_content() {
-    let listing = AuditListing::new(&AuditFilter::default(), page(None, 2), RETENTION).unwrap();
+    let listing = AuditListing::new(&AuditFilter::default(), &page(None, 2), RETENTION).unwrap();
     let rows = Value::Array(vec![Value::Array(vec![
         Value::BulkString(b"10-0".to_vec()),
         Value::BulkString(vec![0xff, 0xff, 0xff]),

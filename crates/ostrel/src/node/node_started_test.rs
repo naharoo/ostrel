@@ -34,10 +34,12 @@ fn the_hash_is_a_sha256_digest_in_hex() {
 fn a_started_node_is_recorded_with_its_version_its_config_hash_and_its_id() {
     let config = config(MINIMAL);
 
-    let entry = node_started("1.2.3", &config, "node-7");
+    let node_id = NodeId::generate();
+
+    let entry = node_started("1.2.3", &config, node_id);
 
     assert_eq!(entry.action, AuditAction::NodeStarted);
-    assert_eq!(entry.target, "node-7");
+    assert_eq!(entry.target, node_id.to_string());
     assert_eq!(
         entry.details,
         vec![

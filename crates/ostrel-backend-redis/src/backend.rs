@@ -481,7 +481,7 @@ impl Backend for RedisBackend {
     }
 
     async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>> {
-        let listing = AuditListing::new(&f, page, self.retention.audit)?;
+        let listing = AuditListing::new(&f, &page, self.retention.audit)?;
         listing.page(self.run(ScriptName::Audit, listing.args()).await?)
     }
 }

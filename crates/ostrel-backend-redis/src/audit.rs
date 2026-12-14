@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use ostrel_backend::types::{AuditEvent, AuditFilter, Cursor, Page, Paged};
 use ostrel_backend::{BackendError, Result};
+use ostrel_proto::identifiers::Ts;
 use prost::Message as _;
 use redis::Value;
 
@@ -86,7 +87,7 @@ pub(crate) struct AuditListing {
 impl AuditListing {
     pub(crate) fn new(
         filter: &AuditFilter,
-        page: Page,
+        page: &Page,
         retention: Duration,
     ) -> Result<Self, AuditError> {
         if let Some(cursor) = &page.after
@@ -102,7 +103,7 @@ impl AuditListing {
                 .text(page.after.as_ref().map_or("", Cursor::as_str))
                 .text(u64::from(page.limit.get()) + 1)
                 .text(filter.action.as_deref().unwrap_or(""))
-                .text(filter.since.map_or(-1, |since| since.unix_micros()))
+                .text(filter.since.map_or(-1, Ts::unix_micros))
                 .text(retention.as_micros()),
             limit,
         })
