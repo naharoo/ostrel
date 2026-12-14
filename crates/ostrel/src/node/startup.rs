@@ -91,6 +91,10 @@ fn asked_for(shutdown: &mut Pin<&mut impl Future<Output = ()>>) -> bool {
         .is_ready()
 }
 
+/// How long a start that ends before the node runs waits for the records it queued to be appended, on the
+/// node's own timers, before it reports them as not stored.
+const AUDIT_GIVE_UP_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// What a starting node has taken from its cluster and must give back unless it ran. A start that is dropped
 /// or panics before it ended gives it back on the runtime it runs on, best effort, logging to the logger of
 /// the code that dropped it: where no runtime is running, where the runtime ends before the leave ran, or
@@ -129,6 +133,9 @@ impl Taken {
         if let Some(lease) = self.lease {
             leave(lease).await;
             self.lease = None;
+        }
+        if let Some(audit) = self.audit.take() {
+            audit.finish(tokio::time::sleep(AUDIT_GIVE_UP_AFTER)).await;
         }
     }
 }

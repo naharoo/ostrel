@@ -259,6 +259,7 @@ async fn starting(
         Arc::clone(&metrics),
     )));
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
+    taken.audit(Arc::clone(&audit));
     let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
         backend,
         clock.local(),

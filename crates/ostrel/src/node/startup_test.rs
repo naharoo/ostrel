@@ -595,13 +595,15 @@ async fn audit_held_mid_append(cluster: &'static Cluster) -> (Arc<AuditLog>, Arc
 async fn not_stored_lines_after(outcome: Result<Started, StartupAbort>) -> Vec<String> {
     use tracing::instrument::WithSubscriber as _;
 
-    let cluster = Cluster::leaked();
-    let (log, _held) = audit_held_mid_append(cluster).await;
-    let mut taken = Taken::nothing();
-    taken.audit(log);
     let logs = Logs::default();
-
-    drop(ended(taken, outcome).with_subscriber(logs.logger()).await);
+    let finishing = async {
+        let cluster = Cluster::leaked();
+        let (log, _held) = audit_held_mid_append(cluster).await;
+        let mut taken = Taken::nothing();
+        taken.audit(log);
+        drop(ended(taken, outcome).await);
+    };
+    finishing.with_subscriber(logs.logger()).await;
 
     logs.messages()
         .into_iter()

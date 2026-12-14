@@ -14,6 +14,7 @@ use prost_types::value::Kind;
 use prost_types::{Struct, Value};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
+use tracing::instrument::WithSubscriber as _;
 use tracing::{error, info};
 use uuid::Uuid;
 
@@ -179,7 +180,8 @@ impl AuditLog {
     pub fn stored_in(backend: &'static dyn Backend, now: AuditClock) -> Self {
         let (sender, receiver) = mpsc::channel(QUEUE_CAPACITY);
         let (give_up, abandoned) = oneshot::channel();
-        let task = tokio::spawn(append_queued(backend, receiver, abandoned));
+        let task =
+            tokio::spawn(append_queued(backend, receiver, abandoned).with_current_subscriber());
         Self {
             backend: Some(backend),
             queue: Some(StoreQueue {
