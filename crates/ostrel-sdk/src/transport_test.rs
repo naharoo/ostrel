@@ -1607,7 +1607,7 @@ async fn status_read(rpcs: &GatewayRpcs) -> Result<CallStatus, Status> {
 /// A connection over TLS to a gateway, whose authority file the test writes and whose time it moves.
 async fn tls_connection(
     address: SocketAddr,
-    authority: &std::path::Path,
+    authority: &Path,
 ) -> (GatewayRpcs, crate::manual_time::ManualTime) {
     let endpoint: Endpoint = format!("https://{address}")
         .parse()

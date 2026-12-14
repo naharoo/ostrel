@@ -152,9 +152,8 @@ struct Inner {
     granted: Vec<(u32, u64)>,
     violations: Vec<String>,
     cancels: Vec<String>,
-    finish: bool,
-    /// The call ends as the node ends a stream it held through its drain.
-    finish_interrupted: bool,
+    /// How the call ends once the test lets it.
+    finish: Option<OutcomeCode>,
     /// Every grant the Backend was asked for, failed or not.
     attempts: usize,
     /// What the first read of the call does besides answering.
@@ -206,13 +205,11 @@ impl Channel {
     }
 
     fn finish_call(&self) {
-        self.inner.lock().unwrap().finish = true;
+        self.inner.lock().unwrap().finish = Some(OutcomeCode::Ok);
     }
 
     fn finish_call_interrupted(&self) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.finish = true;
-        inner.finish_interrupted = true;
+        self.inner.lock().unwrap().finish = Some(OutcomeCode::StreamInterrupted);
     }
 
     fn fail_reads_from(&self, read: usize) {
@@ -392,15 +389,10 @@ impl Channel {
         calls.poll_branches = Arc::new(move |_, _| {
             let channel = channel.clone();
             Box::pin(async move {
-                let (finish, held, progress, code) = {
+                let (finish, held, progress) = {
                     let mut inner = channel.inner.lock().unwrap();
                     let first = std::mem::take(&mut inner.first_read);
-                    let code = if inner.finish_interrupted {
-                        OutcomeCode::StreamInterrupted
-                    } else {
-                        OutcomeCode::Ok
-                    };
-                    (inner.finish, first.held, first.reports_progress, code)
+                    (inner.finish, first.held, first.reports_progress)
                 };
                 if held {
                     channel
@@ -412,10 +404,9 @@ impl Channel {
                 }
                 Ok(Polled {
                     branches: Vec::new(),
-                    waiting: if finish {
-                        Waiting::Answered(finished(code, b""))
-                    } else {
-                        Waiting::Poll { after: LONG }
+                    waiting: match finish {
+                        Some(code) => Waiting::Answered(finished(code, b"")),
+                        None => Waiting::Poll { after: LONG },
                     },
                     progress: progress.then(|| Reported {
                         report: Progress {

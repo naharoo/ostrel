@@ -2255,8 +2255,8 @@ impl Rotating {
         let dir = tempfile::tempdir().expect("a directory");
         let issued = crate::test_support::issued("ostrel.test");
         let tls = crate::test_support::listener_tls(dir.path(), &issued);
-        let reloadable = crate::node::tls::Reloadable::loaded("listeners[0]", &tls)
-            .expect("the test's own material loads");
+        let reloadable =
+            Reloadable::loaded("listeners[0]", &tls).expect("the test's own material loads");
         let clock = manual();
         let node = Serving::start(
             Transport {
@@ -2451,8 +2451,8 @@ fn a_listener_of_either_kind_that_sets_tls_reloads_it() {
             .remove(0);
         listener.kind = kind;
         listener.tls = Some(tls.clone());
-        let reloadable = crate::node::tls::Reloadable::loaded("listeners[0]", &tls)
-            .expect("the test's own material loads");
+        let reloadable =
+            Reloadable::loaded("listeners[0]", &tls).expect("the test's own material loads");
 
         let transport = Transport::of_listener(&listener, Some(reloadable));
 
