@@ -13,6 +13,7 @@ use tokio::sync::{Notify, oneshot};
 use ostrel_backend::SystemClock;
 
 use super::*;
+use crate::test_support::logging;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -1263,47 +1264,6 @@ async fn a_connection_that_is_open_when_the_stop_is_asked_does_not_hold_the_port
         .await
         .expect("the connection that was open at the stop is no longer counted");
     assert_eq!(connections.open(), 0);
-}
-
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for Logs {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl tracing_subscriber::fmt::MakeWriter<'_> for Logs {
-    type Writer = Self;
-
-    fn make_writer(&self) -> Self {
-        self.clone()
-    }
-}
-
-impl Logs {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap_or_else(PoisonError::into_inner)).into_owned()
-    }
-}
-
-fn logging() -> (Logs, tracing::subscriber::DefaultGuard) {
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(logs.clone())
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .finish();
-    (logs, crate::test_support::set_logger(subscriber))
 }
 
 /// A listener on a socket that is bound and never listens, whose every `accept` fails with `EINVAL`.
