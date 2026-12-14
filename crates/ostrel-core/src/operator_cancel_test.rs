@@ -261,6 +261,43 @@ mod bulk {
         assert_eq!(completed, 205);
     }
 
+    async fn calls_of_create(fixture: &CallFixture, count: usize) -> Vec<CallId> {
+        let mut ids = vec![fixture.call_id];
+        for _ in 1..count {
+            ids.push(fixture.admit_call_of(CREATE).await);
+        }
+        ids
+    }
+
+    #[tokio::test]
+    async fn a_bulk_over_exactly_the_cap_cancels_every_call_and_leaves_none() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        calls_of_create(&fixture, 1_000).await;
+
+        let done = cancel_matching(&fixture, of_op(CREATE)).await;
+
+        assert_eq!(done.cancelled, BULK_CANCEL_CAP);
+        assert!(!done.more);
+        assert!(done.failure.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_bulk_over_more_than_the_cap_stops_at_it_and_says_calls_are_left() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        let ids = calls_of_create(&fixture, 1_001).await;
+
+        let done = cancel_matching(&fixture, of_op(CREATE)).await;
+
+        assert_eq!(done.cancelled, BULK_CANCEL_CAP);
+        assert!(done.more);
+        assert!(done.failure.is_none());
+        let completed = ids
+            .iter()
+            .filter(|id| fixture.backend.state_of(id) == Some(CallState::Completed))
+            .count();
+        assert_eq!(completed, 1_000);
+    }
+
     #[tokio::test]
     async fn a_call_admitted_while_the_bulk_runs_is_not_cancelled() {
         let fixture = CallFixture::admitted(CallSettings::default()).await;
