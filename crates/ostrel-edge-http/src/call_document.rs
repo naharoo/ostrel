@@ -19,17 +19,29 @@ pub enum DocumentRefused {
     Telling(#[from] TellingRefused),
 }
 
-/// Whether the JSON document of a status holds something only the revision its call ran under can tell: the
-/// result of a call that ended `OK`, a declared error, or the same of a branch. A status that holds none is a
-/// document whatever the revision, which at most tells whether the op is deprecated.
-pub fn document_needs_telling(status: &CallStatus) -> bool {
+/// Whether the JSON document of an answer holds something only the revision its call ran under can tell: the
+/// result of a call that ended `OK` (`completed`), a declared error, or the same of a branch. An answer that
+/// holds none is a document whatever the revision, which at most tells whether the op is deprecated. The one
+/// rule of every path that answers a call: the status of a call resource and the answer of a call held open.
+pub fn answer_needs_telling(
+    outcome: Option<&Outcome>,
+    completed: bool,
+    branches: &[BranchResult],
+) -> bool {
     let told = |outcome: &Outcome| outcome.code() == OutcomeCode::Ok || outcome.app_error.is_some();
-    status.outcome.as_ref().is_some_and(|outcome| {
-        told(outcome) && (outcome.app_error.is_some() || status.state() == CallState::Completed)
-    }) || status
-        .branches
-        .iter()
-        .any(|branch| branch.outcome.as_ref().is_some_and(told))
+    outcome.is_some_and(|outcome| told(outcome) && (outcome.app_error.is_some() || completed))
+        || branches
+            .iter()
+            .any(|branch| branch.outcome.as_ref().is_some_and(told))
+}
+
+/// [`answer_needs_telling`] of a call status.
+pub fn document_needs_telling(status: &CallStatus) -> bool {
+    answer_needs_telling(
+        status.outcome.as_ref(),
+        status.state() == CallState::Completed,
+        &status.branches,
+    )
 }
 
 /// The document of a call's status. The payload is never in it: the result of a call that ended `OK` is,

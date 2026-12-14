@@ -24,7 +24,7 @@ use prost::Message as _;
 use serde_json::json;
 
 use crate::call_document::{
-    DocumentRefused, app_error_payload, branches_document, broadcast_document,
+    DocumentRefused, answer_needs_telling, app_error_payload, branches_document, broadcast_document,
 };
 use crate::edge::{AcceptedCall, CallResponses, ResourceRequest, Served};
 use crate::negotiation::ResponseForm;
@@ -250,18 +250,11 @@ impl HttpCalls {
     }
 }
 
-/// Whether the answer to a finished call is told in the revision it ran under.
+/// Whether the answer to a finished call is told in the revision it ran under. A body in protobuf of a call
+/// that ended `OK` is the response bytes as they are; every other answer is a JSON document.
 fn needs_telling(outcome: &Outcome, branches: &[BranchResult], form: ResponseForm) -> bool {
-    let branch_told = |branch: &BranchResult| {
-        branch
-            .outcome
-            .as_ref()
-            .is_some_and(|ended| ended.code() == OutcomeCode::Ok || ended.app_error.is_some())
-    };
-    if outcome.code() == OutcomeCode::Ok {
-        return form == ResponseForm::Json;
-    }
-    outcome.app_error.is_some() || branches.iter().any(branch_told)
+    let json_document = form == ResponseForm::Json || outcome.code() != OutcomeCode::Ok;
+    json_document && answer_needs_telling(Some(outcome), true, branches)
 }
 
 fn told_response(
@@ -295,19 +288,19 @@ fn told_response(
             }
             .encode_to_vec(),
         ),
-        (ResponseForm::Json, true) => {
-            let telling = telling.ok_or(DocumentRefused::NoTelling)?;
-            ("application/json", telling.result_json(response)?)
-        }
-        (ResponseForm::Json, false) => {
-            let telling = telling.ok_or(DocumentRefused::NoTelling)?;
-            (
+        (ResponseForm::Json, true) => match telling {
+            Some(telling) => ("application/json", telling.result_json(response)?),
+            None => return Err(DocumentRefused::NoTelling),
+        },
+        (ResponseForm::Json, false) => match telling {
+            Some(telling) => (
                 "application/json",
                 broadcast_document(outcome, branches, telling)?
                     .to_string()
                     .into_bytes(),
-            )
-        }
+            ),
+            None => return Err(DocumentRefused::NoTelling),
+        },
     };
     let mut answered = Response::new(Body::from(body));
     let headers = answered.headers_mut();

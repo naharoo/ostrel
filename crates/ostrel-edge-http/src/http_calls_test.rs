@@ -188,6 +188,26 @@ async fn a_call_that_ended_with_nothing_to_tell_is_answered_with_its_own_status_
     }
 }
 
+#[test]
+fn an_answer_that_needs_its_revision_and_has_none_is_refused_and_never_told_without_it() {
+    let ok = finished(OutcomeCode::Ok, b"abc");
+
+    for branches in [Vec::new(), vec![BranchResult::default()]] {
+        let refused = super::told_response(
+            &ok.outcome,
+            &ok.response,
+            &branches,
+            crate::negotiation::ResponseForm::Json,
+            None,
+        );
+
+        assert_eq!(
+            refused.map(|_| ()),
+            Err(crate::call_document::DocumentRefused::NoTelling)
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_result_that_cannot_be_told_is_internal_as_well() {
     let refusing = ostrel_core::call_revision::CallTelling::new(
