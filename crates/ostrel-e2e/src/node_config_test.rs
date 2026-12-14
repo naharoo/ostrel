@@ -283,3 +283,12 @@ fn the_rendered_config_carries_the_redis_command_timeout_the_extra_names_and_one
         Duration::from_secs(600)
     );
 }
+
+#[test]
+fn the_rendered_config_serialises_and_parses_back_to_the_same_config() {
+    let loaded = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    let written = serde_json::to_string(&loaded).expect("the config serialises");
+
+    assert_eq!(ClusterConfig::from_yaml(&written), Ok(loaded));
+}
