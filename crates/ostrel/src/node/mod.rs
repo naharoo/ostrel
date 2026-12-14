@@ -31,7 +31,8 @@ use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxie
 use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{
-    BackendKind, Cidr, ClientAuthConfig, ClusterConfig, ListenerConfig, ListenerKind, SecretSource,
+    BackendKind, CanonicalConfig, CanonicalConfigError, Cidr, ClientAuthConfig, ClusterConfig,
+    ListenerConfig, ListenerKind, SecretSource,
 };
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
@@ -110,6 +111,8 @@ pub enum StartupAbort {
     Dev(#[from] DevRefused),
     #[error("{0}")]
     DevAuth(#[from] DevAuthUnavailable),
+    #[error("{0}")]
+    CanonicalConfig(#[from] CanonicalConfigError),
     #[error("the dev banner cannot be written, so the node does not start: {0}")]
     Banner(std::io::Error),
 }
@@ -215,6 +218,7 @@ async fn starting(
         &users,
     ));
     let config = checked.config;
+    let canonical_config = Arc::new(CanonicalConfig::of(&config)?);
     let served_listeners: Vec<ListenerConfig> = config.listeners.clone();
     let tls_acceptors = tls::acceptors(&served_listeners)?;
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
@@ -269,7 +273,7 @@ async fn starting(
     housekeeping::probe_once(backend, &readiness).await?;
     audit.record(node_started::node_started(
         version::BINARY_VERSION,
-        &config,
+        &canonical_config,
         node_id,
     ));
     unless_asked_to_stop!(checkpoints, StartStep::Contracts);
