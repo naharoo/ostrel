@@ -19,6 +19,15 @@ use crate::support::{
 
 const ARCHIVE: &str = "acme.billing.v1.Invoices/Archive";
 
+/// The text at `pointer` of `value`, empty where there is none.
+fn text(value: &Value, pointer: &str) -> String {
+    value
+        .pointer(pointer)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
 fn items(body: &Value) -> Vec<Value> {
     body.get("items")
         .and_then(Value::as_array)
@@ -132,24 +141,18 @@ fn assert_config_is_what_the_nodes_audited(
     config: &ControlAnswer,
     started: &ControlAnswer,
 ) -> Test {
-    let hash = config.body["hash"]
-        .as_str()
-        .ok_or("the config has no hash")?;
+    let hash = text(&config.body, "/hash");
+    let hash = hash.as_str();
     assert!(hash.starts_with("sha256:"), "{hash}");
     assert_eq!(
-        config.body["config"]["cluster"]["name"],
-        json!(cluster.cluster_name()),
+        text(&config.body, "/config/cluster/name"),
+        cluster.cluster_name(),
         "{:?}",
         config.body
     );
     let started_hashes: Vec<String> = items(&started.body)
         .iter()
-        .map(|item| {
-            item["details"]["config_hash"]
-                .as_str()
-                .unwrap_or("")
-                .to_owned()
-        })
+        .map(|item| text(item, "/details/config_hash"))
         .collect();
     assert_eq!(started_hashes.len(), 2, "{:?}", started.body);
     assert!(
@@ -195,9 +198,9 @@ fn assert_audited(call_id: &str, audited: &ControlAnswer, refusals: &ControlAnsw
         .iter()
         .map(|item| {
             (
-                item["actor"]["subject"].as_str().unwrap_or("").to_owned(),
-                item["outcome"].as_str().unwrap_or("").to_owned(),
-                item["target"].as_str().unwrap_or("").to_owned(),
+                text(item, "/actor/subject"),
+                text(item, "/outcome"),
+                text(item, "/target"),
             )
         })
         .collect();
@@ -213,12 +216,7 @@ fn assert_audited(call_id: &str, audited: &ControlAnswer, refusals: &ControlAnsw
     );
     let denied: Vec<(String, String)> = items(&refusals.body)
         .iter()
-        .map(|item| {
-            (
-                item["actor"]["subject"].as_str().unwrap_or("").to_owned(),
-                item["outcome"].as_str().unwrap_or("").to_owned(),
-            )
-        })
+        .map(|item| (text(item, "/actor/subject"), text(item, "/outcome")))
         .collect();
     assert_eq!(
         denied,
@@ -226,6 +224,23 @@ fn assert_audited(call_id: &str, audited: &ControlAnswer, refusals: &ControlAnsw
         "{:?}",
         refusals.body
     );
+}
+
+async fn cancel(
+    cluster: &Cluster,
+    path: &str,
+    token: &str,
+    reason: &str,
+) -> Result<ControlAnswer, Box<dyn std::error::Error>> {
+    Ok(cluster
+        .admin_request(
+            0,
+            Method::POST,
+            path,
+            token,
+            Some(json!({"reason": reason})),
+        )
+        .await?)
 }
 
 const OPERATOR: &str = "e2e-operator";
@@ -273,15 +288,7 @@ async fn an_operator_lists_a_running_call_and_cancels_it_a_viewer_is_refused_and
     })
     .await?;
     let cancel_path = format!("/calls/{call_id}:cancel");
-    let refused = cluster
-        .admin_request(
-            0,
-            Method::POST,
-            &cancel_path,
-            &viewer,
-            Some(json!({"reason": "a viewer tries"})),
-        )
-        .await?;
+    let refused = cancel(&cluster, &cancel_path, &viewer, "a viewer tries").await?;
     let kept = cluster
         .admin_request(
             0,
@@ -291,15 +298,7 @@ async fn an_operator_lists_a_running_call_and_cancels_it_a_viewer_is_refused_and
             None,
         )
         .await?;
-    let cancelled = cluster
-        .admin_request(
-            0,
-            Method::POST,
-            &cancel_path,
-            &operator,
-            Some(json!({"reason": "the operator says stop"})),
-        )
-        .await?;
+    let cancelled = cancel(&cluster, &cancel_path, &operator, "the operator says stop").await?;
     let detail = cluster.admin_get(0, &format!("/calls/{call_id}")).await?;
     let audited = until("the cancel is audited", GRACE, || async {
         let answer = cluster
