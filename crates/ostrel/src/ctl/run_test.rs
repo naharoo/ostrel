@@ -5,7 +5,9 @@ use std::io;
 use std::time::Duration;
 
 use clap::Parser as _;
+use ostrel_backend::ManualClock;
 use ostrel_config::SecretSource;
+use ostrel_proto::identifiers::Ts;
 
 use crate::cli::{Cli, Command};
 use crate::io::Io;
@@ -14,6 +16,11 @@ use crate::test_support::refusing;
 use crate::test_support::scripted_control::{Answer, ScriptedControl, Seen};
 
 const BOUND: Duration = Duration::from_secs(10);
+fn clock() -> ManualClock {
+    ManualClock::new(Ts::try_from(NOW_UNIX_US).expect("a time"))
+}
+
+const NOW_UNIX_US: i64 = 1_700_000_000_000_000;
 const TOKEN: &str = "the-secret-token";
 
 struct Ran {
@@ -46,7 +53,7 @@ async fn ctl(arguments: &[&str], env: &dyn Fn(&str) -> Option<OsString>) -> Ran 
             read_file: &|_| Err(io::Error::other("no files")),
         },
     };
-    let exit = tokio::time::timeout(BOUND, run(&cli, args, &mut io))
+    let exit = tokio::time::timeout(BOUND, run(&cli, args, &mut io, &clock()))
         .await
         .expect("the command ends within the bound");
     Ran {
@@ -596,5 +603,466 @@ valid   true
     assert_eq!(
         request(&seen[0]),
         ("GET", "/api/v1/ops/acme.orders.v1%2FCreate", None)
+    );
+}
+
+fn query_of(seen: &Seen) -> Option<&str> {
+    seen.query.as_deref()
+}
+
+#[tokio::test]
+async fn registrations_list_filters_by_op_and_group_and_prints_a_row_each() {
+    let answer = "{\"items\":[{\"regId\":\"r_1\",\"clientId\":\"svc-a\",\"nodeId\":\"n1\",\"group\":\"g1\",\"ops\":[\"acme.orders.v1/Create\",\"acme.orders.v1/Get\"],\"capacity\":8,\"advertisedCredits\":6,\"sdk\":\"rust/0.1.0\",\"leaseTtlUs\":90000000,\"leaseExpiresAtUnixUs\":1700000060000000}]}";
+    let (ran, seen) = once(
+        &[
+            "registrations",
+            "list",
+            "--op",
+            "acme.orders.v1/Create",
+            "--group",
+            "g1",
+        ],
+        Answer::json(200, answer),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(ran.out, "REG  CLIENT  NODE  GROUP  OPS                                       CAPACITY  CREDITS  SDK         LEASE  EXPIRES
+r_1  svc-a   n1    g1     acme.orders.v1/Create,acme.orders.v1/Get  8         6        rust/0.1.0  1m30s  2023-11-14T22:14:20Z
+");
+    assert_eq!(
+        request(&seen[0]),
+        (
+            "GET",
+            "/api/v1/registrations",
+            Some("op=acme.orders.v1%2FCreate&group=g1&limit=500")
+        )
+    );
+}
+
+#[tokio::test]
+async fn registrations_deregister_deletes_the_registration_and_prints_what_was_removed() {
+    let answer = "{\"regId\":\"r_1\",\"clientId\":\"svc-a\",\"group\":\"g1\",\"ops\":[\"acme.orders.v1/Create\"]}";
+    let (ran, seen) = once(
+        &["registrations", "deregister", "r_1"],
+        Answer::json(200, answer),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "clientId  svc-a
+group     g1
+ops       [\"acme.orders.v1/Create\"]
+regId     r_1
+"
+    );
+    assert_eq!(
+        request(&seen[0]),
+        ("DELETE", "/api/v1/registrations/r_1", None)
+    );
+}
+
+#[tokio::test]
+async fn calls_list_filters_by_op_state_and_tenant_and_prints_a_row_each() {
+    let answer = "{\"items\":[{\"callId\":\"c_1\",\"op\":\"acme.orders.v1/Create\",\"state\":\"COMPLETED\",\"tenant\":\"t1\",\"clientId\":\"svc-a\",\"admittedAtUnixUs\":1700000000000000,\"deadlineUnixUs\":1700000060000000,\"outcome\":{\"code\":\"OK\",\"attempts\":1}},{\"callId\":\"c_2\",\"op\":\"acme.orders.v1/Create\",\"state\":\"RUNNING\",\"tenant\":\"t1\",\"clientId\":\"svc-a\",\"admittedAtUnixUs\":1700000000000000,\"deadlineUnixUs\":1700000060000000}]}";
+    let (ran, seen) = once(
+        &[
+            "calls",
+            "list",
+            "--op",
+            "acme.orders.v1/Create",
+            "--state",
+            "non_terminal",
+            "--tenant",
+            "t1",
+        ],
+        Answer::json(200, answer),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(ran.out, "CALL  OP                     STATE      TENANT  CLIENT  ADMITTED              DEADLINE              OUTCOME
+c_1   acme.orders.v1/Create  COMPLETED  t1      svc-a   2023-11-14T22:13:20Z  2023-11-14T22:14:20Z  OK
+c_2   acme.orders.v1/Create  RUNNING    t1      svc-a   2023-11-14T22:13:20Z  2023-11-14T22:14:20Z  -
+");
+    assert_eq!(
+        request(&seen[0]),
+        (
+            "GET",
+            "/api/v1/calls",
+            Some("op=acme.orders.v1%2FCreate&state=NON_TERMINAL&tenant=t1&limit=500")
+        )
+    );
+}
+
+#[tokio::test]
+async fn calls_list_without_a_filter_asks_for_none() {
+    let (ran, seen) = once(&["calls", "list"], Answer::json(200, "{\"items\":[]}")).await;
+
+    assert_eq!(ran.exit, Exit::Ok);
+    assert_eq!(query_of(&seen[0]), Some("limit=500"));
+}
+
+#[tokio::test]
+async fn calls_get_prints_the_record_member_by_member() {
+    let answer = "{\"callId\":\"c_1\",\"state\":\"RUNNING\",\"admittedAtUnixUs\":1700000000000000,\"stopGraceUs\":5000000}";
+    let (ran, seen) = once(&["calls", "get", "c_1"], Answer::json(200, answer)).await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "admittedAtUnixUs  2023-11-14T22:13:20Z
+callId            c_1
+state             RUNNING
+stopGraceUs       5s
+"
+    );
+    assert_eq!(request(&seen[0]), ("GET", "/api/v1/calls/c_1", None));
+}
+
+#[tokio::test]
+async fn calls_get_of_an_unknown_call_prints_the_404() {
+    let problem = "{\"title\":\"Not Found\",\"status\":404,\"detail\":\"no call `c_9`\"}";
+    let (ran, _) = once(&["calls", "get", "c_9"], Answer::problem(404, problem)).await;
+
+    assert_eq!((ran.exit, ran.out.as_str()), (Exit::Failed, ""));
+    assert_eq!(ran.err, "Not Found (404): no call `c_9`\n");
+}
+
+#[tokio::test]
+async fn calls_cancel_posts_the_reason_to_the_cancel_route_of_the_call() {
+    let answer =
+        "{\"callId\":\"c_1\",\"state\":\"RUNNING\",\"cancelRequested\":true,\"made\":true}";
+    let (ran, seen) = once(
+        &["calls", "cancel", "c_1", "--reason", "stuck in a loop"],
+        Answer::json(200, answer),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "callId           c_1
+cancelRequested  true
+made             true
+state            RUNNING
+"
+    );
+    assert_eq!(
+        request(&seen[0]),
+        ("POST", "/api/v1/calls/c_1:cancel", None)
+    );
+    assert_eq!(seen[0].content_type.as_deref(), Some("application/json"));
+    assert_eq!(seen[0].body, "{\"reason\":\"stuck in a loop\"}");
+}
+
+#[tokio::test]
+async fn calls_cancel_that_changed_nothing_says_so_in_its_answer() {
+    let answer = "{\"callId\":\"c_1\",\"state\":\"COMPLETED\",\"made\":false}";
+    let (ran, _) = once(
+        &["calls", "cancel", "c_1", "--reason", "r"],
+        Answer::json(200, answer),
+    )
+    .await;
+
+    assert_eq!(ran.exit, Exit::Ok);
+    assert_eq!(ran.out, "callId  c_1\nmade    false\nstate   COMPLETED\n");
+}
+
+#[tokio::test]
+async fn an_unconfirmed_cancel_leaves_with_the_code_of_its_own() {
+    let problem = "{\"type\":\"urn:ostrel:control:unconfirmed\",\"title\":\"Unconfirmed\",\"status\":503,\"detail\":\"the Backend did not answer\"}";
+    let (ran, _) = once(
+        &["calls", "cancel", "c_1", "--reason", "r"],
+        Answer::problem(503, problem),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.out.as_str()), (Exit::Unconfirmed, ""));
+    assert!(
+        ran.err
+            .ends_with("the write may have been applied: read the state before repeating it\n"),
+        "{}",
+        ran.err
+    );
+}
+
+#[tokio::test]
+async fn cancel_bulk_posts_the_filters_it_was_given_and_the_reason() {
+    let (ran, seen) = once(
+        &[
+            "calls",
+            "cancel-bulk",
+            "--op",
+            "acme.orders.v1/Create",
+            "--tenant",
+            "t1",
+            "--state",
+            "queued",
+            "--client-id",
+            "svc-a",
+            "--reason",
+            "drain",
+        ],
+        Answer::json(200, "{\"cancelled\":7,\"more\":false}"),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(ran.out, "cancelled  7\nmore       false\n");
+    assert_eq!(request(&seen[0]), ("POST", "/api/v1/calls:cancel", None));
+    assert_eq!(
+        seen[0].body,
+        "{\"client_id\":\"svc-a\",\"op\":\"acme.orders.v1/Create\",\"reason\":\"drain\",\"state\":\"QUEUED\",\"tenant\":\"t1\"}"
+    );
+}
+
+#[tokio::test]
+async fn cancel_bulk_that_stopped_at_the_cap_says_more_remain_and_asks_once() {
+    let (ran, seen) = once(
+        &["calls", "cancel-bulk", "--op", "a.b/C", "--reason", "drain"],
+        Answer::json(200, "{\"cancelled\":1000,\"more\":true}"),
+    )
+    .await;
+
+    assert_eq!(ran.exit, Exit::Ok);
+    assert_eq!(
+        ran.out,
+        "cancelled  1000
+more       true
+"
+    );
+    assert_eq!(
+        ran.err,
+        "more calls remain: run the command again, or give --all\n"
+    );
+    assert_eq!(seen.len(), 1);
+}
+
+#[tokio::test]
+async fn cancel_bulk_with_all_repeats_until_no_call_remains_and_sums_what_it_cancelled() {
+    let control = ScriptedControl::start(vec![
+        Answer::json(200, "{\"cancelled\":1000,\"more\":true}"),
+        Answer::json(200, "{\"cancelled\":5,\"more\":false}"),
+    ])
+    .await;
+
+    let ran = ctl(
+        &[
+            "--server",
+            &control.url,
+            "ctl",
+            "calls",
+            "cancel-bulk",
+            "--op",
+            "a.b/C",
+            "--reason",
+            "drain",
+            "--all",
+        ],
+        &environment(None),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "cancelled  1005
+more       false
+"
+    );
+    let seen = control.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].body, seen[1].body);
+}
+
+#[tokio::test]
+async fn cancel_bulk_with_all_stops_when_the_control_plane_cancels_none_and_says_more_remain() {
+    let control = ScriptedControl::start(vec![
+        Answer::json(200, "{\"cancelled\":0,\"more\":true}"),
+        Answer::json(200, "{\"cancelled\":9,\"more\":false}"),
+    ])
+    .await;
+
+    let ran = ctl(
+        &[
+            "--server",
+            &control.url,
+            "ctl",
+            "calls",
+            "cancel-bulk",
+            "--op",
+            "a.b/C",
+            "--reason",
+            "drain",
+            "--all",
+        ],
+        &environment(None),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.out.as_str()), (Exit::Failed, ""));
+    assert_eq!(
+        ran.err,
+        "the control plane cancelled no call and says more remain: stopping instead of asking again\n"
+    );
+    assert_eq!(control.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn cancel_bulk_with_all_that_meets_an_unconfirmed_write_stops_with_its_code() {
+    let problem = "{\"type\":\"urn:ostrel:control:unconfirmed\",\"title\":\"Unconfirmed\",\"status\":503,\"detail\":\"x\"}";
+    let control = ScriptedControl::start(vec![
+        Answer::json(200, "{\"cancelled\":1000,\"more\":true}"),
+        Answer::problem(503, problem),
+    ])
+    .await;
+
+    let ran = ctl(
+        &[
+            "--server",
+            &control.url,
+            "ctl",
+            "calls",
+            "cancel-bulk",
+            "--op",
+            "a.b/C",
+            "--reason",
+            "drain",
+            "--all",
+        ],
+        &environment(None),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.out.as_str()), (Exit::Unconfirmed, ""));
+    assert_eq!(control.seen().len(), 2);
+}
+
+#[tokio::test]
+async fn cancel_bulk_without_a_filter_is_refused_before_any_request() {
+    let control = ScriptedControl::start(vec![]).await;
+
+    let ran = ctl(
+        &[
+            "--server",
+            &control.url,
+            "ctl",
+            "calls",
+            "cancel-bulk",
+            "--reason",
+            "drain",
+        ],
+        &environment(None),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.out.as_str()), (Exit::Failed, ""));
+    assert_eq!(
+        ran.err,
+        "cancel-bulk needs at least one filter: --op, --client-id, --tenant or --state\n"
+    );
+    assert_eq!(control.seen().len(), 0);
+}
+
+#[tokio::test]
+async fn dedup_get_asks_for_the_record_of_the_three_parts_of_its_key() {
+    let answer =
+        "{\"callId\":\"c_1\",\"state\":\"IN_FLIGHT\",\"admittedAtUnixUs\":1700000000000000}";
+    let (ran, seen) = once(
+        &[
+            "dedup", "get", "--op", "a.b/C", "--scope", "s 1", "--key", "k",
+        ],
+        Answer::json(200, answer),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "admittedAtUnixUs  2023-11-14T22:13:20Z
+callId            c_1
+state             IN_FLIGHT
+"
+    );
+    assert_eq!(
+        request(&seen[0]),
+        ("GET", "/api/v1/dedup", Some("op=a.b%2FC&scope=s+1&key=k"))
+    );
+}
+
+#[tokio::test]
+async fn dedup_get_with_no_record_prints_the_404() {
+    let problem = "{\"title\":\"Not Found\",\"status\":404,\"detail\":\"no dedup record\"}";
+    let (ran, _) = once(
+        &["dedup", "get", "--op", "a", "--scope", "s", "--key", "k"],
+        Answer::problem(404, problem),
+    )
+    .await;
+
+    assert_eq!(
+        (ran.exit, ran.err.as_str()),
+        (Exit::Failed, "Not Found (404): no dedup record\n")
+    );
+}
+
+const AUDIT: &str = "{\"items\":[{\"atUnixUs\":1700000000000000,\"actor\":{\"subject\":\"alice\"},\"action\":\"call.cancelled\",\"target\":\"c_1\",\"outcome\":\"allowed\"},{\"atUnixUs\":1700000060000000,\"actor\":{\"subject\":\"bob\"},\"action\":\"contract.deleted\",\"target\":\"acme.orders.v1\",\"outcome\":\"denied\"}]}";
+
+#[tokio::test]
+async fn audit_list_since_an_hour_asks_the_microseconds_an_hour_before_now() {
+    let (ran, seen) = once(
+        &["audit", "list", "--since", "1h"],
+        Answer::json(200, AUDIT),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "TIME                  ACTOR  ACTION            TARGET          OUTCOME
+2023-11-14T22:13:20Z  alice  call.cancelled    c_1             allowed
+2023-11-14T22:14:20Z  bob    contract.deleted  acme.orders.v1  denied
+"
+    );
+    assert_eq!(
+        request(&seen[0]),
+        (
+            "GET",
+            "/api/v1/audit",
+            Some("since=1699996400000000&limit=500")
+        )
+    );
+}
+
+#[tokio::test]
+async fn audit_list_without_since_asks_for_all_of_it() {
+    let (ran, seen) = once(&["audit", "list"], Answer::json(200, "{\"items\":[]}")).await;
+
+    assert_eq!(ran.exit, Exit::Ok);
+    assert_eq!(query_of(&seen[0]), Some("limit=500"));
+}
+
+#[tokio::test]
+async fn audit_list_since_longer_ago_than_the_epoch_asks_from_the_epoch() {
+    let (_, seen) = once(
+        &["audit", "list", "--since", "30000d"],
+        Answer::json(200, "{\"items\":[]}"),
+    )
+    .await;
+
+    assert_eq!(query_of(&seen[0]), Some("since=0&limit=500"));
+}
+
+#[tokio::test]
+async fn audit_list_of_a_node_that_keeps_no_records_prints_the_503() {
+    let problem = "{\"type\":\"urn:ostrel:control:unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"this node keeps no audit records in the Backend\"}";
+    let (ran, _) = once(&["audit", "list"], Answer::problem(503, problem)).await;
+
+    assert_eq!((ran.exit, ran.out.as_str()), (Exit::Failed, ""));
+    assert_eq!(
+        ran.err,
+        "Service Unavailable (503): this node keeps no audit records in the Backend\n"
     );
 }

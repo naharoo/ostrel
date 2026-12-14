@@ -4,13 +4,19 @@ use clap::Parser as _;
 
 use crate::cli::{Cli, Command};
 
+const NOW: i64 = 1_700_000_000_000_000;
+
 fn planned(arguments: &[&str]) -> Plan {
+    try_planned(arguments).expect("a plan")
+}
+
+fn try_planned(arguments: &[&str]) -> Result<Plan, String> {
     let cli = Cli::try_parse_from(std::iter::once("ostrel").chain(arguments.iter().copied()))
         .expect("the arguments parse");
     let Command::Ctl(args) = cli.command else {
         panic!("not a ctl command");
     };
-    plan(&args.command)
+    plan(&args.command, NOW).map_err(|error| error.to_string())
 }
 
 #[test]
@@ -116,5 +122,192 @@ fn every_single_request_names_its_method_path_and_query() {
     assert_eq!(
         one(&["ctl", "ops", "get", "a.b/C"]),
         (Method::Get, "/api/v1/ops/a.b%2FC".to_owned(), vec![])
+    );
+}
+
+fn asked(
+    arguments: &[&str],
+) -> (
+    Method,
+    String,
+    Vec<(&'static str, String)>,
+    Option<serde_json::Value>,
+) {
+    match planned(arguments).fetch {
+        Fetch::One {
+            method,
+            path,
+            query,
+            body,
+        } => (method, path, query, body),
+        other => panic!("not a single request: {other:?}"),
+    }
+}
+
+fn listed(arguments: &[&str]) -> (String, Vec<(&'static str, String)>) {
+    match planned(arguments).fetch {
+        Fetch::List { path, query, .. } => (path, query),
+        other => panic!("not a list: {other:?}"),
+    }
+}
+
+fn pair(name: &'static str, value: &str) -> (&'static str, String) {
+    (name, value.to_owned())
+}
+
+#[test]
+fn registrations_filter_in_the_order_op_then_group_and_leave_out_what_was_not_given() {
+    assert_eq!(
+        listed(&["ctl", "registrations", "list"]),
+        ("/api/v1/registrations".to_owned(), vec![])
+    );
+    assert_eq!(
+        listed(&["ctl", "registrations", "list", "--group", "g", "--op", "o"]),
+        (
+            "/api/v1/registrations".to_owned(),
+            vec![pair("op", "o"), pair("group", "g")]
+        )
+    );
+    assert_eq!(
+        asked(&["ctl", "registrations", "deregister", "r_1"]),
+        (
+            Method::Delete,
+            "/api/v1/registrations/r_1".to_owned(),
+            vec![],
+            None
+        )
+    );
+}
+
+#[test]
+fn calls_filter_by_op_state_and_tenant_with_the_state_in_its_wire_name() {
+    assert_eq!(
+        listed(&[
+            "ctl",
+            "calls",
+            "list",
+            "--tenant",
+            "t",
+            "--state",
+            "non_terminal",
+            "--op",
+            "o"
+        ]),
+        (
+            "/api/v1/calls".to_owned(),
+            vec![
+                pair("op", "o"),
+                pair("state", "NON_TERMINAL"),
+                pair("tenant", "t")
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_call_is_read_and_cancelled_at_its_own_routes() {
+    assert_eq!(
+        asked(&["ctl", "calls", "get", "c_1"]),
+        (Method::Get, "/api/v1/calls/c_1".to_owned(), vec![], None)
+    );
+    assert_eq!(
+        asked(&["ctl", "calls", "cancel", "c_1", "--reason", "why"]),
+        (
+            Method::Post,
+            "/api/v1/calls/c_1:cancel".to_owned(),
+            vec![],
+            Some(serde_json::json!({"reason": "why"}))
+        )
+    );
+}
+
+#[test]
+fn a_bulk_cancel_carries_the_filters_given_and_the_reason() {
+    match planned(&[
+        "ctl",
+        "calls",
+        "cancel-bulk",
+        "--tenant",
+        "t",
+        "--reason",
+        "r",
+    ])
+    .fetch
+    {
+        Fetch::Bulk { path, body, all } => {
+            assert_eq!(path, "/api/v1/calls:cancel");
+            assert_eq!(body, serde_json::json!({"tenant": "t", "reason": "r"}));
+            assert!(!all);
+        }
+        other => panic!("not a bulk cancel: {other:?}"),
+    }
+}
+
+#[test]
+fn a_bulk_cancel_with_no_filter_is_refused_naming_the_four() {
+    assert_eq!(
+        try_planned(&["ctl", "calls", "cancel-bulk", "--reason", "r"]).err(),
+        Some(
+            "cancel-bulk needs at least one filter: --op, --client-id, --tenant or --state"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn each_filter_alone_is_enough_for_a_bulk_cancel() {
+    for filter in [
+        ["--op", "o"],
+        ["--client-id", "c"],
+        ["--tenant", "t"],
+        ["--state", "queued"],
+    ] {
+        assert!(
+            try_planned(&[
+                "ctl",
+                "calls",
+                "cancel-bulk",
+                filter[0],
+                filter[1],
+                "--reason",
+                "r"
+            ])
+            .is_ok(),
+            "{filter:?}"
+        );
+    }
+}
+
+#[test]
+fn a_dedup_record_is_asked_by_op_scope_and_key() {
+    assert_eq!(
+        asked(&[
+            "ctl", "dedup", "get", "--key", "k", "--op", "o", "--scope", "s"
+        ]),
+        (
+            Method::Get,
+            "/api/v1/dedup".to_owned(),
+            vec![pair("op", "o"), pair("scope", "s"), pair("key", "k")],
+            None
+        )
+    );
+}
+
+#[test]
+fn the_audit_since_is_the_duration_before_now_and_never_before_the_epoch() {
+    assert_eq!(
+        listed(&["ctl", "audit", "list", "--since", "1h"]),
+        (
+            "/api/v1/audit".to_owned(),
+            vec![pair("since", "1699996400000000")]
+        )
+    );
+    assert_eq!(
+        listed(&["ctl", "audit", "list"]),
+        ("/api/v1/audit".to_owned(), vec![])
+    );
+    assert_eq!(
+        listed(&["ctl", "audit", "list", "--since", "30000d"]),
+        ("/api/v1/audit".to_owned(), vec![pair("since", "0")])
     );
 }

@@ -77,9 +77,19 @@ pub(crate) fn segment(name: &str) -> String {
         .collect()
 }
 
-fn single(method: Method, path: String, query: Vec<(&'static str, String)>, layout: Layout) -> Plan {
+fn single(
+    method: Method,
+    path: String,
+    query: Vec<(&'static str, String)>,
+    layout: Layout,
+) -> Plan {
     Plan {
-        fetch: Fetch::One { method, path, query, body: None },
+        fetch: Fetch::One {
+            method,
+            path,
+            query,
+            body: None,
+        },
         layout,
     }
 }
@@ -102,7 +112,12 @@ pub(crate) fn plan(command: &CtlCommand) -> Plan {
         } => listing("/api/v1/nodes", list.limit, Layout::Rows(NODES)),
         CtlCommand::Config {
             command: ConfigCommand::Get,
-        } => single(Method::Get, "/api/v1/config".to_owned(), Vec::new(), Layout::Document),
+        } => single(
+            Method::Get,
+            "/api/v1/config".to_owned(),
+            Vec::new(),
+            Layout::Document,
+        ),
         CtlCommand::Contracts { command } => contracts(command),
         CtlCommand::Ops { command } => match command {
             OpsCommand::List(list) => listing("/api/v1/ops", list.limit, Layout::Rows(OPS)),
@@ -119,22 +134,33 @@ pub(crate) fn plan(command: &CtlCommand) -> Plan {
 fn contracts(command: &ContractsCommand) -> Plan {
     let contract = |package: &str| format!("/api/v1/contracts/{}", segment(package));
     match command {
-        ContractsCommand::List(list) => listing("/api/v1/contracts", list.limit, Layout::Rows(CONTRACTS)),
-        ContractsCommand::Get { package } => single(Method::Get, contract(package), Vec::new(), Layout::Detail),
+        ContractsCommand::List(list) => {
+            listing("/api/v1/contracts", list.limit, Layout::Rows(CONTRACTS))
+        }
+        ContractsCommand::Get { package } => {
+            single(Method::Get, contract(package), Vec::new(), Layout::Detail)
+        }
         ContractsCommand::Revisions { package, list } => listing(
             &format!("{}/revisions", contract(package)),
             list.limit,
             Layout::Rows(REVISIONS),
         ),
-        ContractsCommand::Diff { package, revision, against } => single(
+        ContractsCommand::Diff {
+            package,
+            revision,
+            against,
+        } => single(
             Method::Get,
             format!("{}/revisions/{revision}/diff", contract(package)),
             vec![("against", against.to_string())],
             Layout::Detail,
         ),
-        ContractsCommand::Delete { package } => {
-            single(Method::Delete, contract(package), Vec::new(), Layout::Detail)
-        }
+        ContractsCommand::Delete { package } => single(
+            Method::Delete,
+            contract(package),
+            Vec::new(),
+            Layout::Detail,
+        ),
     }
 }
 
