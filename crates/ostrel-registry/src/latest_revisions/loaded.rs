@@ -4,9 +4,11 @@ use std::slice;
 use ostrel_backend::types::{Revision, RevisionMeta, RevisionNumber};
 use ostrel_proto::identifiers::{ContractPackage, OpId};
 use ostrel_proto::op_options::is_deprecated;
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use prost_reflect::DescriptorPool;
 
 use crate::ContractRules;
+use crate::contract_descriptor::exchange_pattern;
 use crate::contract_ops::{ContractOp, FailedOp, OptionsError, op_id, read_contract_ops};
 use crate::op_policy::{CapsExceeded, EffectiveOpPolicy};
 use crate::schema_validation::PayloadSchema;
@@ -26,6 +28,7 @@ pub struct LoadedRevision {
 #[derive(Debug, Clone)]
 pub struct LoadedOp {
     id: OpId,
+    pattern: ExchangePattern,
     deprecated: bool,
     validity: OpValidity,
 }
@@ -142,6 +145,11 @@ impl LoadedOp {
         &self.id
     }
 
+    /// The exchange pattern the `stream` keywords of the rpc declare.
+    pub fn pattern(&self) -> ExchangePattern {
+        self.pattern
+    }
+
     /// Set by the standard `deprecated` option on the rpc or on its service.
     pub fn is_deprecated(&self) -> bool {
         self.deprecated
@@ -171,6 +179,18 @@ impl OpValidity {
             Self::Valid(_) => &[],
             Self::Invalid(invalid) => &invalid.reasons,
         }
+    }
+
+    /// Why the op is invalid, one text per reason and per option error; empty for a valid op.
+    pub fn invalid_reason_texts(&self) -> Vec<String> {
+        self.invalid_reasons()
+            .iter()
+            .flat_map(|reason| match reason {
+                InvalidReason::Options(errors) => errors.iter().map(ToString::to_string).collect(),
+                InvalidReason::Semantic(errors) => vec![errors.to_string()],
+                InvalidReason::Caps(exceeded) => vec![exceeded.to_string()],
+            })
+            .collect()
     }
 
     /// Whether calls arriving through a Listener serving `label` may use the op: it is valid, and `label` is not
@@ -229,6 +249,7 @@ fn revalidated(op: &ContractOp, rules: &ContractRules) -> LoadedOp {
     };
     LoadedOp {
         id: op.id().clone(),
+        pattern: exchange_pattern(op.method()),
         deprecated: is_deprecated(op.method()),
         validity,
     }
@@ -236,6 +257,7 @@ fn revalidated(op: &ContractOp, rules: &ContractRules) -> LoadedOp {
 
 fn unreadable(failed: FailedOp) -> LoadedOp {
     LoadedOp {
+        pattern: exchange_pattern(&failed.method),
         deprecated: is_deprecated(&failed.method),
         id: failed.id,
         validity: OpValidity::Invalid(InvalidOp {
