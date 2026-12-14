@@ -989,3 +989,243 @@ mod delete_contract_write {
         assert_eq!(answered, Ok(ContractDeletion::NotFound));
     }
 }
+
+/// What each read of the node asks its Backend and its revisions, against state with two records that tell the
+/// asked one from the other, so that a read bound to the wrong argument or the wrong source answers the other.
+mod bindings {
+    use std::num::NonZeroU32;
+    use std::path::Path;
+
+    use bytes::Bytes;
+    use ostrel_backend::types::{DedupSpec, NewCall, RevisionNumber, RevisionWrite, Seq, SpanId};
+    use ostrel_core::call_listing::Page;
+    use ostrel_proto::identifiers::CallId;
+    use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+    use ostrel_proto::ostrel::internal::v1::policy_snapshot;
+    use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
+    use ostrel_proto::ostrel::{Delivery, Dispatch};
+    use ostrel_registry::structural_diff::{ChangeKind, ElementKind};
+
+    use super::*;
+
+    const FORWARD: &str = "acme.tokens.v1.Tokens/Forward";
+
+    fn package() -> ContractPackage {
+        "acme.tokens.v1".parse().unwrap()
+    }
+
+    fn number(number: u32) -> RevisionNumber {
+        RevisionNumber::try_from(number).unwrap()
+    }
+
+    fn first_page() -> Page {
+        Page {
+            after: None,
+            limit: NonZeroU32::new(50).unwrap(),
+        }
+    }
+
+    async fn put(backend: &dyn Backend, root: &str) {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let compiled = crate::contract::descriptor_set(
+            &[manifest.join(root).join("acme/tokens/v1/tokens.proto")],
+            &[manifest.join(root), manifest.join("../../proto")],
+        )
+        .unwrap();
+        let canonical = ostrel_proto::canonical_descriptor_set::canonicalize(&compiled).unwrap();
+        let seq = backend.contracts(Seq::ZERO).await.unwrap().seq;
+        backend
+            .put_revision(
+                RevisionWrite {
+                    package: package(),
+                    content_hash: canonical.content_hash().clone(),
+                    descriptor_set: Bytes::from(canonical.into_bytes()),
+                    pushed_by: root.to_owned(),
+                    forced: false,
+                    change_summary: String::new(),
+                },
+                seq,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// A Backend that holds two revisions of `acme.tokens.v1`, the second one with a field more, and the node's
+    /// latest revisions synced from it.
+    async fn two_revisions() -> (&'static dyn Backend, &'static LatestRevisions) {
+        let backend: &'static dyn Backend =
+            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        put(backend, "tests/contracts").await;
+        put(backend, "tests/contracts_next").await;
+        let latest = contracts_read::empty_latest();
+        latest.sync(backend).await.unwrap();
+        (backend, latest)
+    }
+
+    #[tokio::test]
+    async fn the_contracts_read_lists_the_latest_revision_of_what_the_node_holds() {
+        let (_backend, latest) = two_revisions().await;
+
+        let listed = contracts_read(latest)(first_page()).await.unwrap();
+
+        let held: Vec<_> = listed
+            .items
+            .iter()
+            .map(|view| (view.package.to_string(), view.revision))
+            .collect();
+        assert_eq!(held, vec![("acme.tokens.v1".to_owned(), number(2))]);
+    }
+
+    #[tokio::test]
+    async fn the_contract_read_finds_the_latest_revision_of_the_package_asked_for_and_no_other() {
+        let (_backend, latest) = two_revisions().await;
+
+        let found = contract_read(latest)(package()).await.unwrap().unwrap();
+        let other = contract_read(latest)("acme.other.v1".parse().unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!((found.package, found.revision), (package(), number(2)));
+        assert!(other.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_ops_read_lists_the_ops_of_the_latest_revisions_and_the_op_read_finds_one_by_its_id()
+     {
+        let (backend, latest) = two_revisions().await;
+
+        let listed = ops_read(backend, latest)(first_page()).await.unwrap();
+        let found = op_read(backend, latest)(FORWARD.parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let other = op_read(backend, latest)("acme.tokens.v1.Tokens/Other".parse().unwrap())
+            .await
+            .unwrap();
+
+        let ids: Vec<_> = listed.items.iter().map(|op| op.id.to_string()).collect();
+        assert_eq!(ids, vec![FORWARD.to_owned()]);
+        assert_eq!(
+            (found.id.to_string(), found.revision),
+            (FORWARD.to_owned(), number(2))
+        );
+        assert!(other.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_diff_read_runs_from_the_older_revision_to_the_newer_the_newer_named_first() {
+        let (backend, latest) = two_revisions().await;
+
+        let forward = diff_read(backend, latest)((package(), number(2), number(1)))
+            .await
+            .unwrap()
+            .unwrap();
+        let backward = diff_read(backend, latest)((package(), number(1), number(2)))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let changes = |diff: &RevisionDiff| {
+            diff.structural
+                .changes()
+                .iter()
+                .map(|change| (change.element, change.name.clone(), change.change))
+                .collect::<Vec<_>>()
+        };
+        let field = "acme.tokens.v1.ForwardRequest.note".to_owned();
+        assert_eq!((forward.new, forward.old), (number(2), number(1)));
+        assert_eq!(
+            changes(&forward),
+            vec![(ElementKind::Field, field.clone(), ChangeKind::Added)]
+        );
+        assert_eq!((backward.new, backward.old), (number(1), number(2)));
+        assert_eq!(
+            changes(&backward),
+            vec![(ElementKind::Field, field, ChangeKind::Removed)]
+        );
+    }
+
+    fn admitted_call(op: &OpId, label: &str, dedup: Option<(&str, &str)>) -> NewCall {
+        let call_id = CallId::generate();
+        NewCall {
+            call_id,
+            op: op.clone(),
+            record: CallRecordInit {
+                call_id: call_id.to_string(),
+                op_id: op.to_string(),
+                contract: op.package().to_string(),
+                revision: 1,
+                content_hash: format!("sha256:{}", "1".repeat(64)),
+                exchange_pattern: ExchangePattern::RequestResponse.into(),
+                policy: Some(PolicySnapshot {
+                    dispatch: Dispatch::Unicast.into(),
+                    delivery: Delivery::AtMostOnce.into(),
+                    timeout_ms: 30_000,
+                    result_retention_ms: 60_000,
+                    idempotency: dedup.map(|_| policy_snapshot::Idempotency {
+                        source: Some(policy_snapshot::idempotency::Source::KeyHeader(true)),
+                        window_ms: 3_600_000,
+                        scope: String::new(),
+                        max_cached_result_bytes: 1024,
+                    }),
+                    ..PolicySnapshot::default()
+                }),
+                tenant: "tenant-a".to_owned(),
+                scope: dedup.map_or_else(|| "client-a".to_owned(), |(scope, _)| scope.to_owned()),
+                idempotency_key: dedup.map_or_else(String::new, |(_, key)| key.to_owned()),
+                client_id: label.to_owned(),
+                caller_node: "caller-node".to_owned(),
+                ..CallRecordInit::default()
+            },
+            forwarded_token: None,
+            deadline: ostrel_proto::identifiers::Ts::try_from(4_102_444_800_000_000_i64).unwrap(),
+            dispatch_grace: Duration::from_secs(10),
+            dedup: dedup.map(|(scope, key)| DedupSpec::of(scope, key, [7; 32])),
+            quotas: Vec::new(),
+            span_id: SpanId::try_from([0, 0, 0, 0, 0, 0, 0, 0xc0]).unwrap(),
+        }
+    }
+
+    async fn two_calls() -> (&'static dyn Backend, CallId, CallId) {
+        let backend: &'static dyn Backend =
+            Box::leak(Box::new(MemoryBackend::new(Arc::new(SystemClock))));
+        let op: OpId = FORWARD.parse().unwrap();
+        let first = admitted_call(&op, "first-client", Some(("acme", "k1")));
+        let second = admitted_call(&op, "second-client", Some(("k1", "acme")));
+        let ids = (first.call_id, second.call_id);
+        backend.admit(first).await.unwrap();
+        backend.admit(second).await.unwrap();
+        (backend, ids.0, ids.1)
+    }
+
+    #[tokio::test]
+    async fn the_call_read_finds_the_call_asked_for_and_not_the_other() {
+        let (backend, first, second) = two_calls().await;
+
+        let found = call_read(backend)(second).await.unwrap().unwrap();
+        let other = call_read(backend)(first).await.unwrap().unwrap();
+        let unknown = call_read(backend)(CallId::generate()).await.unwrap();
+
+        assert_eq!(found.init.client_id, "second-client");
+        assert_eq!(other.init.client_id, "first-client");
+        assert!(unknown.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_dedup_read_looks_a_record_up_by_op_then_scope_then_key() {
+        let (backend, first, second) = two_calls().await;
+        let op: OpId = FORWARD.parse().unwrap();
+
+        let by_first = dedup_read(backend)((op.clone(), "acme".to_owned(), "k1".to_owned()))
+            .await
+            .unwrap()
+            .unwrap();
+        let by_second = dedup_read(backend)((op, "k1".to_owned(), "acme".to_owned()))
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(by_first.call_id, first);
+        assert_eq!(by_second.call_id, second);
+    }
+}
