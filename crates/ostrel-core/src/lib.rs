@@ -26,6 +26,7 @@ pub mod json_transcoding;
 pub mod membership_listing;
 pub mod metrics;
 pub mod node_clock;
+pub mod op_listing;
 pub mod node_lease;
 pub mod observation;
 pub mod policy_snapshot;
