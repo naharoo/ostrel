@@ -233,14 +233,34 @@ mod bulk {
             state: Some(StateFilter::Is(CallState::Completed)),
             ..of_op(CREATE)
         };
+        fixture.backend.take_calls();
 
-        let done = cancel_matching(&fixture, filter).await;
+        let done = cancel_matching(&fixture, filter.clone()).await;
+        let asked = fixture.backend.take_calls();
 
         assert_eq!(
             done.cancelled, 0,
             "one call was matched and none was cancelled"
         );
         assert!(done.failure.is_none());
+        assert!(asked.contains(&FakeCall::Calls(filter)), "{asked:?}");
+        assert!(
+            asked.contains(&requested(fixture.call_id)),
+            "the finished call was looked at and sent a cancel: {asked:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_admitted_at_the_instant_the_bulk_began_is_the_bulks_call() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+
+        let done = cancel_matching(&fixture, of_op(CREATE)).await;
+
+        assert_eq!(done.cancelled, 1);
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Completed)
+        );
     }
 
     #[tokio::test]
