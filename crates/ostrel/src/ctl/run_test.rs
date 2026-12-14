@@ -1066,3 +1066,301 @@ async fn audit_list_of_a_node_that_keeps_no_records_prints_the_503() {
         "Service Unavailable (503): this node keeps no audit records in the Backend\n"
     );
 }
+
+mod session {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    use super::*;
+    use crate::credentials::{Credential, CredentialStore};
+    use crate::token::Token;
+
+    const ME: &str = "{\"role\":\"operator\",\"roles\":[\"viewer\",\"operator\"],\"subject\":\"alice\"}";
+    const CACHED: &str = "cached-access-token";
+    const REFRESH: &str = "cached-refresh-token";
+
+    /// An environment with a home for the cache and, when asked, the token of the environment.
+    fn with_home(
+        home: &Path,
+        token: Option<&'static str>,
+    ) -> impl Fn(&str) -> Option<OsString> + use<> {
+        let home = home.as_os_str().to_owned();
+        move |name| match name {
+            "XDG_CONFIG_HOME" => Some(home.clone()),
+            "OSTREL_TOKEN" => token.map(OsString::from),
+            _ => None,
+        }
+    }
+
+    fn store_in(home: &Path) -> CredentialStore {
+        CredentialStore::in_environment(&with_home(home, None)).unwrap()
+    }
+
+    fn login(home: &Path, server: &str, expires_at_unix: i64) -> CredentialStore {
+        let store = store_in(home);
+        store
+            .put(
+                server,
+                &Credential {
+                    access: Token::new(CACHED.to_owned()),
+                    expires_at_unix,
+                    refresh: Some(crate::credentials::RefreshToken::new(REFRESH.to_owned())),
+                },
+            )
+            .unwrap();
+        store
+    }
+
+    const LATER: i64 = NOW_UNIX_US / 1_000_000 + 60;
+    const EARLIER: i64 = NOW_UNIX_US / 1_000_000 - 60;
+
+    #[tokio::test]
+    async fn whoami_asks_who_the_environment_token_is_and_says_it_came_from_the_environment() {
+        let home = tempfile::tempdir().unwrap();
+        let control = ScriptedControl::start(vec![Answer::json(200, ME)]).await;
+
+        let ran = ctl(
+            &["--server", &control.url, "ctl", "whoami"],
+            &with_home(home.path(), Some("env-token")),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Ok);
+        assert_eq!(ran.err, "");
+        assert_eq!(
+            ran.out,
+            "\
+role         operator
+roles        [\"viewer\",\"operator\"]
+subject      alice
+tokenSource  environment
+"
+        );
+        let seen = control.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            (
+                seen[0].method.as_str(),
+                seen[0].path.as_str(),
+                seen[0].query.as_deref(),
+                seen[0].authorization.as_deref()
+            ),
+            ("GET", "/api/v1/me", None, Some("Bearer env-token"))
+        );
+    }
+
+    #[tokio::test]
+    async fn whoami_presents_the_cached_login_when_the_environment_has_none() {
+        let home = tempfile::tempdir().unwrap();
+        let control = ScriptedControl::start(vec![Answer::json(200, ME)]).await;
+        login(home.path(), &control.url, LATER);
+
+        let ran = ctl(
+            &["--server", &control.url, "ctl", "--output", "json", "whoami"],
+            &with_home(home.path(), None),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Ok);
+        assert_eq!(
+            ran.out,
+            "\
+{
+  \"role\": \"operator\",
+  \"roles\": [
+    \"viewer\",
+    \"operator\"
+  ],
+  \"subject\": \"alice\",
+  \"tokenSource\": \"cache\"
+}
+"
+        );
+        assert_eq!(
+            control.seen()[0].authorization.as_deref(),
+            Some("Bearer cached-access-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_environment_token_wins_over_a_cached_login() {
+        let home = tempfile::tempdir().unwrap();
+        let control = ScriptedControl::start(vec![Answer::json(200, ME)]).await;
+        login(home.path(), &control.url, LATER);
+
+        let ran = ctl(
+            &["--server", &control.url, "ctl", "--output", "yaml", "whoami"],
+            &with_home(home.path(), Some("env-token")),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Ok);
+        assert!(ran.out.ends_with("tokenSource: environment\n"), "{}", ran.out);
+        assert_eq!(
+            control.seen()[0].authorization.as_deref(),
+            Some("Bearer env-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_of_another_control_plane_is_not_presented() {
+        let home = tempfile::tempdir().unwrap();
+        let control = ScriptedControl::start(vec![]).await;
+        login(home.path(), "http://elsewhere.example", LATER);
+
+        let ran = ctl(
+            &["--server", &control.url, "ctl", "whoami"],
+            &with_home(home.path(), None),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(ran.err, "no bearer token: log in or set `OSTREL_TOKEN`\n");
+        assert_eq!(control.seen().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_expired_login_says_to_log_in_again_and_asks_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let control = ScriptedControl::start(vec![]).await;
+        login(home.path(), &control.url, EARLIER);
+
+        let ran = ctl(
+            &["--server", &control.url, "ctl", "whoami"],
+            &with_home(home.path(), None),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(ran.out, "");
+        assert_eq!(
+            ran.err,
+            format!(
+                "the login to `{}` has expired: run `ostrel ctl login`\n",
+                control.url
+            )
+        );
+        assert_eq!(control.seen().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn logout_forgets_the_server_and_keeps_the_others_without_a_request() {
+        let home = tempfile::tempdir().unwrap();
+        let control = ScriptedControl::start(vec![]).await;
+        login(home.path(), &control.url, LATER);
+        let store = login(home.path(), "http://elsewhere.example", LATER);
+
+        let ran = ctl(
+            &["--server", &control.url, "ctl", "logout"],
+            &with_home(home.path(), None),
+        )
+        .await;
+
+        assert_eq!((ran.exit, ran.out.as_str(), ran.err.as_str()), (Exit::Ok, "", ""));
+        assert!(store.find(&control.url).unwrap().is_none());
+        assert!(store.find("http://elsewhere.example").unwrap().is_some());
+        assert_eq!(control.seen().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn logout_removes_the_file_with_the_last_login() {
+        let home = tempfile::tempdir().unwrap();
+        let control = ScriptedControl::start(vec![]).await;
+        let store = login(home.path(), &control.url, LATER);
+
+        let ran = ctl(
+            &["--server", &format!("{}/", control.url), "ctl", "logout"],
+            &with_home(home.path(), None),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Ok);
+        assert!(!store.path().exists());
+    }
+
+    #[tokio::test]
+    async fn logout_with_no_login_succeeds_silently() {
+        let home = tempfile::tempdir().unwrap();
+        let control = ScriptedControl::start(vec![]).await;
+
+        let ran = ctl(
+            &["--server", &control.url, "ctl", "logout"],
+            &with_home(home.path(), None),
+        )
+        .await;
+
+        assert_eq!((ran.exit, ran.out.as_str(), ran.err.as_str()), (Exit::Ok, "", ""));
+        assert!(!store_in(home.path()).path().exists());
+    }
+
+    #[tokio::test]
+    async fn logout_names_no_control_plane_when_none_is_given() {
+        let home = tempfile::tempdir().unwrap();
+
+        let ran = ctl(&["ctl", "logout"], &with_home(home.path(), None)).await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            "no control plane is named: give --server or set OSTREL_CONTROL_URL\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_with_no_home_says_where_the_file_would_be() {
+        let ran = ctl(&["--server", "http://127.0.0.1:1", "ctl", "logout"], &|_| None).await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            "no place for the credentials: set `XDG_CONFIG_HOME` or `HOME`\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_refuses_a_file_others_can_read_and_leaves_it() {
+        let home = tempfile::tempdir().unwrap();
+        let control = ScriptedControl::start(vec![]).await;
+        let store = login(home.path(), &control.url, LATER);
+        std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let ran = ctl(
+            &["--server", &control.url, "ctl", "logout"],
+            &with_home(home.path(), None),
+        )
+        .await;
+
+        let path = store.path().display();
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            format!("the credentials file `{path}` is accessible to others (mode 0644): run `chmod 600 {path}`\n")
+        );
+        assert!(store.path().exists());
+    }
+
+    #[tokio::test]
+    async fn no_output_holds_a_token_the_cache_or_the_environment_carried() {
+        let home = tempfile::tempdir().unwrap();
+        let control = ScriptedControl::start((0..6).map(|_| Answer::json(200, ME)).collect()).await;
+        login(home.path(), &control.url, LATER);
+        let mut shown = String::new();
+
+        for token in [Some("env-token-secret"), None] {
+            for output in ["table", "json", "yaml"] {
+                let ran = ctl(
+                    &["--server", &control.url, "ctl", "--output", output, "whoami"],
+                    &with_home(home.path(), token),
+                )
+                .await;
+                shown.push_str(&ran.out);
+                shown.push_str(&ran.err);
+            }
+        }
+
+        for secret in ["env-token-secret", CACHED, REFRESH] {
+            assert!(!shown.contains(secret), "{secret} was shown");
+        }
+        assert!(shown.contains("alice"));
+    }
+}

@@ -395,3 +395,21 @@ fn a_since_that_is_not_a_duration_is_refused_with_the_config_s_words() {
         Err("error: invalid value '1m1h' for '--since <SINCE>': unit `h` in duration `1m1h` must come before smaller units\n\nFor more information, try '--help'.\n".to_owned())
     );
 }
+
+#[test]
+fn the_three_session_commands_take_no_arguments() {
+    for (name, command) in [
+        ("login", CtlCommand::Login),
+        ("logout", CtlCommand::Logout),
+        ("whoami", CtlCommand::Whoami),
+    ] {
+        assert_eq!(parsed(&["ctl", name]).expect("parses").command, command);
+    }
+}
+
+#[test]
+fn a_session_command_refuses_an_argument() {
+    let refusal = parsed(&["ctl", "login", "extra"]).unwrap_err();
+
+    assert!(refusal.starts_with("error: unexpected argument 'extra' found"), "{refusal}");
+}

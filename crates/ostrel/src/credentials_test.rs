@@ -368,3 +368,19 @@ fn an_expired_login_says_to_log_in_again() {
         "the login to `https://ostrel.acme.com` has expired: run `ostrel ctl login`"
     );
 }
+
+#[test]
+fn a_server_is_one_entry_with_or_without_its_trailing_slash() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+
+    store.put("https://ostrel.acme.com/", &credential("one", 10, None)).unwrap();
+
+    assert_eq!(
+        read_json(store.path()),
+        json!({"servers": {"https://ostrel.acme.com": {"accessToken": "one", "expiresAtUnix": 10}}})
+    );
+    assert!(store.find("https://ostrel.acme.com").unwrap().is_some());
+    store.forget("https://ostrel.acme.com//").unwrap();
+    assert!(!store.path().exists());
+}
