@@ -63,7 +63,10 @@ fn strings_are_escaped_as_json() {
 
 #[test]
 fn empty_containers_are_written_without_whitespace() {
-    let node = object(vec![("b", Node::Array(Vec::new())), ("a", object(Vec::new()))]);
+    let node = object(vec![
+        ("b", Node::Array(Vec::new())),
+        ("a", object(Vec::new())),
+    ]);
     assert_eq!(rendered(&node), r#"{"a":{},"b":[]}"#);
 }
 

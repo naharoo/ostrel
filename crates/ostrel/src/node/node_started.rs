@@ -17,11 +17,7 @@ pub(super) fn retention(config: &ClusterConfig) -> Retention {
     }
 }
 
-pub(super) fn node_started(
-    version: &str,
-    config: &CanonicalConfig,
-    node_id: NodeId,
-) -> AuditEntry {
+pub(super) fn node_started(version: &str, config: &CanonicalConfig, node_id: NodeId) -> AuditEntry {
     AuditEntry {
         action: AuditAction::NodeStarted,
         actor: AuditActor {
