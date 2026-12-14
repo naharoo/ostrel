@@ -372,6 +372,7 @@ async fn starting(
             Arc::clone(&audit),
             Arc::clone(&canonical_config),
             config.listeners.clone().into(),
+            client.as_ref().map(|client| Arc::clone(&client.auth)),
         );
         let admin_api = match (&client, config.auth.client.as_ref()) {
             (Some(client), Some(client_config)) => {

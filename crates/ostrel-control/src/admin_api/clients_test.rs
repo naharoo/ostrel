@@ -104,6 +104,7 @@ async fn a_client_is_its_id_labels_and_the_names_of_its_methods() {
         let mut disabled = summary();
         disabled.id = "off".to_owned();
         disabled.enabled = false;
+        disabled.labels = BTreeMap::new();
         disabled.methods = Vec::new();
         Ok(Paged {
             items: vec![summary(), disabled],

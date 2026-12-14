@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use ostrel_auth::client::ClientSummary;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary};
@@ -77,4 +78,6 @@ pub struct AdminReads {
     pub nodes: Read<Page, Paged<NodeInfo>>,
     /// The Listeners this node's config declares, by name.
     pub listeners: Read<Page, Paged<ListenerConfig>>,
+    /// The Clients of the client registry, by id.
+    pub clients: Read<Page, Paged<ClientSummary>>,
 }

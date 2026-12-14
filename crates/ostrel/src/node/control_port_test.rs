@@ -464,6 +464,25 @@ mod listeners_read {
     }
 }
 
+mod clients_read {
+    use std::num::NonZeroU32;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_node_with_no_client_auth_lists_no_client() {
+        let page = Page {
+            after: None,
+            limit: NonZeroU32::new(10).unwrap(),
+        };
+
+        let listed = clients_read(None)(page).await.unwrap();
+
+        assert_eq!(listed.items, Vec::new());
+        assert_eq!(listed.next, None);
+    }
+}
+
 mod read_failure {
     use super::*;
 

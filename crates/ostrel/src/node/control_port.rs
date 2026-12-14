@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use axum::Router;
+use ostrel_auth::client::{ClientAuth, ClientSummary};
 use ostrel_auth::control::ControlAuth;
 use ostrel_backend::Backend;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
@@ -191,6 +192,20 @@ fn listeners_read(
     }
 }
 
+/// The clients read of this node: the Clients of its client registry, paged by id, as summaries. A node with no
+/// client auth lists none.
+fn clients_read(
+    auth: Option<Arc<ClientAuth>>,
+) -> impl Fn(Page) -> ReadFuture<Paged<ClientSummary>> + Send + Sync + 'static {
+    move |page| {
+        let summaries = auth
+            .as_ref()
+            .map(|auth| auth.client_summaries())
+            .unwrap_or_default();
+        Box::pin(async move { Ok(page_by_key(summaries, |client| client.id.clone(), &page)) })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -199,6 +214,7 @@ pub fn admin_api(
     audit: Arc<AuditLog>,
     canonical_config: Arc<CanonicalConfig>,
     listeners: Arc<[ListenerConfig]>,
+    client_auth: Option<Arc<ClientAuth>>,
 ) -> Router {
     let (check, push) = contract_endpoints(parts);
     let reads = AdminReads {
@@ -211,6 +227,7 @@ pub fn admin_api(
         registrations: Read::new(registrations_read(parts.backend)),
         nodes: Read::new(nodes_read(parts.backend)),
         listeners: Read::new(listeners_read(listeners)),
+        clients: Read::new(clients_read(client_auth)),
     };
     router(AdminApiState {
         auth,

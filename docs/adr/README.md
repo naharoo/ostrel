@@ -395,3 +395,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0381](0381-the-config-tree-serialises-with-the-key-names-it-is-read-with-and-a-secret-as-its-reference.md) | The config tree serialises with the key names it is read with, and a secret as its reference | Accepted |
 | [0382](0382-get-config-is-an-admin-read-that-serves-the-canonical-document-the-hash-is-of.md) | `GET /config` is an admin read that serves the canonical document the hash is of | Accepted |
 | [0383](0383-a-registration-carries-the-sdk-its-session-declared-and-a-listing-filters-by-node.md) | A registration carries the SDK its Session declared and a registrations listing filters by node | Accepted |
+| [0384](0384-the-admin-apis-small-reads-show-no-more-than-they-need.md) | The Admin API's small reads show no more than they need | Accepted |
