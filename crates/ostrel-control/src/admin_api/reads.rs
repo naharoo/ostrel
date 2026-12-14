@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use ostrel_config::CanonicalConfig;
 use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary};
 pub use ostrel_core::op_listing::OpView;
@@ -63,6 +64,8 @@ pub struct AdminReads {
     pub calls: Read<(CallFilter, Page), Paged<CallSummary>>,
     /// The record of one call, if the Backend holds it.
     pub call: Read<CallId, Option<CallRecord>>,
+    /// The canonical rendering of the config this node runs on.
+    pub config: Read<(), CanonicalConfig>,
     /// The ops of the latest revisions, by op id.
     pub ops: Read<Page, Paged<OpView>>,
     /// One op of the latest revisions.

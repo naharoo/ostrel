@@ -370,6 +370,7 @@ async fn starting(
             Arc::new(control_auth),
             wall_clock(clock),
             Arc::clone(&audit),
+            Arc::clone(&canonical_config),
         );
         let admin_api = match (&client, config.auth.client.as_ref()) {
             (Some(client), Some(client_config)) => {

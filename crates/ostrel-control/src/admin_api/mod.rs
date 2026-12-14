@@ -45,6 +45,7 @@ const ME_PATH: &str = "/api/v1/me";
 const AUDIT_PATH: &str = "/api/v1/audit";
 const CALLS_PATH: &str = "/api/v1/calls";
 const CALL_PATH: &str = "/api/v1/calls/{id}";
+const CONFIG_PATH: &str = "/api/v1/config";
 const OPS_PATH: &str = "/api/v1/ops";
 const OP_PATH: &str = "/api/v1/ops/{op}";
 
@@ -209,6 +210,14 @@ pub fn router(state: AdminApiState) -> Router {
                 Verb::Get,
                 ControlRole::Viewer,
                 |state, _caller, request| async move { ops::op_detail(&state, request).await },
+            ),
+        )
+        .route(
+            CONFIG_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Admin,
+                |state, _caller, _request| async move { config::config(&state).await },
             ),
         )
         .route(

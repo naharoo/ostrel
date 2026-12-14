@@ -306,3 +306,17 @@ mod read_failure {
         }
     }
 }
+
+mod config_read {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_read_answers_the_config_the_node_started_on_every_time() {
+        let canonical =
+            Arc::new(CanonicalConfig::of(&ClusterConfig::from_yaml(CONFIG).unwrap()).unwrap());
+        let read = config_read(Arc::clone(&canonical));
+
+        assert_eq!(read(()).await, Ok(CanonicalConfig::clone(&canonical)));
+        assert_eq!(read(()).await, Ok(CanonicalConfig::clone(&canonical)));
+    }
+}

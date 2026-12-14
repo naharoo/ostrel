@@ -9,6 +9,7 @@ use ostrel_backend::Backend;
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, ContractCheck, ContractPush, Read, ReadError, ReadFuture, router,
 };
+use ostrel_config::CanonicalConfig;
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
@@ -105,6 +106,16 @@ fn call_read(
     }
 }
 
+/// The config read of this node: the canonical rendering of the config it started on.
+fn config_read(
+    canonical: Arc<CanonicalConfig>,
+) -> impl Fn(()) -> ReadFuture<CanonicalConfig> + Send + Sync + 'static {
+    move |()| {
+        let canonical = Arc::clone(&canonical);
+        Box::pin(async move { Ok(CanonicalConfig::clone(&canonical)) })
+    }
+}
+
 /// The ops read of this node: the ops of its latest revisions, with the groups serving each.
 fn ops_read(
     backend: &'static dyn Backend,
@@ -139,12 +150,14 @@ pub fn admin_api(
     auth: Arc<ControlAuth>,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     audit: Arc<AuditLog>,
+    canonical_config: Arc<CanonicalConfig>,
 ) -> Router {
     let (check, push) = contract_endpoints(parts);
     let reads = AdminReads {
         audit: Read::new(audit_read(Arc::clone(&audit))),
         calls: Read::new(calls_read(parts.backend)),
         call: Read::new(call_read(parts.backend)),
+        config: Read::new(config_read(canonical_config)),
         ops: Read::new(ops_read(parts.backend, parts.latest)),
         op: Read::new(op_read(parts.backend, parts.latest)),
     };
