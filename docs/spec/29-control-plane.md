@@ -30,6 +30,7 @@ Base path `/api/v1`. Cursor pagination (`?cursor=…&limit=…`, limit ≤ 500, 
 | `GET /clients` | viewer | client registry (ids, labels, methods; never secrets/hashes) |
 | `GET /nodes` | viewer | nodes, versions, health, connections, sessions |
 | `GET /listeners` | viewer | listeners, labels, auth requirements |
+| `GET /registrations?op=&group=&node=` | items `{"regId", "clientId", "nodeId", "group", "ops", "capacity", "advertisedCredits", "labels", "sdk"?, "leaseTtlUs", "leaseExpiresAtUnixUs"}` by registration id; `sdk` is `<name>/<version>` as the Session declared it, absent when it declared none; the Session id is never shown ([ADR 0383](../adr/0383-a-registration-carries-the-sdk-its-session-declared-and-a-listing-filters-by-node.md)) |
 | `GET /config` | admin | effective config, secrets redacted, config hash |
 | `GET /audit?action=&since=` | admin | audit events |
 

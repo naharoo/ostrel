@@ -120,7 +120,7 @@ Rules:
 | Term | Definition |
 |---|---|
 | **Group** | A named set of responder registrations for an op. Calls are load-balanced within a group. Different groups are independent. |
-| **Registration** | A responder's declaration "this session serves ops {X, Y…} in group G with capacity C". Identified by `reg_id`. |
+| **Registration** | A responder's declaration "this session serves ops {X, Y…} in group G with capacity C". Identified by `reg_id`; it keeps the SDK its Session declared. |
 | **Lease** | Time-bounded liveness of a registration or an attempt, renewed by heartbeats. |
 | **Heartbeat** | Periodic Session frame renewing leases and reporting in-flight attempts. |
 | **Credits** | Number of additional invocations (or stream items) a receiver is willing to accept. |
