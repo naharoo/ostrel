@@ -29,11 +29,11 @@ fn bulk(
     )
 }
 
-fn cancelled(count: u64) -> Result<BulkCancelled, WriteError> {
-    Ok(BulkCancelled {
+fn cancelled(count: u64) -> BulkCancelled {
+    BulkCancelled {
         cancelled: count,
         failure: None,
-    })
+    }
 }
 
 fn reason() -> CancelReason {
@@ -48,7 +48,7 @@ fn with_reason(filter: serde_json::Value) -> String {
 
 #[tokio::test]
 async fn every_member_of_the_filter_reaches_the_write_with_the_operators_subject_and_the_reason() {
-    let (app, commands) = bulk(|| cancelled(3));
+    let (app, commands) = bulk(|| Ok(cancelled(3)));
     let body = with_reason(json!({
         "op": CREATE, "clientId": "orders-app", "tenant": "acme", "state": "RUNNING",
     }));
@@ -105,7 +105,7 @@ async fn one_member_is_a_filter_and_an_admin_may_cancel_too() {
             },
         ),
     ] {
-        let (app, commands) = bulk(|| cancelled(0));
+        let (app, commands) = bulk(|| Ok(cancelled(0)));
 
         let (status, answer) =
             post_json(app, PATH, &admin_token(), &with_reason(member.clone())).await;
@@ -122,7 +122,7 @@ async fn one_member_is_a_filter_and_an_admin_may_cancel_too() {
 
 #[tokio::test]
 async fn a_filter_that_names_nothing_is_refused_and_the_refusal_is_audited() {
-    let (app, commands) = bulk(|| cancelled(9));
+    let (app, commands) = bulk(|| Ok(cancelled(9)));
     let log = CapturedLog::default();
 
     let (status, answer) = {
@@ -182,7 +182,7 @@ async fn a_body_that_is_not_a_filter_and_a_reason_is_refused_naming_what_is_wron
             "the request's `reason` has 257 characters, more than 256",
         ),
     ] {
-        let (app, commands) = bulk(|| cancelled(1));
+        let (app, commands) = bulk(|| Ok(cancelled(1)));
 
         let (status, answer) = post_json(app, PATH, &operator_token(), sent).await;
 
@@ -198,7 +198,7 @@ async fn a_body_that_is_not_a_filter_and_a_reason_is_refused_naming_what_is_wron
 #[tokio::test]
 async fn a_viewer_or_a_roleless_token_is_refused_and_the_refusal_names_the_action() {
     for (token, subject) in [(viewer_token(), "ann"), (roleless_token(), "sam")] {
-        let (app, commands) = bulk(|| cancelled(1));
+        let (app, commands) = bulk(|| Ok(cancelled(1)));
         let log = CapturedLog::default();
 
         let (status, _answer) = {
@@ -216,7 +216,7 @@ async fn a_viewer_or_a_roleless_token_is_refused_and_the_refusal_names_the_actio
 
 #[tokio::test]
 async fn a_viewers_refusal_says_which_request_it_refused() {
-    let (app, _commands) = bulk(|| cancelled(1));
+    let (app, _commands) = bulk(|| Ok(cancelled(1)));
     let log = CapturedLog::default();
 
     let (_status, _answer) = {
@@ -241,7 +241,7 @@ async fn a_viewers_refusal_says_which_request_it_refused() {
 
 #[tokio::test]
 async fn the_audit_record_names_the_filter_the_count_and_the_reason() {
-    let (app, _commands) = bulk(|| cancelled(3));
+    let (app, _commands) = bulk(|| Ok(cancelled(3)));
     let log = CapturedLog::default();
     let body = with_reason(json!({
         "op": CREATE, "clientId": "orders-app", "tenant": "acme", "state": "RUNNING",

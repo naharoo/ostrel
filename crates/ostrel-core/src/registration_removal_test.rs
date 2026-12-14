@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use ostrel_backend::BackendError;
 use ostrel_backend::types::{Registration, SessionId};
-use ostrel_backend::{BackendError, Clock};
 use ostrel_proto::identifiers::{NodeId, OpId, RegId};
 
 use super::*;
@@ -41,9 +42,12 @@ async fn registered(backend: &FakeBackend) -> (RegId, Registration) {
 fn deregistered(calls: &[FakeCall]) -> Vec<RegId> {
     calls
         .iter()
-        .filter_map(|call| match call {
-            FakeCall::Deregister { reg_id } => Some(*reg_id),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Deregister { reg_id } = call {
+                Some(*reg_id)
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -80,7 +84,7 @@ async fn a_registration_nobody_holds_is_not_found_and_nothing_is_deregistered() 
 #[tokio::test]
 async fn a_registration_whose_lease_ran_out_is_not_found() {
     let clock = backend_clock();
-    let backend = FakeBackend::new(clock.clone());
+    let backend = FakeBackend::new(Arc::clone(&clock));
     let (reg_id, _held) = registered(&backend).await;
     clock.advance(Duration::from_secs(31)).unwrap();
 

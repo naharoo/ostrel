@@ -43,11 +43,11 @@ fn cancelling(
     )
 }
 
-fn finished() -> Result<Option<CancelAnswer>, WriteError> {
-    Ok(Some(CancelAnswer {
+fn finished() -> CancelAnswer {
+    CancelAnswer {
         call_id: call_id(),
         outcome: Some(cancelled()),
-    }))
+    }
 }
 
 fn body() -> String {
@@ -56,7 +56,7 @@ fn body() -> String {
 
 #[tokio::test]
 async fn an_operator_cancel_reaches_the_write_with_the_operators_subject_and_the_reason() {
-    let (app, commands) = cancelling(finished);
+    let (app, commands) = cancelling(|| Ok(Some(finished())));
 
     let (status, _body) = post_json(app, PATH, &operator_token(), &body()).await;
 
@@ -73,7 +73,7 @@ async fn an_operator_cancel_reaches_the_write_with_the_operators_subject_and_the
 
 #[tokio::test]
 async fn an_admin_may_cancel_too() {
-    let (app, commands) = cancelling(finished);
+    let (app, commands) = cancelling(|| Ok(Some(finished())));
 
     let (status, _body) = post_json(app, PATH, &admin_token(), &body()).await;
 
@@ -83,7 +83,7 @@ async fn an_admin_may_cancel_too() {
 
 #[tokio::test]
 async fn a_call_the_cancel_finished_answers_its_outcome() {
-    let (app, _commands) = cancelling(finished);
+    let (app, _commands) = cancelling(|| Ok(Some(finished())));
 
     let (status, answer) = post_json(app, PATH, &operator_token(), &body()).await;
 
@@ -143,7 +143,7 @@ async fn a_malformed_id_or_a_path_that_is_not_a_cancel_is_not_found_and_nothing_
         "/api/v1/calls/c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01",
         "/api/v1/calls/c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01:detach",
     ] {
-        let (app, commands) = cancelling(finished);
+        let (app, commands) = cancelling(|| Ok(Some(finished())));
 
         let (status, answer) = post_json(app, path, &operator_token(), &body()).await;
 
@@ -169,7 +169,7 @@ async fn a_body_that_is_not_a_reason_is_refused_naming_what_is_wrong_and_nothing
             "the request's `reason` has 257 characters, more than 256",
         ),
     ] {
-        let (app, commands) = cancelling(finished);
+        let (app, commands) = cancelling(|| Ok(Some(finished())));
 
         let (status, answer) = post_json(app, PATH, &operator_token(), sent).await;
 
@@ -184,7 +184,7 @@ async fn a_body_that_is_not_a_reason_is_refused_naming_what_is_wrong_and_nothing
 
 #[tokio::test]
 async fn a_reason_of_exactly_256_characters_is_taken() {
-    let (app, commands) = cancelling(finished);
+    let (app, commands) = cancelling(|| Ok(Some(finished())));
     let longest = json!({"reason": "x".repeat(256)}).to_string();
 
     let (status, _answer) = post_json(app, PATH, &operator_token(), &longest).await;
@@ -199,7 +199,7 @@ async fn a_viewer_or_a_roleless_token_is_refused_and_the_refusal_names_the_actio
         (viewer_token(), "ann", Some("viewer")),
         (roleless_token(), "sam", None),
     ] {
-        let (app, commands) = cancelling(finished);
+        let (app, commands) = cancelling(|| Ok(Some(finished())));
         let log = CapturedLog::default();
 
         let (status, _answer) = {
@@ -226,7 +226,7 @@ async fn a_viewer_or_a_roleless_token_is_refused_and_the_refusal_names_the_actio
 
 #[tokio::test]
 async fn an_accepted_cancel_is_audited_with_who_what_and_why() {
-    let (app, _commands) = cancelling(finished);
+    let (app, _commands) = cancelling(|| Ok(Some(finished())));
     let log = CapturedLog::default();
 
     let (_status, _answer) = {

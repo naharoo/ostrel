@@ -148,7 +148,7 @@ async fn a_backend_that_did_not_take_the_cancel_fails_it() {
     );
     assert_eq!(
         fixture.backend.state_of(&fixture.call_id),
-        Some(ostrel_backend::types::CallState::Admitted)
+        Some(CallState::Admitted)
     );
 }
 

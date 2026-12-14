@@ -26,13 +26,13 @@ fn deleting(
     )
 }
 
-fn deleted() -> Result<ContractDeletion, WriteError> {
-    Ok(ContractDeletion::Deleted { revision: 2 })
+fn deleted() -> ContractDeletion {
+    ContractDeletion::Deleted { revision: 2 }
 }
 
 #[tokio::test]
 async fn an_admin_deletes_a_contract_and_is_answered_its_last_revision() {
-    let (app, commands) = deleting(deleted);
+    let (app, commands) = deleting(|| Ok(deleted()));
 
     let (status, answer) = delete_json(app, PATH, &admin_token()).await;
 
@@ -43,7 +43,7 @@ async fn an_admin_deletes_a_contract_and_is_answered_its_last_revision() {
 
 #[tokio::test]
 async fn the_deletion_is_audited_with_who_and_what() {
-    let (app, _commands) = deleting(deleted);
+    let (app, _commands) = deleting(|| Ok(deleted()));
     let log = CapturedLog::default();
 
     let (_status, _answer) = {
@@ -68,7 +68,7 @@ async fn an_operator_a_viewer_and_a_roleless_token_are_refused_and_the_refusal_n
         (viewer_token(), "ann", Some("viewer")),
         (roleless_token(), "sam", None),
     ] {
-        let (app, commands) = deleting(deleted);
+        let (app, commands) = deleting(|| Ok(deleted()));
         let log = CapturedLog::default();
 
         let (status, _answer) = {
@@ -116,7 +116,7 @@ async fn an_unknown_package_is_not_found_and_the_refusal_is_audited() {
 
 #[tokio::test]
 async fn a_malformed_package_is_not_found_and_nothing_is_deleted() {
-    let (app, commands) = deleting(deleted);
+    let (app, commands) = deleting(|| Ok(deleted()));
 
     let (status, answer) =
         delete_json(app, "/api/v1/contracts/Not-A-Package", &admin_token()).await;
