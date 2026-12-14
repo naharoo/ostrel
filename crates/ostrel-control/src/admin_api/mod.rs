@@ -7,10 +7,10 @@ mod calls;
 mod config;
 mod identity;
 mod ops;
-mod registrations;
 mod path;
 mod query;
 mod reads;
+mod registrations;
 mod request;
 mod response;
 

@@ -260,11 +260,11 @@ pub use membership::{
     f15_membership_changes_are_published_on_the_membership_channel,
     f16_advertised_credits_are_reflected_in_members_and_registrations,
     f110_registering_a_live_reg_id_with_another_group_or_ops_is_a_conflict,
-    f372_a_registrations_listing_filtered_by_node_lists_that_nodes_registrations_only,
-    f373_a_registration_keeps_the_sdk_its_session_declared,
     f112_registrations_lists_live_registrations_by_filter_in_pages,
     f113_register_rejects_a_registration_without_ops_or_with_a_repeated_op,
     f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
+    f372_a_registrations_listing_filtered_by_node_lists_that_nodes_registrations_only,
+    f373_a_registration_keeps_the_sdk_its_session_declared,
 };
 pub use meta::{
     f1_now_is_monotonic_non_decreasing, f114_migrate_sets_the_layout_version_idempotently,

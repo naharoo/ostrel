@@ -313,7 +313,11 @@ mod registrations_read {
         .unwrap();
 
         assert_eq!(
-            listed.items.iter().map(|info| info.registration.clone()).collect::<Vec<_>>(),
+            listed
+                .items
+                .iter()
+                .map(|info| info.registration.clone())
+                .collect::<Vec<_>>(),
             vec![on_here]
         );
     }

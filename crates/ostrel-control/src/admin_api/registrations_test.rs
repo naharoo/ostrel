@@ -205,7 +205,8 @@ async fn a_token_that_grants_no_role_reads_nothing() {
 
 #[tokio::test]
 async fn a_cursor_the_backend_refuses_is_a_bad_request() {
-    let (app, _queries) = listing(|| Err(ReadError::Invalid("the cursor was not issued".to_owned())));
+    let (app, _queries) =
+        listing(|| Err(ReadError::Invalid("the cursor was not issued".to_owned())));
 
     let (status, body) = get_json(app, &format!("{PATH}?cursor=x"), &viewer_token()).await;
 

@@ -1421,7 +1421,9 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().registered.push(request);
-                node.asked().registered_sdks.push(session.instance.sdk.clone());
+                node.asked()
+                    .registered_sdks
+                    .push(session.instance.sdk.clone());
                 node.asked()
                     .registered_streams
                     .push(session.registrations.streams());
