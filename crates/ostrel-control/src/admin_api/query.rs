@@ -32,6 +32,8 @@ pub(super) enum QueryError {
         "the `state` must be one of ADMITTED, WAITING, QUEUED, RUNNING, BACKOFF, COMPLETED or NON_TERMINAL"
     )]
     InvalidState,
+    #[error("the `against` must be a revision number")]
+    InvalidAgainst,
     #[error("the `op` is not an op id: {0}")]
     InvalidOp(String),
     #[error("the `group` is not a group name: {0}")]

@@ -730,3 +730,39 @@ mod revisions_read {
         );
     }
 }
+
+mod diff_failure {
+    use super::*;
+
+    fn source() -> Box<dyn std::error::Error + Send + Sync> {
+        "the Backend said so".into()
+    }
+
+    #[test]
+    fn a_revision_that_does_not_read_is_unavailable_and_its_cause_stays_in_the_node() {
+        let failure = diff_failure(&DiffError::Unreadable(
+            "the Op Policy of acme.orders.v1.Orders/Create does not resolve".to_owned(),
+        ));
+
+        assert_eq!(
+            failure,
+            ReadError::Unavailable("a revision does not read under this node's config".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_backend_failure_is_reported_as_every_read_reports_it() {
+        for (error, reported) in [
+            (
+                BackendError::NotExecuted { source: source() },
+                ReadError::Unavailable("the Backend did not answer".to_owned()),
+            ),
+            (
+                BackendError::Internal { source: source() },
+                ReadError::Internal("the revisions could not be read".to_owned()),
+            ),
+        ] {
+            assert_eq!(diff_failure(&DiffError::Backend(error)), reported);
+        }
+    }
+}

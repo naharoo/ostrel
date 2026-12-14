@@ -15,6 +15,7 @@ use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
+use ostrel_core::contract_diff::{DiffError, RevisionDiff, diff_revisions};
 use ostrel_core::contract_listing::{
     ContractView, RevisionMeta, RevisionNumber, find_contract, find_revision, list_contracts,
     list_revisions,
@@ -280,6 +281,34 @@ fn revision_read(
     }
 }
 
+/// The diff read of this node: what differs between two revisions of a contract, the newer named first.
+fn diff_read(
+    backend: &'static dyn Backend,
+    latest: &'static LatestRevisions,
+) -> impl Fn((ContractPackage, RevisionNumber, RevisionNumber)) -> ReadFuture<Option<RevisionDiff>>
++ Send
++ Sync
++ 'static {
+    move |(package, new, old)| {
+        Box::pin(async move {
+            diff_revisions(latest, backend, &package, new, old)
+                .await
+                .map_err(|error| diff_failure(&error))
+        })
+    }
+}
+
+/// What a diff that failed is reported as: the Backend's failures as every read reports them, and a revision
+/// whose ops do not read under this node's config as unavailable, without the text of what did not read.
+fn diff_failure(error: &DiffError) -> ReadError {
+    match error {
+        DiffError::Backend(error) => read_failure(error, "the revisions"),
+        DiffError::Unreadable(_) => ReadError::Unavailable(
+            "a revision does not read under this node's config".to_owned(),
+        ),
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -307,6 +336,7 @@ pub fn admin_api(
         contract: Read::new(contract_read(parts.latest)),
         revisions: Read::new(revisions_read(parts.backend)),
         revision: Read::new(revision_read(parts.backend, parts.latest)),
+        diff: Read::new(diff_read(parts.backend, parts.latest)),
     };
     router(AdminApiState {
         auth,

@@ -62,6 +62,7 @@ const CONTRACTS_PATH: &str = "/api/v1/contracts";
 const CONTRACT_PATH: &str = "/api/v1/contracts/{pkg}";
 const REVISIONS_PATH: &str = "/api/v1/contracts/{pkg}/revisions";
 const REVISION_PATH: &str = "/api/v1/contracts/{pkg}/revisions/{n}";
+const DIFF_PATH: &str = "/api/v1/contracts/{pkg}/revisions/{n}/diff";
 const OPS_PATH: &str = "/api/v1/ops";
 const OP_PATH: &str = "/api/v1/ops/{op}";
 const REGISTRATIONS_PATH: &str = "/api/v1/registrations";
@@ -344,6 +345,14 @@ fn contract_routes() -> Router<AdminApiState> {
                 |state, _caller, request| async move {
                     revisions::revision_detail(&state, request).await
                 },
+            ),
+        )
+        .route(
+            DIFF_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { diff::diff(&state, request).await },
             ),
         )
 }
