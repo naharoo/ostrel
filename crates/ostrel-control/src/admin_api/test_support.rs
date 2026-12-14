@@ -292,6 +292,7 @@ pub(crate) fn unreachable_reads() -> AdminReads {
         ops: unreachable_read(),
         op: unreachable_read(),
         registrations: unreachable_read(),
+        nodes: unreachable_read(),
     }
 }
 

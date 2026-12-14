@@ -482,5 +482,9 @@ mod call_detail_test;
 mod ops_test;
 
 #[cfg(test)]
+#[path = "nodes_test.rs"]
+mod nodes_test;
+
+#[cfg(test)]
 #[path = "registrations_test.rs"]
 mod registrations_test;
