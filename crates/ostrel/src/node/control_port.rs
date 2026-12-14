@@ -93,7 +93,10 @@ fn listing_failure(error: &BackendError, what: &str) -> ReadError {
         BackendError::Invalid { .. } => {
             ReadError::Invalid("the cursor was not issued by this listing".to_owned())
         }
-        other => read_failure(other, what),
+        BackendError::NotExecuted { .. }
+        | BackendError::Ambiguous { .. }
+        | BackendError::Conflict { .. }
+        | BackendError::Internal { .. } => read_failure(error, what),
     }
 }
 

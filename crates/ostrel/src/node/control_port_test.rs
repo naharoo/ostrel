@@ -487,7 +487,7 @@ mod clients_read {
     async fn a_node_with_no_client_auth_lists_no_client() {
         let page = clients_read(None)(page(10)).await.unwrap();
 
-        assert!(page.items.is_empty());
+        assert_eq!(page.items, Vec::new());
         assert_eq!(page.next, None);
     }
 

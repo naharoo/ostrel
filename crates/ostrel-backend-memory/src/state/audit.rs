@@ -149,7 +149,7 @@ impl AuditState {
         let retention = i64::try_from(self.retention.as_micros()).unwrap_or(i64::MAX);
         let bound = i64::try_from(AUDIT_FUTURE_BOUND.as_micros()).unwrap_or(i64::MAX);
         let cutoff = now.unix_micros().saturating_sub(retention);
-        let since = filter.since.map_or(0, |since| since.unix_micros());
+        let since = filter.since.map_or(0, Ts::unix_micros);
         (cutoff.max(since).max(0) / 1000 - bound / 1000).max(0)
     }
 
