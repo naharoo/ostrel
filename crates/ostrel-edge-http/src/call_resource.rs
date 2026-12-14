@@ -56,6 +56,9 @@ impl HttpCalls {
             headers,
             body,
         } = request;
+        if let Route::CallEvents { call_id } = &route {
+            return self.events_of(caller, call_id, &headers).await;
+        }
         let form = match response_form(&headers, PayloadForm::Json) {
             Ok(ResponseForm::EventStream) | Err(_) => return not_acceptable(),
             Ok(form) => form,
@@ -311,7 +314,7 @@ fn invalid(detail: &str) -> Response {
     refusal(RejectReason::InvalidArgument, "", detail)
 }
 
-fn not_acceptable() -> Response {
+pub(crate) fn not_acceptable() -> Response {
     refusal(
         RejectReason::Unsupported,
         ACCEPT_UNSUPPORTED,
@@ -321,7 +324,7 @@ fn not_acceptable() -> Response {
 
 /// One answer for a call that is not there, one the party may not have and an id that names none, so that no
 /// answer tells which of them it was.
-fn unknown_call() -> Response {
+pub(crate) fn unknown_call() -> Response {
     problem(
         &Outcome {
             code: OutcomeCode::Rejected.into(),

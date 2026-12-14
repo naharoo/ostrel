@@ -9,6 +9,7 @@ use ostrel_core::admission::authentication::CallerAuthentication;
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::call_revision::{CallRevisions, CallTelling};
 use ostrel_core::call_use_cases::CallUseCases;
+use ostrel_core::drain::DrainSignal;
 use ostrel_core::node_clock::NodeClock;
 use ostrel_edge_http::cors::Cors;
 use ostrel_edge_http::edge::{EdgeSettings, HttpEdge};
@@ -22,6 +23,7 @@ use super::wall_clock::wall_clock;
 /// What an `http` Listener is built from.
 pub(super) struct HttpParts<'a> {
     pub(super) calls: CallUseCases,
+    pub(super) drain: DrainSignal,
     pub(super) caller_auth: CallerAuth,
     pub(super) backend: &'static dyn Backend,
     pub(super) latest: &'static LatestRevisions,
@@ -35,6 +37,7 @@ pub(super) struct HttpParts<'a> {
 pub(super) fn http_routes(listener: &ListenerConfig, parts: HttpParts<'_>) -> Router {
     let HttpParts {
         calls,
+        drain,
         caller_auth,
         backend,
         latest,
@@ -61,7 +64,9 @@ pub(super) fn http_routes(listener: &ListenerConfig, parts: HttpParts<'_>) -> Ro
         HttpCallsSettings {
             max_sync_wait: http.max_sync_wait.as_duration(),
             poll_interval: config.housekeeping.poll_interval.as_duration(),
+            sse_keepalive_interval: http.sse_keepalive_interval.as_duration(),
         },
+        drain,
     );
     HttpEdge::new(
         Arc::clone(&calls.admit),

@@ -44,7 +44,10 @@ impl Events {
     /// The next event as its name and its JSON data.
     async fn next(&mut self) -> (String, Value) {
         let text = self.raw().await;
-        let mut lines = text.lines();
+        let body = text
+            .strip_suffix("\n\n")
+            .unwrap_or_else(|| panic!("a blank line ends {text:?}"));
+        let mut lines = body.split('\n');
         let name = lines
             .next()
             .and_then(|line| line.strip_prefix("event: "))
@@ -55,7 +58,6 @@ impl Events {
             .and_then(|line| line.strip_prefix("data: "))
             .unwrap_or_else(|| panic!("event data, got {text:?}"));
         assert_eq!(lines.next(), None, "one data line in {text:?}");
-        assert!(text.ends_with("\n\n"), "a blank line ends {text:?}");
         (name, serde_json::from_str(data).expect("JSON data"))
     }
 
@@ -83,14 +85,26 @@ fn deadline() -> Ts {
     Ts::try_from(1_800_000_030_000_000).expect("an instant")
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it builds one answer of a list of answers, which are results"
+)]
 fn waiting(call_id: CallId) -> Result<Attached, CallRefused> {
     Ok(Attached::Waiting(Attachment::new(call_id, deadline())))
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it builds one answer of a list of answers, which are results"
+)]
 fn ended(code: OutcomeCode, response: &'static [u8]) -> Result<Attached, CallRefused> {
     Ok(Attached::Finished(finished(code, response)))
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it builds one answer of a list of answers, which are results"
+)]
 fn polled(waiting: Waiting) -> Result<Polled, CallRefused> {
     Ok(Polled {
         branches: Vec::new(),
@@ -382,6 +396,7 @@ async fn a_call_in_progress_is_sent_accepted_then_its_progress_and_then_its_fina
                     read_at: Ts::try_from(1_800_000_001_000_000).expect("an instant"),
                 }),
             }),
+            polled(pending()),
             polled(Waiting::Answered(finished(OutcomeCode::Ok, b"abc"))),
         ],
         &log,
@@ -445,6 +460,7 @@ async fn the_branches_of_a_broadcast_that_ended_meanwhile_are_sent_in_order_befo
                 waiting: pending(),
                 progress: None,
             }),
+            polled(pending()),
             Ok(Polled {
                 branches: vec![branch("us", OutcomeCode::Ok, b"bb")],
                 waiting: Waiting::Answered(finished(OutcomeCode::Ok, b"")),
@@ -693,7 +709,8 @@ async fn an_invoke_that_asks_for_an_event_stream_is_sent_accepted_then_its_final
 
 #[tokio::test(start_paused = true)]
 async fn an_invoke_over_an_event_stream_is_told_in_the_revision_the_call_was_admitted_under() {
-    let admitted = admitted_call();
+    let mut admitted = admitted_call();
+    admitted.deprecated = true;
     let log = Log::default();
     let mut calls = unused_calls();
     calls.poll_branches = polling_branches(
@@ -704,7 +721,7 @@ async fn an_invoke_over_an_event_stream_is_told_in_the_revision_the_call_was_adm
     let rig = rig(
         &node,
         calls,
-        crate::http_calls_support::reading_logged(telling(true), &log),
+        crate::http_calls_support::reading_logged(telling(false), &log),
     );
 
     let response = rig
@@ -760,5 +777,29 @@ async fn a_request_stream_op_over_an_event_stream_is_refused_and_the_call_it_adm
         vec![format!(
             "cancel unruled {call_id} legacy-batch ACCEPT_UNSUPPORTED"
         )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_followed_call_is_told_in_the_revision_its_own_record_names_and_never_the_latest() {
+    let call_id = CallId::generate();
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.attach = attaching(vec![ended(OutcomeCode::Ok, b"abc")], &log);
+    let rig = rig(
+        &the_node(),
+        calls,
+        crate::http_calls_support::reading_logged(telling(false), &log),
+    );
+
+    let mut events = Events::of(follow(&rig, call_id).await);
+    events.next().await;
+
+    assert_eq!(
+        log.entries()
+            .into_iter()
+            .filter(|entry| entry.starts_with("telling"))
+            .collect::<Vec<_>>(),
+        vec![format!("telling call {call_id}")]
     );
 }

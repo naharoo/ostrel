@@ -14,11 +14,11 @@ use ostrel_config::ListenerConfig;
 use ostrel_core::attachments::{Attachment, CallRefused, Finished, Waiting};
 use ostrel_core::call_revision::{CallTelling, RevisionUnread};
 use ostrel_core::call_use_cases::CallUseCases;
+use ostrel_core::drain::DrainSignal;
 use ostrel_core::waits::Wait;
-use ostrel_proto::detail_code::ACCEPT_UNSUPPORTED;
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
-    BranchResult, CallState, CallStatus, Final, Outcome, OutcomeCode, RejectReason,
+    BranchResult, CallState, CallStatus, Final, Outcome, OutcomeCode,
 };
 use prost::Message as _;
 use serde_json::json;
@@ -26,10 +26,12 @@ use serde_json::json;
 use crate::call_document::{
     DocumentRefused, app_error_payload, branches_document, broadcast_document,
 };
-use crate::edge::{AcceptedCall, CallResponses, ResourceRequest, Served, refusal};
+use crate::edge::{AcceptedCall, CallResponses, ResourceRequest, Served};
 use crate::negotiation::ResponseForm;
 use crate::prefer::{Prefer, applied_respond_async};
-use crate::status::{ProblemExtras, problem, set_call_id_header, set_outcome_headers};
+use crate::status::{
+    ProblemExtras, problem, set_call_id_header, set_outcome_headers, untold_result_outcome,
+};
 
 const DEPRECATION: HeaderName = HeaderName::from_static("deprecation");
 const PREFERENCE_APPLIED: HeaderName = HeaderName::from_static("preference-applied");
@@ -58,6 +60,8 @@ pub struct HttpWaits {
     pub poll: Wait,
     /// How long a request waits for its call or for its call resource to change.
     pub hold: Wait,
+    /// Between the comments that tell an event stream the node is still answering.
+    pub keepalive: Wait,
 }
 
 /// How long the call answers wait.
@@ -68,6 +72,9 @@ pub struct HttpCallsSettings {
     /// How often a call resource that is waited on is read again when nothing told the node it changed
     /// (`housekeeping.poll_interval`).
     pub poll_interval: Duration,
+    /// How often an event stream that has nothing to say is told the node is still answering
+    /// (`http.sse_keepalive_interval`).
+    pub sse_keepalive_interval: Duration,
 }
 
 /// The answers of the HTTP edge of one listener.
@@ -78,6 +85,7 @@ pub struct HttpCalls {
     pub(crate) telling: ReadTelling,
     pub(crate) waits: HttpWaits,
     pub(crate) settings: HttpCallsSettings,
+    pub(crate) drain: DrainSignal,
 }
 
 impl HttpCalls {
@@ -87,6 +95,7 @@ impl HttpCalls {
         telling: ReadTelling,
         waits: HttpWaits,
         settings: HttpCallsSettings,
+        drain: DrainSignal,
     ) -> Self {
         Self {
             calls,
@@ -94,6 +103,7 @@ impl HttpCalls {
             telling,
             waits,
             settings,
+            drain,
         }
     }
 }
@@ -111,7 +121,7 @@ impl CallResponses for HttpCalls {
 }
 
 /// The revision a call ran under could not be read, which the node has logged.
-struct Unread;
+pub(crate) struct Unread;
 
 /// What waiting for a call came to.
 enum Awaited {
@@ -124,17 +134,13 @@ enum Awaited {
 impl HttpCalls {
     async fn respond_to(&self, call: AcceptedCall) -> Response {
         let AcceptedCall {
+            caller,
             admitted,
             response_form,
             headers,
-            ..
         } = call;
         let mut response = match (response_form, Prefer::of(&headers).respond_async) {
-            (ResponseForm::EventStream, _) => refusal(
-                RejectReason::Unsupported,
-                ACCEPT_UNSUPPORTED,
-                "this answer is not an event stream: ask for application/json or application/x-protobuf",
-            ),
+            (ResponseForm::EventStream, _) => self.follow_accepted(caller, &admitted).await,
             (form @ (ResponseForm::Json | ResponseForm::Protobuf), true) => accepted(
                 admitted.call_id,
                 form,
@@ -236,7 +242,7 @@ impl HttpCalls {
     }
 
     /// The revision of a call, or nothing: the caller answers `INTERNAL`, and the reason stays on the node.
-    async fn read_telling(&self, of: TellingOf) -> Result<CallTelling, Unread> {
+    pub(crate) async fn read_telling(&self, of: TellingOf) -> Result<CallTelling, Unread> {
         (self.telling)(of.clone()).await.map_err(|unread| {
             tracing::warn!(of = ?of, reason = %unread, "the revision a call ran under cannot be read");
             Unread
@@ -311,17 +317,10 @@ fn told_response(
 }
 
 /// The answer to a call whose result the node cannot tell: not `200` with no result, which a caller would read
-/// as a call that produced none. What the call did is kept as the outcome of the call said it.
+/// as a call that produced none.
 fn internal_response(ended: &Outcome) -> Response {
     problem(
-        &Outcome {
-            code: OutcomeCode::Internal.into(),
-            executed: ended.executed,
-            attempts: ended.attempts,
-            call_id: ended.call_id.clone(),
-            detail: "the result of the call cannot be told".to_owned(),
-            ..Outcome::default()
-        },
+        &untold_result_outcome(Some(ended)),
         &ProblemExtras::default(),
     )
 }

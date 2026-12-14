@@ -1,6 +1,7 @@
 //! A call as an HTTP caller reads it in JSON: its state, its outcome and its result, which is told in the
 //! revision the call ran under.
 
+use ostrel_core::attachments::Finished;
 use ostrel_core::call_revision::{CallTelling, TellingRefused};
 use ostrel_proto::ostrel::gateway::v1::{
     AppError, BranchResult, CallState, CallStatus, Outcome, OutcomeCode, Progress, RejectReason,
@@ -69,6 +70,27 @@ pub fn call_document(
     Ok(Value::Object(document))
 }
 
+/// The document of the final event of a call that finished: its outcome and, for a call that is not a Broadcast
+/// and ended `OK`, its result. The branches of a Broadcast were sent as events of their own before it.
+pub fn final_document(
+    finished: &Finished,
+    telling: Option<&CallTelling>,
+) -> Result<Value, DocumentRefused> {
+    let mut document = Map::new();
+    document.insert(
+        "outcome".to_owned(),
+        outcome_document(&finished.outcome, telling)?,
+    );
+    if finished.outcome.code() == OutcomeCode::Ok && finished.branches.is_empty() {
+        let telling = telling.ok_or(DocumentRefused::NoTelling)?;
+        document.insert(
+            "result".to_owned(),
+            told(&telling.result_json(&finished.response)?)?,
+        );
+    }
+    Ok(Value::Object(document))
+}
+
 /// The document of a Broadcast that finished: its outcome and the outcome and result of each branch.
 pub fn broadcast_document(
     outcome: &Outcome,
@@ -86,23 +108,31 @@ pub fn branches_document(
     branches: &[BranchResult],
     telling: Option<&CallTelling>,
 ) -> Result<Value, DocumentRefused> {
-    let mut told_branches = Vec::with_capacity(branches.len());
-    for branch in branches {
-        let mut document = Map::new();
-        document.insert("group".to_owned(), json!(branch.group));
-        if let Some(outcome) = &branch.outcome {
-            document.insert("outcome".to_owned(), outcome_document(outcome, telling)?);
-            if outcome.code() == OutcomeCode::Ok {
-                let telling = telling.ok_or(DocumentRefused::NoTelling)?;
-                document.insert(
-                    "result".to_owned(),
-                    told(&telling.result_json(&branch.payload)?)?,
-                );
-            }
+    branches
+        .iter()
+        .map(|branch| branch_document(branch, telling))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
+}
+
+/// The outcome and result of one branch of a Broadcast.
+pub fn branch_document(
+    branch: &BranchResult,
+    telling: Option<&CallTelling>,
+) -> Result<Value, DocumentRefused> {
+    let mut document = Map::new();
+    document.insert("group".to_owned(), json!(branch.group));
+    if let Some(outcome) = &branch.outcome {
+        document.insert("outcome".to_owned(), outcome_document(outcome, telling)?);
+        if outcome.code() == OutcomeCode::Ok {
+            let telling = telling.ok_or(DocumentRefused::NoTelling)?;
+            document.insert(
+                "result".to_owned(),
+                told(&telling.result_json(&branch.payload)?)?,
+            );
         }
-        told_branches.push(Value::Object(document));
     }
-    Ok(Value::Array(told_branches))
+    Ok(Value::Object(document))
 }
 
 /// The outcome of a call, with the payload of its declared error told as JSON of its message type.
@@ -157,7 +187,7 @@ pub fn app_error_payload(
     told(&telling.declared_error_json(error)?)
 }
 
-fn progress_document(progress: &Progress) -> Value {
+pub fn progress_document(progress: &Progress) -> Value {
     let mut document = Map::new();
     if let Some(percent) = progress.percent {
         document.insert("percent".to_owned(), json!(percent));
@@ -169,7 +199,7 @@ fn progress_document(progress: &Progress) -> Value {
     Value::Object(document)
 }
 
-fn instant(timestamp: &Timestamp) -> String {
+pub fn instant(timestamp: &Timestamp) -> String {
     timestamp.to_string()
 }
 

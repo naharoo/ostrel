@@ -234,10 +234,7 @@ fn a_quality_is_zero_or_one_with_at_most_three_decimals() {
 fn headers_accepting(values: &[&str]) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for value in values {
-        headers.append(
-            axum::http::header::ACCEPT,
-            value.parse().expect("a header value"),
-        );
+        headers.append(header::ACCEPT, value.parse().expect("a header value"));
     }
     headers
 }

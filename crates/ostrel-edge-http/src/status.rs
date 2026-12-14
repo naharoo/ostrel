@@ -6,7 +6,7 @@ use axum::http::header::{CONTENT_TYPE, RETRY_AFTER, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
 use ostrel_proto::detail_code::{ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED, METHOD_NOT_ALLOWED};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode, RejectReason};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
 use serde_json::json;
 
 /// What a problem document carries besides the outcome, which only the party that read the call can supply.
@@ -16,6 +16,19 @@ pub struct ProblemExtras {
     pub app_error_payload: Option<serde_json::Value>,
     /// The outcome and result of each branch of a Broadcast that ended `INCOMPLETE`.
     pub branches: Option<serde_json::Value>,
+}
+
+/// The outcome of a call whose result the node cannot tell, in place of the result: what the call did is kept as
+/// the outcome it ended with said, when it is known.
+pub fn untold_result_outcome(ended: Option<&Outcome>) -> Outcome {
+    Outcome {
+        code: OutcomeCode::Internal.into(),
+        executed: ended.map_or(Executed::Unknown.into(), |outcome| outcome.executed),
+        attempts: ended.map_or(0, |outcome| outcome.attempts),
+        call_id: ended.map_or_else(String::new, |outcome| outcome.call_id.clone()),
+        detail: "the result of the call cannot be told".to_owned(),
+        ..Outcome::default()
+    }
 }
 
 /// The status an outcome is answered with; none for the outcome that never answers a request.

@@ -121,6 +121,10 @@ pub const HTTP_POLL_LABEL: &str = "http-poll";
 /// instance is `http-hold:<call id>`.
 pub const HTTP_HOLD_LABEL: &str = "http-hold";
 
+/// The label of the loops that tell an event stream of the HTTP edge it is still answering: an instance is
+/// `http-keepalive:<call id>`.
+pub const HTTP_KEEPALIVE_LABEL: &str = "http-keepalive";
+
 /// The label of the marks of the call streams whose watch of their call holds a live subscription: an instance is
 /// `call-watch:<call id>`, which exists exactly as long as the subscription does.
 pub const CALL_WATCH_LABEL: &str = "call-watch";

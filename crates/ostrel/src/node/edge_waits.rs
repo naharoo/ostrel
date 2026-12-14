@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use ostrel_backend::{Clock, instant_after};
 use ostrel_core::armed_waits::{
-    ANNOUNCES_INSTANCES, ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, HTTP_HOLD_LABEL, HTTP_POLL_LABEL,
-    Instance, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL, STREAM_POLL_LABEL, instance, instance_label,
+    ANNOUNCES_INSTANCES, ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, HTTP_HOLD_LABEL,
+    HTTP_KEEPALIVE_LABEL, HTTP_POLL_LABEL, Instance, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL,
+    STREAM_POLL_LABEL, instance, instance_label,
 };
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::waits::{Wait, Waits};
@@ -37,6 +38,7 @@ pub(super) fn http_waits_on(clock: &'static NodeClock, announcing: bool) -> Http
     HttpWaits {
         poll: of(HTTP_POLL_LABEL),
         hold: of(HTTP_HOLD_LABEL),
+        keepalive: of(HTTP_KEEPALIVE_LABEL),
     }
 }
 

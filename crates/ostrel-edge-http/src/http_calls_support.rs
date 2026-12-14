@@ -31,6 +31,8 @@ use crate::test_support::{Node, access_token, listener, request, send};
 pub(crate) const MAX_SYNC_WAIT: Duration = Duration::from_secs(7);
 /// How often a read of a call resource looks again when nothing woke it.
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// How long a test waits for a condition before it reports the one it last saw.
+const FAILURE_BOUND: Duration = Duration::from_secs(30);
 /// How often an event stream says it is alive.
 pub(crate) const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(11);
 
@@ -84,24 +86,44 @@ impl Gate {
 
     /// Resolves once `count` sleeps were asked for.
     pub(crate) async fn asked(&self, count: usize) {
-        loop {
-            let registered = self.registered.notified();
-            if self.sleepers.lock().unwrap().len() >= count {
-                return;
+        let asked = async {
+            loop {
+                let registered = self.registered.notified();
+                if self.sleepers.lock().unwrap().len() >= count {
+                    return;
+                }
+                registered.await;
             }
-            registered.await;
-        }
+        };
+        tokio::time::timeout(FAILURE_BOUND, asked)
+            .await
+            .unwrap_or_else(|_elapsed| {
+                panic!(
+                    "{count} sleeps were never asked for, only {:?}",
+                    self.durations()
+                )
+            });
     }
 
     /// Resolves once `count` sleeps were dropped: what slept was ended without the sleep running out.
     pub(crate) async fn dropped(&self, count: usize) {
-        loop {
-            let announced = self.announce_drop.notified();
-            if self.dropped.load(Ordering::SeqCst) >= count {
-                return;
+        let dropped = async {
+            loop {
+                let announced = self.announce_drop.notified();
+                if self.dropped.load(Ordering::SeqCst) >= count {
+                    return;
+                }
+                announced.await;
             }
-            announced.await;
-        }
+        };
+        tokio::time::timeout(FAILURE_BOUND, dropped)
+            .await
+            .unwrap_or_else(|_elapsed| {
+                panic!(
+                    "{count} sleeps were never dropped, only {}",
+                    self.dropped.load(Ordering::SeqCst)
+                )
+            });
     }
 
     /// What each sleep asked for, in the order they were asked.

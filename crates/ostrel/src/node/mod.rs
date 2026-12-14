@@ -478,6 +478,7 @@ async fn starting(
                     listener,
                     HttpParts {
                         calls: calls.clone(),
+                        drain: streams.signal(),
                         caller_auth: caller_auth.clone(),
                         backend,
                         latest,

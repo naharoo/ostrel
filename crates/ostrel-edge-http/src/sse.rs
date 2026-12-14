@@ -44,9 +44,13 @@ impl SseEvent {
     pub fn to_bytes(&self) -> Bytes {
         let mut text = String::new();
         if let Some(id) = self.id {
-            text.push_str(&format!("id: {id}\n"));
+            text.push_str("id: ");
+            text.push_str(&id.to_string());
+            text.push('\n');
         }
-        text.push_str(&format!("event: {}\n", self.name));
+        text.push_str("event: ");
+        text.push_str(self.name);
+        text.push('\n');
         for line in self.data.replace("\r\n", "\n").split(['\n', '\r']) {
             text.push_str("data: ");
             text.push_str(line);

@@ -536,26 +536,6 @@ async fn a_broadcast_that_ended_incomplete_is_a_problem_listing_its_branches() {
 }
 
 #[tokio::test]
-async fn a_caller_that_asks_for_an_event_stream_is_refused_not_acceptable() {
-    let rig = rig(
-        &node_admitting(admitted_call()),
-        unused_calls(),
-        unreadable(),
-    );
-
-    let response = rig
-        .call(
-            Method::POST,
-            CREATE,
-            &[("accept", "text/event-stream")],
-            b"{}",
-        )
-        .await;
-
-    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
-}
-
-#[tokio::test]
 async fn the_poll_is_made_for_the_attachment_of_the_call_the_caller_was_admitted_for() {
     let admitted = admitted_call();
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
