@@ -6,6 +6,8 @@ Ostrel is an RPC gateway written in Rust. Clients hold durable connections to it
 
 ## Documentation
 
+Start with the [user guide](docs/guide/README.md): the [feature set](docs/guide/features.md), [deployment strategies](docs/guide/deployment.md), [connecting clients](docs/guide/connecting.md), and [contracts, calling and serving operations](docs/guide/contracts.md) in Rust.
+
 - [Specification](docs/spec/README.md) — what Ostrel does, normatively.
 - [Glossary](docs/GLOSSARY.md) — the ubiquitous language.
 - [Architecture decisions](docs/adr/README.md) — every product and implementation decision.

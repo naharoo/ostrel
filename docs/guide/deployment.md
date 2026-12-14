@@ -1,0 +1,143 @@
+# Deployment
+
+Ostrel is one stateless binary. Every node of a cluster is identical: it runs the data listeners, the control port, the ops port and the housekeeping tasks, and keeps all shared state in the **Backend**. That gives three deployment strategies, from a laptop to a highly available cluster. Normative details: [§5](../spec/05-binary-subcommands.md) (binary), [§6](../spec/06-deployment-runtime.md) (deployment & runtime), [§7](../spec/07-configuration.md) (configuration).
+
+## 1. Dev mode — a laptop
+
+```sh
+ostrel dev
+```
+
+One process, the in-memory Backend, permissive auth (any `client_id` gets a token, no credentials needed), all listeners on localhost defaults, the UI without login, and a banner that says all of that loudly. Dev mode is reachable only through this subcommand, never through config — a production config cannot accidentally become a dev node.
+
+Default ports (configurable in `serve`, fixed in `dev`):
+
+| Port | Purpose |
+|---|---|
+| 7700 | internal gRPC listener (SDKs; also serves `/oauth2/token` and `/.well-known/*`) |
+| 7710 | public HTTP+SSE listener |
+| 7790 | control port: Admin API, UI, MCP |
+| 9090 | ops port: `/livez`, `/readyz`, `/metrics` |
+
+For tests, prefer the embedded equivalent: `ostrel-testkit` starts the same node in-process with ports the OS picks and a clock the test holds ([§30.10](../spec/30-sdks-codegen.md)).
+
+## 2. A single node — in-memory Backend
+
+```sh
+ostrel serve --config /etc/ostrel/ostrel.yaml   # backend.kind: memory
+```
+
+Real config, real auth, no external dependencies — suitable for a staging box or an appliance-style install where losing in-flight state on restart is acceptable. **Exactly one replica**: the in-memory Backend is private to the process, so a second replica would be a second, unrelated cluster. The node logs a warning saying so at startup and every ten minutes ([§5.3](../spec/05-binary-subcommands.md)).
+
+## 3. A cluster — Redis Backend on Kubernetes
+
+The production shape: N stateless nodes sharing a Redis Backend (standalone or Sentinel). Nodes scale horizontally; calls survive any single node's death because call state, queues, leases and stream items live in the Backend, and every node runs the reapers that recover work from a dead peer ([§22](../spec/22-clustering-reapers.md)).
+
+Ostrel v1 is exactly these Kubernetes objects — no StatefulSets, DaemonSets or CronJobs, and no Helm chart; example manifests live in `deploy/examples/`:
+
+| Object | Role |
+|---|---|
+| Deployment (+ HPA) | `ostrel serve` — the stateless nodes |
+| Job, before each rollout | `ostrel migrate` — idempotent Backend layout init/upgrade |
+| ConfigMap | mounted at `/etc/ostrel/ostrel.yaml` |
+| Secret(s) | signing keys, Redis URL, cookie key, UI OIDC secret — env vars or files, never in the ConfigMap |
+| Services | one per exposure: internal gRPC, public HTTP (behind ingress), control (internal), ops (scraped by Prometheus) |
+
+Redis itself is not deployed by Ostrel; bring your own (managed or operator-run).
+
+### Minimal cluster config
+
+```yaml
+cluster:
+  name: prod-eu
+
+backend:
+  kind: redis
+  redis:
+    url_env: OSTREL_REDIS_URL
+    mode: sentinel
+    sentinel: { master_name: ostrel, nodes: ["redis-sentinel-0:26379", "redis-sentinel-1:26379", "redis-sentinel-2:26379"] }
+    tls: { enabled: true, ca_file: /etc/ostrel/redis-ca.pem }
+
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+    expose: [internal]
+    require_client_auth: true
+    serve_oauth: true
+  - name: public
+    kind: http
+    bind: 0.0.0.0:7710
+    expose: [public]
+    require_client_auth: false
+    accept_user_auth: true
+
+control:
+  bind: 0.0.0.0:7790
+
+auth:
+  client:
+    issuer: https://ostrel.internal.acme.com
+    audience: ostrel-prod
+    signing_keys_env: OSTREL_SIGNING_KEYS
+    federation:
+      - name: k8s
+        issuer: https://oidc.eks.eu-west-1.amazonaws.com/id/EXAMPLE
+        audience: ostrel
+        client_id: "claims.sub"
+  authz:
+    default_call: "false"
+    default_serve: "false"
+
+observability:
+  otlp: { endpoint: http://otel-collector.observability:4317, protocol: grpc, sample_ratio: 0.1 }
+```
+
+The full annotated example — quotas, tenancy, user and control auth, registry ownership, payload encryption — is [Appendix B](../spec/b-example-config.md). Validate it in CI before applying the ConfigMap:
+
+```sh
+ostrel config check --config ostrel.yaml
+```
+
+### Deployment essentials
+
+```yaml
+containers:
+  - name: ostrel
+    args: ["serve", "--config", "/etc/ostrel/ostrel.yaml"]
+    ports:
+      - { containerPort: 7700 }   # gRPC data
+      - { containerPort: 7710 }   # HTTP data
+      - { containerPort: 7790 }   # control
+      - { containerPort: 9090 }   # ops
+    readinessProbe: { httpGet: { path: /readyz, port: 9090 } }
+    livenessProbe: { httpGet: { path: /livez, port: 9090 } }
+    envFrom:
+      - secretRef: { name: ostrel-secrets }   # OSTREL_SIGNING_KEYS, OSTREL_REDIS_URL, OSTREL_COOKIE_KEY, …
+```
+
+- Run the migrate Job (`args: ["migrate", "--config", …]`) before each rollout; a node refuses to start on a layout older than it requires.
+- `/readyz` is 200 only when the Backend answers, contracts are loaded, keys are present and the node is not draining; `/livez` never depends on the Backend ([§6.3](../spec/06-deployment-runtime.md)).
+- `terminationGracePeriodSeconds` must be at least `node.drain_timeout` + 5 s (defaults: 30 s + 5 s → 40 is comfortable).
+
+### Rollouts and graceful drain
+
+On SIGTERM a node immediately turns `/readyz` to 503, stops accepting connections, and moves everyone elsewhere: gRPC connections get GOAWAY, Responder Sessions get `GoAway{DRAINING}` and resume on another node keeping their in-flight work, Callers on request-response calls get a `Moved` frame and re-attach transparently, SSE consumers get a `reconnect` event. **In-flight unary calls are not affected by a rolling restart**: their state is in the Backend; only streaming calls on the draining node end, with `STREAM_INTERRUPTED`, after a short flush grace ([§6.5](../spec/06-deployment-runtime.md)).
+
+### Service mesh and load balancers
+
+- Linkerd balances HTTP/2 per stream, which is exactly right: each call is its own stream, while a Responder's Session stays pinned to one node by design.
+- No proxy or ingress on the path may impose a request timeout shorter than the largest op timeout (`caps.max_timeout`) — Ostrel calls legitimately run for hours. Idle timeouts must exceed the keepalive intervals.
+- Ostrel sends application-level keepalives on every open call stream, so SDKs detect a dead node end-to-end even behind a mesh ([§6.6](../spec/06-deployment-runtime.md)).
+
+## Choosing a Backend
+
+| | `memory` | `redis` |
+|---|---|---|
+| Replicas | exactly 1 | N, horizontally scaled |
+| Survives node restart | no | yes |
+| Survives Backend restart | — | per your Redis durability (AOF/replica) |
+| Use for | dev, tests, single-box installs | production |
+
+Both adapters pass the same conformance suite, so semantics never differ — only durability and multi-node reach do ([§19](../spec/19-backend-abstraction.md)).
