@@ -55,14 +55,11 @@ pub async fn delete_contract(
             });
         }
         match backend.delete_contract(package, revisions.seq()).await? {
-            PutRevision::Written { revision, .. } | PutRevision::Unchanged { revision } => {
-                if let Err(error) = revisions.sync(backend).await {
-                    tracing::warn!(%error, %package, "the deletion is not yet seen by this node; following the notification");
-                }
-                return Ok(ContractDeleted {
-                    revision,
-                    made: true,
-                });
+            PutRevision::Written { revision, .. } => {
+                return Ok(followed(backend, revisions, package, revision, true).await);
+            }
+            PutRevision::Unchanged { revision } => {
+                return Ok(followed(backend, revisions, package, revision, false).await);
             }
             PutRevision::SeqMismatch { current } if rerun => {
                 return Err(DeleteError::Conflict { current });
@@ -70,6 +67,21 @@ pub async fn delete_contract(
             PutRevision::SeqMismatch { .. } => rerun = true,
         }
     }
+}
+
+/// The deletion once the Backend answered: this node follows it, and a failure to read it back is no failure of
+/// the deletion.
+async fn followed(
+    backend: &dyn Backend,
+    revisions: &LatestRevisions,
+    package: &ContractPackage,
+    revision: RevisionNumber,
+    made: bool,
+) -> ContractDeleted {
+    if let Err(error) = revisions.sync(backend).await {
+        tracing::warn!(%error, %package, "the deletion is not yet seen by this node; following the notification");
+    }
+    ContractDeleted { revision, made }
 }
 
 #[cfg(test)]
