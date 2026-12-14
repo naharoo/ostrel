@@ -5,6 +5,7 @@
 //! operator's subject.
 
 use std::num::NonZeroU32;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ostrel_backend::types::{CallFilter, CallSelector, CancelRequest, Made, Page, StateFilter};
 use ostrel_backend::{Backend, BackendError};
@@ -18,11 +19,18 @@ const PAGE_SIZE: NonZeroU32 = match NonZeroU32::new(100) {
     None => NonZeroU32::MIN,
 };
 
-/// What a bulk cancel did: how many calls it cancelled, and the Backend failure that stopped it, if any.
+/// How many calls one bulk cancel cancels at most.
+pub const BULK_CANCEL_CAP: u64 = 1_000;
+
+/// What a bulk cancel did: how many calls it cancelled, whether it left matching calls it did not look at, and
+/// the Backend failure that stopped it, if any.
 #[derive(Debug)]
 pub struct BulkCancel {
     /// The calls this bulk cancelled: a call it found finished, or already stopping, is not counted.
     pub cancelled: u64,
+    /// Whether the bulk stopped at its cap with calls of the listing left unread: the operator repeats the
+    /// request.
+    pub more: bool,
     pub failure: Option<BackendError>,
 }
 
@@ -59,19 +67,24 @@ impl<'a> OperatorCancels<'a> {
     /// the ones this bulk cancelled. A filter that names no state matches the calls still in progress. The first
     /// Backend failure stops the bulk, which says how many it had cancelled by then; a call admitted while it
     /// runs is not its call, and one that ended or was cancelled by another request in the meantime is not
-    /// counted.
+    /// counted. The calls it cancels are counted in `progress` as it goes, so that whoever holds the counter
+    /// knows how far a bulk got even when it does not return.
     pub async fn cancel_matching(
         &self,
         filter: CallFilter,
         by: &str,
         reason: &CancelReason,
+        progress: &AtomicU64,
     ) -> BulkCancel {
-        let mut cancelled = 0;
-        let failure = self
-            .cancel_pages(filter, by, reason, &mut cancelled)
-            .await
-            .err();
-        BulkCancel { cancelled, failure }
+        let (more, failure) = match self.cancel_pages(filter, by, reason, progress).await {
+            Ok(more) => (more, None),
+            Err(error) => (false, Some(error)),
+        };
+        BulkCancel {
+            cancelled: progress.load(Ordering::SeqCst),
+            more,
+            failure,
+        }
     }
 
     async fn cancel_pages(
@@ -79,8 +92,8 @@ impl<'a> OperatorCancels<'a> {
         filter: CallFilter,
         by: &str,
         reason: &CancelReason,
-        cancelled: &mut u64,
-    ) -> Result<(), BackendError> {
+        progress: &AtomicU64,
+    ) -> Result<bool, BackendError> {
         let began = self.backend.now().await?;
         let filter = CallFilter {
             state: filter.state.or(Some(StateFilter::NonTerminal)),
@@ -98,7 +111,7 @@ impl<'a> OperatorCancels<'a> {
                     CancelResult::Stopping { moved, .. } | CancelResult::Finished { moved, .. }
                         if moved.made == Made::New =>
                     {
-                        *cancelled += 1;
+                        progress.fetch_add(1, Ordering::SeqCst);
                     }
                     CancelResult::Stopping { .. }
                     | CancelResult::Finished { .. }
@@ -107,7 +120,7 @@ impl<'a> OperatorCancels<'a> {
             }
             match listed.next {
                 Some(next) => after = Some(next),
-                None => return Ok(()),
+                None => return Ok(false),
             }
         }
     }

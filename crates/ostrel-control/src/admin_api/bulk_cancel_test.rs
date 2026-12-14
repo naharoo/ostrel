@@ -14,7 +14,7 @@ const PATH: &str = "/api/v1/calls:cancel";
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const REASON: &str = "the orders contract is being replaced";
 
-type BulkCommand = (CallFilter, String, CancelReason);
+type BulkCommand = (CallFilter, String, CancelReason, BulkProgress);
 
 fn bulk(
     answer: impl Fn() -> Result<BulkCancelled, WriteError> + Send + Sync + 'static,
@@ -32,6 +32,7 @@ fn bulk(
 fn cancelled(count: u64) -> BulkCancelled {
     BulkCancelled {
         cancelled: count,
+        more: false,
         failure: None,
     }
 }
@@ -68,7 +69,8 @@ async fn every_member_of_the_filter_reaches_the_write_with_the_operators_subject
                 since: None,
             },
             "olga".to_owned(),
-            reason()
+            reason(),
+            BulkProgress::default()
         )]
     );
 }
@@ -114,7 +116,7 @@ async fn one_member_is_a_filter_and_an_admin_may_cancel_too() {
         assert_eq!(answer, json!({"cancelled": 0}), "{member}");
         assert_eq!(
             commands.received(),
-            vec![(filter, "root".to_owned(), reason())],
+            vec![(filter, "root".to_owned(), reason(), BulkProgress::default())],
             "{member}"
         );
     }
@@ -272,6 +274,7 @@ async fn a_bulk_the_backend_stopped_midway_says_it_was_partial_and_how_many_it_c
     let (app, _commands) = bulk(|| {
         Ok(BulkCancelled {
             cancelled: 2,
+            more: false,
             failure: Some(WriteError::Unavailable(
                 "the Backend did not answer".to_owned(),
             )),
@@ -312,6 +315,7 @@ async fn a_bulk_that_cancelled_nothing_before_the_backend_failed_is_not_partial(
     let (app, _commands) = bulk(|| {
         Ok(BulkCancelled {
             cancelled: 0,
+            more: false,
             failure: Some(WriteError::Internal(
                 "the cancel could not be made".to_owned(),
             )),

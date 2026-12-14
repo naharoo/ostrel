@@ -1,3 +1,4 @@
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
@@ -167,7 +168,7 @@ mod bulk {
 
     async fn cancel_matching(fixture: &CallFixture, filter: CallFilter) -> BulkCancel {
         OperatorCancels::new(&fixture.backend)
-            .cancel_matching(filter, OPERATOR, &reason())
+            .cancel_matching(filter, OPERATOR, &reason(), &AtomicU64::new(0))
             .await
     }
 

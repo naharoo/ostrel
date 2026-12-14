@@ -10,9 +10,9 @@ use ostrel_backend::Backend;
 use ostrel_backend::types::Made;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_control::admin_api::{
-    AdminApiState, AdminReads, AdminWrites, BulkCancelled, CancelAnswer, ContractCheck,
-    ContractDeletion, ContractPush, Read, ReadError, ReadFuture, RemovedRegistration, Write,
-    WriteError, WriteFuture, WriteTasks, router,
+    AdminApiState, AdminReads, AdminWrites, BulkCancelled, BulkProgress, CancelAnswer,
+    ContractCheck, ContractDeletion, ContractPush, Read, ReadError, ReadFuture,
+    RemovedRegistration, Write, WriteError, WriteFuture, WriteTasks, router,
 };
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
@@ -401,15 +401,18 @@ fn cancel_write(
 /// part of the answer, beside how many calls were cancelled before it.
 fn cancel_matching_write(
     backend: &'static dyn Backend,
-) -> impl Fn((CallFilter, String, CancelReason)) -> WriteFuture<BulkCancelled> + Send + Sync + 'static
-{
-    move |(filter, by, reason)| {
+) -> impl Fn((CallFilter, String, CancelReason, BulkProgress)) -> WriteFuture<BulkCancelled>
++ Send
++ Sync
++ 'static {
+    move |(filter, by, reason, progress)| {
         Box::pin(async move {
             let done = OperatorCancels::new(backend)
-                .cancel_matching(filter, &by, &reason)
+                .cancel_matching(filter, &by, &reason, progress.counter())
                 .await;
             Ok(BulkCancelled {
                 cancelled: done.cancelled,
+                more: done.more,
                 failure: done
                     .failure
                     .map(|error| write_failure(&error, "the bulk cancel")),

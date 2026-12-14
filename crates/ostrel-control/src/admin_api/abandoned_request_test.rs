@@ -83,6 +83,7 @@ async fn a_bulk_cancel_made_after_its_request_was_dropped_is_recorded_with_its_c
     let (cancel_matching, hold) = held_write(|| {
         Ok(BulkCancelled {
             cancelled: 3,
+            more: false,
             failure: None,
         })
     });

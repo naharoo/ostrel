@@ -115,9 +115,10 @@ async fn a_bulk_whose_last_cancel_is_unconfirmed_ends_partial_and_says_so_even_w
  {
     for cancelled in [0, 2] {
         let (cancel_matching, _commands) =
-            scripted_write::<(CallFilter, String, CancelReason), _>(move || {
+            scripted_write::<(CallFilter, String, CancelReason, BulkProgress), _>(move || {
                 Ok(BulkCancelled {
                     cancelled,
+                    more: false,
                     failure: Some(WriteError::Unconfirmed(DETAIL.to_owned())),
                 })
             });

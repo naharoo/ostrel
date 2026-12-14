@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use ostrel_core::call_listing::CallFilter;
 use ostrel_core::operator_cancel::CancelReason;
@@ -67,11 +67,35 @@ pub struct CancelAnswer {
     pub made: bool,
 }
 
+/// How many calls a bulk cancel has cancelled so far: the write raises it as it goes and the route reads it, so
+/// that the record of a bulk that did not return still says how far it got.
+#[derive(Debug, Clone, Default)]
+pub struct BulkProgress(Arc<AtomicU64>);
+
+impl PartialEq for BulkProgress {
+    fn eq(&self, other: &Self) -> bool {
+        self.cancelled() == other.cancelled()
+    }
+}
+
+impl BulkProgress {
+    /// The counter the write raises.
+    pub fn counter(&self) -> &AtomicU64 {
+        &self.0
+    }
+
+    pub(super) fn cancelled(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// What a bulk cancel did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BulkCancelled {
     /// How many calls the bulk cancelled, not how many it looked at.
     pub cancelled: u64,
+    /// Whether the bulk stopped at its cap with matching calls it did not read: the operator repeats the request.
+    pub more: bool,
     /// The failure that stopped the bulk before it was done, if one did.
     pub failure: Option<WriteError>,
 }
@@ -178,7 +202,7 @@ pub struct AdminWrites {
     /// Cancels the call for the operator named, with the reason; none when the Backend holds no such call.
     pub cancel: Write<(CallId, String, CancelReason), Option<CancelAnswer>>,
     /// Cancels the calls the filter matches for the operator named, with the reason.
-    pub cancel_matching: Write<(CallFilter, String, CancelReason), BulkCancelled>,
+    pub cancel_matching: Write<(CallFilter, String, CancelReason, BulkProgress), BulkCancelled>,
     /// Removes the live registration, whatever Session holds it; none when no live registration has the id.
     pub remove_registration: Write<RegId, Option<RemovedRegistration>>,
     /// Deletes every revision of the contract once none of its ops is in use.

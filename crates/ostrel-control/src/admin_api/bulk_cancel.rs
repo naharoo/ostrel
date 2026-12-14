@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 
 use super::calls::state_filter;
 use super::response::{self, ProblemResponse};
-use super::writes::{BulkCancelled, WriteError};
+use super::writes::{BulkCancelled, BulkProgress, WriteError};
 use super::{AdminApiState, Caller, audit, command_body};
 
 const MEMBERS: [&str; 5] = ["op", "client_id", "tenant", "state", "reason"];
@@ -128,7 +128,13 @@ pub(super) async fn bulk_cancel(
     let audit = Arc::clone(&state.audit);
     let actor = caller.actor.clone();
     let write = state.writes.cancel_matching.clone();
-    let command = (filter, caller.actor.subject.clone(), reason.clone());
+    let progress = BulkProgress::default();
+    let command = (
+        filter,
+        caller.actor.subject.clone(),
+        reason.clone(),
+        progress,
+    );
     state
         .writes
         .tasks
@@ -138,6 +144,7 @@ pub(super) async fn bulk_cancel(
                 .await
                 .unwrap_or_else(|error| BulkCancelled {
                     cancelled: 0,
+                    more: false,
                     failure: Some(error),
                 });
             match done.failure {
