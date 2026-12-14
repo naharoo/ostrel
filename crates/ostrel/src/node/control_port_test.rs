@@ -422,6 +422,48 @@ mod nodes_read {
     }
 }
 
+mod listeners_read {
+    use std::num::NonZeroU32;
+
+    use ostrel_core::audit::Cursor;
+
+    use super::*;
+
+    fn listener(name: &str) -> ListenerConfig {
+        ClusterConfig::from_yaml(&format!(
+            "cluster: {{ name: t }}\nbackend: {{ kind: memory }}\nlisteners:\n  - {{ name: {name}, kind: grpc, bind: '127.0.0.1:7700' }}\n"
+        ))
+        .expect("the fixture's config parses")
+        .listeners
+        .remove(0)
+    }
+
+    fn page(after: Option<&str>, limit: u32) -> Page {
+        Page {
+            after: after.map(|text| Cursor::try_from(text).unwrap()),
+            limit: NonZeroU32::new(limit).unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_read_pages_the_configured_listeners_by_name() {
+        let listeners: Arc<[ListenerConfig]> =
+            vec![listener("web"), listener("admin"), listener("mesh")].into();
+
+        let first = listeners_read(Arc::clone(&listeners))(page(None, 2))
+            .await
+            .unwrap();
+        let second = listeners_read(listeners)(page(Some("mesh"), 2))
+            .await
+            .unwrap();
+
+        assert_eq!(first.items, vec![listener("admin"), listener("mesh")]);
+        assert_eq!(first.next.unwrap().as_str(), "mesh");
+        assert_eq!(second.items, vec![listener("web")]);
+        assert_eq!(second.next, None);
+    }
+}
+
 mod read_failure {
     use super::*;
 

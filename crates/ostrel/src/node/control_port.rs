@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use axum::Router;
 use ostrel_auth::control::ControlAuth;
 use ostrel_backend::Backend;
-use ostrel_config::CanonicalConfig;
+use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, ContractCheck, ContractPush, Read, ReadError, ReadFuture, router,
 };
@@ -175,6 +175,22 @@ fn nodes_read(
     }
 }
 
+/// The listeners read of this node: the Listeners of the config it started on, paged by name.
+fn listeners_read(
+    listeners: Arc<[ListenerConfig]>,
+) -> impl Fn(Page) -> ReadFuture<Paged<ListenerConfig>> + Send + Sync + 'static {
+    move |page| {
+        let listeners = Arc::clone(&listeners);
+        Box::pin(async move {
+            Ok(page_by_key(
+                listeners.to_vec(),
+                |listener| listener.name.clone(),
+                &page,
+            ))
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -182,6 +198,7 @@ pub fn admin_api(
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     audit: Arc<AuditLog>,
     canonical_config: Arc<CanonicalConfig>,
+    listeners: Arc<[ListenerConfig]>,
 ) -> Router {
     let (check, push) = contract_endpoints(parts);
     let reads = AdminReads {
@@ -193,6 +210,7 @@ pub fn admin_api(
         op: Read::new(op_read(parts.backend, parts.latest)),
         registrations: Read::new(registrations_read(parts.backend)),
         nodes: Read::new(nodes_read(parts.backend)),
+        listeners: Read::new(listeners_read(listeners)),
     };
     router(AdminApiState {
         auth,

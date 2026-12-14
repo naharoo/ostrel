@@ -6,6 +6,7 @@ mod call_detail;
 mod calls;
 mod config;
 mod identity;
+mod listeners;
 mod nodes;
 mod ops;
 mod path;
@@ -49,6 +50,7 @@ const CALLS_PATH: &str = "/api/v1/calls";
 const CALL_PATH: &str = "/api/v1/calls/{id}";
 const CONFIG_PATH: &str = "/api/v1/config";
 const NODES_PATH: &str = "/api/v1/nodes";
+const LISTENERS_PATH: &str = "/api/v1/listeners";
 const OPS_PATH: &str = "/api/v1/ops";
 const OP_PATH: &str = "/api/v1/ops/{op}";
 const REGISTRATIONS_PATH: &str = "/api/v1/registrations";
@@ -232,6 +234,16 @@ pub fn router(state: AdminApiState) -> Router {
                 Verb::Get,
                 ControlRole::Viewer,
                 |state, _caller, request| async move { nodes::nodes(&state, request.uri()).await },
+            ),
+        )
+        .route(
+            LISTENERS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    listeners::listeners(&state, request.uri()).await
+                },
             ),
         )
         .route(
