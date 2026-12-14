@@ -479,3 +479,66 @@ fn a_client_for_anyone_is_enabled_with_no_labels_and_no_way_to_authenticate() {
         }
     );
 }
+
+fn planted_client() -> ClientEntry {
+    let mut entry = secret_client("planted", "planted-secret-7d41");
+    entry.labels = BTreeMap::from([("team".to_owned(), "payments".to_owned())]);
+    entry.methods.federation = vec!["k8s".to_owned()];
+    entry
+}
+
+#[test]
+fn the_summaries_are_the_clients_by_id_with_their_labels_and_method_names() {
+    let mut disabled = client("disabled-one");
+    disabled.enabled = false;
+    let registry = load(vec![
+        planted_client(),
+        disabled,
+        federated_client("worker", "k8s"),
+    ])
+    .unwrap();
+
+    assert_eq!(
+        registry.summaries(),
+        vec![
+            ClientSummary {
+                id: "disabled-one".to_owned(),
+                enabled: false,
+                labels: BTreeMap::new(),
+                methods: Vec::new(),
+            },
+            ClientSummary {
+                id: "planted".to_owned(),
+                enabled: true,
+                labels: BTreeMap::from([("team".to_owned(), "payments".to_owned())]),
+                methods: vec![
+                    ClientAuthMethod::ClientSecret,
+                    ClientAuthMethod::Federation {
+                        entry: "k8s".to_owned()
+                    },
+                ],
+            },
+            ClientSummary {
+                id: "worker".to_owned(),
+                enabled: true,
+                labels: BTreeMap::new(),
+                methods: vec![ClientAuthMethod::Federation {
+                    entry: "k8s".to_owned()
+                }],
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_summary_holds_neither_the_secret_hash_nor_the_secret() {
+    let registry = load(vec![planted_client()]).unwrap();
+    let hash = cheap_hash("planted-secret-7d41");
+
+    let shown = format!("{:?}", registry.summaries());
+
+    assert!(shown.contains("planted"), "{shown}");
+    assert!(!shown.contains(&hash), "{shown}");
+    assert!(!shown.contains("planted-secret-7d41"), "{shown}");
+    assert!(!shown.contains("argon2"), "{shown}");
+}

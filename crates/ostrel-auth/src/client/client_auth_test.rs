@@ -623,3 +623,21 @@ async fn the_time_a_token_is_issued_at_is_the_wall_time_not_the_time_of_the_limi
             .is_ok()
     );
 }
+
+#[test]
+fn a_client_auth_lists_the_clients_of_its_registry() {
+    let auth = client_auth_with(clients());
+
+    let ids: Vec<String> = auth
+        .client_summaries()
+        .into_iter()
+        .map(|summary| summary.id)
+        .collect();
+
+    assert_eq!(ids, vec!["legacy-batch".to_owned(), WORKER.to_owned()]);
+}
+
+#[test]
+fn an_auth_that_admits_anyone_lists_no_client() {
+    assert_eq!(open_auth().client_summaries(), Vec::new());
+}

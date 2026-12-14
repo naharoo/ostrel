@@ -504,6 +504,10 @@ mod call_detail_test;
 mod ops_test;
 
 #[cfg(test)]
+#[path = "clients_test.rs"]
+mod clients_test;
+
+#[cfg(test)]
 #[path = "listeners_test.rs"]
 mod listeners_test;
 
