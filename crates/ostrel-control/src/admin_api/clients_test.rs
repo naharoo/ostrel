@@ -8,8 +8,7 @@ use serde_json::json;
 
 use super::*;
 use crate::admin_api::test_support::{
-    Queries, app_over, get_json, roleless_token, scripted_read, unreachable_reads,
-    viewer_token,
+    Queries, app_over, get_json, roleless_token, scripted_read, unreachable_reads, viewer_token,
 };
 
 const PATH: &str = "/api/v1/clients";

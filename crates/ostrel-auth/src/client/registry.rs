@@ -129,7 +129,10 @@ impl ClientRegistry {
 
     /// The summary of every Client, by id.
     pub fn summaries(&self) -> Vec<ClientSummary> {
-        self.clients.values().map(RegisteredClient::summary).collect()
+        self.clients
+            .values()
+            .map(RegisteredClient::summary)
+            .collect()
     }
 
     pub fn get(&self, client_id: &str) -> Option<&RegisteredClient> {
@@ -275,9 +278,11 @@ impl RegisteredClient {
         let secret = client_secret
             .as_ref()
             .map(|_hash| ClientAuthMethod::ClientSecret);
-        let federated = federation_entries.iter().map(|entry| ClientAuthMethod::Federation {
-            entry: entry.clone(),
-        });
+        let federated = federation_entries
+            .iter()
+            .map(|entry| ClientAuthMethod::Federation {
+                entry: entry.clone(),
+            });
         ClientSummary {
             id: id.clone(),
             enabled: *enabled,

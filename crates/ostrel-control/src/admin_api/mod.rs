@@ -3,10 +3,10 @@
 mod audit;
 mod audit_events;
 mod call_detail;
-mod clients;
-mod dedup;
 mod calls;
+mod clients;
 mod config;
+mod dedup;
 mod identity;
 mod listeners;
 mod nodes;

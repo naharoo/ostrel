@@ -60,13 +60,28 @@ async fn the_op_scope_and_key_reach_the_read() {
 async fn a_missing_empty_or_invalid_parameter_is_refused_and_nothing_is_read() {
     for (query, detail) in [
         ("scope=acme&key=k", "the query needs `op`"),
-        ("op=acme.orders.v1.Orders/Create&key=k", "the query needs `scope`"),
-        ("op=acme.orders.v1.Orders/Create&scope=acme", "the query needs `key`"),
+        (
+            "op=acme.orders.v1.Orders/Create&key=k",
+            "the query needs `scope`",
+        ),
+        (
+            "op=acme.orders.v1.Orders/Create&scope=acme",
+            "the query needs `key`",
+        ),
         ("", "the query needs `op`"),
-        ("op=acme.orders.v1.Orders/Create&scope=&key=k", "the query's `scope` is empty"),
-        ("op=acme.orders.v1.Orders/Create&scope=acme&key=", "the query's `key` is empty"),
+        (
+            "op=acme.orders.v1.Orders/Create&scope=&key=k",
+            "the query's `scope` is empty",
+        ),
+        (
+            "op=acme.orders.v1.Orders/Create&scope=acme&key=",
+            "the query's `key` is empty",
+        ),
         ("op=nope&scope=acme&key=k", "the `op` is not an op id: "),
-        ("op=acme.orders.v1.Orders/Create&scope=a&key=k&limit=3", "the query has an unknown parameter `limit`"),
+        (
+            "op=acme.orders.v1.Orders/Create&scope=a&key=k&limit=3",
+            "the query has an unknown parameter `limit`",
+        ),
     ] {
         let (app, queries) = lookup(|| Ok(None));
 
