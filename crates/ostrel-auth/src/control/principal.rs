@@ -12,8 +12,9 @@ pub struct ControlPrincipal {
     pub role: ControlRole,
 }
 
-/// A control-plane role, resolved by the control plane from `auth.control.roles`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A control-plane role, resolved by the control plane from `auth.control.roles`. The roles are ordered by
+/// privilege: viewer, then operator, then admin, each holding every role before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ControlRole {
     Viewer,
     Operator,
@@ -21,6 +22,11 @@ pub enum ControlRole {
 }
 
 impl ControlRole {
+    /// Whether a principal of this role may do what `required` allows.
+    pub fn holds(self, required: Self) -> bool {
+        self >= required
+    }
+
     /// The role's key under `auth.control.roles`.
     pub fn name(self) -> &'static str {
         match self {
