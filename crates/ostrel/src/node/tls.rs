@@ -101,6 +101,8 @@ struct Seen {
     contents: Option<(Vec<u8>, Vec<u8>)>,
     /// The last files that could not be read, which is said once however many looks find them so.
     unreadable: Option<TlsUnusable>,
+    /// Why the material of `contents` was refused, while the acceptor held is still the one before it.
+    refused: Option<TlsUnusable>,
 }
 
 /// What a look at the files of a [`Reloadable`] came to.
@@ -140,6 +142,7 @@ impl Reloadable {
                     seen: Mutex::new(Seen {
                         contents,
                         unreadable: None,
+                        refused: None,
                     }),
                 }),
             }),
@@ -178,11 +181,18 @@ impl Reloadable {
                 return Reload::Kept(problem);
             }
         };
-        seen.unreadable = None;
+        let was_unreadable = seen.unreadable.take().is_some();
         if seen.contents.as_ref() == Some(&contents) {
-            return Reload::Unchanged;
+            return match seen.refused.clone() {
+                Some(problem) if was_unreadable => {
+                    Self::say_kept(source, &problem);
+                    Reload::Kept(problem)
+                }
+                _ => Reload::Unchanged,
+            };
         }
         seen.contents = Some(contents);
+        seen.refused = None;
         match acceptor(&source.key, &source.files) {
             Ok(replacement) => {
                 *self
@@ -195,6 +205,7 @@ impl Reloadable {
             }
             Err(problem) => {
                 Self::say_kept(source, &problem);
+                seen.refused = Some(problem.clone());
                 Reload::Kept(problem)
             }
         }
