@@ -120,10 +120,12 @@ impl HttpCalls {
         let started = Standing::of(&last);
         let mut hold = self.waits.hold.for_instance(call_id).sleep(wait);
         let poll = self.waits.poll.for_instance(call_id);
+        let mut drain = self.drain.clone();
         loop {
             tokio::select! {
                 biased;
                 () = &mut hold => return Ok(last),
+                () = drain.drained() => return Ok(last),
                 () = poll.sleep(self.settings.poll_interval) => {}
                 () = watch.changed() => {}
             }

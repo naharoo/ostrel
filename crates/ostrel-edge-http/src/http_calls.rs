@@ -165,7 +165,7 @@ impl HttpCalls {
         response
     }
 
-    /// Waits for the call until it ends or `max_sync_wait` has passed, then looks at it once more, so that a
+    /// Waits for the call until it ends, `max_sync_wait` has passed or the node drains, then looks at it once more, so that a
     /// call that ended as the wait ran out is answered and not told to be read. The attachment ends at the
     /// call's own deadline by itself.
     async fn await_call(&self, admitted: &ostrel_core::admission::AdmittedCall) -> Awaited {
@@ -176,13 +176,20 @@ impl HttpCalls {
             .for_instance(call_id)
             .sleep(self.settings.max_sync_wait);
         let attachment = Attachment::of_caller(admitted);
+        let mut drain = self.drain.clone();
         tokio::select! {
             awaited = self.read_until_answered(attachment.clone()) => awaited,
-            () = &mut hold => match (self.calls.poll)(attachment).await {
-                Ok(Waiting::Answered(finished)) => Awaited::Finished(finished),
-                Err(refused) => Awaited::Refused(refused),
-                Ok(Waiting::Poll { .. }) => Awaited::Pending,
-            },
+            () = &mut hold => self.read_once(attachment).await,
+            () = drain.drained() => self.read_once(attachment).await,
+        }
+    }
+
+    /// Reads the call once, for a wait that ends before the call does.
+    async fn read_once(&self, attachment: Attachment) -> Awaited {
+        match (self.calls.poll)(attachment).await {
+            Ok(Waiting::Answered(finished)) => Awaited::Finished(finished),
+            Err(refused) => Awaited::Refused(refused),
+            Ok(Waiting::Poll { .. }) => Awaited::Pending,
         }
     }
 
