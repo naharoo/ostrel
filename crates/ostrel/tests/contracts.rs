@@ -360,7 +360,7 @@ fn a_prebuilt_descriptor_set_is_named_by_its_flag_and_needs_no_positional_file()
         panic!("a contract check");
     };
     assert_eq!(contract.descriptor_set, Some(PathBuf::from("orders.binpb")));
-    assert!(contract.files.is_empty());
+    assert_eq!(contract.files, Vec::<PathBuf>::new());
 }
 
 #[test]

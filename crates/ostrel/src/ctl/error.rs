@@ -43,9 +43,9 @@ fn problem_text(status: u16, title: &str, detail: Option<&str>, kind: Option<&st
         text.push_str(detail);
     }
     if status == 401 {
-        text.push_str(&format!(
-            "\nlog in or set `{TOKEN_VAR}` to a token the control plane accepts"
-        ));
+        text.push_str("\nlog in or set `");
+        text.push_str(TOKEN_VAR);
+        text.push_str("` to a token the control plane accepts");
     }
     if status == 503 && kind == Some(UNCONFIRMED) {
         text.push_str("\nthe write may have been applied: read the state before repeating it");

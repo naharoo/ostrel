@@ -90,7 +90,9 @@ impl From<ClientError> for ContractRefused {
     fn from(error: ClientError) -> Self {
         match error {
             ClientError::NotJson { status, body } => Self::Unexpected { status, body },
-            other => Self::Client(other),
+            unreached @ (ClientError::BadServer { .. } | ClientError::Unreachable { .. }) => {
+                Self::Client(unreached)
+            }
         }
     }
 }

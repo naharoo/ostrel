@@ -10,7 +10,7 @@ use crate::support::{LONG_CALL, Test, accepted, busy_responder_cluster, failed, 
 
 fn json_of(run: &CliRun) -> Result<Value, serde_json::Error> {
     assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""), "{run:?}");
-    Ok(serde_json::from_str(&run.stdout)?)
+    serde_json::from_str(&run.stdout)
 }
 
 async fn ctl(
@@ -27,8 +27,7 @@ async fn ctl(
 fn members(array: &Value, name: &str) -> Vec<String> {
     array
         .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+        .map_or_default(Vec::as_slice)
         .iter()
         .filter_map(|item| item.get(name).and_then(Value::as_str).map(str::to_owned))
         .collect()
@@ -101,8 +100,7 @@ async fn the_binary_lists_contracts_cancels_a_queued_call_and_finds_the_cancel_i
     assert_eq!(cancelled["made"], Value::Bool(true));
     let event = audited
         .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
+        .map_or_default(Vec::as_slice)
         .iter()
         .find(|event| event["target"] == Value::String(call_id.clone()))
         .cloned()

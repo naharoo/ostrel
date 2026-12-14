@@ -1,5 +1,6 @@
 //! What each command asks of the Admin API, and how its answer is laid out.
 
+use ostrel_config::ConfigDuration;
 use serde_json::Value;
 
 use super::args::{
@@ -198,7 +199,7 @@ pub(crate) fn plan(command: &CtlCommand, now_unix_us: i64) -> Result<Plan, CtlEr
         ),
         CtlCommand::Audit {
             command: AuditCommand::List { since, list },
-        } => audit(since.map(|span| span.as_duration()), list, now_unix_us),
+        } => audit(since.map(ConfigDuration::as_duration), list, now_unix_us),
     })
 }
 

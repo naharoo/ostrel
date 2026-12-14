@@ -5,12 +5,11 @@ use serde_json::Value;
 /// `value` as a YAML document of block collections.
 pub(crate) fn document(value: &Value) -> String {
     let mut out = String::new();
-    match scalar(value) {
-        Some(text) => {
-            out.push_str(&text);
-            out.push('\n');
-        }
-        None => block(value, 0, &mut out),
+    if let Some(text) = scalar(value) {
+        out.push_str(&text);
+        out.push('\n');
+    } else {
+        block(value, 0, &mut out);
     }
     out
 }
@@ -53,21 +52,23 @@ fn block(value: &Value, indent: usize, out: &mut String) {
     match value {
         Value::Object(members) => {
             for (key, member) in members {
-                out.push_str(&format!("{pad}{}:", string(key)));
+                out.push_str(&pad);
+                out.push_str(&string(key));
+                out.push(':');
                 nested(member, indent, out);
             }
         }
         Value::Array(items) => {
             for item in items {
-                match scalar(item) {
-                    Some(text) => out.push_str(&format!("{pad}- {text}\n")),
-                    None => {
-                        let mut inner = String::new();
-                        block(item, indent + 2, &mut inner);
-                        out.push_str(&pad);
-                        out.push_str("- ");
-                        out.push_str(inner.get(indent + 2..).unwrap_or_default());
-                    }
+                out.push_str(&pad);
+                out.push_str("- ");
+                if let Some(text) = scalar(item) {
+                    out.push_str(&text);
+                    out.push('\n');
+                } else {
+                    let mut inner = String::new();
+                    block(item, indent + 2, &mut inner);
+                    out.push_str(inner.get(indent + 2..).unwrap_or_default());
                 }
             }
         }
@@ -77,16 +78,13 @@ fn block(value: &Value, indent: usize, out: &mut String) {
 
 /// What follows `key:`: a scalar on the same line, a collection on the lines below.
 fn nested(member: &Value, indent: usize, out: &mut String) {
-    match scalar(member) {
-        Some(text) => {
-            out.push(' ');
-            out.push_str(&text);
-            out.push('\n');
-        }
-        None => {
-            out.push('\n');
-            block(member, indent + 2, out);
-        }
+    if let Some(text) = scalar(member) {
+        out.push(' ');
+        out.push_str(&text);
+        out.push('\n');
+    } else {
+        out.push('\n');
+        block(member, indent + 2, out);
     }
 }
 

@@ -144,6 +144,50 @@ async fn contracted(
         .map(ContractAcceptance::into_answer)
 }
 
+/// `ostrel config check`: what the config holds, its warnings to the error stream.
+async fn config_checked(cli: &Cli, io: &mut Io<'_>, no_secrets: bool, with_backend: bool) -> Exit {
+    let secrets = if no_secrets {
+        Secrets::Skip
+    } else {
+        Secrets::Resolve
+    };
+    let reach = if with_backend {
+        BackendReach::Contact
+    } else {
+        BackendReach::Skip
+    };
+    let checked = config_check::check(&cli.config, secrets, reach, &io.secrets)
+        .await
+        .map(|warnings| ContractAnswer {
+            line: format!("the cluster config at {} holds", cli.config.display()),
+            warnings: warnings
+                .iter()
+                .map(|warning| format!("warning: {warning}"))
+                .collect(),
+        });
+    contract_answered(io, checked)
+}
+
+/// `ostrel contract check` and `push`.
+async fn contract_run(cli: &Cli, io: &mut Io<'_>, command: &ContractCommand) -> Exit {
+    let (endpoint, contract, mode) = match command {
+        ContractCommand::Check { contract } => {
+            (ContractEndpoint::Check, contract, PushMode::Normal)
+        }
+        ContractCommand::Push { contract, force } => (
+            ContractEndpoint::Push,
+            contract,
+            if *force {
+                PushMode::Force
+            } else {
+                PushMode::Normal
+            },
+        ),
+    };
+    let contracted = contracted(cli, io, endpoint, contract, mode).await;
+    contract_answered(io, contracted)
+}
+
 pub async fn run(cli: &Cli, io: &mut Io<'_>) -> Exit {
     run_decorated(cli, io, Box::new(|opened| opened)).await
 }
@@ -190,46 +234,8 @@ pub async fn run_decorated(cli: &Cli, io: &mut Io<'_>, decorate: DecorateBackend
                     no_secrets,
                     with_backend,
                 },
-        } => {
-            let secrets = if *no_secrets {
-                Secrets::Skip
-            } else {
-                Secrets::Resolve
-            };
-            let reach = if *with_backend {
-                BackendReach::Contact
-            } else {
-                BackendReach::Skip
-            };
-            let checked = config_check::check(&cli.config, secrets, reach, &io.secrets)
-                .await
-                .map(|warnings| ContractAnswer {
-                    line: format!("the cluster config at {} holds", cli.config.display()),
-                    warnings: warnings
-                        .iter()
-                        .map(|warning| format!("warning: {warning}"))
-                        .collect(),
-                });
-            contract_answered(io, checked)
-        }
-        Command::Contract { command } => {
-            let (endpoint, contract, mode) = match command {
-                ContractCommand::Check { contract } => {
-                    (ContractEndpoint::Check, contract, PushMode::Normal)
-                }
-                ContractCommand::Push { contract, force } => (
-                    ContractEndpoint::Push,
-                    contract,
-                    if *force {
-                        PushMode::Force
-                    } else {
-                        PushMode::Normal
-                    },
-                ),
-            };
-            let contracted = contracted(cli, io, endpoint, contract, mode).await;
-            contract_answered(io, contracted)
-        }
+        } => config_checked(cli, io, *no_secrets, *with_backend).await,
+        Command::Contract { command } => contract_run(cli, io, command).await,
         Command::Ctl(args) => {
             crate::ctl::run::run(cli, args, io, &ostrel_backend::SystemClock).await
         }

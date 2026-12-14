@@ -6,9 +6,11 @@ use crate::cli::{Cli, Command};
 
 fn parsed(arguments: &[&str]) -> Result<CtlArgs, String> {
     Cli::try_parse_from(std::iter::once("ostrel").chain(arguments.iter().copied()))
-        .map(|cli| match cli.command {
-            Command::Ctl(args) => args,
-            other => panic!("not a ctl command: {other:?}"),
+        .map(|cli| {
+            let Command::Ctl(args) = cli.command else {
+                panic!("not a ctl command");
+            };
+            args
         })
         .map_err(|usage| usage.to_string())
 }
@@ -250,11 +252,14 @@ fn registrations_take_a_filter_by_op_and_by_group_and_a_deregister_by_id() {
 
 #[test]
 fn calls_list_takes_a_state_in_either_case_and_refuses_one_that_is_not_a_state() {
-    let state = |name: &str| match parsed_command(&["ctl", "calls", "list", "--state", name]) {
-        CtlCommand::Calls {
+    let state = |name: &str| {
+        let CtlCommand::Calls {
             command: CallsCommand::List { state, .. },
-        } => state,
-        other => panic!("{other:?}"),
+        } = parsed_command(&["ctl", "calls", "list", "--state", name])
+        else {
+            panic!("not a calls list");
+        };
+        state
     };
 
     assert_eq!(state("RUNNING"), Some(CallState::Running));

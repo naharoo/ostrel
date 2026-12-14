@@ -12,9 +12,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel::contract::{ContractAcceptance, ContractEndpoint, ContractRefused, through_control};
+use ostrel::control_client::ControlClient;
 use ostrel::dev::settings::DevSettings;
 use ostrel::node::StartupAbort;
 use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
+use ostrel::token::Token;
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_registry::pipeline::PushMode;
 use ostrel_sdk::{
@@ -165,7 +167,7 @@ impl Node {
         &self.ports
     }
 
-    /// Pushes a contract the way `ostrel contract push --control` does: through the control port. It answers
+    /// Pushes a contract the way `ostrel contract push --server` does: through the control port. It answers
     /// once the node serves the revision it wrote.
     pub async fn push(
         &self,
@@ -183,16 +185,20 @@ impl Node {
         descriptor_set: &'static [u8],
     ) -> Result<ContractAcceptance, PushError> {
         let control = self.control();
+        let client = ControlClient::new(
+            &format!("http://{control}"),
+            Token::new(CONTROL_TOKEN.to_owned()),
+        )
+        .map_err(ContractRefused::from)?;
         let answered = within(
             "the contract push",
             PATIENCE,
             through_control(
-                &format!("http://{control}"),
+                &client,
                 endpoint,
                 package,
                 &Bytes::from_static(descriptor_set),
                 PushMode::Normal,
-                CONTROL_TOKEN,
             ),
         )
         .await?;

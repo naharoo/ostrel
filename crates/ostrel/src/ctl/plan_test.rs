@@ -12,7 +12,7 @@ fn planned(arguments: &[&str]) -> Plan {
 
 fn try_planned(arguments: &[&str]) -> Result<Plan, String> {
     let cli = Cli::try_parse_from(std::iter::once("ostrel").chain(arguments.iter().copied()))
-        .expect("the arguments parse");
+        .map_err(|usage| usage.to_string())?;
     let Command::Ctl(args) = cli.command else {
         panic!("not a ctl command");
     };
@@ -73,22 +73,23 @@ fn a_segment_of_a_path_is_percent_encoded_but_for_the_characters_a_name_is_made_
 }
 
 fn one(arguments: &[&str]) -> (Method, String, Vec<(&'static str, String)>) {
-    match planned(arguments).fetch {
-        Fetch::One {
-            method,
-            path,
-            query,
-            body: None,
-        } => (method, path, query),
-        other => panic!("not a bodiless single request: {other:?}"),
-    }
+    let Fetch::One {
+        method,
+        path,
+        query,
+        body: None,
+    } = planned(arguments).fetch
+    else {
+        panic!("not a bodiless single request");
+    };
+    (method, path, query)
 }
 
 fn list_of(arguments: &[&str]) -> String {
-    match planned(arguments).fetch {
-        Fetch::List { path, .. } => path,
-        other => panic!("not a list: {other:?}"),
-    }
+    let Fetch::List { path, .. } = planned(arguments).fetch else {
+        panic!("not a list");
+    };
+    path
 }
 
 #[test]
@@ -125,30 +126,24 @@ fn every_single_request_names_its_method_path_and_query() {
     );
 }
 
-fn asked(
-    arguments: &[&str],
-) -> (
-    Method,
-    String,
-    Vec<(&'static str, String)>,
-    Option<serde_json::Value>,
-) {
-    match planned(arguments).fetch {
-        Fetch::One {
-            method,
-            path,
-            query,
-            body,
-        } => (method, path, query, body),
-        other => panic!("not a single request: {other:?}"),
-    }
+fn asked(arguments: &[&str]) -> (Method, String, Vec<(&'static str, String)>, Option<Value>) {
+    let Fetch::One {
+        method,
+        path,
+        query,
+        body,
+    } = planned(arguments).fetch
+    else {
+        panic!("not a single request");
+    };
+    (method, path, query, body)
 }
 
 fn listed(arguments: &[&str]) -> (String, Vec<(&'static str, String)>) {
-    match planned(arguments).fetch {
-        Fetch::List { path, query, .. } => (path, query),
-        other => panic!("not a list: {other:?}"),
-    }
+    let Fetch::List { path, query, .. } = planned(arguments).fetch else {
+        panic!("not a list");
+    };
+    (path, query)
 }
 
 fn pair(name: &'static str, value: &str) -> (&'static str, String) {
@@ -223,7 +218,7 @@ fn a_call_is_read_and_cancelled_at_its_own_routes() {
 
 #[test]
 fn a_bulk_cancel_carries_the_filters_given_and_the_reason() {
-    match planned(&[
+    let Fetch::Bulk { path, body, all } = planned(&[
         "ctl",
         "calls",
         "cancel-bulk",
@@ -233,14 +228,13 @@ fn a_bulk_cancel_carries_the_filters_given_and_the_reason() {
         "r",
     ])
     .fetch
-    {
-        Fetch::Bulk { path, body, all } => {
-            assert_eq!(path, "/api/v1/calls:cancel");
-            assert_eq!(body, serde_json::json!({"tenant": "t", "reason": "r"}));
-            assert!(!all);
-        }
-        other => panic!("not a bulk cancel: {other:?}"),
-    }
+    else {
+        panic!("not a bulk cancel");
+    };
+
+    assert_eq!(path, "/api/v1/calls:cancel");
+    assert_eq!(body, serde_json::json!({"tenant": "t", "reason": "r"}));
+    assert!(!all);
 }
 
 #[test]
