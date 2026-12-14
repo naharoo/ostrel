@@ -248,6 +248,9 @@ fn a_call_is_followed_as_events_where_accept_is_missing_a_wildcard_or_the_event_
         &["text/event-stream"],
         &["application/json, text/event-stream;q=0.1"],
         &["application/json", "text/event-stream"],
+        &["*/*;q=0, text/event-stream"],
+        &["text/*;q=0, text/event-stream"],
+        &["text/*;q=0, text/event-stream, */*;q=0"],
     ] {
         assert!(
             accepts_event_stream(&headers_accepting(accepted)),
@@ -266,6 +269,11 @@ fn a_call_is_not_followed_as_events_where_accept_names_other_media_types_or_refu
         &["text/event-stream;q=0"],
         &["text/event-stream;q=0, application/json"],
         &["text/plain"],
+        &["text/event-stream;q=0, */*"],
+        &["text/event-stream;q=0, text/*"],
+        &["text/event-stream;q=0", "*/*"],
+        &["text/*;q=0, */*"],
+        &["*/*;q=0"],
     ] {
         assert!(
             !accepts_event_stream(&headers_accepting(refused)),

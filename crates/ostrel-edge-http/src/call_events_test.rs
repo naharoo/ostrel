@@ -345,6 +345,29 @@ async fn an_op_deprecated_in_the_revision_of_the_call_says_so_on_the_stream() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_events_request_that_does_not_accept_an_event_stream_is_told_what_the_route_serves() {
+    let call_id = CallId::generate();
+    let rig = rig(&the_node(), unused_calls(), unreadable());
+
+    let refused = rig
+        .call(
+            Method::GET,
+            &events_path(call_id),
+            &[("accept", "application/json")],
+            b"",
+        )
+        .await;
+
+    assert_eq!(refused.status(), StatusCode::NOT_ACCEPTABLE);
+    let outcome = json_of(refused).await["outcome"].clone();
+    assert_eq!(outcome["detailCode"], json!("ACCEPT_UNSUPPORTED"));
+    assert_eq!(
+        outcome["detail"],
+        json!("the events of a call are served as text/event-stream")
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_accept_that_is_not_an_event_stream_is_not_acceptable_and_a_wildcard_is_served() {
     let call_id = CallId::generate();
     let mut calls = unused_calls();
@@ -537,19 +560,22 @@ async fn a_broadcast_that_ended_is_sent_every_branch_before_its_final_which_hold
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_branch_the_node_cannot_tell_ends_the_stream_with_an_internal_final_and_sends_nothing_after_it()
+async fn a_branch_the_node_cannot_tell_ends_the_stream_with_an_internal_final_that_keeps_what_the_call_did()
  {
     let call_id = CallId::generate();
     let log = Log::default();
     let mut calls = unused_calls();
     calls.attach = attaching(vec![waiting(call_id)], &log);
+    let mut ended = finished(OutcomeCode::Ok, b"");
+    ended.outcome.call_id = call_id.to_string();
+    ended.outcome.attempts = 3;
     calls.poll_branches = polling_branches(
         vec![Ok(Polled {
             branches: vec![
                 branch("eu", OutcomeCode::Ok, b"a"),
                 branch("us", OutcomeCode::Ok, b"b"),
             ],
-            waiting: Waiting::Answered(finished(OutcomeCode::Ok, b"")),
+            waiting: Waiting::Answered(ended),
             progress: None,
         })],
         &log,
@@ -559,12 +585,16 @@ async fn a_branch_the_node_cannot_tell_ends_the_stream_with_an_internal_final_an
     let mut events = Events::of(follow(&rig, call_id).await);
 
     assert_eq!(events.next().await, accepted_event(call_id));
-    let (name, data) = events.next().await;
-    assert_eq!(name, "final");
-    assert_eq!(data["outcome"]["code"], json!("INTERNAL"));
     assert_eq!(
-        data["outcome"]["detail"],
-        json!("the result of the call cannot be told")
+        events.next().await,
+        final_event(&json!({"outcome": {
+            "code": "INTERNAL",
+            "executed": "YES",
+            "detail": "the result of the call cannot be told",
+            "detailCode": "",
+            "attempts": 3,
+            "callId": call_id.to_string(),
+        }}))
     );
     events.ended().await;
 }
