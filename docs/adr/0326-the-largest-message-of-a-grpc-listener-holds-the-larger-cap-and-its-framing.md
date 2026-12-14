@@ -1,6 +1,6 @@
 # 0326. The largest message of a grpc listener holds the larger cap and its framing
 
-- Status: Accepted
+- Status: Accepted; amended by [0333](0333-the-largest-message-of-a-grpc-listener-is-a-floor-above-the-caps-and-not-a-guarantee-that-a-payload-at-a-cap-is-carried.md)
 - Date: 2026-12-14
 
 ## Context

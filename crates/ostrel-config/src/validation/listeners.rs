@@ -178,7 +178,7 @@ mod listeners_test;
 /// What a gRPC message adds to the payload it carries, at most: the 5 bytes the gRPC framing puts before every
 /// message, and the tag and the length of two nested length-delimited fields (the frame member and the payload
 /// field), each a one-byte tag and a length of at most 5 bytes.
-pub const MESSAGE_FRAMING_BYTES: u64 = 5 + 2 * (1 + 5);
+const MESSAGE_FRAMING_BYTES: u64 = 5 + 2 * (1 + 5);
 
 fn check_message_limit(
     key: &str,

@@ -1,9 +1,11 @@
-use super::MESSAGE_FRAMING_BYTES;
 use crate::test_support::{parse_section, valid_config, violation, violations};
 use crate::{
     ByteSize, ClusterConfig, Condition, ConfigDuration, CorsConfig, HostPort, HttpListenerConfig,
     ListenerConfig, ListenerKind, UserTokens, ViolationKind,
 };
+
+/// The floor above the larger cap, spelled out so that changing the allowance fails a test.
+const LARGEST_CAP_FLOOR_OVERHEAD: u64 = 17;
 
 fn listener(name: &str, kind: &str, bind: &str) -> ListenerConfig {
     parse_section(&format!(
@@ -671,7 +673,7 @@ fn rejects_a_largest_message_below_the_request_cap() {
         violation(
             "listeners[0].max_message_bytes",
             ViolationKind::TooSmallForCaps {
-                least: 3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES
+                least: 3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD
             }
         )
     );
@@ -690,7 +692,7 @@ fn rejects_a_largest_message_below_the_response_cap() {
         violation(
             "listeners[0].max_message_bytes",
             ViolationKind::TooSmallForCaps {
-                least: 3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES
+                least: 3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD
             }
         )
     );
@@ -709,7 +711,7 @@ fn rejects_a_largest_message_exactly_the_larger_cap() {
         violation(
             "listeners[0].max_message_bytes",
             ViolationKind::TooSmallForCaps {
-                least: 3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES
+                least: 3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD
             }
         )
     );
@@ -718,7 +720,7 @@ fn rejects_a_largest_message_exactly_the_larger_cap() {
 #[test]
 fn rejects_a_largest_message_one_byte_short_of_the_larger_cap_and_its_framing() {
     let config = config_with_message_limit(
-        ByteSize::from_bytes(3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES - 1),
+        ByteSize::from_bytes(3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD - 1),
         ByteSize::from_mib(3),
         ByteSize::from_mib(1),
     );
@@ -728,7 +730,7 @@ fn rejects_a_largest_message_one_byte_short_of_the_larger_cap_and_its_framing() 
         violation(
             "listeners[0].max_message_bytes",
             ViolationKind::TooSmallForCaps {
-                least: 3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES
+                least: 3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD
             }
         )
     );
@@ -741,7 +743,7 @@ fn accepts_a_largest_message_of_the_larger_cap_and_its_framing() {
         (ByteSize::from_mib(1), ByteSize::from_mib(3)),
     ] {
         let config = config_with_message_limit(
-            ByteSize::from_bytes(3 * 1024 * 1024 + MESSAGE_FRAMING_BYTES),
+            ByteSize::from_bytes(3 * 1024 * 1024 + LARGEST_CAP_FLOOR_OVERHEAD),
             request,
             response,
         );

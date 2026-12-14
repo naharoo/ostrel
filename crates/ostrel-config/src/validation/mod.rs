@@ -14,7 +14,6 @@ mod timing;
 pub use auth::{
     MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS, MAX_TOKEN_RATE_PER_SECOND, token_limit_violations,
 };
-pub use listeners::MESSAGE_FRAMING_BYTES;
 
 use std::collections::HashMap;
 use std::fmt;
