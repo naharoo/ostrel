@@ -215,7 +215,7 @@ impl AuditLog {
             Uuid::now_v7().to_string(),
             at.map_or(0, Ts::unix_micros),
         );
-        log_line(&event);
+        log_line(&event, at);
         let Some(queue) = &self.queue else {
             return;
         };
@@ -424,7 +424,9 @@ fn event_of(entry: AuditEntry, id: String, at_unix_us: i64) -> AuditEvent {
     }
 }
 
-fn log_line(event: &AuditEvent) {
+/// Writes the record to the log; `at` is the Backend's time, which a line leaves out when it could not be read
+/// rather than write an epoch that reads as a date.
+fn log_line(event: &AuditEvent, at: Option<Ts>) {
     let actor = event.actor.clone().unwrap_or_default();
     let details = event
         .details
@@ -439,7 +441,7 @@ fn log_line(event: &AuditEvent) {
     info!(
         target: AUDIT_TARGET,
         id = %event.id,
-        ts = event.at_unix_us,
+        ts = at.map(Ts::unix_micros),
         surface = %printable(&actor.surface),
         subject = %printable(&actor.subject),
         client_id = %printable(&actor.client_id),
