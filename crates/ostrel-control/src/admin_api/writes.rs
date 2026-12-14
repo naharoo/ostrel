@@ -133,8 +133,19 @@ impl WriteTasks {
         &self,
         work: impl Future<Output = axum::response::Response> + Send + 'static,
     ) -> axum::response::Response {
-        let _registered = Registered::new(&self.running);
-        work.await
+        use axum::response::IntoResponse;
+        let registered = Registered::new(&self.running);
+        let task = tokio::spawn(async move {
+            let _registered = registered;
+            work.await
+        });
+        match task.await {
+            Ok(response) => response,
+            Err(_lost) => super::response::write_problem(&WriteError::Internal(
+                "the write did not finish".to_owned(),
+            ))
+            .into_response(),
+        }
     }
 
     /// Completes once no task is running.
@@ -165,3 +176,7 @@ pub struct AdminWrites {
     /// Deletes every revision of the contract once none of its ops is in use.
     pub delete_contract: Write<ContractPackage, ContractDeletion>,
 }
+
+#[cfg(test)]
+#[path = "writes_test.rs"]
+mod writes_test;
