@@ -432,3 +432,31 @@ fn a_file_that_stays_unreadable_is_said_once_however_many_looks_find_it_so() {
         logs.text()
     );
 }
+
+#[test]
+fn a_fault_that_comes_back_after_another_is_said_again_though_its_material_was_seen_before() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (reloadable, tls) = loaded_from(dir.path(), "a.test");
+    let key = std::fs::read(&tls.key_file).expect("the key is read");
+    std::fs::write(&tls.cert_file, "this is no certificate").expect("written");
+    let first = reloadable.reload();
+    std::fs::remove_file(&tls.key_file).expect("the key is removed");
+    let unreadable = reloadable.reload();
+    let (logs, _guard) = crate::test_support::logging();
+    std::fs::write(&tls.key_file, key).expect("the key comes back");
+
+    let returned = reloadable.reload();
+
+    assert!(matches!(first, Reload::Kept(_)), "{first:?}");
+    assert!(matches!(unreadable, Reload::Kept(_)), "{unreadable:?}");
+    assert!(
+        matches!(&returned, Reload::Kept(problem) if problem.to_string().contains("a.test")),
+        "{returned:?}"
+    );
+    assert_eq!(
+        logs.text().matches("could not be reloaded").count(),
+        1,
+        "the certificate that is no certificate is the fault again: {}",
+        logs.text()
+    );
+}
