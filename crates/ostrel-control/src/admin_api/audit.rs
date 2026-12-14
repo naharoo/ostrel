@@ -148,6 +148,46 @@ pub(super) fn record_bulk_cancel_refused(log: &AuditLog, actor: &Actor, details:
     );
 }
 
+/// Records a registration an operator removed.
+pub(super) fn record_registration_removed(
+    log: &AuditLog,
+    actor: &Actor,
+    target: &str,
+    client_id: &str,
+    group: &str,
+    ops: &[String],
+) {
+    record_named(
+        log,
+        AuditAction::RegistrationForceRemoved,
+        AuditOutcome::Accepted,
+        actor,
+        target,
+        vec![
+            ("client", client_id.to_owned()),
+            ("group", group.to_owned()),
+            ("ops", ops.join(",")),
+        ],
+    );
+}
+
+/// Records a removal of a registration that was refused or could not be made.
+pub(super) fn record_registration_removal_refused(
+    log: &AuditLog,
+    actor: &Actor,
+    target: &str,
+    details: &str,
+) {
+    record(
+        log,
+        AuditAction::RegistrationForceRemoved,
+        AuditOutcome::Denied,
+        actor,
+        target,
+        details,
+    );
+}
+
 fn record(
     log: &AuditLog,
     action: AuditAction,

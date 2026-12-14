@@ -10,7 +10,8 @@ use ostrel_backend::Backend;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, AdminWrites, BulkCancelled, CancelAnswer, ContractCheck,
-    ContractPush, Read, ReadError, ReadFuture, Write, WriteError, WriteFuture, router,
+    ContractPush, Read, ReadError, ReadFuture, RemovedRegistration, Write, WriteError, WriteFuture,
+    router,
 };
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
@@ -25,7 +26,8 @@ use ostrel_core::key_paging::page_by_key;
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
 use ostrel_core::operator_cancel::{CancelReason, CancelResult, OperatorCancels};
-use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
+use ostrel_core::registration_removal::RegistrationRemovals;
+use ostrel_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::ContractPipeline;
 
@@ -375,6 +377,28 @@ fn cancel_matching_write(
     }
 }
 
+/// The removal write of this node: the forced removal of one registration through its Backend.
+fn remove_registration_write(
+    backend: &'static dyn Backend,
+) -> impl Fn(RegId) -> WriteFuture<Option<RemovedRegistration>> + Send + Sync + 'static {
+    move |reg_id| {
+        Box::pin(async move {
+            RegistrationRemovals::new(backend)
+                .remove(reg_id)
+                .await
+                .map(|removed| {
+                    removed.map(|held| RemovedRegistration {
+                        reg_id: held.reg_id,
+                        client_id: held.client_id,
+                        group: held.group.to_string(),
+                        ops: held.ops.iter().map(ToString::to_string).collect(),
+                    })
+                })
+                .map_err(|error| write_failure(&error, "the removal"))
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -407,6 +431,7 @@ pub fn admin_api(
     let writes = AdminWrites {
         cancel: Write::new(cancel_write(parts.backend)),
         cancel_matching: Write::new(cancel_matching_write(parts.backend)),
+        remove_registration: Write::new(remove_registration_write(parts.backend)),
     };
     router(AdminApiState {
         auth,

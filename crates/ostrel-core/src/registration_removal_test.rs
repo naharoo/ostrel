@@ -140,6 +140,9 @@ async fn a_backend_that_did_not_take_the_removal_fails_it_and_the_registration_s
         .await
         .expect_err("the Backend did not answer");
 
-    assert!(matches!(error, BackendError::NotExecuted { .. }), "{error:?}");
+    assert!(
+        matches!(error, BackendError::NotExecuted { .. }),
+        "{error:?}"
+    );
     assert_eq!(backend.members(&op(CREATE)).await.unwrap().len(), 1);
 }

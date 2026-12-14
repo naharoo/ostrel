@@ -107,10 +107,16 @@ async fn an_unknown_registration_is_not_found_and_the_refusal_is_audited() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(answer["detail"], "no registration has this id");
     let audited = log.text();
-    assert!(audited.contains("action=registration.force_removed"), "{audited}");
+    assert!(
+        audited.contains("action=registration.force_removed"),
+        "{audited}"
+    );
     assert!(audited.contains(&format!("target={REG}")), "{audited}");
     assert!(audited.contains("outcome=denied"), "{audited}");
-    assert!(audited.contains("detail=no registration has this id"), "{audited}");
+    assert!(
+        audited.contains("detail=no registration has this id"),
+        "{audited}"
+    );
 }
 
 #[tokio::test]
@@ -186,7 +192,10 @@ async fn a_removal_the_backend_did_not_take_is_answered_as_it_failed_and_audited
         assert_eq!(answered, status);
         assert_eq!(answer["detail"], detail);
         let audited = log.text();
-        assert!(audited.contains("action=registration.force_removed"), "{audited}");
+        assert!(
+            audited.contains("action=registration.force_removed"),
+            "{audited}"
+        );
         assert!(audited.contains("outcome=denied"), "{audited}");
         assert!(audited.contains(&format!("detail={detail}")), "{audited}");
     }

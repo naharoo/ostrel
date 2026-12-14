@@ -19,6 +19,7 @@ mod ops;
 mod path;
 mod query;
 mod reads;
+mod registration_removal;
 mod registrations;
 mod request;
 mod response;
@@ -40,7 +41,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post};
+use axum::routing::{MethodRouter, delete, get, post};
 use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal, ControlRole};
 use ostrel_auth::token_issuers::BearerToken;
 use ostrel_core::audit::AuditLog;
@@ -50,7 +51,9 @@ use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
-pub use self::writes::{AdminWrites, BulkCancelled, CancelAnswer, Write, WriteError, WriteFuture};
+pub use self::writes::{
+    AdminWrites, BulkCancelled, CancelAnswer, RemovedRegistration, Write, WriteError, WriteFuture,
+};
 
 pub const CONTRACT_CHECK_PATH: &str = "/api/v1/contracts:check";
 pub const CONTRACT_PUSH_PATH: &str = "/api/v1/contracts:push";
@@ -72,6 +75,7 @@ const DIFF_PATH: &str = "/api/v1/contracts/{pkg}/revisions/{n}/diff";
 const OPS_PATH: &str = "/api/v1/ops";
 const OP_PATH: &str = "/api/v1/ops/{op}";
 const REGISTRATIONS_PATH: &str = "/api/v1/registrations";
+const REGISTRATION_PATH: &str = "/api/v1/registrations/{reg_id}";
 
 /// Reads the current time; `SystemTime::now` in production.
 pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -157,6 +161,7 @@ pub struct AdminApiState {
 enum Verb {
     Get,
     Post,
+    Delete,
 }
 
 /// A route that answers a request once its principal holds the role the route declares.
@@ -181,6 +186,7 @@ where
     match verb {
         Verb::Get => get(serve),
         Verb::Post => post(serve),
+        Verb::Delete => delete(serve),
     }
 }
 
@@ -375,6 +381,16 @@ fn write_routes() -> Router<AdminApiState> {
                 ControlRole::Operator,
                 |state, caller, request| async move {
                     bulk_cancel::bulk_cancel(&state, &caller, request).await
+                },
+            ),
+        )
+        .route(
+            REGISTRATION_PATH,
+            gated(
+                Verb::Delete,
+                ControlRole::Operator,
+                |state, caller, request| async move {
+                    registration_removal::remove_registration(&state, &caller, request).await
                 },
             ),
         )

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ostrel_core::call_listing::CallFilter;
 use ostrel_core::operator_cancel::CancelReason;
-use ostrel_proto::identifiers::CallId;
+use ostrel_proto::identifiers::{CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1::Outcome;
 
 /// What a write can fail with, as the Admin API reports it. A write that failed made no change the caller can
@@ -68,6 +68,15 @@ pub struct BulkCancelled {
     pub failure: Option<WriteError>,
 }
 
+/// The registration an operator removed, as far as the answer and the audit record name it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemovedRegistration {
+    pub reg_id: RegId,
+    pub client_id: String,
+    pub group: String,
+    pub ops: Vec<String>,
+}
+
 /// Every write of the Admin API.
 #[derive(Clone)]
 pub struct AdminWrites {
@@ -75,4 +84,6 @@ pub struct AdminWrites {
     pub cancel: Write<(CallId, String, CancelReason), Option<CancelAnswer>>,
     /// Cancels the calls the filter matches for the operator named, with the reason.
     pub cancel_matching: Write<(CallFilter, String, CancelReason), BulkCancelled>,
+    /// Removes the live registration, whatever Session holds it; none when no live registration has the id.
+    pub remove_registration: Write<RegId, Option<RemovedRegistration>>,
 }

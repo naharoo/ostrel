@@ -30,6 +30,7 @@ pub enum AuditAction {
     NodeStarted,
     CallCancelled,
     CallsBulkCancelled,
+    RegistrationForceRemoved,
 }
 
 impl AuditAction {
@@ -42,6 +43,7 @@ impl AuditAction {
             Self::NodeStarted => "node.started",
             Self::CallCancelled => "call.cancelled",
             Self::CallsBulkCancelled => "call.bulk_cancelled",
+            Self::RegistrationForceRemoved => "registration.force_removed",
         }
     }
 }
