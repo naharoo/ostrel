@@ -492,6 +492,10 @@ mod call_detail_test;
 mod ops_test;
 
 #[cfg(test)]
+#[path = "listeners_test.rs"]
+mod listeners_test;
+
+#[cfg(test)]
 #[path = "nodes_test.rs"]
 mod nodes_test;
 
