@@ -88,6 +88,10 @@ pub enum ViolationKind {
     #[error("must be an absolute http:// or https:// URL")]
     InvalidUrl,
     #[error(
+        "must not carry credentials (`user:password@`): a secret is read from an `_env` or `_file` key, and a URL that is not one is shown in the effective config"
+    )]
+    CarriesCredentials,
+    #[error(
         "names a value that is never logged: a name ending in payload, token, secret, password, authorization, bearer, credentials, api_key or private_key"
     )]
     NeverLogged,
@@ -292,6 +296,10 @@ fn is_http_url(value: &str) -> bool {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     !authority.is_empty() && !value.chars().any(|c| c.is_whitespace() || c.is_control())
 }
+
+#[cfg(test)]
+#[path = "credentials_test.rs"]
+mod credentials_test;
 
 #[cfg(test)]
 #[path = "mod_test.rs"]
