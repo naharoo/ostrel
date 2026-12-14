@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::header::{CONTENT_TYPE, LOCATION};
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use ostrel_config::ListenerConfig;
 use ostrel_core::attachments::{Attachment, CallRefused, Finished, Waiting};
@@ -30,12 +30,9 @@ use crate::edge::{AcceptedCall, CallResponses, ResourceRequest, Served};
 use crate::negotiation::ResponseForm;
 use crate::prefer::{Prefer, applied_respond_async};
 use crate::status::{
-    ProblemExtras, problem, set_call_id_header, set_outcome_headers, untold_result_outcome,
+    DEPRECATION, PREFERENCE_APPLIED, PROTOBUF, ProblemExtras, problem, set_call_id_header,
+    set_outcome_headers, untold_result_outcome,
 };
-
-const DEPRECATION: HeaderName = HeaderName::from_static("deprecation");
-const PREFERENCE_APPLIED: HeaderName = HeaderName::from_static("preference-applied");
-const PROTOBUF: &str = "application/x-protobuf";
 
 /// What the revision a call ran under is asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]

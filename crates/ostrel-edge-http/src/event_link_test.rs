@@ -1,4 +1,5 @@
 use ostrel_core::call_conversation::{BranchSink as _, Open, PartyLink as _};
+use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Progress};
 
 use super::EventLink;
@@ -7,7 +8,7 @@ use crate::sse::sse_channel;
 #[tokio::test(start_paused = true)]
 async fn a_link_whose_body_was_dropped_reports_every_write_as_not_open() {
     let (writer, body) = sse_channel();
-    let mut link = EventLink::new(writer, None);
+    let mut link = EventLink::new(writer, CallId::generate(), None);
     drop(body);
 
     assert_eq!(link.keepalive().await, Open::No);
@@ -18,7 +19,7 @@ async fn a_link_whose_body_was_dropped_reports_every_write_as_not_open() {
 #[tokio::test(start_paused = true)]
 async fn a_link_with_a_body_reports_a_write_as_open() {
     let (writer, body) = sse_channel();
-    let mut link = EventLink::new(writer, None);
+    let mut link = EventLink::new(writer, CallId::generate(), None);
     let mut body = body.into_data_stream();
 
     assert_eq!(link.keepalive().await, Open::Yes);
@@ -35,7 +36,7 @@ async fn a_link_with_a_body_reports_a_write_as_open() {
 #[tokio::test(start_paused = true)]
 async fn items_that_could_not_all_be_forwarded_end_the_stream_interrupted() {
     let (writer, body) = sse_channel();
-    let mut link = EventLink::new(writer, None);
+    let mut link = EventLink::new(writer, CallId::generate(), None);
     let mut body = body.into_data_stream();
 
     link.end_items_not_forwarded().await;

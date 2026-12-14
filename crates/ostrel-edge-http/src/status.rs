@@ -9,6 +9,13 @@ use ostrel_proto::detail_code::{ACCEPT_UNSUPPORTED, CONTENT_TYPE_UNSUPPORTED, ME
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
 use serde_json::json;
 
+/// The header that says the op the call ran is deprecated.
+pub(crate) const DEPRECATION: HeaderName = HeaderName::from_static("deprecation");
+/// The header that says which of the caller's preferences the node applied.
+pub(crate) const PREFERENCE_APPLIED: HeaderName = HeaderName::from_static("preference-applied");
+/// The content type of a body that is protobuf as it is.
+pub(crate) const PROTOBUF: &str = "application/x-protobuf";
+
 /// What a problem document carries besides the outcome, which only the party that read the call can supply.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProblemExtras {

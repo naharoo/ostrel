@@ -14,12 +14,12 @@ use ostrel_core::call_conversation::{
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::call_revision::CallTelling;
 use ostrel_core::caller_stream::CallerStream;
-use ostrel_core::cancellation::{CallRole, CancelReason};
+use ostrel_core::cancellation::CallRole;
 use ostrel_core::waits::Waits;
 use ostrel_core::wire_time::timestamp;
 use ostrel_proto::detail_code::ACCEPT_UNSUPPORTED;
 use ostrel_proto::identifiers::CallId;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, RejectReason};
+use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
 use serde_json::json;
 use tracing::Instrument as _;
 
@@ -30,11 +30,7 @@ use crate::event_link::EventLink;
 use crate::http_calls::{HttpCalls, TellingOf};
 use crate::negotiation::accepts_event_stream;
 use crate::sse::{SseEvent, sse_channel};
-use crate::status::{ProblemExtras, problem, set_call_id_header};
-
-/// Why an op that streams items to the Responder is not answered as an event stream where its call was
-/// admitted: the cancel of the call is told with it.
-const STREAM_NOT_SERVED: &str = ACCEPT_UNSUPPORTED;
+use crate::status::{DEPRECATION, ProblemExtras, problem, set_call_id_header};
 
 /// What a followed call starts from.
 enum Start {
@@ -88,24 +84,12 @@ impl HttpCalls {
     }
 
     /// An invoke that asked for an event stream, whose call was admitted: its `accepted` event, then what
-    /// follows from it. An op whose caller would send items is not answered this way: the call is cancelled, so
-    /// that nothing runs for a caller that was told it cannot be answered.
+    /// follows from it.
     pub(crate) async fn follow_accepted(
         &self,
         caller: Caller,
         admitted: &AdmittedCall,
     ) -> Response {
-        if matches!(
-            admitted.exchange_pattern,
-            ExchangePattern::StreamRequest | ExchangePattern::Channel
-        ) {
-            self.cancel_unserved(&caller, admitted).await;
-            return refusal(
-                RejectReason::Unsupported,
-                ACCEPT_UNSUPPORTED,
-                "an op that takes items from its caller is not answered as an event stream: ask for application/json or application/x-protobuf",
-            );
-        }
         let telling = self
             .read_telling(TellingOf::Op {
                 op: admitted.op.clone(),
@@ -122,22 +106,6 @@ impl HttpCalls {
             },
             CallerStream::of(admitted),
         )
-    }
-
-    /// Cancels the call the admission created for a request the edge refuses. A streaming op takes no idempotency
-    /// key, so no admission joins another party's call to it: the call cancelled is the caller's own.
-    #[expect(
-        clippy::expect_used,
-        reason = "the reason is a constant short text, which a cancel reason always takes"
-    )]
-    async fn cancel_unserved(&self, caller: &Caller, admitted: &AdmittedCall) {
-        let reason = CancelReason::try_from(STREAM_NOT_SERVED)
-            .expect("the reason of a refused stream is a short text");
-        if let Err(refused) =
-            (self.calls.cancel_unruled)(admitted.call_id, caller.client.id.clone(), reason).await
-        {
-            tracing::warn!(call_id = %admitted.call_id, reason = %refused, "the call that cannot be answered as an event stream could not be cancelled");
-        }
     }
 
     /// The response whose body is the events of the call, written by a task of its own that ends with the
@@ -157,11 +125,11 @@ impl HttpCalls {
         headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
         set_call_id_header(headers, call_id);
         if telling.as_ref().is_some_and(CallTelling::deprecated) {
-            headers.insert("deprecation", HeaderValue::from_static("true"));
+            headers.insert(DEPRECATION, HeaderValue::from_static("true"));
         }
         let answers = self.clone();
         let span = CallLogContext::of(call_id).caller(&caller).span();
-        let mut link = EventLink::new(writer, telling);
+        let mut link = EventLink::new(writer, call_id, telling);
         if let Some(stream) = stream {
             link = link.streaming(self.calls.clone(), stream);
         }

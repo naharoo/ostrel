@@ -265,6 +265,27 @@ async fn a_result_the_revision_of_its_call_cannot_tell_is_internal_and_never_a_s
 }
 
 #[tokio::test]
+async fn a_status_the_node_cannot_tell_says_what_the_other_answers_of_an_untold_result_say() {
+    let call_id = CallId::generate();
+    let mut calls = unused_calls();
+    calls.look_up = looking_up(
+        vec![Ok(lookup_of(finished(OutcomeCode::Ok, b"abc")))],
+        &Log::default(),
+    );
+    let rig = rig(&the_node(), calls, unreadable());
+
+    let response = rig.call(Method::GET, &call_path(call_id), &[], b"").await;
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let problem = json_of(response).await;
+    assert_eq!(
+        problem["detail"],
+        json!("the result of the call cannot be told")
+    );
+    assert_eq!(problem["callId"], json!(call_id.to_string()));
+}
+
+#[tokio::test]
 async fn a_protobuf_caller_is_given_the_call_status_with_its_payload_untold() {
     let call_id = CallId::generate();
     let log = Log::default();

@@ -8,7 +8,7 @@ use ostrel_core::attachments::{Attached, Attachment, CallRefused, Polled, Report
 use ostrel_core::call_revision::CallTelling;
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
-    AppError, BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress,
+    AppError, BranchResult, Executed, Outcome, OutcomeCode, Progress,
 };
 use serde_json::{Value, json};
 
@@ -861,40 +861,6 @@ async fn an_invoke_over_an_event_stream_is_told_in_the_revision_the_call_was_adm
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_op_that_takes_items_from_its_caller_over_an_event_stream_is_refused_and_the_call_it_admitted_is_cancelled()
- {
-    let mut admitted = admitted_call();
-    admitted.exchange_pattern = ExchangePattern::Channel;
-    let call_id = admitted.call_id;
-    let log = Log::default();
-    let mut calls = unused_calls();
-    calls.cancel_unruled = cancelling_unruled(&log);
-    let node = Node::default().programmed(Ok((calling_client(), admitted)));
-    let rig = rig(&node, calls, unreadable());
-
-    let response = rig
-        .call(
-            Method::POST,
-            CREATE,
-            &[("accept", "text/event-stream")],
-            b"{}",
-        )
-        .await;
-
-    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
-    assert_eq!(
-        json_of(response).await["outcome"]["detailCode"],
-        json!("ACCEPT_UNSUPPORTED")
-    );
-    assert_eq!(
-        log.entries(),
-        vec![format!(
-            "cancel unruled {call_id} legacy-batch ACCEPT_UNSUPPORTED"
-        )]
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_followed_call_is_told_in_the_revision_its_own_record_names_and_never_the_latest() {
     let call_id = CallId::generate();
     let log = Log::default();
@@ -915,39 +881,5 @@ async fn a_followed_call_is_told_in_the_revision_its_own_record_names_and_never_
             .filter(|entry| entry.starts_with("telling"))
             .collect::<Vec<_>>(),
         vec![format!("telling call {call_id}")]
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_op_that_takes_items_from_its_caller_and_sends_none_back_is_refused_over_an_event_stream_too()
- {
-    let mut admitted = admitted_call();
-    admitted.exchange_pattern = ExchangePattern::StreamRequest;
-    let call_id = admitted.call_id;
-    let log = Log::default();
-    let mut calls = unused_calls();
-    calls.cancel_unruled = cancelling_unruled(&log);
-    let node = Node::default().programmed(Ok((calling_client(), admitted)));
-    let rig = rig(&node, calls, unreadable());
-
-    let response = rig
-        .call(
-            Method::POST,
-            CREATE,
-            &[("accept", "text/event-stream")],
-            b"{}",
-        )
-        .await;
-
-    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
-    assert_eq!(
-        json_of(response).await["outcome"]["detailCode"],
-        json!("ACCEPT_UNSUPPORTED")
-    );
-    assert_eq!(
-        log.entries(),
-        vec![format!(
-            "cancel unruled {call_id} legacy-batch ACCEPT_UNSUPPORTED"
-        )]
     );
 }

@@ -28,9 +28,10 @@ use crate::http_calls::{HttpCalls, TellingOf};
 use crate::negotiation::{ResponseForm, response_form};
 use crate::prefer::{Prefer, applied_wait};
 use crate::route::Route;
-use crate::status::{ProblemExtras, problem, set_call_id_header, set_outcome_headers};
-
-const PROTOBUF: &str = "application/x-protobuf";
+use crate::status::{
+    DEPRECATION, PREFERENCE_APPLIED, PROTOBUF, ProblemExtras, problem, set_call_id_header,
+    set_outcome_headers, untold_result_outcome,
+};
 
 /// What of a call a read that waits is waiting to see change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,7 +92,7 @@ impl HttpCalls {
         if let Some(wait) = wait
             && let Ok(applied) = HeaderValue::from_str(&applied_wait(wait))
         {
-            response.headers_mut().insert("preference-applied", applied);
+            response.headers_mut().insert(PREFERENCE_APPLIED, applied);
         }
         response
     }
@@ -99,7 +100,8 @@ impl HttpCalls {
     /// Where the call stands, after waiting up to `wait` for its state to change. The watch is opened before the
     /// first read, so a change between the read and the wait is not missed, and the call is read again at every
     /// poll for a node whose Backend announces nothing. A wait that runs out answers with the call as it was
-    /// last read.
+    /// last read; one that the drain ends reads the call once more, so that a change announced as the drain started
+    /// is not lost.
     async fn status_waiting(
         &self,
         caller: &Caller,
@@ -125,7 +127,7 @@ impl HttpCalls {
             tokio::select! {
                 biased;
                 () = &mut hold => return Ok(last),
-                () = drain.drained() => return Ok(last),
+                () = drain.drained() => return self.status_now(caller, call_id).await,
                 () = poll.sleep(self.settings.poll_interval) => {}
                 () = watch.changed() => {}
             }
@@ -282,7 +284,7 @@ impl HttpCalls {
             None => set_call_id_header(headers, call_id),
         }
         if telling.as_ref().is_some_and(CallTelling::deprecated) {
-            headers.insert("deprecation", HeaderValue::from_static("true"));
+            headers.insert(DEPRECATION, HeaderValue::from_static("true"));
         }
         response
     }
@@ -341,17 +343,9 @@ pub(crate) fn unknown_call() -> Response {
 
 /// The answer to a question the node could not answer, which keeps what the call did when it is known.
 fn internal(call_id: CallId, ended: Option<&Outcome>) -> Response {
-    problem(
-        &Outcome {
-            code: OutcomeCode::Internal.into(),
-            executed: ended.map_or(Executed::Unknown.into(), |outcome| outcome.executed),
-            attempts: ended.map_or(0, |outcome| outcome.attempts),
-            call_id: call_id.to_string(),
-            detail: "internal error".to_owned(),
-            ..Outcome::default()
-        },
-        &ProblemExtras::default(),
-    )
+    let mut outcome = untold_result_outcome(ended);
+    outcome.call_id = call_id.to_string();
+    problem(&outcome, &ProblemExtras::default())
 }
 
 #[cfg(test)]

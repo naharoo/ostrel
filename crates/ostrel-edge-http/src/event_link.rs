@@ -11,8 +11,9 @@ use ostrel_core::call_revision::CallTelling;
 use ostrel_core::call_use_cases::CallUseCases;
 use ostrel_core::caller_stream::{CallerStream, StreamSink};
 use ostrel_core::stream_reader::Credits;
+use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode, Progress};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::call_document::{
     bare_outcome_document, branch_document, final_document, item_document, progress_document,
@@ -29,6 +30,7 @@ const ITEMS_NOT_FORWARDED: &str = "not every item the Responder sent could be fo
 /// with an `INTERNAL` outcome and is never left out.
 pub(crate) struct EventLink {
     writer: SseWriter,
+    call_id: CallId,
     telling: Option<CallTelling>,
     /// A branch could not be told: the stream goes on without branches until the call ends, and its final says
     /// the result cannot be told, with what the call did.
@@ -45,9 +47,10 @@ struct StreamSide {
 }
 
 impl EventLink {
-    pub(crate) fn new(writer: SseWriter, telling: Option<CallTelling>) -> Self {
+    pub(crate) fn new(writer: SseWriter, call_id: CallId, telling: Option<CallTelling>) -> Self {
         Self {
             writer,
+            call_id,
             telling,
             branch_untold: false,
             stream: None,
@@ -139,7 +142,7 @@ impl PartyLink for EventLink {
     async fn end_moved(&mut self) {
         self.send_event(SseEvent::new(
             "reconnect",
-            &Value::Object(serde_json::Map::new()),
+            &json!({ "callId": self.call_id.to_string() }),
         ))
         .await;
     }
