@@ -3,6 +3,7 @@ use std::sync::Arc;
 use ostrel_backend::types::{Revision, RevisionMeta, RevisionNumber};
 use ostrel_config::ClusterConfig;
 use ostrel_proto::identifiers::Ts;
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use prost_reflect::DescriptorPool;
 
 use super::*;
@@ -219,6 +220,68 @@ service Orders { rpc Create(M) returns (M) { option (ostrel.op) = { timeout: "so
         ),
         (true, true)
     );
+}
+
+#[test]
+fn an_op_keeps_the_exchange_pattern_its_rpc_declares_even_when_its_options_do_not_read() {
+    let body = r#"
+message M {}
+service Orders {
+  rpc Create(M) returns (M);
+  rpc Watch(M) returns (stream M);
+  rpc Upload(stream M) returns (M);
+  rpc Talk(stream M) returns (stream M);
+  rpc Broken(M) returns (M) { option (ostrel.op) = { timeout: "soon" }; }
+}
+"#;
+
+    let loaded = load(body, &rules());
+    let patterns: Vec<_> = loaded.ops().map(|op| (op.id().to_string(), op.pattern())).collect();
+
+    assert_eq!(
+        patterns,
+        [
+            ("acme.orders.v1.Orders/Create".to_owned(), ExchangePattern::RequestResponse),
+            ("acme.orders.v1.Orders/Watch".to_owned(), ExchangePattern::RequestStream),
+            ("acme.orders.v1.Orders/Upload".to_owned(), ExchangePattern::StreamRequest),
+            ("acme.orders.v1.Orders/Talk".to_owned(), ExchangePattern::Channel),
+            ("acme.orders.v1.Orders/Broken".to_owned(), ExchangePattern::RequestResponse),
+        ]
+    );
+}
+
+#[test]
+fn the_reasons_an_op_is_invalid_are_listed_as_text_and_a_valid_op_has_none() {
+    let rules = rules_with("caps:\n  max_timeout: 1m\n");
+    let loaded = load(TWO_OPS, &rules);
+    let slow = loaded.op(&op("acme.orders.v1.Orders/Slow")).unwrap();
+    let create = loaded.op(&op("acme.orders.v1.Orders/Create")).unwrap();
+    let [InvalidReason::Caps(exceeded)] = slow.validity().invalid_reasons() else {
+        panic!("the slow op breaks the cap alone");
+    };
+    let broken = load(
+        "message M {}\nservice Orders { rpc Create(M) returns (M) { option (ostrel.op) = { timeout: \"soon\" }; } }",
+        &crate::pipeline::test_support::rules(),
+    );
+    let [InvalidReason::Options(errors)] = broken
+        .op(&op("acme.orders.v1.Orders/Create"))
+        .unwrap()
+        .validity()
+        .invalid_reasons()
+    else {
+        panic!("the options do not read");
+    };
+
+    assert_eq!(slow.validity().invalid_reason_texts(), [exceeded.to_string()]);
+    assert_eq!(
+        broken
+            .op(&op("acme.orders.v1.Orders/Create"))
+            .unwrap()
+            .validity()
+            .invalid_reason_texts(),
+        errors.iter().map(ToString::to_string).collect::<Vec<_>>()
+    );
+    assert!(create.validity().invalid_reason_texts().is_empty());
 }
 
 #[test]
