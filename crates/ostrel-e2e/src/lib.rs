@@ -16,6 +16,7 @@ pub mod file_time;
 pub mod frame_relay;
 pub mod gates;
 pub mod h2_streams;
+pub mod http_client;
 pub mod interference;
 pub mod issuer;
 pub mod lease_jump;
