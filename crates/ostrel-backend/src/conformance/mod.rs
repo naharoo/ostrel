@@ -51,9 +51,9 @@ mod quotas;
 mod recording_backend;
 mod reselection;
 mod resolution;
-mod revision_retention;
 mod results;
 mod retrying;
+mod revision_retention;
 mod samples;
 mod scenarios;
 mod span_ids;
@@ -71,14 +71,6 @@ pub use admission::{
     f72_admit_replayed_by_call_id_returns_the_same_admission,
     f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
     f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
-};
-pub use revision_retention::{
-    f376_a_revision_within_the_retained_count_is_kept_whatever_its_age,
-    f377_a_revision_beyond_the_count_is_kept_until_the_bound_has_passed_since_it_stopped_being_the_latest,
-    f378_the_latest_revision_is_never_swept_however_old,
-    f379_the_revisions_of_two_contracts_are_swept_independently,
-    f380_a_revision_sweep_deletes_the_oldest_up_to_its_batch_and_a_second_finds_nothing_more,
-    f381_a_revision_sweep_leaves_the_contracts_sequence_and_the_revision_numbers_as_they_were,
 };
 pub use audit::{
     f70_appended_audit_events_are_listed_newest_first_with_every_field,
@@ -355,6 +347,14 @@ pub use resolution::{
     f122_a_failure_the_core_decides_completes_the_call_or_ends_the_attempt,
 };
 pub use results::f127_a_completed_call_keeps_its_result_for_its_result_retention;
+pub use revision_retention::{
+    f376_a_revision_within_the_retained_count_is_kept_whatever_its_age,
+    f377_a_revision_beyond_the_count_is_kept_until_the_bound_has_passed_since_it_stopped_being_the_latest,
+    f378_the_latest_revision_is_never_swept_however_old,
+    f379_the_revisions_of_two_contracts_are_swept_independently,
+    f380_a_revision_sweep_deletes_the_oldest_up_to_its_batch_and_a_second_finds_nothing_more,
+    f381_a_revision_sweep_leaves_the_contracts_sequence_and_the_revision_numbers_as_they_were,
+};
 pub use waiting::{
     f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_a_responder_appears,
     f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiting_one,
