@@ -191,3 +191,8 @@ async fn an_open_control_auth_makes_an_admin_of_any_bearer_token() {
         );
     }
 }
+
+#[test]
+fn only_an_open_control_auth_asks_no_token() {
+    assert!(ControlAuth::open_to_anyone().asks_no_token());
+}

@@ -399,3 +399,62 @@ async fn a_read_route_other_than_the_ones_built_is_not_found() {
 
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
 }
+
+fn open_app() -> Router {
+    let (check, _) = scripted_check(|| unreachable!("no check is asked"));
+    let (push, _) = scripted_push(|| unreachable!("no push is asked"));
+    router(AdminApiState {
+        auth: Arc::new(ostrel_auth::control::ControlAuth::open_to_anyone()),
+        check,
+        push,
+        now: Arc::new(now),
+        audit: Arc::new(AuditLog::log_only(Arc::new(|| {
+            Ts::try_from(1_800_000_000_000_000).unwrap()
+        }))),
+        reads: AdminReads {
+            audit: scripted_read(empty_page).0,
+            calls: unreachable_read(),
+        },
+    })
+}
+
+#[tokio::test]
+async fn a_control_port_that_asks_no_token_answers_a_request_without_one_as_an_admin() {
+    let log = CapturedLog::default();
+
+    let (me, audit) = {
+        let _guard = log.guard();
+        (
+            send(open_app(), get("/api/v1/me", None)).await,
+            send(open_app(), get("/api/v1/audit", None)).await,
+        )
+    };
+
+    assert_eq!(me.status, StatusCode::OK);
+    assert_eq!(
+        me.body,
+        json!({"subject": "dev", "role": "admin", "roles": ["viewer", "operator", "admin"]})
+    );
+    assert_eq!(audit.status, StatusCode::OK);
+    assert!(!log.text().contains("control.denied"), "{}", log.text());
+}
+
+#[tokio::test]
+async fn a_control_port_that_asks_no_token_ignores_the_one_it_is_sent() {
+    let answer = send(open_app(), get("/api/v1/me", Some("not even a token"))).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body["subject"], "dev");
+}
+
+#[tokio::test]
+async fn a_control_port_that_asks_no_token_still_refuses_a_header_that_is_no_bearer_header_as_nothing_at_all() {
+    let mut request = get("/api/v1/me", None);
+    request
+        .headers_mut()
+        .insert(AUTHORIZATION, "Basic dXNlcjpwYXNz".parse().unwrap());
+
+    let answer = send(open_app(), request).await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+}
