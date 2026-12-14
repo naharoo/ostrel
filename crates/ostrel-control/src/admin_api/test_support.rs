@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 
-use crate::admin_api::{Read, ReadError};
+use crate::admin_api::{AdminReads, Read, ReadError};
 
 pub(crate) const NOW: u64 = 1_800_000_000;
 pub(crate) const CORP: &str = "https://login.acme.com";
@@ -280,6 +280,14 @@ pub(crate) fn scripted_read<Q: Clone + Send + 'static, T: Send + 'static>(
         Box::pin(async move { answer })
     });
     (read, queries)
+}
+
+/// Every read of the Admin API, none of which the test using it may reach; a test replaces the ones it scripts.
+pub(crate) fn unreachable_reads() -> AdminReads {
+    AdminReads {
+        audit: unreachable_read(),
+        calls: unreachable_read(),
+    }
 }
 
 /// A read no test of the route using it may reach.

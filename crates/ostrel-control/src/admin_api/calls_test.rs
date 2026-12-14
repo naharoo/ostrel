@@ -18,7 +18,7 @@ use tower::ServiceExt;
 use super::*;
 use crate::admin_api::test_support::{
     Queries, control_auth, now, operator_token, scripted_check, scripted_push, scripted_read,
-    unreachable_read, viewer_token,
+    unreachable_reads, viewer_token,
 };
 
 type CallsQuery = (CallFilter, Page);
@@ -57,8 +57,8 @@ fn app(
             Some(Ts::try_from(1_800_000_000_000_000).unwrap())
         }))),
         reads: AdminReads {
-            audit: unreachable_read(),
             calls,
+            ..unreachable_reads()
         },
     });
     (router, queries)

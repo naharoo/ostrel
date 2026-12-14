@@ -14,7 +14,7 @@ use tower::ServiceExt;
 use super::*;
 use crate::admin_api::test_support::{
     CapturedLog, Queries, admin_token, control_auth, now, operator_token, roleless_token,
-    scripted_check, scripted_push, scripted_read, unreachable_read, viewer_token,
+    scripted_check, scripted_push, scripted_read, unreachable_reads, viewer_token,
 };
 
 type AuditQuery = (AuditFilter, Page);
@@ -63,7 +63,7 @@ fn audit_app(
     (
         app(AdminReads {
             audit,
-            calls: unreachable_read(),
+            ..unreachable_reads()
         }),
         queries,
     )
@@ -409,8 +409,7 @@ async fn a_read_that_cannot_be_answered_is_unavailable_and_one_that_fails_is_int
 #[tokio::test]
 async fn a_read_route_other_than_the_ones_built_is_not_found() {
     let app = app(AdminReads {
-        audit: unreachable_read(),
-        calls: unreachable_read(),
+        ..unreachable_reads()
     });
     let token = admin_token();
 
@@ -432,7 +431,7 @@ fn open_app() -> Router {
         }))),
         reads: AdminReads {
             audit: scripted_read(|| Ok(empty_page())).0,
-            calls: unreachable_read(),
+            ..unreachable_reads()
         },
     })
 }
