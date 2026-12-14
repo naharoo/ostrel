@@ -48,7 +48,7 @@ struct CallDetailBody {
     #[serde(skip_serializing_if = "String::is_empty")]
     traceparent: String,
     caller_node: String,
-    stop_grace_ms: u64,
+    stop_grace_us: u64,
     #[serde(skip_serializing_if = "String::is_empty")]
     pinned_group: String,
     admitted_at_unix_us: i64,
@@ -393,7 +393,7 @@ impl From<CallRecord> for CallDetailBody {
             idempotency_key,
             traceparent,
             caller_node,
-            stop_grace_ms,
+            stop_grace_us: stop_grace_ms.saturating_mul(1000),
             pinned_group,
             admitted_at_unix_us: admitted_at.unix_micros(),
             deadline_unix_us: deadline.unix_micros(),
