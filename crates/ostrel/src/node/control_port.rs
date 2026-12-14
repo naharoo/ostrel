@@ -200,8 +200,7 @@ fn clients_read(
     move |page| {
         let summaries = auth
             .as_ref()
-            .map(|auth| auth.client_summaries())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |auth| auth.client_summaries());
         Box::pin(async move { Ok(page_by_key(summaries, |client| client.id.clone(), &page)) })
     }
 }
