@@ -863,3 +863,36 @@ async fn a_followed_call_is_told_in_the_revision_its_own_record_names_and_never_
         vec![format!("telling call {call_id}")]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_op_that_takes_items_from_its_caller_and_sends_none_back_is_refused_over_an_event_stream_too() {
+    let mut admitted = admitted_call();
+    admitted.exchange_pattern = ExchangePattern::StreamRequest;
+    let call_id = admitted.call_id;
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.cancel_unruled = cancelling_unruled(&log);
+    let node = Node::default().programmed(Ok((calling_client(), admitted)));
+    let rig = rig(&node, calls, unreadable());
+
+    let response = rig
+        .call(
+            Method::POST,
+            CREATE,
+            &[("accept", "text/event-stream")],
+            b"{}",
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+    assert_eq!(
+        json_of(response).await["outcome"]["detailCode"],
+        json!("ACCEPT_UNSUPPORTED")
+    );
+    assert_eq!(
+        log.entries(),
+        vec![format!(
+            "cancel unruled {call_id} legacy-batch ACCEPT_UNSUPPORTED"
+        )]
+    );
+}

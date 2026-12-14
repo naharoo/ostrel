@@ -69,3 +69,30 @@ async fn a_node_whose_drain_switch_is_gone_drains_its_call_streams() {
         .await
         .expect("a node without a drain switch is gone, so its streams move");
 }
+
+#[test]
+fn a_node_whose_drain_switch_is_gone_is_draining_as_its_streams_are_told_they_moved() {
+    let drain = Drain::new();
+    let signal = drain.signal();
+
+    drop(drain);
+
+    assert!(signal.is_draining());
+}
+
+#[test]
+fn a_node_whose_switch_was_not_thrown_is_not_draining() {
+    let drain = Drain::new();
+
+    assert!(!drain.signal().is_draining());
+}
+
+#[test]
+fn a_node_whose_switch_was_thrown_is_draining() {
+    let drain = Drain::new();
+    let signal = drain.signal();
+
+    drain.start();
+
+    assert!(signal.is_draining());
+}

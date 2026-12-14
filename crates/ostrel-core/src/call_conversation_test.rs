@@ -946,3 +946,94 @@ async fn a_report_that_changed_inside_the_window_is_held_and_read_again_when_the
         "the read after a held report is made when its window opens, not at the poll an hour away"
     );
 }
+
+/// What a party that cannot be reached for the first thing it is sent does to its call: the cancels asked of the
+/// node once the conversation ended.
+async fn unreachable_at_the_first_write(
+    streaming: bool,
+    write: FirstWrite,
+) -> (CallId, Vec<(CallId, String, String)>) {
+    let call_id = CallId::generate();
+    let cancelled = Arc::new(Mutex::new(Vec::new()));
+    let mut calls = unused_calls();
+    let seen = Arc::clone(&cancelled);
+    calls.cancel_unruled = Arc::new(move |id, client, reason| {
+        seen.lock()
+            .expect("the cancels lock")
+            .push((id, client, reason.into_string()));
+        Box::pin(async { Ok(CancelResult::NotFound) })
+    });
+    let frames = match write {
+        FirstWrite::Progress => {
+            let reads = Arc::new(Mutex::new(Vec::new()));
+            calls.poll_progress = progress_polling(
+                vec![polled_with(
+                    read_at(report(40), 0),
+                    Waiting::Poll { after: LONG },
+                )],
+                &reads,
+            );
+            (BranchFrames::Declined, ProgressFrames::Wanted)
+        }
+        FirstWrite::Branch => {
+            calls.poll_branches = Arc::new(|_, _| {
+                Box::pin(async {
+                    Ok(Polled {
+                        branches: vec![branch("east")],
+                        waiting: Waiting::Poll { after: LONG },
+                        progress: None,
+                    })
+                })
+            });
+            (BranchFrames::Wanted, ProgressFrames::Declined)
+        }
+    };
+    let (mut link, _events) = Link::new();
+    link.streaming = streaming;
+    link.open_for = 0;
+    converse_with(&calls, &Drain::new(), &mut link, call_id, frames).await;
+    let asked = cancelled.lock().unwrap().clone();
+    (call_id, asked)
+}
+
+#[derive(Clone, Copy)]
+enum FirstWrite {
+    Progress,
+    Branch,
+}
+
+fn detached(call_id: CallId) -> Vec<(CallId, String, String)> {
+    vec![(
+        call_id,
+        calling_client().client.id,
+        "CALLER_DETACHED".to_owned(),
+    )]
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_caller_first_found_gone_by_a_progress_report_has_its_call_cancelled_as_detached() {
+    let (call_id, cancelled) = unreachable_at_the_first_write(true, FirstWrite::Progress).await;
+
+    assert_eq!(cancelled, detached(call_id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_caller_first_found_gone_by_a_branch_has_its_call_cancelled_as_detached() {
+    let (call_id, cancelled) = unreachable_at_the_first_write(true, FirstWrite::Branch).await;
+
+    assert_eq!(cancelled, detached(call_id));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_with_no_stream_first_found_gone_by_a_progress_report_leaves_its_call_running() {
+    let (_call_id, cancelled) = unreachable_at_the_first_write(false, FirstWrite::Progress).await;
+
+    assert_eq!(cancelled, Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_caller_with_no_stream_first_found_gone_by_a_branch_leaves_its_call_running() {
+    let (_call_id, cancelled) = unreachable_at_the_first_write(false, FirstWrite::Branch).await;
+
+    assert_eq!(cancelled, Vec::new());
+}

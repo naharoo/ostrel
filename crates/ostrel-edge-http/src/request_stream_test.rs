@@ -10,12 +10,14 @@ use axum::body::{Body, Bytes};
 use axum::http::{Method, Response};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use ostrel_core::admission::AdmittedCall;
-use ostrel_core::attachments::{Polled, Waiting};
+use ostrel_core::attachments::{Polled, Reported, Waiting};
 use ostrel_core::call_use_cases::{CallUseCases, GrantCredits, ReadStream};
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::responders::BackendError;
 use ostrel_core::stream_reader::{Batch, ReadFailed, StreamItem};
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
+use ostrel_core::stream_writer::WriteRefused;
+use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode, Progress};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore};
 
@@ -134,6 +136,18 @@ struct Inner {
     violations: Vec<String>,
     cancels: Vec<String>,
     finish: bool,
+    /// Every grant the Backend was asked for, failed or not.
+    attempts: usize,
+    /// The first read of the call reports progress.
+    progress: bool,
+    /// The first read of the call waits for the test to let it go.
+    polls_held: bool,
+    /// How many of the next grants the Backend fails.
+    grants_to_fail: usize,
+    failed_grants: usize,
+    /// What the grants asked for that no grant carried yet.
+    pending: (u32, u64),
+    interrupted: Vec<CallId>,
 }
 
 /// The channel of the Responder and the call it writes it for, as the use cases of the node see them.
@@ -142,6 +156,7 @@ struct Channel {
     inner: Arc<Mutex<Inner>>,
     changed: Arc<Notify>,
     release: Arc<Semaphore>,
+    release_polls: Arc<Semaphore>,
     moved_past: Arc<AtomicU64>,
 }
 
@@ -151,6 +166,7 @@ impl Default for Channel {
             inner: Arc::default(),
             changed: Arc::default(),
             release: Arc::new(Semaphore::new(0)),
+            release_polls: Arc::new(Semaphore::new(0)),
             moved_past: Arc::default(),
         }
     }
@@ -178,6 +194,18 @@ impl Channel {
 
     fn fail_reads_from(&self, read: usize) {
         self.inner.lock().unwrap().fail_reads_from = Some(read);
+    }
+
+    fn report_progress(&self) {
+        self.inner.lock().unwrap().progress = true;
+    }
+
+    fn hold_the_first_read_of_the_call(&self) {
+        self.inner.lock().unwrap().polls_held = true;
+    }
+
+    fn fail_the_next_grants(&self, count: usize) {
+        self.inner.lock().unwrap().grants_to_fail = count;
     }
 
     fn hold_reads(&self) {
@@ -298,23 +326,40 @@ impl Channel {
         Arc::new(move |grants, items, bytes| {
             let channel = channel.clone();
             Box::pin(async move {
-                {
+                let granted = {
                     let mut inner = channel.inner.lock().unwrap();
-                    inner.granted.push((items, bytes));
-                    let moved = channel.moved_past.load(Ordering::SeqCst);
-                    let total = inner
-                        .granted
-                        .iter()
-                        .map(|(items, _)| u64::from(*items))
-                        .sum::<u64>();
-                    if total > moved {
-                        inner
-                            .violations
-                            .push(format!("{total} items granted with {moved} moved past"));
+                    inner.attempts += 1;
+                    inner.pending = (
+                        inner.pending.0 + items,
+                        inner.pending.1 + bytes,
+                    );
+                    if inner.pending == (0, 0) {
+                        Ok(())
+                    } else if inner.grants_to_fail > 0 {
+                        inner.grants_to_fail -= 1;
+                        inner.failed_grants += 1;
+                        Err(WriteRefused::Backend(BackendError::Invalid {
+                            detail: "the grant of the test failed".to_owned(),
+                        }))
+                    } else {
+                        let carried = std::mem::take(&mut inner.pending);
+                        inner.granted.push(carried);
+                        let moved = channel.moved_past.load(Ordering::SeqCst);
+                        let total = inner
+                            .granted
+                            .iter()
+                            .map(|(items, _)| u64::from(*items))
+                            .sum::<u64>();
+                        if total > moved {
+                            inner
+                                .violations
+                                .push(format!("{total} items granted with {moved} moved past"));
+                        }
+                        Ok(())
                     }
-                }
+                };
                 channel.changed.notify_one();
-                (grants, Ok(()))
+                (grants, granted)
             })
         })
     }
@@ -327,7 +372,20 @@ impl Channel {
         calls.poll_branches = Arc::new(move |_, _| {
             let channel = channel.clone();
             Box::pin(async move {
-                let finish = channel.inner.lock().unwrap().finish;
+                let (finish, held, progress) = {
+                    let mut inner = channel.inner.lock().unwrap();
+                    let held = std::mem::take(&mut inner.polls_held);
+                    let progress = std::mem::take(&mut inner.progress);
+                    (inner.finish, held, progress)
+                };
+                if held {
+                    channel
+                        .release_polls
+                        .acquire()
+                        .await
+                        .expect("the release stays open")
+                        .forget();
+                }
                 Ok(Polled {
                     branches: Vec::new(),
                     waiting: if finish {
@@ -335,7 +393,14 @@ impl Channel {
                     } else {
                         Waiting::Poll { after: LONG }
                     },
-                    progress: None,
+                    progress: progress.then(|| Reported {
+                        report: Progress {
+                            percent: Some(40),
+                            message: "packing".to_owned(),
+                            at: None,
+                        },
+                        read_at: Ts::try_from(1_800_000_001_000_000).expect("an instant"),
+                    }),
                 })
             })
         });
@@ -351,6 +416,15 @@ impl Channel {
                     .push(format!("{call_id} {client} {}", reason.as_str()));
                 channel.changed.notify_one();
                 Ok(CancelResult::NotFound)
+            })
+        });
+        let channel = self.clone();
+        calls.interrupt_stream = Arc::new(move |call_id| {
+            let channel = channel.clone();
+            Box::pin(async move {
+                channel.inner.lock().unwrap().interrupted.push(call_id);
+                channel.changed.notify_one();
+                Ok(())
             })
         });
         calls
@@ -492,7 +566,7 @@ async fn a_slow_reader_holds_what_the_responder_has_written_to_the_window() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_item_the_revision_cannot_tell_ends_the_stream_with_an_internal_final_and_cancels_the_call()
+async fn an_item_the_revision_cannot_tell_ends_the_stream_with_an_internal_final_and_ends_the_call_interrupted_and_not_detached()
  {
     let admitted = request_stream();
     let channel = Channel::default();
@@ -517,11 +591,17 @@ async fn an_item_the_revision_cannot_tell_ends_the_stream_with_an_internal_final
     );
     body.ended().await;
     channel
-        .until("the call was cancelled", |inner| !inner.cancels.is_empty())
+        .until("the call was ended interrupted", |inner| {
+            !inner.interrupted.is_empty()
+        })
         .await;
+    rig.keepalive.dropped(1).await;
+    let inner = channel.inner.lock().unwrap();
+    assert_eq!(inner.interrupted, vec![admitted.call_id]);
     assert_eq!(
-        channel.inner.lock().unwrap().cancels,
-        vec![departure_of(admitted.call_id)]
+        inner.cancels,
+        Vec::<String>::new(),
+        "the client did not leave, so the record does not say it did"
     );
 }
 
@@ -608,4 +688,107 @@ async fn a_body_dropped_after_the_drain_began_is_not_the_departure_of_its_caller
 async fn a_body_dropped_before_the_drain_began_and_found_after_it_is_not_the_departure_of_its_caller()
  {
     assert_eq!(left_while_draining(true).await, Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_dropped_before_accepted_was_written_has_its_request_stream_cancelled_as_detached() {
+    let admitted = request_stream();
+    let channel = Channel::default();
+    let rig = the_rig(&admitted, &channel, true);
+
+    drop(invoke(&rig).await);
+
+    channel
+        .until("the call was cancelled", |inner| !inner.cancels.is_empty())
+        .await;
+    assert_eq!(
+        channel.inner.lock().unwrap().cancels,
+        vec![departure_of(admitted.call_id)]
+    );
+}
+
+/// A call of `pattern` whose first read reports progress, which the test lets go once the body was dropped.
+async fn progress_read_after_the_body_was_dropped(pattern: ExchangePattern) -> (Channel, Rig) {
+    let mut admitted = admitted_call();
+    admitted.exchange_pattern = pattern;
+    let channel = Channel::default();
+    channel.report_progress();
+    channel.hold_the_first_read_of_the_call();
+    let rig = the_rig(&admitted, &channel, true);
+    let mut body = Connection::of(invoke(&rig).await, &channel);
+    assert_eq!(body.next().await.name, "accepted");
+    drop(body);
+    channel.release_polls.add_permits(1);
+    (channel, rig)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_stream_caller_first_found_gone_by_a_progress_event_has_its_call_cancelled_as_detached()
+ {
+    let admitted = request_stream();
+    let (channel, _rig) =
+        progress_read_after_the_body_was_dropped(ExchangePattern::RequestStream).await;
+
+    channel
+        .until("the call was cancelled", |inner| !inner.cancels.is_empty())
+        .await;
+    assert_eq!(
+        channel.inner.lock().unwrap().cancels,
+        vec![departure_of(admitted.call_id)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_response_caller_first_found_gone_by_a_progress_event_leaves_its_call_running() {
+    let (channel, rig) =
+        progress_read_after_the_body_was_dropped(ExchangePattern::RequestResponse).await;
+
+    rig.keepalive.dropped(1).await;
+
+    assert_eq!(
+        channel.inner.lock().unwrap().cancels,
+        Vec::<String>::new()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_grant_the_backend_failed_is_made_again_on_the_next_poll_and_the_responder_goes_on() {
+    const ITEMS: usize = 3;
+    let admitted = request_stream();
+    let channel = Channel::with_window(1);
+    channel.responder_writes(ITEMS);
+    channel.fail_the_next_grants(1);
+    let rig = the_rig(&admitted, &channel, true);
+    let wake = {
+        let channel = channel.clone();
+        let poll = rig.poll.clone();
+        tokio::spawn(async move {
+            let mut woken = 0;
+            loop {
+                channel
+                    .until("a grant was asked for", |inner| inner.attempts > woken)
+                    .await;
+                woken += 1;
+                poll.end_all();
+            }
+        })
+    };
+    let mut body = Connection::of(invoke(&rig).await, &channel);
+
+    assert_eq!(body.next().await.name, "accepted");
+    for number in 1..=ITEMS {
+        assert_eq!(body.next().await, item(number as u64, number));
+    }
+    body.poll_once();
+
+    channel
+        .until("every item was granted back", |inner| {
+            inner.granted.len() == ITEMS
+        })
+        .await;
+    let inner = channel.inner.lock().unwrap();
+    assert_eq!(inner.failed_grants, 1);
+    assert_eq!(inner.granted, vec![(1, 1), (1, 2), (1, 3)]);
+    assert_eq!(inner.violations, Vec::<String>::new());
+    wake.abort();
 }
