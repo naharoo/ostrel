@@ -1192,3 +1192,69 @@ async fn a_node_serves_tls_on_the_listener_that_names_it_and_plaintext_on_the_on
     );
     Ok(())
 }
+
+/// What the audit log says of a record it gave up appending, and of which record.
+const NOT_STORED: &str =
+    "the audit record was not stored in the Backend; its log line is its only copy";
+
+/// Whether `logs` holds the line that says the record of `action` was not stored, with `why`.
+fn says_not_stored(logs: &Captured, action: &str, why: &str) -> bool {
+    logs.lines().iter().any(|line| {
+        says(line, NOT_STORED)
+            && line.get("action").and_then(serde_json::Value::as_str) == Some(action)
+            && line.get("error").and_then(serde_json::Value::as_str) == Some(why)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_drains_waits_for_its_audit_log_and_reports_the_record_the_backend_never_appended()
+-> Ok {
+    let path = config_file(
+        "serving-audit-finish",
+        &format!(
+            "{}node:\n  drain_timeout: 2s\n  stream_drain_grace: 1s\n  shutdown_grace: 1s\n",
+            config()
+        ),
+    )?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let faulty = FaultyBackend::new(memory);
+    let appends = faulty.faults().hold_audit_appends();
+    let decorate: DecorateBackend = Box::new(move |_opened| Box::new(faulty));
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = tokio::time::timeout(
+        FAILURE_BOUND,
+        Box::pin(
+            serve_decorated(&cli, &secrets, decorate, async move {
+                let _asked = stopped.await;
+            })
+            .with_subscriber(logger_of(&logs)),
+        ),
+    );
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        tokio::time::timeout(FAILURE_BOUND, appends.until_calls(1))
+            .await
+            .map_err(|_elapsed| "the node never appended its first record")?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let (served, probed) = tokio::join!(serving, probing);
+
+    probed?;
+    served.map_err(|_elapsed| "the node did not end")??;
+    assert!(
+        says_not_stored(
+            &logs,
+            "node.started",
+            "the node stopped before the Backend answered"
+        ),
+        "{:?}",
+        logs.lines()
+    );
+    Ok(())
+}
