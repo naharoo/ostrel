@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 
 use crate::gateway::test_support::within_real_time;
-use crate::gateway::waits::Wait;
+use ostrel_core::waits::Wait;
 
 struct Asked {
     after: Duration,

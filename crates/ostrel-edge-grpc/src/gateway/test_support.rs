@@ -54,10 +54,8 @@ use prost::bytes::Bytes;
 use tonic::metadata::MetadataMap;
 use tonic::{Code, Status};
 
-use crate::WallClock;
 use crate::gateway::GatewayService;
 use crate::gateway::authentication::{AuthenticatedCaller, CallerAuthentication};
-use crate::gateway::drain::Drain;
 use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_frame};
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
@@ -68,15 +66,17 @@ use crate::gateway::session::use_cases::{
     ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
     TimeLeftOfInvocation,
 };
-use crate::gateway::use_cases::{
+use crate::oauth::test_support::{NOW, at, client_auth};
+use ostrel_core::call_use_cases::{
     AppendEnd, AppendItem, AttachToCall, CallUseCases, CancelUnruled, CountStreamItem,
     EndStreamViolating, GrantCredits, InterruptStream, ItemDirection, LookUpAfterCancel,
     PollAttachmentWithProgress, ReadStream, RequestCancel, RequestCancelOnListener, TellCredits,
     WatchCall,
 };
-use crate::gateway::waits::Waits;
-use crate::oauth::test_support::{NOW, at, client_auth};
+use ostrel_core::drain::Drain;
 use ostrel_core::responders::time_left::time_left;
+use ostrel_core::waits::Waits;
+use ostrel_core::wall_clock::WallClock;
 
 /// The Client every fixture authenticates as.
 pub(crate) const CLIENT: &str = "legacy-batch";

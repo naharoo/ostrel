@@ -11,8 +11,8 @@ use ostrel_core::admission::rejection::Rejection;
 use tonic::Status;
 use tonic::metadata::MetadataMap;
 
-use crate::WallClock;
 use crate::gateway::status::rejection_status;
+use ostrel_core::wall_clock::WallClock;
 
 /// The metadata every RPC carries its client access token in.
 const AUTHORIZATION: &str = "authorization";

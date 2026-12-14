@@ -8,21 +8,21 @@ use axum::http::header::HeaderName;
 const PREFER: HeaderName = HeaderName::from_static("prefer");
 
 /// The longest a long-poll waits, whatever the caller asks for.
-pub const MAX_WAIT: Duration = Duration::from_secs(60);
+pub(crate) const MAX_WAIT: Duration = Duration::from_secs(60);
 
 /// What the request prefers of the ones the edge honours.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Prefer {
+pub(crate) struct Prefer {
     /// Answer `202` once the call is admitted, without waiting for it.
-    pub respond_async: bool,
+    pub(crate) respond_async: bool,
     /// How long a read of a call waits for it to change, already capped.
-    pub wait: Option<Duration>,
+    pub(crate) wait: Option<Duration>,
 }
 
 impl Prefer {
     /// The preferences of the request, every `Prefer` line read as one list. A preference with a value it
     /// cannot read is ignored, as a preference the edge does not understand is.
-    pub fn of(headers: &HeaderMap) -> Self {
+    pub(crate) fn of(headers: &HeaderMap) -> Self {
         let mut prefer = Self::default();
         for line in headers.get_all(PREFER) {
             let Ok(line) = line.to_str() else { continue };
@@ -50,12 +50,12 @@ impl Prefer {
 }
 
 /// The value of `Preference-Applied` for a call answered without waiting for it.
-pub fn applied_respond_async() -> &'static str {
+pub(crate) fn applied_respond_async() -> &'static str {
     "respond-async"
 }
 
 /// The value of `Preference-Applied` for a read that waited up to `wait`.
-pub fn applied_wait(wait: Duration) -> String {
+pub(crate) fn applied_wait(wait: Duration) -> String {
     format!("wait={}", wait.as_secs())
 }
 

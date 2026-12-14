@@ -26,7 +26,7 @@ pub enum Route {
 
 /// Why a request names no route.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RouteError {
+pub(crate) enum RouteError {
     NotFound,
     /// The path names a route that does not take the method.
     MethodNotAllowed {
@@ -36,7 +36,7 @@ pub enum RouteError {
 
 impl Route {
     /// The one method the route takes.
-    pub fn method(&self) -> Method {
+    pub(crate) fn method(&self) -> Method {
         match self {
             Self::Invoke { .. } | Self::CancelByKey { .. } | Self::CancelCall { .. } => {
                 Method::POST
@@ -51,7 +51,7 @@ impl Route {
 /// The path is percent-decoded once, whole, before it is read: an encoded `/` or `:` is the character it
 /// stands for, so `Orders%2FCreate%3Acancel` and `Orders/Create:cancel` are one route. A second level of
 /// encoding stays literal and names no op.
-pub fn route_of(method: &Method, path: &str) -> Result<Route, RouteError> {
+pub(crate) fn route_of(method: &Method, path: &str) -> Result<Route, RouteError> {
     let route = parse(path)?;
     if route.method() == *method {
         Ok(route)

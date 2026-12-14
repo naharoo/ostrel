@@ -32,8 +32,12 @@ use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
 use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, Finished, Polled, Reported, Waiting,
 };
+use ostrel_core::call_use_cases::{
+    AppendEnd, AppendItem, CallUseCases, GrantCredits, LookUpAfterCancel, ReadStream, TellCredits,
+};
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
+use ostrel_core::drain::{Drain, DrainSignal};
 use ostrel_core::responders::{
     AskedHeartbeat, Claimed, InvocationTypes, RegisterError, RegisterRefused, ReportId,
     ResponderInstance, ResponderSessions, Resumed, SessionId, SessionTerms, SessionToken,
@@ -41,11 +45,7 @@ use ostrel_core::responders::{
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::stream_reader::{Batch, Forward};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
-use ostrel_edge_grpc::gateway::drain::{Drain, DrainSignal};
 use ostrel_edge_grpc::gateway::session::use_cases::ResponderUseCases;
-use ostrel_edge_grpc::gateway::use_cases::{
-    AppendEnd, AppendItem, CallUseCases, GrantCredits, LookUpAfterCancel, ReadStream, TellCredits,
-};
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -389,7 +389,7 @@ impl Node {
             keepalive_interval: Duration::from_secs(30),
             claim_interval: Duration::from_secs(1),
             stops: ostrel_core::stop_notices::StopNotices::new(),
-            waits: ostrel_edge_grpc::gateway::waits::Waits::on_runtime(),
+            waits: ostrel_core::waits::Waits::on_runtime(),
         })
     }
 }

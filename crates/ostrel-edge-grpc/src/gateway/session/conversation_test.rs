@@ -36,8 +36,8 @@ use crate::gateway::test_support::{
     registered_with_room_for, responder_instance, session_frame, session_frame_of_result,
     session_token, spent_token, within_real_time_on_a_thread_of_its_own,
 };
-use crate::gateway::use_cases::ItemDirection;
-use crate::gateway::waits::Waits;
+use ostrel_core::call_use_cases::ItemDirection;
+use ostrel_core::waits::Waits;
 
 /// Long enough for the claims of a Session to come due several times over.
 const FOUR_CLAIM_INTERVALS: Duration = Duration::from_secs(4);

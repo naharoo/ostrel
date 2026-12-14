@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 /// Why a call cannot be told as a document.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DocumentRefused {
+pub(crate) enum DocumentRefused {
     /// Something of the call is to be told in its revision, and no telling of it was read.
     #[error("the call has a result or an error that only its revision tells")]
     NoTelling,
@@ -23,7 +23,7 @@ pub enum DocumentRefused {
 /// result of a call that ended `OK` (`completed`), a declared error, or the same of a branch. An answer that
 /// holds none is a document whatever the revision, which at most tells whether the op is deprecated. The one
 /// rule of every path that answers a call: the status of a call resource and the answer of a call held open.
-pub fn answer_needs_telling(
+pub(crate) fn answer_needs_telling(
     outcome: Option<&Outcome>,
     completed: bool,
     branches: &[BranchResult],
@@ -36,7 +36,7 @@ pub fn answer_needs_telling(
 }
 
 /// [`answer_needs_telling`] of a call status.
-pub fn document_needs_telling(status: &CallStatus) -> bool {
+pub(crate) fn document_needs_telling(status: &CallStatus) -> bool {
     answer_needs_telling(
         status.outcome.as_ref(),
         status.state() == CallState::Completed,
@@ -46,7 +46,7 @@ pub fn document_needs_telling(status: &CallStatus) -> bool {
 
 /// The document of a call's status. The payload is never in it: the result of a call that ended `OK` is,
 /// told as JSON of the response message of its op.
-pub fn call_document(
+pub(crate) fn call_document(
     status: &CallStatus,
     telling: Option<&CallTelling>,
 ) -> Result<Value, DocumentRefused> {
@@ -122,7 +122,7 @@ pub(crate) fn item_document(
 }
 
 /// The document of a Broadcast that finished: its outcome and the outcome and result of each branch.
-pub fn broadcast_document(
+pub(crate) fn broadcast_document(
     outcome: &Outcome,
     branches: &[BranchResult],
     telling: &CallTelling,
@@ -134,7 +134,7 @@ pub fn broadcast_document(
 }
 
 /// The outcome and result of each branch of a Broadcast, in the order of the call.
-pub fn branches_document(
+pub(crate) fn branches_document(
     branches: &[BranchResult],
     telling: Option<&CallTelling>,
 ) -> Result<Value, DocumentRefused> {
@@ -166,7 +166,7 @@ pub(crate) fn branch_document(
 }
 
 /// The outcome of a call, with the payload of its declared error told as JSON of its message type.
-pub fn outcome_document(
+pub(crate) fn outcome_document(
     outcome: &Outcome,
     telling: Option<&CallTelling>,
 ) -> Result<Value, DocumentRefused> {
@@ -219,7 +219,7 @@ fn app_error_document(
 }
 
 /// The payload of a declared error, told as JSON of its message type.
-pub fn app_error_payload(
+pub(crate) fn app_error_payload(
     error: &AppError,
     telling: Option<&CallTelling>,
 ) -> Result<Value, DocumentRefused> {

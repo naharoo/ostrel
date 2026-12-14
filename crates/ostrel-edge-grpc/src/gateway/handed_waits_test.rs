@@ -2,7 +2,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use super::*;
-use crate::gateway::waits::Sleeping;
+use ostrel_core::waits::Sleeping;
 
 async fn is_pending(sleeping: &mut Sleeping) -> bool {
     std::future::poll_fn(|context| Poll::Ready(sleeping.as_mut().poll(context).is_pending())).await

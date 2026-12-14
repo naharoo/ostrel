@@ -18,11 +18,11 @@ pub(crate) const PROTOBUF: &str = "application/x-protobuf";
 
 /// What a problem document carries besides the outcome, which only the party that read the call can supply.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct ProblemExtras {
+pub(crate) struct ProblemExtras {
     /// The payload of a declared error, as JSON of its message type.
-    pub app_error_payload: Option<serde_json::Value>,
+    pub(crate) app_error_payload: Option<serde_json::Value>,
     /// The outcome and result of each branch of a Broadcast that ended `INCOMPLETE`.
-    pub branches: Option<serde_json::Value>,
+    pub(crate) branches: Option<serde_json::Value>,
 }
 
 /// The outcome of a call whose result the node cannot tell, in place of the result: what the call did is kept as
@@ -39,7 +39,7 @@ pub(crate) fn untold_result_outcome(ended: Option<&Outcome>) -> Outcome {
 }
 
 /// The status an outcome is answered with; none for the outcome that never answers a request.
-pub fn status_of(outcome: &Outcome) -> Option<StatusCode> {
+pub(crate) fn status_of(outcome: &Outcome) -> Option<StatusCode> {
     match outcome.code() {
         OutcomeCode::Ok => Some(StatusCode::OK),
         OutcomeCode::AppError => Some(StatusCode::UNPROCESSABLE_ENTITY),
@@ -83,7 +83,7 @@ fn rejection_status(outcome: &Outcome) -> StatusCode {
 
 /// The problem response of an outcome that is not `OK`: RFC 9457 `application/problem+json`, with the headers
 /// that name the outcome.
-pub fn problem(outcome: &Outcome, extras: &ProblemExtras) -> Response {
+pub(crate) fn problem(outcome: &Outcome, extras: &ProblemExtras) -> Response {
     let status = status_of(outcome).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let code = outcome.code().as_str_name();
     let retry_after_ms = outcome.retry_after.as_ref().and_then(milliseconds);
@@ -123,7 +123,7 @@ pub fn problem(outcome: &Outcome, extras: &ProblemExtras) -> Response {
 }
 
 /// The header that names a call, which is all an answer says of a call that has no outcome.
-pub fn set_call_id_header(headers: &mut HeaderMap, call_id: impl std::fmt::Display) {
+pub(crate) fn set_call_id_header(headers: &mut HeaderMap, call_id: impl std::fmt::Display) {
     if let Ok(call_id) = HeaderValue::from_str(&call_id.to_string())
         && !call_id.is_empty()
     {
@@ -132,7 +132,7 @@ pub fn set_call_id_header(headers: &mut HeaderMap, call_id: impl std::fmt::Displ
 }
 
 /// The headers that name the outcome of a call, whether it answers with a result or with a problem.
-pub fn set_outcome_headers(headers: &mut HeaderMap, outcome: &Outcome) {
+pub(crate) fn set_outcome_headers(headers: &mut HeaderMap, outcome: &Outcome) {
     set_call_id_header(headers, &outcome.call_id);
     headers.insert(
         OSTREL_OUTCOME,

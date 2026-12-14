@@ -21,7 +21,7 @@ use crate::gateway::invoke::asked_of_invoke;
 use crate::gateway::test_support::{
     CLIENT, FakeNode, calling_client, cancel_finished, deadline, ok_outcome,
 };
-use crate::gateway::waits::Waits;
+use ostrel_core::waits::Waits;
 
 /// One accepted call: the client frames the test sends, and the server frames it reads.
 struct Call {

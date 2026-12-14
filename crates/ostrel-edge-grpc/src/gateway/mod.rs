@@ -13,10 +13,6 @@ pub mod frames;
 pub mod session;
 pub mod status;
 
-pub use ostrel_core::call_use_cases as use_cases;
-pub use ostrel_core::drain;
-pub use ostrel_core::waits;
-
 #[cfg(test)]
 mod handed_waits;
 #[cfg(test)]
@@ -43,14 +39,14 @@ use tonic::{Request, Response, Status, Streaming};
 use self::accepted_call::{BranchFrames, ProgressFrames};
 use self::authentication::{AuthenticatedCaller, CallerAuthentication};
 use self::call_status::{call_status, cancel_status};
-use self::drain::DrainSignal;
 use self::frame_stream::{FrameStream, single_frame};
 use self::frames::final_outcome;
 use self::session::hello::MetadataSdk;
 use self::session::use_cases::ResponderUseCases;
 use self::status::{ProtocolViolation, parse_call_id, parse_cancel_reason, rejection_status};
-use self::use_cases::CallUseCases;
-use self::waits::Waits;
+use ostrel_core::call_use_cases::CallUseCases;
+use ostrel_core::drain::DrainSignal;
+use ostrel_core::waits::Waits;
 
 /// What one gRPC Listener serves the Gateway service with. The composition root binds each use case to
 /// `ostrel-core`, which owns every rule a call passes.

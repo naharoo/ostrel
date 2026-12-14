@@ -6,7 +6,7 @@ use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::armed_waits::{Armed, Waits as Announced};
 use ostrel_core::node_clock::NodeClock;
-use ostrel_edge_grpc::gateway::waits::{Wait, Waits};
+use ostrel_core::waits::{Wait, Waits};
 use ostrel_proto::identifiers::Ts;
 
 use super::{edge_waits, edge_waits_on, http_waits_on};
@@ -76,7 +76,7 @@ async fn the_attachment_poll_wait_ends_when_the_nodes_clock_reaches_it() {
     asleep_until_the_clock_moves(&waits.attachment_poll, &local).await;
 }
 
-fn poll_once(sleeping: &mut ostrel_edge_grpc::gateway::waits::Sleeping) -> Poll<()> {
+fn poll_once(sleeping: &mut ostrel_core::waits::Sleeping) -> Poll<()> {
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     sleeping.as_mut().poll(&mut context)
 }

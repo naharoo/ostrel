@@ -8,7 +8,7 @@ use prost_reflect::{
 
 /// How deep the JSON of a request may nest, which is far below the recursion limit of the JSON reader so that
 /// a body of nothing but opening brackets is refused instead of reaching it.
-pub const MAX_JSON_DEPTH: usize = 64;
+pub(crate) const MAX_JSON_DEPTH: usize = 64;
 
 /// Why a body is not the JSON of a message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -32,7 +32,7 @@ const DECODER_RECURSION_LIMIT: &str = "recursion limit reached";
 
 /// The protobuf encoding of the message the `json` body spells, under the op's policy for the keys it does not
 /// know. An empty body spells the empty message.
-pub fn json_to_protobuf(
+pub(crate) fn json_to_protobuf(
     message: &MessageDescriptor,
     json: &[u8],
     unknown_fields: JsonUnknownFields,
@@ -68,7 +68,7 @@ pub fn json_to_protobuf(
 
 /// The canonical JSON of the message `protobuf` encodes. A field the revision does not know is left out, and
 /// every field it knows is written, so a caller reads the same keys whatever the values are.
-pub fn protobuf_to_json(
+pub(crate) fn protobuf_to_json(
     message: &MessageDescriptor,
     protobuf: &[u8],
 ) -> Result<Vec<u8>, TranscodeError> {

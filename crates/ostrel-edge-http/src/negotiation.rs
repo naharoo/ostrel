@@ -14,7 +14,7 @@ pub enum ResponseForm {
 
 /// Why a request's media types cannot be served, with the detail code the refusal carries.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum NegotiationRefused {
+pub(crate) enum NegotiationRefused {
     #[error(
         "the content type `{0}` is not supported: send application/json or application/x-protobuf"
     )]
@@ -26,7 +26,7 @@ pub enum NegotiationRefused {
 }
 
 impl NegotiationRefused {
-    pub fn detail_code(&self) -> &'static str {
+    pub(crate) fn detail_code(&self) -> &'static str {
         match self {
             Self::ContentType(_) => CONTENT_TYPE_UNSUPPORTED,
             Self::Accept => ACCEPT_UNSUPPORTED,
@@ -36,7 +36,7 @@ impl NegotiationRefused {
 
 /// The form of the request body, from its `Content-Type`. A missing or empty value means JSON, and a charset
 /// other than UTF-8 is a content type that is not supported.
-pub fn request_form(headers: &HeaderMap) -> Result<PayloadForm, NegotiationRefused> {
+pub(crate) fn request_form(headers: &HeaderMap) -> Result<PayloadForm, NegotiationRefused> {
     let Some(value) = headers.get(header::CONTENT_TYPE) else {
         return Ok(PayloadForm::Json);
     };
@@ -63,7 +63,7 @@ pub fn request_form(headers: &HeaderMap) -> Result<PayloadForm, NegotiationRefus
 
 /// The form of the response, from `Accept`: the best of the media types it lists that this edge can write, by
 /// quality and then by position. Where `Accept` is missing or lists a wildcard, the form follows the request.
-pub fn response_form(
+pub(crate) fn response_form(
     headers: &HeaderMap,
     request: PayloadForm,
 ) -> Result<ResponseForm, NegotiationRefused> {

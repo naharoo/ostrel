@@ -20,19 +20,19 @@ const BAGGAGE: HeaderName = HeaderName::from_static("baggage");
 
 /// What the headers of a call request ask for.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct CallHeaders {
-    pub options: CallOptions,
-    pub metadata: BTreeMap<String, String>,
-    pub trace: TraceContext,
+pub(crate) struct CallHeaders {
+    pub(crate) options: CallOptions,
+    pub(crate) metadata: BTreeMap<String, String>,
+    pub(crate) trace: TraceContext,
 }
 
 /// A header the request got wrong, and what is wrong with it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct HeaderRefusal(pub String);
+pub(crate) struct HeaderRefusal(pub String);
 
 /// The user token the `Ostrel-On-Behalf-Of` header carries, if the request has the header.
-pub fn on_behalf_of(headers: &HeaderMap) -> Result<Option<String>, HeaderRefusal> {
+pub(crate) fn on_behalf_of(headers: &HeaderMap) -> Result<Option<String>, HeaderRefusal> {
     let Some(value) = single(headers, &ON_BEHALF_OF)? else {
         return Ok(None);
     };
@@ -43,7 +43,7 @@ pub fn on_behalf_of(headers: &HeaderMap) -> Result<Option<String>, HeaderRefusal
 
 /// The call options, the custom metadata (the headers that start with an allowed prefix) and the trace context
 /// the headers of a request carry.
-pub fn call_headers(
+pub(crate) fn call_headers(
     headers: &HeaderMap,
     allowed_prefixes: &[String],
 ) -> Result<CallHeaders, HeaderRefusal> {
@@ -67,7 +67,7 @@ pub fn call_headers(
 
 /// The one value of a header that a call takes once, or none where the request has no such header. Every such
 /// header the edge reads is read through this function, so that none takes the first of two values.
-pub fn once<'a>(
+pub(crate) fn once<'a>(
     headers: &'a HeaderMap,
     name: &HeaderName,
 ) -> Result<Option<&'a HeaderValue>, HeaderRefusal> {

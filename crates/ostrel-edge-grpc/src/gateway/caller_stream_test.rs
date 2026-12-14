@@ -24,8 +24,8 @@ use crate::gateway::test_support::{
     CallChanges, ChannelWrite, FakeNode, admitted_call, authenticated_client, cancel_stopping,
     ok_outcome, within_real_time,
 };
-use crate::gateway::use_cases::ItemDirection;
-use crate::gateway::waits::Waits;
+use ostrel_core::call_use_cases::ItemDirection;
+use ostrel_core::waits::Waits;
 
 /// One streaming `Invoke` after its `Accepted` frame.
 struct Streaming {

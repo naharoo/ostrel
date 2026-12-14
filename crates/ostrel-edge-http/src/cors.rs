@@ -54,7 +54,7 @@ impl Cors {
 
     /// The answer to a preflight request, which a browser sends without credentials and which therefore never
     /// reaches authentication; none for a request that is not a preflight.
-    pub fn preflight(&self, method: &Method, headers: &HeaderMap) -> Option<Response> {
+    pub(crate) fn preflight(&self, method: &Method, headers: &HeaderMap) -> Option<Response> {
         if method != Method::OPTIONS
             || !headers.contains_key(ORIGIN)
             || !headers.contains_key(ACCESS_CONTROL_REQUEST_METHOD)
@@ -89,7 +89,7 @@ impl Cors {
 
     /// Marks the response to a request as the cross-origin rules say: every response varies by origin, and one
     /// to an allowed origin says so and names the headers a browser may read.
-    pub fn decorate(&self, request: &HeaderMap, response: &mut Response) {
+    pub(crate) fn decorate(&self, request: &HeaderMap, response: &mut Response) {
         let headers = response.headers_mut();
         headers.append(VARY, HeaderValue::from_static("Origin"));
         if let Some(origin) = self.allowed_origin(request) {
