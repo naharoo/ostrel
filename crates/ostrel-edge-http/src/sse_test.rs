@@ -110,14 +110,17 @@ async fn a_write_waits_while_the_body_is_not_read_and_goes_on_once_a_chunk_was_r
 
 #[tokio::test(start_paused = true)]
 async fn a_body_that_was_dropped_is_reported_at_once_and_by_every_later_write() {
-    let (writer, body) = sse_channel();
-    assert_eq!(writer.closed().now_or_never(), None);
+    let (mut writer, body) = sse_channel();
+    assert_eq!(writer.taken().now_or_never(), None);
 
     drop(body);
 
-    tokio::time::timeout(FAILURE_BOUND, writer.closed())
-        .await
-        .expect("the writer sees the body was dropped");
+    assert_eq!(
+        tokio::time::timeout(FAILURE_BOUND, writer.taken())
+            .await
+            .expect("the writer sees the body was dropped"),
+        None
+    );
     assert_eq!(writer.keepalive().await, Sent::BodyDropped);
     assert_eq!(
         writer.event(&SseEvent::new("a", &json!(1))).await,

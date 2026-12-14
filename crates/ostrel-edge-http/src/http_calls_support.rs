@@ -475,7 +475,7 @@ impl Gate {
     pub(crate) fn end_all(&self) {
         for sleeper in self.sleepers.lock().unwrap().iter_mut() {
             if let Some(wake) = sleeper.wake.take() {
-                drop(wake.send(()));
+                wake.send(()).ok();
             }
         }
     }

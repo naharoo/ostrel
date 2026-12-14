@@ -1,7 +1,6 @@
 //! A `REQUEST_STREAM` op answered as an event stream: the items the Responder writes are events, and the credits
 //! the Responder is granted follow the body as the connection takes it.
 
-use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

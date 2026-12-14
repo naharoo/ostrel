@@ -1,19 +1,20 @@
 //! The party of an accepted call as the body of an event stream reaches it: what the conversation of the core
 //! sends it is written as events, and what it sends is nothing but leaving.
 
-use std::convert::Infallible;
-use std::future::Future;
-
 use ostrel_core::attachments::Finished;
 use ostrel_core::call_conversation::{
     Answered, Asked, BranchSink, Cause, Drained, Open, PartyLink,
 };
 use ostrel_core::call_revision::CallTelling;
+use ostrel_core::call_use_cases::CallUseCases;
+use ostrel_core::caller_stream::{CallerStream, StreamSink};
+use ostrel_core::stream_reader::Credits;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Executed, Outcome, OutcomeCode, Progress};
 use serde_json::{Value, json};
 
 use crate::call_document::{
-    bare_outcome_document, branch_document, final_document, progress_document,
+    bare_outcome_document, branch_document, final_document, item_document, progress_document,
+    stream_final_document,
 };
 use crate::sse::{Sent, SseEvent, SseWriter};
 use crate::status::untold_result_outcome;
@@ -30,6 +31,13 @@ pub(crate) struct EventLink {
     /// A branch could not be told: the stream goes on without branches until the call ends, and its final says
     /// the result cannot be told, with what the call did.
     branch_untold: bool,
+    /// The channels of a call whose Responder streams to the caller.
+    stream: Option<StreamSide>,
+}
+
+struct StreamSide {
+    calls: CallUseCases,
+    stream: CallerStream,
 }
 
 impl EventLink {
@@ -38,7 +46,16 @@ impl EventLink {
             writer,
             telling,
             branch_untold: false,
+            stream: None,
         }
+    }
+
+    /// This link for a call whose Responder streams to the caller: the items it writes are events, and each is
+    /// granted back to it as the connection takes the event.
+    #[must_use]
+    pub(crate) fn streaming(mut self, calls: CallUseCases, stream: CallerStream) -> Self {
+        self.stream = Some(StreamSide { calls, stream });
+        self
     }
 
     pub(crate) async fn send_event(&self, event: SseEvent) -> Open {
@@ -75,7 +92,7 @@ impl BranchSink for EventLink {
 }
 
 impl PartyLink for EventLink {
-    type Other = Infallible;
+    type Other = Credits;
 
     async fn progress(&mut self, report: Progress) -> Open {
         self.send_event(SseEvent::new("progress", &progress_document(&report)))
@@ -94,7 +111,12 @@ impl PartyLink for EventLink {
             self.end_untold(Some(&finished.outcome)).await;
             return;
         }
-        match final_document(&finished, self.telling.as_ref()) {
+        let document = if self.stream.is_some() {
+            stream_final_document(&finished, self.telling.as_ref())
+        } else {
+            final_document(&finished, self.telling.as_ref())
+        };
+        match document {
             Ok(document) => {
                 self.send_event(SseEvent::new("final", &document)).await;
             }
@@ -127,29 +149,87 @@ impl PartyLink for EventLink {
         .await;
     }
 
-    async fn next_asked(&mut self) -> Asked<Infallible> {
-        self.writer.closed().await;
-        Asked::Gone
+    async fn next_asked(&mut self) -> Asked<Credits> {
+        match self.writer.taken().await {
+            Some(credit) => Asked::Other(credit),
+            None => Asked::Gone,
+        }
     }
 
-    async fn answer_other(&mut self, other: Infallible) -> Answered {
-        match other {}
+    async fn answer_other(&mut self, credit: Credits) -> Answered {
+        if let Some(side) = self.stream.as_mut() {
+            side.stream
+                .grant(&side.calls, credit.items, credit.bytes)
+                .await;
+        }
+        Answered::Go
     }
 
     fn streaming(&self) -> bool {
-        false
+        self.stream.is_some()
     }
 
-    fn forward_stream(&mut self, _cause: Cause) -> impl Future<Output = Open> + Send {
-        std::future::ready(Open::Yes)
+    async fn forward_stream(&mut self, cause: Cause) -> Open {
+        let Some(side) = self.stream.as_mut() else {
+            return Open::Yes;
+        };
+        let mut items = ItemEvents {
+            writer: &self.writer,
+            telling: self.telling.as_ref(),
+        };
+        side.stream.forward(&side.calls, cause, &mut items).await
     }
 
     fn stream_polls(&self) -> bool {
-        false
+        self.stream.as_ref().is_some_and(|side| side.stream.polls())
     }
 
-    fn drain_stream(&mut self) -> impl Future<Output = Drained> + Send {
-        std::future::ready(Drained::Complete)
+    async fn drain_stream(&mut self) -> Drained {
+        let Some(side) = self.stream.as_mut() else {
+            return Drained::Complete;
+        };
+        let mut items = ItemEvents {
+            writer: &self.writer,
+            telling: self.telling.as_ref(),
+        };
+        side.stream.drain(&side.calls, &mut items).await
+    }
+}
+
+/// The items the Responder wrote, as the events of the body. An item the revision cannot tell is never left out:
+/// the stream ends with the outcome that says so.
+struct ItemEvents<'a> {
+    writer: &'a SseWriter,
+    telling: Option<&'a CallTelling>,
+}
+
+impl StreamSink for ItemEvents<'_> {
+    async fn item(&mut self, seq: u64, payload: &[u8]) -> Open {
+        let sent = match item_document(payload, self.telling) {
+            Ok(document) => {
+                let credit = Credits {
+                    items: 1,
+                    bytes: payload.len() as u64,
+                };
+                let event = SseEvent::new("item", &document).with_id(seq);
+                self.writer.event_with_credit(&event, credit).await
+            }
+            Err(refused) => {
+                tracing::warn!(seq, reason = %refused, "an item of a stream cannot be told");
+                let outcome = untold_result_outcome(None);
+                let document = json!({ "outcome": bare_outcome_document(&outcome) });
+                self.writer.event(&SseEvent::new("final", &document)).await;
+                return Open::No;
+            }
+        };
+        match sent {
+            Sent::Delivered => Open::Yes,
+            Sent::BodyDropped => Open::No,
+        }
+    }
+
+    async fn credits(&mut self, _credits: Credits) -> Open {
+        Open::Yes
     }
 }
 

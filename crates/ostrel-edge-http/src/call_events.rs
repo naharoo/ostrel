@@ -8,11 +8,12 @@ use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished};
 use ostrel_core::call_conversation::{
-    BranchFrames, Given, Open, PartyLink as _, ProgressFrames, Seams, converse_until_settled,
-    send_branches,
+    BranchFrames, Departure, Given, Open, PartyLink as _, ProgressFrames, Seams,
+    converse_until_settled, send_branches,
 };
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::call_revision::CallTelling;
+use ostrel_core::caller_stream::CallerStream;
 use ostrel_core::cancellation::{CallRole, CancelReason};
 use ostrel_core::waits::Waits;
 use ostrel_core::wire_time::timestamp;
@@ -31,8 +32,8 @@ use crate::negotiation::accepts_event_stream;
 use crate::sse::{SseEvent, sse_channel};
 use crate::status::{ProblemExtras, problem, set_call_id_header};
 
-/// Why an op that streams its result is not answered as an event stream where its call was admitted: the cancel
-/// of the call is told with it.
+/// Why an op that streams items to the Responder is not answered as an event stream where its call was
+/// admitted: the cancel of the call is told with it.
 const STREAM_NOT_SERVED: &str = ACCEPT_UNSUPPORTED;
 
 /// What a followed call starts from.
@@ -85,23 +86,26 @@ impl HttpCalls {
                 self.read_telling(TellingOf::Call(call_id)).await.ok()
             }
         };
-        self.follow(caller, call_id, telling, start)
+        self.follow(caller, call_id, telling, start, None)
     }
 
     /// An invoke that asked for an event stream, whose call was admitted: its `accepted` event, then what
-    /// follows from it. An op that streams its result is not answered this way yet: the call is cancelled, so
+    /// follows from it. An op whose caller would send items is not answered this way: the call is cancelled, so
     /// that nothing runs for a caller that was told it cannot be answered.
     pub(crate) async fn follow_accepted(
         &self,
         caller: Caller,
         admitted: &AdmittedCall,
     ) -> Response {
-        if admitted.exchange_pattern == ExchangePattern::RequestStream {
+        if matches!(
+            admitted.exchange_pattern,
+            ExchangePattern::StreamRequest | ExchangePattern::Channel
+        ) {
             self.cancel_unserved(&caller, admitted).await;
             return refusal(
                 RejectReason::Unsupported,
                 ACCEPT_UNSUPPORTED,
-                "an op that streams its result is not answered as an event stream: ask for application/json or application/x-protobuf",
+                "an op that takes items from its caller is not answered as an event stream: ask for application/json or application/x-protobuf",
             );
         }
         let telling = self
@@ -124,6 +128,7 @@ impl HttpCalls {
                 attachment: Attachment::of_caller(admitted),
                 role,
             },
+            CallerStream::of(admitted),
         )
     }
 
@@ -151,6 +156,7 @@ impl HttpCalls {
         call_id: CallId,
         telling: Option<CallTelling>,
         start: Start,
+        stream: Option<CallerStream>,
     ) -> Response {
         let (writer, body) = sse_channel();
         let mut response = Response::new(body);
@@ -164,6 +170,9 @@ impl HttpCalls {
         let answers = self.clone();
         let span = CallLogContext::of(call_id).caller(&caller).span();
         let mut link = EventLink::new(writer, telling);
+        if let Some(stream) = stream {
+            link = link.streaming(self.calls.clone(), stream);
+        }
         tokio::spawn(
             async move {
                 answers.converse(&caller, start, &mut link).await;
@@ -198,6 +207,7 @@ impl HttpCalls {
                     waits: &waits,
                     drain: &self.drain,
                     keepalive_interval: self.settings.sse_keepalive_interval,
+                    departure: Departure::CancelsUnlessDraining,
                 };
                 converse_until_settled(
                     seams,

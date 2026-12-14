@@ -807,10 +807,10 @@ async fn an_invoke_over_an_event_stream_is_told_in_the_revision_the_call_was_adm
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_request_stream_op_over_an_event_stream_is_refused_and_the_call_it_admitted_is_cancelled()
-{
+async fn an_op_that_takes_items_from_its_caller_over_an_event_stream_is_refused_and_the_call_it_admitted_is_cancelled()
+ {
     let mut admitted = admitted_call();
-    admitted.exchange_pattern = ExchangePattern::RequestStream;
+    admitted.exchange_pattern = ExchangePattern::Channel;
     let call_id = admitted.call_id;
     let log = Log::default();
     let mut calls = unused_calls();

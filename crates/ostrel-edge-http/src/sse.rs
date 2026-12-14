@@ -4,6 +4,7 @@
 use std::convert::Infallible;
 
 use axum::body::{Body, Bytes};
+use ostrel_core::stream_reader::Credits;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -14,6 +15,7 @@ const CHUNKS_IN_FLIGHT: usize = 1;
 /// An event as the client reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SseEvent {
+    id: Option<u64>,
     name: &'static str,
     data: String,
 }
@@ -28,13 +30,26 @@ impl SseEvent {
     /// never end the event.
     pub(crate) fn from_text(name: &'static str, text: &str) -> Self {
         Self {
+            id: None,
             name,
             data: text.to_owned(),
         }
     }
 
+    /// This event, numbered for the client.
+    #[must_use]
+    pub(crate) fn with_id(mut self, id: u64) -> Self {
+        self.id = Some(id);
+        self
+    }
+
     pub(crate) fn to_bytes(&self) -> Bytes {
         let mut text = String::new();
+        if let Some(id) = self.id {
+            text.push_str("id: ");
+            text.push_str(&id.to_string());
+            text.push('\n');
+        }
         text.push_str("event: ");
         text.push_str(self.name);
         text.push('\n');
@@ -60,39 +75,65 @@ pub(crate) enum Sent {
 /// Writes into the body of a response.
 #[derive(Debug)]
 pub(crate) struct SseWriter {
-    chunks: mpsc::Sender<Bytes>,
+    chunks: mpsc::Sender<Chunk>,
+    taken: mpsc::UnboundedReceiver<Credits>,
+}
+
+/// What the body is written: the bytes, and the credit the connection taking them gives back.
+struct Chunk {
+    bytes: Bytes,
+    credit: Option<Credits>,
 }
 
 /// A writer and the body it writes into. The body is bounded: a write waits for the connection to take what was
 /// written before it.
 pub(crate) fn sse_channel() -> (SseWriter, Body) {
-    let (chunks, taken) = mpsc::channel(CHUNKS_IN_FLIGHT);
-    let stream = futures_util::stream::unfold(taken, |mut taken| async move {
-        taken
-            .recv()
-            .await
-            .map(|chunk| (Ok::<_, Infallible>(chunk), taken))
-    });
-    (SseWriter { chunks }, Body::from_stream(stream))
+    let (chunks, queued) = mpsc::channel(CHUNKS_IN_FLIGHT);
+    let (taken_by, taken) = mpsc::unbounded_channel();
+    let stream = futures_util::stream::unfold(
+        (queued, taken_by, None),
+        |(mut queued, taken_by, owed): (mpsc::Receiver<Chunk>, _, Option<Credits>)| async move {
+            if let Some(credit) = owed {
+                taken_by.send(credit).ok();
+            }
+            queued.recv().await.map(|chunk| {
+                (
+                    Ok::<_, Infallible>(chunk.bytes),
+                    (queued, taken_by, chunk.credit),
+                )
+            })
+        },
+    );
+    (SseWriter { chunks, taken }, Body::from_stream(stream))
 }
 
 impl SseWriter {
     pub(crate) async fn event(&self, event: &SseEvent) -> Sent {
-        self.write(event.to_bytes()).await
+        self.write(event.to_bytes(), None).await
+    }
+
+    /// An event whose `credit` is reported by [`Self::taken`] once the connection asks the body for what follows
+    /// it, which is when it has taken the event.
+    pub(crate) async fn event_with_credit(&self, event: &SseEvent, credit: Credits) -> Sent {
+        self.write(event.to_bytes(), Some(credit)).await
     }
 
     /// A comment, which keeps the connection from being taken for an idle one.
     pub(crate) async fn keepalive(&self) -> Sent {
-        self.write(Bytes::from_static(b": ka\n\n")).await
+        self.write(Bytes::from_static(b": ka\n\n"), None).await
     }
 
-    /// Resolves once the body was dropped, without a write having to find out.
-    pub(crate) async fn closed(&self) {
-        self.chunks.closed().await;
+    /// The credit of the next event the connection took, or `None` once the body was dropped, with no write
+    /// having to find out. Dropped while waiting, it loses nothing.
+    pub(crate) async fn taken(&mut self) -> Option<Credits> {
+        tokio::select! {
+            () = self.chunks.closed() => None,
+            credit = self.taken.recv() => credit,
+        }
     }
 
-    async fn write(&self, chunk: Bytes) -> Sent {
-        match self.chunks.send(chunk).await {
+    async fn write(&self, bytes: Bytes, credit: Option<Credits>) -> Sent {
+        match self.chunks.send(Chunk { bytes, credit }).await {
             Ok(()) => Sent::Delivered,
             Err(_dropped) => Sent::BodyDropped,
         }

@@ -103,6 +103,24 @@ pub(crate) fn final_document(
     Ok(Value::Object(document))
 }
 
+/// The document of the final event of a streaming call that finished: its outcome alone, for what the call
+/// produced was sent as the items of its stream.
+pub(crate) fn stream_final_document(
+    finished: &Finished,
+    telling: Option<&CallTelling>,
+) -> Result<Value, DocumentRefused> {
+    Ok(json!({ "outcome": outcome_document(&finished.outcome, telling)? }))
+}
+
+/// The document of one item of a stream the Responder sent, told in the revision the call ran under.
+pub(crate) fn item_document(
+    payload: &[u8],
+    telling: Option<&CallTelling>,
+) -> Result<Value, DocumentRefused> {
+    let telling = telling.ok_or(DocumentRefused::NoTelling)?;
+    told(&telling.result_json(payload)?)
+}
+
 /// The document of a Broadcast that finished: its outcome and the outcome and result of each branch.
 pub fn broadcast_document(
     outcome: &Outcome,
