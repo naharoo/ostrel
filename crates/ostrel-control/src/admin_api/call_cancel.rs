@@ -4,21 +4,17 @@
 //! POST to a call's own path that is not a cancel is a 404 and not a cancel of something else.
 
 use axum::Json;
-use axum::body::Body;
 use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
-use ostrel_core::operator_cancel::{CancelReason, CancelReasonError};
 use ostrel_proto::identifiers::CallId;
 use serde::Serialize;
-use serde_json::Value;
 
 use super::calls::OutcomeBody;
 use super::writes::CancelAnswer;
-use super::{AdminApiState, Caller, audit, path, response};
+use super::{AdminApiState, Caller, audit, command_body, path, response};
 
 const NO_SUCH_CALL: &str = "no call has this id";
 const CANCEL_SUFFIX: &str = ":cancel";
-const MAX_BODY_BYTES: usize = 64 * 1024;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,32 +38,6 @@ impl From<CancelAnswer> for CancelBody {
             outcome: outcome.map(OutcomeBody::from),
         }
     }
-}
-
-/// The reason a request body carries, or what is wrong with the body.
-async fn reason_of(body: Body) -> Result<CancelReason, String> {
-    let bytes = axum::body::to_bytes(body, MAX_BODY_BYTES)
-        .await
-        .map_err(|_error| "the request body could not be read".to_owned())?;
-    let value: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("the request body is not valid JSON: {error}"))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| "the request body is not valid JSON: it is not an object".to_owned())?;
-    if let Some(field) = object.keys().find(|field| field.as_str() != "reason") {
-        return Err(format!("the request has an unknown field `{field}`"));
-    }
-    let reason = match object.get("reason") {
-        Some(Value::String(reason)) => reason.clone(),
-        Some(_) => return Err("the request's `reason` is not a string".to_owned()),
-        None => return Err("the request names no `reason`".to_owned()),
-    };
-    CancelReason::try_from(reason).map_err(|error| match error {
-        CancelReasonError::TooLong { characters } => format!(
-            "the request's `reason` has {characters} characters, more than {}",
-            CancelReason::MAX_CHARACTERS
-        ),
-    })
 }
 
 fn refused(
@@ -100,7 +70,10 @@ pub(super) async fn cancel_call(
             NO_SUCH_CALL,
         );
     };
-    let reason = match reason_of(body).await {
+    let reason = match command_body::object(body, &["reason"])
+        .await
+        .and_then(|object| command_body::reason(&object))
+    {
         Ok(reason) => reason,
         Err(detail) => {
             return refused(

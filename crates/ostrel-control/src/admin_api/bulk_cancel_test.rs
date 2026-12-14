@@ -145,8 +145,14 @@ async fn a_body_that_is_not_a_filter_and_a_reason_is_refused_naming_what_is_wron
     let too_long = json!({"op": CREATE, "reason": "x".repeat(257)}).to_string();
     for (sent, detail) in [
         ("", "the request body is not valid JSON: "),
-        ("[]", "the request body is not valid JSON: it is not an object"),
-        (r#"{"op": "Orders/Create"}"#, "the request names no `reason`"),
+        (
+            "[]",
+            "the request body is not valid JSON: it is not an object",
+        ),
+        (
+            r#"{"op": "Orders/Create"}"#,
+            "the request names no `reason`",
+        ),
         (
             r#"{"op": "nope", "reason": "r"}"#,
             "the request's `op` is not an op id: ",
@@ -213,9 +219,15 @@ async fn a_viewers_refusal_says_which_request_it_refused() {
     let (app, _commands) = bulk(|| cancelled(1));
     let log = CapturedLog::default();
 
-    let _ = {
+    let (_status, _answer) = {
         let _guard = log.guard();
-        post_json(app, PATH, &viewer_token(), &with_reason(json!({"op": CREATE}))).await
+        post_json(
+            app,
+            PATH,
+            &viewer_token(),
+            &with_reason(json!({"op": CREATE})),
+        )
+        .await
     };
 
     assert!(
@@ -235,7 +247,7 @@ async fn the_audit_record_names_the_filter_the_count_and_the_reason() {
         "op": CREATE, "clientId": "orders-app", "tenant": "acme", "state": "RUNNING",
     }));
 
-    let _ = {
+    let (_status, _answer) = {
         let _guard = log.guard();
         post_json(app, PATH, &operator_token(), &body).await
     };
@@ -249,7 +261,7 @@ async fn the_audit_record_names_the_filter_the_count_and_the_reason() {
     );
     assert!(
         audited.contains(&format!(
-            "details=filter=op={CREATE},clientId=orders-app,tenant=acme,state=RUNNING; cancelled=3; reason={REASON}"
+            "details=cancelled=3; filter=op={CREATE},clientId=orders-app,tenant=acme,state=RUNNING; reason={REASON}"
         )),
         "{audited}"
     );
@@ -260,14 +272,22 @@ async fn a_bulk_the_backend_stopped_midway_says_it_was_partial_and_how_many_it_c
     let (app, _commands) = bulk(|| {
         Ok(BulkCancelled {
             cancelled: 2,
-            failure: Some(WriteError::Unavailable("the Backend did not answer".to_owned())),
+            failure: Some(WriteError::Unavailable(
+                "the Backend did not answer".to_owned(),
+            )),
         })
     });
     let log = CapturedLog::default();
 
     let (status, answer) = {
         let _guard = log.guard();
-        post_json(app, PATH, &operator_token(), &with_reason(json!({"op": CREATE}))).await
+        post_json(
+            app,
+            PATH,
+            &operator_token(),
+            &with_reason(json!({"op": CREATE})),
+        )
+        .await
     };
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -280,9 +300,9 @@ async fn a_bulk_the_backend_stopped_midway_says_it_was_partial_and_how_many_it_c
     assert!(audited.contains("action=call.bulk_cancelled"), "{audited}");
     assert!(audited.contains("outcome=accepted"), "{audited}");
     assert!(
-        audited.contains(
-            "cancelled=2; partial=the Backend did not answer; reason="
-        ),
+        audited.contains(&format!(
+            "cancelled=2; filter=op={CREATE}; partial=the Backend did not answer; reason={REASON}"
+        )),
         "{audited}"
     );
 }
@@ -292,14 +312,22 @@ async fn a_bulk_that_cancelled_nothing_before_the_backend_failed_is_not_partial(
     let (app, _commands) = bulk(|| {
         Ok(BulkCancelled {
             cancelled: 0,
-            failure: Some(WriteError::Internal("the cancel could not be made".to_owned())),
+            failure: Some(WriteError::Internal(
+                "the cancel could not be made".to_owned(),
+            )),
         })
     });
     let log = CapturedLog::default();
 
     let (status, answer) = {
         let _guard = log.guard();
-        post_json(app, PATH, &operator_token(), &with_reason(json!({"op": CREATE}))).await
+        post_json(
+            app,
+            PATH,
+            &operator_token(),
+            &with_reason(json!({"op": CREATE})),
+        )
+        .await
     };
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);

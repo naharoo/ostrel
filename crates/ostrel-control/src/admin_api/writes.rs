@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use ostrel_core::call_listing::CallFilter;
 use ostrel_core::operator_cancel::CancelReason;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::Outcome;
@@ -58,9 +59,20 @@ pub struct CancelAnswer {
     pub outcome: Option<Outcome>,
 }
 
+/// What a bulk cancel did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BulkCancelled {
+    /// How many calls the bulk cancelled, not how many it looked at.
+    pub cancelled: u64,
+    /// The failure that stopped the bulk before it was done, if one did.
+    pub failure: Option<WriteError>,
+}
+
 /// Every write of the Admin API.
 #[derive(Clone)]
 pub struct AdminWrites {
     /// Cancels the call for the operator named, with the reason; none when the Backend holds no such call.
     pub cancel: Write<(CallId, String, CancelReason), Option<CancelAnswer>>,
+    /// Cancels the calls the filter matches for the operator named, with the reason.
+    pub cancel_matching: Write<(CallFilter, String, CancelReason), BulkCancelled>,
 }

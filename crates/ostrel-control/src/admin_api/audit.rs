@@ -6,6 +6,9 @@ use ostrel_core::audit::{
 
 const SURFACE: &str = "admin_api";
 
+/// What a record of a write that names no single thing names as its target.
+const BULK_TARGET: &str = "calls";
+
 /// Who acted on the control port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Actor {
@@ -101,6 +104,46 @@ pub(super) fn record_call_cancel_refused(
         AuditOutcome::Denied,
         actor,
         target,
+        details,
+    );
+}
+
+/// Records the bulk cancel an operator made: the filter it named, how many calls it cancelled and, when the
+/// Backend stopped it, why.
+pub(super) fn record_bulk_cancelled(
+    log: &AuditLog,
+    actor: &Actor,
+    filter: &str,
+    cancelled: u64,
+    stopped_by: Option<&str>,
+    reason: &str,
+) {
+    let mut details = vec![
+        ("filter", filter.to_owned()),
+        ("cancelled", cancelled.to_string()),
+    ];
+    if let Some(stopped_by) = stopped_by {
+        details.push(("partial", stopped_by.to_owned()));
+    }
+    details.push(("reason", reason.to_owned()));
+    record_named(
+        log,
+        AuditAction::CallsBulkCancelled,
+        AuditOutcome::Accepted,
+        actor,
+        BULK_TARGET,
+        details,
+    );
+}
+
+/// Records a bulk cancel that was refused or cancelled nothing before it failed.
+pub(super) fn record_bulk_cancel_refused(log: &AuditLog, actor: &Actor, details: &str) {
+    record(
+        log,
+        AuditAction::CallsBulkCancelled,
+        AuditOutcome::Denied,
+        actor,
+        BULK_TARGET,
         details,
     );
 }

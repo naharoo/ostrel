@@ -4,11 +4,27 @@
 //! scope judges it, and the call is not read first. The principal the record and the audit log keep is the
 //! operator's subject.
 
-use ostrel_backend::types::{CallSelector, CancelRequest};
+use std::num::NonZeroU32;
+
+use ostrel_backend::types::{CallFilter, CallSelector, CancelRequest, Made, Page, StateFilter};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 
 pub use ostrel_backend::types::{CancelReason, CancelReasonError, CancelResult};
+
+/// How many calls of a bulk cancel one listing asks for.
+const PAGE_SIZE: NonZeroU32 = match NonZeroU32::new(100) {
+    Some(size) => size,
+    None => NonZeroU32::MIN,
+};
+
+/// What a bulk cancel did: how many calls it cancelled, and the Backend failure that stopped it, if any.
+#[derive(Debug)]
+pub struct BulkCancel {
+    /// The calls this bulk cancelled: a call it found finished, or already stopping, is not counted.
+    pub cancelled: u64,
+    pub failure: Option<BackendError>,
+}
 
 /// The cancels the control plane makes.
 pub struct OperatorCancels<'a> {
@@ -37,6 +53,63 @@ impl<'a> OperatorCancels<'a> {
                 },
             )
             .await
+    }
+
+    /// Cancels every call the filter matches that was admitted before the bulk began, page by page, and counts
+    /// the ones this bulk cancelled. A filter that names no state matches the calls still in progress. The first
+    /// Backend failure stops the bulk, which says how many it had cancelled by then; a call admitted while it
+    /// runs is not its call, and one that ended or was cancelled by another request in the meantime is not
+    /// counted.
+    pub async fn cancel_matching(
+        &self,
+        filter: CallFilter,
+        by: &str,
+        reason: &CancelReason,
+    ) -> BulkCancel {
+        let mut cancelled = 0;
+        let failure = self
+            .cancel_pages(filter, by, reason, &mut cancelled)
+            .await
+            .err();
+        BulkCancel { cancelled, failure }
+    }
+
+    async fn cancel_pages(
+        &self,
+        filter: CallFilter,
+        by: &str,
+        reason: &CancelReason,
+        cancelled: &mut u64,
+    ) -> Result<(), BackendError> {
+        let began = self.backend.now().await?;
+        let filter = CallFilter {
+            state: filter.state.or(Some(StateFilter::NonTerminal)),
+            ..filter
+        };
+        let mut after = None;
+        loop {
+            let page = Page {
+                after,
+                limit: PAGE_SIZE,
+            };
+            let listed = self.backend.calls(filter.clone(), page).await?;
+            for call in listed.items.iter().filter(|call| call.admitted_at <= began) {
+                match self.cancel(call.call_id, by, reason).await? {
+                    CancelResult::Stopping { moved, .. } | CancelResult::Finished { moved, .. }
+                        if moved.made == Made::New =>
+                    {
+                        *cancelled += 1;
+                    }
+                    CancelResult::Stopping { .. }
+                    | CancelResult::Finished { .. }
+                    | CancelResult::NotFound => {}
+                }
+            }
+            match listed.next {
+                Some(next) => after = Some(next),
+                None => return Ok(()),
+            }
+        }
     }
 }
 

@@ -9,8 +9,8 @@ use ostrel_auth::control::ControlAuth;
 use ostrel_backend::Backend;
 use ostrel_config::{CanonicalConfig, ListenerConfig};
 use ostrel_control::admin_api::{
-    AdminApiState, AdminReads, AdminWrites, CancelAnswer, ContractCheck, ContractPush, Read,
-    ReadError, ReadFuture, Write, WriteError, WriteFuture, router,
+    AdminApiState, AdminReads, AdminWrites, BulkCancelled, CancelAnswer, ContractCheck,
+    ContractPush, Read, ReadError, ReadFuture, Write, WriteError, WriteFuture, router,
 };
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
@@ -354,6 +354,27 @@ fn cancel_write(
     }
 }
 
+/// The bulk cancel write of this node: the operator's cancel of the calls a filter matches. A Backend failure is
+/// part of the answer, beside how many calls were cancelled before it.
+fn cancel_matching_write(
+    backend: &'static dyn Backend,
+) -> impl Fn((CallFilter, String, CancelReason)) -> WriteFuture<BulkCancelled> + Send + Sync + 'static
+{
+    move |(filter, by, reason)| {
+        Box::pin(async move {
+            let done = OperatorCancels::new(backend)
+                .cancel_matching(filter, &by, &reason)
+                .await;
+            Ok(BulkCancelled {
+                cancelled: done.cancelled,
+                failure: done
+                    .failure
+                    .map(|error| write_failure(&error, "the bulk cancel")),
+            })
+        })
+    }
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
@@ -385,6 +406,7 @@ pub fn admin_api(
     };
     let writes = AdminWrites {
         cancel: Write::new(cancel_write(parts.backend)),
+        cancel_matching: Write::new(cancel_matching_write(parts.backend)),
     };
     router(AdminApiState {
         auth,

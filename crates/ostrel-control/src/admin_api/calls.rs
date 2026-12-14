@@ -74,7 +74,7 @@ pub(super) fn state_name(state: CallState) -> &'static str {
     }
 }
 
-fn state_filter(name: &str) -> Result<StateFilter, QueryError> {
+pub(super) fn state_filter(name: &str) -> Result<StateFilter, QueryError> {
     if name == "NON_TERMINAL" {
         return Ok(StateFilter::NonTerminal);
     }

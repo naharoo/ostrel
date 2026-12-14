@@ -29,6 +29,7 @@ pub enum AuditAction {
     ControlDenied,
     NodeStarted,
     CallCancelled,
+    CallsBulkCancelled,
 }
 
 impl AuditAction {
@@ -40,6 +41,7 @@ impl AuditAction {
             Self::ControlDenied => "control.denied",
             Self::NodeStarted => "node.started",
             Self::CallCancelled => "call.cancelled",
+            Self::CallsBulkCancelled => "call.bulk_cancelled",
         }
     }
 }

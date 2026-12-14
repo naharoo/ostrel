@@ -2,10 +2,12 @@
 
 mod audit;
 mod audit_events;
+mod bulk_cancel;
 mod call_cancel;
 mod call_detail;
 mod calls;
 mod clients;
+mod command_body;
 mod config;
 mod contracts;
 mod dedup;
@@ -48,13 +50,14 @@ use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
-pub use self::writes::{AdminWrites, CancelAnswer, Write, WriteError, WriteFuture};
+pub use self::writes::{AdminWrites, BulkCancelled, CancelAnswer, Write, WriteError, WriteFuture};
 
 pub const CONTRACT_CHECK_PATH: &str = "/api/v1/contracts:check";
 pub const CONTRACT_PUSH_PATH: &str = "/api/v1/contracts:push";
 const ME_PATH: &str = "/api/v1/me";
 const AUDIT_PATH: &str = "/api/v1/audit";
 const CALLS_PATH: &str = "/api/v1/calls";
+pub const CALLS_CANCEL_PATH: &str = "/api/v1/calls:cancel";
 const CALL_PATH: &str = "/api/v1/calls/{id}";
 const CONFIG_PATH: &str = "/api/v1/config";
 const NODES_PATH: &str = "/api/v1/nodes";
@@ -364,16 +367,27 @@ fn contract_routes() -> Router<AdminApiState> {
 
 /// The routes that change what the Backend holds, each audited whether it is allowed or refused.
 fn write_routes() -> Router<AdminApiState> {
-    Router::new().route(
-        CALL_PATH,
-        gated(
-            Verb::Post,
-            ControlRole::Operator,
-            |state, caller, request| async move {
-                call_cancel::cancel_call(&state, &caller, request).await
-            },
-        ),
-    )
+    Router::new()
+        .route(
+            CALLS_CANCEL_PATH,
+            gated(
+                Verb::Post,
+                ControlRole::Operator,
+                |state, caller, request| async move {
+                    bulk_cancel::bulk_cancel(&state, &caller, request).await
+                },
+            ),
+        )
+        .route(
+            CALL_PATH,
+            gated(
+                Verb::Post,
+                ControlRole::Operator,
+                |state, caller, request| async move {
+                    call_cancel::cancel_call(&state, &caller, request).await
+                },
+            ),
+        )
 }
 
 /// Which of the two contract endpoints a request addresses.

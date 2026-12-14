@@ -185,7 +185,10 @@ mod bulk {
             fixture.backend.state_of(&fixture.call_id),
             Some(CallState::Completed)
         );
-        assert_eq!(fixture.backend.state_of(&second), Some(CallState::Completed));
+        assert_eq!(
+            fixture.backend.state_of(&second),
+            Some(CallState::Completed)
+        );
         assert_eq!(fixture.backend.state_of(&other), Some(CallState::Admitted));
     }
 
@@ -209,7 +212,9 @@ mod bulk {
     #[tokio::test]
     async fn a_call_the_operator_already_cancelled_and_is_stopping_is_looked_at_and_not_counted() {
         let fixture = CallFixture::running(CallSettings::default()).await;
-        cancel(&fixture).await.expect("the first cancel stops the attempt");
+        cancel(&fixture)
+            .await
+            .expect("the first cancel stops the attempt");
 
         let done = cancel_matching(&fixture, of_op(CREATE)).await;
 
@@ -220,7 +225,9 @@ mod bulk {
     #[tokio::test]
     async fn a_finished_call_the_filter_names_is_looked_at_and_not_counted() {
         let fixture = CallFixture::admitted(CallSettings::default()).await;
-        cancel(&fixture).await.expect("the first cancel ends the call");
+        cancel(&fixture)
+            .await
+            .expect("the first cancel ends the call");
         let filter = CallFilter {
             state: Some(StateFilter::Is(CallState::Completed)),
             ..of_op(CREATE)
@@ -228,7 +235,10 @@ mod bulk {
 
         let done = cancel_matching(&fixture, filter).await;
 
-        assert_eq!(done.cancelled, 0, "one call was matched and none was cancelled");
+        assert_eq!(
+            done.cancelled, 0,
+            "one call was matched and none was cancelled"
+        );
         assert!(done.failure.is_none());
     }
 
