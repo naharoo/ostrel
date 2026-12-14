@@ -1,6 +1,6 @@
 # 0379. A list the Backend returns whole is paged by the key of its entries
 
-- Status: Accepted
+- Status: Accepted. Amended by [0400](0400-claims-of-earlier-adrs-the-code-did-not-bear-out-and-two-small-rules-of-the-read-side.md)
 - Date: 2026-12-14
 
 ## Context

@@ -1,6 +1,6 @@
 # 0390. A bulk cancel names what it cancels, counts what it cancelled and stops at the first failure
 
-- Status: Accepted
+- Status: Accepted. Amended by [0400](0400-claims-of-earlier-adrs-the-code-did-not-bear-out-and-two-small-rules-of-the-read-side.md)
 - Date: 2026-12-14
 
 ## Context

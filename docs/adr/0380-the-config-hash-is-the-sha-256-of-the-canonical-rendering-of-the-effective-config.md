@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-14
+- Relation: Supersedes [0359](0359-node-started-records-the-version-and-a-hash-of-the-effective-config.md)
 
 ## Context
 
