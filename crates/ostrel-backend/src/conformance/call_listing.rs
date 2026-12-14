@@ -139,6 +139,7 @@ async fn assert_summaries<B: Backend>(
                 tenant: Some("tenant-a".to_owned()),
                 op: Some(create()),
                 state: None,
+                since: None,
             },
             first_page(limit(100)),
         )

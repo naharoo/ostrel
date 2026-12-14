@@ -750,6 +750,8 @@ pub struct CallFilter {
     pub client_id: Option<String>,
     pub tenant: Option<String>,
     pub state: Option<StateFilter>,
+    /// Matches the calls admitted at or after this time.
+    pub since: Option<Ts>,
 }
 
 /// Which call states a calls listing matches.

@@ -72,6 +72,7 @@ fn a_listing_filters_by_op_client_and_tenant_an_empty_tenant_included() {
         client_id: Some("client-a".to_owned()),
         tenant: Some(String::new()),
         state: None,
+        since: None,
     };
 
     assert_eq!(
