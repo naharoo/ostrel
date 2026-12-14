@@ -64,7 +64,7 @@ async fn the_diff_runs_from_the_revision_it_is_against_to_the_revision_it_is_of(
         diff.breaking,
         vec![BreakingEntry {
             rule: "FIELD_DELETED",
-            path: "acme.orders.v1.CreateOrder".to_owned(),
+            path: "acme.orders.v1.CreateOrder.quantity".to_owned(),
             detail: "field 2 was deleted without reserving both its number and its name"
                 .to_owned(),
         }]
