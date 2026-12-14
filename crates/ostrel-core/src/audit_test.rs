@@ -215,3 +215,90 @@ fn every_action_and_outcome_has_the_name_the_log_and_the_listing_use() {
         ["accepted", "denied"]
     );
 }
+
+fn first_page() -> Page {
+    Page {
+        after: None,
+        limit: std::num::NonZeroU32::new(10).unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_log_that_stores_nothing_has_nothing_to_list() {
+    let fixture = fixture(false);
+
+    let listed = fixture
+        .log
+        .list(AuditFilter::default(), first_page())
+        .await;
+
+    assert!(
+        matches!(listed, Err(AuditListError::NotStored)),
+        "{listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_listing_the_backend_cannot_answer_is_the_backends_failure() {
+    let fixture = fixture(true);
+
+    let listed = fixture
+        .log
+        .list(AuditFilter::default(), first_page())
+        .await;
+
+    assert!(
+        matches!(
+            listed,
+            Err(AuditListError::Backend(BackendError::Internal { .. }))
+        ),
+        "{listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stored_event_reads_as_a_record_with_every_part_of_it() {
+    let fixture = fixture(true);
+    fixture.log.record(entry()).await;
+    let event = fixture.backend.inner().appended_audit().remove(0);
+
+    let record = AuditRecord::from(event.clone());
+
+    assert_eq!(
+        record,
+        AuditRecord {
+            id: event.id,
+            at_unix_us: AT,
+            surface: "admin_api".to_owned(),
+            subject: "ann".to_owned(),
+            client_id: "ostrel-cli".to_owned(),
+            ip: "10.0.0.1".to_owned(),
+            action: "contract.pushed".to_owned(),
+            target: "acme.orders.v1".to_owned(),
+            details: vec![(
+                "summary".to_owned(),
+                "compatible with revision 2".to_owned()
+            )],
+            outcome: "accepted".to_owned(),
+            trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn an_event_without_actor_or_details_reads_as_a_record_with_empty_parts() {
+    let record = AuditRecord::from(AuditEvent {
+        id: "e1".to_owned(),
+        at_unix_us: 7,
+        action: "node.started".to_owned(),
+        outcome: "accepted".to_owned(),
+        ..AuditEvent::default()
+    });
+
+    assert_eq!(record.surface, "");
+    assert_eq!(record.subject, "");
+    assert_eq!(record.client_id, "");
+    assert_eq!(record.ip, "");
+    assert_eq!(record.details, Vec::<(String, String)>::new());
+    assert_eq!(record.id, "e1");
+}
