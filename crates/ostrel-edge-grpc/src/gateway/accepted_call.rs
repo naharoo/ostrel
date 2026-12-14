@@ -6,12 +6,13 @@ use ostrel_core::call_conversation::{
     Answered, Asked, BranchSink, Cause, Drained, Over, PartyLink, Seams, converse_until_settled,
 };
 pub(crate) use ostrel_core::call_conversation::{BranchFrames, Given, Open, ProgressFrames};
+use ostrel_core::caller_stream::{CallerStream, StreamFrame, Takes};
 use ostrel_core::cancellation::{CallRole, CancelReason};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, InvokeServerFrame, Outcome, Progress};
 use tonic::Status;
 
 use crate::gateway::GatewayService;
-use crate::gateway::caller_stream::{CallerStream, StreamFrame, Takes};
+use crate::gateway::caller_stream::CallerFrames;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::frames::{
     branch_frame, final_outcome, finished_frame, keepalive, moved, progress_frame,
@@ -137,7 +138,7 @@ impl<F: Send> PartyLink for GrpcLink<'_, F> {
         match other {
             ClientAsked::Stream(frame) => {
                 if let Some(stream) = self.client.stream.as_mut()
-                    && let Err(refused) = stream.take(self.service, frame).await
+                    && let Err(refused) = stream.take(&self.service.calls, frame).await
                 {
                     self.sink.fail(refused_write(&refused)).await;
                     return Answered::Over(Over::PartyLeft);
@@ -157,7 +158,11 @@ impl<F: Send> PartyLink for GrpcLink<'_, F> {
 
     async fn forward_stream(&mut self, cause: Cause) -> Open {
         match self.client.stream.as_mut() {
-            Some(stream) => stream.forward(self.service, cause, self.sink).await,
+            Some(stream) => {
+                stream
+                    .forward(&self.service.calls, cause, &mut CallerFrames(self.sink))
+                    .await
+            }
             None => Open::Yes,
         }
     }
@@ -168,7 +173,11 @@ impl<F: Send> PartyLink for GrpcLink<'_, F> {
 
     async fn drain_stream(&mut self) -> Drained {
         match self.client.stream.as_mut() {
-            Some(stream) => stream.drain(self.service, self.sink).await,
+            Some(stream) => {
+                stream
+                    .drain(&self.service.calls, &mut CallerFrames(self.sink))
+                    .await
+            }
             None => Drained::Complete,
         }
     }

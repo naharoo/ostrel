@@ -2,27 +2,26 @@
 //! credits it granted on what this client sends. The caller's `Invoke` and the Responder's Session both forward
 //! this way, each writing the frames it turns the result into.
 
-pub(crate) use ostrel_core::call_conversation::Cause;
-use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, Credits, StreamItem};
-
-use crate::gateway::use_cases::{ReadStream, TellCredits};
+pub use crate::call_conversation::Cause;
+use crate::call_use_cases::{ReadStream, TellCredits};
+use crate::stream_reader::{ChannelReader, CreditForwarder, Credits, StreamItem};
 
 /// What one pass over a stream found, to be written to the client in this order: the entries, then the credits.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Passed {
+pub struct Passed {
     /// The entries the other client wrote since the last pass, in `seq` order, the end marker last.
-    pub(crate) entries: Vec<StreamItem>,
+    pub entries: Vec<StreamItem>,
     /// What the grant grew by since the client was told.
-    pub(crate) credits: Option<Credits>,
+    pub credits: Option<Credits>,
     /// Whether the pass could not read to the end of what the channel holds: a read failed, or the channel holds a
     /// gap. Entries after that point were not forwarded.
-    pub(crate) incomplete: bool,
+    pub incomplete: bool,
 }
 
 /// The reading of the channel a client receives on and the credits of the channel it sends on, kept between
 /// passes.
 #[derive(Clone)]
-pub(crate) struct StreamForward {
+pub struct StreamForward {
     /// Reads until the end marker was found or the channel was found with a gap.
     reader: Option<ChannelReader>,
     /// Whether the channel was found with a gap, so that what follows it is never forwarded.
@@ -33,7 +32,7 @@ pub(crate) struct StreamForward {
 }
 
 impl StreamForward {
-    pub(crate) fn new(reader: Option<ChannelReader>, told: Option<CreditForwarder>) -> Self {
+    pub fn new(reader: Option<ChannelReader>, told: Option<CreditForwarder>) -> Self {
         Self {
             reader,
             broken: false,
@@ -44,14 +43,14 @@ impl StreamForward {
 
     /// Whether the channels are read again at the poll: the other client may still write, or this client waits
     /// for credit.
-    pub(crate) fn polls(&self) -> bool {
+    pub fn polls(&self) -> bool {
         self.reader.is_some() || self.blocked
     }
 
     /// Reads what the other client wrote, batch after batch while a read filled its batch, and the grant: at a
     /// wake always, at a poll only while the client has used all it was told. A read the Backend failed is left
     /// to the next wake and the entries read before it are returned.
-    pub(crate) async fn pass(
+    pub async fn pass(
         mut self,
         read: ReadStream,
         tell: TellCredits,

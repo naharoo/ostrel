@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ostrel_core::responders::BackendError;
-use ostrel_core::stream_reader::{Batch, Forward, ReadFailed};
+use crate::responders::BackendError;
+use crate::stream_reader::{Batch, Forward, ReadFailed};
 use ostrel_proto::identifiers::CallId;
 
 use super::*;

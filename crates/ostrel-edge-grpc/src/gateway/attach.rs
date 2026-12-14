@@ -19,7 +19,6 @@ use crate::gateway::accepted_call::{
     self, BranchFrameSink, BranchFrames, Client, Given, Open, ProgressFrames, Request,
 };
 use crate::gateway::authentication::AuthenticatedCaller;
-use crate::gateway::caller_stream::Takes;
 use crate::gateway::frame_stream::{
     ClientFrames, FrameSink, FrameStream, frame_channel, next_frame,
 };
@@ -27,6 +26,7 @@ use crate::gateway::frames::{attached, final_outcome, finished_frame};
 use crate::gateway::status::{
     ProtocolViolation, parse_call_id, parse_cancel_reason, parse_expected_op,
 };
+use ostrel_core::caller_stream::Takes;
 
 /// Serves one `Attach` of a caller the node authenticated: it reads the attach header and waits on the call
 /// it names for the party, with a deadline of the attachment's own. Only a frame the protocol does not allow
