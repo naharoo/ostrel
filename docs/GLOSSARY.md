@@ -91,6 +91,7 @@ Rules:
 | **Declared error** | An application error message type listed in an op's `errors` option. |
 | **Undeclared error** | An application error a responder returns whose type the op does not declare; it ends the attempt `RESPONDER_FAILED/UNDECLARED_ERROR`. |
 | **Breaking change** | A difference from one revision of a contract to the next that a breaking-change rule (`FIELD_DELETED`, `RPC_TYPES_CHANGED`, …) forbids within a major version; reported with its rule code and element path. |
+| **Structural diff** | Every message, field, enum, enum value, service, op and option that one revision of a contract has and another has not, or has differently, as the Admin API lists them beside the breaking changes. |
 | **Reachable type** | A message or enum reached from an op's request, response or declared errors, directly or through fields; only reachable types are compared for breaking changes. |
 | **Element path** | Where in a contract something is, written with descriptor element names: `acme.orders.v1.Order.id`, `acme.orders.v1.State.STATE_OPEN`, `acme.orders.v1.Orders/Create`, `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`. |
 | **Contract pipeline** | The steps a contract check or push runs in order (parse and link, ownership, naming, options, semantic rules, CEL, caps, servability, breaking-change check, then the write for a push), stopping at the first that fails. |
