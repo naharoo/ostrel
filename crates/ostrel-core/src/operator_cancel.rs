@@ -106,12 +106,15 @@ impl<'a> OperatorCancels<'a> {
                 limit: PAGE_SIZE,
             };
             let listed = self.backend.calls(filter.clone(), page).await?;
-            for call in listed.items.iter().filter(|call| call.admitted_at <= began) {
+            let mut calls = listed.items.iter().filter(|call| call.admitted_at <= began);
+            while let Some(call) = calls.next() {
                 match self.cancel(call.call_id, by, reason).await? {
                     CancelResult::Stopping { moved, .. } | CancelResult::Finished { moved, .. }
                         if moved.made == Made::New =>
                     {
-                        progress.fetch_add(1, Ordering::SeqCst);
+                        if progress.fetch_add(1, Ordering::SeqCst) + 1 == BULK_CANCEL_CAP {
+                            return Ok(calls.next().is_some() || listed.next.is_some());
+                        }
                     }
                     CancelResult::Stopping { .. }
                     | CancelResult::Finished { .. }
