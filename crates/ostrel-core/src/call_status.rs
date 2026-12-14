@@ -120,7 +120,9 @@ fn refused_status(call_id: CallId, refused: &CallRefused) -> Result<CallStatus, 
             outcome: Some(refused.outcome()),
             ..CallStatus::default()
         }),
-        CallRefused::NotFound { .. } | CallRefused::Deadline { .. } => {
+        CallRefused::NotFound { .. }
+        | CallRefused::NotAttachable { .. }
+        | CallRefused::Deadline { .. } => {
             Err(CallStatusRefused::Rejected(Box::new(refused.outcome())))
         }
         CallRefused::OtherOp { .. }

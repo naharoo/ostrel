@@ -42,6 +42,20 @@ fn a_call_no_party_may_have_is_refused_with_the_outcome_of_an_unknown_call() {
 }
 
 #[test]
+fn the_status_of_a_call_that_streams_is_refused_with_the_outcome_of_a_pattern_that_cannot_be_attached() {
+    let call_id = CallId::generate();
+
+    let refused = call_status(call_id, Err(CallRefused::NotAttachable { call_id }), true)
+        .expect_err("a call that streams has no status");
+
+    assert_eq!(
+        refused,
+        CallStatusRefused::Rejected(Box::new(CallRefused::NotAttachable { call_id }.outcome()))
+    );
+    assert_eq!(refused_code(&refused), "PATTERN_UNSUPPORTED");
+}
+
+#[test]
 fn an_attachment_deadline_the_call_cannot_have_is_refused_as_an_invalid_argument() {
     let call_id = CallId::generate();
 
@@ -141,4 +155,11 @@ fn a_party_the_attach_rule_refuses_is_told_the_state_of_the_cancelled_call_alone
     assert!(status.cancel_requested);
     assert_eq!(status.op, "");
     assert_eq!(status.outcome, None);
+}
+
+fn refused_code(refused: &CallStatusRefused) -> &str {
+    match refused {
+        CallStatusRefused::Rejected(outcome) => &outcome.detail_code,
+        CallStatusRefused::Internal => "",
+    }
 }

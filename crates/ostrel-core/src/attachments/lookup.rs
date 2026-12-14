@@ -6,10 +6,11 @@ use std::time::Duration;
 use bytes::Bytes;
 use ostrel_backend::BackendError;
 use ostrel_backend::types::{BranchRecord, CallRecord, StoredResult};
+use ostrel_proto::detail_code::PATTERN_UNSUPPORTED;
 use ostrel_proto::identifiers::{Branch, CallId, OpId, OpIdError, Ts};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
-    BranchResult, Executed, Outcome, OutcomeCode, Progress, RejectReason,
+    BranchResult, ExchangePattern, Executed, Outcome, OutcomeCode, Progress, RejectReason,
 };
 
 pub use ostrel_backend::types::{CallState, TtlError};
@@ -142,6 +143,9 @@ pub enum CallRefused {
         executed: Executed,
         attempts: u32,
     },
+    /// The call is of an op that streams, which only the party that made it follows, on its own stream.
+    #[error("call {call_id} is of an op that streams, so no party attaches to it")]
+    NotAttachable { call_id: CallId },
     /// The timeout the party asked to wait is not one an attachment can have.
     #[error("the attachment to call {call_id} cannot have a deadline: {error}")]
     Deadline { call_id: CallId, error: TtlError },
@@ -185,6 +189,7 @@ impl CallRefused {
                 expected,
                 actual,
             } => other_op_outcome(*call_id, expected, actual),
+            Self::NotAttachable { call_id } => not_attachable_outcome(*call_id),
             Self::Deadline { error, .. } => {
                 rejected(RejectReason::InvalidArgument, error.to_string())
             }
@@ -204,6 +209,36 @@ impl CallRefused {
             | Self::BackendTimeOutOfRange { call_id } => internal(call_id.to_string()),
             Self::Backend(_) => internal(String::new()),
         }
+    }
+}
+
+/// What a party is told when the call it named streams: the attach rule has admitted it, so it may be told why.
+fn not_attachable_outcome(call_id: CallId) -> Outcome {
+    Outcome {
+        code: OutcomeCode::Rejected.into(),
+        executed: Executed::No.into(),
+        reject_reason: RejectReason::Unsupported.into(),
+        detail: "only a call of a request-response op can be attached to".to_owned(),
+        detail_code: PATTERN_UNSUPPORTED.to_owned(),
+        call_id: call_id.to_string(),
+        ..Outcome::default()
+    }
+}
+
+/// The call is of an op that does not stream, or the refusal that says it does.
+pub(super) fn ensure_attachable(call_id: CallId, record: &CallRecord) -> Result<(), CallRefused> {
+    let streams = ExchangePattern::try_from(record.init.exchange_pattern).is_ok_and(|pattern| {
+        matches!(
+            pattern,
+            ExchangePattern::RequestStream
+                | ExchangePattern::StreamRequest
+                | ExchangePattern::Channel
+        )
+    });
+    if streams {
+        Err(CallRefused::NotAttachable { call_id })
+    } else {
+        Ok(())
     }
 }
 
@@ -282,6 +317,10 @@ impl PartialEq for CallRefused {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::NotFound { call_id: ours }, Self::NotFound { call_id: theirs })
+            | (
+                Self::NotAttachable { call_id: ours },
+                Self::NotAttachable { call_id: theirs },
+            )
             | (Self::OpNotAnOpId { call_id: ours }, Self::OpNotAnOpId { call_id: theirs })
             | (
                 Self::NoPolicySnapshot { call_id: ours },
