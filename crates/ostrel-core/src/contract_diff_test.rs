@@ -18,6 +18,21 @@ message Extra { string note = 1; }
 service Orders { rpc Create(CreateOrder) returns (Order); }
 ";
 
+const TWO_OPS: &str = r"
+message CreateOrder { string sku = 1; }
+message Order { string id = 1; }
+service Orders {
+  rpc Create(CreateOrder) returns (Order);
+  rpc Cancel(CreateOrder) returns (Order);
+}
+";
+
+const ONE_OP: &str = r"
+message CreateOrder { string sku = 1; }
+message Order { string id = 1; }
+service Orders { rpc Create(CreateOrder) returns (Order); }
+";
+
 const GARBLED: &str = r#"
 message CreateOrder { string sku = 1; }
 message Order { string id = 1; }
@@ -82,6 +97,26 @@ async fn the_diff_runs_from_the_revision_it_is_against_to_the_revision_it_is_of(
                 ChangeKind::Removed
             ),
         ]
+    );
+}
+
+#[tokio::test]
+async fn an_op_a_revision_deletes_is_breaking_as_a_push_would_find_it_in_use() {
+    let (backend, latest) = held(&[TWO_OPS, ONE_OP]).await;
+
+    let diff = diff_revisions(&latest, &backend, &package(), number(2), number(1))
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        diff.breaking,
+        vec![BreakingEntry {
+            rule: "RPC_DELETED",
+            path: "acme.orders.v1.Orders/Cancel".to_owned(),
+            detail: "the op was removed while it has live registrations or non-terminal calls"
+                .to_owned(),
+        }]
     );
 }
 
