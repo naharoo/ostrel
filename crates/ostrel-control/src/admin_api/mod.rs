@@ -4,6 +4,7 @@ mod audit;
 mod audit_events;
 mod call_detail;
 mod calls;
+mod config;
 mod identity;
 mod ops;
 mod path;
