@@ -17,7 +17,7 @@ const REASON: &str = "the orders contract is being replaced";
 async fn sent(
     method: Method,
     path: &str,
-    token: &ostrel_auth::token_issuers::BearerToken,
+    token: &BearerToken,
     body: Option<String>,
     writes: AdminWrites,
 ) -> (StatusCode, String) {
