@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use ostrel_core::armed_waits::{HTTP_HOLD_LABEL, HTTP_KEEPALIVE_LABEL, instance_label};
+use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::wait::{GRACE, bounded};
 use ostrel_proto::ostrel::gateway::v1::{AttemptRef, session_server_frame};
 use ostrel_testkit::forms_contract::{Bookings, pb};
@@ -12,8 +13,8 @@ use prost::Message as _;
 use serde_json::json;
 
 use crate::http_support::{
-    HoldingResponder, JSON, Request, SERVED_OPS, SYNC_WAIT_NO_DELAY_REACHES, Web, at, booking_json,
-    client_token, cluster_of_forms_on, web_url_of,
+    HoldingResponder, HttpAnswer, JSON, Request, SERVED_OPS, SYNC_WAIT_NO_DELAY_REACHES, Web, at,
+    booking_json, client_token, cluster_of_forms_on, web_url_of,
 };
 use crate::support::{Test, on_a_manual_clock, with_tokens_out_of_reach_of_the_clock};
 
@@ -43,115 +44,127 @@ async fn attempts_of_the_calls(
     Ok(attempts)
 }
 
-/// The mutation that fails it: the drain cancels what it ends, so that the calls the Responder holds are
-/// cancelled when the node leaves and the results are read as `CANCELLED`; and the one that ends an answer
-/// without its reconnect, which leaves the streams cut at the exit of the node.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_draining_node_tells_every_event_follower_to_reconnect_and_loses_no_async_call() -> Test {
-    let web = Web::of_clients().waiting(SYNC_WAIT_NO_DELAY_REACHES);
-    let mut cluster = cluster_of_forms_on(
-        &web,
-        with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(2)),
-    )
-    .await?;
-    let mut responder = HoldingResponder::serving_on(&cluster, SURVIVING, &SERVED_OPS, 3).await?;
-    let draining = web_url_of(&cluster, DRAINING)?;
-    let surviving = web_url_of(&cluster, SURVIVING)?;
-    let token = client_token(&cluster).await?;
-    let hold = format!("{draining}/v1/ops/{}", Bookings::HOLD);
+/// What the clients of the draining node were answered.
+struct Answers {
+    waited_for: HttpAnswer,
+    streamed: HttpAnswer,
+    accepted: HttpAnswer,
+    long_poll: HttpAnswer,
+    events: HttpAnswer,
+    attempts: BTreeMap<String, AttemptRef>,
+}
 
+impl Answers {
+    fn call_of(&self, booking: &str) -> &str {
+        self.attempts
+            .get(booking)
+            .map_or("", |attempt| attempt.call_id.as_str())
+    }
+}
+
+/// Calls of the three kinds that wait on the node, held by a Responder of the other node, and the drain of the
+/// node once every one of them waits.
+async fn drain_while_every_kind_of_follower_waits(
+    cluster: &Cluster,
+    responder: &mut HoldingResponder,
+    token: &str,
+) -> Result<Answers, Box<dyn std::error::Error>> {
+    let draining = web_url_of(cluster, DRAINING)?;
+    let hold = format!("{draining}/v1/ops/{}", Bookings::HOLD);
     let waited_for = Request::post(&hold)
-        .bearer(&token)
+        .bearer(token)
         .body(JSON, booking_json(WAITED_FOR).into_bytes())
         .send();
     let streamed = Request::post(&hold)
-        .bearer(&token)
+        .bearer(token)
         .header("accept", "text/event-stream")
         .body(JSON, booking_json(STREAMED).into_bytes())
         .send();
     let followed = async {
         let accepted = Request::post(&hold)
-            .bearer(&token)
+            .bearer(token)
             .header("prefer", "respond-async")
             .body(JSON, booking_json(FOLLOWED).into_bytes())
             .send()
             .await?;
         let call = format!("{draining}/v1/calls/{}", accepted.call_id()?);
         let long_poll = Request::get(&call)
-            .bearer(&token)
+            .bearer(token)
             .header("prefer", "wait=60")
             .send();
         let events = Request::get(&format!("{call}/events"))
-            .bearer(&token)
+            .bearer(token)
             .header("accept", "text/event-stream")
             .send();
         let (long_poll, events) = tokio::try_join!(long_poll, events)?;
         Ok::<_, Box<dyn std::error::Error>>((accepted, long_poll, events))
     };
     let drain_once_every_follower_waits = async {
-        let attempts = attempts_of_the_calls(&mut responder).await?;
-        let call_of = |booking: &str| -> Result<String, Box<dyn std::error::Error>> {
-            Ok(attempts
+        let attempts = attempts_of_the_calls(responder).await?;
+        let waits = |label: &str, booking: &str| {
+            let call = attempts
                 .get(booking)
-                .ok_or("the Responder was not handed the booking")?
-                .call_id
-                .clone())
+                .map_or_else(String::new, |attempt| attempt.call_id.clone());
+            (instance_label(label, &call), call)
         };
-        cluster
-            .until_exactly_instances_asleep(
-                DRAINING,
-                &instance_label(HTTP_HOLD_LABEL, &call_of(WAITED_FOR)?),
-                1,
-            )
-            .await?;
-        cluster
-            .until_exactly_instances_asleep(
-                DRAINING,
-                &instance_label(HTTP_HOLD_LABEL, &call_of(FOLLOWED)?),
-                1,
-            )
-            .await?;
-        for booking in [FOLLOWED, STREAMED] {
+        for (label, booking) in [
+            (HTTP_HOLD_LABEL, WAITED_FOR),
+            (HTTP_HOLD_LABEL, FOLLOWED),
+            (HTTP_KEEPALIVE_LABEL, FOLLOWED),
+            (HTTP_KEEPALIVE_LABEL, STREAMED),
+        ] {
             cluster
-                .until_exactly_instances_asleep(
-                    DRAINING,
-                    &instance_label(HTTP_KEEPALIVE_LABEL, &call_of(booking)?),
-                    1,
-                )
+                .until_exactly_instances_asleep(DRAINING, &waits(label, booking).0, 1)
                 .await?;
         }
         cluster.node(DRAINING).terminate()?;
         Ok::<_, Box<dyn std::error::Error>>(attempts)
     };
 
-    let (waited_for, streamed, (accepted, long_poll, events), attempts) =
-        bounded("the answers of a draining node", GRACE * 3, async {
+    let (waited_for, streamed, (accepted, long_poll, events), attempts) = Box::pin(bounded(
+        "the answers of a draining node",
+        GRACE * 3,
+        async {
             tokio::try_join!(
                 waited_for,
                 streamed,
                 followed,
                 drain_once_every_follower_waits
             )
-        })
-        .await??;
+        },
+    ))
+    .await??;
+    Ok(Answers {
+        waited_for,
+        streamed,
+        accepted,
+        long_poll,
+        events,
+        attempts,
+    })
+}
 
-    let call_ids = attempts
-        .iter()
-        .map(|(booking, attempt)| (booking.as_str(), attempt.call_id.as_str()))
-        .collect::<BTreeMap<_, _>>();
-    let call_of = |booking: &str| call_ids.get(booking).copied().unwrap_or_default();
+fn assert_what_waited_was_answered(answers: &Answers) -> Test {
+    let Answers {
+        waited_for,
+        streamed,
+        accepted,
+        long_poll,
+        events,
+        ..
+    } = answers;
     assert_eq!(waited_for.status, 202, "{waited_for:?}");
     assert_eq!(
         waited_for.header("location"),
-        Some(format!("/v1/calls/{}", call_of(WAITED_FOR)).as_str())
+        Some(format!("/v1/calls/{}", answers.call_of(WAITED_FOR)).as_str())
     );
     assert_eq!(
         waited_for.json()?,
-        json!({"callId": call_of(WAITED_FOR)}),
+        json!({"callId": answers.call_of(WAITED_FOR)}),
         "a synchronous request the drain found waiting is answered as one that waited too long"
     );
     assert_eq!(accepted.status, 202, "{accepted:?}");
-    assert_eq!(accepted.call_id()?, call_of(FOLLOWED));
+    assert_eq!(accepted.call_id()?, answers.call_of(FOLLOWED));
     assert_eq!(long_poll.status, 200, "{long_poll:?}");
     assert_eq!(
         at(&long_poll.json()?, "/state"),
@@ -161,13 +174,13 @@ async fn a_draining_node_tells_every_event_follower_to_reconnect_and_loses_no_as
     for (name, answer, call_id) in [
         (
             "the event stream of an accepted call",
-            &events,
-            call_of(FOLLOWED),
+            events,
+            answers.call_of(FOLLOWED),
         ),
         (
             "the event stream of an invoke",
-            &streamed,
-            call_of(STREAMED),
+            streamed,
+            answers.call_of(STREAMED),
         ),
     ] {
         assert_eq!(answer.status, 200, "{name}: {answer:?}");
@@ -180,6 +193,27 @@ async fn a_draining_node_tells_every_event_follower_to_reconnect_and_loses_no_as
             "{name} ends with a reconnect: {body}"
         );
     }
+    Ok(())
+}
+
+/// The mutation that fails it: the drain cancels the calls it moves its followers off, so the Responder is told
+/// to stop; and the one that ends an answer without its reconnect, which leaves the stream without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draining_node_tells_every_event_follower_to_reconnect_and_loses_no_async_call() -> Test {
+    let web = Web::of_clients().waiting(SYNC_WAIT_NO_DELAY_REACHES);
+    let mut cluster = cluster_of_forms_on(
+        &web,
+        with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(2)),
+    )
+    .await?;
+    let mut responder = HoldingResponder::serving_on(&cluster, SURVIVING, &SERVED_OPS, 3).await?;
+    let surviving = web_url_of(&cluster, SURVIVING)?;
+    let token = client_token(&cluster).await?;
+
+    let answers =
+        drain_while_every_kind_of_follower_waits(&cluster, &mut responder, &token).await?;
+
+    assert_what_waited_was_answered(&answers)?;
     let drain_timeout = cluster.timing().drain_timeout;
     let exit = cluster
         .nodes
@@ -192,7 +226,6 @@ async fn a_draining_node_tells_every_event_follower_to_reconnect_and_loses_no_as
         Some(0),
         "the node finished its drain with the clock short of its timeout, and cut nothing"
     );
-
     let told_the_responder = responder.frames_so_far().await?;
     assert!(
         !told_the_responder
@@ -201,14 +234,17 @@ async fn a_draining_node_tells_every_event_follower_to_reconnect_and_loses_no_as
         "nothing was cancelled by the drain: {told_the_responder:?}"
     );
     for booking in [WAITED_FOR, FOLLOWED, STREAMED] {
-        let running = Request::get(&format!("{surviving}/v1/calls/{}", call_of(booking)))
-            .bearer(&token)
-            .send()
-            .await?;
+        let running = Request::get(&format!(
+            "{surviving}/v1/calls/{}",
+            answers.call_of(booking)
+        ))
+        .bearer(&token)
+        .send()
+        .await?;
         assert_eq!(running.status, 200, "{booking}: {running:?}");
         assert_eq!(at(&running.json()?, "/state"), "RUNNING", "{booking}");
     }
-    for (booking, attempt) in &attempts {
+    for (booking, attempt) in &answers.attempts {
         responder
             .confirm(
                 attempt,
@@ -221,10 +257,13 @@ async fn a_draining_node_tells_every_event_follower_to_reconnect_and_loses_no_as
         let finished = bounded(
             "the result of a call the drain left running",
             GRACE,
-            Request::get(&format!("{surviving}/v1/calls/{}", call_of(booking)))
-                .bearer(&token)
-                .header("prefer", "wait=60")
-                .send(),
+            Request::get(&format!(
+                "{surviving}/v1/calls/{}",
+                answers.call_of(booking)
+            ))
+            .bearer(&token)
+            .header("prefer", "wait=60")
+            .send(),
         )
         .await??;
         assert_eq!(finished.status, 200, "{booking}: {finished:?}");
