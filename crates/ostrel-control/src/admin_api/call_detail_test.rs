@@ -324,7 +324,8 @@ async fn a_call_is_read_by_its_id_with_its_branches_and_attempts() {
 }
 
 #[tokio::test]
-async fn nothing_a_caller_or_a_responder_wrote_leaves_a_call() {
+async fn no_token_payload_error_text_or_message_leaves_a_call_but_the_cancel_reason_the_idempotency_key_and_the_labels_do()
+ {
     let (app, _queries) = app(|| Ok(Some(record())));
 
     let (status, body) = get(app, &format!("/api/v1/calls/{CALL}")).await;
@@ -346,6 +347,15 @@ async fn nothing_a_caller_or_a_responder_wrote_leaves_a_call() {
     ] {
         assert!(!body.contains(planted), "the answer carries `{planted}`");
     }
+    let shown: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(shown["cancel"]["reason"], "customer asked");
+    assert_eq!(shown["cancel"]["by"], "olga");
+    assert_eq!(shown["idempotencyKey"], "order-77");
+    assert_eq!(shown["branches"][0]["attempts"][0]["labels"]["zone"], "a");
+    assert_eq!(
+        shown["branches"][0]["attempts"][0]["stopping"]["reason"],
+        "operator cancel"
+    );
 }
 
 #[tokio::test]

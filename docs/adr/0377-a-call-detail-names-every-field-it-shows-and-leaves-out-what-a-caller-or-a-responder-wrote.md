@@ -1,6 +1,6 @@
 # 0377. A call detail names every field it shows and leaves out what a caller or a Responder wrote
 
-- Status: Accepted
+- Status: Accepted. Amended by [0397](0397-a-call-detail-shows-the-cancel-reason-the-idempotency-key-and-the-labels.md)
 - Date: 2026-12-14
 
 ## Context
