@@ -1,13 +1,13 @@
 //! The difference between two revisions of a contract: the breaking changes from the older to the newer under
 //! the rules a push is checked by, and what differs structurally.
 //!
-//! A diff is of history, so no op is taken as in use: `RPC_DELETED` is a rule of a push against live traffic and
-//! never appears here.
+//! A diff is of history and knows no live traffic, so it answers the worst case: every op of the older revision
+//! is taken as in use, and an op the newer revision deletes is `RPC_DELETED`.
 
 use std::collections::BTreeSet;
 
 use ostrel_backend::{Backend, BackendError};
-use ostrel_proto::identifiers::ContractPackage;
+use ostrel_proto::identifiers::{ContractPackage, OpId};
 use ostrel_registry::breaking_changes::{BreakingChange, check_breaking_changes};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::structural_diff::{StructuralDiff, structural_diff};
@@ -39,7 +39,8 @@ impl From<&BreakingChange> for BreakingEntry {
 pub struct RevisionDiff {
     pub new: RevisionNumber,
     pub old: RevisionNumber,
-    /// The breaking changes from `old` to `new`, as a push of `new` over `old` would be refused for.
+    /// The breaking changes from `old` to `new`, as a push of `new` over `old` would be refused for if every op
+    /// of `old` were in use.
     pub breaking: Vec<BreakingEntry>,
     pub structural: StructuralDiff,
 }
@@ -74,10 +75,13 @@ pub async fn diff_revisions(
             .descriptors_of(revision)
             .map_err(|error| DiffError::Unreadable(error.to_string()))
     };
-    let breaking = match check_breaking_changes(&read(&older)?, &read(&newer)?, &BTreeSet::new()) {
-        Ok(_) => Vec::new(),
-        Err(changes) => changes.as_slice().iter().map(BreakingEntry::from).collect(),
-    };
+    let older_descriptors = read(&older)?;
+    let every_op_in_use: BTreeSet<OpId> = older_descriptors.ops().cloned().collect();
+    let breaking =
+        match check_breaking_changes(&older_descriptors, &read(&newer)?, &every_op_in_use) {
+            Ok(_) => Vec::new(),
+            Err(changes) => changes.as_slice().iter().map(BreakingEntry::from).collect(),
+        };
     Ok(Some(RevisionDiff {
         new,
         old,
