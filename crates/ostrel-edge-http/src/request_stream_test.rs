@@ -103,6 +103,16 @@ impl Connection {
         }
     }
 
+    async fn keepalive(&mut self) {
+        self.moved_past_the_item();
+        let chunk = tokio::time::timeout(FAILURE_BOUND, self.chunks.next())
+            .await
+            .expect("a keepalive arrives")
+            .expect("the body is open")
+            .expect("a chunk");
+        assert_eq!(chunk.as_ref(), b": ka\n\n");
+    }
+
     async fn ended(&mut self) {
         let next = tokio::time::timeout(FAILURE_BOUND, self.chunks.next())
             .await
@@ -143,6 +153,8 @@ struct Inner {
     violations: Vec<String>,
     cancels: Vec<String>,
     finish: bool,
+    /// The call ends as the node ends a stream it held through its drain.
+    finish_interrupted: bool,
     /// Every grant the Backend was asked for, failed or not.
     attempts: usize,
     /// What the first read of the call does besides answering.
@@ -195,6 +207,12 @@ impl Channel {
 
     fn finish_call(&self) {
         self.inner.lock().unwrap().finish = true;
+    }
+
+    fn finish_call_interrupted(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.finish = true;
+        inner.finish_interrupted = true;
     }
 
     fn fail_reads_from(&self, read: usize) {
@@ -374,10 +392,15 @@ impl Channel {
         calls.poll_branches = Arc::new(move |_, _| {
             let channel = channel.clone();
             Box::pin(async move {
-                let (finish, held, progress) = {
+                let (finish, held, progress, code) = {
                     let mut inner = channel.inner.lock().unwrap();
                     let first = std::mem::take(&mut inner.first_read);
-                    (inner.finish, first.held, first.reports_progress)
+                    let code = if inner.finish_interrupted {
+                        OutcomeCode::StreamInterrupted
+                    } else {
+                        OutcomeCode::Ok
+                    };
+                    (inner.finish, first.held, first.reports_progress, code)
                 };
                 if held {
                     channel
@@ -390,7 +413,7 @@ impl Channel {
                 Ok(Polled {
                     branches: Vec::new(),
                     waiting: if finish {
-                        Waiting::Answered(finished(OutcomeCode::Ok, b""))
+                        Waiting::Answered(finished(code, b""))
                     } else {
                         Waiting::Poll { after: LONG }
                     },
@@ -635,6 +658,42 @@ async fn items_the_node_could_not_read_before_the_call_ended_end_the_stream_inte
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_request_stream_the_draining_node_ended_interrupted_ends_with_that_final_and_no_reconnect()
+ {
+    let admitted = request_stream();
+    let channel = Channel::default();
+    channel.append(b"ab");
+    let rig = the_rig(&admitted, &channel, true);
+    let mut body = Connection::of(invoke(&rig).await, &channel);
+
+    assert_eq!(body.next().await.name, "accepted");
+    assert_eq!(body.next().await, item(1, 2));
+    rig.keepalive.asked(1).await;
+    rig.drain.start();
+    rig.keepalive.end(0);
+    rig.keepalive.asked(2).await;
+    body.keepalive().await;
+    channel.finish_call_interrupted();
+    rig.poll.end(rig.poll.durations().len() - 1);
+    assert_eq!(
+        body.next().await,
+        Frame {
+            id: None,
+            name: "final".to_owned(),
+            data: json!({"outcome": {
+                "code": "STREAM_INTERRUPTED", "executed": "YES", "detailCode": "", "attempts": 1
+            }}),
+        }
+    );
+    body.ended().await;
+    assert_eq!(
+        channel.inner.lock().unwrap().cancels,
+        Vec::<String>::new(),
+        "the node ended the call, so nobody cancelled it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_client_that_drops_the_body_has_its_request_stream_cancelled_as_detached() {
     let admitted = request_stream();
     let channel = Channel::default();
@@ -705,6 +764,37 @@ async fn a_body_dropped_before_accepted_was_written_has_its_request_stream_cance
     assert_eq!(
         channel.inner.lock().unwrap().cancels,
         vec![departure_of(admitted.call_id)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_dropped_before_accepted_was_written_while_the_node_drains_is_not_the_departure_of_its_caller()
+ {
+    let admitted = request_stream();
+    let channel = Channel::default();
+    let (ended, conversation_over) = tokio::sync::oneshot::channel::<()>();
+    let held_by_the_conversation = Arc::new(ended);
+    let mut calls = channel.calls();
+    let cancel = Arc::clone(&calls.cancel_unruled);
+    calls.cancel_unruled = Arc::new(move |call_id, client, reason| {
+        let _held = &held_by_the_conversation;
+        cancel(call_id, client, reason)
+    });
+    let node = Node::default().programmed(Ok((calling_client(), admitted.clone())));
+    let rig = rig(&node, calls, reading(telling(false)));
+    rig.drain.start();
+
+    drop(invoke(&rig).await);
+    drop(rig.router);
+
+    tokio::time::timeout(FAILURE_BOUND, conversation_over)
+        .await
+        .expect("the conversation ends")
+        .expect_err("nothing is sent through the guard");
+    assert_eq!(
+        channel.inner.lock().unwrap().cancels,
+        Vec::<String>::new(),
+        "the drain, not the caller, ended the stream"
     );
 }
 
