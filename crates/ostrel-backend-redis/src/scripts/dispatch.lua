@@ -48,7 +48,11 @@ if mode == 'broadcast' then
   end
   redis.call('HSET', call.key, 'branches', cjson.encode(names), 'collect', collect,
     branch_field(UNICAST, 'state'), 'COMPLETED')
+  local head_retries = redis.call('HGET', call.key, branch_field(UNICAST, 'retry_log'))
   for index, name in ipairs(names) do
+    if index == 1 and head_retries then
+      redis.call('HSET', call.key, branch_field(name, 'retry_log'), head_retries)
+    end
     local view = {id = call_id, key = call.key, op = call.op, branch = name, dispatched = true,
       current_attempt = attempt, begun = 0}
     redis.call('HSET', call.key, branch_field(name, 'retries'), string.format('%d', attempt - 1), branch_field(name, 'redeliveries'), '0')
