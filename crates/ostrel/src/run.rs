@@ -138,7 +138,7 @@ async fn contracted(
     let token = EnvironmentToken::new(&io.secrets)
         .value()
         .ok_or(ContractRefused::NoToken)?;
-    let client = ControlClient::new(&url, token)?;
+    let client = ControlClient::connect(&url, token, cli.insecure_http)?;
     contract::through_control(&client, endpoint, &contract.package, &descriptor_set, mode)
         .await
         .map(ContractAcceptance::into_answer)

@@ -132,6 +132,7 @@ async fn an_answer_that_is_not_json_is_refused_with_its_status_and_text() {
         status: 502,
         content_type: "text/plain",
         body: "bad gateway".to_owned(),
+        location: None,
     }])
     .await;
     let client = ControlClient::new(&control.url, token("t")).expect("a client");
@@ -183,7 +184,7 @@ fn an_https_server_is_accepted() {
 
 #[test]
 fn a_client_never_prints_its_token() {
-    let client = ControlClient::new("http://h", token("super-secret")).expect("a client");
+    let client = ControlClient::new("https://h", token("super-secret")).expect("a client");
 
     assert!(!format!("{client:?}").contains("super-secret"));
 }
@@ -195,6 +196,7 @@ async fn the_text_of_an_answer_that_is_not_json_reaches_the_error_escaped_and_bo
         status: 502,
         content_type: "text/html",
         body: hostile,
+        location: None,
     }])
     .await;
     let client = ControlClient::new(&control.url, token("t")).expect("a client");
@@ -211,4 +213,74 @@ async fn the_text_of_an_answer_that_is_not_json_reaches_the_error_escaped_and_bo
             terminal::BODY_LIMIT
         )
     );
+}
+
+#[test]
+fn a_server_on_plain_http_to_another_machine_is_refused_naming_the_flag() {
+    for server in [
+        "http://ostrel.prod:7790",
+        "http://10.0.0.5",
+        "http://localhost.evil.example",
+        "http://127.0.0.1.evil.example",
+        "http://[::ffff:127.0.0.1]:1",
+    ] {
+        let refused = ControlClient::new(server, token("t")).expect_err("insecure");
+
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "the server `{server}` is not https and not on this machine: refusing to send the token over a connection others can read; give --insecure-http to allow it"
+            ),
+            "{server}"
+        );
+    }
+}
+
+#[test]
+fn https_and_this_machine_are_accepted_without_the_flag() {
+    for server in [
+        "https://ostrel.prod:7790",
+        "http://localhost:7790",
+        "http://127.0.0.1:1",
+        "http://127.0.0.2",
+        "http://[::1]:7790",
+    ] {
+        assert!(ControlClient::new(server, token("t")).is_ok(), "{server}");
+    }
+}
+
+#[test]
+fn the_flag_allows_plain_http_to_another_machine_and_nothing_else() {
+    assert!(ControlClient::connect("http://ostrel.prod:7790", token("t"), true).is_ok());
+    assert_eq!(
+        ControlClient::connect("ftp://ostrel.prod", token("t"), true)
+            .expect_err("not http")
+            .to_string(),
+        "the server `ftp://ostrel.prod` is not an http or https URL"
+    );
+}
+
+#[tokio::test]
+async fn a_redirect_is_an_error_naming_the_host_and_the_token_goes_nowhere_else() {
+    let elsewhere = ScriptedControl::start(vec![Answer::json(200, "{}")]).await;
+    let control = ScriptedControl::start(vec![Answer::redirect(
+        307,
+        &format!("{}/api/v1/me", elsewhere.url),
+    )])
+    .await;
+    let client = ControlClient::new(&control.url, token("never-sent-on")).expect("a client");
+
+    let refused = sent(&client, Method::Get, "/api/v1/me", &[], None)
+        .await
+        .expect_err("a redirect");
+
+    let host = elsewhere.url.trim_start_matches("http://");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the control plane answered 307 and redirects to `{host}`: a redirect is not followed, so the token goes nowhere else"
+        )
+    );
+    assert_eq!(control.seen().len(), 1);
+    assert_eq!(elsewhere.seen(), Vec::new());
 }

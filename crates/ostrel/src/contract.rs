@@ -90,8 +90,14 @@ pub enum ContractRefused {
 impl From<ClientError> for ContractRefused {
     fn from(error: ClientError) -> Self {
         match error {
-            ClientError::NotJson { status, body } => Self::Unexpected { status, body },
-            unreached @ (ClientError::BadServer { .. } | ClientError::Unreachable { .. }) => {
+            ClientError::NotJson { status, body } => Self::Unexpected {
+                status,
+                body: terminal::bounded(&body),
+            },
+            unreached @ (ClientError::BadServer { .. }
+            | ClientError::Insecure { .. }
+            | ClientError::Redirected { .. }
+            | ClientError::Unreachable { .. }) => {
                 Self::Client(unreached)
             }
         }

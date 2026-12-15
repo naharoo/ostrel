@@ -82,7 +82,7 @@ async fn answer(
         CtlCommand::Logout => return logout(&server, io),
         CtlCommand::Login => {
             return Ok(Answered {
-                out: login(&server, io, clock, sleeper).await?,
+                out: login(&server, cli.insecure_http, io, clock, sleeper).await?,
                 note: None,
             });
         }
@@ -96,13 +96,13 @@ async fn answer(
         | CtlCommand::Dedup { .. }
         | CtlCommand::Audit { .. } => {}
     }
-    refresh_if_expired(&server, io, clock).await?;
+    refresh_if_expired(&server, cli.insecure_http, io, clock).await?;
     let planned = plan(&args.command, clock.wall_now().unix_micros())?;
     let now_unix = clock.wall_now().unix_micros().div_euclid(MICROS_PER_SECOND);
     let found = TokenChain::new(&io.secrets, &server, now_unix)
         .found()?
         .ok_or(CtlError::NoToken)?;
-    let client = ControlClient::new(&server, found.token)?;
+    let client = ControlClient::connect(&server, found.token, cli.insecure_http)?;
     let api = Api::new(&client);
     let mut note = None;
     let mut value = match &planned.fetch {

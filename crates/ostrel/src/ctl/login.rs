@@ -4,10 +4,10 @@
 use std::time::Duration;
 
 use ostrel_backend::Clock;
-use reqwest::Url;
 use serde_json::Value;
 
 use super::error::CtlError;
+use crate::control_client::{is_secure, redirect_host};
 use crate::credentials::{Credential, CredentialError, CredentialStore, RefreshToken};
 use crate::io::Io;
 use crate::terminal;
@@ -22,6 +22,7 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
 const SLOWER_BY: Duration = Duration::from_secs(5);
 const SHORTEST_INTERVAL: Duration = Duration::from_secs(1);
 const REQUEST_LIMIT: Duration = Duration::from_secs(30);
+const ANSWER_LIMIT: usize = 1 << 20;
 const MICROS_PER_SECOND: i64 = 1_000_000;
 
 /// What a login waits with between two polls: the runtime's timer, and a recorder in tests.
@@ -60,12 +61,23 @@ impl std::fmt::Debug for DeviceCode {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LoginError {
     #[error(
-        "the endpoint `{}` is not https and not on this machine: refusing to log in over a connection others can read",
+        "the endpoint `{}` is not https and not on this machine: refusing to log in over a connection others can read; give --insecure-http to allow it",
         terminal::safe(url)
     )]
     Insecure { url: String },
     #[error("the issuer at `{}` cannot be reached", terminal::safe(url))]
     Unreachable { url: String },
+    #[error(
+        "the issuer at `{}` redirects to `{}`: a redirect is not followed, so nothing is sent there",
+        terminal::safe(url),
+        terminal::safe(host)
+    )]
+    Redirected { url: String, host: String },
+    #[error(
+        "the issuer at `{}` answered more than {ANSWER_LIMIT} bytes",
+        terminal::safe(url)
+    )]
+    TooLarge { url: String },
     #[error("the issuer at `{}` answered {status} without JSON", terminal::safe(url))]
     NotJson { url: String, status: u16 },
     #[error(
@@ -106,27 +118,8 @@ fn reason(error: &str, description: Option<&str>) -> String {
     )
 }
 
-/// Whether a login may send its secrets to `url`: it is https, or it is this machine.
-pub(crate) fn is_secure(url: &str) -> bool {
-    let Ok(parsed) = Url::parse(url) else {
-        return false;
-    };
-    match parsed.scheme() {
-        "https" => true,
-        "http" => parsed.host_str().is_some_and(|host| {
-            host == "localhost"
-                || host
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|address| address.is_loopback())
-        }),
-        _ => false,
-    }
-}
-
-fn secure(url: &str) -> Result<(), LoginError> {
-    if is_secure(url) {
+fn secure(url: &str, allow_plain_http: bool) -> Result<(), LoginError> {
+    if allow_plain_http || is_secure(url) {
         Ok(())
     } else {
         Err(LoginError::Insecure {
@@ -163,6 +156,7 @@ fn seconds(document: &Value, answer: &'static str, field: &'static str) -> Resul
 
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(REQUEST_LIMIT)
         .build()
         .unwrap_or_default()
@@ -178,9 +172,25 @@ async fn read(pending: reqwest::RequestBuilder, url: &str) -> Result<Document, L
     let unreachable = |_cause: reqwest::Error| LoginError::Unreachable {
         url: url.to_owned(),
     };
-    let answered = pending.send().await.map_err(unreachable)?;
+    let mut answered = pending.send().await.map_err(unreachable)?;
     let status = answered.status().as_u16();
-    let bytes = answered.bytes().await.map_err(unreachable)?;
+    if answered.status().is_redirection()
+        && let Some(host) = redirect_host(url, answered.headers())
+    {
+        return Err(LoginError::Redirected {
+            url: url.to_owned(),
+            host,
+        });
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = answered.chunk().await.map_err(unreachable)? {
+        if bytes.len() + chunk.len() > ANSWER_LIMIT {
+            return Err(LoginError::TooLarge {
+                url: url.to_owned(),
+            });
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     serde_json::from_slice(&bytes)
         .map(|body| Document { status, body })
         .map_err(|_not_json| LoginError::NotJson {
@@ -189,7 +199,12 @@ async fn read(pending: reqwest::RequestBuilder, url: &str) -> Result<Document, L
         })
 }
 
-async fn discover(http: &reqwest::Client, server: &str) -> Result<Provider, CtlError> {
+async fn discover(
+    http: &reqwest::Client,
+    server: &str,
+    allow_plain_http: bool,
+) -> Result<Provider, CtlError> {
+    secure(server, allow_plain_http)?;
     let login_url = format!("{}/api/v1/login", server.trim_end_matches('/'));
     let login = read(http.get(&login_url), &login_url).await?;
     if login.status >= 400 {
@@ -197,7 +212,7 @@ async fn discover(http: &reqwest::Client, server: &str) -> Result<Provider, CtlE
     }
     let issuer = text(&login.body, "login discovery", "issuer")?;
     let client_id = text(&login.body, "login discovery", "clientId")?;
-    secure(&issuer)?;
+    secure(&issuer, allow_plain_http)?;
     let configuration_url = format!(
         "{}/.well-known/openid-configuration",
         issuer.trim_end_matches('/')
@@ -334,6 +349,7 @@ fn now_unix(clock: &dyn Clock) -> i64 {
 /// Logs in to `server`; the text for the output stream is what it answers.
 pub(crate) async fn login(
     server: &str,
+    allow_plain_http: bool,
     io: &mut Io<'_>,
     clock: &dyn Clock,
     sleeper: &dyn Sleeper,
@@ -341,7 +357,7 @@ pub(crate) async fn login(
     let store = CredentialStore::in_environment(io.secrets.env_var)?;
     store.find(server)?;
     let http = client();
-    let provider = discover(&http, server).await?;
+    let provider = discover(&http, server, allow_plain_http).await?;
     let device_endpoint =
         provider
             .device_endpoint
@@ -356,8 +372,8 @@ pub(crate) async fn login(
             .ok_or_else(|| LoginError::NoTokenEndpoint {
                 issuer: provider.issuer.clone(),
             })?;
-    secure(device_endpoint)?;
-    secure(token_endpoint)?;
+    secure(device_endpoint, allow_plain_http)?;
+    secure(token_endpoint, allow_plain_http)?;
     let device = authorize_device(&http, device_endpoint, &provider.client_id).await?;
     announce(io, &device);
     let issued =
@@ -384,6 +400,7 @@ fn announce(io: &mut Io<'_>, device: &DeviceAuthorization) {
 /// environment gives the token. A login that cannot be refreshed is left as it is.
 pub(crate) async fn refresh_if_expired(
     server: &str,
+    allow_plain_http: bool,
     io: &Io<'_>,
     clock: &dyn Clock,
 ) -> Result<(), CtlError> {
@@ -403,7 +420,7 @@ pub(crate) async fn refresh_if_expired(
         return Ok(());
     };
     let http = client();
-    let provider = discover(&http, server).await?;
+    let provider = discover(&http, server, allow_plain_http).await?;
     let token_endpoint =
         provider
             .token_endpoint
@@ -411,7 +428,7 @@ pub(crate) async fn refresh_if_expired(
             .ok_or_else(|| LoginError::NoTokenEndpoint {
                 issuer: provider.issuer.clone(),
             })?;
-    secure(token_endpoint)?;
+    secure(token_endpoint, allow_plain_http)?;
     let form = [
         ("grant_type", REFRESH_GRANT),
         ("refresh_token", refresh.secret()),

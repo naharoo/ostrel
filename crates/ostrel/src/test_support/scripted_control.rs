@@ -13,6 +13,7 @@ pub(crate) struct Answer {
     pub status: u16,
     pub content_type: &'static str,
     pub body: String,
+    pub location: Option<String>,
 }
 
 impl Answer {
@@ -21,6 +22,15 @@ impl Answer {
             status,
             content_type: "application/json",
             body: body.to_owned(),
+            location: None,
+        }
+    }
+
+    /// An answer that sends the client on to `location`.
+    pub(crate) fn redirect(status: u16, location: &str) -> Self {
+        Self {
+            location: Some(location.to_owned()),
+            ..Self::json(status, "{}")
         }
     }
 
@@ -29,6 +39,7 @@ impl Answer {
             status,
             content_type: "application/problem+json",
             body: body.to_owned(),
+            location: None,
         }
     }
 }
@@ -113,12 +124,20 @@ async fn record(
         body: String::from_utf8_lossy(&body).into_owned(),
     });
     match script.answers.pop() {
-        Some(answer) => (
-            StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            [(header::CONTENT_TYPE, answer.content_type)],
-            answer.body,
-        )
-            .into_response(),
+        Some(answer) => {
+            let mut response = (
+                StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                [(header::CONTENT_TYPE, answer.content_type)],
+                answer.body,
+            )
+                .into_response();
+            if let Some(location) = answer.location
+                && let Ok(value) = header::HeaderValue::from_str(&location)
+            {
+                response.headers_mut().insert(header::LOCATION, value);
+            }
+            response
+        }
         None => (
             StatusCode::from_u16(599).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             "unscripted",

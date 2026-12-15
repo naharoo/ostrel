@@ -527,7 +527,7 @@ async fn an_issuer_that_is_not_https_and_not_this_machine_is_refused_before_it_i
     assert_eq!(ran.exit, Exit::Failed);
     assert_eq!(
         ran.err,
-        "the endpoint `http://login.acme.com` is not https and not on this machine: refusing to log in over a connection others can read\n"
+        "the endpoint `http://login.acme.com` is not https and not on this machine: refusing to log in over a connection others can read; give --insecure-http to allow it\n"
     );
 }
 
@@ -551,7 +551,7 @@ async fn an_endpoint_the_discovery_names_must_be_secure_too() {
 
     assert_eq!(
         ran.err,
-        "the endpoint `http://idp.example/device` is not https and not on this machine: refusing to log in over a connection others can read\n"
+        "the endpoint `http://idp.example/device` is not https and not on this machine: refusing to log in over a connection others can read; give --insecure-http to allow it\n"
     );
     assert_eq!(issuer.seen().len(), 1);
 }
@@ -636,6 +636,7 @@ async fn an_answer_that_is_not_json_is_refused_without_quoting_it() {
         status: 200,
         content_type: "text/html",
         body: format!("<html>{ACCESS}</html>"),
+        location: None,
     }])
     .await;
     let control = control_naming(&issuer.url).await;
@@ -1076,5 +1077,97 @@ async fn what_the_issuer_says_in_a_refusal_never_carries_a_control_character() {
             .ends_with("the issuer refused the login: odd\\x1b[2J\\x9b\n"),
         "{}",
         ran.err
+    );
+}
+
+#[tokio::test]
+async fn a_token_endpoint_that_is_plain_http_to_another_machine_is_refused_before_the_device_is_asked() {
+    let issuer = ScriptedControl::start_with(|url| {
+        vec![Answer::json(
+            200,
+            &format!("{{\"device_authorization_endpoint\":\"{url}/device\",\"token_endpoint\":\"http://idp.example/token\"}}"),
+        )]
+    })
+    .await;
+    let control = control_naming(&issuer.url).await;
+    let home = tempfile::tempdir().unwrap();
+
+    let ran = ctl(
+        &["--server", &control.url, "ctl", "login"],
+        &environment(home.path(), None),
+    )
+    .await;
+
+    assert_eq!(ran.exit, Exit::Failed);
+    assert_eq!(
+        ran.err,
+        "the endpoint `http://idp.example/token` is not https and not on this machine: refusing to log in over a connection others can read; give --insecure-http to allow it\n"
+    );
+    assert_eq!(issuer.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn a_control_plane_that_is_plain_http_to_another_machine_is_refused_before_any_request() {
+    let home = tempfile::tempdir().unwrap();
+
+    let ran = ctl(
+        &["--server", "http://ostrel.prod:7790", "ctl", "login"],
+        &environment(home.path(), None),
+    )
+    .await;
+
+    assert_eq!(ran.exit, Exit::Failed);
+    assert_eq!(
+        ran.err,
+        "the endpoint `http://ostrel.prod:7790` is not https and not on this machine: refusing to log in over a connection others can read; give --insecure-http to allow it\n"
+    );
+}
+
+#[tokio::test]
+async fn an_issuer_that_redirects_is_an_error_naming_the_host_and_nothing_is_sent_there() {
+    let elsewhere = ScriptedControl::start(vec![Answer::json(200, "{}")]).await;
+    let issuer = ScriptedControl::start(vec![Answer::redirect(
+        302,
+        &format!("{}/x", elsewhere.url),
+    )])
+    .await;
+    let control = control_naming(&issuer.url).await;
+    let home = tempfile::tempdir().unwrap();
+
+    let ran = ctl(
+        &["--server", &control.url, "ctl", "login"],
+        &environment(home.path(), None),
+    )
+    .await;
+
+    let host = elsewhere.url.trim_start_matches("http://");
+    assert_eq!(ran.exit, Exit::Failed);
+    assert_eq!(
+        ran.err,
+        format!(
+            "the issuer at `{}/.well-known/openid-configuration` redirects to `{host}`: a redirect is not followed, so nothing is sent there\n",
+            issuer.url
+        )
+    );
+    assert_eq!(elsewhere.seen(), Vec::new());
+}
+
+#[tokio::test]
+async fn an_answer_of_the_token_endpoint_larger_than_the_limit_is_refused() {
+    let rig = rig(vec![
+        Answer::json(200, &device(Some(5), 600)),
+        Answer::json(200, &format!("{{\"pad\":\"{}\"}}", "x".repeat(1 << 20))),
+    ])
+    .await;
+
+    let ran = rig.login().await;
+
+    assert_eq!(ran.exit, Exit::Failed);
+    assert_eq!(
+        ran.err,
+        format!(
+            "To log in, open https://idp.example/activate and enter the code WDJB-MJHT\nthe issuer at `{}/token` answered more than 1048576 bytes\n",
+            rig.issuer.url
+        )
     );
 }

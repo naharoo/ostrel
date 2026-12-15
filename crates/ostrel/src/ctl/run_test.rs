@@ -1411,3 +1411,19 @@ tokenSource  environment
         assert!(shown.contains("alice"));
     }
 }
+
+#[tokio::test]
+async fn a_server_on_plain_http_to_another_machine_is_refused_before_any_request() {
+    let ran = ctl(
+        &["--server", "http://ostrel.prod:7790", "ctl", "nodes", "list"],
+        &environment(None),
+    )
+    .await;
+
+    assert_eq!(ran.exit, Exit::Failed);
+    assert_eq!(ran.out, "");
+    assert_eq!(
+        ran.err,
+        "the server `http://ostrel.prod:7790` is not https and not on this machine: refusing to send the token over a connection others can read; give --insecure-http to allow it\n"
+    );
+}

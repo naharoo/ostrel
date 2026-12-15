@@ -22,6 +22,9 @@ pub struct Cli {
     /// The base URL of the cluster's control port; `OSTREL_CONTROL_URL` when the flag is absent.
     #[arg(long, global = true)]
     pub server: Option<String>,
+    /// Allow a bearer token or login secret to go over plain `http://` to a host that is not this machine.
+    #[arg(long, global = true)]
+    pub insecure_http: bool,
     #[command(subcommand)]
     pub command: Command,
 }
