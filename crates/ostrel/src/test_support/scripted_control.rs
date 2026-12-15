@@ -88,7 +88,9 @@ impl ScriptedControl {
 
     /// Starts a port that answers by the path asked, whatever the order of the requests; the routes are
     /// made once the port's own URL is known.
-    pub(crate) async fn start_by_path(routes: impl FnOnce(&str) -> Vec<(&'static str, Answer)>) -> Self {
+    pub(crate) async fn start_by_path(
+        routes: impl FnOnce(&str) -> Vec<(&'static str, Answer)>,
+    ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a port is bound");

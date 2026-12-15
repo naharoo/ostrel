@@ -19,7 +19,9 @@ const FILE_LIMIT: u64 = 1 << 20;
 /// and nothing is seen to be exposed, so the file is only as private as the account's own directory.
 #[cfg(unix)]
 mod private {
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+    use std::os::unix::fs::{
+        DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+    };
     use std::path::Path;
 
     pub(super) fn create_directory(directory: &Path) -> std::io::Result<()> {
@@ -363,7 +365,10 @@ impl CredentialStore {
         let directory = self.directory();
         private::create_directory(directory).map_err(|cause| self.io("written", cause))?;
         self.check_directory()?;
-        let staged = directory.join(format!(".credentials.{}.tmp", uuid::Uuid::new_v4().simple()));
+        let staged = directory.join(format!(
+            ".credentials.{}.tmp",
+            uuid::Uuid::new_v4().simple()
+        ));
         let written = private::create_file(&staged).and_then(|mut file| {
             serde_json::to_writer(&mut file, document).map_err(std::io::Error::from)?;
             file.flush()?;

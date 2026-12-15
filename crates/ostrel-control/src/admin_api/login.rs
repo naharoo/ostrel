@@ -27,14 +27,14 @@ pub struct LoginDiscovery {
 pub fn login_route(discovery: Option<LoginDiscovery>) -> Router {
     Router::new()
         .route(
-        LOGIN_PATH,
-        get(move || {
-            let answer = match &discovery {
-                Some(discovery) => Json(discovery).into_response(),
-                None => no_login(),
-            };
-            std::future::ready(answer)
-        }),
+            LOGIN_PATH,
+            get(move || {
+                let answer = match &discovery {
+                    Some(discovery) => Json(discovery).into_response(),
+                    None => no_login(),
+                };
+                std::future::ready(answer)
+            }),
         )
         .method_not_allowed_fallback(method_not_allowed)
 }

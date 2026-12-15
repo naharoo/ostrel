@@ -610,8 +610,9 @@ async fn a_device_authorization_the_issuer_refuses_is_refused_with_its_reason() 
 
     assert_eq!(ran.exit, Exit::Failed);
     assert!(
-        ran.err
-            .ends_with("the issuer refused the device authorization: invalid_client (unknown client)\n"),
+        ran.err.ends_with(
+            "the issuer refused the device authorization: invalid_client (unknown client)\n"
+        ),
         "{}",
         ran.err
     );
@@ -1094,10 +1095,7 @@ mod refresh {
         let ran = whoami(&rig, Some("env-token")).await;
 
         assert_eq!(ran.exit, Exit::Ok, "{}", ran.err);
-        assert_eq!(
-            ran.out,
-            WHOAMI_FROM_CACHE.replace("cache", "environment")
-        );
+        assert_eq!(ran.out, WHOAMI_FROM_CACHE.replace("cache", "environment"));
         assert_eq!(rig.issuer.seen().len(), 0);
         let control_seen = rig.control.seen();
         assert_eq!(control_seen.len(), 1);
@@ -1636,7 +1634,8 @@ mod announcement {
     use super::*;
 
     #[tokio::test]
-    async fn the_person_is_told_which_server_the_token_is_for_and_which_issuer_is_asked_before_the_code() {
+    async fn the_person_is_told_which_server_the_token_is_for_and_which_issuer_is_asked_before_the_code()
+     {
         let rig = rig(vec![
             Answer::json(200, &device(Some(5), 600)),
             Answer::json(200, &tokens(3600)),
@@ -1764,7 +1763,10 @@ mod scopes {
         let ran = rig.login().await;
 
         assert_eq!(ran.exit, Exit::Ok, "{}", ran.err);
-        assert_eq!(device_request_body(&rig), "client_id=ostrel-cli&scope=openid");
+        assert_eq!(
+            device_request_body(&rig),
+            "client_id=ostrel-cli&scope=openid"
+        );
     }
 
     #[tokio::test]
@@ -1831,7 +1833,8 @@ mod insecure_endpoints_and_logs {
     }
 
     #[tokio::test]
-    async fn a_login_does_not_ask_for_a_device_code_when_the_token_endpoint_is_one_others_can_read() {
+    async fn a_login_does_not_ask_for_a_device_code_when_the_token_endpoint_is_one_others_can_read()
+    {
         let rig = rig_answering(
             plain_token_endpoint,
             vec![Answer::json(200, &device(Some(5), 600))],
@@ -1908,7 +1911,9 @@ mod grant_answers {
     const STALE_REFRESH: &str = "stale-refresh-token";
 
     fn issued(token_type: &str) -> String {
-        format!("{{\"access_token\":\"{ACCESS}\",\"token_type\":\"{token_type}\",\"expires_in\":60}}")
+        format!(
+            "{{\"access_token\":\"{ACCESS}\",\"token_type\":\"{token_type}\",\"expires_in\":60}}"
+        )
     }
 
     #[tokio::test]
@@ -1951,7 +1956,10 @@ mod grant_answers {
     async fn a_token_answer_that_names_no_token_type_is_refused() {
         let rig = rig(vec![
             Answer::json(200, &device(Some(5), 600)),
-            Answer::json(200, &format!("{{\"access_token\":\"{ACCESS}\",\"expires_in\":60}}")),
+            Answer::json(
+                200,
+                &format!("{{\"access_token\":\"{ACCESS}\",\"expires_in\":60}}"),
+            ),
         ])
         .await;
 
@@ -2039,7 +2047,11 @@ mod grant_answers {
             .await;
 
             assert_eq!(ran.exit, Exit::Ok, "{expires_at}: {}", ran.err);
-            assert_eq!(rig.tokens_requested(), usize::from(refreshed), "{expires_at}");
+            assert_eq!(
+                rig.tokens_requested(),
+                usize::from(refreshed),
+                "{expires_at}"
+            );
             let presented = if refreshed {
                 "Bearer issued-access-token"
             } else {
@@ -2047,7 +2059,9 @@ mod grant_answers {
             };
             let control_seen = rig.control.seen();
             assert_eq!(
-                control_seen.last().and_then(|seen| seen.authorization.as_deref()),
+                control_seen
+                    .last()
+                    .and_then(|seen| seen.authorization.as_deref()),
                 Some(presented),
                 "{expires_at}"
             );

@@ -43,7 +43,8 @@ async fn the_answers_come_in_order_and_what_was_asked_is_recorded() {
 }
 
 #[tokio::test]
-async fn a_port_started_by_path_answers_each_path_with_its_answer_in_any_order_and_any_number_of_times() {
+async fn a_port_started_by_path_answers_each_path_with_its_answer_in_any_order_and_any_number_of_times()
+ {
     let control = ScriptedControl::start_by_path(|url| {
         vec![
             ("/a", Answer::json(200, &format!("{{\"a\":\"{url}\"}}"))),

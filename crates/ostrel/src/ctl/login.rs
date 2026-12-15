@@ -7,8 +7,8 @@ use ostrel_backend::Clock;
 use serde_json::Value;
 
 use super::error::CtlError;
-use crate::control_client::{ANSWER_LIMIT, BodyError, is_secure, read_bounded, redirect_host};
 use super::time::unix_seconds;
+use crate::control_client::{ANSWER_LIMIT, BodyError, is_secure, read_bounded, redirect_host};
 use crate::credentials::{Credential, CredentialError, CredentialStore, RefreshToken};
 use crate::io::Io;
 use crate::terminal;
@@ -112,7 +112,10 @@ pub(crate) enum LoginError {
     NoDeviceGrant { issuer: String },
     #[error("the issuer `{}` names no token endpoint", terminal::safe(issuer))]
     NoTokenEndpoint { issuer: String },
-    #[error("the issuer issued a `{}` token: only Bearer tokens are accepted", terminal::safe(kind))]
+    #[error(
+        "the issuer issued a `{}` token: only Bearer tokens are accepted",
+        terminal::safe(kind)
+    )]
     NotBearer { kind: String },
     #[error(
         "the issuer asks for a wait of {interval} s between polls but its device code lives {lives} s: the login cannot be completed"
@@ -214,14 +217,16 @@ async fn read(pending: reqwest::RequestBuilder, url: &str) -> Result<Document, L
             host,
         });
     }
-    let bytes = read_bounded(answered).await.map_err(|failed| match failed {
-        BodyError::Unreachable => LoginError::Unreachable {
-            url: url.to_owned(),
-        },
-        BodyError::TooLarge => LoginError::TooLarge {
-            url: url.to_owned(),
-        },
-    })?;
+    let bytes = read_bounded(answered)
+        .await
+        .map_err(|failed| match failed {
+            BodyError::Unreachable => LoginError::Unreachable {
+                url: url.to_owned(),
+            },
+            BodyError::TooLarge => LoginError::TooLarge {
+                url: url.to_owned(),
+            },
+        })?;
     serde_json::from_slice(&bytes)
         .map(|body| Document { status, body })
         .map_err(|_not_json| LoginError::NotJson {
@@ -496,13 +501,8 @@ pub(crate) async fn login(
             terminal::safe(&provider.issuer)
         ),
     );
-    let device = authorize_device(
-        &http,
-        device_endpoint,
-        &provider.client_id,
-        &provider.scope,
-    )
-    .await?;
+    let device =
+        authorize_device(&http, device_endpoint, &provider.client_id, &provider.scope).await?;
     announce(io, &device);
     let issued =
         await_approval(&http, sleeper, token_endpoint, &provider.client_id, &device).await?;
@@ -551,8 +551,7 @@ pub(crate) async fn refresh_if_expired(
     let Some(login) = store.find(server)? else {
         return Ok(());
     };
-    let (true, Some(refresh)) = (login.is_expired(now), login.refresh)
-    else {
+    let (true, Some(refresh)) = (login.is_expired(now), login.refresh) else {
         return Ok(());
     };
     let http = client();

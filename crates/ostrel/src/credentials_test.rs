@@ -446,7 +446,13 @@ fn a_write_that_cannot_replace_the_file_leaves_no_staged_file_behind() {
     let refusal = store.store(&Document::default()).unwrap_err();
 
     assert!(
-        matches!(refusal, CredentialError::Io { action: "written", .. }),
+        matches!(
+            refusal,
+            CredentialError::Io {
+                action: "written",
+                ..
+            }
+        ),
         "{refusal}"
     );
     let left: Vec<_> = std::fs::read_dir(store.path().parent().unwrap())
@@ -653,7 +659,10 @@ mod directory {
                 .and_then(|rest| rest.strip_suffix(".tmp"))
                 .unwrap_or_else(|| panic!("{name}"));
             assert_eq!(middle.len(), 32, "{name}");
-            assert!(middle.bytes().all(|byte| byte.is_ascii_hexdigit()), "{name}");
+            assert!(
+                middle.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "{name}"
+            );
         }
     }
 }

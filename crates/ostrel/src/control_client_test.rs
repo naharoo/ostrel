@@ -290,11 +290,8 @@ async fn an_answer_of_the_size_of_the_limit_is_read_and_one_byte_more_is_refused
     let at_limit = format!("{{\"pad\":\"{}\"}}", "x".repeat(ANSWER_LIMIT - 10));
     assert_eq!(at_limit.len(), ANSWER_LIMIT);
     let over = format!("{{\"pad\":\"{}\"}}", "x".repeat(ANSWER_LIMIT - 9));
-    let control = ScriptedControl::start(vec![
-        Answer::json(200, &at_limit),
-        Answer::json(200, &over),
-    ])
-    .await;
+    let control =
+        ScriptedControl::start(vec![Answer::json(200, &at_limit), Answer::json(200, &over)]).await;
     let client = ControlClient::new(&control.url, token("t0k")).expect("a client");
 
     let read = sent(&client, Method::Get, "/api/v1/me", &[], None)

@@ -57,7 +57,11 @@ pub(crate) enum BodyError {
 /// The body of `answered`, read up to [`ANSWER_LIMIT`] bytes.
 pub(crate) async fn read_bounded(mut answered: reqwest::Response) -> Result<Vec<u8>, BodyError> {
     let mut bytes = Vec::new();
-    while let Some(chunk) = answered.chunk().await.map_err(|_cause| BodyError::Unreachable)? {
+    while let Some(chunk) = answered
+        .chunk()
+        .await
+        .map_err(|_cause| BodyError::Unreachable)?
+    {
         if bytes.len() + chunk.len() > ANSWER_LIMIT {
             return Err(BodyError::TooLarge);
         }
@@ -194,10 +198,12 @@ impl ControlClient {
         {
             return Err(ClientError::Redirected { status, host });
         }
-        let bytes = read_bounded(answered).await.map_err(|failed| match failed {
-            BodyError::Unreachable => ClientError::Unreachable { url: url.clone() },
-            BodyError::TooLarge => ClientError::TooLarge { url: url.clone() },
-        })?;
+        let bytes = read_bounded(answered)
+            .await
+            .map_err(|failed| match failed {
+                BodyError::Unreachable => ClientError::Unreachable { url: url.clone() },
+                BodyError::TooLarge => ClientError::TooLarge { url: url.clone() },
+            })?;
         serde_json::from_slice(&bytes)
             .map(|body| Reply { status, body })
             .map_err(|_not_json| ClientError::NotJson {
