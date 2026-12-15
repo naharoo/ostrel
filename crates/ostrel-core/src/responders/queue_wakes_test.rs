@@ -1074,7 +1074,10 @@ async fn a_subscription_the_backend_has_not_opened_when_the_nodes_clock_reaches_
         .expect("test time stays in range");
 
     assert_eq!(
-        opening.await.expect("the task ended"),
+        tokio::time::timeout(BOUND, opening)
+            .await
+            .expect("the open ended once the clock reached the bound")
+            .expect("the task ended"),
         Err("the Backend did not subscribe it in time".to_owned())
     );
     gate.release();
@@ -1097,7 +1100,13 @@ async fn a_subscription_held_longer_than_the_bound_in_real_time_is_waited_for_wh
     );
     gate.release();
 
-    assert_eq!(opening.await.expect("the task ended"), Ok(()));
+    assert_eq!(
+        tokio::time::timeout(BOUND, opening)
+            .await
+            .expect("the open ended once the Backend opened the subscription")
+            .expect("the task ended"),
+        Ok(())
+    );
 }
 
 #[tokio::test(start_paused = true)]
