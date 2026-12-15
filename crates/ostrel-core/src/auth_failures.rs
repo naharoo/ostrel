@@ -3,8 +3,10 @@
 //! A reason is one of a fixed set, chosen by an exhaustive match on the refusal the surface decided: nothing of
 //! a token, a client id or a peer reaches a label.
 
-use ostrel_auth::client::TokenEndpointError;
+use ostrel_auth::client::{AccessTokenError, IssueError, TokenEndpointError, TokenRequestError};
 use ostrel_auth::control::ControlAuthError;
+use ostrel_auth::jwt::{ClaimError, JwsError};
+use ostrel_auth::token_issuers::IssuedTokenError;
 use ostrel_config::ListenerKind;
 use prometheus_client::encoding::EncodeLabelSet;
 use prometheus_client::metrics::counter::Counter;
@@ -75,25 +77,140 @@ impl AuthFailureReason {
     }
 
     /// The reason a refusal of a call's credentials gives, or none for a refusal that is no credential's.
-    pub fn of_rejection(_rejection: &Rejection) -> Option<Self> {
-        None
+    pub fn of_rejection(rejection: &Rejection) -> Option<Self> {
+        match rejection {
+            Rejection::ClientTokenMissing | Rejection::UserTokenRequired => Some(Self::Missing),
+            Rejection::AuthorizationNotText | Rejection::AuthorizationNotABearerToken => {
+                Some(Self::Malformed)
+            }
+            Rejection::UserAuthNotAccepted => Some(Self::NotAccepted),
+            Rejection::ClientTokenInvalid(error) => Some(Self::of_access_token(error)),
+            Rejection::UserTokenInvalid(error) => Some(Self::of_issued_token(error)),
+            Rejection::TenantUnresolved(_)
+            | Rejection::UnknownOp
+            | Rejection::OpNotExposed
+            | Rejection::SdkUnsupported
+            | Rejection::OpInvalid
+            | Rejection::ExpressionUncompilable { .. }
+            | Rejection::PolicyUnrepresentable(_)
+            | Rejection::ListenerUnsupported { .. }
+            | Rejection::NotYetSupported(_)
+            | Rejection::StreamsNotListed(_)
+            | Rejection::PayloadMissing
+            | Rejection::FirstItemRequired { .. }
+            | Rejection::Payload(_)
+            | Rejection::JsonPayload(_)
+            | Rejection::Metadata(_)
+            | Rejection::PermissionDenied(_)
+            | Rejection::TimeoutNotPositive
+            | Rejection::TimeoutUnderAMillisecond
+            | Rejection::WaitForResponderNegative
+            | Rejection::IdempotencyKeyNotAccepted
+            | Rejection::IdempotencyKey(_)
+            | Rejection::IdempotencyScopeAnonymous
+            | Rejection::TargetGroupNotTargeted
+            | Rejection::TargetGroupMissing
+            | Rejection::TargetGroupInvalid(_)
+            | Rejection::TargetUnresolved(_)
+            | Rejection::TargetNotAGroup(_)
+            | Rejection::TargetGroupMismatch { .. }
+            | Rejection::ScopeUnresolved(_)
+            | Rejection::QuotaDefinition(_)
+            | Rejection::QuotaKeyUnresolved(_)
+            | Rejection::AdmissionInvalid(_)
+            | Rejection::DeadlineUnrepresentable
+            | Rejection::UserAttributeNotRepresentable { .. } => None,
+        }
     }
 
     /// The reason a refusal of the token endpoint gives, or none for a request that is refused for another
-    /// cause than its credentials: a malformed form, an unsupported grant, a limit.
-    pub fn of_token_endpoint(_refusal: &TokenEndpointError) -> Option<Self> {
-        None
+    /// cause than its credentials: a malformed form, an unsupported grant, a limit, a server that failed.
+    pub fn of_token_endpoint(refusal: &TokenEndpointError) -> Option<Self> {
+        match refusal {
+            TokenEndpointError::Client(_) | TokenEndpointError::Federation(_) => {
+                Some(Self::Invalid)
+            }
+            TokenEndpointError::Issue(IssueError::ClientDisabled { .. }) => Some(Self::Invalid),
+            TokenEndpointError::Request(request) => match request {
+                TokenRequestError::NoClientAuthentication => Some(Self::Missing),
+                TokenRequestError::MultipleClientAuthentications
+                | TokenRequestError::MissingClientId
+                | TokenRequestError::ClientIdMismatch
+                | TokenRequestError::MissingAssertionType
+                | TokenRequestError::MissingAssertion
+                | TokenRequestError::UnsupportedAssertionType { .. } => Some(Self::Malformed),
+                TokenRequestError::MissingGrantType
+                | TokenRequestError::UnsupportedGrantType { .. }
+                | TokenRequestError::ScopeNotSupported => None,
+            },
+            TokenEndpointError::Issue(
+                IssueError::ClockBeforeEpoch | IssueError::ExpiryOutOfRange | IssueError::Signing,
+            )
+            | TokenEndpointError::RateLimited(_) => None,
+        }
     }
 
     /// The reason the control port gives for a token it refuses, or none for a valid token that holds no role,
     /// which is a refusal of authorization.
-    pub fn of_control(_error: &ControlAuthError) -> Option<Self> {
-        None
+    pub fn of_control(error: &ControlAuthError) -> Option<Self> {
+        match error {
+            ControlAuthError::Token(error) => Some(Self::of_issued_token(error)),
+            ControlAuthError::MissingSubject => Some(Self::Invalid),
+            ControlAuthError::NoRole { .. } => None,
+        }
     }
 
     /// The reason a Session gives for a token it will not renew.
-    pub fn of_renewal(_refusal: &Unauthenticated) -> Self {
-        Self::Missing
+    pub fn of_renewal(refusal: &Unauthenticated) -> Self {
+        match refusal {
+            Unauthenticated::TokenExpired { .. } => Self::Expired,
+            Unauthenticated::TokenInvalid(error) => Self::of_access_token(error),
+            Unauthenticated::AnotherClient { .. } => Self::Invalid,
+        }
+    }
+
+    fn of_access_token(error: &AccessTokenError) -> Self {
+        match error {
+            AccessTokenError::Jws(error) => Self::of_jws(error),
+            AccessTokenError::Claims(error) => Self::of_claims(error),
+            AccessTokenError::WrongTokenType { .. }
+            | AccessTokenError::MissingClientId
+            | AccessTokenError::SubjectMismatch
+            | AccessTokenError::Client(_) => Self::Invalid,
+        }
+    }
+
+    fn of_issued_token(error: &IssuedTokenError) -> Self {
+        match error {
+            IssuedTokenError::Jws(error) => Self::of_jws(error),
+            IssuedTokenError::Claims(error) => Self::of_claims(error),
+            IssuedTokenError::UnknownIssuer { .. } => Self::UnknownIssuer,
+            IssuedTokenError::MissingIssuer
+            | IssuedTokenError::Keys(_)
+            | IssuedTokenError::MissingRequiredAttribute { .. } => Self::Invalid,
+        }
+    }
+
+    fn of_jws(error: &JwsError) -> Self {
+        match error {
+            JwsError::Malformed(_) => Self::Malformed,
+            JwsError::Algorithm(_)
+            | JwsError::AlgorithmNotAccepted { .. }
+            | JwsError::KeySelection(_)
+            | JwsError::Signature(_) => Self::Invalid,
+        }
+    }
+
+    fn of_claims(error: &ClaimError) -> Self {
+        match error {
+            ClaimError::Expired => Self::Expired,
+            ClaimError::MissingClaim { .. }
+            | ClaimError::InvalidClaim { .. }
+            | ClaimError::IssuerMismatch { .. }
+            | ClaimError::AudienceMismatch
+            | ClaimError::NotYetValid
+            | ClaimError::IssuedInFuture => Self::Invalid,
+        }
     }
 }
 
@@ -112,10 +229,21 @@ pub struct AuthFailures {
 
 impl AuthFailures {
     /// One credential refused by `surface` for `reason`.
-    pub fn refused(&self, _surface: AuthSurface, _reason: AuthFailureReason) {}
+    pub fn refused(&self, surface: AuthSurface, reason: AuthFailureReason) {
+        self.counted
+            .get_or_create(&AuthFailureLabels {
+                surface: surface.label(),
+                reason: reason.label(),
+            })
+            .inc();
+    }
 
-    /// Counts a refusal of a call's credentials by `surface`, and answers it as it was.
-    pub fn rejected(&self, _surface: AuthSurface, rejection: Rejection) -> Rejection {
+    /// Counts a refusal of a call's credentials by `surface`, and answers it as it was. A refusal that is no
+    /// credential's counts nothing.
+    pub fn rejected(&self, surface: AuthSurface, rejection: Rejection) -> Rejection {
+        if let Some(reason) = AuthFailureReason::of_rejection(&rejection) {
+            self.refused(surface, reason);
+        }
         rejection
     }
 }
