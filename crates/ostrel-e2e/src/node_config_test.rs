@@ -1,4 +1,4 @@
-use ostrel_config::ClusterConfig;
+use ostrel_config::{ClientEntry, ClientSecretHash, ClientSecretMethod, ClusterConfig};
 
 use super::*;
 
@@ -285,10 +285,45 @@ fn the_rendered_config_carries_the_redis_command_timeout_the_extra_names_and_one
 }
 
 #[test]
-fn the_rendered_config_serialises_and_parses_back_to_the_same_config() {
+fn the_rendered_config_serialises_and_parses_back_to_the_same_config_but_for_its_inline_hashes() {
     let loaded = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
 
     let written = serde_json::to_string(&loaded).expect("the config serialises");
+    let mut reread = ClusterConfig::from_yaml(&written).expect("the serialised config parses");
 
-    assert_eq!(ClusterConfig::from_yaml(&written), Ok(loaded));
+    let shown = clients_of(&mut reread);
+    let given = clients_of_loaded(&loaded);
+    assert_eq!(shown.len(), given.len());
+    for (shown, given) in shown.iter_mut().zip(given) {
+        let Some(ClientSecretMethod {
+            hash: ClientSecretHash::Inline(digest),
+        }) = &shown.methods.client_secret
+        else {
+            panic!("the template's client has an inline hash: {shown:?}");
+        };
+        assert!(digest.starts_with("inline:sha256:"), "{digest}");
+        shown
+            .methods
+            .client_secret
+            .clone_from(&given.methods.client_secret);
+    }
+    assert_eq!(reread, loaded);
+}
+
+fn clients_of(config: &mut ClusterConfig) -> &mut Vec<ClientEntry> {
+    &mut config
+        .auth
+        .client
+        .as_mut()
+        .expect("the template has client auth")
+        .clients
+}
+
+fn clients_of_loaded(config: &ClusterConfig) -> &[ClientEntry] {
+    &config
+        .auth
+        .client
+        .as_ref()
+        .expect("the template has client auth")
+        .clients
 }
