@@ -1,6 +1,6 @@
 # 0447. An invocation carries the attempt span's context
 
-- Status: Accepted
+- Status: Accepted. Amended by [0460](0460-a-spans-attribute-values-are-as-closed-as-its-keys-and-a-responder-gets-a-context-for-a-call-whose-caller-sent-none.md)
 - Date: 2026-12-15
 
 ## Context
