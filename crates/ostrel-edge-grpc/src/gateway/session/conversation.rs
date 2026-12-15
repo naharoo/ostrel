@@ -647,7 +647,9 @@ async fn book_done(
         Done::Claim(begun, answered) => {
             let reg_id = begun.reg_id;
             match (service.responders.finish_claim)(session, &begun, answered) {
-                Ok(invocations) => deliver(service, flight, reg_id, &invocations, sink).await,
+                Ok(invocations) => {
+                    deliver(service, session, flight, reg_id, &invocations, sink).await
+                }
                 Err(
                     error @ (RegistrationError::UnknownRegistration(_)
                     | RegistrationError::ClaimInFlight { .. }),
@@ -946,10 +948,20 @@ fn grant(session: &mut Session, flight: &mut Flight, reg_id: RegId, credits: u32
     flight.want(reg_id);
 }
 
+/// An attempt the node claimed and could not deliver is over for the Session: its Responder never heard of it
+/// and so never grants its credit back, which the node returns, and the registration claims again.
+fn given_back(session: &mut Session, flight: &mut Flight, reg_id: RegId, attempt: &AttemptRef) {
+    if session.registrations.ended(attempt) {
+        grant(session, flight, reg_id, 1);
+    }
+}
+
 /// Writes the invocations one registration's credits claimed. An invocation of a call whose own data or whose
-/// streams this node cannot read is not delivered; its attempt ends with its lease.
+/// streams this node cannot read is not delivered; its attempt ends with its lease in the Backend, and the
+/// Session gives its credit back.
 async fn deliver(
     service: &GatewayService,
+    session: &mut Session,
     flight: &mut Flight,
     reg_id: RegId,
     claimed: &[ostrel_core::responders::Invocation],
@@ -965,6 +977,7 @@ async fn deliver(
                     call_id = %claimed.attempt_ref.call_id,
                     "an invocation whose streams this node cannot read was not delivered"
                 );
+                given_back(session, flight, reg_id, &claimed.attempt_ref);
                 continue;
             }
         };
@@ -1000,6 +1013,9 @@ async fn deliver(
                 claimed.attempt_ref.clone(),
                 attempt_context(&claimed.trace, claimed.attempt_span_id),
             );
+        }
+        if !sent {
+            given_back(session, flight, reg_id, &claimed.attempt_ref);
         }
         if sent && let Some(start) = start {
             flight.open_stream(claimed.attempt_ref.clone(), claimed.exchange_pattern, start);

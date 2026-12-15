@@ -960,16 +960,19 @@ impl<'a> ResponderSessions<'a> {
         .await
     }
 
-    /// Frees the capacity of an attempt whose result the Backend answered as it does an attempt that is over.
+    /// Frees the capacity of an attempt whose result the Backend answered as it does an attempt that is over, and
+    /// of one whose result was refused for good: its Responder forgets the attempt, so only a result to be
+    /// delivered again keeps it.
     pub fn book_result(
         held: &mut SessionRegistrations,
         attempt: &AttemptRef,
         recorded: &Result<(), ResultRefused>,
     ) {
-        if matches!(
-            recorded,
-            Ok(()) | Err(ResultRefused::UnknownAttempt | ResultRefused::AlreadyCompleted)
-        ) {
+        let delivered_again = recorded
+            .as_ref()
+            .err()
+            .is_some_and(|refused| refused.ack().retry);
+        if !delivered_again {
             held.ended(attempt);
         }
     }
