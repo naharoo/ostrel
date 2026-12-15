@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ostrel_config::{
-    ClientAuthConfig, ClientEntry, ClientSecretHash as ConfiguredHash, ParseError,
+    ClientAuthConfig, ClientEntry, ClientSecretHash as ConfiguredHash, OPERATOR_BY_PREFIX, ParseError,
     SecretResolutionError, SecretSource, parse_client_registry,
 };
 
@@ -53,6 +53,22 @@ pub enum ClientRegistryError {
     FileUnreadable { path: PathBuf, kind: io::ErrorKind },
     #[error("client registry file `{}` is not a list of clients: {source}", path.display())]
     FileInvalid { path: PathBuf, source: ParseError },
+    #[error(
+        "client `{client_id}` begins with `{prefix}`, which names an operator of the control plane"
+    )]
+    ReservedClientId {
+        client_id: String,
+        prefix: &'static str,
+    },
+    #[error(
+        "client `{client_id}` in `{}` begins with `{prefix}`, which names an operator of the control plane",
+        path.display()
+    )]
+    ReservedClientIdInFile {
+        path: PathBuf,
+        client_id: String,
+        prefix: &'static str,
+    },
     #[error("a client has an empty id")]
     EmptyClientId,
     #[error("client `{client_id}` is registered twice")]
@@ -100,12 +116,21 @@ impl ClientRegistry {
         read_file: impl Fn(&Path) -> io::Result<String>,
         secrets: &SecretSource<'_>,
     ) -> Result<Self, ClientRegistryError> {
-        let mut entries = config.clients.clone();
+        let mut entries: Vec<(Option<PathBuf>, ClientEntry)> = config
+            .clients
+            .iter()
+            .map(|entry| (None, entry.clone()))
+            .collect();
         let mut files = BTreeSet::new();
         for pattern in &config.clients_files {
             for path in expand_pattern(pattern)? {
                 if files.insert(path.clone()) {
-                    entries.extend(read_registry_file(&path, &read_file)?);
+                    let from_file = read_registry_file(&path, &read_file)?;
+                    entries.extend(
+                        from_file
+                            .into_iter()
+                            .map(|entry| (Some(path.clone()), entry)),
+                    );
                 }
             }
         }
@@ -115,7 +140,8 @@ impl ClientRegistry {
             .map(|entry| entry.name.as_str())
             .collect();
         let mut clients = BTreeMap::new();
-        for entry in entries {
+        for (file, entry) in entries {
+            refuse_operator_prefix(&entry.id, file)?;
             let client = RegisteredClient::from_entry(entry, &federation_entries, secrets)?;
             if clients.contains_key(&client.id) {
                 return Err(ClientRegistryError::DuplicateClient {
@@ -197,6 +223,27 @@ impl ClientRegistry {
             })
         }
     }
+}
+
+fn refuse_operator_prefix(
+    client_id: &str,
+    file: Option<PathBuf>,
+) -> Result<(), ClientRegistryError> {
+    if !client_id.starts_with(OPERATOR_BY_PREFIX) {
+        return Ok(());
+    }
+    let client_id = client_id.to_owned();
+    Err(match file {
+        Some(path) => ClientRegistryError::ReservedClientIdInFile {
+            path,
+            client_id,
+            prefix: OPERATOR_BY_PREFIX,
+        },
+        None => ClientRegistryError::ReservedClientId {
+            client_id,
+            prefix: OPERATOR_BY_PREFIX,
+        },
+    })
 }
 
 fn read_registry_file(
