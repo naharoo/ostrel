@@ -1,6 +1,6 @@
 # 0475. A payload is logged once, where it is known, only for an op that opts in and only at DEBUG
 
-- Status: Accepted
+- Status: Accepted. Amended by [0484](0484-the-first-item-of-a-stream-is-no-request-payload-and-admission-writes-no-line-for-it.md), [0485](0485-a-payload-above-64-kib-on-the-wire-is-not-decoded-for-a-line-and-rendering-stops-at-the-cut.md)
 - Date: 2026-12-15
 
 ## Context
