@@ -13,7 +13,7 @@ use crate::outcomes::{call_outcome, read_outcome};
 use crate::reply::Fields;
 
 /// Reads the next field of `reply` as `made, op, exchange pattern (or the call's stored record), admitted at, left, entered, [call outcome],
-/// [[branch, attempt, op, group, left, entered, [outcome]]…], led_to, sampled`, an empty array being an outcome the call or attempt
+/// [[branch, attempt, op, group, left, entered, [outcome]]…], led_to, sampled, trace id (empty for none)`, an empty array being an outcome the call or attempt
 /// does not have yet.
 pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
     let mut row = reply.nested()?;
@@ -32,12 +32,13 @@ pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
         .collect::<Result<Vec<_>>>()?;
     let led_to = led_to(row.nested()?)?;
     let sampled = sampled(&mut row)?;
+    let trace_id = Some(row.text()?).filter(|id| !id.is_empty());
     row.finish()?;
     Ok(Moved {
         made,
         call: CallMove {
             sampled,
-            trace_id: None,
+            trace_id,
             led_to,
             op,
             exchange_pattern,

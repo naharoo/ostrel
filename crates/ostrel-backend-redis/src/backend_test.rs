@@ -1235,6 +1235,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "span",
             "state",
             "tenant",
+            "trace_id",
         ]
     );
     let stored_init: Vec<u8> = redis.admin().await.hget(&call_key, "init").await.unwrap();
@@ -1248,6 +1249,7 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
         ("op", CREATE.to_owned()),
         ("pattern", "1".to_owned()),
         ("sampled", "0".to_owned()),
+        ("trace_id", String::new()),
         ("state", "ADMITTED".to_owned()),
         ("br::state", "ADMITTED".to_owned()),
         ("br::current_attempt", "1".to_owned()),

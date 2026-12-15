@@ -56,7 +56,7 @@ pub use ostrel_proto::ostrel::internal::v1::{AuditEvent, StoredResult, WrappedDe
 pub use quota::{QuotaTerms, QuotaTermsError, RateDecision, RateTerms, quota_key_hash};
 pub use report_id::ReportId;
 pub use retention::Retention;
-pub use sampled::is_sampled;
+pub use sampled::{is_sampled, sampled_trace_id};
 pub use sampler::{ClusterCounts, SamplerLease};
 pub use span_id::{SpanId, SpanIdError};
 pub use streams::{AppendResult, StreamDirection, StreamItem, StreamRef, StreamState};

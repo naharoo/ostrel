@@ -53,3 +53,14 @@ fn a_traceparent_that_is_not_four_well_formed_fields_is_not_sampled() {
         assert!(!is_sampled(Some(&trace(text))), "{text:?}");
     }
 }
+
+#[test]
+fn a_sampled_call_names_the_trace_id_of_its_traceparent_and_another_names_none() {
+    assert_eq!(
+        sampled_trace_id(Some(&with_flags("01"))),
+        Some(TRACE.to_owned())
+    );
+    assert_eq!(sampled_trace_id(Some(&with_flags("00"))), None);
+    assert_eq!(sampled_trace_id(Some(&trace("not a traceparent"))), None);
+    assert_eq!(sampled_trace_id(None), None);
+}

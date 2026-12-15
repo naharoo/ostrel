@@ -88,6 +88,10 @@ fn row_leading_to(led_to: Value) -> Value {
 }
 
 fn row_sampled_by(led_to: Value, sampled: i64) -> Value {
+    row_traced_by(led_to, sampled, "")
+}
+
+fn row_traced_by(led_to: Value, sampled: i64, trace_id: &str) -> Value {
     row(vec![
         text("new"),
         text(OP),
@@ -99,6 +103,7 @@ fn row_sampled_by(led_to: Value, sampled: i64) -> Value {
         row(Vec::new()),
         led_to,
         Value::Int(sampled),
+        text(trace_id),
     ])
 }
 
@@ -147,6 +152,23 @@ fn a_move_names_whether_the_trace_of_its_call_is_sampled() {
 
         assert_eq!(moved.call.sampled, expected, "{sampled}");
         reply.finish().unwrap();
+    }
+}
+
+#[test]
+fn a_move_names_the_trace_id_of_its_call_and_an_empty_one_is_none() {
+    for (trace_id, expected) in [
+        (
+            "0af7651916cd43dd8448eb211c80319c",
+            Some("0af7651916cd43dd8448eb211c80319c".to_owned()),
+        ),
+        ("", None),
+    ] {
+        let mut reply = reply_of(row_traced_by(nothing_row(), 1, trace_id));
+
+        let moved = moved(&mut reply, call_id()).unwrap();
+
+        assert_eq!(moved.call.trace_id, expected, "{trace_id:?}");
     }
 }
 
@@ -240,6 +262,7 @@ fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
         )]),
         nothing_row(),
         Value::Int(0),
+        text(""),
     ]));
 
     let moved = moved(&mut reply, call_id()).unwrap();
@@ -295,6 +318,7 @@ fn a_move_that_started_an_attempt_stopping_has_no_outcome() {
         row(vec![attempt_row("RUNNING", "STOPPING", row(Vec::new()))]),
         nothing_row(),
         Value::Int(0),
+        text(""),
     ]));
 
     let moved = moved(&mut reply, call_id()).unwrap();
@@ -326,6 +350,7 @@ fn a_replay_is_read_as_a_replay_without_attempts() {
         row(Vec::new()),
         nothing_row(),
         Value::Int(0),
+        text(""),
     ]));
 
     let moved = moved(&mut reply, call_id()).unwrap();
@@ -357,6 +382,7 @@ fn every_call_state_and_attempt_phase_has_its_name() {
             row(Vec::new()),
             nothing_row(),
             Value::Int(0),
+            text(""),
         ]));
         assert_eq!(moved(&mut reply, call_id()).unwrap().call.left, state);
     }
@@ -376,6 +402,7 @@ fn every_call_state_and_attempt_phase_has_its_name() {
             row(vec![attempt_row(name, name, row(Vec::new()))]),
             nothing_row(),
             Value::Int(0),
+            text(""),
         ]));
         assert_eq!(
             moved(&mut reply, call_id()).unwrap().attempts[0].left,
@@ -397,6 +424,7 @@ fn an_unknown_made_tag_is_unexpected() {
         row(Vec::new()),
         nothing_row(),
         Value::Int(0),
+        text(""),
     ]));
 
     let error = moved(&mut reply, call_id()).unwrap_err();
@@ -424,6 +452,7 @@ fn an_unknown_call_state_is_unexpected() {
         row(Vec::new()),
         nothing_row(),
         Value::Int(0),
+        text(""),
     ]));
 
     let error = moved(&mut reply, call_id()).unwrap_err();
@@ -451,6 +480,7 @@ fn an_unknown_attempt_phase_is_unexpected() {
         row(vec![attempt_row("PAUSED", "ENDED", row(Vec::new()))]),
         nothing_row(),
         Value::Int(0),
+        text(""),
     ]));
 
     let error = moved(&mut reply, call_id()).unwrap_err();
@@ -478,6 +508,7 @@ fn a_move_with_more_fields_than_it_has_is_unexpected() {
         row(Vec::new()),
         nothing_row(),
         Value::Int(0),
+        text(""),
         text("extra"),
     ]));
 
@@ -523,6 +554,7 @@ fn an_exchange_pattern_no_call_has_is_unexpected() {
             row(Vec::new()),
             nothing_row(),
             Value::Int(0),
+            text(""),
         ]));
 
         let error = moved(&mut reply, call_id()).unwrap_err();
@@ -551,6 +583,7 @@ fn row_of_a_call_without_a_stored_pattern(record: Value) -> Value {
         row(Vec::new()),
         nothing_row(),
         Value::Int(0),
+        text(""),
     ])
 }
 
@@ -633,6 +666,7 @@ fn an_op_that_is_not_an_op_id_is_unexpected() {
         row(Vec::new()),
         nothing_row(),
         Value::Int(0),
+        text(""),
     ]));
 
     let error = moved(&mut reply, call_id()).unwrap_err();

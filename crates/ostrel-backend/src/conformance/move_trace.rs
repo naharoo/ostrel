@@ -46,7 +46,11 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
                 .complete(&attempt, ok_result("done"), Next::Final)
                 .await?,
         )?;
-        assert_trace_id(&format!("a result sent again, {flags_of}"), &again, &expected);
+        assert_trace_id(
+            &format!("a result sent again, {flags_of}"),
+            &again,
+            &expected,
+        );
 
         let fixture = ConformanceFixture::new(factory).await?;
         let call = admitted_with(&fixture, &traceparent(flags), false).await?;
@@ -62,7 +66,11 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
                 .cancel(by_id(call.call_id), cancel_request())
                 .await?,
         )?;
-        assert_trace_id(&format!("a cancel sent again, {flags_of}"), &again, &expected);
+        assert_trace_id(
+            &format!("a cancel sent again, {flags_of}"),
+            &again,
+            &expected,
+        );
 
         let fixture = ConformanceFixture::new(factory).await?;
         let call = admitted_with(&fixture, &traceparent(flags), false).await?;

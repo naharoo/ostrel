@@ -9,6 +9,8 @@ local quotas = parse_quotas(23)
 local forwarded_token = ARGV[24 + 5 * #quotas]
 -- Whether the trace of the call is sampled, as `1` or `0`.
 local sampled = ARGV[25 + 5 * #quotas]
+-- The trace id of a sampled call, empty for a call that is not sampled.
+local trace_id = ARGV[26 + 5 * #quotas]
 local call = keys.call(call_id)
 local now = backend_now()
 local admitted = redis.call('HMGET', call, 'init', 'deadline', 'dispatch_grace', 'expires_at', 'dedup', 'request_hash')
@@ -66,7 +68,7 @@ redis.call('HSET', call, 'op', op, 'init', init, 'admitted_at', digits(now), 'de
   'dispatch_grace', dispatch_grace, 'result_retention', result_retention, 'state', 'ADMITTED',
   branch_field(unicast, 'state'), 'ADMITTED', branch_field(unicast, 'current_attempt'), '1', branch_field(unicast, 'begun'), '0',
   branch_field(unicast, 'retries'), '0', branch_field(unicast, 'redeliveries'), '0',
-  'tenant', tenant, 'scope', scope, 'client_id', client_id, 'pattern', exchange_pattern, 'span', span, 'sampled', sampled)
+  'tenant', tenant, 'scope', scope, 'client_id', client_id, 'pattern', exchange_pattern, 'span', span, 'sampled', sampled, 'trace_id', trace_id)
 if attempt_timeout ~= '' then
   redis.call('HSET', call, 'attempt_timeout', attempt_timeout)
 end

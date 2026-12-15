@@ -174,6 +174,7 @@ fn moved_row(made: &str, left: &str, entered: &str) -> Value {
         ])]),
         Value::Array(vec![text("nothing")]),
         Value::Int(0),
+        text(""),
     ])
 }
 

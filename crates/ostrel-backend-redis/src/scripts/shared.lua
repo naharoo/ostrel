@@ -396,7 +396,7 @@ local function load_call(call_id, now, branch)
     branch_field(branch, 'inv'), branch_field(branch, 'group'), branch_field(branch, 'pending'),
     branch_field(branch, 'outcome'), 'expires_at', 'dedup', 'dedup_window', 'max_cached', 'admitted_at', 'wait_until',
     branch_field(branch, 'retries'), branch_field(branch, 'redeliveries'), branch_field(branch, 'begun'),
-    'dispatch', 'branches', 'collect', 'decided', 'state', 'pattern', 'init', 'sampled')
+    'dispatch', 'branches', 'collect', 'decided', 'state', 'pattern', 'init', 'sampled', 'trace_id')
   if not f[1] or has_expired(f[15], now) or not f[9] then
     return nil
   end
@@ -408,7 +408,7 @@ local function load_call(call_id, now, branch)
     wait_until = tonumber(f[20]), retries = tonumber(f[21]) or 0, redeliveries = tonumber(f[22]) or 0,
     begun = tonumber(f[23]), branch = branch, broadcast = f[24] == 'BROADCAST',
     dispatched = f[25] ~= false, names = decoded(f[25]) or {}, rule = decoded(f[26]), decided = decoded(f[27]),
-    call_state = f[28], pattern = f[29], init = f[30], sampled = f[31] == '1' and 1 or 0}
+    call_state = f[28], pattern = f[29], init = f[30], sampled = f[31] == '1' and 1 or 0, trace_id = f[32] or ''}
 end
 
 -- The claimed attempts of the call, oldest first, each `{number, record}` with its record decoded.
@@ -1057,11 +1057,11 @@ local function pattern_or_record(call)
 end
 
 -- `made`, whose call it was (its op, exchange pattern and admission time), the call's state before and after, its
--- outcome, the attempts that moved, what the transition led to and whether the call's trace is sampled, as the
--- adapter reads them.
+-- outcome, the attempts that moved, what the transition led to, whether the call's trace is sampled and its trace id
+-- when it is, as the adapter reads them.
 local function moved_call_row(made, left, entered, outcome, call, attempts_moved)
   return {made, call.op, pattern_or_record(call), call.admitted_at, left, entered, outcome_row(outcome), attempts_moved,
-    led_to, call.sampled}
+    led_to, call.sampled, call.trace_id}
 end
 
 -- The call is read from `call`, which `complete_call` keeps true: a completed call may be gone from Redis already.

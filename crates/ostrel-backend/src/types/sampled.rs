@@ -7,19 +7,24 @@ use ostrel_proto::ostrel::gateway::v1::TraceContext;
 /// Every Backend states this the same way, so that a node reading a move knows whether the spans of the call are
 /// exported without reading the call back.
 pub fn is_sampled(trace: Option<&TraceContext>) -> bool {
-    let Some(trace) = trace else {
-        return false;
-    };
-    let mut fields = trace.traceparent.split('-');
+    sampled_trace_id(trace).is_some()
+}
+
+/// The 32-digit trace id of the trace context a call was admitted with when [`is_sampled`] holds, and none
+/// otherwise. A move carries it so that a node observing the end of a call links the observation to its trace.
+pub fn sampled_trace_id(trace: Option<&TraceContext>) -> Option<String> {
+    let mut fields = trace?.traceparent.split('-');
     let (Some(_version), Some(trace_id), Some(parent_id), Some(flags)) =
         (fields.next(), fields.next(), fields.next(), fields.next())
     else {
-        return false;
+        return None;
     };
     if trace_id.len() != 32 || parent_id.len() != 16 || flags.len() != 2 {
-        return false;
+        return None;
     }
-    u8::from_str_radix(flags, 16).is_ok_and(|flags| flags & 1 == 1)
+    u8::from_str_radix(flags, 16)
+        .is_ok_and(|flags| flags & 1 == 1)
+        .then(|| trace_id.to_owned())
 }
 
 #[cfg(test)]
