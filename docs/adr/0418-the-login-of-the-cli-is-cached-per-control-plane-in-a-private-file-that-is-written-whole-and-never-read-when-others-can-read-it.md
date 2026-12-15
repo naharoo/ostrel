@@ -1,6 +1,6 @@
 # 0418. The login of the CLI is cached per control plane in a private file that is written whole and never read when others can read it
 
-- Status: Accepted
+- Status: Accepted. Amended by [0432](0432-a-control-plane-has-one-cache-key-made-by-one-function-every-path-uses.md)
 - Date: 2026-12-15
 
 ## Context

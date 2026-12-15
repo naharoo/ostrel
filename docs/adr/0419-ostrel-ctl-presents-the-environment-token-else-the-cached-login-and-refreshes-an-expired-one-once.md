@@ -1,6 +1,6 @@
 # 0419. `ostrel ctl` presents the environment token, else the cached login, and refreshes an expired one once
 
-- Status: Accepted
+- Status: Accepted. Amended by [0433](0433-a-bad-command-line-is-refused-before-the-token-is-sought-or-refreshed.md)
 - Date: 2026-12-15
 
 ## Context
