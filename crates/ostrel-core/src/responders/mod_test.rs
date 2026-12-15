@@ -4693,7 +4693,7 @@ mod queue_wakes {
             async {
                 let entered = tokio::time::timeout(REGISTER_BOUND, gate.entered()).await;
                 local
-                    .advance(crate::responders::queue_watch::QueueWatch::OPEN_BOUND)
+                    .advance(QueueWatch::OPEN_BOUND)
                     .expect("test time stays in range");
                 entered
             }
@@ -4822,7 +4822,7 @@ mod queue_wakes {
                     .await
                     .expect("the registration tried to subscribe");
                 local
-                    .advance(crate::responders::queue_watch::QueueWatch::OPEN_BOUND)
+                    .advance(QueueWatch::OPEN_BOUND)
                     .expect("test time stays in range");
             }
         );
