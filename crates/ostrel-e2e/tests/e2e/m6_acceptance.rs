@@ -1064,57 +1064,6 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sampler_of_a_node_whose_relay_was_held_and_released_keeps_taking_turns() -> Test {
-    let mut options = retrying(3, retry_policy());
-    options.extra.redis_relay = true;
-    options.extra.redis_command_timeout = Some(GRACE);
-    let cluster =
-        crate::http_support::cluster_of_forms_on(&crate::http_support::Web::of_clients(), options)
-            .await?;
-    let mut responder = cluster.responder(0, WAREHOUSE, 8)?;
-    responder.until_ready(GRACE).await?;
-    until_every_node_sampled_after_moving_by_its_interval(&cluster).await?;
-    let mut report = Vec::new();
-    let label = ostrel_core::armed_waits::CLUSTER_SAMPLER_LABEL;
-    for held in 0..3 {
-        let relay = cluster.node(held).redis_relay().ok_or("no relay")?;
-        let mut asleep = Vec::new();
-        for node in 0..3 {
-            asleep.push(cluster.until_asleep(node, label).await?);
-        }
-        relay.hold().await;
-        cluster.advance_clock(Duration::from_secs(5)).await?;
-        until("a node counting the Backend error", GRACE * 3, || async {
-            let text = cluster.node(held).metrics().await.ok()?;
-            text.contains("ostrel_backend_errors_total{").then_some(())
-        })
-        .await?;
-        relay.release();
-        for node in 0..3 {
-            let started = std::time::Instant::now();
-            let result = cluster.until_asleep_after(node, label, asleep[node]).await;
-            report.push(format!(
-                "held {held} node {node}: {result:?} after {:?}",
-                started.elapsed()
-            ));
-        }
-        for turn in 0..3 {
-            let started = std::time::Instant::now();
-            let result = until_every_node_sampled_after_moving_by_its_interval(&cluster).await;
-            report.push(format!(
-                "held {held} turn {turn}: {result:?} after {:?}",
-                started.elapsed()
-            ));
-            if result.is_err() {
-                break;
-            }
-        }
-    }
-    assert_eq!(report, Vec::<String>::new(), "EXPERIMENT");
-    Ok(())
-}
-
 // ---- the gauges of a known workload
 
 /// The four sampled gauges, which carry no `node` label.
