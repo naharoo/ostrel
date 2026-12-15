@@ -156,6 +156,27 @@ observability:
 
 An op with `log_payloads: true` (in the contract, the service defaults, or the cluster's `defaults.op_policy`) has its request payload logged once at admission and its response, or declared error, once where the result is recorded, as JSON cut to 4 KiB, **only when the node's log level is DEBUG**. **This writes what callers and Responders exchange into your logs**, after decryption, so treat the log store with the care of the data itself; turn it on for one op while you look into it, not for a cluster. **DEBUG is global**: the node has one log level, so `--log-level debug` writes the payloads of every op that opted in, and an operator who turns DEBUG on for any other reason gets them too. A payload larger than 64 KiB on the wire, or one that does not decode, is logged as its size; a payload cut at 4 KiB says how large it was on the wire. The items of a stream are not logged, the first item of a client-streaming or Channel call included. A result the Backend refused, or saw before, writes no line. Tokens are never logged.
 
+## Metrics an operator alerts on
+
+Every node serves Prometheus text on `/metrics` of the ops port; a scrape that asks for `application/openmetrics-text`
+gets the OpenMetrics exposition, which carries the trace id of a sampled call as the exemplar of its duration when
+`observability.metrics.exemplars` is on. Worth an alert:
+
+- `ostrel_calls_total` by `outcome`, and `ostrel_call_duration_seconds` by `op`: the rate of calls that do not end `OK`
+  and their latency.
+- `ostrel_queue_depth` and `ostrel_responder_free_credits` by `op` and `group`: calls waiting while a group has no
+  free credit; `ostrel_queue_depth` with group `*` is the calls nobody serves.
+- `ostrel_registrations` by `op` and `group`: an op that falls to no registration. `ostrel_calls_in_flight` by `op`.
+- `ostrel_auth_failures_total` by `surface` and `reason`: a burst of refused credentials.
+- `ostrel_backend_errors_total` and `ostrel_backend_requests_seconds` by `method`: the Backend failing or slow.
+- `ostrel_connections` by `listener` and `ostrel_sessions`: the load a node carries.
+
+`ostrel_calls_in_flight`, `ostrel_queue_depth`, `ostrel_registrations` and `ostrel_responder_free_credits` are facts of
+the cluster, not of a node. One node at a time reads them from the Backend and exposes them, every other node exposes
+none, and they carry no `node` label, so a dashboard must not sum them by node and must not expect them from every
+node: query them as they are, without a `sum by (node)`. When the node that exposes them stops, another takes over
+within about twenty seconds of its last reading.
+
 ## Choosing a Backend
 
 | | `memory` | `redis` |
