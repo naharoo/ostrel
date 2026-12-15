@@ -370,6 +370,52 @@ fn an_expired_login_says_to_log_in_again() {
 }
 
 #[test]
+fn one_server_is_one_entry_however_it_is_written() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store
+        .put("https://Ostrel.Acme.com:443/", &credential("one", 10, None))
+        .unwrap();
+
+    assert_eq!(
+        read_json(store.path()),
+        json!({"servers": {"https://ostrel.acme.com": {"accessToken": "one", "expiresAtUnix": 10}}})
+    );
+    for written in [
+        "https://ostrel.acme.com",
+        "https://ostrel.acme.com/",
+        "HTTPS://OSTREL.ACME.COM:443/",
+        "https://ostrel.acme.com//",
+    ] {
+        let found = store.find(written).unwrap();
+        assert_eq!(
+            found.map(|login| login.expires_at_unix),
+            Some(10),
+            "{written}"
+        );
+    }
+    store.forget("HTTPS://ostrel.acme.com:443").unwrap();
+    assert!(!store.path().exists());
+}
+
+#[test]
+fn a_port_that_is_not_the_default_and_a_path_make_another_server() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store
+        .put("https://ostrel.acme.com/", &credential("one", 10, None))
+        .unwrap();
+
+    for other in [
+        "https://ostrel.acme.com:8443",
+        "http://ostrel.acme.com",
+        "https://ostrel.acme.com/ctl",
+    ] {
+        assert!(store.find(other).unwrap().is_none(), "{other}");
+    }
+}
+
+#[test]
 fn a_server_is_one_entry_with_or_without_its_trailing_slash() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(directory.path());

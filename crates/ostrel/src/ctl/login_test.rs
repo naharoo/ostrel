@@ -929,6 +929,75 @@ mod refresh {
     }
 
     #[tokio::test]
+    async fn an_expired_login_is_refreshed_whichever_way_the_server_is_written() {
+        for write in [
+            |url: &str| format!("{url}/"),
+            |url: &str| format!("{url}//"),
+            |url: &str| url.replacen("http://", "HTTP://", 1),
+        ] {
+            let rig = cached(
+                vec![Answer::json(200, &tokens(3600))],
+                EXPIRED,
+                Some(STALE_REFRESH),
+            )
+            .await;
+            let written = write(&rig.control.url);
+
+            let ran = ctl(
+                &["--server", &written, "ctl", "whoami"],
+                &environment(rig.home.path(), None),
+            )
+            .await;
+
+            assert_eq!(ran.exit, Exit::Ok, "{written}: {}", ran.err);
+            assert_eq!(rig.tokens_requested(), 1, "{written}");
+            let control_seen = rig.control.seen();
+            assert_eq!(
+                control_seen[1].authorization.as_deref(),
+                Some("Bearer issued-access-token"),
+                "{written}"
+            );
+            let login = rig.store().find(&rig.control.url).unwrap().unwrap();
+            assert_eq!(login.access.bearer(), ACCESS, "{written}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bad_command_line_is_refused_before_the_login_is_refreshed() {
+        let rig = cached(
+            vec![Answer::json(200, &tokens(3600))],
+            EXPIRED,
+            Some(STALE_REFRESH),
+        )
+        .await;
+        let before = std::fs::read(rig.store().path()).unwrap();
+
+        let ran = ctl(
+            &[
+                "--server",
+                &rig.control.url,
+                "ctl",
+                "calls",
+                "cancel-bulk",
+                "--reason",
+                "drain",
+            ],
+            &environment(rig.home.path(), None),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(ran.out, "");
+        assert_eq!(
+            ran.err,
+            "cancel-bulk needs at least one filter: --op, --client-id, --tenant or --state\n"
+        );
+        assert_eq!(rig.issuer.seen().len(), 0);
+        assert_eq!(rig.control.seen().len(), 0);
+        assert_eq!(std::fs::read(rig.store().path()).unwrap(), before);
+    }
+
+    #[tokio::test]
     async fn a_refresh_that_names_no_new_refresh_token_keeps_the_old_one() {
         let rig = cached(
             vec![Answer::json(
