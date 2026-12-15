@@ -39,15 +39,15 @@ const WARNING_INTERVAL: Duration = Duration::from_secs(60);
 
 /// The bounds of the queue and of what leaves it.
 #[derive(Debug, Clone, Copy)]
-pub struct ExportLimits {
+pub(crate) struct ExportLimits {
     /// Spans the queue holds; one that finds it full is dropped.
-    pub queue: usize,
+    pub(crate) queue: usize,
     /// Spans in one export.
-    pub batch: usize,
+    pub(crate) batch: usize,
     /// How long the exporter waits for more spans once it has one.
-    pub schedule_delay: Duration,
+    pub(crate) schedule_delay: Duration,
     /// How long one export may take before it is given up.
-    pub export_timeout: Duration,
+    pub(crate) export_timeout: Duration,
 }
 
 impl Default for ExportLimits {
@@ -62,7 +62,7 @@ impl Default for ExportLimits {
 }
 
 /// The resource every span of this node is exported with.
-pub fn node_resource(node_id: NodeId) -> Resource {
+pub(crate) fn node_resource(node_id: NodeId) -> Resource {
     Resource::builder_empty()
         .with_attributes([
             KeyValue::new("service.name", "ostrel"),
@@ -73,7 +73,7 @@ pub fn node_resource(node_id: NodeId) -> Resource {
 }
 
 /// `span` as OpenTelemetry's span data.
-pub fn span_data(span: &FinishedSpan) -> SpanData {
+pub(crate) fn span_data(span: &FinishedSpan) -> SpanData {
     let mut events = SpanEvents::default();
     events.events = span.events.iter().map(event).collect();
     let mut links = SpanLinks::default();
@@ -309,7 +309,7 @@ pub struct SpanExport {
 
 impl SpanExport {
     /// Starts sending to `exporter`, which describes the node by `resource`.
-    pub fn start<E: SpanExporter + 'static>(
+    pub(crate) fn start<E: SpanExporter + 'static>(
         mut exporter: E,
         resource: &Resource,
         limits: ExportLimits,
@@ -337,6 +337,7 @@ impl SpanExport {
     }
 
     /// How many sampled spans the queue refused.
+    #[cfg(test)]
     pub fn dropped(&self) -> u64 {
         self.sink.counts.dropped.load(Ordering::Relaxed)
     }
@@ -421,13 +422,13 @@ async fn send<E: SpanExporter>(
             }
             continue;
         }
-        let exported = batch.len() as u64;
+        let in_batch = batch.len() as u64;
         let sent = tokio::time::timeout(
             limits.export_timeout,
             exporter.export(std::mem::take(&mut batch)),
         )
         .await;
-        let _exported = counts.unexported.fetch_sub(exported, Ordering::Relaxed);
+        let _batch = counts.unexported.fetch_sub(in_batch, Ordering::Relaxed);
         match sent {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {

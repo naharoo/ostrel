@@ -123,7 +123,7 @@ impl NodeSpans {
     }
 
     /// Describes the ends still being described and then exports what is queued, for at most `slice` in all.
-    pub async fn flush(&self, slice: Duration) -> Flushed {
+    pub(crate) async fn flush(&self, slice: Duration) -> Flushed {
         let Some(export) = &self.export else {
             return Flushed::Done;
         };

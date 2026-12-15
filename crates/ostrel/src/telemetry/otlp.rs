@@ -42,7 +42,7 @@ pub enum OtlpSetupError {
 /// The headers `name=value,name=value`, each split at its first `=` and its value percent-decoded as the
 /// `OTEL_EXPORTER_OTLP_HEADERS` format has it. An empty entry after a trailing comma is ignored. A name or a
 /// value that either protocol could not send refuses the whole text, naming the entry by its number from 1.
-pub fn parse_headers(text: &str) -> Result<HeaderMap, HeadersError> {
+pub(crate) fn parse_headers(text: &str) -> Result<HeaderMap, HeadersError> {
     let entries = text.split(',').count();
     let mut headers = HeaderMap::new();
     for (index, entry) in text.split(',').enumerate() {
@@ -58,8 +58,8 @@ pub fn parse_headers(text: &str) -> Result<HeaderMap, HeadersError> {
         {
             return Err(malformed);
         }
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| malformed)?;
-        let mut value = HeaderValue::from_str(&value).map_err(|_| malformed)?;
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_invalid| malformed)?;
+        let mut value = HeaderValue::from_str(&value).map_err(|_invalid| malformed)?;
         value.set_sensitive(true);
         let _previous = headers.insert(name, value);
     }
@@ -88,7 +88,7 @@ fn percent_decoded(text: &str) -> Option<String> {
 /// the config's at the last step on both protocols. The endpoint, the protocol and the timeout are set
 /// explicitly, which the builders prefer to their variables, and an endpoint with a scheme is not changed by the
 /// insecure variable.
-pub fn span_exporter(
+pub(crate) fn span_exporter(
     otlp: &OtlpConfig,
     headers: Option<&str>,
 ) -> Result<SpanExporter, OtlpSetupError> {

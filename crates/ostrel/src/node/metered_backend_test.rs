@@ -1631,11 +1631,11 @@ async fn a_redelivery_is_a_sibling_attempt_span_with_the_span_id_the_backend_sto
 struct Accepting;
 
 impl opentelemetry_sdk::trace::SpanExporter for Accepting {
-    async fn export(
+    fn export(
         &self,
         _batch: Vec<opentelemetry_sdk::trace::SpanData>,
-    ) -> opentelemetry_sdk::error::OTelSdkResult {
-        Ok(())
+    ) -> impl Future<Output = opentelemetry_sdk::error::OTelSdkResult> + Send {
+        std::future::ready(Ok(()))
     }
 }
 

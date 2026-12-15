@@ -224,7 +224,7 @@ fn an_http_request_keeps_its_content_type_and_gets_the_config_headers_and_the_us
 
     let sent = client.restricted(request).unwrap();
 
-    let mut names: Vec<_> = sent.headers().keys().map(|name| name.as_str()).collect();
+    let mut names: Vec<_> = sent.headers().keys().map(HeaderName::as_str).collect();
     names.sort_unstable();
     assert_eq!(names, vec!["content-type", "user-agent", "x-token"]);
     assert_eq!(sent.headers()["x-token"], "s3cret");
