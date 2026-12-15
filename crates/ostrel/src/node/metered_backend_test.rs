@@ -1634,6 +1634,86 @@ async fn a_retry_is_a_sibling_attempt_span_with_its_own_stored_span_id_under_the
 }
 
 #[tokio::test]
+async fn the_call_span_carries_a_retry_scheduled_event_with_its_delay_for_each_retry() {
+    let world = world().await;
+    let registration = registration(&world);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let call_id = admitted(&world).await;
+    dispatched_to(&world, &call_id, &group(), AttemptNumber::FIRST, 0x11).await;
+    let first = claimed_next(&world, &registration, "claim-1").await;
+    world
+        .backend_clock
+        .advance(Duration::from_secs(1))
+        .expect("the clock advances");
+    let first_scheduled_at = world.backend_time();
+    world
+        .metered
+        .complete(
+            &first,
+            retryable_error(),
+            Next::RetryAt(later(first_scheduled_at, Duration::from_secs(5))),
+        )
+        .await
+        .expect("the result is answered");
+    world.described().await;
+    world.advance(Duration::from_secs(6));
+    let second_number = AttemptNumber::try_from(2).expect("a second attempt");
+    dispatched_to(&world, &call_id, &group(), second_number, 0x12).await;
+    let second = claimed_next(&world, &registration, "claim-2").await;
+    world
+        .backend_clock
+        .advance(Duration::from_secs(1))
+        .expect("the clock advances");
+    let second_scheduled_at = world.backend_time();
+    world
+        .metered
+        .complete(
+            &second,
+            retryable_error(),
+            Next::RetryAt(later(second_scheduled_at, Duration::from_millis(2_500))),
+        )
+        .await
+        .expect("the result is answered");
+    world.described().await;
+    world.advance(Duration::from_secs(3));
+    let third_number = AttemptNumber::try_from(3).expect("a third attempt");
+    dispatched_to(&world, &call_id, &group(), third_number, 0x13).await;
+    let third = claimed_next(&world, &registration, "claim-3").await;
+    world
+        .metered
+        .complete(&third, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let ended = world.described().await;
+
+    let call = ended
+        .iter()
+        .find(|span| span.kind == SpanKind::Internal)
+        .expect("the call span");
+    assert_eq!(
+        call.events,
+        vec![
+            SpanEvent {
+                at: first_scheduled_at,
+                kind: SpanEventKind::RetryScheduled {
+                    delay: Duration::from_secs(5),
+                },
+            },
+            SpanEvent {
+                at: second_scheduled_at,
+                kind: SpanEventKind::RetryScheduled {
+                    delay: Duration::from_millis(2_500),
+                },
+            },
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_redelivery_is_a_sibling_attempt_span_with_the_span_id_the_backend_stored_for_it() {
     let world = world().await;
     let registration = registration(&world);
