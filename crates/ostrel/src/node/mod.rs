@@ -20,6 +20,7 @@ mod startup;
 pub mod tls;
 pub mod use_cases;
 mod wall_clock;
+mod writes_end;
 
 use std::future::Future;
 use std::io::Write;
@@ -614,13 +615,7 @@ async fn starting(
     tracing::info!(steps = ?taken_steps, "this node drained");
     ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
         .await;
-    tokio::select! {
-        () = write_tasks.idle() => {}
-        () = tokio::time::sleep_until(ends_by) => {
-            tracing::warn!("a write of the control port was still running when the node stopped, and its audit record may be lost");
-        }
-    }
-    audit.finish(tokio::time::sleep_until(ends_by)).await;
+    writes_end::finish_writes(write_tasks.idle(), &audit, ends_by).await;
     Ok(Started::Ran)
 }
 

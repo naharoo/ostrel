@@ -1,0 +1,95 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::conformance::{FaultyBackend, Hold};
+use ostrel_backend::types::{AuditFilter, Page};
+use ostrel_backend::{Backend, Clock, ManualClock};
+use ostrel_backend_memory::MemoryBackend;
+use ostrel_core::audit::AuditClock;
+use ostrel_proto::identifiers::{NodeId, Ts};
+
+use super::*;
+
+const BUDGET: Duration = Duration::from_secs(60);
+
+fn backend() -> &'static FaultyBackend<MemoryBackend> {
+    let clock = Arc::new(ManualClock::new(
+        Ts::try_from(1_800_000_000_000_000).expect("an instant"),
+    ));
+    Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(
+        clock as Arc<dyn Clock>,
+    ))))
+}
+
+/// An audit log with one record queued, whose append waits at the returned gate.
+async fn audit_with_one_record_held(
+    backend: &'static FaultyBackend<MemoryBackend>,
+) -> (AuditLog, Arc<Hold>) {
+    let hold = backend.faults().hold_audit_appends();
+    let now: AuditClock = Arc::new(|| Some(Ts::UNIX_EPOCH));
+    let log = AuditLog::stored_in(backend, now);
+    let config = ostrel_config::ClusterConfig::from_yaml(
+        "cluster:\n  name: test\nbackend:\n  kind: memory\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\n",
+    )
+    .expect("the test config parses");
+    let canonical = ostrel_config::CanonicalConfig::of(&config).expect("it renders");
+    log.record(crate::node::node_started::node_started(
+        "1.2.3",
+        &canonical,
+        NodeId::generate(),
+    ));
+    tokio::time::timeout(Duration::from_secs(10), hold.until_calls(1))
+        .await
+        .expect("the append reached the gate");
+    (log, hold)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_that_never_ends_leaves_the_audit_log_the_second_half_of_the_time() {
+    let backend = backend();
+    let (log, hold) = audit_with_one_record_held(backend).await;
+    let began = Instant::now();
+
+    let (ended_at, ()) = tokio::join!(
+        async {
+            finish_writes(std::future::pending(), &log, began + BUDGET).await;
+            Instant::now()
+        },
+        async {
+            tokio::time::advance(BUDGET / 2 + Duration::from_millis(1)).await;
+            hold.release();
+        },
+    );
+
+    assert_eq!(
+        ended_at - began,
+        BUDGET / 2 + Duration::from_millis(1),
+        "the audit log finished as soon as its append did, after the writes' half of the time"
+    );
+    let stored = backend
+        .audit(
+            AuditFilter::default(),
+            Page {
+                after: None,
+                limit: std::num::NonZeroU32::MIN,
+            },
+        )
+        .await
+        .expect("the Backend lists its audit records");
+    assert_eq!(stored.items.len(), 1, "the record queued before the write was held is stored");
+}
+
+#[tokio::test(start_paused = true)]
+async fn writes_that_have_ended_leave_the_audit_log_until_the_end_of_the_time() {
+    let backend = backend();
+    let (log, _hold) = audit_with_one_record_held(backend).await;
+    let began = Instant::now();
+
+    finish_writes(std::future::ready(()), &log, began + BUDGET).await;
+
+    assert_eq!(
+        Instant::now() - began,
+        BUDGET,
+        "the append never answered, so the audit log gave up when the time was over"
+    );
+}
