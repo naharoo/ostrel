@@ -200,7 +200,7 @@ pub(super) async fn bulk_cancel(
                 .make(command)
                 .await
                 .unwrap_or_else(|error| BulkCancelled {
-                    cancelled: 0,
+                    cancelled: progress.cancelled(),
                     more: false,
                     failure: Some(error),
                 });

@@ -316,6 +316,48 @@ async fn a_bulk_the_backend_stopped_midway_says_it_was_partial_and_how_many_it_c
 }
 
 #[tokio::test]
+async fn a_bulk_whose_write_failed_as_a_whole_still_records_the_cancels_it_had_counted() {
+    let write = crate::admin_api::Write::new(|(_filter, _by, _reason, progress): BulkCommand| {
+        progress
+            .counter()
+            .fetch_add(3, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async {
+            Err::<BulkCancelled, _>(WriteError::Unavailable(
+                "the Backend did not answer".to_owned(),
+            ))
+        })
+    });
+    let app = app_writing(AdminWrites {
+        cancel_matching: write,
+        ..unreachable_writes()
+    });
+    let log = CapturedLog::default();
+
+    let (status, answer) = {
+        let _guard = log.guard();
+        post_json(
+            app,
+            PATH,
+            &operator_token(),
+            &with_reason(json!({"op": CREATE})),
+        )
+        .await
+    };
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(answer["cancelled"], 3);
+    assert_eq!(answer["partial"], true);
+    let audited = log.text();
+    assert!(audited.contains("outcome=accepted"), "{audited}");
+    assert!(
+        audited.contains(&format!(
+            "count=3; filter=op={CREATE}; partial=the Backend did not answer; reason={REASON}"
+        )),
+        "{audited}"
+    );
+}
+
+#[tokio::test]
 async fn a_bulk_that_cancelled_nothing_before_the_backend_failed_is_not_partial() {
     let (app, _commands) = bulk(|| {
         Ok(BulkCancelled {

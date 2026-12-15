@@ -11,11 +11,14 @@ use ostrel_proto::identifiers::{NodeId, Ts};
 use super::*;
 
 const BUDGET: Duration = Duration::from_secs(60);
+const NOW_MICROS: i64 = 1_800_000_000_000_000;
+
+fn now() -> Ts {
+    Ts::try_from(NOW_MICROS).expect("an instant")
+}
 
 fn backend() -> &'static FaultyBackend<MemoryBackend> {
-    let clock = Arc::new(ManualClock::new(
-        Ts::try_from(1_800_000_000_000_000).expect("an instant"),
-    ));
+    let clock = Arc::new(ManualClock::new(now()));
     Box::leak(Box::new(FaultyBackend::new(MemoryBackend::new(
         clock as Arc<dyn Clock>,
     ))))
@@ -26,7 +29,7 @@ async fn audit_with_one_record_held(
     backend: &'static FaultyBackend<MemoryBackend>,
 ) -> (AuditLog, Arc<Hold>) {
     let hold = backend.faults().hold_audit_appends();
-    let now: AuditClock = Arc::new(|| Some(Ts::UNIX_EPOCH));
+    let now: AuditClock = Arc::new(|| Some(now()));
     let log = AuditLog::stored_in(backend, now);
     let config = ostrel_config::ClusterConfig::from_yaml(
         "cluster:\n  name: test\nbackend:\n  kind: memory\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\n",
