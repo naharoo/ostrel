@@ -1550,3 +1550,52 @@ mod lifetime_and_issuer {
         assert_eq!(rig.issuer.seen().len(), 0);
     }
 }
+
+mod refused_refresh {
+    use super::refresh::cached;
+    use super::*;
+
+    const EXPIRED: i64 = NOW_UNIX - 60;
+    const STALE_REFRESH: &str = "stale-refresh-token";
+
+    #[tokio::test]
+    async fn a_refresh_the_issuer_refuses_says_it_could_not_be_refreshed_whatever_the_code() {
+        for code in [
+            "invalid_grant",
+            "access_denied",
+            "expired_token",
+            "invalid_client",
+            "authorization_pending",
+            "slow_down",
+            "unknown",
+        ] {
+            let rig = cached(vec![error(code)], EXPIRED, Some(STALE_REFRESH)).await;
+            let before = std::fs::read(rig.store().path()).unwrap();
+
+            let ran = ctl(
+                &["--server", &rig.control.url, "ctl", "whoami"],
+                &environment(rig.home.path(), None),
+            )
+            .await;
+
+            assert_eq!(ran.exit, Exit::Failed, "{code}");
+            assert_eq!(ran.out, "", "{code}");
+            let reported = if matches!(code, "authorization_pending" | "slow_down") {
+                "unexpected_answer"
+            } else {
+                code
+            };
+            assert_eq!(
+                ran.err,
+                format!(
+                    "the login to `{}` could not be refreshed ({reported}): run `ostrel ctl login`\n",
+                    rig.control.url
+                ),
+                "{code}"
+            );
+            assert_eq!(std::fs::read(rig.store().path()).unwrap(), before, "{code}");
+            assert_eq!(rig.tokens_requested(), 1, "{code}");
+            assert_eq!(rig.control.seen().len(), 1, "{code}");
+        }
+    }
+}
