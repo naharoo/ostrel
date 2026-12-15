@@ -18,7 +18,7 @@ use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::GracefulShutdown;
 use ostrel_backend::{Clock, wait_on};
 use ostrel_config::HostPort;
-use ostrel_core::open_count::OpenCount;
+use ostrel_core::open_count::{Open, OpenCount};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tower::Service as _;
@@ -158,6 +158,7 @@ impl Connections {
         Tracked {
             io,
             slot: None,
+            counted: None,
             shared: Arc::clone(&self.shared),
             cut_seen: false,
             cut: Box::pin(async move {
@@ -188,6 +189,9 @@ pub(super) struct Tracked<Io> {
     /// The place the connection holds under its port's `max_connections`, given back before it stops counting
     /// as open, so that a port with nothing open has every place free.
     slot: Option<OwnedSemaphorePermit>,
+    /// The connection's place in its port's gauge of open connections, given back with the place, before the
+    /// connection stops counting as open, so that whoever sees the last connection gone sees the gauge at zero.
+    counted: Option<Open>,
     shared: Arc<Shared>,
     cut_seen: bool,
     cut: Pin<Box<dyn Future<Output = ()> + Send + Sync>>,
@@ -205,6 +209,7 @@ impl<Io> Tracked<Io> {
 impl<Io> Drop for Tracked<Io> {
     fn drop(&mut self) {
         drop(self.slot.take());
+        drop(self.counted.take());
         self.shared.open.send_modify(|open| *open -= 1);
     }
 }
@@ -490,6 +495,7 @@ pub(super) async fn serving(
             };
             io.slot = Some(place);
         }
+        io.counted = transport.open_count.as_ref().map(OpenCount::enter);
         let first_request = Arc::new(Notify::new());
         let service = service_fn({
             let router = router.clone();
