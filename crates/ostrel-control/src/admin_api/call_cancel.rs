@@ -119,6 +119,7 @@ pub(super) async fn cancel_call(
                         &target,
                         reason.as_str(),
                         answer.made,
+                        &answer.trace_id,
                     );
                     Json(CancelBody::from(answer)).into_response()
                 }

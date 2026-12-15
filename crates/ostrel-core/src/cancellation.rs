@@ -156,7 +156,7 @@ impl<'a> Cancellations<'a> {
             CallRole::MadeTheCall => self.cancel_unruled(call_id, &party.client.id, reason).await,
             CallRole::Attached => self.cancel(party, call_id, reason).await,
         }?;
-        self.record_made(party, reason, surface, &result);
+        self.record_made(party, reason, surface, &result).await;
         Ok(result)
     }
 
@@ -183,7 +183,8 @@ impl<'a> Cancellations<'a> {
             return Ok(CancelResult::NotFound);
         }
         let result = self.cancel_read(party, call_id, &record, reason).await?;
-        self.record_made(party, reason, listener.kind, &result);
+        self.record_made(party, reason, listener.kind, &result)
+            .await;
         Ok(result)
     }
 
@@ -299,14 +300,17 @@ impl<'a> Cancellations<'a> {
             )
             .await
             .map_err(KeyCancelRefused::Backend)?;
-        self.record_made(party, reason, listener.kind, &result);
+        self.record_made(party, reason, listener.kind, &result)
+            .await;
         Ok(result)
     }
 
     /// Records the cancel of `party` as `call.cancelled` when the Backend made it. A cancel that made nothing,
     /// a repeat of one already made or of a call already finished, is not an event, and one that found no call
-    /// or failed is not recorded here. The record joins the audit queue, so the answer never waits for it.
-    fn record_made(
+    /// or failed is not recorded here. The record joins the audit queue, so the answer never waits for it. The
+    /// record is in the trace of the call, which the Backend's answer to a cancel does not name, so it is read
+    /// once the cancel has taken effect.
+    async fn record_made(
         &self,
         party: &Caller,
         reason: &CancelReason,
@@ -321,6 +325,9 @@ impl<'a> Cancellations<'a> {
         let (Some(audit), Made::New) = (&self.audit, moved.made) else {
             return;
         };
+        let trace_id = OperatorCancels::new(self.backend)
+            .trace_id_of(*call_id)
+            .await;
         audit.record(AuditEntry {
             action: AuditAction::CallCancelled,
             actor: AuditActor {
@@ -332,7 +339,7 @@ impl<'a> Cancellations<'a> {
             target: call_id.to_string(),
             details: vec![("reason", reason.as_str().to_owned())],
             outcome: AuditOutcome::Accepted,
-            trace_id: String::new(),
+            trace_id,
             storage: AuditStorage::Always,
         });
     }

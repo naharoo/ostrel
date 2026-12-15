@@ -25,9 +25,9 @@ use crate::call_authz::CallAuthz;
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CALL_TRACE_ID, CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings, KEYED_CONTRACT,
-    authz_defaults, backend_clock, caller, calling_client, cel_compiler, config, listener,
-    new_call, op, orders_revision, synced_revisions,
+    CALL_TRACE_ID, CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings,
+    KEYED_CONTRACT, authz_defaults, backend_clock, caller, calling_client, cel_compiler, config,
+    listener, new_call, op, orders_revision, synced_revisions,
 };
 
 const WENT_AWAY: &str = "the caller went away";

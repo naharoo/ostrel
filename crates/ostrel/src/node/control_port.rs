@@ -373,15 +373,13 @@ fn cancel_write(
 {
     move |(call_id, by, reason)| {
         Box::pin(async move {
-            match OperatorCancels::new(backend)
-                .cancel(call_id, &by, &reason)
-                .await
-            {
+            let cancels = OperatorCancels::new(backend);
+            match cancels.cancel(call_id, &by, &reason).await {
                 Ok(CancelResult::Stopping { call_id, moved }) => Ok(Some(CancelAnswer {
                     call_id,
                     outcome: None,
                     made: moved.made == Made::New,
-                    trace_id: String::new(),
+                    trace_id: cancels.trace_id_of(call_id).await,
                 })),
                 Ok(CancelResult::Finished {
                     call_id,
@@ -391,7 +389,7 @@ fn cancel_write(
                     call_id,
                     outcome: Some(outcome),
                     made: moved.made == Made::New,
-                    trace_id: String::new(),
+                    trace_id: cancels.trace_id_of(call_id).await,
                 })),
                 Ok(CancelResult::NotFound) => Ok(None),
                 Err(error) => Err(write_failure(&error, "the cancel")),
