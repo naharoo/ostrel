@@ -1192,3 +1192,53 @@ async fn a_node_that_describes_spans_reads_the_record_of_the_call_once_when_it_e
         "the completion and one read of the record"
     );
 }
+
+/// Waits until `calls` reads reached the gate, and fails if they do not within a bound.
+async fn reached(hold: &ostrel_backend::conformance::Hold, calls: usize) {
+    tokio::time::timeout(Duration::from_secs(20), hold.until_calls(calls))
+        .await
+        .unwrap_or_else(|_stalled| {
+            panic!("{calls} reads never reached the gate, {} did", hold.calls())
+        });
+}
+
+#[tokio::test]
+async fn a_read_of_the_record_held_after_the_answer_does_not_lengthen_the_call_the_metric_and_the_span_date() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    world.advance(Duration::from_secs(3));
+    let answered_at = world.backend_time();
+    let hold = world.faulty.faults().hold_record_reads();
+
+    let completing = world.metered.complete(&attempt, ok_result(), Next::Final);
+    let holding = async {
+        reached(&hold, 1).await;
+        world.advance(Duration::from_secs(10));
+        hold.release();
+    };
+    let (completion, ()) = tokio::join!(completing, holding);
+
+    assert!(matches!(
+        completion.expect("the result is answered"),
+        Completion::Accepted { is_final: true, .. }
+    ));
+    let admitted_at = world
+        .spans
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|span| span.kind == SpanKind::Internal)
+        .map(|span| (span.start, span.end))
+        .expect("the call span is described");
+    assert_eq!(admitted_at.1, answered_at, "the span dates the answer");
+    let duration = (answered_at.unix_micros() - admitted_at.0.unix_micros()) as f64 / 1_000_000.0;
+    assert_eq!(
+        world.total(
+            "ostrel_call_duration_seconds_sum",
+            &[("op", OP), ("outcome", "OK")]
+        ),
+        Some(duration),
+        "the metric dates the answer, not the end of the read"
+    );
+}
