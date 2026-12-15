@@ -1,6 +1,6 @@
 # 0448. Spans are exported through a bounded queue that drops and counts, and a drain flushes it within a slice
 
-- Status: Accepted
+- Status: Accepted. Amended by [0463](0463-a-drain-ends-the-control-ports-writes-then-the-span-reads-then-flushes-while-the-lease-is-given-up-and-the-audit-log-is-finished-last.md)
 - Date: 2026-12-15
 
 ## Context
