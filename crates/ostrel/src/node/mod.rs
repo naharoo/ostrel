@@ -48,6 +48,9 @@ use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::drain::Drain;
 use ostrel_core::jitter::IntervalJitter;
 use ostrel_core::metrics::{BuildInfo, Metrics};
+
+/// The `listener` label of the connections of the control port, which is no data Listener and has no name.
+const CONTROL_LISTENER: &str = "control";
 use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
@@ -560,7 +563,8 @@ async fn starting(
             data_ports.push((
                 bound_listener,
                 routes,
-                Transport::of_listener(listener, tls),
+                Transport::of_listener(listener, tls)
+                    .counted(metrics.connections_on(&listener.name)),
             ));
         }
     }
@@ -587,7 +591,8 @@ async fn starting(
             &served,
             clock.local(),
             admin_api,
-            CONTROL_AND_OPS_STREAM_LIMIT,
+            Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
+                .counted(metrics.connections_on(CONTROL_LISTENER)),
         );
     }
     for (listener, router, transport) in data_ports {

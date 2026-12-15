@@ -1185,10 +1185,10 @@ async fn held_open(address: &str) -> Result<tokio::net::TcpStream, Box<dyn Error
 }
 
 fn connections_gauge(exposition: &str, listener: &str) -> Option<String> {
-    let prefix = format!("ostrel_connections{{listener=\"{listener}\",node=\"");
+    let label = format!("listener=\"{listener}\"");
     exposition
         .lines()
-        .find(|line| line.starts_with(&prefix))
+        .find(|line| line.starts_with("ostrel_connections{") && line.contains(&label))
         .and_then(|line| line.rsplit_once(' '))
         .map(|(_series, value)| value.to_owned())
 }
@@ -1222,10 +1222,26 @@ async fn a_node_counts_the_connections_each_listener_and_the_control_port_hold_a
     served?;
     let (before, during) = scraped?;
 
-    assert_eq!(connections_gauge(&before, "internal").as_deref(), Some("0"));
-    assert_eq!(connections_gauge(&before, "control").as_deref(), Some("0"));
-    assert_eq!(connections_gauge(&during, "internal").as_deref(), Some("2"));
-    assert_eq!(connections_gauge(&during, "control").as_deref(), Some("1"));
+    assert_eq!(
+        connections_gauge(&before, "internal").as_deref(),
+        Some("0"),
+        "{before}"
+    );
+    assert_eq!(
+        connections_gauge(&before, "control").as_deref(),
+        Some("0"),
+        "{before}"
+    );
+    assert_eq!(
+        connections_gauge(&during, "internal").as_deref(),
+        Some("2"),
+        "{during}"
+    );
+    assert_eq!(
+        connections_gauge(&during, "control").as_deref(),
+        Some("1"),
+        "{during}"
+    );
     assert_eq!(
         during
             .lines()
