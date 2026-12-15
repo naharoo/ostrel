@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use ostrel_backend::Clock;
 use tokio::task::{Id, JoinSet};
-use tokio::time::Instant;
 
 use super::drain::Stopper;
 use super::readiness::{Readiness, ReadinessCheck};
@@ -53,11 +52,11 @@ pub(super) async fn run_kinds(
     kinds: Vec<KindLoop>,
     stop: Stopper,
     readiness: Arc<Readiness>,
-    _clock: &dyn Clock,
+    clock: &dyn Clock,
 ) {
     let mut tasks = JoinSet::new();
     let mut running: HashMap<Id, usize> = HashMap::new();
-    let mut restarts: Vec<VecDeque<Instant>> = kinds.iter().map(|_| VecDeque::new()).collect();
+    let mut restarts: Vec<VecDeque<Duration>> = kinds.iter().map(|_| VecDeque::new()).collect();
     for (index, kind) in kinds.iter().enumerate() {
         let _ = running.insert(tasks.spawn((kind.start)()).id(), index);
     }
@@ -104,7 +103,7 @@ pub(super) async fn run_kinds(
             }
             Err(_panicked) => {
                 let recent = restarts.get_mut(index);
-                let again = recent.is_some_and(|recent| may_restart(recent, Instant::now()));
+                let again = recent.is_some_and(|recent| may_restart(recent, clock.monotonic_now()));
                 if again {
                     tracing::error!(
                         kind = kind.name,
@@ -123,12 +122,12 @@ pub(super) async fn run_kinds(
     }
 }
 
-/// Records a restart at `now` and answers whether the kind may be started: the restarts of the window before
+/// Records a restart at `now`, a reading of the node's monotonic clock, and answers whether the kind may be started: the restarts of the window before
 /// it, this one included, stay within the bound.
-fn may_restart(recent: &mut VecDeque<Instant>, now: Instant) -> bool {
+fn may_restart(recent: &mut VecDeque<Duration>, now: Duration) -> bool {
     while recent
         .front()
-        .is_some_and(|at| now.saturating_duration_since(*at) >= RESTART_WINDOW)
+        .is_some_and(|at| now.saturating_sub(*at) >= RESTART_WINDOW)
     {
         let _ = recent.pop_front();
     }
