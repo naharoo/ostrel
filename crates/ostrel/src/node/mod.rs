@@ -512,6 +512,7 @@ async fn starting(
             &client.auth,
             wall_clock(clock),
             metrics.sessions(),
+            metrics.auth_failures(),
         );
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
         for (listener, tls) in served_listeners.iter().zip(tls_acceptors) {

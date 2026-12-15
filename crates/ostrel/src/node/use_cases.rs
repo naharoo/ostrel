@@ -11,6 +11,7 @@ use ostrel_auth::client::ClientAuth;
 use ostrel_backend::Backend;
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::attachments::Attachments;
+use ostrel_core::auth_failures::AuthFailures;
 use ostrel_core::call_use_cases::{
     CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
 };
@@ -264,6 +265,7 @@ pub fn responder_use_cases(
     client_auth: &Arc<ClientAuth>,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     open_sessions: OpenCount,
+    failures: AuthFailures,
 ) -> ResponderUseCases {
     let authenticating = Arc::clone(client_auth);
     let authenticating_now = Arc::clone(&now);

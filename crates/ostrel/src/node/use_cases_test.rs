@@ -22,6 +22,7 @@ use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::admission::{AdmissionRequest, PayloadForm};
 use ostrel_core::attachments::CallRefused;
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::CallRole;
 use ostrel_core::cancellation::CancelReason;
@@ -127,6 +128,7 @@ fn client_auth() -> Arc<ClientAuth> {
 struct Node {
     calls: CallUseCases,
     responders: ResponderUseCases,
+    failures: AuthFailures,
 }
 
 async fn node() -> Node {
@@ -199,7 +201,9 @@ async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
         &config.caps,
         NodeId::generate(),
     )));
+    let failures = AuthFailures::default();
     Node {
+        failures: failures.clone(),
         calls: call_use_cases(CallParts {
             admission,
             attachments,
@@ -219,6 +223,7 @@ async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
             &client,
             Arc::new(SystemTime::now),
             OpenCount::default(),
+            failures,
         ),
     }
 }
@@ -473,4 +478,37 @@ async fn the_time_left_of_a_claimed_invocation_is_what_the_node_reads_of_its_dea
             Some(Duration::ZERO)
         )
     );
+}
+
+fn session_refusals(node: &Node, reason: AuthFailureReason) -> u64 {
+    node.failures.total(AuthSurface::Grpc, reason)
+}
+
+#[tokio::test]
+async fn a_session_whose_token_is_refused_is_counted_and_one_that_authenticates_is_not() {
+    let node = node().await;
+
+    drop((node.responders.authenticate)(None).await);
+    assert_eq!(session_refusals(&node, AuthFailureReason::Missing), 1);
+
+    drop((node.responders.authenticate)(Some("not-a-token".to_owned())).await);
+    assert_eq!(session_refusals(&node, AuthFailureReason::Malformed), 1);
+    assert_eq!(session_refusals(&node, AuthFailureReason::Missing), 1);
+}
+
+#[tokio::test]
+async fn a_session_whose_renewing_token_is_refused_is_counted() {
+    let node = node().await;
+    let held = SessionToken::new(&ostrel_auth::client::AuthenticatedClient {
+        identity: ClientIdentity {
+            id: "legacy-batch".to_owned(),
+            labels: BTreeMap::new(),
+        },
+        expires_at: SystemTime::now() + Duration::from_mins(15),
+    });
+
+    let renewed = (node.responders.renew_token)(held, "not-a-token".to_owned()).await;
+
+    assert!(renewed.is_err());
+    assert_eq!(session_refusals(&node, AuthFailureReason::Malformed), 1);
 }
