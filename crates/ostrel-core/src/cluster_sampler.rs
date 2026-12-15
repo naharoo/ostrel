@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use ostrel_backend::types::{ClusterCounts, SamplerLease};
+use ostrel_backend::types::SamplerLease;
 use ostrel_backend::{Backend, Clock};
 use ostrel_proto::identifiers::NodeId;
 

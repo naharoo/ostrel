@@ -292,9 +292,8 @@ async fn starting(
     taken.lease(lease);
     lease.renew().await?;
     housekeeping::probe_once(backend, &readiness).await?;
-    ClusterSampler::new(backend, clock.local(), node_id, &*metrics)
-        .sample()
-        .await;
+    let cluster_sampler = ClusterSampler::new(backend, clock.local(), node_id, &metrics);
+    cluster_sampler.sample().await;
     audit.record(node_started::node_started(
         version::BINARY_VERSION,
         &canonical_config,
@@ -341,6 +340,7 @@ async fn starting(
         kind: opened.kind,
         stop: switch.stopper(),
         metrics: Arc::clone(&metrics),
+        cluster_sampler: &cluster_sampler,
         retry_queue,
         retry_timers: timers,
         draws,
@@ -680,6 +680,8 @@ struct Loops<'a> {
     kind: BackendKind,
     stop: Stopper,
     metrics: Arc<Metrics>,
+    /// The sampler the node's first sample was taken by, so that the deadline of what it showed is kept.
+    cluster_sampler: &'a ClusterSampler<'a>,
     retry_queue: RetryTimerQueue,
     retry_timers: RetryTimers,
     draws: Draws,
@@ -724,6 +726,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         kind,
         stop,
         metrics,
+        cluster_sampler,
         retry_queue,
         retry_timers,
         draws,
@@ -739,7 +742,6 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         IntervalJitter::UNIFORM,
     )
     .measured_by(Arc::clone(&metrics));
-    let cluster_sampler = ClusterSampler::new(backend, clock.local(), node_id, &*metrics);
     let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
         .backing_off_by(draws.backoff)
         .drawing_span_ids_by(draws.span_ids)

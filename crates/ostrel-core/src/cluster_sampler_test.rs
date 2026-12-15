@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostrel_backend::ManualClock;
+use ostrel_backend::types::ClusterCounts;
 use ostrel_backend::types::QueueGroup;
 use ostrel_proto::identifiers::OpId;
 
@@ -306,7 +307,7 @@ async fn a_holder_that_is_stopped_takes_its_series_away_and_gives_the_lease_up_a
 }
 
 /// Moves the node's local clock by `by` and waits until the sampler, which the move woke, is waiting again.
-async fn local_time_passes(node: &Node, by: Duration) {
+fn local_time_passes(node: &Node, by: Duration) {
     node.local.advance(by).expect("in range");
 }
 
@@ -327,7 +328,7 @@ async fn a_holder_whose_ask_hangs_hides_before_its_lease_can_pass_and_before_the
     let sampler = holder.sampler(&backend);
     sampler.sample().await;
     assert_eq!(holder.exposed(), shown_by_a_holder());
-    local_time_passes(&holder, SAMPLE_INTERVAL).await;
+    local_time_passes(&holder, SAMPLE_INTERVAL);
     let gate = backend.hold_next_acquire_sampler();
     backend.take_calls();
 
@@ -339,14 +340,19 @@ async fn a_holder_whose_ask_hangs_hides_before_its_lease_can_pass_and_before_the
             shown_by_a_holder(),
             "still shown while the lease is certainly its own"
         );
-        local_time_passes(&holder, SHOWN_FOR - SAMPLE_INTERVAL - A_MICROSECOND).await;
+        local_time_passes(
+            &holder,
+            SHOWN_FOR
+                .saturating_sub(SAMPLE_INTERVAL)
+                .saturating_sub(A_MICROSECOND),
+        );
         tokio::task::yield_now().await;
         assert_eq!(
             holder.exposed(),
             shown_by_a_holder(),
             "a microsecond before the deadline"
         );
-        local_time_passes(&holder, A_MICROSECOND).await;
+        local_time_passes(&holder, A_MICROSECOND);
         until_hidden(&holder).await;
 
         backend_clock.advance(SAMPLER_LEASE_TTL).expect("in range");
@@ -372,15 +378,15 @@ async fn a_holder_whose_read_hangs_hides_at_the_deadline_and_stays_hidden_when_i
     let holder = Node::new();
     let sampler = holder.sampler(&backend);
     sampler.sample().await;
-    local_time_passes(&holder, SAMPLE_INTERVAL).await;
+    local_time_passes(&holder, SAMPLE_INTERVAL);
     let gate = backend.hold_next_cluster_counts();
 
     let scenario = async {
         gate.entered().await;
         until_waiting_on(&holder.local, "the deadline of the holder's series").await;
-        local_time_passes(&holder, SHOWN_FOR - SAMPLE_INTERVAL).await;
+        local_time_passes(&holder, SHOWN_FOR.saturating_sub(SAMPLE_INTERVAL));
         until_hidden(&holder).await;
-        local_time_passes(&holder, SAMPLE_INTERVAL).await;
+        local_time_passes(&holder, SAMPLE_INTERVAL);
         gate.release();
     };
 
@@ -399,10 +405,10 @@ async fn a_holder_whose_turn_ends_before_the_deadline_shows_the_new_reading_with
     let holder = Node::new();
     let sampler = holder.sampler(&backend);
     sampler.sample().await;
-    local_time_passes(&holder, SAMPLE_INTERVAL).await;
+    local_time_passes(&holder, SAMPLE_INTERVAL);
     sampler.sample().await;
 
-    local_time_passes(&holder, Duration::from_secs(7)).await;
+    local_time_passes(&holder, Duration::from_secs(7));
     let gate = backend.hold_next_acquire_sampler();
     let scenario = async {
         gate.entered().await;

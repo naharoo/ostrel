@@ -166,6 +166,20 @@ impl Node {
     }
 
     async fn drain_to_the_end(self, timeout: Duration) -> Drained {
+        let metrics = Arc::new(Metrics::new(
+            self.id,
+            false,
+            &BuildInfo {
+                version: "test",
+                protocol: "ostrel.gateway.v1",
+            },
+        ));
+        let cluster_sampler = ostrel_core::cluster_sampler::ClusterSampler::new(
+            self.backend,
+            self.synced.local(),
+            self.id,
+            &metrics,
+        );
         let loops = housekeeping_loops(Loops {
             backend: self.backend,
             clock: self.synced,
@@ -176,14 +190,8 @@ impl Node {
             node_id: self.id,
             kind: BackendKind::Memory,
             stop: self.housekeeping.stopper(),
-            metrics: Arc::new(Metrics::new(
-                self.id,
-                false,
-                &BuildInfo {
-                    version: "test",
-                    protocol: "ostrel.gateway.v1",
-                },
-            )),
+            metrics: Arc::clone(&metrics),
+            cluster_sampler: &cluster_sampler,
             retry_queue: ostrel_core::dispatch::retry_timers::retry_timers().1,
             retry_timers: ostrel_core::dispatch::retry_timers::RetryTimers::disconnected(),
             draws: crate::node::draws::Draws::RANDOM,
