@@ -1101,12 +1101,12 @@ impl Cluster {
         .await
     }
 
-    /// As [`Cluster::until_reapers_passed`] for the sweeper of `kind`. The Backend expires its own records, so
+    /// As [`Cluster::until_reapers_passed`] for the sweeper of the record family `kind`. The Backend expires its own records, so
     /// a sweeper waits ten intervals and time moves by the longest of them (12 s at the default interval).
     pub async fn until_sweeps_passed(&self, kind: SweepKind) -> Result<(), ClusterError> {
         let counted = ostrel_core::metrics::sweep_kind_label(kind);
         self.moving_until_passed(
-            ostrel_core::armed_waits::SWEEPER_LABEL,
+            &ostrel_core::armed_waits::sweeper_label(kind).to_string(),
             longest_sweeper_wait(self.launch.timing.sweep_interval),
             |text| sweeps_over(text, counted),
         )
