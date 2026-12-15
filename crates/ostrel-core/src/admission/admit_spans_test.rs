@@ -503,7 +503,8 @@ fn text(name: &str, value: &str) -> TraceUserAttribute {
 
 #[tokio::test]
 async fn the_listed_attributes_of_the_user_are_stored_with_the_call_in_the_listed_order() {
-    let fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    fixture.request.trace = traced();
     let spans = RecordingSpans::default();
 
     describing(
@@ -525,6 +526,23 @@ async fn the_listed_attributes_of_the_user_are_stored_with_the_call_in_the_liste
         }),
         "only what is listed and the user has, as the span shows it"
     );
+}
+
+#[tokio::test]
+async fn a_call_whose_trace_is_not_sampled_stores_no_attribute_of_the_user_whatever_is_listed() {
+    let mut fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    fixture.request.trace = TraceContext {
+        traceparent: format!("00-{CALLERS_TRACE}-{CALLERS_SPAN}-00"),
+        ..traced()
+    };
+    let spans = RecordingSpans::default();
+
+    describing(pipeline(&fixture), &spans, listing(&["issuer", "subject"]))
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(stored_user_attributes(&fixture), None);
 }
 
 #[tokio::test]
