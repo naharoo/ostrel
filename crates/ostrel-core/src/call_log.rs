@@ -1,7 +1,7 @@
 //! The call context of a log line: the fields a node attaches to everything it logs while it works on a call.
 
 use ostrel_auth::cel::{AttributeValue, Attributes};
-use ostrel_backend::types::SpanId;
+use ostrel_backend::types::{CallRecord, SpanId};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
 use ostrel_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
 use tracing::Span;
@@ -85,6 +85,18 @@ pub fn cut_list<T, U>(
 pub struct LogTrace {
     pub trace_id: TraceId,
     pub call_span: SpanId,
+}
+
+impl LogTrace {
+    /// The trace a record keeps its call in, and the call's own span in it: none where the record keeps no
+    /// usable trace.
+    pub fn of_record(record: &CallRecord) -> Option<Self> {
+        let stored = record.init.trace.as_ref()?;
+        Some(Self {
+            trace_id: TraceId::from_traceparent(&stored.traceparent).ok()?,
+            call_span: record.span_id,
+        })
+    }
 }
 
 /// What a node knows of a call where it works on it. Everything but the call id is optional, because a
