@@ -13,7 +13,7 @@ local function drop_stale_members()
   local batch = redis.call('ZRANGEBYLEX', keys.calls_by_op(), from, '+', 'LIMIT', 0, RECONCILE_BATCH)
   for _, member in ipairs(batch) do
     local separator = string.find(member, MEMBER_SEPARATOR, 1, true)
-    if not redis.call('ZSCORE', keys.calls_active(), string.sub(member, separator + 1)) then
+    if not separator or not redis.call('ZSCORE', keys.calls_active(), string.sub(member, separator + 1)) then
       redis.call('ZREM', keys.calls_by_op(), member)
     end
   end
@@ -50,11 +50,16 @@ add_missing_members()
 local in_flight = {}
 local member = redis.call('ZRANGEBYLEX', keys.calls_by_op(), '-', '+', 'LIMIT', 0, 1)[1]
 while member do
-  local op = string.sub(member, 1, string.find(member, MEMBER_SEPARATOR, 1, true) - 1)
-  local prefix = op .. MEMBER_SEPARATOR
-  local past = op .. '\32'
-  table.insert(in_flight, {op, redis.call('ZLEXCOUNT', keys.calls_by_op(), '[' .. prefix, '(' .. past)})
-  member = redis.call('ZRANGEBYLEX', keys.calls_by_op(), '[' .. past, '+', 'LIMIT', 0, 1)[1]
+  local separator = string.find(member, MEMBER_SEPARATOR, 1, true)
+  if separator then
+    local op = string.sub(member, 1, separator - 1)
+    local prefix = op .. MEMBER_SEPARATOR
+    local past = op .. '\32'
+    table.insert(in_flight, {op, redis.call('ZLEXCOUNT', keys.calls_by_op(), '[' .. prefix, '(' .. past)})
+    member = redis.call('ZRANGEBYLEX', keys.calls_by_op(), '[' .. past, '+', 'LIMIT', 0, 1)[1]
+  else
+    member = redis.call('ZRANGEBYLEX', keys.calls_by_op(), '(' .. member, '+', 'LIMIT', 0, 1)[1]
+  end
 end
 
 local queues = {}

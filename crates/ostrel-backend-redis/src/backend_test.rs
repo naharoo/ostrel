@@ -1710,25 +1710,45 @@ async fn a_member_of_the_index_without_its_separator_is_skipped_by_every_read_an
             .await
             .unwrap();
     }
+    let moving = "acme.orders.v1.Orders/Move";
+    for (key, member) in [
+        ("test:calls:by_op", format!("{moving}\u{1f}moving-0001")),
+        ("test:calls:active", "moving-0001".to_owned()),
+    ] {
+        let score = i32::from(key.ends_with("active"));
+        let _: () = connection.zadd(key, member, score).await.unwrap();
+    }
     let _: () = connection
-        .zadd("test:calls:by_op", "zz-foreign-member", 0)
+        .hset("test:call:moving-0001", "op", moving)
+        .await
+        .unwrap();
+    let foreign = format!("{CREATE}zz-foreign-member");
+    let _: () = connection
+        .zadd("test:calls:by_op", &foreign, 0)
         .await
         .unwrap();
 
-    let first = in_flight_of_create(&backend).await;
+    let in_flight = || async {
+        let counts = backend.cluster_counts().await.unwrap().calls_in_flight;
+        (
+            counts.get(&create()).copied().unwrap_or(0),
+            counts.get(&moving.parse().unwrap()).copied().unwrap_or(0),
+        )
+    };
+    let first = in_flight().await;
     let kept: Option<f64> = connection
-        .zscore("test:calls:by_op", "zz-foreign-member")
+        .zscore("test:calls:by_op", &foreign)
         .await
         .unwrap();
-    let second = in_flight_of_create(&backend).await;
+    let second = in_flight().await;
     let removed: Option<f64> = connection
-        .zscore("test:calls:by_op", "zz-foreign-member")
+        .zscore("test:calls:by_op", &foreign)
         .await
         .unwrap();
 
     assert_eq!(
         (first, second),
-        (120, 120),
+        ((120, 1), (120, 1)),
         "a member that is not of the index's shape is no call and no error of the read"
     );
     assert_eq!(
