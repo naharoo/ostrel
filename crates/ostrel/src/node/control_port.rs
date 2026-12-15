@@ -547,6 +547,7 @@ pub fn admin_api(
         delete_contract: Write::new(delete_contract_write(parts.backend, parts.latest)),
     };
     router(AdminApiState {
+        failures: Default::default(),
         auth,
         check,
         push,

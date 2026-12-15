@@ -47,6 +47,7 @@ use axum::routing::{MethodRouter, delete, get, post};
 use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal, ControlRole};
 use ostrel_auth::token_issuers::BearerToken;
 use ostrel_core::audit::AuditLog;
+use ostrel_core::auth_failures::AuthFailures;
 use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport, PushRequest};
 
 use self::audit::Actor;
@@ -158,6 +159,8 @@ pub struct AdminApiState {
     pub audit: Arc<AuditLog>,
     pub reads: AdminReads,
     pub writes: AdminWrites,
+    /// Counts the tokens the port refuses.
+    pub failures: AuthFailures,
 }
 
 /// The method a route answers.

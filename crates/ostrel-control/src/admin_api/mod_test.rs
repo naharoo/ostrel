@@ -9,6 +9,7 @@ use axum::extract::ConnectInfo;
 use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use bytes::Bytes;
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_proto::identifiers::Ts;
 use ostrel_registry::pipeline::{
     ControlRole, LinkError, OwnershipError, PipelineError, PushMode, Seq,
@@ -46,7 +47,12 @@ struct Answer {
 }
 
 fn app(check: ContractCheck, push: ContractPush) -> Router {
+    app_counting(check, push, &AuthFailures::default())
+}
+
+fn app_counting(check: ContractCheck, push: ContractPush, failures: &AuthFailures) -> Router {
     router(AdminApiState {
+        failures: failures.clone(),
         auth: Arc::new(control_auth()),
         check,
         push,
@@ -797,4 +803,88 @@ async fn an_authorization_header_that_carries_no_bearer_token_is_audited_as_a_co
         );
         assert_eq!(calls.calls().len(), 0);
     }
+}
+
+fn refused_by_control(failures: &AuthFailures, reason: AuthFailureReason) -> u64 {
+    failures.total(AuthSurface::Control, reason)
+}
+
+fn nothing_else_counted(failures: &AuthFailures, counted: &[AuthFailureReason]) {
+    for reason in AuthFailureReason::ALL {
+        if !counted.contains(&reason) {
+            assert_eq!(refused_by_control(failures, reason), 0, "{reason:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_token_the_control_port_cannot_read_or_verify_is_counted_once_under_its_reason() {
+    let failures = AuthFailures::default();
+    let tokens = [
+        (None, AuthFailureReason::Missing),
+        (Some("Basic abc".to_owned()), AuthFailureReason::Malformed),
+        (Some("Bearer ".to_owned()), AuthFailureReason::Malformed),
+        (
+            Some(format!("Bearer {}", forged_token().expose())),
+            AuthFailureReason::Invalid,
+        ),
+        (
+            Some(format!("Bearer {}", foreign_issuer_token().expose())),
+            AuthFailureReason::UnknownIssuer,
+        ),
+    ];
+    let mut expected = std::collections::BTreeMap::new();
+    for (authorization, reason) in tokens {
+        let (check, _calls) = scripted_check(|| Ok(check_report()));
+        let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+        let mut request = post(CHECK_PATH, &json_body());
+        if let Some(authorization) = authorization {
+            request.headers_mut().insert(
+                AUTHORIZATION,
+                HeaderValue::from_str(&authorization).unwrap(),
+            );
+        }
+
+        let answer = send(app_counting(check, push, &failures), request).await;
+
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+        *expected.entry(reason.label()).or_insert(0_u64) += 1;
+        assert_eq!(
+            refused_by_control(&failures, reason),
+            expected[reason.label()],
+            "{reason:?}"
+        );
+    }
+    nothing_else_counted(
+        &failures,
+        &[
+            AuthFailureReason::Missing,
+            AuthFailureReason::Malformed,
+            AuthFailureReason::Invalid,
+            AuthFailureReason::UnknownIssuer,
+        ],
+    );
+}
+
+#[tokio::test]
+async fn a_valid_token_without_a_role_and_a_valid_token_count_no_failure() {
+    let failures = AuthFailures::default();
+    let (check, _calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let roleless = send(
+        app_counting(check, push, &failures),
+        authorized(CHECK_PATH, &json_body(), roleless_token().expose()),
+    )
+    .await;
+    let (check, _calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let served = send(
+        app_counting(check, push, &failures),
+        authorized(CHECK_PATH, &json_body(), admin_token().expose()),
+    )
+    .await;
+
+    assert_eq!(roleless.status, StatusCode::FORBIDDEN);
+    assert_eq!(served.status, StatusCode::OK);
+    nothing_else_counted(&failures, &[]);
 }

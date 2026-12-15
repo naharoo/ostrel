@@ -473,6 +473,7 @@ fn app_over_all(reads: AdminReads, writes: AdminWrites) -> axum::Router {
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     crate::admin_api::router(crate::admin_api::AdminApiState {
+        failures: Default::default(),
         auth: Arc::new(control_auth()),
         check,
         push,
