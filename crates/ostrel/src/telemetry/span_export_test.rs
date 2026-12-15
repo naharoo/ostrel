@@ -753,3 +753,26 @@ async fn the_spans_not_yet_exported_are_the_queued_and_the_batch_in_flight() {
     assert_eq!(export.flush(SLICE).await, Flushed::Done);
     assert_eq!(export.unexported(), 0);
 }
+
+#[test]
+fn the_parent_of_an_admission_is_the_callers_span_and_so_is_marked_remote() {
+    let mut span = finished("ostrel.admit acme/Create", 0x01);
+    span.kind = SpanKind::Server;
+    span.parent_span_id = Some(span_id(1));
+    assert!(span_data(&span).parent_span_is_remote);
+}
+
+#[test]
+fn the_root_of_a_trace_the_node_started_has_no_remote_parent_and_a_local_child_has_a_local_one() {
+    let mut root = finished("ostrel.admit acme/Create", 0x01);
+    root.kind = SpanKind::Server;
+    root.parent_span_id = None;
+    assert!(!span_data(&root).parent_span_is_remote);
+
+    for kind in [SpanKind::Internal, SpanKind::Producer] {
+        let mut child = finished("ostrel.attempt acme/Create", 0x01);
+        child.kind = kind;
+        child.parent_span_id = Some(span_id(1));
+        assert!(!span_data(&child).parent_span_is_remote, "{kind:?}");
+    }
+}
