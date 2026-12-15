@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use ostrel_backend::{Backend, Clock, Sleep, instant_after};
 use ostrel_backend::types::{Channel, Event, EventStream};
+use ostrel_backend::{Backend, Clock, Sleep, instant_after};
 use ostrel_proto::identifiers::CallId;
 
 /// What woke a watch of a call.
