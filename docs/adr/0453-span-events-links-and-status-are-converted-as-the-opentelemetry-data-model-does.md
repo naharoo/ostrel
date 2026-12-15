@@ -1,6 +1,6 @@
 # 0453. Span events, links and status are converted as the OpenTelemetry data model does
 
-- Status: Accepted
+- Status: Accepted. Amended by [0465](0465-the-parent-of-an-admission-span-is-exported-as-remote-and-the-parent-of-a-call-span-as-local.md)
 - Date: 2026-12-15
 
 ## Context

@@ -1,6 +1,6 @@
 # 0450. A trace the node starts is sampled by comparing its id with the ratio
 
-- Status: Accepted
+- Status: Accepted. Amended by [0464](0464-every-dropped-span-is-reported-by-the-export-task-on-its-own-interval-an-invalid-sample-ratio-refuses-the-start-and-a-caller-that-sets-the-sampled-flag-costs-the-node-a-bounded-queue.md)
 - Date: 2026-12-15
 
 ## Context

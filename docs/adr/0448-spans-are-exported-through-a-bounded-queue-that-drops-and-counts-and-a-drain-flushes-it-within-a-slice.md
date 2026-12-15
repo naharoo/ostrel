@@ -1,6 +1,6 @@
 # 0448. Spans are exported through a bounded queue that drops and counts, and a drain flushes it within a slice
 
-- Status: Accepted. Amended by [0463](0463-a-drain-ends-the-control-ports-writes-then-the-span-reads-then-flushes-while-the-lease-is-given-up-and-the-audit-log-is-finished-last.md)
+- Status: Accepted. Amended by [0463](0463-a-drain-ends-the-control-ports-writes-then-the-span-reads-then-flushes-while-the-lease-is-given-up-and-the-audit-log-is-finished-last.md), [0464](0464-every-dropped-span-is-reported-by-the-export-task-on-its-own-interval-an-invalid-sample-ratio-refuses-the-start-and-a-caller-that-sets-the-sampled-flag-costs-the-node-a-bounded-queue.md)
 - Date: 2026-12-15
 
 ## Context
