@@ -154,3 +154,41 @@ async fn headers_that_cannot_be_read_or_are_malformed_refuse_the_start_without_s
         "observability.otlp.headers is malformed: entry 1 is not name=value"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_flush_ends_at_the_slice_when_the_shutdown_has_longer_left() {
+    let collector = Collector::silent_grpc()
+        .await
+        .expect("a loopback port is free");
+    let none = |_name: &str| None;
+    let spans = start(
+        &configured(collector.endpoint(), 1.0, None),
+        NodeId::generate(),
+        &secrets_of(&none, &no_file),
+    )
+    .expect("the node starts");
+    spans.sink().finished(sampled());
+    let started = tokio::time::Instant::now();
+    let ends_by = started + Duration::from_secs(60);
+    assert_eq!(spans.flush_by(ends_by).await, Flushed::TimedOut);
+    assert_eq!(started.elapsed(), DRAIN_FLUSH_SLICE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_flush_ends_when_the_shutdown_does_if_that_is_sooner_than_the_slice() {
+    let collector = Collector::silent_grpc()
+        .await
+        .expect("a loopback port is free");
+    let none = |_name: &str| None;
+    let spans = start(
+        &configured(collector.endpoint(), 1.0, None),
+        NodeId::generate(),
+        &secrets_of(&none, &no_file),
+    )
+    .expect("the node starts");
+    spans.sink().finished(sampled());
+    let started = tokio::time::Instant::now();
+    let ends_by = started + Duration::from_secs(2);
+    assert_eq!(spans.flush_by(ends_by).await, Flushed::TimedOut);
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
+}

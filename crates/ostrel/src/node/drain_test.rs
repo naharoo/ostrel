@@ -12,6 +12,10 @@ use ostrel_core::drain::Drain;
 use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::node_lease::{LEASE_TTL, NodeLease};
+use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanKind, SpanSink, SpanStatus};
+use ostrel_core::trace_context::TraceId;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{SpanData, SpanExporter};
 use ostrel_proto::identifiers::{NodeId, Ts};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
@@ -20,6 +24,7 @@ use super::*;
 use crate::config_check::{CheckedConfig, Secrets};
 use crate::dev::settings::DevSettings;
 use crate::node::readiness::{Readiness, ReadinessCheck};
+use crate::telemetry::node_spans::NodeSpans;
 use crate::node::serving::Connections;
 use crate::node::{Loops, housekeeping_loops};
 
@@ -126,7 +131,14 @@ impl Node {
             lease,
             synced: node_clock,
             latest,
+            spans: no_spans(),
         }
+    }
+
+    /// A node that exports its spans through `exporter`.
+    fn exporting_through(mut self, exporter: impl SpanExporter + 'static) -> Self {
+        self.spans = NodeSpans::exporting(exporter, self.id, SampleRatio::NEVER);
+        self
     }
 
     /// Holds a connection open that never closes by itself, which is what a drain waits on.
@@ -192,6 +204,7 @@ impl Node {
                 housekeeping: &mut housekeeping,
                 lease: self.lease,
                 streams_end: streams_end(self.backend, self.synced, self.id),
+                spans: &self.spans,
                 timeout,
                 ends_by: ends_after(timeout),
             }) => steps,
@@ -241,6 +254,7 @@ async fn a_drain_takes_its_steps_in_the_order_the_cluster_needs_them() {
             DrainStep::MovedCallStreams,
             DrainStep::WaitedForConnections { timed_out: false },
             DrainStep::StoppedHousekeeping,
+            DrainStep::FlushedSpans { timed_out: false },
             DrainStep::LeftTheCluster { given_up: true },
         ]
     );
@@ -304,6 +318,7 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
         housekeeping: &mut housekeeping,
         lease: node.lease,
         streams_end: streams_end(node.backend, node.synced, node.id),
+        spans: &node.spans,
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -317,6 +332,7 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
             DrainStep::MovedCallStreams,
             DrainStep::WaitedForConnections { timed_out: false },
             DrainStep::AbandonedHousekeeping,
+            DrainStep::FlushedSpans { timed_out: false },
             DrainStep::LeftTheCluster { given_up: true },
         ]
     );
@@ -348,6 +364,7 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         housekeeping: &mut housekeeping,
         lease: node.lease,
         streams_end: streams_end(node.backend, node.synced, node.id),
+        spans: &node.spans,
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -584,6 +601,7 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         housekeeping: &mut housekeeping,
         lease: node.lease,
         streams_end: streams_end(node.backend, node.synced, node.id),
+        spans: &node.spans,
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -1052,4 +1070,101 @@ async fn a_connection_that_never_closes_after_the_cut_is_given_up_on_at_the_end_
         .collect();
     assert_eq!(said.len(), 1, "{lines:?}");
     assert!(said[0].contains("open=1"), "{}", said[0]);
+}
+
+fn no_spans() -> NodeSpans {
+    NodeSpans::none()
+}
+
+/// An exporter that keeps every span it is handed, or never answers.
+#[derive(Debug, Clone, Default)]
+struct Kept {
+    names: Arc<std::sync::Mutex<Vec<String>>>,
+    silent: bool,
+}
+
+impl SpanExporter for Kept {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        if self.silent {
+            std::future::pending::<()>().await;
+        }
+        self.names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(batch.iter().map(|span| span.name.to_string()));
+        Ok(())
+    }
+}
+
+fn sampled(name: &str) -> FinishedSpan {
+    FinishedSpan {
+        trace_id: TraceId::from_traceparent(
+            "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01",
+        )
+        .unwrap(),
+        span_id: ostrel_backend::types::SpanId::try_from([0, 0, 0, 0, 0, 0, 0, 2]).unwrap(),
+        parent_span_id: None,
+        trace_flags: 1,
+        trace_state: String::new(),
+        name: name.to_owned(),
+        kind: SpanKind::Internal,
+        start: Ts::try_from(1).unwrap(),
+        end: Ts::try_from(2).unwrap(),
+        attributes: Vec::new(),
+        events: Vec::new(),
+        links: Vec::new(),
+        status: SpanStatus::Unset,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_exports_the_spans_still_queued_before_the_node_leaves() {
+    let exporter = Kept::default();
+    let node = Node::new().await.exporting_through(exporter.clone());
+    node.spans.sink().finished(sampled("ostrel.call acme/Create"));
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(
+        drained.steps,
+        vec![
+            DrainStep::MarkedNotReady,
+            DrainStep::StoppedAcceptingConnections,
+            DrainStep::MovedCallStreams,
+            DrainStep::WaitedForConnections { timed_out: false },
+            DrainStep::StoppedHousekeeping,
+            DrainStep::FlushedSpans { timed_out: false },
+            DrainStep::LeftTheCluster { given_up: true },
+        ]
+    );
+    assert_eq!(
+        *exporter.names.lock().unwrap(),
+        vec!["ostrel.call acme/Create".to_owned()]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_collector_that_never_answers_holds_the_drain_for_the_flush_slice_and_no_longer() {
+    let exporter = Kept {
+        silent: true,
+        ..Kept::default()
+    };
+    let node = Node::new().await.exporting_through(exporter);
+    node.spans.sink().finished(sampled("never answered"));
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::FlushedSpans { timed_out: true }),
+        "{:?}",
+        drained.steps
+    );
+    assert_eq!(drained.took, DRAIN_FLUSH_SLICE);
+    assert_eq!(
+        drained.steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: true }),
+        "the lease is given up while the flush waits, not after it"
+    );
 }
