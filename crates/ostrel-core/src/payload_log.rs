@@ -113,10 +113,10 @@ impl CutWriter {
     fn text_up_to_a_character(&self) -> String {
         match std::str::from_utf8(&self.kept) {
             Ok(text) => text.to_owned(),
-            Err(error) => String::from_utf8_lossy(
-                self.kept.get(..error.valid_up_to()).unwrap_or_default(),
-            )
-            .into_owned(),
+            Err(error) => {
+                String::from_utf8_lossy(self.kept.get(..error.valid_up_to()).unwrap_or_default())
+                    .into_owned()
+            }
         }
     }
 }
@@ -129,7 +129,8 @@ impl std::io::Write for CutWriter {
             self.kept.extend_from_slice(bytes);
             return Ok(bytes.len());
         }
-        self.kept.extend_from_slice(bytes.get(..room).unwrap_or_default());
+        self.kept
+            .extend_from_slice(bytes.get(..room).unwrap_or_default());
         self.cut = true;
         Err(std::io::Error::other("the text passed its cut"))
     }

@@ -107,10 +107,7 @@ fn at_info_nothing_is_written_and_nothing_is_rendered() {
 
 fn numbered(count: usize) -> DynamicMessage {
     let mut message = keyed_message("Tagged");
-    message.set_field_by_name(
-        "numbers",
-        Value::List(vec![Value::U32(1); count]),
-    );
+    message.set_field_by_name("numbers", Value::List(vec![Value::U32(1); count]));
     message
 }
 
@@ -153,26 +150,41 @@ fn a_message_over_the_wire_bound_is_shown_as_its_size_without_rendering_it() {
 }
 
 #[test]
-fn a_text_of_exactly_the_limit_is_shown_whole_and_one_byte_more_is_cut_with_the_size_of_the_payload() {
+fn a_text_of_exactly_the_limit_is_shown_whole_and_one_byte_more_is_cut_with_the_size_of_the_payload()
+ {
     let base = shown(&reservation_of(""), 0).text.len();
     let exact = shown(&reservation_of(&"a".repeat(MAX_LOGGED_BYTES - base)), 5000);
-    let over = shown(&reservation_of(&"a".repeat(MAX_LOGGED_BYTES - base + 1)), 5001);
+    let over = shown(
+        &reservation_of(&"a".repeat(MAX_LOGGED_BYTES - base + 1)),
+        5001,
+    );
 
     assert_eq!(exact.text.len(), MAX_LOGGED_BYTES);
     assert!(exact.text.ends_with("\"}"), "{}", exact.text);
-    assert_eq!(over.text.len(), MAX_LOGGED_BYTES + "… [cut: 5001 bytes of protobuf]".len());
-    assert!(over.text.ends_with("… [cut: 5001 bytes of protobuf]"), "{}", over.text);
+    assert_eq!(
+        over.text.len(),
+        MAX_LOGGED_BYTES + "… [cut: 5001 bytes of protobuf]".len()
+    );
+    assert!(
+        over.text.ends_with("… [cut: 5001 bytes of protobuf]"),
+        "{}",
+        over.text
+    );
 }
 
 #[test]
 fn a_text_is_cut_on_a_character_boundary_and_says_how_large_the_payload_was() {
     let base = shown(&reservation_of(""), 0).text.len();
-    let lead = if (MAX_LOGGED_BYTES - base) % 2 == 0 { "a" } else { "" };
+    let lead = if (MAX_LOGGED_BYTES - base) % 2 == 0 {
+        "a"
+    } else {
+        ""
+    };
     let message = reservation_of(&format!("{lead}{}", "é".repeat(3000)));
-    let whole = String::from_utf8(protobuf_to_json(
-        &message.descriptor(),
-        &message.encode_to_vec(),
-    ).expect("renders")).expect("is text");
+    let whole = String::from_utf8(
+        protobuf_to_json(&message.descriptor(), &message.encode_to_vec()).expect("renders"),
+    )
+    .expect("is text");
     assert!(
         !whole.is_char_boundary(MAX_LOGGED_BYTES),
         "the limit falls inside a character"
@@ -182,7 +194,10 @@ fn a_text_is_cut_on_a_character_boundary_and_says_how_large_the_payload_was() {
 
     assert_eq!(
         shown.text,
-        format!("{}… [cut: 6010 bytes of protobuf]", &whole[..MAX_LOGGED_BYTES - 1])
+        format!(
+            "{}… [cut: 6010 bytes of protobuf]",
+            &whole[..MAX_LOGGED_BYTES - 1]
+        )
     );
 }
 
@@ -200,7 +215,9 @@ fn rendering_stops_at_the_cut_and_never_builds_the_whole_text() {
         shown.offered
     );
     assert!(
-        shown.text.ends_with(&format!("… [cut: {wire} bytes of protobuf]")),
+        shown
+            .text
+            .ends_with(&format!("… [cut: {wire} bytes of protobuf]")),
         "{}",
         &shown.text[shown.text.len() - 40..]
     );

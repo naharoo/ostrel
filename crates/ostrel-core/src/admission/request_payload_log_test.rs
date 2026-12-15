@@ -183,7 +183,9 @@ async fn the_first_item_of_a_stream_a_caller_sends_is_no_request_and_is_logged_b
         assert_eq!(logs.lines_with(REQUEST_LINE), Vec::<String>::new(), "{op}");
         let everything = logs.lines_with("");
         assert!(
-            everything.iter().all(|line| !line.contains("reservationId")),
+            everything
+                .iter()
+                .all(|line| !line.contains("reservationId")),
             "{op}: no line shows the item: {everything:?}"
         );
     }
@@ -192,7 +194,10 @@ async fn the_first_item_of_a_stream_a_caller_sends_is_no_request_and_is_logged_b
 #[tokio::test(flavor = "current_thread")]
 async fn a_request_over_the_wire_bound_is_logged_as_its_size_and_one_under_it_is_cut() {
     for (sku_len, expected) in [
-        (70_000, "[a payload of 70009 bytes, too large to show]".to_owned()),
+        (
+            70_000,
+            "[a payload of 70009 bytes, too large to show]".to_owned(),
+        ),
         (60_000, "… [cut: 60009 bytes of protobuf]".to_owned()),
     ] {
         let (logs, _guard) = logging();
@@ -208,7 +213,11 @@ async fn a_request_over_the_wire_bound_is_logged_as_its_size_and_one_under_it_is
 
         let lines = logs.lines_with(REQUEST_LINE);
         assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines[0].contains(&expected), "{expected} is not in {}", &lines[0][lines[0].len().saturating_sub(120)..]);
+        assert!(
+            lines[0].contains(&expected),
+            "{expected} is not in {}",
+            &lines[0][lines[0].len().saturating_sub(120)..]
+        );
         assert!(
             lines[0].len() < 6 * 1024,
             "the line is cut: {} bytes",

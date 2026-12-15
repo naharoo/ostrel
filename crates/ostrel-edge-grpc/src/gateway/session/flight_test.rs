@@ -136,7 +136,12 @@ fn a_flight_keeps_the_traces_of_no_more_attempts_than_its_bound_and_drops_the_ol
 
     let oldest = line_of(&flight, &attempts[0], &logs, "the oldest attempt");
     let next = line_of(&flight, &attempts[1], &logs, "the next attempt");
-    let newest = line_of(&flight, &attempts[SENT_TRACES_KEPT], &logs, "the newest attempt");
+    let newest = line_of(
+        &flight,
+        &attempts[SENT_TRACES_KEPT],
+        &logs,
+        "the newest attempt",
+    );
 
     assert!(!oldest.contains("trace_id"), "{oldest}");
     assert!(next.contains("span_id=0000000000000002"), "{next}");
