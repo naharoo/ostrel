@@ -35,6 +35,8 @@ use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
 
+use ostrel_core::open_count::OpenCount;
+
 use super::*;
 
 const P256_D: &str = "vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc";
@@ -212,7 +214,12 @@ async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
                 },
             )),
         }),
-        responders: responder_use_cases(sessions, &client, Arc::new(SystemTime::now)),
+        responders: responder_use_cases(
+            sessions,
+            &client,
+            Arc::new(SystemTime::now),
+            OpenCount::default(),
+        ),
     }
 }
 

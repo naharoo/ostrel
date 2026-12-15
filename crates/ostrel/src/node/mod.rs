@@ -507,7 +507,12 @@ async fn starting(
             backend,
             metrics: Arc::clone(&metrics),
         });
-        let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock(clock));
+        let responders = use_cases::responder_use_cases(
+            sessions,
+            &client.auth,
+            wall_clock(clock),
+            metrics.sessions(),
+        );
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
         for (listener, tls) in served_listeners.iter().zip(tls_acceptors) {
             unless_asked_to_stop!(checkpoints, StartStep::Listener);

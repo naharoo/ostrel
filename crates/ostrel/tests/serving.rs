@@ -1242,6 +1242,12 @@ async fn a_node_counts_the_connections_each_listener_and_the_control_port_hold_a
         Some("1"),
         "{during}"
     );
+    assert!(
+        before
+            .lines()
+            .any(|line| line.starts_with("ostrel_sessions{node=\"") && line.ends_with("} 0")),
+        "a node with no Session shows zero: {before}"
+    );
     assert_eq!(
         during
             .lines()

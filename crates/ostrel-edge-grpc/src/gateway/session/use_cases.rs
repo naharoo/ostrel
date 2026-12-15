@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ostrel_core::admission::rejection::Rejection;
+use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendChannel, BackendError, BegunClaim,
     BegunHeartbeat, Claimed, FeedTicket, Heartbeated, Invocation, InvocationStream,
@@ -144,4 +145,6 @@ pub struct ResponderUseCases {
     pub book_result: BookResult,
     pub draw_report_id: DrawReportId,
     pub reopen: ReopenQueueWatch,
+    /// The Sessions this node holds open: a Session counts from the `Welcome` it is opened with until it ends.
+    pub sessions: OpenCount,
 }

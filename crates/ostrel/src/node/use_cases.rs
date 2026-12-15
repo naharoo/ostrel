@@ -15,6 +15,7 @@ use ostrel_core::call_use_cases::{
     CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
 };
 use ostrel_core::cancellation::Cancellations;
+use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
 use ostrel_core::stream_writer::WriteRefused;
@@ -262,6 +263,7 @@ pub fn responder_use_cases(
     sessions: &'static ResponderSessions<'static>,
     client_auth: &Arc<ClientAuth>,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    open_sessions: OpenCount,
 ) -> ResponderUseCases {
     let authenticating = Arc::clone(client_auth);
     let authenticating_now = Arc::clone(&now);
@@ -318,6 +320,7 @@ pub fn responder_use_cases(
         time_left: Arc::new(move |claimed| sessions.time_left(claimed)),
         reopen: reopening_queue_watches(sessions),
         draw_report_id: Arc::new(move || sessions.draw_report_id()),
+        sessions: open_sessions,
         record_result: recording_results(sessions),
         book_result: booking_results(),
         begin_claim,

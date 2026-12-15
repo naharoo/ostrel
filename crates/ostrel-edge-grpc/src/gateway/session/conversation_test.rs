@@ -5427,3 +5427,52 @@ async fn the_stop_that_follows_the_end_of_a_stream_the_session_ended_is_told_aft
         "no second end of the stream"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_session_a_draining_node_sent_away_is_counted_out() {
+    let node = FakeNode::new();
+    let mut session = registered_session(&node).await;
+    assert_eq!(node.sessions_open(), 1);
+
+    node.drain();
+
+    assert_eq!(session.next_frame().await, go_away());
+    assert!(session.ended().await);
+    assert_eq!(node.sessions_open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_access_token_has_run_out_is_counted_out_with_its_close() {
+    let node = FakeNode::new();
+    node.will_authenticate(Ok(spent_token()));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+
+    let status = session.closed().await;
+
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert!(session.ended().await);
+    assert_eq!(node.sessions_open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_renewed_token_does_not_validate_is_counted_out() {
+    let node = FakeNode::new();
+    node.will_renew_token(Err(Unauthenticated::TokenExpired {
+        expires_at: session_token().expires_at(),
+    }));
+    let mut session = registered_session(&node).await;
+    assert_eq!(node.sessions_open(), 1);
+
+    session
+        .send(session_frame(Client::Reauth(ReAuth {
+            access_token: "the-stale-token".to_owned(),
+        })))
+        .await;
+
+    let status = session.closed().await;
+
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert!(session.ended().await);
+    assert_eq!(node.sessions_open(), 0);
+}

@@ -24,6 +24,7 @@ use ostrel_core::attachments::{
     Waiting,
 };
 use ostrel_core::call_log::LogTrace;
+use ostrel_core::open_count::OpenCount;
 use ostrel_core::cancellation::{
     CallMove, CallRole, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
 };
@@ -702,6 +703,7 @@ pub(crate) struct FakeNode {
     logged_user_attributes: Vec<String>,
     first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
     writes_in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    sessions: OpenCount,
 }
 
 impl Default for FakeNode {
@@ -722,6 +724,7 @@ impl Default for FakeNode {
             logged_user_attributes: Vec::new(),
             first_reading: Arc::default(),
             writes_in_flight: Arc::default(),
+            sessions: OpenCount::default(),
         }
     }
 }
@@ -729,6 +732,11 @@ impl Default for FakeNode {
 impl FakeNode {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// How many Sessions this node holds open.
+    pub(crate) fn sessions_open(&self) -> i64 {
+        self.sessions.current()
     }
 
     /// The reading the claims of this node are timed by: the runtime's time since this node's first reading,
@@ -1365,6 +1373,7 @@ impl FakeNode {
             book_result: self.booking_results(),
             reopen: self.reopening(),
             draw_report_id: Self::drawing_report_ids(),
+            sessions: self.sessions.clone(),
         }
     }
 
