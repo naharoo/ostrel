@@ -214,6 +214,10 @@ fn panicking_after_moves_of(
     })
 }
 
+/// The start at which a kind that is started without end stops panicking, so that a restart rule that never
+/// gives up fails a test on its count rather than spinning it.
+const A_RUNAWAY_START: usize = 20;
+
 const NINE_SECONDS: [Duration; 5] = [Duration::from_secs(9); 5];
 const A_WINDOW_AND_A_SECOND: [Duration; 6] = [
     Duration::ZERO,
@@ -230,8 +234,13 @@ async fn a_sixth_panic_within_a_minute_of_the_nodes_clock_gives_the_kind_up() {
     let readiness = a_ready_node();
     let starts = Arc::new(AtomicUsize::new(0));
     let clock = a_clock();
-    let moving =
-        panicking_after_moves_of(clock, &NINE_SECONDS, usize::MAX, &starts, &switch.stopper());
+    let moving = panicking_after_moves_of(
+        clock,
+        &NINE_SECONDS,
+        A_RUNAWAY_START,
+        &starts,
+        &switch.stopper(),
+    );
 
     let running = run_kinds(
         vec![moving],
@@ -284,11 +293,16 @@ async fn a_minute_the_nodes_clock_did_not_see_does_not_clear_the_restarts_of_a_k
     let switch = Switch::new();
     let readiness = a_ready_node();
     let starts = Arc::new(AtomicUsize::new(0));
+    let switch_stop = switch.stopper();
     let slow = {
         let starts = Arc::clone(&starts);
         KindLoop::new("slow", move || {
             let start = starts.fetch_add(1, Ordering::SeqCst) + 1;
+            let stop = switch_stop.clone();
             async move {
+                if start >= A_RUNAWAY_START {
+                    stop.signal().await;
+                }
                 if start == RESTARTS_WITHIN_WINDOW + 1 {
                     tokio::time::sleep(RESTART_WINDOW + Duration::from_secs(1)).await;
                 }
