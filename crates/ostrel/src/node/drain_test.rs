@@ -1249,3 +1249,42 @@ async fn a_write_that_never_ends_holds_the_flush_for_half_the_time_left_and_the_
         .count();
     assert_eq!(said, 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_lease_is_given_up_while_the_flush_waits_for_a_collector_that_never_answers() {
+    let exporter = Kept {
+        silent: true,
+        ..Kept::default()
+    };
+    let node = Node::new().await.exporting_through(exporter);
+    let sink = node.spans.sink();
+    let (ended, gate) = tokio::sync::oneshot::channel::<()>();
+    let node = node.with_writes_until(async move {
+        let _opened = gate.await;
+        sink.finished(sampled("never answered"));
+    });
+    let write_ends_at = Duration::from_secs(3);
+
+    let (drained, ()) = tokio::join!(node.drained(Duration::from_secs(30)), async {
+        tokio::time::sleep(write_ends_at).await;
+        let _sent = ended.send(());
+    });
+
+    assert_eq!(drained.took, write_ends_at + DRAIN_FLUSH_SLICE);
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::FlushedSpans { timed_out: true }),
+        "{:?}",
+        drained.steps
+    );
+    let left_at = drained
+        .absent_at
+        .first()
+        .copied()
+        .expect("the lease was given up");
+    assert!(
+        left_at <= write_ends_at + SECOND,
+        "the lease was found missing at {left_at:?}, after the flush had run for its slice"
+    );
+}
