@@ -1089,7 +1089,10 @@ const NOT_LINKED_BY_THE_NODE: [&str; 5] = [
 fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
     let mut offenders = Vec::new();
     for (relative, text) in files {
-        if is_test_code(relative) || relative.starts_with("ostrel-e2e/") {
+        if is_test_code(relative)
+            || relative.starts_with("ostrel-e2e/")
+            || relative.starts_with("ostrel-testkit/")
+        {
             continue;
         }
         if relative != SOCKET_OWNER
@@ -1117,6 +1120,7 @@ fn a_file_that_binds_a_socket_outside_the_one_that_logs_it_is_an_offender() {
         ),
         file("ostrel-core/src/lib_test.rs", "TcpListener::bind(x)"),
         file("ostrel-e2e/src/proxy.rs", "TcpListener::bind(x)"),
+        file("ostrel-testkit/src/collector.rs", "TcpListener::bind(x)"),
     ];
 
     assert_eq!(
