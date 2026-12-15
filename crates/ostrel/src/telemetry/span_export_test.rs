@@ -1,0 +1,519 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use opentelemetry::trace::{SpanKind as OtelKind, Status};
+use opentelemetry::{Array, KeyValue, StringValue, Value};
+use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
+use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+use ostrel_backend::types::SpanId;
+use ostrel_core::spans::{
+    FinishedSpan, SpanAttribute, SpanEvent, SpanEventKind, SpanKind, SpanLink, SpanSink,
+    SpanStatus, UserValue,
+};
+use ostrel_core::trace_context::TraceId;
+use ostrel_proto::identifiers::{CallId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+use tokio::sync::{Notify, Semaphore};
+use tokio::time::Instant;
+
+use super::*;
+
+const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+const OP: &str = "acme.orders.v1.Orders/Create";
+
+fn trace_id() -> TraceId {
+    TraceId::from_traceparent(&format!("00-{TRACE}-00f067aa0ba902b7-01")).unwrap()
+}
+
+fn span_id(last: u8) -> SpanId {
+    SpanId::try_from([0, 0, 0, 0, 0, 0, 0, last]).unwrap()
+}
+
+fn ts(micros: i64) -> Ts {
+    Ts::try_from(micros).unwrap()
+}
+
+fn finished(name: &str, flags: u8) -> FinishedSpan {
+    FinishedSpan {
+        trace_id: trace_id(),
+        span_id: span_id(2),
+        parent_span_id: Some(span_id(1)),
+        trace_flags: flags,
+        trace_state: String::new(),
+        name: name.to_owned(),
+        kind: SpanKind::Internal,
+        start: ts(1_000_000),
+        end: ts(3_500_000),
+        attributes: Vec::new(),
+        events: Vec::new(),
+        links: Vec::new(),
+        status: SpanStatus::Unset,
+    }
+}
+
+fn at(micros: u64) -> SystemTime {
+    SystemTime::UNIX_EPOCH + Duration::from_micros(micros)
+}
+
+fn attribute_of(data: &SpanData, key: &str) -> Option<Value> {
+    data.attributes
+        .iter()
+        .find(|pair| pair.key.as_str() == key)
+        .map(|pair| pair.value.clone())
+}
+
+#[test]
+fn a_span_keeps_its_ids_its_parent_its_name_and_its_times() {
+    let mut span = finished("ostrel.call acme.orders.v1.Orders/Create", 0x01);
+    span.trace_state = "vendor=opaque".to_owned();
+    let data = span_data(&span);
+    assert_eq!(
+        data.span_context.trace_id().to_bytes(),
+        *span.trace_id.as_bytes()
+    );
+    assert_eq!(
+        data.span_context.span_id().to_bytes(),
+        *span.span_id.as_bytes()
+    );
+    assert_eq!(
+        data.parent_span_id.to_bytes(),
+        *span_id(1).as_bytes(),
+        "the parent"
+    );
+    assert_eq!(data.span_context.trace_flags().to_u8(), 0x01);
+    assert_eq!(data.span_context.trace_state().header(), "vendor=opaque");
+    assert_eq!(data.name, "ostrel.call acme.orders.v1.Orders/Create");
+    assert_eq!(data.start_time, at(1_000_000));
+    assert_eq!(data.end_time, at(3_500_000));
+}
+
+#[test]
+fn the_root_of_a_trace_has_no_parent() {
+    let mut span = finished("ostrel.admit", 0x01);
+    span.parent_span_id = None;
+    assert_eq!(
+        span_data(&span).parent_span_id,
+        opentelemetry::trace::SpanId::INVALID
+    );
+}
+
+#[test]
+fn a_tracestate_that_is_not_one_is_dropped_and_the_span_is_still_exported() {
+    let mut span = finished("ostrel.admit", 0x01);
+    span.trace_state = "not a tracestate".to_owned();
+    assert_eq!(span_data(&span).span_context.trace_state().header(), "");
+}
+
+#[test]
+fn the_kinds_are_the_ones_the_spec_names() {
+    for (kind, expected) in [
+        (SpanKind::Server, OtelKind::Server),
+        (SpanKind::Internal, OtelKind::Internal),
+        (SpanKind::Producer, OtelKind::Producer),
+    ] {
+        let mut span = finished("ostrel.call", 0x01);
+        span.kind = kind;
+        assert_eq!(span_data(&span).span_kind, expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn an_error_span_is_an_error_and_any_other_is_unset() {
+    let mut span = finished("ostrel.call", 0x01);
+    assert_eq!(span_data(&span).status, Status::Unset);
+    span.status = SpanStatus::Error;
+    assert_eq!(span_data(&span).status, Status::error(""));
+}
+
+#[test]
+fn every_attribute_is_named_and_typed_as_the_spec_lists_it() {
+    let call_id = CallId::generate();
+    let mut span = finished("ostrel.attempt", 0x01);
+    span.attributes = vec![
+        SpanAttribute::RpcSystem,
+        SpanAttribute::RpcService("acme.orders.v1.Orders".to_owned()),
+        SpanAttribute::RpcMethod("Create".to_owned()),
+        SpanAttribute::Op(OP.parse().unwrap()),
+        SpanAttribute::CallId(call_id),
+        SpanAttribute::Attempt(3),
+        SpanAttribute::Group("eu".parse().unwrap()),
+        SpanAttribute::ExchangePattern(ExchangePattern::RequestResponse),
+        SpanAttribute::Outcome(OutcomeCode::DeadlineExceeded),
+        SpanAttribute::Executed(Executed::Unknown),
+        SpanAttribute::ClientId("billing".to_owned()),
+        SpanAttribute::Tenant("acme".to_owned()),
+    ];
+    let data = span_data(&span);
+    let text = |key: &str| attribute_of(&data, key);
+    assert_eq!(text("rpc.system"), Some(Value::from("ostrel")));
+    assert_eq!(
+        text("rpc.service"),
+        Some(Value::from("acme.orders.v1.Orders"))
+    );
+    assert_eq!(text("rpc.method"), Some(Value::from("Create")));
+    assert_eq!(text("ostrel.op"), Some(Value::from(OP)));
+    assert_eq!(
+        text("ostrel.call_id"),
+        Some(Value::from(call_id.to_string()))
+    );
+    assert_eq!(text("ostrel.attempt"), Some(Value::I64(3)));
+    assert_eq!(text("ostrel.group"), Some(Value::from("eu")));
+    assert_eq!(
+        text("ostrel.exchange_pattern"),
+        Some(Value::from(ExchangePattern::RequestResponse.as_str_name()))
+    );
+    assert_eq!(
+        text("ostrel.outcome"),
+        Some(Value::from(OutcomeCode::DeadlineExceeded.as_str_name()))
+    );
+    assert_eq!(
+        text("ostrel.executed"),
+        Some(Value::from(Executed::Unknown.as_str_name()))
+    );
+    assert_eq!(text("ostrel.client_id"), Some(Value::from("billing")));
+    assert_eq!(text("ostrel.tenant"), Some(Value::from("acme")));
+    assert_eq!(data.attributes.len(), 12, "no attribute is added");
+}
+
+#[test]
+fn a_users_attribute_is_named_after_the_user_and_keeps_its_type() {
+    let mut span = finished("ostrel.admit", 0x01);
+    let user = |name: &str, value| SpanAttribute::User {
+        name: name.to_owned(),
+        value,
+    };
+    span.attributes = vec![
+        user("team", UserValue::Text("blue".to_owned())),
+        user(
+            "roles",
+            UserValue::Texts(vec!["a".to_owned(), "b".to_owned()]),
+        ),
+        user("staff", UserValue::Bool(true)),
+        user("level", UserValue::Int(-4)),
+    ];
+    let data = span_data(&span);
+    assert_eq!(
+        attribute_of(&data, "ostrel.user.team"),
+        Some(Value::from("blue"))
+    );
+    assert_eq!(
+        attribute_of(&data, "ostrel.user.roles"),
+        Some(Value::Array(Array::String(vec![
+            StringValue::from("a"),
+            StringValue::from("b")
+        ])))
+    );
+    assert_eq!(
+        attribute_of(&data, "ostrel.user.staff"),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(
+        attribute_of(&data, "ostrel.user.level"),
+        Some(Value::I64(-4))
+    );
+}
+
+#[test]
+fn the_four_events_are_named_dated_and_carry_what_the_spec_says() {
+    let mut span = finished("ostrel.call", 0x01);
+    span.events = vec![
+        SpanEvent {
+            at: ts(1_100_000),
+            kind: SpanEventKind::CancelRequested {
+                reason: "operator".to_owned(),
+            },
+        },
+        SpanEvent {
+            at: ts(1_200_000),
+            kind: SpanEventKind::DeadlineReached,
+        },
+        SpanEvent {
+            at: ts(1_300_000),
+            kind: SpanEventKind::RetryScheduled {
+                delay: Duration::from_millis(1_500),
+            },
+        },
+        SpanEvent {
+            at: ts(1_400_000),
+            kind: SpanEventKind::Redelivered,
+        },
+    ];
+    let data = span_data(&span);
+    let seen: Vec<(String, SystemTime, Vec<KeyValue>)> = data
+        .events
+        .iter()
+        .map(|event| {
+            (
+                event.name.to_string(),
+                event.timestamp,
+                event.attributes.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (
+                "cancel_requested".to_owned(),
+                at(1_100_000),
+                vec![KeyValue::new("reason", "operator")]
+            ),
+            ("deadline_reached".to_owned(), at(1_200_000), vec![]),
+            (
+                "retry_scheduled".to_owned(),
+                at(1_300_000),
+                vec![KeyValue::new("delay", 1.5_f64)]
+            ),
+            ("redelivered".to_owned(), at(1_400_000), vec![]),
+        ]
+    );
+}
+
+#[test]
+fn a_link_names_the_trace_and_the_span_it_points_at() {
+    let other = TraceId::from_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+        .unwrap();
+    let mut span = finished("ostrel.admit", 0x01);
+    span.links = vec![SpanLink {
+        trace_id: other,
+        span_id: span_id(9),
+    }];
+    let data = span_data(&span);
+    assert_eq!(data.links.len(), 1);
+    let link = &data.links[0];
+    assert_eq!(link.span_context.trace_id().to_bytes(), *other.as_bytes());
+    assert_eq!(link.span_context.span_id().to_bytes(), *span_id(9).as_bytes());
+    assert!(link.span_context.is_remote());
+}
+
+#[test]
+fn the_scope_is_ostrel_at_the_version_of_the_binary() {
+    let data = span_data(&finished("ostrel.call", 0x01));
+    assert_eq!(data.instrumentation_scope.name(), "ostrel");
+    assert_eq!(
+        data.instrumentation_scope.version(),
+        Some(crate::version::BINARY_VERSION)
+    );
+}
+
+#[test]
+fn the_resource_names_the_service_the_node_and_the_version() {
+    let node_id = ostrel_proto::identifiers::NodeId::generate();
+    let resource = node_resource(node_id);
+    let value = |key: &str| resource.get(&opentelemetry::Key::new(key.to_owned()));
+    assert_eq!(value("service.name"), Some(Value::from("ostrel")));
+    assert_eq!(
+        value("service.instance.id"),
+        Some(Value::from(node_id.to_string()))
+    );
+    assert_eq!(
+        value("service.version"),
+        Some(Value::from(crate::version::BINARY_VERSION))
+    );
+    assert_eq!(resource.len(), 3);
+}
+
+/// An exporter a test holds: it records every batch it is handed, and a call can be held open until the test
+/// lets it go, made to fail, or made never to answer.
+#[derive(Debug, Clone, Default)]
+struct Scripted {
+    batches: Arc<Mutex<Vec<Vec<String>>>>,
+    resource: Arc<Mutex<Option<Resource>>>,
+    attempts: Arc<AtomicUsize>,
+    entered: Arc<Notify>,
+    release: Option<Arc<Semaphore>>,
+    hangs_first: bool,
+    fails_first: bool,
+}
+
+impl Scripted {
+    fn held() -> Self {
+        Self {
+            release: Some(Arc::new(Semaphore::new(0))),
+            ..Self::default()
+        }
+    }
+
+    fn batches(&self) -> Vec<Vec<String>> {
+        self.batches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl SpanExporter for Scripted {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+        self.entered.notify_one();
+        if self.hangs_first && attempt == 0 {
+            std::future::pending::<()>().await;
+        }
+        if let Some(release) = &self.release {
+            release
+                .acquire()
+                .await
+                .expect("the test never closes the gate")
+                .forget();
+        }
+        if self.fails_first && attempt == 0 {
+            return Err(OTelSdkError::InternalFailure("refused".to_owned()));
+        }
+        self.batches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(batch.iter().map(|span| span.name.to_string()).collect());
+        Ok(())
+    }
+
+    fn set_resource(&mut self, resource: &Resource) {
+        *self
+            .resource
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(resource.clone());
+    }
+}
+
+fn limits(queue: usize) -> ExportLimits {
+    ExportLimits {
+        queue,
+        batch: 512,
+        schedule_delay: Duration::ZERO,
+        export_timeout: Duration::from_secs(10),
+    }
+}
+
+const SLICE: Duration = Duration::from_secs(60);
+
+#[tokio::test(start_paused = true)]
+async fn a_sampled_span_reaches_the_exporter_and_an_unsampled_one_does_not() {
+    let exporter = Scripted::default();
+    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(8));
+    let sink = export.sink();
+    sink.finished(finished("sampled", 0x01));
+    sink.finished(finished("unsampled", 0x00));
+    sink.finished(finished("other flags, sampled", 0x03));
+    sink.finished(finished("other flags, not sampled", 0x02));
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+    assert_eq!(
+        exporter.batches().concat(),
+        vec!["sampled".to_owned(), "other flags, sampled".to_owned()]
+    );
+    assert_eq!(export.dropped(), 0, "an unsampled span is not a drop");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_exporter_is_given_the_resource_before_any_span() {
+    let exporter = Scripted::default();
+    let resource = Resource::builder_empty()
+        .with_attribute(KeyValue::new("service.name", "ostrel"))
+        .build();
+    let export = SpanExport::start(exporter.clone(), resource.clone(), limits(8));
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+    let given = exporter.resource.lock().unwrap().clone();
+    assert_eq!(given, Some(resource));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_queue_drops_the_span_counts_it_and_never_blocks_the_sink() {
+    let exporter = Scripted::held();
+    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(2));
+    let sink = export.sink();
+    sink.finished(finished("first", 0x01));
+    exporter.entered.notified().await;
+    sink.finished(finished("second", 0x01));
+    sink.finished(finished("third", 0x01));
+    assert_eq!(export.dropped(), 0, "the queue holds two");
+    sink.finished(finished("fourth", 0x01));
+    sink.finished(finished("fifth", 0x01));
+    assert_eq!(export.dropped(), 2);
+    exporter.release.as_ref().unwrap().add_permits(8);
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+    assert_eq!(
+        exporter.batches(),
+        vec![
+            vec!["first".to_owned()],
+            vec!["second".to_owned(), "third".to_owned()]
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn spans_are_exported_in_batches_no_larger_than_the_limit() {
+    let exporter = Scripted::default();
+    let export = SpanExport::start(
+        exporter.clone(),
+        Resource::builder_empty().build(),
+        ExportLimits {
+            batch: 2,
+            ..limits(8)
+        },
+    );
+    let sink = export.sink();
+    for name in ["a", "b", "c", "d", "e"] {
+        sink.finished(finished(name, 0x01));
+    }
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+    let sizes: Vec<usize> = exporter.batches().iter().map(Vec::len).collect();
+    assert_eq!(exporter.batches().concat(), ["a", "b", "c", "d", "e"]);
+    assert!(sizes.iter().all(|size| *size <= 2), "{sizes:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_export_that_never_answers_is_given_up_after_its_bound_and_the_next_batch_goes_out() {
+    let exporter = Scripted {
+        hangs_first: true,
+        ..Scripted::default()
+    };
+    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(8));
+    let sink = export.sink();
+    let started = Instant::now();
+    sink.finished(finished("lost", 0x01));
+    exporter.entered.notified().await;
+    sink.finished(finished("kept", 0x01));
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    assert_eq!(exporter.attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(exporter.batches(), vec![vec!["kept".to_owned()]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_export_that_fails_does_not_stop_the_next_one() {
+    let exporter = Scripted {
+        fails_first: true,
+        ..Scripted::default()
+    };
+    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(8));
+    let sink = export.sink();
+    sink.finished(finished("refused", 0x01));
+    exporter.entered.notified().await;
+    sink.finished(finished("accepted", 0x01));
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+    assert_eq!(exporter.batches(), vec![vec!["accepted".to_owned()]]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_flush_gives_up_at_its_slice_when_the_collector_never_answers() {
+    let exporter = Scripted::held();
+    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(8));
+    let sink = export.sink();
+    sink.finished(finished("pending", 0x01));
+    exporter.entered.notified().await;
+    let slice = Duration::from_secs(3);
+    let started = Instant::now();
+    assert_eq!(export.flush(slice).await, Flushed::TimedOut);
+    assert_eq!(started.elapsed(), slice);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_span_that_ends_after_the_flush_is_dropped_and_counted() {
+    let exporter = Scripted::default();
+    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(8));
+    let sink = export.sink();
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+    sink.finished(finished("late", 0x01));
+    assert_eq!(export.dropped(), 1);
+    assert_eq!(exporter.batches(), Vec::<Vec<String>>::new());
+}

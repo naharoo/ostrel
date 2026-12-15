@@ -171,3 +171,15 @@ fn a_later_version_with_exactly_four_fields_is_accepted() {
         Ok(TRACE_ID.to_owned())
     );
 }
+
+#[test]
+fn a_trace_id_shows_its_sixteen_bytes() {
+    let trace_id = TraceId::from_traceparent(&format!("00-{TRACE_ID}-{PARENT_ID}-01")).unwrap();
+    assert_eq!(
+        trace_id.as_bytes(),
+        &[
+            0x0a, 0xf7, 0x65, 0x19, 0x16, 0xcd, 0x43, 0xdd, 0x84, 0x48, 0xeb, 0x21, 0x1c, 0x80,
+            0x31, 0x9c
+        ]
+    );
+}
