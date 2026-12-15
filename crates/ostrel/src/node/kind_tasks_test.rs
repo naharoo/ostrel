@@ -18,6 +18,7 @@ fn a_ready_node() -> Arc<Readiness> {
     for check in ReadinessCheck::ALL {
         readiness.satisfy(check);
     }
+    readiness.backend_answered();
     readiness
 }
 
@@ -53,8 +54,12 @@ async fn every_kind_runs_on_a_task_of_its_own() {
             let seen = Arc::clone(&seen);
             let stop = switch.stopper();
             KindLoop::new(name, move || {
-                seen.lock().unwrap().push(tokio::task::id());
-                stop.clone().signal()
+                let seen = Arc::clone(&seen);
+                let stop = stop.clone();
+                async move {
+                    seen.lock().unwrap().push(tokio::task::id());
+                    stop.signal().await;
+                }
             })
         })
         .collect();
@@ -167,12 +172,17 @@ async fn restarts_older_than_the_window_do_not_count_against_a_kind() {
     let switch = Switch::new();
     let readiness = a_ready_node();
     let starts = Arc::new(AtomicUsize::new(0));
+    let started_again = Arc::new(Notify::new());
     let slow = {
         let starts = Arc::clone(&starts);
         let stop = switch.stopper();
+        let started_again = Arc::clone(&started_again);
         KindLoop::new("slow", move || {
             let start = starts.fetch_add(1, Ordering::SeqCst) + 1;
             let stop = stop.clone();
+            if start == RESTARTS_WITHIN_WINDOW + 2 {
+                started_again.notify_one();
+            }
             async move {
                 if start <= RESTARTS_WITHIN_WINDOW {
                     panic!("the first starts fail at once");
@@ -190,11 +200,12 @@ async fn restarts_older_than_the_window_do_not_count_against_a_kind() {
 
     tokio::select! {
         () = &mut running => panic!("the kind ended before it was stopped"),
-        () = until(|| starts.load(Ordering::SeqCst) == RESTARTS_WITHIN_WINDOW + 2) => {}
+        () = started_again.notified() => {}
     }
     switch.flip();
     running.await;
 
+    assert_eq!(starts.load(Ordering::SeqCst), RESTARTS_WITHIN_WINDOW + 2);
     assert_eq!(readiness.failing(), Vec::new());
 }
 

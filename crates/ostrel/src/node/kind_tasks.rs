@@ -1,3 +1,115 @@
+//! The reaper and sweeper kinds of a node, each on a task of its own, restarted if it panics.
+
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::task::{Id, JoinSet};
+use tokio::time::Instant;
+
+use super::drain::Stopper;
+use super::readiness::{Readiness, ReadinessCheck};
+
+/// How many times one kind may be started again inside [`RESTART_WINDOW`]. A kind that panicked once is a call
+/// that never times out or a record family nothing sweeps until it runs again, so it is started again; a kind
+/// that fails at every start is a defect no restart repairs, and the node says so rather than loop on it.
+pub(super) const RESTARTS_WITHIN_WINDOW: usize = 5;
+
+/// How long a restart counts against its kind.
+pub(super) const RESTART_WINDOW: Duration = Duration::from_mins(1);
+
+type Started = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// One kind's loop, which can be started again after it panics.
+pub(super) struct KindLoop {
+    name: String,
+    start: Box<dyn Fn() -> Started + Send + Sync>,
+}
+
+impl KindLoop {
+    pub(super) fn new<F>(
+        name: impl Into<String>,
+        start: impl Fn() -> F + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        Self {
+            name: name.into(),
+            start: Box::new(move || Box::pin(start())),
+        }
+    }
+}
+
+/// Runs every kind on a task of its own until `stop` is flipped and each has ended, which is when this answers.
+/// A pass a kind has in flight when `stop` is flipped is finished by its own task. A kind that panics is logged
+/// with its name and started again, and the others are never touched; one that panics more than
+/// [`RESTARTS_WITHIN_WINDOW`] times within [`RESTART_WINDOW`], or ends before `stop` was flipped, is not started
+/// again and makes the node not ready. Dropping this future aborts every task.
+pub(super) async fn run_kinds(kinds: Vec<KindLoop>, stop: Stopper, readiness: Arc<Readiness>) {
+    let mut tasks = JoinSet::new();
+    let mut running: HashMap<Id, usize> = HashMap::new();
+    let mut restarts: Vec<VecDeque<Instant>> = kinds.iter().map(|_| VecDeque::new()).collect();
+    for (index, kind) in kinds.iter().enumerate() {
+        let _ = running.insert(tasks.spawn((kind.start)()).id(), index);
+    }
+    while let Some(ended) = tasks.join_next_with_id().await {
+        let (id, outcome) = match ended {
+            Ok((id, ())) => (id, Ok(())),
+            Err(error) => (error.id(), Err(error)),
+        };
+        let Some(index) = running.remove(&id) else {
+            continue;
+        };
+        let Some(kind) = kinds.get(index) else {
+            continue;
+        };
+        match outcome {
+            Ok(()) if stop.is_flipped() => {}
+            Ok(()) => {
+                tracing::error!(kind = kind.name, "a loop of this node ended while the node serves");
+                readiness.withdraw(ReadinessCheck::TasksRunning);
+            }
+            Err(error) if error.is_cancelled() => {}
+            Err(_panicked) if stop.is_flipped() => {
+                tracing::error!(kind = kind.name, "a loop of this node panicked while the node stops");
+            }
+            Err(_panicked) => {
+                let recent = restarts.get_mut(index);
+                let again = recent.is_some_and(|recent| may_restart(recent, Instant::now()));
+                if again {
+                    tracing::error!(kind = kind.name, "a loop of this node panicked; it is started again");
+                    let _ = running.insert(tasks.spawn((kind.start)()).id(), index);
+                } else {
+                    tracing::error!(
+                        kind = kind.name,
+                        "a loop of this node panicked too often; it is not started again"
+                    );
+                    readiness.withdraw(ReadinessCheck::TasksRunning);
+                }
+            }
+        }
+    }
+}
+
+/// Records a restart at `now` and answers whether the kind may be started: the restarts of the window before
+/// it, this one included, stay within the bound.
+fn may_restart(recent: &mut VecDeque<Instant>, now: Instant) -> bool {
+    while recent
+        .front()
+        .is_some_and(|at| now.saturating_duration_since(*at) >= RESTART_WINDOW)
+    {
+        let _ = recent.pop_front();
+    }
+    if recent.len() >= RESTARTS_WITHIN_WINDOW {
+        return false;
+    }
+    recent.push_back(now);
+    true
+}
+
 #[cfg(test)]
 #[path = "kind_tasks_test.rs"]
 mod kind_tasks_test;

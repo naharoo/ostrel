@@ -31,6 +31,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use axum::Router;
+use kind_tasks::{KindLoop, run_kinds};
 use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
 use ostrel_backend::types::{NodeCounts, NodeInfo};
@@ -63,7 +64,7 @@ use ostrel_core::responders::{ResponderSessions, wake_channel};
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::spans::{AdmitSpans, SpanSink};
 use ostrel_core::stop_notices::{StopNotices, follow_stops};
-use ostrel_core::sweepers::Sweepers;
+use ostrel_core::sweepers::{SWEPT, Sweepers};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_edge_http::oauth::OAuthRoutes;
@@ -736,9 +737,9 @@ async fn follow_stop_notices(
 /// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
 /// node's run polls them until it shuts down and its drain polls them until the connections are gone.
 ///
-/// They interleave on the node's own task rather than running in tasks of their own: the reapers and the
-/// sweepers borrow a jitter and a draw the port does not require to be `Sync`, so neither of them can be
-/// sent anywhere, and what each loop does between its waits is one Backend call.
+/// Each reaper kind and each sweeper family runs on a task of its own, so a pass of one that stalls delays no
+/// other; the rest interleave on the task that polls this future, which also owns the tasks: dropping it
+/// aborts them.
 async fn housekeeping_loops(loops: Loops<'_>) {
     let Loops {
         backend,
@@ -757,57 +758,55 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         draws,
         stops,
     } = loops;
-    let reapers = Reapers::new(
-        backend,
-        Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
-            .backing_off_by(draws.backoff)
-            .drawing_span_ids_by(draws.span_ids)
-            .arming_retries_on(retry_timers.clone()),
-        &config.housekeeping,
-        IntervalJitter::UNIFORM,
-    )
-    .measured_by(Arc::clone(&metrics));
+    let reapers = Arc::new(
+        Reapers::new(
+            backend,
+            Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
+                .backing_off_by(draws.backoff)
+                .drawing_span_ids_by(draws.span_ids)
+                .arming_retries_on(retry_timers.clone()),
+            &config.housekeeping,
+            IntervalJitter::UNIFORM,
+        )
+        .measured_by(Arc::clone(&metrics)),
+    );
     let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
         .backing_off_by(draws.backoff)
         .drawing_span_ids_by(draws.span_ids)
         .arming_retries_on(retry_timers);
-    let sweepers = Sweepers::new(
+    let sweepers = Arc::new(Sweepers::new(
         backend,
         clock.local(),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
-    );
-    let [
-        node_lease,
-        dispatch,
-        wait,
-        attempt_lease,
-        attempt_timeout,
-        progress,
-        stop_grace,
-        queue,
-        call_deadline,
-        retry_due,
-        stream_idle,
-    ] = Reapers::KINDS;
-    let reaping = async {
-        tokio::join!(
-            reapers.run_until(node_lease, stop.clone().signal()),
-            reapers.run_until(dispatch, stop.clone().signal()),
-            reapers.run_until(wait, stop.clone().signal()),
-            reapers.run_until(attempt_lease, stop.clone().signal()),
-            reapers.run_until(attempt_timeout, stop.clone().signal()),
-            reapers.run_until(progress, stop.clone().signal()),
-            reapers.run_until(stop_grace, stop.clone().signal()),
-            reapers.run_until(queue, stop.clone().signal()),
-            reapers.run_until(call_deadline, stop.clone().signal()),
-            reapers.run_until(retry_due, stop.clone().signal()),
-            reapers.run_until(stream_idle, stop.clone().signal()),
-        );
-    };
+    ));
+    let reaping = Reapers::KINDS.into_iter().map(|expiry| {
+        let reapers = Arc::clone(&reapers);
+        let stop = stop.clone();
+        KindLoop::new(
+            format!("reaper:{}", ostrel_core::metrics::expiry_kind_label(expiry)),
+            move || {
+                let reapers = Arc::clone(&reapers);
+                let stop = stop.clone().signal();
+                async move { reapers.run_until(expiry, stop).await }
+            },
+        )
+    });
+    let sweeping = SWEPT.into_iter().map(|family| {
+        let sweepers = Arc::clone(&sweepers);
+        let stop = stop.clone();
+        KindLoop::new(
+            format!("sweeper:{}", ostrel_core::metrics::sweep_kind_label(family)),
+            move || {
+                let sweepers = Arc::clone(&sweepers);
+                let stop = stop.clone().signal();
+                async move { sweepers.run_kind_until(family, stop).await }
+            },
+        )
+    });
+    let kinds = reaping.chain(sweeping).collect();
     tokio::join!(
-        reaping,
-        sweepers.run_until(stop.clone().signal()),
+        run_kinds(kinds, stop.clone(), Arc::clone(&readiness)),
         cluster_sampler.run_until(stop.clone().signal()),
         lease.hold(stop.clone().signal()),
         stopped(

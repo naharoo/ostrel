@@ -164,6 +164,11 @@ pub struct Stopper {
 }
 
 impl Stopper {
+    /// Whether the switch was flipped.
+    pub fn is_flipped(&self) -> bool {
+        *self.flipped.borrow()
+    }
+
     /// Resolves once the switch is flipped.
     pub fn signal(self) -> impl Future<Output = ()> + Send + 'static {
         let mut flipped = self.flipped;
