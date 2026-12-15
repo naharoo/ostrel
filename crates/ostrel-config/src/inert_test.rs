@@ -109,7 +109,94 @@ fn sources_that_read_config() -> Vec<String> {
 /// `source` with every comment (line, doc and block) and the text of every string literal blanked, which is
 /// what leaves only code to read a key from: a comment that names `parent.field` reads nothing.
 fn without_comments(source: &str) -> String {
-    source.to_owned()
+    let chars: Vec<char> = source.chars().collect();
+    let mut code = String::with_capacity(source.len());
+    let mut at = 0;
+    while let Some(&c) = chars.get(at) {
+        let next = chars.get(at + 1).copied();
+        match (c, next) {
+            ('/', Some('/')) => {
+                while chars.get(at).is_some_and(|c| *c != '\n') {
+                    at += 1;
+                }
+            }
+            ('/', Some('*')) => {
+                let mut depth = 0_usize;
+                loop {
+                    match (chars.get(at), chars.get(at + 1)) {
+                        (Some('/'), Some('*')) => {
+                            depth += 1;
+                            at += 2;
+                        }
+                        (Some('*'), Some('/')) => {
+                            depth -= 1;
+                            at += 2;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        (Some(_), _) => at += 1,
+                        (None, _) => break,
+                    }
+                }
+                code.push(' ');
+            }
+            ('r', Some('"' | '#')) if is_raw_string_start(&chars, at) => {
+                let hashes = chars[at + 1..].iter().take_while(|c| **c == '#').count();
+                at += hashes + 2;
+                while chars.get(at).is_some() && !closes_raw_string(&chars, at, hashes) {
+                    at += 1;
+                }
+                at += hashes + 1;
+                code.push_str("\"\"");
+            }
+            ('"', _) => {
+                at += 1;
+                while let Some(&inside) = chars.get(at) {
+                    at += if inside == '\\' { 2 } else { 1 };
+                    if inside == '"' {
+                        break;
+                    }
+                }
+                code.push_str("\"\"");
+            }
+            ('\'', _) if is_char_literal(&chars, at) => {
+                at += if chars.get(at + 1) == Some(&'\\') {
+                    4
+                } else {
+                    3
+                };
+                code.push_str("' '");
+            }
+            _ => {
+                code.push(c);
+                at += 1;
+            }
+        }
+    }
+    code
+}
+
+fn is_raw_string_start(chars: &[char], at: usize) -> bool {
+    let before_is_word = at
+        .checked_sub(1)
+        .and_then(|before| chars.get(before))
+        .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_');
+    let hashes = chars[at + 1..].iter().take_while(|c| **c == '#').count();
+    !before_is_word && chars.get(at + 1 + hashes) == Some(&'"')
+}
+
+fn closes_raw_string(chars: &[char], at: usize, hashes: usize) -> bool {
+    chars.get(at) == Some(&'"') && (1..=hashes).all(|offset| chars.get(at + offset) == Some(&'#'))
+}
+
+/// Whether the quote at `at` opens a character literal (`'x'`, `'\\n'`) and not a lifetime.
+fn is_char_literal(chars: &[char], at: usize) -> bool {
+    match (chars.get(at + 1), chars.get(at + 2), chars.get(at + 3)) {
+        (Some('\\'), Some(_), Some('\'')) => true,
+        (Some(c), Some('\''), _) => *c != '\'',
+        _ => false,
+    }
 }
 
 fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
@@ -257,7 +344,7 @@ fn is_read_anywhere(sources: &[String], field: &str) -> bool {
 /// Keys that code reads through a name or a receiver the search by `parent.field` does not see: destructured,
 /// handed on whole to the crate that reads them, or held under another variable. Each is checked to be read under
 /// its field name by some receiver, so an entry cannot stand for a key nothing reads at all.
-const READ_UNDER_OTHER_NAMES: [&str; 26] = [
+const READ_UNDER_OTHER_NAMES: [&str; 41] = [
     "backend.redis.key_prefix",
     "defaults.op_policy.dispatch",
     "defaults.op_policy.delivery",
@@ -284,6 +371,21 @@ const READ_UNDER_OTHER_NAMES: [&str; 26] = [
     "auth.client.issuer",
     "auth.client.token_endpoint",
     "auth.client.audience",
+    "backend.redis.mode",
+    "backend.redis.sentinel",
+    "backend.redis.tls",
+    "backend.redis.pool_size",
+    "backend.redis.pubsub_connections",
+    "backend.redis.command_timeout",
+    "defaults.op_policy.idempotency",
+    "defaults.op_policy.group_selection",
+    "tenancy.tenant",
+    "auth.client.token_ttl",
+    "auth.client.clients",
+    "auth.client.clients_files",
+    "auth.cel.max_expression_length",
+    "auth.cel.max_cost",
+    "auth.cel.eval_timeout",
 ];
 
 /// The keys of the schema, down to the third level, that no code reads as `parent.field` and no listed
