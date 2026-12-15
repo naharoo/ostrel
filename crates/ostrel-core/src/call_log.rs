@@ -135,9 +135,15 @@ impl CallLogContext {
     }
 
     #[must_use]
-    pub fn caller(mut self, caller: &Caller) -> Self {
-        self.client_id = Some(caller.client.id.clone());
-        self.tenant = Some(caller.tenant.clone());
+    pub fn caller(self, caller: &Caller) -> Self {
+        self.client(&caller.client.id, &caller.tenant)
+    }
+
+    /// The client and the tenant of a call a record says made it.
+    #[must_use]
+    pub fn client(mut self, client_id: &str, tenant: &str) -> Self {
+        self.client_id = Some(client_id.to_owned());
+        self.tenant = Some(tenant.to_owned());
         self
     }
 
