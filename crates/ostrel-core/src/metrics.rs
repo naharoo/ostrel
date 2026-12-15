@@ -20,7 +20,7 @@ use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::exemplar::HistogramWithExemplars;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
-use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
+use prometheus_client::metrics::histogram::exponential_buckets;
 use prometheus_client::registry::Registry;
 
 use crate::auth_failures::AuthFailures;
@@ -29,6 +29,10 @@ use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
 use crate::open_count::OpenCount;
 
 pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
+
+/// The OpenMetrics exposition, which carries exemplars and ends with `# EOF`.
+pub const OPENMETRICS_CONTENT_TYPE: &str =
+    "application/openmetrics-text; version=1.0.0; charset=utf-8";
 
 /// What `ostrel_build_info` reports about this node.
 #[derive(Debug, Clone, Copy)]
@@ -425,6 +429,11 @@ impl Metrics {
     pub fn with_exemplars(mut self, on: bool) -> Self {
         self.exemplars = on;
         self
+    }
+
+    /// Whether `observability.metrics.exemplars` is on: only then is an OpenMetrics exposition served.
+    pub fn exemplars_on(&self) -> bool {
+        self.exemplars
     }
 
     /// The exemplar of an observation whose call has a sampled trace `trace_id`, when exemplars are on.

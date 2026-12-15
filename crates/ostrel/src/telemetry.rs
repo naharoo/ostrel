@@ -1,6 +1,6 @@
 //! The logs a node and every subcommand write.
 
-use ostrel_config::{LogsConfig, ObservabilityConfig};
+use ostrel_config::LogsConfig;
 use ostrel_proto::identifiers::{NodeId, OpId};
 use tracing::Subscriber;
 use tracing::subscriber::SetGlobalDefaultError;
@@ -57,15 +57,6 @@ pub fn announce_node(node_id: NodeId, logs: &LogsConfig) -> bool {
             .map(|naming| naming.announce(node_id, logs))
             .is_some()
     })
-}
-
-/// Says in the log what the config asks for that this release does not do, so that nobody waits for it.
-pub fn warn_about_unsupported(observability: &ObservabilityConfig) {
-    if observability.metrics.exemplars {
-        tracing::warn!(
-            "observability.metrics.exemplars is on, and this release attaches no exemplars to its metrics"
-        );
-    }
 }
 
 /// Says in the log, once for each op, that the user token it forwards is kept unencrypted in the Backend until

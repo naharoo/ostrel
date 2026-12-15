@@ -251,15 +251,17 @@ async fn starting(
     readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
     let node_id = NodeId::generate();
     telemetry::announce_node(node_id, &config.observability.logs);
-    telemetry::warn_about_unsupported(&config.observability);
-    let metrics = Arc::new(Metrics::new(
-        node_id,
-        config.observability.metrics.group_label,
-        &BuildInfo {
-            version: version::BINARY_VERSION,
-            protocol: version::gateway_protocol(),
-        },
-    ));
+    let metrics = Arc::new(
+        Metrics::new(
+            node_id,
+            config.observability.metrics.group_label,
+            &BuildInfo {
+                version: version::BINARY_VERSION,
+                protocol: version::gateway_protocol(),
+            },
+        )
+        .with_exemplars(config.observability.metrics.exemplars),
+    );
     let draws = start.draws();
     let (timers, retry_queue) = retry_timers();
     let retry_timers = timers.clone();

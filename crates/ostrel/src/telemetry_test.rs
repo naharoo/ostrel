@@ -3,7 +3,6 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel_auth::cel::{Attributes, ClientIdentity};
-use ostrel_config::{MetricsConfig, OtlpConfig, OtlpProtocol};
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::call_log::{CallLogContext, record_outcome};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
@@ -325,65 +324,6 @@ fn an_event_cannot_overwrite_a_standard_field() {
         None,
         "no node is named, and an event cannot name one"
     );
-}
-
-fn otlp() -> OtlpConfig {
-    OtlpConfig {
-        endpoint: "http://collector:4317".to_owned(),
-        protocol: OtlpProtocol::Grpc,
-        headers: None,
-        sample_ratio: 1.0,
-    }
-}
-
-#[test]
-fn a_configured_otlp_endpoint_is_not_warned_about_because_spans_are_exported() {
-    let lines = logged(|| {
-        warn_about_unsupported(&ObservabilityConfig {
-            otlp: Some(otlp()),
-            metrics: MetricsConfig {
-                exemplars: true,
-                ..MetricsConfig::default()
-            },
-            ..ObservabilityConfig::default()
-        });
-    });
-
-    assert_eq!(lines.len(), 1, "only the exemplars are warned about");
-    assert!(
-        lines[0]["msg"]
-            .as_str()
-            .unwrap()
-            .starts_with("observability.metrics.exemplars")
-    );
-}
-
-#[test]
-fn exemplars_that_are_turned_on_are_warned_about_because_none_are_attached() {
-    let lines = logged(|| {
-        warn_about_unsupported(&ObservabilityConfig {
-            metrics: MetricsConfig {
-                exemplars: true,
-                ..MetricsConfig::default()
-            },
-            ..ObservabilityConfig::default()
-        });
-    });
-
-    assert_eq!(lines.len(), 1);
-    assert_eq!(
-        lines.first().map(|line| line["msg"].clone()),
-        Some(json!(
-            "observability.metrics.exemplars is on, and this release attaches no exemplars to its metrics"
-        ))
-    );
-}
-
-#[test]
-fn a_config_that_asks_for_nothing_unsupported_is_not_warned_about() {
-    let lines = logged(|| warn_about_unsupported(&ObservabilityConfig::default()));
-
-    assert_eq!(lines.len(), 0);
 }
 
 fn user(attributes: &[(&str, &str)]) -> Caller {
