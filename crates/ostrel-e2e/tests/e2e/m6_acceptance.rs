@@ -1298,7 +1298,8 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
     grant_credits(&mut issuing, &issuing_registered.reg_id, 3).await?;
 
     // Four calls of `Create`: the two the Session has credits for are claimed and held, two wait. One `Issue`
-    // is claimed and held, with two credits left.
+    // is claimed and held. A registration has its capacity until a claim uses it: g1 has four less two, g2 four
+    // less one.
     let mut calls = Vec::new();
     for (number, caller) in callers.iter().cycle().take(4).enumerate() {
         calls.push(
@@ -1353,12 +1354,12 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
         (
             "ostrel_responder_free_credits",
             &[("group", "g1"), ("op", create)],
-            4.0,
+            2.0,
         ),
         (
             "ostrel_responder_free_credits",
             &[("group", "g2"), ("op", issue)],
-            4.0,
+            3.0,
         ),
         (
             "ostrel_responder_free_credits",

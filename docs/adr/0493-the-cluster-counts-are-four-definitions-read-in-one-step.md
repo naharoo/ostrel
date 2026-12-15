@@ -1,6 +1,6 @@
 # 0493. The cluster counts are four definitions read in one step
 
-- Status: Accepted
+- Status: Accepted. Amended by [0508](0508-the-free-credits-of-a-group-are-what-its-registrations-advertised-less-what-claims-have-used-since.md)
 - Date: 2026-12-15
 
 ## Context
