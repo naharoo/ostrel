@@ -11,6 +11,7 @@ use ostrel_backend::types::{
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::metrics::BuildInfo;
+use ostrel_core::spans::{EndedSpans, FinishedSpan, SpanDetail, SpanKind, SpanSink};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, GroupName, RegId};
 use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
@@ -31,6 +32,20 @@ struct World {
     node_clock: Arc<ManualClock>,
     metrics: Arc<Metrics>,
     node: NodeId,
+    spans: Arc<Described>,
+}
+
+/// The spans the node described, in the order it described them.
+#[derive(Default)]
+struct Described(std::sync::Mutex<Vec<FinishedSpan>>);
+
+impl SpanSink for Described {
+    fn finished(&self, span: FinishedSpan) {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(span);
+    }
 }
 
 /// A world whose backend is `ahead` ahead of the node's own clock when the node syncs with it.
@@ -56,8 +71,15 @@ async fn world_ahead_by(ahead: Duration) -> World {
             protocol: "test",
         },
     ));
+    let spans = Arc::new(Described::default());
     World {
-        metered: MeteredBackend::new(faulty, synced, Arc::clone(&metrics)),
+        metered: MeteredBackend::new(faulty, synced, Arc::clone(&metrics)).describing_ends_by(
+            EndedSpans::new(
+                Arc::clone(&spans) as Arc<dyn SpanSink>,
+                SpanDetail::default(),
+            ),
+        ),
+        spans,
         faulty,
         backend_clock,
         node_clock,
@@ -158,6 +180,10 @@ fn new_call_of(admitted_at: Ts, pattern: ExchangePattern, dispatch: Dispatch) ->
             forward: b"the forward".to_vec(),
             metadata: b"the metadata".to_vec(),
             caller_node: "caller-node".to_owned(),
+            trace: Some(ostrel_proto::ostrel::gateway::v1::TraceContext {
+                traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
+                ..Default::default()
+            }),
             ..CallRecordInit::default()
         },
         deadline: later(admitted_at, CALL_TIMEOUT),
@@ -1085,4 +1111,41 @@ async fn a_final_result_counts_neither_a_retry_nor_a_redelivery() {
 
     assert_eq!(world.total("ostrel_retries_total", &[]), None);
     assert_eq!(world.total("ostrel_redeliveries_total", &[]), None);
+}
+
+#[tokio::test]
+async fn the_ends_a_node_answered_are_described_once_with_the_spans_the_record_names() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    world.advance(Duration::from_secs(3));
+
+    let completion = world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the handler answers");
+    let again = world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the same answer is replayed");
+
+    assert!(matches!(completion, Completion::Accepted { .. }));
+    assert!(matches!(again, Completion::Accepted { .. }));
+    let described = world
+        .spans
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|span| (span.name.clone(), span.kind))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        described,
+        vec![
+            (format!("ostrel.attempt {OP}"), SpanKind::Producer),
+            (format!("ostrel.call {OP}"), SpanKind::Internal),
+        ],
+        "the replay described nothing"
+    );
 }

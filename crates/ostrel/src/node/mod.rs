@@ -52,6 +52,7 @@ use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
 use ostrel_core::sdk_support::SupportWindow;
+use ostrel_core::spans::{AdmitSpans, DroppedSpans, EndedSpans, SpanDetail, SpanSink};
 use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
@@ -255,11 +256,15 @@ async fn starting(
     let draws = start.draws();
     let (timers, retry_queue) = retry_timers();
     let retry_timers = timers.clone();
-    let backend: &'static dyn Backend = Box::leak(Box::new(MeteredBackend::new(
-        unmeasured,
-        clock,
-        Arc::clone(&metrics),
-    )));
+    let span_sink: Arc<dyn SpanSink> = Arc::new(DroppedSpans);
+    let span_detail = SpanDetail {
+        include_tenant: config.observability.logs.include_tenant,
+        user_attributes: config.observability.trace_user_attributes.clone(),
+    };
+    let backend: &'static dyn Backend = Box::leak(Box::new(
+        MeteredBackend::new(unmeasured, clock, Arc::clone(&metrics))
+            .describing_ends_by(EndedSpans::new(Arc::clone(&span_sink), span_detail.clone())),
+    ));
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     taken.audit(Arc::clone(&audit));
     let write_tasks = WriteTasks::default();
@@ -412,6 +417,7 @@ async fn starting(
                 node_id,
             )
             .measured_by(Arc::clone(&metrics))
+            .describing_admissions_by(AdmitSpans::new(Arc::clone(&span_sink), span_detail.clone()))
             .backing_off_by(draws.backoff)
             .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers.clone())

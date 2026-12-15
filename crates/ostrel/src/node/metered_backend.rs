@@ -21,6 +21,7 @@ use ostrel_core::node_clock::NodeClock;
 use ostrel_core::observation::{
     measure_moved, moved_by_cancel, moved_by_completion, moved_by_transition,
 };
+use ostrel_core::spans::EndedSpans;
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
@@ -32,6 +33,7 @@ pub struct MeteredBackend {
     inner: &'static dyn Backend,
     clock: &'static NodeClock,
     metrics: Arc<Metrics>,
+    spans: Option<EndedSpans>,
 }
 
 impl MeteredBackend {
@@ -45,7 +47,15 @@ impl MeteredBackend {
             inner,
             clock,
             metrics,
+            spans: None,
         }
+    }
+
+    /// The call and attempt spans of the ends this Backend answers are described to `spans`.
+    #[must_use]
+    pub fn describing_ends_by(mut self, spans: EndedSpans) -> Self {
+        self.spans = Some(spans);
+        self
     }
 
     /// Runs `call`, which is a call of the Backend method `method`, and records how long it took and why it
@@ -64,10 +74,15 @@ impl MeteredBackend {
 
     /// Measures the ends the move a transition answered made of attempts and of its call. A transition that made
     /// no move, or found its change made already, measures nothing.
-    fn measure_moved_by(&self, moved: Option<&Moved>, call_id: &CallId) {
+    async fn measure_moved_by(&self, moved: Option<&Moved>, call_id: &CallId) {
         let Some(moved) = moved else {
             return;
         };
+        if let Some(spans) = &self.spans {
+            spans
+                .after(self.inner, call_id, moved, self.clock.backend_now())
+                .await;
+        }
         let measured = measure_moved(moved, self.clock.backend_now());
         for ended in &measured.attempts {
             self.metrics.attempt_ended(ended);
@@ -95,7 +110,8 @@ impl MeteredBackend {
         let completion = self
             .measured("complete", self.inner.complete(attempt, result, next))
             .await?;
-        self.measure_moved_by(moved_by_completion(&completion), &attempt.call_id);
+        self.measure_moved_by(moved_by_completion(&completion), &attempt.call_id)
+            .await;
         Ok(completion)
     }
 
@@ -109,7 +125,8 @@ impl MeteredBackend {
         let transition = self
             .measured("resolve", self.inner.resolve(resolve))
             .await?;
-        self.measure_moved_by(moved_by_transition(&transition), &call_id);
+        self.measure_moved_by(moved_by_transition(&transition), &call_id)
+            .await;
         Ok(transition)
     }
 
@@ -122,7 +139,7 @@ impl MeteredBackend {
             .measured("cancel", self.inner.cancel(selector, request))
             .await?;
         if let Some((call_id, moved)) = moved_by_cancel(&cancelled) {
-            self.measure_moved_by(Some(moved), call_id);
+            self.measure_moved_by(Some(moved), call_id).await;
         }
         Ok(cancelled)
     }
