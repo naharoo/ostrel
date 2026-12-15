@@ -78,12 +78,11 @@ impl MeteredBackend {
         let Some(moved) = moved else {
             return;
         };
+        let answered_at = self.clock.backend_now();
         if let Some(spans) = &self.spans {
-            spans
-                .after(self.inner, call_id, moved, self.clock.backend_now())
-                .await;
+            spans.after(self.inner, call_id, moved, answered_at).await;
         }
-        let measured = measure_moved(moved, self.clock.backend_now());
+        let measured = measure_moved(moved, answered_at);
         for ended in &measured.attempts {
             self.metrics.attempt_ended(ended);
         }

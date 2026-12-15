@@ -1,6 +1,6 @@
 # 0443. The call and attempt spans are described from the move of a transition and one read of the call's record
 
-- Status: Accepted
+- Status: Accepted. Amended by [0455](0455-one-instant-dates-the-end-a-transition-answered-for-the-metric-and-for-the-span.md)
 - Date: 2026-12-15
 
 ## Context
