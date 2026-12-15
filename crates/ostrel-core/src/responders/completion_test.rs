@@ -1789,7 +1789,7 @@ async fn a_response_of_an_op_that_logs_payloads_is_written_as_json_in_the_contex
         "attempt=1".to_owned(),
         "trace_id=4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
         "span_id=0000000000000001".to_owned(),
-        r#"payload={"id":"o-1"}"#.to_owned(),
+        r#"json={"id":"o-1"}"#.to_owned(),
     ] {
         assert!(
             lines[0].contains(&expected),
@@ -1819,11 +1819,7 @@ async fn a_declared_error_payload_is_a_response_payload_line_of_its_own() {
 
     let lines = logs.lines_with(ERROR_LINE);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(
-        lines[0].contains(r#"payload={"sku":"A-1"}"#),
-        "{}",
-        lines[0]
-    );
+    assert!(lines[0].contains(r#"json={"sku":"A-1"}"#), "{}", lines[0]);
     assert_eq!(logs.lines_with(RESPONSE_LINE), Vec::<String>::new());
 }
 
@@ -1839,7 +1835,7 @@ async fn a_payload_that_does_not_decode_is_written_as_its_size_and_not_as_its_by
     let lines = logs.lines_with(RESPONSE_LINE);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].contains("payload=[a payload of 3 bytes that does not decode]"),
+        lines[0].contains("json=[a payload of 3 bytes that does not decode]"),
         "{}",
         lines[0]
     );

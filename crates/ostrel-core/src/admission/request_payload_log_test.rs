@@ -55,7 +55,7 @@ async fn an_op_that_logs_payloads_writes_its_request_as_json_in_the_context_of_i
         "client_id=\"orders-app\"".to_owned(),
         "trace_id=4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
         format!("span_id={call_span}"),
-        r#"payload={"reservationId":"r-1","sku":"A-1"}"#.to_owned(),
+        r#"json={"reservationId":"r-1","sku":"A-1"}"#.to_owned(),
     ] {
         assert!(line.contains(&expected), "{expected} is not in {line}");
     }

@@ -84,11 +84,7 @@ fn a_payload_is_written_on_one_debug_line_with_the_call_context() {
     let lines = logs.lines_with("the request payload of a call");
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("DEBUG"), "{}", lines[0]);
-    assert!(
-        lines[0].contains(r#"payload={"sku":"A-1"}"#),
-        "{}",
-        lines[0]
-    );
+    assert!(lines[0].contains(r#"json={"sku":"A-1"}"#), "{}", lines[0]);
     assert!(lines[0].contains("bytes=21"), "{}", lines[0]);
 }
 

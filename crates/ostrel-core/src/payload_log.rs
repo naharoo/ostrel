@@ -31,16 +31,16 @@ pub(crate) fn log_payload(
         if !tracing::enabled!(Level::DEBUG) {
             return;
         }
-        let payload = render();
+        let json = render();
         match line {
             PayloadLine::Request => {
-                tracing::debug!(%payload, bytes = size, "the request payload of a call");
+                tracing::debug!(%json, bytes = size, "the request payload of a call");
             }
             PayloadLine::Response => {
-                tracing::debug!(%payload, bytes = size, "the response payload of a call");
+                tracing::debug!(%json, bytes = size, "the response payload of a call");
             }
             PayloadLine::DeclaredError => {
-                tracing::debug!(%payload, bytes = size, "the declared error payload of a call");
+                tracing::debug!(%json, bytes = size, "the declared error payload of a call");
             }
         }
     });

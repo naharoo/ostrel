@@ -486,3 +486,5 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0472](0472-a-call-that-ends-describes-each-attempt-that-ended-unclaimed.md) | A call that ends describes each attempt that ended unclaimed | Accepted |
 | [0473](0473-the-attributes-of-a-calls-user-that-the-spans-show-are-stored-on-the-call-at-admission-and-payload-encryption-must-cover-them.md) | The attributes of a call's user that the spans show are stored on the call at admission and payload encryption must cover them | Accepted. Amends [0446](0446-the-attributes-of-a-calls-user-are-on-the-admission-span-only.md) |
 | [0474](0474-a-line-of-a-call-carries-the-span-it-belongs-to-decided-in-one-place.md) | A line of a call carries the span it belongs to, decided in one place | Accepted |
+| [0475](0475-a-payload-is-logged-once-where-it-is-known-only-for-an-op-that-opts-in-and-only-at-debug.md) | A payload is logged once, where it is known, only for an op that opts in and only at DEBUG | Accepted |
+| [0476](0476-the-http-edge-builds-the-context-of-its-lines-from-the-admitted-call.md) | The HTTP edge builds the context of its lines from the admitted call | Accepted |

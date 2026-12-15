@@ -230,6 +230,83 @@ async fn a_result_that_cannot_be_told_is_internal_as_well() {
     );
 }
 
+/// What a test's logger wrote, one thread's worth.
+#[derive(Clone, Default)]
+struct Written(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Written {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Written {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Written {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_line_of_an_http_invoke_carries_the_context_of_its_call_and_its_span() {
+    let written = Written::default();
+    let _logger = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(written.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    let refusing = ostrel_core::call_revision::CallTelling::new(
+        false,
+        |_| Err(ostrel_core::call_revision::TellingRefused::UnknownErrorType("x".to_owned())),
+        |_| unreachable!("no declared error"),
+    );
+    let log = Log::default();
+    let mut calls = unused_calls();
+    calls.poll = polling(answered(finished(OutcomeCode::Ok, b"abc")), &log);
+    let mut admitted = admitted_call();
+    admitted.log_trace = Some(ostrel_core::call_log::LogTrace {
+        trace_id: ostrel_core::trace_context::TraceId::from_traceparent(
+            "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+        )
+        .expect("a trace id"),
+        call_span: ostrel_core::responders::SpanId::from_nonzero(
+            std::num::NonZeroU64::new(0xa1).expect("a span number"),
+        ),
+    });
+    let call_id = admitted.call_id;
+    let rig = rig(&node_admitting(admitted), calls, reading(refusing));
+
+    rig.call(Method::POST, CREATE, &[], b"{}").await;
+
+    let text = written.text();
+    let line = text
+        .lines()
+        .find(|line| line.contains("the result of a call cannot be told"))
+        .unwrap_or_else(|| panic!("the line is written: {text}"));
+    for expected in [
+        format!("call_id={call_id}"),
+        "trace_id=0af7651916cd43dd8448eb211c80319c".to_owned(),
+        "span_id=00000000000000a1".to_owned(),
+        "op=acme.orders.v1.Orders/Create".to_owned(),
+        "client_id=".to_owned(),
+    ] {
+        assert!(line.contains(&expected), "{expected} is not in {line}");
+    }
+}
+
 #[tokio::test]
 async fn respond_async_answers_202_at_once_naming_the_call_and_the_preference_applied() {
     let admitted = admitted_call();

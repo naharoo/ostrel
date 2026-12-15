@@ -20,6 +20,10 @@ use ostrel_testkit::collector::Collector;
 use prost::Message as _;
 use serde_json::Value;
 
+use crate::http_support::{
+    HoldingResponder, JSON, Request, SERVED_OPS, Web, booking_json, client_token,
+    cluster_of_forms_on, web_url,
+};
 use crate::session::{
     Answer, billing_registration, frame, next_frame, open, register, result_frame,
 };
@@ -204,6 +208,129 @@ async fn the_parent_a_responder_is_given_is_the_span_id_of_the_attempt_span_the_
     assert_ne!(
         given_parent, CALLER_SPAN,
         "the caller's own span is not the parent"
+    );
+    Ok(())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_spans_the_collector_received()
+-> Test {
+    let collector = Collector::grpc().await?;
+    let cluster = cluster_of_forms_on(
+        &Web::of_clients(),
+        ClusterOptions {
+            extra: Extra {
+                log_level: Some("debug".to_owned()),
+                sections: vec![
+                    format!(
+                        "observability:\n  otlp:\n    endpoint: {}\n    protocol: grpc\n    sample_ratio: 1.0\n",
+                        collector.endpoint()
+                    ),
+                    "defaults:\n  op_policy:\n    log_payloads: true\n".to_owned(),
+                ],
+                ..Extra::default()
+            },
+            ..options(1)
+        },
+    )
+    .await?;
+    let mut responder = HoldingResponder::serving(&cluster, &SERVED_OPS, 1).await?;
+    let url = web_url(&cluster)?;
+    let token = client_token(&cluster).await?;
+
+    let accepted = Request::post(&format!(
+        "{url}/v1/ops/{}",
+        ostrel_testkit::forms_contract::Bookings::HOLD
+    ))
+    .bearer(&token)
+    .header("traceparent", &format!("00-{TRACE_ID}-{CALLER_SPAN}-01"))
+    .header("prefer", "respond-async")
+    .body(JSON, booking_json("b-1").into_bytes())
+    .send()
+    .await?;
+    let invocation = responder.invocation().await?;
+    responder
+        .confirm(
+            invocation.r#ref.as_ref().ok_or("no attempt")?,
+            "b-1",
+            "told",
+        )
+        .await?;
+    let location = accepted.header("location").ok_or("no Location")?.to_owned();
+    let finished = Request::get(&format!("{url}{location}"))
+        .bearer(&token)
+        .header("prefer", "wait=60")
+        .send()
+        .await?;
+    let call_id = accepted.call_id()?;
+
+    let exported = until(
+        "the node exported the call and the attempt spans",
+        Duration::from_secs(60),
+        || async {
+            let spans: Vec<_> = collector
+                .received()
+                .iter()
+                .flat_map(|received| received.spans.clone())
+                .collect();
+            let call = spans
+                .iter()
+                .find(|span| span.name.starts_with("ostrel.call"))?;
+            let attempt = spans
+                .iter()
+                .find(|span| span.name.starts_with("ostrel.attempt"))?;
+            Some((hex(&call.span_id), hex(&attempt.span_id)))
+        },
+    )
+    .await?;
+    let lines = logged(&cluster);
+    let of = |message: &str| -> Vec<&Value> {
+        lines
+            .iter()
+            .filter(|line| line["call_id"] == call_id.to_string() && line["msg"] == message)
+            .collect()
+    };
+    let request = of("the request payload of a call");
+    let response = of("the response payload of a call");
+
+    assert_eq!(finished.status, 200, "{finished:?}");
+    assert_eq!(request.len(), 1, "{request:?}");
+    assert_eq!(response.len(), 1, "{response:?}");
+    for line in [request[0], response[0]] {
+        assert_eq!(line["level"], "DEBUG", "{line}");
+        assert_eq!(line["trace_id"], TRACE_ID, "{line}");
+        assert_eq!(
+            line["op"],
+            ostrel_testkit::forms_contract::Bookings::HOLD,
+            "{line}"
+        );
+        assert_eq!(line["client_id"], "e2e-client", "{line}");
+    }
+    assert_eq!(
+        request[0]["span_id"], exported.0,
+        "the request is of the call span"
+    );
+    assert_eq!(
+        response[0]["span_id"], exported.1,
+        "the response is of the attempt span"
+    );
+    assert!(
+        request[0]["json"]
+            .as_str()
+            .is_some_and(|text| text.contains("b-1")),
+        "{}",
+        request[0]
+    );
+    assert!(
+        response[0]["json"]
+            .as_str()
+            .is_some_and(|text| text.contains("told")),
+        "{}",
+        response[0]
     );
     Ok(())
 }
