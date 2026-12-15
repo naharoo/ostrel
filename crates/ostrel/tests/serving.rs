@@ -1165,6 +1165,78 @@ async fn each_data_listener_advertises_its_own_limit_of_concurrent_streams_and_t
     Ok(())
 }
 
+/// A connection to `address` that has been served its first frame and is kept open until it is dropped.
+async fn held_open(address: &str) -> Result<tokio::net::TcpStream, Box<dyn Error>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let held = async {
+        let mut client = tokio::net::TcpStream::connect(address).await?;
+        client.write_all(H2_PREFACE).await?;
+        client
+            .write_all(&[0, 0, 0, FRAME_SETTINGS, 0, 0, 0, 0, 0])
+            .await?;
+        let mut header = [0_u8; 9];
+        client.read_exact(&mut header).await?;
+        Ok::<_, Box<dyn Error>>(client)
+    };
+    tokio::time::timeout(FAILURE_BOUND, held)
+        .await
+        .map_err(|_elapsed| format!("{address} served no frame in time"))?
+}
+
+fn connections_gauge(exposition: &str, listener: &str) -> Option<String> {
+    let prefix = format!("ostrel_connections{{listener=\"{listener}\",node=\"");
+    exposition
+        .lines()
+        .find(|line| line.starts_with(&prefix))
+        .and_then(|line| line.rsplit_once(' '))
+        .map(|(_series, value)| value.to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_counts_the_connections_each_listener_and_the_control_port_hold_and_none_for_the_ops_port()
+-> Ok {
+    let path = config_file("serving-connections", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let scraping = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let ops = format!("http://127.0.0.1:{}/metrics", ports.ops);
+        let before = answered(&ops).await?.1;
+        let on = |port: u16| format!("127.0.0.1:{port}");
+        let data = held_open(&on(ports.data)).await?;
+        let other_data = held_open(&on(ports.data)).await?;
+        let control = held_open(&on(ports.control)).await?;
+        let during = answered(&ops).await?.1;
+        drop((data, other_data, control));
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((before, during))
+    };
+    let (served, scraped) = tokio::join!(Box::pin(serving), scraping);
+    served?;
+    let (before, during) = scraped?;
+
+    assert_eq!(connections_gauge(&before, "internal").as_deref(), Some("0"));
+    assert_eq!(connections_gauge(&before, "control").as_deref(), Some("0"));
+    assert_eq!(connections_gauge(&during, "internal").as_deref(), Some("2"));
+    assert_eq!(connections_gauge(&during, "control").as_deref(), Some("1"));
+    assert_eq!(
+        during
+            .lines()
+            .filter(|line| line.starts_with("ostrel_connections{"))
+            .count(),
+        2,
+        "the ops port has no series: {during}"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_control_and_ops_ports_advertise_one_hundred_concurrent_streams_whatever_a_data_listener_is_given()
 -> Ok {
