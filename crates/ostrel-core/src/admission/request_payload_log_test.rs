@@ -10,6 +10,9 @@ message Stamped { string sku = 1; }
 service Keyed {
   rpc Quiet(Reservation) returns (Stamped);
   rpc Loud(Reservation) returns (Stamped) { option (ostrel.op) = { log_payloads: true }; }
+  rpc LoudWatch(Reservation) returns (stream Stamped) { option (ostrel.op) = { log_payloads: true }; }
+  rpc LoudUpload(stream Reservation) returns (Stamped) { option (ostrel.op) = { log_payloads: true }; }
+  rpc LoudChat(stream Reservation) returns (stream Stamped) { option (ostrel.op) = { log_payloads: true }; }
   rpc LoudKeyed(Reservation) returns (Stamped) {
     option (ostrel.op) = { log_payloads: true idempotency: { key_header: true } };
   }
@@ -142,5 +145,46 @@ async fn no_token_and_no_metadata_value_is_in_any_line_of_a_call_that_logs_paylo
     for line in &everything {
         assert!(!line.contains(&token), "{line}");
         assert!(!line.contains("PLANTED-METADATA-VALUE"), "{line}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_request_of_an_op_that_streams_its_response_is_logged_like_a_unary_request() {
+    let (logs, _guard) = logging();
+    let mut fixture = fixture_of("LoudWatch").await;
+    fixture.request.streams = StreamsCapability::Listed;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let lines = logs.lines_with(REQUEST_LINE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains(r#"json={"reservationId":"r-1","sku":"A-1"}"#),
+        "{}",
+        lines[0]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_item_of_a_stream_a_caller_sends_is_no_request_and_is_logged_by_no_line() {
+    for op in ["LoudUpload", "LoudChat"] {
+        let (logs, _guard) = logging();
+        let mut fixture = fixture_of(op).await;
+        fixture.request.streams = StreamsCapability::Listed;
+
+        pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+
+        assert_eq!(logs.lines_with(REQUEST_LINE), Vec::<String>::new(), "{op}");
+        let everything = logs.lines_with("");
+        assert!(
+            everything.iter().all(|line| !line.contains("reservationId")),
+            "{op}: no line shows the item: {everything:?}"
+        );
     }
 }
