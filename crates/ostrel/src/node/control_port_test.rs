@@ -1017,9 +1017,19 @@ mod write_failure {
     }
 
     #[test]
-    fn any_other_failure_is_internal_and_names_the_write_but_not_the_cause() {
+    fn a_backend_failure_of_its_own_is_unconfirmed_since_it_may_follow_an_applied_write() {
+        assert_eq!(
+            write_failure(&BackendError::Internal { source: source() }, "the cancel"),
+            WriteError::Unconfirmed(
+                "the Backend did not confirm the cancel: it may have been applied, so check before repeating it"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn a_conflict_or_an_invalid_write_is_internal_and_names_the_write_but_not_the_cause() {
         for error in [
-            BackendError::Internal { source: source() },
             BackendError::Conflict {
                 detail: "a secret detail".to_owned(),
             },
