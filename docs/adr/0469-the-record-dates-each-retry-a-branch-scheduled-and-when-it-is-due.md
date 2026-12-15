@@ -1,6 +1,6 @@
 # 0469. The record dates each retry a branch scheduled and when it is due
 
-- Status: Accepted. Amends [0445](0445-the-retry-scheduled-and-redelivered-events-wait-for-a-dated-record-of-them.md)
+- Status: Accepted. Amends [0445](0445-the-retry-scheduled-and-redelivered-events-wait-for-a-dated-record-of-them.md). Amended by [0480](0480-a-broadcasts-first-branch-lists-the-retries-it-scheduled-before-its-branches-existed.md)
 - Date: 2026-12-15
 
 ## Context
