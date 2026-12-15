@@ -150,6 +150,18 @@ fn a_log_call_that_names_a_field_json_outside_the_payload_log_is_an_offender() {
             "tracing::info!(json_lines = 1, \"x\");",
         ),
         file("ostrel-core/src/g_test.rs", "tracing::info!(json = 1);"),
+        file(
+            "ostrel-core/src/h.rs",
+            "span.record(\"json\", tracing::field::display(&body));",
+        ),
+        file(
+            "ostrel-core/src/i.rs",
+            "Span::current().record( \"json\" , &body);",
+        ),
+        file(
+            "ostrel-core/src/j.rs",
+            "span.record(\"json_lines\", 1); span.record(name, 1);",
+        ),
     ];
 
     assert_eq!(
@@ -158,7 +170,9 @@ fn a_log_call_that_names_a_field_json_outside_the_payload_log_is_an_offender() {
             "ostrel-core/src/a.rs",
             "ostrel-core/src/b.rs",
             "ostrel-core/src/c.rs",
-            "ostrel-core/src/d.rs"
+            "ostrel-core/src/d.rs",
+            "ostrel-core/src/h.rs",
+            "ostrel-core/src/i.rs"
         ]
     );
 }
