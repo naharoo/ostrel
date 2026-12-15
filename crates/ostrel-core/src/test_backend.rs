@@ -696,6 +696,10 @@ struct FakeState {
     wait_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `subscribe` calls wait on, before they subscribe, one gate per call.
     subscribe_holds: VecDeque<Arc<AdmitGate>>,
+    /// The gates the next `acquire_sampler` calls wait on, after they were recorded, one gate per call.
+    sampler_holds: VecDeque<Arc<AdmitGate>>,
+    /// The gates the next `cluster_counts` reads wait on, after they were recorded, one gate per read.
+    counts_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `claim_invocations` calls wait on, before they apply, one entry per call; a call with
     /// no gate passes.
     claim_holds: VecDeque<Option<Arc<AdmitGate>>>,
@@ -969,6 +973,22 @@ impl FakeBackend {
     pub(crate) fn hold_next_subscribe(&self) -> Arc<AdmitGate> {
         let gate = Arc::new(AdmitGate::default());
         self.state().subscribe_holds.push_back(Arc::clone(&gate));
+        gate
+    }
+
+    /// The next `acquire_sampler` waits, after it was recorded and before it answers, until the returned gate is
+    /// released.
+    pub(crate) fn hold_next_acquire_sampler(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state().sampler_holds.push_back(Arc::clone(&gate));
+        gate
+    }
+
+    /// The next `cluster_counts` waits, after it was recorded and before it reads, until the returned gate is
+    /// released.
+    pub(crate) fn hold_next_cluster_counts(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state().counts_holds.push_back(Arc::clone(&gate));
         gate
     }
 
@@ -4241,6 +4261,11 @@ impl Backend for FakeBackend {
 
     async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
         self.record(FakeCall::AcquireSampler { node: *node, ttl });
+        let hold = self.state().sampler_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         let now = self.clock.now();
         let mut state = self.state();
         if failing(&mut state, FailingMethod::AcquireSampler) {
@@ -4274,6 +4299,11 @@ impl Backend for FakeBackend {
 
     async fn cluster_counts(&self) -> Result<ClusterCounts> {
         self.record(FakeCall::ClusterCounts);
+        let hold = self.state().counts_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         let mut state = self.state();
         if failing(&mut state, FailingMethod::ClusterCounts) {
             return scripted(|source| BackendError::NotExecuted { source });

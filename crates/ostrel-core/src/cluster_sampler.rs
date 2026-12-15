@@ -19,6 +19,10 @@ pub(crate) const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 /// deliver and a standby takes over within this after a holder died without giving the lease up.
 pub(crate) const SAMPLER_LEASE_TTL: Duration = Duration::from_secs(15);
 
+/// How long after it asked for the lease a node shows what it read: the lease's ttl less one interval, which
+/// covers the skew between the node's clock and the Backend's and the time an answer takes to arrive.
+pub(crate) const SHOWN_FOR: Duration = Duration::from_secs(10);
+
 /// The sampler of one node.
 pub struct ClusterSampler<'a> {
     backend: &'a dyn Backend,

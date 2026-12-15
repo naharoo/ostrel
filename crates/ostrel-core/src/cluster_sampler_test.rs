@@ -304,3 +304,117 @@ async fn a_holder_that_is_stopped_takes_its_series_away_and_gives_the_lease_up_a
         "the standby takes the lease with no time passed"
     );
 }
+
+/// Moves the node's local clock by `by` and waits until the sampler, which the move woke, is waiting again.
+async fn local_time_passes(node: &Node, by: Duration) {
+    node.local.advance(by).expect("in range");
+}
+
+async fn until_hidden(node: &Node) {
+    for _ in 0..10_000 {
+        if node.exposed().is_empty() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the node never took its series away");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_holder_whose_ask_hangs_hides_before_its_lease_can_pass_and_before_the_standby_shows() {
+    let (backend, backend_clock) = fake();
+    let (holder, standby) = (Node::new(), Node::new());
+    holder.sampler(&backend).sample().await;
+    assert_eq!(holder.exposed(), shown_by_a_holder());
+    local_time_passes(&holder, SAMPLE_INTERVAL).await;
+    let gate = backend.hold_next_acquire_sampler();
+    backend.take_calls();
+    let hung = holder.sampler(&backend);
+
+    let scenario = async {
+        gate.entered().await;
+        until_waiting_on(&holder.local, "the deadline of the holder's series").await;
+        assert_eq!(
+            holder.exposed(),
+            shown_by_a_holder(),
+            "still shown while the lease is certainly its own"
+        );
+        local_time_passes(&holder, SHOWN_FOR - SAMPLE_INTERVAL - A_MICROSECOND).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            holder.exposed(),
+            shown_by_a_holder(),
+            "a microsecond before the deadline"
+        );
+        local_time_passes(&holder, A_MICROSECOND).await;
+        until_hidden(&holder).await;
+
+        backend_clock.advance(SAMPLER_LEASE_TTL).expect("in range");
+        standby.sampler(&backend).sample().await;
+        assert_eq!(standby.exposed(), shown_by_a_holder());
+        assert_eq!(
+            holder.exposed(),
+            Vec::<String>::new(),
+            "the holder was gone before the standby appeared"
+        );
+        gate.release();
+    };
+
+    tokio::join!(hung.sample(), scenario);
+
+    assert_eq!(holder.exposed(), Vec::<String>::new());
+    assert_eq!(standby.exposed(), shown_by_a_holder());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_holder_whose_read_hangs_hides_at_the_deadline_and_stays_hidden_when_it_answers_late() {
+    let (backend, _backend_clock) = fake();
+    let holder = Node::new();
+    holder.sampler(&backend).sample().await;
+    local_time_passes(&holder, SAMPLE_INTERVAL).await;
+    let gate = backend.hold_next_cluster_counts();
+    let hung = holder.sampler(&backend);
+
+    let scenario = async {
+        gate.entered().await;
+        until_waiting_on(&holder.local, "the deadline of the holder's series").await;
+        local_time_passes(&holder, SHOWN_FOR - SAMPLE_INTERVAL).await;
+        until_hidden(&holder).await;
+        gate.release();
+    };
+
+    tokio::join!(hung.sample(), scenario);
+
+    assert_eq!(
+        holder.exposed(),
+        Vec::<String>::new(),
+        "a reading that came after the deadline of its own ask is not shown"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_holder_whose_turn_ends_before_the_deadline_shows_the_new_reading_with_a_new_deadline() {
+    let (backend, _backend_clock) = fake();
+    let holder = Node::new();
+    holder.sampler(&backend).sample().await;
+    local_time_passes(&holder, SAMPLE_INTERVAL).await;
+    holder.sampler(&backend).sample().await;
+
+    local_time_passes(&holder, Duration::from_secs(7)).await;
+    let gate = backend.hold_next_acquire_sampler();
+    let hung = holder.sampler(&backend);
+    let scenario = async {
+        gate.entered().await;
+        until_waiting_on(&holder.local, "the deadline of the holder's series").await;
+        assert_eq!(
+            holder.exposed(),
+            shown_by_a_holder(),
+            "the second turn renewed the deadline, so the old one no longer hides"
+        );
+        gate.release();
+    };
+
+    tokio::join!(hung.sample(), scenario);
+
+    assert_eq!(holder.exposed(), shown_by_a_holder());
+}

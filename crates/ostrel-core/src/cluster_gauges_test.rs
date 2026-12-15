@@ -139,3 +139,30 @@ fn where_the_group_label_is_off_the_groups_of_an_op_are_summed_and_no_series_nam
         ])
     );
 }
+
+#[test]
+fn a_scrape_waits_for_the_reading_being_shown_and_sees_it_whole() {
+    let series = ClusterSeries::new(true);
+    series.show(&counts());
+    let before = rendered(&series);
+    let in_progress = series.shown.lock().unwrap();
+
+    let scraped = std::thread::scope(|scope| {
+        let scrape = scope.spawn(|| rendered(&series));
+        for _ in 0..100_000 {
+            if scrape.is_finished() {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        let finished_early = scrape.is_finished();
+        drop(in_progress);
+        (finished_early, scrape.join().unwrap())
+    });
+
+    assert_eq!(
+        scraped,
+        (false, before),
+        "a scrape does not read between the steps of a reading, and sees the whole one once it ends"
+    );
+}
