@@ -47,7 +47,7 @@ use axum::routing::{MethodRouter, delete, get, post};
 use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal, ControlRole};
 use ostrel_auth::token_issuers::BearerToken;
 use ostrel_core::audit::AuditLog;
-use ostrel_core::auth_failures::AuthFailures;
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport, PushRequest};
 
 use self::audit::Actor;
@@ -490,7 +490,7 @@ struct Caller {
 /// The caller of a request whose principal holds `required`, or the refusal to answer with.
 async fn authorize(
     state: &AdminApiState,
-    token: Result<BearerToken, String>,
+    token: Result<BearerToken, Unreadable>,
     ip: Option<String>,
     required: ControlRole,
     method: &Method,
@@ -510,16 +510,19 @@ async fn authorize(
 
 async fn authenticate(
     state: &AdminApiState,
-    token: Result<BearerToken, String>,
+    token: Result<BearerToken, Unreadable>,
     ip: Option<String>,
 ) -> Result<Caller, Response> {
     let token = match token {
         Ok(token) => token,
         Err(_unread) if state.auth.asks_no_token() => BearerToken::new(String::new()),
-        Err(detail) => {
+        Err(unreadable) => {
+            state
+                .failures
+                .refused(AuthSurface::Control, unreadable.reason);
             let actor = Actor::unauthenticated(ip);
-            audit::record_control_denied(&state.audit, &actor, &detail);
-            return Err(unauthorized(detail));
+            audit::record_control_denied(&state.audit, &actor, unreadable.detail);
+            return Err(unauthorized(unreadable.detail.to_owned()));
         }
     };
     match state.auth.authenticate(&token, (state.now)()).await {
@@ -542,6 +545,9 @@ async fn authenticate(
                 forbidden(NO_ROLE_DETAIL.to_owned())
             }
             ControlAuthError::Token(_) | ControlAuthError::MissingSubject => {
+                if let Some(reason) = AuthFailureReason::of_control(&error) {
+                    state.failures.refused(AuthSurface::Control, reason);
+                }
                 let actor = Actor::unauthenticated(ip);
                 audit::record_control_denied(&state.audit, &actor, &error.to_string());
                 unauthorized(INVALID_TOKEN_DETAIL.to_owned())
@@ -558,22 +564,41 @@ const NO_ROLE_DETAIL: &str = "the bearer token grants no control role";
 /// whether a token merely expired, so the cause reaches the audit log alone.
 const INVALID_TOKEN_DETAIL: &str = "the bearer token is not valid";
 
-fn bearer_token(request: &Request) -> Result<BearerToken, String> {
+/// Why a request carries no bearer token to verify, and what the caller is told of it.
+struct Unreadable {
+    reason: AuthFailureReason,
+    detail: &'static str,
+}
+
+fn bearer_token(request: &Request) -> Result<BearerToken, Unreadable> {
+    let malformed = |detail| Unreadable {
+        reason: AuthFailureReason::Malformed,
+        detail,
+    };
     let Some(header) = request.headers().get(AUTHORIZATION) else {
-        return Err("the request has no bearer token".to_owned());
+        return Err(Unreadable {
+            reason: AuthFailureReason::Missing,
+            detail: "the request has no bearer token",
+        });
     };
     let Ok(header) = header.to_str() else {
-        return Err("the Authorization header is not text".to_owned());
+        return Err(malformed("the Authorization header is not text"));
     };
     let Some((scheme, token)) = header.split_once(' ') else {
-        return Err("the Authorization header carries no bearer token".to_owned());
+        return Err(malformed(
+            "the Authorization header carries no bearer token",
+        ));
     };
     if !scheme.eq_ignore_ascii_case("Bearer") {
-        return Err("the Authorization header does not carry a bearer token".to_owned());
+        return Err(malformed(
+            "the Authorization header does not carry a bearer token",
+        ));
     }
     let token = token.trim();
     if token.is_empty() {
-        return Err("the Authorization header carries no bearer token".to_owned());
+        return Err(malformed(
+            "the Authorization header carries no bearer token",
+        ));
     }
     Ok(BearerToken::new(token.to_owned()))
 }
