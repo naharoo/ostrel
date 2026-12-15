@@ -468,6 +468,21 @@ fn only_the_current_attempt_of_a_queued_call_starts() {
 }
 
 #[test]
+fn a_call_is_in_flight_by_its_op_from_admission_until_it_is_terminal_or_expired() {
+    let mut calls = CallsState::default();
+    let first = admitted(&mut calls, ts(500));
+    admitted(&mut calls, ts(500));
+    let other = new_call(&op("acme.orders.v1.Orders/Ship"), ts(500));
+    calls.admit(other, ts(0)).unwrap();
+    calls.complete_at_deadline(&first.call_id, ts(500));
+
+    assert_eq!(
+        calls.in_flight_by_op(ts(500)),
+        BTreeMap::from([(create(), 1), (op("acme.orders.v1.Orders/Ship"), 1)])
+    );
+}
+
+#[test]
 fn the_deadline_completes_an_admitted_call_after_no_attempt() {
     let mut calls = CallsState::default();
     let call = admitted(&mut calls, ts(500));

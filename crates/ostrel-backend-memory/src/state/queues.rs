@@ -102,6 +102,22 @@ impl QueuesState {
             });
     }
 
+    /// How many invocations each queue holds, whether or not their queue expiry has come; a queue that holds
+    /// none has no entry.
+    pub(crate) fn depths(&self) -> BTreeMap<(OpId, QueueGroup), u64> {
+        self.queues
+            .iter()
+            .filter(|(_, queue)| !queue.is_empty())
+            .map(|((op, place), queue)| {
+                let group = match place {
+                    Place::Group(group) => QueueGroup::Group(group.clone()),
+                    Place::Unassigned => QueueGroup::Unassigned,
+                };
+                ((op.clone(), group), queue.len() as u64)
+            })
+            .collect()
+    }
+
     pub(crate) fn remove(&mut self, invocation: &QueuedInvocation) {
         let key = (invocation.op.clone(), Place::from(&invocation.group));
         if let Some(queue) = self.queues.get_mut(&key) {

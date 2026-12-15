@@ -8,8 +8,8 @@ use super::broadcast::broadcast_to;
 use super::group_concurrency::{amend, place, queued_in, queued_unassigned};
 use super::retrying::{by_id, cancel_request, create, lost, register_responder};
 use super::samples::{
-    CAPACITY, LEASE_TTL, claim_request, dispatch_to, group, later, new_call, node, registration,
-    session, unicast_attempt,
+    ATTEMPT_LEASE_TTL, CAPACITY, LEASE_TTL, claim_request, dispatch_to, group, later, new_call,
+    node, registration, session, unicast_attempt,
 };
 use super::scenarios::{GROUP, decided, ok_result, queue, run};
 use super::{
@@ -18,7 +18,7 @@ use super::{
 use crate::Backend;
 use crate::types::{
     ClusterCounts, CollectRule, Next, QueueGroup, RegRenewal, Registration, Resolve, ResolveReason,
-    ResolveTarget, SweepKind,
+    ResolveTarget, SweepKind, Transition,
 };
 
 const MICRO: Duration = Duration::from_micros(1);
@@ -176,6 +176,14 @@ pub async fn f396_a_call_whose_attempt_runs_stays_in_flight_until_its_result_or_
         "the result of the attempt a cancel stopped ends its call"
     );
 
+    assert_eq!(
+        backend
+            .resolve(lost(&lost_lease.attempt(), Next::Final))
+            .await?,
+        Transition::Stale,
+        "the loss of a lease is stale while the lease lasts"
+    );
+    fixture.clock().advance(ATTEMPT_LEASE_TTL)?;
     backend
         .resolve(lost(&lost_lease.attempt(), Next::Final))
         .await?;

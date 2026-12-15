@@ -10,7 +10,7 @@ use ostrel_backend::types::{
     Cursor, DispatchSpec, ForwardedToken, Invocation, Moved, NewCall, Page, Paged, QueueGroup,
     SpanId, StoredResult, Target, check_time_range,
 };
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
+use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, OutcomeCode};
 
 use super::call_effects::CallEffects;
@@ -261,6 +261,19 @@ impl CallsState {
             .and(items.last())
             .map(|last| cursor_after(last.call_id));
         Ok(Paged { items, next })
+    }
+
+    /// The calls that have not ended and not expired, by op.
+    pub(crate) fn in_flight_by_op(&self, now: Ts) -> BTreeMap<OpId, u64> {
+        let mut counts = BTreeMap::new();
+        for stored in self
+            .calls
+            .values()
+            .filter(|stored| !stored.is_expired(now) && !stored.state().is_terminal())
+        {
+            *counts.entry(stored.summary().op).or_insert(0) += 1;
+        }
+        counts
     }
 
     /// The streaming calls that have not ended with a party on `node`: the node of the caller's stream, or the node

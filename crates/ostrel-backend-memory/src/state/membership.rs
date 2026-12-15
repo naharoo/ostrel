@@ -12,6 +12,9 @@ use ostrel_proto::identifiers::{GroupName, OpId, RegId, Ts};
 use super::sweep::batch_size;
 use super::time::{TtlError, expires_at};
 
+/// A count for each op and group.
+pub(crate) type PerGroup = BTreeMap<(OpId, GroupName), u64>;
+
 /// Registrations and their leases. An entry whose lease has ended stays until it is replaced or deregistered,
 /// but is absent to every read.
 #[derive(Debug, Default)]
@@ -217,6 +220,25 @@ impl MembershipState {
             info.advertised_credits += u64::from(lease.advertised_credits);
         }
         groups.into_values().collect()
+    }
+
+    /// The live registrations that serve each op, and the credits they advertise, by op and group. A
+    /// registration of several ops counts for each; a group has an entry only while it has one.
+    pub(crate) fn live_counts(&self, now: Ts) -> (PerGroup, PerGroup) {
+        let mut registrations = BTreeMap::new();
+        let mut credits = BTreeMap::new();
+        for lease in self
+            .registrations
+            .values()
+            .filter(|lease| lease.is_live(now))
+        {
+            for op in &lease.registration.ops {
+                let key = (op.clone(), lease.registration.group.clone());
+                *registrations.entry(key.clone()).or_insert(0) += 1;
+                *credits.entry(key).or_insert(0) += u64::from(lease.advertised_credits);
+            }
+        }
+        (registrations, credits)
     }
 
     /// Live registrations matching `filter`, by reg id. A page's cursor is the reg id of its last item.

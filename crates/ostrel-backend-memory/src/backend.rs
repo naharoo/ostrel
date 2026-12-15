@@ -187,7 +187,14 @@ impl Backend for MemoryBackend {
     }
 
     async fn cluster_counts(&self) -> Result<ClusterCounts> {
-        not_implemented("cluster_counts")
+        let (state, now) = self.lock_at_now()?;
+        let (registrations, free_credits) = state.membership.live_counts(now);
+        Ok(ClusterCounts {
+            calls_in_flight: state.calls.in_flight_by_op(now),
+            queue_depth: state.queues.depths(),
+            registrations,
+            free_credits,
+        })
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
