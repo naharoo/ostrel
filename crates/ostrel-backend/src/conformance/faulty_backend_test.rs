@@ -479,3 +479,35 @@ async fn the_audit_gate_counts_only_audit_appends() {
 
     assert_eq!(hold.calls(), 2);
 }
+
+#[tokio::test]
+async fn a_record_read_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass() {
+    let backend = Arc::new(faulty());
+    let hold = backend.faults().hold_record_reads();
+    let reading = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move { backend.call(&CallId::generate()).await }
+    });
+
+    arrived(&hold, 1).await;
+    claim_expired(&backend).await.unwrap();
+
+    assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
+    hold.release();
+    reading.await.unwrap().unwrap();
+    assert_eq!(backend.inner().calls(), vec!["claim_expired", "call"]);
+    assert_eq!(hold.calls(), 1);
+}
+
+#[tokio::test]
+async fn the_record_read_gate_counts_only_record_reads() {
+    let backend = faulty();
+    let hold = backend.faults().hold_record_reads();
+    hold.release();
+
+    claim_expired(&backend).await.unwrap();
+    assert_eq!(hold.calls(), 0);
+    backend.call(&CallId::generate()).await.unwrap();
+
+    assert_eq!(hold.calls(), 1);
+}
