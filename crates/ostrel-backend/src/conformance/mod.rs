@@ -50,6 +50,7 @@ mod progress_time;
 mod quotas;
 #[cfg(test)]
 mod recording_backend;
+mod redelivered;
 mod reselection;
 mod resolution;
 mod results;
@@ -330,6 +331,7 @@ pub use quotas::{
     f149_sweep_deletes_the_rate_state_that_cannot_throttle_any_more,
     f199_a_keyed_call_refused_by_a_full_concurrency_key_writes_no_call_no_record_and_no_answer,
 };
+pub use redelivered::f383_the_record_says_whether_the_end_of_an_attempt_led_to_a_redelivery;
 pub use reselection::{
     f319_a_reselected_invocation_leaves_the_queue_of_its_group_for_the_queue_of_another_whole,
     f320_a_reselection_is_stale_before_the_queue_expiry_at_the_deadline_after_a_claim_for_another_attempt_and_when_sent_again,
@@ -700,6 +702,7 @@ macro_rules! run_conformance {
             f250_a_move_says_whether_the_end_of_an_attempt_led_to_a_retry_or_a_redelivery,
             f251_a_move_of_a_broadcast_branch_says_what_the_end_of_its_attempt_led_to,
             f382_a_move_says_whether_the_trace_of_its_call_is_sampled,
+            f383_the_record_says_whether_the_end_of_an_attempt_led_to_a_redelivery,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
             f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
             f24_an_expired_dedup_record_is_treated_absent,

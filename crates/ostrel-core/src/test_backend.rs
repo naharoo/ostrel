@@ -3638,6 +3638,7 @@ fn start_attempt(
     };
     let made = StoredAttempt {
         record: AttemptRecord {
+            redelivered: false,
             client_id: "client-a".to_owned(),
             attempt: attempt.attempt,
             group,

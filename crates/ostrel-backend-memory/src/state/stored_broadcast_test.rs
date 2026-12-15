@@ -35,6 +35,7 @@ fn dispatched(rule: CollectRule, names: &[&str]) -> StoredBroadcast {
 
 fn claimed(name: &str) -> AttemptRecord {
     AttemptRecord {
+        redelivered: false,
         client_id: "client-a".to_owned(),
         attempt: AttemptNumber::FIRST,
         group: group(name),

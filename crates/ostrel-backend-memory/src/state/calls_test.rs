@@ -39,6 +39,7 @@ fn assignment(number: u32, claimed_at: Ts) -> impl FnOnce(SpanId) -> AttemptReco
 
 fn assigned(number: u32, claimed_at: Ts, span_id: SpanId) -> AttemptRecord {
     AttemptRecord {
+        redelivered: false,
         client_id: "client-a".to_owned(),
         attempt: AttemptNumber::try_from(number).unwrap(),
         group: group("default"),

@@ -259,6 +259,7 @@ impl From<StoppingMark> for StoppingBody {
 impl From<AttemptRecord> for AttemptBody {
     fn from(record: AttemptRecord) -> Self {
         let AttemptRecord {
+            redelivered: _,
             attempt,
             group,
             reg_id,

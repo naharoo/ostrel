@@ -334,6 +334,7 @@ fn reads_the_claimed_attempts_of_a_branch() {
     .unwrap();
 
     let attempt = AttemptRecord {
+        redelivered: false,
         client_id: "client-a".to_owned(),
         attempt: AttemptNumber::FIRST,
         group: "default".parse().unwrap(),

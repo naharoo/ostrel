@@ -148,6 +148,7 @@ impl State {
     fn start_attempt(&mut self, claimer: &Claimer<'_>, queued: QueuedInvocation) -> Invocation {
         let attempt_ref = queued.attempt_ref;
         let attempt = |span_id| AttemptRecord {
+            redelivered: false,
             attempt: attempt_ref.attempt,
             group: claimer.registration.group.clone(),
             reg_id: claimer.registration.reg_id,

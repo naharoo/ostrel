@@ -263,6 +263,7 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let span_id = row.span_id()?;
     row.finish()?;
     Ok(AttemptRecord {
+        redelivered: false,
         attempt,
         group,
         reg_id,

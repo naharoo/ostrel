@@ -79,6 +79,7 @@ fn failed_outcome() -> Outcome {
 
 fn first_attempt() -> AttemptRecord {
     AttemptRecord {
+        redelivered: false,
         attempt: attempt_number(1),
         group: "billing".parse::<GroupName>().unwrap(),
         reg_id: REG.parse::<RegId>().unwrap(),

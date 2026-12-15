@@ -239,6 +239,7 @@ pub(crate) fn completed_record(
                     .attempts
                     .iter()
                     .map(|attempt| AttemptRecord {
+                        redelivered: false,
                         outcome: Some(attempt_ended.clone()),
                         ended_at: Some(ended_at),
                         ..attempt.clone()
@@ -269,6 +270,7 @@ pub(crate) fn stopping_record(
                     .attempts
                     .iter()
                     .map(|attempt| AttemptRecord {
+                        redelivered: false,
                         stopping: Some(StoppingMark {
                             reason: reason.to_owned(),
                             since,

@@ -715,6 +715,9 @@ pub struct AttemptRecord {
     pub ended_at: Option<Ts>,
     /// The id of the attempt's span, the one its dispatch carried.
     pub span_id: SpanId,
+    /// Whether the end of the attempt led to the redelivery of its invocation, which the call span of the attempt's
+    /// end dates by `ended_at`.
+    pub redelivered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

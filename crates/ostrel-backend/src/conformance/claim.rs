@@ -563,6 +563,7 @@ fn claimed_attempt(
     span_id: SpanId,
 ) -> AttemptRecord {
     AttemptRecord {
+        redelivered: false,
         client_id: r.client_id.clone(),
         attempt: unicast_attempt(call_id, 1).attempt,
         group: group("default"),
