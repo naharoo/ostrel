@@ -32,6 +32,7 @@ pub mod metrics;
 pub mod node_clock;
 pub mod node_lease;
 pub mod observation;
+pub mod open_count;
 pub mod op_listing;
 pub mod operator_cancel;
 pub(crate) mod payload_log;

@@ -81,8 +81,8 @@ const TABLE: [(&str, &str, &[&str], bool); 24] = [
         &["op", "node"],
         true,
     ),
-    ("ostrel_connections", "gauge", &["listener", "node"], false),
-    ("ostrel_sessions", "gauge", &["node"], false),
+    ("ostrel_connections", "gauge", &["listener", "node"], true),
+    ("ostrel_sessions", "gauge", &["node"], true),
     (
         "ostrel_auth_failures_total",
         "counter",
@@ -325,6 +325,8 @@ fn measured() -> (Metrics, NodeId) {
         Some(&failing("ambiguous")),
     );
     metrics.set_registry_invalid_ops(1);
+    drop(metrics.connections_on("public").enter());
+    drop(metrics.sessions().enter());
     metrics.show_cluster_counts(&ClusterCounts {
         calls_in_flight: BTreeMap::from([(op(), 3)]),
         queue_depth: BTreeMap::from([((op(), QueueGroup::Unassigned), 2)]),
@@ -1001,4 +1003,79 @@ fn the_group_label_of_a_redelivery_is_left_out_where_the_config_turns_it_off() {
         Some(2.0),
         "both groups count under the one series"
     );
+}
+
+#[test]
+fn a_listener_with_no_connection_yet_shows_a_connection_count_of_zero() {
+    let node = node();
+    let metrics = metrics_of(node);
+
+    let _count = metrics.connections_on("public");
+
+    let read = exposed(&metrics.render());
+    assert_eq!(
+        read.value(
+            "ostrel_connections",
+            &[("listener", "public"), ("node", &node.to_string())]
+        ),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn the_connections_of_each_listener_are_counted_apart_and_fall_as_they_end() {
+    let node = node();
+    let metrics = metrics_of(node);
+    let public = metrics.connections_on("public");
+    let internal = metrics.connections_on("internal");
+    let first = public.enter();
+    let second = public.enter();
+    let third = internal.enter();
+    let node_label = node.to_string();
+    let count = |listener: &str| {
+        exposed(&metrics.render()).value(
+            "ostrel_connections",
+            &[("listener", listener), ("node", &node_label)],
+        )
+    };
+
+    assert_eq!(count("public"), Some(2.0));
+    assert_eq!(count("internal"), Some(1.0));
+    drop(first);
+    assert_eq!(count("public"), Some(1.0));
+    drop((second, third));
+    assert_eq!(count("public"), Some(0.0));
+    assert_eq!(count("internal"), Some(0.0));
+}
+
+#[test]
+fn two_handles_of_one_listener_count_into_the_same_series() {
+    let metrics = metrics_of(node());
+    let first = metrics.connections_on("public");
+    let second = metrics.connections_on("public");
+
+    let held = first.enter();
+
+    assert_eq!(second.current(), 1);
+    drop(held);
+    assert_eq!(second.current(), 0);
+}
+
+#[test]
+fn the_sessions_of_the_node_are_counted_and_fall_as_they_end() {
+    let node = node();
+    let metrics = metrics_of(node);
+    let sessions = metrics.sessions();
+    let node_label = node.to_string();
+    let count = || exposed(&metrics.render()).value("ostrel_sessions", &[("node", &node_label)]);
+    assert_eq!(count(), Some(0.0));
+
+    let first = sessions.enter();
+    let second = sessions.enter();
+    assert_eq!(count(), Some(2.0));
+
+    drop(first);
+    assert_eq!(count(), Some(1.0));
+    drop(second);
+    assert_eq!(count(), Some(0.0));
 }

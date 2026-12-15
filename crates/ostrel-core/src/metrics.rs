@@ -23,6 +23,7 @@ use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
 use crate::cluster_gauges::ClusterSeries;
+use crate::open_count::OpenCount;
 use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
 
 pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
@@ -64,6 +65,11 @@ impl DedupResult {
             Self::Conflict => "conflict",
         }
     }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ListenerLabels {
+    listener: String,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -255,6 +261,8 @@ pub struct Metrics {
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
+    connections: Family<ListenerLabels, Gauge>,
+    sessions: Gauge,
     cluster: ClusterSeries,
 }
 
@@ -290,6 +298,8 @@ impl Metrics {
         let reaper_passes = Family::default();
         let sweeper_passes = Family::default();
         let registry_invalid_ops = Gauge::default();
+        let connections = Family::<ListenerLabels, Gauge>::default();
+        let sessions = Gauge::default();
 
         registry.register(
             "ostrel_calls",
@@ -338,6 +348,16 @@ impl Metrics {
             registry_invalid_ops.clone(),
         );
         registry.register(
+            "ostrel_connections",
+            "Connections open on a Listener of this node, or on its control port",
+            connections.clone(),
+        );
+        registry.register(
+            "ostrel_sessions",
+            "Responder Sessions open on this node",
+            sessions.clone(),
+        );
+        registry.register(
             "ostrel_build_info",
             "The version and protocol of this node, always 1",
             build_info_gauge(build),
@@ -361,6 +381,8 @@ impl Metrics {
             backend_requests,
             backend_errors,
             registry_invalid_ops,
+            connections,
+            sessions,
             cluster: ClusterSeries::new(group_label),
         }
     }
@@ -516,6 +538,20 @@ impl Metrics {
                 })
                 .inc();
         }
+    }
+
+    /// The count of the connections open on `listener`, which shows as a series at zero from now on.
+    pub fn connections_on(&self, listener: &str) -> OpenCount {
+        OpenCount::of(
+            self.connections.get_or_create_owned(&ListenerLabels {
+                listener: listener.to_owned(),
+            }),
+        )
+    }
+
+    /// The count of the Responder Sessions open on this node.
+    pub fn sessions(&self) -> OpenCount {
+        OpenCount::of(self.sessions.clone())
     }
 
     /// Shows the cluster's counts as the four sampled gauges, replacing what was shown.
