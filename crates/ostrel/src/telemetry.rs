@@ -70,6 +70,17 @@ pub fn warn_about_unencrypted_token_forwarding(ops: &[OpId]) {
     }
 }
 
+/// Says in the log, once for each section, that the file sets a section of the config this release accepts and
+/// does nothing with.
+pub fn warn_about_inert_sections(sections: &[&'static str]) {
+    for section in sections {
+        tracing::warn!(
+            section,
+            "this release accepts this section of the config and does nothing with it"
+        );
+    }
+}
+
 #[cfg(test)]
 #[path = "telemetry_test.rs"]
 mod telemetry_test;

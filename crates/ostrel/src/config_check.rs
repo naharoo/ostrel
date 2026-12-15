@@ -21,7 +21,7 @@ use ostrel_auth::tenancy::{TenancyError, TenantExpression};
 use ostrel_auth::token_issuers::{TokenIssuers, TokenIssuersSetupError};
 use ostrel_config::{
     ClusterConfig, JwksConfig, KeyProviderKind, LoadError, SecretSource, TokenIssuer, UserTokens,
-    Violation,
+    Violation, inert_sections_set,
 };
 use ostrel_core::quotas::definition::{QuotaDefinitionError, cluster_definition};
 use ostrel_registry::ContractRules;
@@ -136,6 +136,8 @@ pub enum ConfigWarning {
         clause: &'static str,
         listener: String,
     },
+    /// A section the file sets that this release accepts and does nothing with.
+    InertSection { section: &'static str },
 }
 
 impl fmt::Display for ConfigWarning {
@@ -149,6 +151,10 @@ impl fmt::Display for ConfigWarning {
             } => write!(
                 f,
                 "quotas[{index}].key: QUOTA_KEY_ANONYMOUS: quota `{quota}` {clause}; listener `{listener}` has `require_client_auth: false`"
+            ),
+            Self::InertSection { section } => write!(
+                f,
+                "{section}: SECTION_INERT: this release accepts the section and does nothing with it"
             ),
         }
     }
@@ -233,7 +239,12 @@ impl CheckedConfig {
         };
         problems.extend(cluster_expression_problems(&config, &cel));
         problems.extend(cluster_quota_problems(&config));
-        let warnings = cluster_quota_warnings(&config, &cel, anonymous_tenant(tenant.as_ref()));
+        let mut warnings = cluster_quota_warnings(&config, &cel, anonymous_tenant(tenant.as_ref()));
+        warnings.extend(
+            inert_sections_set(&config)
+                .into_iter()
+                .map(|section| ConfigWarning::InertSection { section }),
+        );
         if problems.is_empty()
             && let (
                 Some(authz_defaults),

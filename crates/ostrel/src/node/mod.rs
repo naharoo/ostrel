@@ -338,6 +338,7 @@ async fn starting(
         tracing::error!(%failed, "a contract revision this node holds no longer loads");
     }
     telemetry::warn_about_unencrypted_token_forwarding(&latest.unencrypted_token_forwarders());
+    telemetry::warn_about_inert_sections(&ostrel_config::inert_sections_set(&config));
     unless_asked_to_stop!(checkpoints, StartStep::Housekeeping);
 
     let cel: &'static CelCompiler = rules.cel();

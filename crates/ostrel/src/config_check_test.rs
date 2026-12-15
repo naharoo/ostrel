@@ -638,7 +638,8 @@ fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_t
     assert_eq!(
         warnings(&yaml),
         [
-            anonymous(0, "per-client", "open"),
+            anonymous(0, "per-client", "edge-a"),
+            anonymous(0, "per-client", "edge-b"),
             format!("control.mcp: {INERT}"),
             format!("crypto.payload_encryption.dek_cache: {INERT}"),
         ]
