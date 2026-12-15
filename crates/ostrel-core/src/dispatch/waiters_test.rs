@@ -1337,3 +1337,58 @@ async fn the_next_pass_is_due_an_interval_after_the_start_of_a_pass_and_not_afte
         "a pass that took a whole interval on the clock was followed at once by the pass that was due an interval after it started"
     );
 }
+
+const CALLS_TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
+
+fn the_call_is_in_a_trace(fixture: &mut Fixture) {
+    fixture.admitted.log_trace = Some(crate::call_log::LogTrace {
+        trace_id: crate::trace_context::TraceId::from_traceparent(&format!(
+            "00-{CALLS_TRACE_ID}-b7ad6b7169203331-01"
+        ))
+        .expect("a trace id"),
+        call_span: ostrel_backend::types::SpanId::from_nonzero(
+            std::num::NonZeroU64::new(0xa1).expect("a span number"),
+        ),
+    });
+}
+
+#[tokio::test]
+async fn a_waiter_that_cannot_read_the_membership_writes_its_line_in_the_trace_and_span_of_its_call() {
+    let (logs, _guard) = logging();
+    let (mut fixture, _) = patient().await;
+    the_call_is_in_a_trace(&mut fixture);
+    fixture.backend.fail_after(FailingMethod::Members, 1, 1);
+    let waiters = Waiters::new(ROOM);
+
+    hold(&fixture, &waiters).await;
+
+    let lines = logs.lines_with("a waiter did not read the membership");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    for expected in [
+        format!("trace_id={CALLS_TRACE_ID}"),
+        "span_id=00000000000000a1".to_owned(),
+        format!("call_id={}", fixture.admitted.call_id),
+    ] {
+        assert!(
+            lines[0].contains(&expected),
+            "{expected} is not in {}",
+            lines[0]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_waiter_of_a_call_with_no_trace_writes_its_line_with_neither_trace_id_nor_span_id() {
+    let (logs, _guard) = logging();
+    let (mut fixture, _) = patient().await;
+    fixture.admitted.log_trace = None;
+    fixture.backend.fail_after(FailingMethod::Members, 1, 1);
+    let waiters = Waiters::new(ROOM);
+
+    hold(&fixture, &waiters).await;
+
+    let lines = logs.lines_with("a waiter did not read the membership");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(!lines[0].contains("trace_id"), "{}", lines[0]);
+    assert!(!lines[0].contains("span_id"), "{}", lines[0]);
+}
