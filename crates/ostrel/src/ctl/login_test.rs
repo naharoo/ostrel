@@ -425,7 +425,7 @@ async fn an_issuer_without_the_device_grant_says_to_use_the_environment_token() 
     let issuer = ScriptedControl::start_with(|url| {
         vec![Answer::json(
             200,
-            &format!("{{\"token_endpoint\":\"{url}/token\"}}"),
+            &format!("{{\"issuer\":\"{url}\",\"token_endpoint\":\"{url}/token\"}}"),
         )]
     })
     .await;
@@ -461,7 +461,7 @@ async fn an_issuer_that_names_no_token_endpoint_is_refused() {
     let issuer = ScriptedControl::start_with(|url| {
         vec![Answer::json(
             200,
-            &format!("{{\"device_authorization_endpoint\":\"{url}/device\"}}"),
+            &format!("{{\"issuer\":\"{url}\",\"device_authorization_endpoint\":\"{url}/device\"}}"),
         )]
     })
     .await;
@@ -541,7 +541,7 @@ async fn an_endpoint_the_discovery_names_must_be_secure_too() {
     let issuer = ScriptedControl::start_with(|url| {
         vec![Answer::json(
             200,
-            &format!("{{\"device_authorization_endpoint\":\"http://idp.example/device\",\"token_endpoint\":\"{url}/token\"}}"),
+            &format!("{{\"issuer\":\"{url}\",\"device_authorization_endpoint\":\"http://idp.example/device\",\"token_endpoint\":\"{url}/token\"}}"),
         )]
     })
     .await;
@@ -1174,7 +1174,7 @@ async fn a_token_endpoint_that_is_plain_http_to_another_machine_is_refused_befor
     let issuer = ScriptedControl::start_with(|url| {
         vec![Answer::json(
             200,
-            &format!("{{\"device_authorization_endpoint\":\"{url}/device\",\"token_endpoint\":\"http://idp.example/token\"}}"),
+            &format!("{{\"issuer\":\"{url}\",\"device_authorization_endpoint\":\"{url}/device\",\"token_endpoint\":\"http://idp.example/token\"}}"),
         )]
     })
     .await;

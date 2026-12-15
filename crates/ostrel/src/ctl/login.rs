@@ -16,6 +16,7 @@ use crate::token::{EnvironmentToken, Token};
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const REFRESH_GRANT: &str = "refresh_token";
 const SCOPE: &str = "openid";
+const CONFIGURATION_ANSWER: &str = "configuration";
 const DEVICE_ANSWER: &str = "device authorization";
 const TOKEN_ANSWER: &str = "token";
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
@@ -83,6 +84,17 @@ pub(crate) enum LoginError {
         terminal::safe(url)
     )]
     NotJson { url: String, status: u16 },
+    #[error(
+        "the issuer at `{}` names another issuer in its configuration, `{}`: nothing is sent to it",
+        terminal::safe(asked),
+        terminal::safe(named)
+    )]
+    IssuerMismatch { asked: String, named: String },
+    #[error(
+        "the issuer at `{}` answered {status} to the request for its configuration",
+        terminal::safe(url)
+    )]
+    ConfigurationRefused { url: String, status: u16 },
     #[error(
         "the issuer `{}` offers no device authorization grant: use `OSTREL_TOKEN` (a login through a browser on this machine is not supported)",
         terminal::safe(issuer)
@@ -221,6 +233,21 @@ async fn discover(
         issuer.trim_end_matches('/')
     );
     let configuration = read(http.get(&configuration_url), &configuration_url).await?;
+    if !(200..300).contains(&configuration.status) {
+        return Err(LoginError::ConfigurationRefused {
+            url: configuration_url,
+            status: configuration.status,
+        }
+        .into());
+    }
+    let named = text(&configuration.body, CONFIGURATION_ANSWER, "issuer")?;
+    if named != issuer {
+        return Err(LoginError::IssuerMismatch {
+            asked: issuer,
+            named,
+        }
+        .into());
+    }
     Ok(Provider {
         issuer,
         client_id,
