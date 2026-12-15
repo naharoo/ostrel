@@ -3,6 +3,8 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{SpanData, SpanExporter};
 use ostrel_backend::conformance::FaultyBackend;
 use ostrel_backend::types::NodeInfo;
 use ostrel_backend::{Backend, Clock, ManualClock};
@@ -12,10 +14,8 @@ use ostrel_core::drain::Drain;
 use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::node_lease::{LEASE_TTL, NodeLease};
-use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanKind, SpanSink, SpanStatus};
+use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanKind, SpanStatus};
 use ostrel_core::trace_context::TraceId;
-use opentelemetry_sdk::error::OTelSdkResult;
-use opentelemetry_sdk::trace::{SpanData, SpanExporter};
 use ostrel_proto::identifiers::{NodeId, Ts};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
@@ -24,9 +24,9 @@ use super::*;
 use crate::config_check::{CheckedConfig, Secrets};
 use crate::dev::settings::DevSettings;
 use crate::node::readiness::{Readiness, ReadinessCheck};
-use crate::telemetry::node_spans::NodeSpans;
 use crate::node::serving::Connections;
 use crate::node::{Loops, housekeeping_loops};
+use crate::telemetry::node_spans::{DRAIN_FLUSH_SLICE, NodeSpans};
 
 const SECOND: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_secs(5);
@@ -80,6 +80,7 @@ struct Node {
     lease: &'static NodeLease<'static>,
     synced: &'static NodeClock,
     latest: &'static LatestRevisions,
+    spans: NodeSpans,
 }
 
 impl Node {
@@ -882,6 +883,7 @@ async fn drained_with<L: Future<Output = ()>>(
             housekeeping,
             lease: node.lease,
             streams_end: streams_end(node.backend, node.synced, node.id),
+            spans: &node.spans,
             timeout: Duration::from_secs(30),
             ends_by: ends_after(Duration::from_secs(30)),
         }),
@@ -1121,7 +1123,9 @@ fn sampled(name: &str) -> FinishedSpan {
 async fn a_drain_exports_the_spans_still_queued_before_the_node_leaves() {
     let exporter = Kept::default();
     let node = Node::new().await.exporting_through(exporter.clone());
-    node.spans.sink().finished(sampled("ostrel.call acme/Create"));
+    node.spans
+        .sink()
+        .finished(sampled("ostrel.call acme/Create"));
 
     let drained = node.drained(Duration::from_secs(30)).await;
 

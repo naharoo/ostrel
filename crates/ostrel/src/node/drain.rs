@@ -17,6 +17,8 @@ use tokio::time::Instant;
 use super::readiness::{Readiness, ReadinessCheck};
 use super::serving::Connections;
 use super::startup::leave;
+use crate::telemetry::node_spans::NodeSpans;
+use crate::telemetry::span_export::Flushed;
 
 /// One group of a node's tasks, with the switch that asks them all to stop.
 pub struct Switch {
@@ -249,6 +251,11 @@ pub enum DrainStep {
     /// The housekeeping loops were still running when the drain timeout ran out, so they are dropped where
     /// they stood.
     AbandonedHousekeeping,
+    /// Exported the spans still queued, while the lease was given up; `timed_out` when the collector had not
+    /// taken them within the flush slice.
+    FlushedSpans {
+        timed_out: bool,
+    },
     /// Gave the node's lease up, so the cluster does not wait it out.
     LeftTheCluster {
         given_up: bool,
@@ -280,6 +287,8 @@ pub struct DrainOf<'a, 'b, L> {
     pub lease: &'a NodeLease<'a>,
     /// What ends the streams this node holds once `node.stream_drain_grace` has passed.
     pub streams_end: StreamsEnd<'a>,
+    /// The spans of the calls that ended, which are exported before the node leaves.
+    pub spans: &'a NodeSpans,
     /// `node.drain_timeout`: how long the drain waits for the connections.
     pub timeout: Duration,
     /// When the shutdown ends, `node.drain_timeout` plus `node.shutdown_grace` after it began: the housekeeping
@@ -339,6 +348,7 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         housekeeping,
         lease,
         streams_end,
+        spans,
         timeout,
         ends_by,
     } = node;
@@ -375,7 +385,18 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         tracing::warn!("the housekeeping of a draining node did not stop in time");
         steps.push(DrainStep::AbandonedHousekeeping);
     }
-    let given_up = match tokio::time::timeout_at(ends_by, leave(lease)).await {
+    let (left, flushed) = tokio::join!(
+        tokio::time::timeout_at(ends_by, leave(lease)),
+        spans.flush_by(ends_by)
+    );
+    let timed_out = flushed == Flushed::TimedOut;
+    if timed_out {
+        tracing::warn!(
+            "spans of this node were still queued when its flush ran out; they are lost"
+        );
+    }
+    steps.push(DrainStep::FlushedSpans { timed_out });
+    let given_up = match left {
         Ok(given_up) => given_up,
         Err(_unanswered) => {
             tracing::warn!(

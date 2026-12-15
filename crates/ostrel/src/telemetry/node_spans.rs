@@ -5,6 +5,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use opentelemetry_sdk::trace::SpanExporter;
+use tokio::time::Instant;
+
 use ostrel_config::{ObservabilityConfig, SecretResolutionError, SecretSource};
 use ostrel_core::spans::{DroppedSpans, EndedSpans, SampleRatio, SpanDetail, SpanSink};
 use ostrel_proto::identifiers::NodeId;
@@ -35,11 +38,7 @@ pub fn start(
     secrets: &SecretSource<'_>,
 ) -> Result<NodeSpans, NodeSpansError> {
     let Some(otlp) = &observability.otlp else {
-        return Ok(NodeSpans {
-            sink: Arc::new(DroppedSpans),
-            export: None,
-            sampling: SampleRatio::NEVER,
-        });
+        return Ok(NodeSpans::none());
     };
     let headers = otlp
         .headers
@@ -56,15 +55,40 @@ pub fn start(
         })
         .transpose()?;
     let exporter = span_exporter(otlp, headers)?;
-    let export = SpanExport::start(exporter, &node_resource(node_id), ExportLimits::default());
-    Ok(NodeSpans {
-        sink: export.sink(),
-        sampling: SampleRatio::try_from(otlp.sample_ratio).unwrap_or(SampleRatio::NEVER),
-        export: Some(export),
-    })
+    Ok(NodeSpans::exporting(
+        exporter,
+        node_id,
+        SampleRatio::try_from(otlp.sample_ratio).unwrap_or(SampleRatio::NEVER),
+    ))
 }
 
+/// How long a draining node waits for its collector to take the spans still queued.
+pub const DRAIN_FLUSH_SLICE: Duration = Duration::from_secs(5);
+
 impl NodeSpans {
+    /// A node that exports nothing.
+    pub fn none() -> Self {
+        Self {
+            sink: Arc::new(DroppedSpans),
+            export: None,
+            sampling: SampleRatio::NEVER,
+        }
+    }
+
+    /// A node whose sampled spans go to `exporter`, and which starts traces at `sampling`.
+    pub fn exporting<E: SpanExporter + 'static>(
+        exporter: E,
+        node_id: NodeId,
+        sampling: SampleRatio,
+    ) -> Self {
+        let export = SpanExport::start(exporter, &node_resource(node_id), ExportLimits::default());
+        Self {
+            sink: export.sink(),
+            sampling,
+            export: Some(export),
+        }
+    }
+
     pub fn sink(&self) -> Arc<dyn SpanSink> {
         Arc::clone(&self.sink)
     }
@@ -79,6 +103,12 @@ impl NodeSpans {
         self.export
             .as_ref()
             .map(|_export| EndedSpans::new(Arc::clone(&self.sink), detail))
+    }
+
+    /// Exports what is queued, for at most [`DRAIN_FLUSH_SLICE`] and not past `ends_by`, when the shutdown ends.
+    pub async fn flush_by(&self, ends_by: Instant) -> Flushed {
+        let left = ends_by.saturating_duration_since(Instant::now());
+        self.flush(DRAIN_FLUSH_SLICE.min(left)).await
     }
 
     /// Exports what is queued, for at most `slice`.

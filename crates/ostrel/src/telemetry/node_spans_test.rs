@@ -7,6 +7,7 @@ use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanDetail, SpanKind, SpanSt
 use ostrel_core::trace_context::TraceId;
 use ostrel_proto::identifiers::{NodeId, Ts};
 use ostrel_testkit::collector::Collector;
+use tokio::time::Instant;
 
 use super::*;
 use crate::telemetry::span_export::Flushed;
@@ -168,7 +169,7 @@ async fn a_flush_ends_at_the_slice_when_the_shutdown_has_longer_left() {
     )
     .expect("the node starts");
     spans.sink().finished(sampled());
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     let ends_by = started + Duration::from_secs(60);
     assert_eq!(spans.flush_by(ends_by).await, Flushed::TimedOut);
     assert_eq!(started.elapsed(), DRAIN_FLUSH_SLICE);
@@ -187,7 +188,7 @@ async fn a_flush_ends_when_the_shutdown_does_if_that_is_sooner_than_the_slice() 
     )
     .expect("the node starts");
     spans.sink().finished(sampled());
-    let started = tokio::time::Instant::now();
+    let started = Instant::now();
     let ends_by = started + Duration::from_secs(2);
     assert_eq!(spans.flush_by(ends_by).await, Flushed::TimedOut);
     assert_eq!(started.elapsed(), Duration::from_secs(2));

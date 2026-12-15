@@ -628,6 +628,7 @@ async fn starting(
             node_id,
             grace: config.node.stream_drain_grace.as_duration(),
         },
+        spans: &spans,
         timeout: drain_timeout,
         ends_by,
     })
