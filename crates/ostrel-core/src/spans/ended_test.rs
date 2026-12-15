@@ -303,7 +303,7 @@ async fn a_call_of_no_tenant_has_no_tenant_attribute_even_where_the_config_inclu
         },
     );
 
-    assert!(!spans.is_empty());
+    assert_eq!(spans.len(), 2, "the call span and the attempt span");
     for span in &spans {
         assert!(
             span.attributes

@@ -618,9 +618,12 @@ async fn a_call_of_no_tenant_has_no_tenant_attribute_on_its_admission_span_and_o
         let seen: Vec<_> = spans.taken()[0]
             .attributes
             .iter()
-            .filter_map(|attribute| match attribute {
-                SpanAttribute::Tenant(tenant) => Some(tenant.as_str().to_owned()),
-                _ => None,
+            .filter_map(|attribute| {
+                if let SpanAttribute::Tenant(tenant) = attribute {
+                    Some(tenant.as_str().to_owned())
+                } else {
+                    None
+                }
             })
             .collect();
         assert_eq!(
@@ -638,7 +641,7 @@ fn describing_by<'a>(
     detail: SpanDetail,
 ) -> AdmissionPipeline<'a> {
     describing(
-        super::mod_test::pipeline_authenticating_by(fixture, auth),
+        mod_test::pipeline_authenticating_by(fixture, auth),
         spans,
         detail,
     )
