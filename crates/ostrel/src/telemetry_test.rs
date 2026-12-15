@@ -335,20 +335,24 @@ fn otlp() -> OtlpConfig {
 }
 
 #[test]
-fn a_configured_otlp_endpoint_is_warned_about_because_nothing_is_exported() {
+fn a_configured_otlp_endpoint_is_not_warned_about_because_spans_are_exported() {
     let lines = logged(|| {
         warn_about_unsupported(&ObservabilityConfig {
             otlp: Some(otlp()),
+            metrics: MetricsConfig {
+                exemplars: true,
+                ..MetricsConfig::default()
+            },
             ..ObservabilityConfig::default()
         });
     });
 
-    assert_eq!(lines.len(), 1);
-    let line = lines.first().expect("a line");
-    assert_eq!(line["level"], "WARN");
-    assert_eq!(
-        line["msg"],
-        "observability.otlp is configured, and this release exports no spans: nothing is sent to its endpoint"
+    assert_eq!(lines.len(), 1, "only the exemplars are warned about");
+    assert!(
+        lines[0]["msg"]
+            .as_str()
+            .unwrap()
+            .starts_with("observability.metrics.exemplars")
     );
 }
 

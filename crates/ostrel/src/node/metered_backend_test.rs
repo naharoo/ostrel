@@ -50,6 +50,15 @@ impl SpanSink for Described {
 
 /// A world whose backend is `ahead` ahead of the node's own clock when the node syncs with it.
 async fn world_ahead_by(ahead: Duration) -> World {
+    built_world(ahead, true).await
+}
+
+/// A world whose node describes no span, as a node does that has no OTLP endpoint.
+async fn world_without_spans() -> World {
+    built_world(Duration::ZERO, false).await
+}
+
+async fn built_world(ahead: Duration, describing: bool) -> World {
     let start = conformance_start();
     let backend_clock = Arc::new(ManualClock::new(start));
     let node_clock = Arc::new(ManualClock::new(start));
@@ -72,13 +81,16 @@ async fn world_ahead_by(ahead: Duration) -> World {
         },
     ));
     let spans = Arc::new(Described::default());
+    let measured = MeteredBackend::new(faulty, synced, Arc::clone(&metrics));
     World {
-        metered: MeteredBackend::new(faulty, synced, Arc::clone(&metrics)).describing_ends_by(
-            EndedSpans::new(
+        metered: if describing {
+            measured.describing_ends_by(EndedSpans::new(
                 Arc::clone(&spans) as Arc<dyn SpanSink>,
                 SpanDetail::default(),
-            ),
-        ),
+            ))
+        } else {
+            measured
+        },
         spans,
         faulty,
         backend_clock,
@@ -1147,5 +1159,36 @@ async fn the_ends_a_node_answered_are_described_once_with_the_spans_the_record_n
             (format!("ostrel.call {OP}"), SpanKind::Internal),
         ],
         "the replay described nothing"
+    );
+}
+
+/// How many Backend methods one result that ends a call reaches, which is every call the node makes for it.
+async fn backend_calls_to_end_a_call(world: &World) -> usize {
+    let attempt = running(world).await;
+    let hold = world.faulty.faults().hold_calls();
+    hold.release();
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    hold.calls()
+}
+
+#[tokio::test]
+async fn a_node_that_describes_no_span_reads_no_record_when_a_call_ends() {
+    assert_eq!(
+        backend_calls_to_end_a_call(&world_without_spans().await).await,
+        1,
+        "only the completion itself"
+    );
+}
+
+#[tokio::test]
+async fn a_node_that_describes_spans_reads_the_record_of_the_call_once_when_it_ends() {
+    assert_eq!(
+        backend_calls_to_end_a_call(&world().await).await,
+        2,
+        "the completion and one read of the record"
     );
 }

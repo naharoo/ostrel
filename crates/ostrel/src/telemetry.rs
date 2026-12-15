@@ -61,11 +61,6 @@ pub fn announce_node(node_id: NodeId, logs: &LogsConfig) -> bool {
 
 /// Says in the log what the config asks for that this release does not do, so that nobody waits for it.
 pub fn warn_about_unsupported(observability: &ObservabilityConfig) {
-    if observability.otlp.is_some() {
-        tracing::warn!(
-            "observability.otlp is configured, and this release exports no spans: nothing is sent to its endpoint"
-        );
-    }
     if observability.metrics.exemplars {
         tracing::warn!(
             "observability.metrics.exemplars is on, and this release attaches no exemplars to its metrics"

@@ -74,7 +74,7 @@ async fn a_node_with_no_endpoint_exports_nothing_describes_no_ended_call_and_sam
 
 #[tokio::test]
 async fn a_node_with_an_endpoint_describes_ended_calls_samples_at_the_ratio_and_exports() {
-    let collector = Collector::grpc().await;
+    let collector = Collector::grpc().await.expect("a loopback port is free");
     let none = |_name: &str| None;
     let spans = start(
         &configured(collector.endpoint(), 0.25, None),
@@ -94,7 +94,7 @@ async fn a_node_with_an_endpoint_describes_ended_calls_samples_at_the_ratio_and_
 
 #[tokio::test]
 async fn the_headers_are_read_from_their_secret_reference() {
-    let collector = Collector::grpc().await;
+    let collector = Collector::grpc().await.expect("a loopback port is free");
     let env = |name: &str| (name == "OTLP_HEADERS").then(|| OsString::from("x-token=from-env"));
     let spans = start(
         &configured(

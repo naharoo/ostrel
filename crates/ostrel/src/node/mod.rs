@@ -52,7 +52,7 @@ use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
 use ostrel_core::sdk_support::SupportWindow;
-use ostrel_core::spans::{AdmitSpans, DroppedSpans, EndedSpans, SampleRatio, SpanDetail, SpanSink};
+use ostrel_core::spans::{AdmitSpans, SpanDetail, SpanSink};
 use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
@@ -85,7 +85,7 @@ use crate::cli::Cli;
 use crate::config_check::{self, ConfigProblems};
 use crate::dev::auth::DevAuthUnavailable;
 use crate::dev::settings::{DevRefused, DevSettings};
-use crate::telemetry;
+use crate::telemetry::{self, node_spans::NodeSpansError};
 use crate::version;
 
 /// Why a node did not start. The steps of the startup sequence are taken in order, and the first one that
@@ -116,6 +116,8 @@ pub enum StartupAbort {
     DevAuth(#[from] DevAuthUnavailable),
     #[error("{0}")]
     CanonicalConfig(#[from] CanonicalConfigError),
+    #[error("{0}")]
+    Spans(#[from] NodeSpansError),
     #[error("the dev banner cannot be written, so the node does not start: {0}")]
     Banner(std::io::Error),
 }
@@ -256,21 +258,23 @@ async fn starting(
     let draws = start.draws();
     let (timers, retry_queue) = retry_timers();
     let retry_timers = timers.clone();
-    let span_sink: Arc<dyn SpanSink> = Arc::new(DroppedSpans);
+    let spans = Arc::new(telemetry::node_spans::start(
+        &config.observability,
+        node_id,
+        secrets,
+    )?);
+    let span_sink: Arc<dyn SpanSink> = spans.sink();
     let span_detail = SpanDetail {
         include_tenant: config.observability.logs.include_tenant,
         user_attributes: config.observability.trace_user_attributes.clone(),
     };
-    let sampling = config
-        .observability
-        .otlp
-        .as_ref()
-        .and_then(|otlp| SampleRatio::try_from(otlp.sample_ratio).ok())
-        .unwrap_or(SampleRatio::NEVER);
-    let backend: &'static dyn Backend = Box::leak(Box::new(
-        MeteredBackend::new(unmeasured, clock, Arc::clone(&metrics))
-            .describing_ends_by(EndedSpans::new(Arc::clone(&span_sink), span_detail.clone())),
-    ));
+    let sampling = spans.sampling();
+    let measured = MeteredBackend::new(unmeasured, clock, Arc::clone(&metrics));
+    let measured = match spans.ended(span_detail.clone()) {
+        Some(ended) => measured.describing_ends_by(ended),
+        None => measured,
+    };
+    let backend: &'static dyn Backend = Box::leak(Box::new(measured));
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     taken.audit(Arc::clone(&audit));
     let write_tasks = WriteTasks::default();

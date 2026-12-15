@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_config::{OtlpConfig, OtlpProtocol};
-use ostrel_core::spans::{FinishedSpan, SpanKind, SpanSink, SpanStatus};
+use ostrel_core::spans::{FinishedSpan, SpanKind, SpanStatus};
 use ostrel_core::trace_context::TraceId;
 use ostrel_proto::identifiers::{NodeId, Ts};
 use ostrel_testkit::collector::Collector;
@@ -55,7 +55,11 @@ fn headers_are_names_and_values_separated_by_commas_and_the_first_equals_sign() 
 
 #[test]
 fn a_header_entry_without_a_name_or_an_equals_sign_is_refused_without_showing_its_text() {
-    for (text, entry) in [("a=1,secret-without-equals", 2), ("=value", 1), ("a=1,,=x", 3)] {
+    for (text, entry) in [
+        ("a=1,secret-without-equals", 2),
+        ("=value", 1),
+        ("a=1,,=x", 2),
+    ] {
         let error = parse_headers(text).unwrap_err();
         assert_eq!(error, HeadersError::Malformed { entry }, "{text:?}");
         assert!(!error.to_string().contains("secret"), "{error}");
@@ -72,7 +76,7 @@ fn a_header_name_that_is_not_a_token_is_refused() {
 
 #[tokio::test]
 async fn a_span_reaches_a_grpc_collector_with_the_headers_and_the_resource() {
-    let collector = Collector::grpc().await;
+    let collector = Collector::grpc().await.expect("a loopback port is free");
     let node_id = NodeId::generate();
     let exporter = span_exporter(
         &config(collector.endpoint(), OtlpProtocol::Grpc),
@@ -93,7 +97,11 @@ async fn a_span_reaches_a_grpc_collector_with_the_headers_and_the_resource() {
         "{:?}",
         received[0].headers
     );
-    assert!(received[0].resource.contains(&"service.name=ostrel".to_owned()));
+    assert!(
+        received[0]
+            .resource
+            .contains(&"service.name=ostrel".to_owned())
+    );
     assert!(
         received[0]
             .resource
@@ -112,7 +120,7 @@ async fn a_span_reaches_a_grpc_collector_with_the_headers_and_the_resource() {
 
 #[tokio::test]
 async fn a_span_reaches_an_http_collector_on_the_traces_path_with_the_headers() {
-    let collector = Collector::http().await;
+    let collector = Collector::http().await.expect("a loopback port is free");
     let exporter = span_exporter(
         &config(format!("{}/", collector.endpoint()), OtlpProtocol::Http),
         Some("x-token=s3cret"),
@@ -136,11 +144,10 @@ async fn a_span_reaches_an_http_collector_on_the_traces_path_with_the_headers() 
         "{:?}",
         received[0].headers
     );
-    assert!(
-        received[0]
-            .headers
-            .contains(&("content-type".to_owned(), "application/x-protobuf".to_owned()))
-    );
+    assert!(received[0].headers.contains(&(
+        "content-type".to_owned(),
+        "application/x-protobuf".to_owned()
+    )));
     assert_eq!(received[0].spans[0].name, "ostrel.admit acme/Create");
 }
 
@@ -154,7 +161,9 @@ async fn an_endpoint_that_is_not_a_url_is_refused_when_the_exporter_is_built() {
 
 #[tokio::test(start_paused = true)]
 async fn a_collector_that_never_answers_holds_the_flush_to_its_slice_only() {
-    let collector = Collector::silent_grpc().await;
+    let collector = Collector::silent_grpc()
+        .await
+        .expect("a loopback port is free");
     let exporter = span_exporter(&config(collector.endpoint(), OtlpProtocol::Grpc), None)
         .expect("the exporter is built");
     let export = SpanExport::start(

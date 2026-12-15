@@ -38,6 +38,8 @@ ostrel-edge-http = { path = "../ostrel-edge-http" }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-registry = { path = "../ostrel-registry" }
 opentelemetry = { workspace = true }
+opentelemetry-http = { workspace = true }
+opentelemetry-otlp = { workspace = true }
 opentelemetry_sdk = { workspace = true }
 pprof = { workspace = true, optional = true }
 prost = { workspace = true }
@@ -52,6 +54,7 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { workspace = true }
+tonic = { workspace = true, features = ["tls-native-roots", "tls-ring"] }
 tracing = { workspace = true }
 tower = { workspace = true }
 tracing-subscriber = { workspace = true }
@@ -63,6 +66,7 @@ serde-saphyr = { workspace = true }
 tempfile = { workspace = true }
 ostrel-backend = { path = "../ostrel-backend", features = ["conformance"] }
 ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
+ostrel-testkit = { path = "../ostrel-testkit", features = ["collector"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 tonic = { workspace = true, features = ["channel", "codegen"] }
 tower = { workspace = true, features = ["util"] }

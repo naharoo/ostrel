@@ -1005,25 +1005,22 @@ async fn the_metrics_of_a_node_count_the_requests_it_made_of_its_backend() -> Ok
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_configured_to_export_spans_says_that_this_release_does_not() -> Ok {
-    let (_exposition, logged) = scraped_and_logged(
+async fn a_node_configured_to_export_spans_serves_and_does_not_say_that_it_exports_none() -> Ok {
+    let (exposition, logged) = scraped_and_logged(
         "serving-otlp",
         "observability:\n  otlp:\n    endpoint: http://127.0.0.1:4317\n",
     )
     .await?;
 
-    let warned = logged
-        .iter()
-        .find(|line| {
-            line["level"] == "WARN"
-                && line["msg"]
-                    .as_str()
-                    .is_some_and(|msg| msg.starts_with("observability.otlp"))
-        })
-        .ok_or("the node warns about the endpoint")?;
-    assert_eq!(
-        warned["msg"],
-        "observability.otlp is configured, and this release exports no spans: nothing is sent to its endpoint"
+    assert!(
+        exposition.contains("ostrel_backend_requests_seconds"),
+        "the node served its metrics: {exposition}"
+    );
+    assert!(
+        !logged.iter().any(|line| line["msg"]
+            .as_str()
+            .is_some_and(|msg| msg.starts_with("observability.otlp"))),
+        "{logged:?}"
     );
     Ok(())
 }
