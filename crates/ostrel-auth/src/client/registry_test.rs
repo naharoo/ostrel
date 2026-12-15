@@ -205,6 +205,60 @@ fn load_rejects_a_client_id_registered_twice_across_files() {
 }
 
 #[test]
+fn load_rejects_a_file_client_that_begins_with_the_operator_prefix_naming_file_and_id() {
+    let files = with_files(
+        &[("/c/*.yaml", &["/c/a.yaml"])],
+        &[("/c/a.yaml", "- id: control:olga\n")],
+    );
+    let error = load_with_files(Vec::new(), &["/c/*.yaml"], &files).unwrap_err();
+    assert_eq!(
+        error,
+        ClientRegistryError::ReservedClientIdInFile {
+            path: PathBuf::from("/c/a.yaml"),
+            client_id: "control:olga".to_owned(),
+            prefix: "control:",
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "client `control:olga` in `/c/a.yaml` begins with `control:`, which names an operator of the control plane"
+    );
+}
+
+#[test]
+fn load_rejects_an_inline_client_that_begins_with_the_operator_prefix() {
+    let error = load(vec![client("control:olga")]).unwrap_err();
+    assert_eq!(
+        error,
+        ClientRegistryError::ReservedClientId {
+            client_id: "control:olga".to_owned(),
+            prefix: "control:",
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "client `control:olga` begins with `control:`, which names an operator of the control plane"
+    );
+}
+
+#[test]
+fn load_accepts_clients_that_merely_contain_the_operator_prefix() {
+    let files = with_files(
+        &[("/c/*.yaml", &["/c/a.yaml"])],
+        &[("/c/a.yaml", "- id: x-control:b\n")],
+    );
+    let registry = load_with_files(vec![client("a-control:")], &["/c/*.yaml"], &files).unwrap();
+    assert_eq!(
+        registry
+            .summaries()
+            .into_iter()
+            .map(|summary| summary.id)
+            .collect::<Vec<_>>(),
+        vec!["a-control:".to_owned(), "x-control:b".to_owned()]
+    );
+}
+
+#[test]
 fn load_rejects_an_empty_client_id() {
     assert_eq!(
         load(vec![client("")]).unwrap_err(),
