@@ -12,7 +12,6 @@ use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 
 use crate::cancellation::{CancelReason, CancelResult};
-use crate::trace_context::TraceId;
 
 /// How many calls of a bulk cancel one listing asks for.
 const PAGE_SIZE: NonZeroU32 = match NonZeroU32::new(100) {
@@ -66,21 +65,6 @@ impl<'a> OperatorCancels<'a> {
                 },
             )
             .await
-    }
-
-    /// The id of the trace the call belongs to, which the audit record of a cancel carries: empty for a call the
-    /// Backend does not hold or read, and for one whose caller sent no usable trace. A cancel of a call answers
-    /// without its record, so this is read after the cancel took effect; it never decides the cancel.
-    pub async fn trace_id_of(&self, call_id: CallId) -> String {
-        match self.backend.call(&call_id).await {
-            Ok(Some(record)) => record
-                .init
-                .trace
-                .as_ref()
-                .and_then(|trace| TraceId::from_traceparent(&trace.traceparent).ok())
-                .map_or_else(String::new, |trace_id| trace_id.to_string()),
-            Ok(None) | Err(_) => String::new(),
-        }
     }
 
     /// Cancels every call the filter matches that was admitted before the bulk began, page by page, and counts

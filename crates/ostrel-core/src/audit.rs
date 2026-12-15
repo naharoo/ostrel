@@ -9,7 +9,7 @@ use ostrel_backend::Backend;
 pub use ostrel_backend::BackendError;
 use ostrel_backend::types::{AuditEvent, audit_event};
 pub use ostrel_backend::types::{AuditFilter, Cursor, Page, Paged};
-use ostrel_proto::identifiers::Ts;
+use ostrel_proto::identifiers::{CallId, Ts};
 use prost_types::value::Kind;
 use prost_types::{Struct, Value};
 use tokio::sync::{mpsc, oneshot};
@@ -17,6 +17,9 @@ use tokio::task::JoinHandle;
 use tracing::instrument::WithSubscriber as _;
 use tracing::{error, info};
 use uuid::Uuid;
+
+use crate::spans::PendingEnds;
+use crate::trace_context::read_trace_id;
 
 /// The log target of every audit line, and of the line that says one was not stored.
 pub(crate) const AUDIT_TARGET: &str = "ostrel::audit";
@@ -125,6 +128,8 @@ pub enum AuditStorage {
 /// the only copy.
 pub struct AuditLog {
     backend: Option<&'static dyn Backend>,
+    traces: Option<&'static dyn Backend>,
+    late: PendingEnds,
     queue: Option<StoreQueue>,
     now: AuditClock,
     peers: Mutex<Peers>,
@@ -172,6 +177,8 @@ impl AuditLog {
     pub fn log_only(now: AuditClock) -> Self {
         Self {
             backend: None,
+            traces: None,
+            late: PendingEnds::new(0),
             queue: None,
             now,
             peers: Mutex::default(),
@@ -187,12 +194,25 @@ impl AuditLog {
             tokio::spawn(append_queued(backend, receiver, abandoned).with_current_subscriber());
         Self {
             backend: Some(backend),
+            traces: None,
+            late: PendingEnds::new(0),
             queue: Some(StoreQueue {
                 sender: Mutex::new(Some(sender)),
                 worker: Mutex::new(Some(Worker { task, give_up })),
             }),
             now,
             peers: Mutex::default(),
+        }
+    }
+
+    /// A log that reads the traces of the calls its records are about from `backend`, for at most `room` records
+    /// at once, as [`AuditLog::record_in_trace_of`] says.
+    #[must_use]
+    pub fn reading_calls_from(self, backend: &'static dyn Backend, room: usize) -> Self {
+        Self {
+            traces: Some(backend),
+            late: PendingEnds::new(room),
+            ..self
         }
     }
 
@@ -208,6 +228,31 @@ impl AuditLog {
             items: listed.items.into_iter().map(AuditRecord::from).collect(),
             next: listed.next,
         })
+    }
+
+    /// Records `entry`, which is about the call `call_id`, with the id of that call's trace once its record is
+    /// read, in a unit of its own that whoever made the entry does not wait for. A log that reads no traces, or
+    /// one that already has as many reads going as it has room for, records the entry at once with the trace id
+    /// it has: a record is never lost to a read that cannot be made. The node's drain waits for the reads through
+    /// [`AuditLog::finish`].
+    pub fn record_in_trace_of(self: &Arc<Self>, mut entry: AuditEntry, call_id: CallId) {
+        let Some(backend) = self.traces else {
+            self.record(entry);
+            return;
+        };
+        let Some(room) = self.late.reserve() else {
+            self.record(entry);
+            return;
+        };
+        let log = Arc::clone(self);
+        tokio::spawn(
+            async move {
+                let _room = room;
+                entry.trace_id = read_trace_id(backend, &call_id).await;
+                log.record(entry);
+            }
+            .with_current_subscriber(),
+        );
     }
 
     pub fn record(&self, entry: AuditEntry) {
@@ -257,6 +302,12 @@ impl AuditLog {
     /// completes, whichever comes first; the records that are then left, and the one being appended, are reported
     /// on the log as not stored.
     pub async fn finish(&self, give_up: impl Future<Output = ()>) {
+        let mut give_up = std::pin::pin!(give_up);
+        let mut gave_up = false;
+        tokio::select! {
+            () = self.late.idle() => {}
+            () = give_up.as_mut() => gave_up = true,
+        }
         let Some(queue) = &self.queue else {
             return;
         };
@@ -281,7 +332,7 @@ impl AuditLog {
         };
         tokio::select! {
             _ = &mut task => {}
-            () = give_up => {
+            () = async { if !gave_up { give_up.as_mut().await } } => {
                 abandon.send(()).unwrap_or_default();
                 drop(task.await);
             }

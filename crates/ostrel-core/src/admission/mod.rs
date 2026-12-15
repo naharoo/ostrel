@@ -25,7 +25,7 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::{
-    Admission, DedupRecordState, DedupSpec, ForwardedToken, NewCall, RevisionNumber,
+    Admission, CallRecord, DedupRecordState, DedupSpec, ForwardedToken, NewCall, RevisionNumber,
     StreamDirection,
 };
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
@@ -128,6 +128,25 @@ pub struct AdmissionRequest {
     pub trace: TraceContext,
     /// Whether the caller lists the `streams` capability.
     pub streams: StreamsCapability,
+}
+
+/// What the admission of one request learned that its span, its metrics and the opening of its streams need
+/// even where it was refused or answers before them.
+#[derive(Default)]
+struct AdmitTrail {
+    resolved: Option<OpLabels>,
+    opening: Option<StreamOpening>,
+    /// The call span of the call an attached request joined, from the record the attach read.
+    link: Option<SpanLink>,
+}
+
+/// The link an attached request makes to the call it joined: that call's span, in that call's trace.
+fn call_link_of(record: &CallRecord) -> Option<SpanLink> {
+    let parent = TraceParent::parse(&record.init.trace.as_ref()?.traceparent).ok()?;
+    Some(SpanLink {
+        trace_id: parent.trace_id,
+        span_id: record.span_id,
+    })
 }
 
 /// A call the Backend admitted.
@@ -295,9 +314,8 @@ impl<'a> AdmissionPipeline<'a> {
             request.trace = stored;
             (spans, trace, self.clock.backend_now())
         });
-        let mut resolved = None;
-        let mut opening = None;
-        let answered = Box::pin(self.admit_call(&request, &mut resolved, &mut opening)).await;
+        let mut trail = AdmitTrail::default();
+        let answered = Box::pin(self.admit_call(&request, &mut trail)).await;
         let took = self.since(started);
         let (caller, admitted) = match answered {
             Ok(identified) => identified,
@@ -309,7 +327,8 @@ impl<'a> AdmissionPipeline<'a> {
                         trace,
                         *began,
                         &AdmitEnd {
-                            op: resolved
+                            op: trail
+                                .resolved
                                 .as_ref()
                                 .map(|labels| (&labels.op, labels.exchange_pattern)),
                             call_id: None,
@@ -319,16 +338,11 @@ impl<'a> AdmissionPipeline<'a> {
                         },
                     );
                 }
-                self.refusal_observed(&request, resolved, &refusal, took);
+                self.refusal_observed(&request, trail.resolved, &refusal, took);
                 return Err(refusal);
             }
         };
         if let Some((spans, trace, began)) = &traced {
-            let link = if admitted.attached {
-                self.joined_call_link(admitted.call_id).await
-            } else {
-                None
-            };
             self.admission_described(
                 spans,
                 trace,
@@ -338,7 +352,7 @@ impl<'a> AdmissionPipeline<'a> {
                     call_id: Some(admitted.call_id),
                     outcome: None,
                     caller: Some(&caller),
-                    link,
+                    link: trail.link,
                 },
             );
         }
@@ -349,7 +363,7 @@ impl<'a> AdmissionPipeline<'a> {
             }
         }
         if !admitted.attached {
-            if let Some(opening) = opening {
+            if let Some(opening) = trail.opening {
                 self.open_streams(&opening, admitted.call_id).await?;
                 if opening.appends_a_first_item()
                     && let Some(metrics) = &self.metrics
@@ -376,16 +390,6 @@ impl<'a> AdmissionPipeline<'a> {
                 tracing::warn!(%error, "an admission is not described: Backend time is out of range");
             }
         }
-    }
-
-    /// The link an attached request makes to the call it joined: that call's span, in that call's trace.
-    async fn joined_call_link(&self, call_id: CallId) -> Option<SpanLink> {
-        let record = self.backend.call(&call_id).await.ok().flatten()?;
-        let parent = TraceParent::parse(&record.init.trace.as_ref()?.traceparent).ok()?;
-        Some(SpanLink {
-            trace_id: parent.trace_id,
-            span_id: record.span_id,
-        })
     }
 
     /// Observes the admission `refusal` ended and, where the call may not exist, counts it under the outcome
@@ -511,8 +515,7 @@ impl<'a> AdmissionPipeline<'a> {
     async fn admit_call(
         &self,
         request: &AdmissionRequest,
-        resolved: &mut Option<OpLabels>,
-        opening: &mut Option<StreamOpening>,
+        trail: &mut AdmitTrail,
     ) -> Result<(Caller, AdmittedCall), AdmissionError> {
         let admitted_at = self
             .clock
@@ -521,7 +524,7 @@ impl<'a> AdmissionPipeline<'a> {
         let now = system_time(self.clock.local_wall_now());
         let caller = self.identify(request, now).await?;
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
-        *resolved = Some(OpLabels::of(&op));
+        trail.resolved = Some(OpLabels::of(&op));
         check_listener_support(&op, &request.listener)?;
         require_streams(request.streams, Party::Caller, op.exchange_pattern)
             .map_err(Rejection::from)?;
@@ -551,7 +554,7 @@ impl<'a> AdmissionPipeline<'a> {
             .map_err(Rejection::QuotaDefinition)?;
         let quotas = resolve_quotas(&quotas, &context, self.cel)?;
         let group_limits = group_limits_of(&snapshot)?;
-        *opening = StreamOpening::of(
+        trail.opening = StreamOpening::of(
             op.exchange_pattern,
             &policy.stream,
             &request.options,
@@ -604,11 +607,11 @@ impl<'a> AdmissionPipeline<'a> {
             group_limits,
             plan,
             exchange_pattern: op.exchange_pattern,
-            up_window: opening.as_ref().and_then(StreamOpening::up_window),
+            up_window: trail.opening.as_ref().and_then(StreamOpening::up_window),
             up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
         };
         let admitted = self
-            .told_of_the_joined_call(admitted, waits_on, &op)
+            .told_of_the_joined_call(admitted, waits_on, &op, &mut trail.link)
             .await?;
         Ok((caller, admitted))
     }
@@ -622,14 +625,16 @@ impl<'a> AdmissionPipeline<'a> {
         mut admitted: AdmittedCall,
         waits_on: WaitsOn,
         op: &ResolvedOp,
+        link: &mut Option<SpanLink>,
     ) -> Result<AdmittedCall, AdmissionError> {
         let WaitsOn::Joined(joined) = waits_on else {
             return Ok(admitted);
         };
-        let (values, revision) = match self.joined_values(joined).await {
+        let (values, revision, joined_link) = match self.joined_values(joined).await {
             Ok(read) => read,
             Err(refusal) => return Err(self.duplicate_refused(refusal, op)),
         };
+        *link = joined_link;
         admitted.deprecated = self.deprecated_under(revision, op).await;
         admitted.revision = values.revision;
         admitted.effective_timeout = values.effective_timeout;
@@ -644,7 +649,7 @@ impl<'a> AdmissionPipeline<'a> {
     async fn joined_values(
         &self,
         joined: CallId,
-    ) -> Result<(JoinedValues, RevisionNumber), AdmissionError> {
+    ) -> Result<(JoinedValues, RevisionNumber, Option<SpanLink>), AdmissionError> {
         let record = match self.backend.call(&joined).await {
             Ok(Some(record)) => record,
             Ok(None) => return Err(AdmissionError::BackendContradicted { call_id: joined }),
@@ -654,7 +659,7 @@ impl<'a> AdmissionPipeline<'a> {
             .ok_or(AdmissionError::BackendContradicted { call_id: joined })?;
         let revision = RevisionNumber::try_from(values.revision)
             .map_err(|_invalid| AdmissionError::BackendContradicted { call_id: joined })?;
-        Ok((values, revision))
+        Ok((values, revision, call_link_of(&record)))
     }
 
     /// Whether `op` is deprecated in `revision`. A revision the node cannot read, by a failed read of the Backend

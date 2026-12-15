@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use ostrel_backend::types::SpanId;
+use ostrel_backend::Backend;
+use ostrel_backend::types::{CallRecord, SpanId};
+use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::TraceContext;
 
 /// The id of the trace a call belongs to: 16 bytes that are not all zero.
@@ -39,6 +41,20 @@ pub struct TraceParent {
     pub flags: u8,
 }
 
+/// The id of the trace of call `call_id`, as text, which an audit record of a cancel carries: empty for a call the
+/// Backend does not hold or cannot read, and for one whose caller sent no usable trace. The read never decides
+/// anything; a Backend that fails it is said on the log.
+pub async fn read_trace_id(backend: &dyn Backend, call_id: &CallId) -> String {
+    match backend.call(call_id).await {
+        Ok(Some(record)) => TraceId::of_call(&record).map_or_else(String::new, |id| id.to_string()),
+        Ok(None) => String::new(),
+        Err(error) => {
+            tracing::warn!(%error, %call_id, "the trace of a call could not be read; its audit record carries none");
+            String::new()
+        }
+    }
+}
+
 /// The flag that says the caller's trace is sampled.
 pub const SAMPLED: u8 = 0x01;
 
@@ -58,6 +74,15 @@ impl TraceId {
     /// The trace id of a `traceparent` header value, as the W3C trace context validates it.
     pub fn from_traceparent(traceparent: &str) -> Result<Self, TraceParentError> {
         TraceParent::parse(traceparent).map(|parsed| parsed.trace_id)
+    }
+
+    /// The trace the call of `record` belongs to: none where its caller sent no usable trace context.
+    pub fn of_call(record: &CallRecord) -> Option<Self> {
+        record
+            .init
+            .trace
+            .as_ref()
+            .and_then(|trace| Self::from_traceparent(&trace.traceparent).ok())
     }
 
     pub fn as_bytes(&self) -> &[u8; 16] {

@@ -7,7 +7,7 @@ use axum::Router;
 use ostrel_auth::client::{ClientAuth, ClientSummary};
 use ostrel_auth::control::ControlAuth;
 use ostrel_backend::Backend;
-use ostrel_backend::types::Made;
+use ostrel_backend::types::{Made, Moved};
 use ostrel_config::{AuthConfig, CanonicalConfig, ListenerConfig};
 use ostrel_control::admin_api::{
     AdminApiState, AdminReads, AdminWrites, BulkCancelled, BulkProgress, CancelAnswer,
@@ -25,6 +25,7 @@ use ostrel_core::contract_listing::{
     list_revisions,
 };
 use ostrel_core::key_paging::page_by_key;
+use ostrel_core::trace_context::read_trace_id;
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
 use ostrel_core::operator_cancel::OperatorCancels;
@@ -379,7 +380,7 @@ fn cancel_write(
                     call_id,
                     outcome: None,
                     made: moved.made == Made::New,
-                    trace_id: cancels.trace_id_of(call_id).await,
+                    trace_id: trace_of_made(backend, call_id, &moved).await,
                 })),
                 Ok(CancelResult::Finished {
                     call_id,
@@ -389,12 +390,22 @@ fn cancel_write(
                     call_id,
                     outcome: Some(outcome),
                     made: moved.made == Made::New,
-                    trace_id: cancels.trace_id_of(call_id).await,
+                    trace_id: trace_of_made(backend, call_id, &moved).await,
                 })),
                 Ok(CancelResult::NotFound) => Ok(None),
                 Err(error) => Err(write_failure(&error, "the cancel")),
             }
         })
+    }
+}
+
+/// The trace of a call the operator's cancel changed, which its audit record carries; a repeat that changed nothing
+/// is recorded with none and reads nothing.
+async fn trace_of_made(backend: &dyn Backend, call_id: CallId, moved: &Moved) -> String {
+    if moved.made == Made::New {
+        read_trace_id(backend, &call_id).await
+    } else {
+        String::new()
     }
 }
 

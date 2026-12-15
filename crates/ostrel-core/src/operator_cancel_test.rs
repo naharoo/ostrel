@@ -8,7 +8,7 @@ use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeCall};
-use crate::test_support::{CALL_TRACE_ID, CALLING_CLIENT, CREATE, CallFixture, CallSettings};
+use crate::test_support::{CALLING_CLIENT, CREATE, CallFixture, CallSettings};
 
 const OPERATOR: &str = "olga";
 const MAINTENANCE: &str = "the orders contract is being replaced";
