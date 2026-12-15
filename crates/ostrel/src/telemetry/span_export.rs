@@ -88,7 +88,7 @@ pub fn span_data(span: &FinishedSpan) -> SpanData {
             trace_state,
         ),
         parent_span_id: span.parent_span_id.map_or(OtelSpanId::INVALID, span_id),
-        parent_span_is_remote: false,
+        parent_span_is_remote: span.kind == SpanKind::Server && span.parent_span_id.is_some(),
         span_kind: kind(span.kind),
         name: Cow::Owned(span.name.clone()),
         start_time: system_time(span.start),
