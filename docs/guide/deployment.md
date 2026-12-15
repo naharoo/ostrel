@@ -180,3 +180,42 @@ read until you run `chmod 600` on it. One file holds the logins to every cluster
 set, is used instead of the login, which is how a CI job runs. An expired login is refreshed on its own when
 the provider gave a refresh token; otherwise run `login` again. `logout` forgets the login on this machine; it
 does not revoke the token at the provider. `auth.control.cli.scopes` (default `[openid]`) names the scopes the login asks for: write `offline_access`, or the scope that selects the audience, there when your provider needs it. The directory of the file is refused when others can enter it or another user owns it, and a relative `XDG_CONFIG_HOME` is ignored.
+
+### Who may do what
+
+A token is mapped to a role by `auth.control.roles`, each a CEL expression over the token's `control` identity.
+A **viewer** reads: contracts, ops, registrations, calls, nodes, clients, listeners and `whoami`. An
+**operator** also cancels: one call (`ostrel ctl calls cancel <call-id> --reason "…"`), or every call that
+matches a filter (`calls cancel-bulk`, at most 1,000 cancels a request; it says when more remain, and `--all`
+asks again until none do), and removes a registration (`registrations deregister <reg-id>`; the Responder may
+register again at once). An **admin** also reads the audit log and the effective config, and deletes a contract
+nothing uses. A command a role may not run leaves with 1 and says which role it needs and which the token has:
+
+```text
+Forbidden (403): the `operator` role is required and the bearer token grants `viewer`
+```
+
+A cancel an operator makes ends the call `CANCELLED` for its caller and tells the Responder to stop. It is
+recorded with the operator's subject and the reason; a cancel of a call that already ended changes nothing and
+says `made: false`.
+
+### The audit log
+
+Every write of the Admin API is recorded whether it was allowed or refused, and so are the contracts pushed,
+the nodes started and the requests the control port refused. Read it as an admin:
+
+```sh
+ostrel ctl --output json audit list --since 1h
+```
+
+A record names what happened (`action`, such as `call.cancelled` or `control.denied`), who did it (`actor`: the
+surface, the subject and the address), what it concerned (`target`), the `details`, and the `outcome`:
+`accepted`, `denied`, or `unconfirmed`. The newest is first. Records are kept for `audit.retention` (7 days by
+default) and then removed by a sweep; a record is never edited.
+
+### An unconfirmed write
+
+When the control plane cannot tell whether a write reached the Backend (the Backend failed in the middle of
+it), it answers 503, `ostrel ctl` leaves with 3, and the audit log says `unconfirmed`. The write may have been
+applied: read the call, the registration or the contract before you repeat it. A repeat of a cancel is safe
+(`made: false`); a bulk cancel that is repeated cancels only what is still running.
