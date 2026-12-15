@@ -40,12 +40,37 @@ fn nothing() -> SecretSource<'static> {
     }
 }
 
-/// Releases a block when it is dropped, so that a scenario that fails never leaves a thread of the runtime held.
-struct ReleasedOnDrop(Arc<ostrel_backend::conformance::Block>);
+/// How long a block may hold a thread before a watchdog thread of the operating system releases it. A real-time
+/// bound on a hang only: a loop that blocks the very thread that polls the scenario's own bound would hold the
+/// test for ever, and released, it lets the scenario fail on what it saw.
+const WATCHDOG: Duration = Duration::from_secs(20);
+
+/// Releases a block when it is dropped, so that a scenario that fails never leaves a thread of the runtime held,
+/// and after [`WATCHDOG`] from a thread of the operating system if it is held that long.
+struct ReleasedOnDrop {
+    block: Arc<ostrel_backend::conformance::Block>,
+    _scenario_over: std::sync::mpsc::Sender<()>,
+}
+
+impl ReleasedOnDrop {
+    fn new(block: Arc<ostrel_backend::conformance::Block>) -> Self {
+        let (scenario_over, over) = std::sync::mpsc::channel::<()>();
+        let watched = Arc::clone(&block);
+        drop(std::thread::spawn(move || {
+            if over.recv_timeout(WATCHDOG) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                watched.release();
+            }
+        }));
+        Self {
+            block,
+            _scenario_over: scenario_over,
+        }
+    }
+}
 
 impl Drop for ReleasedOnDrop {
     fn drop(&mut self) {
-        self.0.release();
+        self.block.release();
     }
 }
 
@@ -239,14 +264,14 @@ impl World {
 async fn a_reaper_pass_that_holds_its_thread_stops_no_other_reaper_sweeper_lease_or_sampler() {
     for held in Reapers::KINDS {
         let world = World::new().await;
-        let block = ReleasedOnDrop(world.faulty.faults().block_pass_of(PassOf::Reaper(held)));
+        let block = ReleasedOnDrop::new(world.faulty.faults().block_pass_of(PassOf::Reaper(held)));
 
         world
             .running(async {
                 world
                     .moving_until(|world| world.everything_but(PassOf::Reaper(held)))
                     .await;
-                block.0.until_entered(1).await;
+                block.block.until_entered(1).await;
                 assert_eq!(
                     world.reaper_passes(held),
                     0.0,
@@ -261,14 +286,14 @@ async fn a_reaper_pass_that_holds_its_thread_stops_no_other_reaper_sweeper_lease
 async fn a_sweep_that_holds_its_thread_stops_no_reaper_no_other_sweeper_the_lease_or_the_sampler() {
     for held in SWEPT {
         let world = World::new().await;
-        let block = ReleasedOnDrop(world.faulty.faults().block_pass_of(PassOf::Sweeper(held)));
+        let block = ReleasedOnDrop::new(world.faulty.faults().block_pass_of(PassOf::Sweeper(held)));
 
         world
             .running(async {
                 world
                     .moving_until(|world| world.everything_but(PassOf::Sweeper(held)))
                     .await;
-                block.0.until_entered(1).await;
+                block.block.until_entered(1).await;
                 assert_eq!(
                     world.sweeper_passes(held),
                     0.0,
