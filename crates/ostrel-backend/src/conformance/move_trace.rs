@@ -18,8 +18,8 @@ fn named(sampled: bool) -> Option<String> {
     sampled.then(|| TRACE.to_owned())
 }
 
-fn assert_trace_id(what: &str, moved: &Moved, expected: &Option<String>) {
-    assert_eq!(&moved.call.trace_id, expected, "{what}");
+fn assert_trace_id(what: &str, moved: &Moved, expected: Option<&str>) {
+    assert_eq!(moved.call.trace_id.as_deref(), expected, "{what}");
 }
 
 pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_another<
@@ -29,6 +29,7 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
 ) -> Result<(), ConformanceError> {
     for (flags, sampled) in [("01", true), ("00", false), ("03", true), ("02", false)] {
         let expected = named(sampled);
+        let expected = expected.as_deref();
         let flags_of = format!("flags {flags}");
 
         let fixture = ConformanceFixture::new(factory).await?;
@@ -40,7 +41,7 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
                 .complete(&attempt, ok_result("done"), Next::Final)
                 .await?,
         )?;
-        assert_trace_id(&format!("a result, {flags_of}"), &first, &expected);
+        assert_trace_id(&format!("a result, {flags_of}"), &first, expected);
         let again = accepted(
             backend
                 .complete(&attempt, ok_result("done"), Next::Final)
@@ -49,7 +50,7 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
         assert_trace_id(
             &format!("a result sent again, {flags_of}"),
             &again,
-            &expected,
+            expected,
         );
 
         let fixture = ConformanceFixture::new(factory).await?;
@@ -60,7 +61,7 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
                 .cancel(by_id(call.call_id), cancel_request())
                 .await?,
         )?;
-        assert_trace_id(&format!("a cancel, {flags_of}"), &stopping, &expected);
+        assert_trace_id(&format!("a cancel, {flags_of}"), &stopping, expected);
         let again = moved_by_cancel(
             backend
                 .cancel(by_id(call.call_id), cancel_request())
@@ -69,7 +70,7 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
         assert_trace_id(
             &format!("a cancel sent again, {flags_of}"),
             &again,
-            &expected,
+            expected,
         );
 
         let fixture = ConformanceFixture::new(factory).await?;
@@ -80,7 +81,7 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
             .clock()
             .set(later(backend.now().await?, ATTEMPT_LEASE_TTL))?;
         let ended = applied(backend.resolve(lost(&attempt, Next::Final)).await?)?;
-        assert_trace_id(&format!("a lost attempt, {flags_of}"), &ended, &expected);
+        assert_trace_id(&format!("a lost attempt, {flags_of}"), &ended, expected);
 
         let fixture = ConformanceFixture::new(factory).await?;
         let call = admitted_with(&fixture, &traceparent(flags), true).await?;
@@ -91,7 +92,7 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
                 .complete(&attempt, ok_result("eu"), Next::Final)
                 .await?,
         )?;
-        assert_trace_id(&format!("a branch result, {flags_of}"), &first, &expected);
+        assert_trace_id(&format!("a branch result, {flags_of}"), &first, expected);
         let again = accepted(
             backend
                 .complete(&attempt, ok_result("eu"), Next::Final)
@@ -100,7 +101,7 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
         assert_trace_id(
             &format!("a branch result sent again, {flags_of}"),
             &again,
-            &expected,
+            expected,
         );
     }
 
@@ -113,6 +114,6 @@ pub async fn f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_anothe
             .complete(&attempt, ok_result("done"), Next::Final)
             .await?,
     )?;
-    assert_trace_id("a trace context that cannot be read", &unreadable, &None);
+    assert_trace_id("a trace context that cannot be read", &unreadable, None);
     Ok(())
 }

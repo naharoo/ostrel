@@ -30,7 +30,7 @@ use crate::open_count::OpenCount;
 
 pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
 
-/// The OpenMetrics exposition, which carries exemplars and ends with `# EOF`.
+/// The `OpenMetrics` exposition, which carries exemplars and ends with `# EOF`.
 pub const OPENMETRICS_CONTENT_TYPE: &str =
     "application/openmetrics-text; version=1.0.0; charset=utf-8";
 
@@ -251,6 +251,16 @@ fn registry_gauges(registry: &mut Registry, build: &BuildInfo<'_>) -> Gauge {
 }
 
 /// The gauges of what is open on this node: connections by listener, and Responder Sessions.
+fn auth_failures_counter(registry: &mut Registry) -> AuthFailures {
+    let auth_failures = AuthFailures::default();
+    registry.register(
+        "ostrel_auth_failures",
+        "Credentials a surface of this node refused, by the surface and a fixed reason",
+        auth_failures.counted.clone(),
+    );
+    auth_failures
+}
+
 fn open_gauges(registry: &mut Registry) -> (Family<ListenerLabels, Gauge>, Gauge) {
     let connections = Family::<ListenerLabels, Gauge>::default();
     registry.register(
@@ -348,12 +358,7 @@ impl Metrics {
         let sweeper_passes = Family::default();
         let registry_invalid_ops = registry_gauges(&mut registry, build);
         let (connections, sessions) = open_gauges(&mut registry);
-        let auth_failures = AuthFailures::default();
-        registry.register(
-            "ostrel_auth_failures",
-            "Credentials a surface of this node refused, by the surface and a fixed reason",
-            auth_failures.counted.clone(),
-        );
+        let auth_failures = auth_failures_counter(&mut registry);
 
         registry.register(
             "ostrel_calls",
@@ -424,14 +429,14 @@ impl Metrics {
     }
 
     /// `observability.metrics.exemplars`: where it is true, the duration of a call whose trace is sampled
-    /// carries its trace id as an exemplar of the OpenMetrics exposition.
+    /// carries its trace id as an exemplar of the `OpenMetrics` exposition.
     #[must_use]
     pub fn with_exemplars(mut self, on: bool) -> Self {
         self.exemplars = on;
         self
     }
 
-    /// Whether `observability.metrics.exemplars` is on: only then is an OpenMetrics exposition served.
+    /// Whether `observability.metrics.exemplars` is on: only then is an `OpenMetrics` exposition served.
     pub fn exemplars_on(&self) -> bool {
         self.exemplars
     }

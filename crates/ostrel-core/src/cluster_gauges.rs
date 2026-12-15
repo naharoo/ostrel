@@ -151,7 +151,7 @@ impl ClusterSeries {
         }
     }
 
-    /// The series as OpenMetrics, without the end marker the whole document ends with.
+    /// The series as `OpenMetrics`, without the end marker the whole document ends with.
     pub(crate) fn render_openmetrics_into(&self, exposition: &mut String) -> fmt::Result {
         let _whole_reading = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
         text::encode_registry(exposition, &self.registry)
