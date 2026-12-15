@@ -757,6 +757,16 @@ impl StoredCall {
         self.snapshot.exchange_pattern != ExchangePattern::RequestResponse
     }
 
+    /// The retries the call scheduled so far.
+    pub(crate) fn scheduled_retries(&self) -> Vec<ScheduledRetry> {
+        self.branch.scheduled_retries.clone()
+    }
+
+    /// Lists `retries`, scheduled before this branch existed, as the first of its own.
+    pub(crate) fn keep_scheduled_retries(&mut self, retries: Vec<ScheduledRetry>) {
+        self.branch.scheduled_retries = retries;
+    }
+
     /// The invocation the call has queued, which is no longer wanted because its attempt ended with `outcome` at
     /// `now`, nobody having claimed it.
     fn end_queued(&mut self, outcome: &Outcome, now: Ts) -> Option<QueuedInvocation> {

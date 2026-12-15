@@ -304,9 +304,11 @@ impl StoredBroadcast {
         base.collect = Some(rule);
         base.branches = Vec::new();
         let mut invocations = Vec::new();
+        let head_retries = head.scheduled_retries();
         let branches = targets
             .iter()
-            .map(|target| {
+            .enumerate()
+            .map(|(index, target)| {
                 let group = &target.group;
                 let mut branch = StoredCall::new_branch(
                     NewCall {
@@ -318,6 +320,9 @@ impl StoredBroadcast {
                     attempt.get() - 1,
                     base.admitted_at,
                 );
+                if index == 0 {
+                    branch.keep_scheduled_retries(head_retries.clone());
+                }
                 invocations.push(branch.queue(
                     attempt,
                     QueueGroup::Group(group.clone()),
