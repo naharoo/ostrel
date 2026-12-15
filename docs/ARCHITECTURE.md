@@ -57,7 +57,7 @@ These three ports are the only abstraction seams. A crate the dependency rules k
 | [§19](spec/19-backend-abstraction.md) Backend abstraction | `ostrel-backend` (trait, types, conformance suite) |
 | [§20](spec/20-backend-memory.md) In-memory backend | `ostrel-backend-memory` |
 | [§21](spec/21-backend-redis.md) Redis backend, [Appendix D](spec/d-redis-key-schema.md) | `ostrel-backend-redis` |
-| [§22](spec/22-clustering-reapers.md) Clustering, reapers, notifications | `ostrel-core` (reapers, sweepers, polling); backends (expiry index, notifications) |
+| [§22](spec/22-clustering-reapers.md) Clustering, reapers, notifications | `ostrel-core` (reapers, sweepers, polling), each reaper kind and sweeper family run by the `ostrel` binary on a task of its own that it restarts if it panics; backends (expiry index, notifications) |
 | [§23](spec/23-edge-grpc.md) gRPC edge, [Appendix A.2](spec/a-protobuf-files.md) | `ostrel-edge-grpc`; protos in `ostrel-proto` |
 | [§24](spec/24-edge-http.md) HTTP + SSE edge | `ostrel-edge-http` (routes, content negotiation, the status table and problem documents, call resources, SSE, CORS); JSON transcoding in `ostrel-core`; the `http` listener served through `ostrel`'s `serving()`, with its TLS reloaded on the node's clock |
 | [§25](spec/25-auth.md) Authentication & authorization | `ostrel-auth`; the [§25.2.1](spec/25-auth.md) OAuth routes of data listeners in `ostrel-edge-http` (`oauth`); UI/CLI login flows of [§25.4](spec/25-auth.md) in `ostrel-control` and `ostrel` |
