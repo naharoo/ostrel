@@ -459,3 +459,10 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0445](0445-the-retry-scheduled-and-redelivered-events-wait-for-a-dated-record-of-them.md) | The retry_scheduled and redelivered events wait for a dated record of them | Accepted |
 | [0446](0446-the-attributes-of-a-calls-user-are-on-the-admission-span-only.md) | The attributes of a call's user are on the admission span only | Accepted |
 | [0447](0447-an-invocation-carries-the-attempt-spans-context.md) | An invocation carries the attempt span's context | Accepted |
+| [0448](0448-spans-are-exported-through-a-bounded-queue-that-drops-and-counts-and-a-drain-flushes-it-within-a-slice.md) | Spans are exported through a bounded queue that drops and counts, and a drain flushes it within a slice | Accepted |
+| [0449](0449-the-otlp-exporter-is-built-in-the-binary-and-its-http-transport-rides-the-workspace-reqwest.md) | The OTLP exporter is built in the binary, and its HTTP transport rides the workspace reqwest | Accepted |
+| [0450](0450-a-trace-the-node-starts-is-sampled-by-comparing-its-id-with-the-ratio.md) | A trace the node starts is sampled by comparing its id with the ratio | Accepted |
+| [0451](0451-a-node-with-no-otlp-endpoint-has-no-exporter-and-reads-no-record-to-describe-an-ended-call.md) | A node with no OTLP endpoint has no exporter and reads no record to describe an ended call | Accepted |
+| [0452](0452-the-headers-of-the-collector-are-a-secret-of-name-value-pairs.md) | The headers of the collector are a secret of name=value pairs | Accepted |
+| [0453](0453-span-events-links-and-status-are-converted-as-the-opentelemetry-data-model-does.md) | Span events, links and status are converted as the OpenTelemetry data model does | Accepted |
+| [0454](0454-the-sdk-sends-the-current-context-under-an-ostrel-call-span-and-runs-a-handler-under-an-ostrel-handle-span.md) | The SDK sends the current context under an ostrel.call span and runs a handler under an ostrel.handle span | Accepted |
