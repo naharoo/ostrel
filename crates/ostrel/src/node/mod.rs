@@ -306,8 +306,15 @@ async fn starting(
     taken.lease(lease);
     lease.renew().await?;
     housekeeping::probe_once(backend, &readiness).await?;
-    let cluster_sampler = ClusterSampler::new(backend, clock.local(), node_id, &metrics);
+    let sampled_metrics: &'static Metrics = Box::leak(Box::new(Arc::clone(&metrics)));
+    let cluster_sampler: &'static ClusterSampler<'static> = Box::leak(Box::new(
+        ClusterSampler::new(backend, clock.local(), node_id, sampled_metrics),
+    ));
     cluster_sampler.sample().await;
+    // The loops that keep the deadline of what the sample showed start only once the node has bound its ports.
+    let _deadline_until_the_loops_start = drain::AbortOnDrop(tokio::spawn(async move {
+        match cluster_sampler.keep_the_deadline().await {}
+    }));
     audit.record(node_started::node_started(
         version::BINARY_VERSION,
         &canonical_config,
@@ -354,7 +361,7 @@ async fn starting(
         kind: opened.kind,
         stop: switch.stopper(),
         metrics: Arc::clone(&metrics),
-        cluster_sampler: &cluster_sampler,
+        cluster_sampler,
         retry_queue,
         retry_timers: timers,
         draws,

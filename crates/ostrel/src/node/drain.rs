@@ -149,9 +149,9 @@ fn withdraw_tasks_check(readiness: Option<&Readiness>) {
 }
 
 /// A spawned task that stops with whoever waits for it.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(super) struct AbortOnDrop<T>(pub(super) tokio::task::JoinHandle<T>);
 
-impl Drop for AbortOnDrop {
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
