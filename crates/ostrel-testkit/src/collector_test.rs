@@ -72,3 +72,25 @@ async fn a_redirecting_http_collector_keeps_the_request_and_answers_with_the_tar
         .expect("the request was kept");
     assert_eq!(received[0].path, "/v1/traces");
 }
+
+#[tokio::test]
+async fn a_silent_collector_counts_the_export_that_reached_it_though_it_never_answers_or_keeps_it()
+{
+    use opentelemetry_proto::tonic::collector::trace::v1::trace_service_client::TraceServiceClient;
+
+    let collector = Collector::silent_grpc()
+        .await
+        .expect("a loopback port is free");
+    let mut client = TraceServiceClient::connect(collector.endpoint())
+        .await
+        .expect("the collector listens");
+    let sending =
+        tokio::spawn(async move { client.export(ExportTraceServiceRequest::default()).await });
+
+    tokio::time::timeout(BOUND, collector.until_arrivals(1))
+        .await
+        .expect("the export reached the collector");
+
+    assert_eq!(collector.received(), vec![]);
+    sending.abort();
+}

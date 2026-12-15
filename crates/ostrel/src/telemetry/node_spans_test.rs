@@ -2,6 +2,8 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{SpanData, SpanExporter};
 use ostrel_backend::types::{CallMove, CallState, LedTo, Made, Moved};
 use ostrel_config::{ObservabilityConfig, OtlpConfig, OtlpProtocol, SecretRef, SecretSource};
 use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanDetail, SpanKind, SpanStatus};
@@ -160,16 +162,7 @@ async fn headers_that_cannot_be_read_or_are_malformed_refuse_the_start_without_s
 
 #[tokio::test(start_paused = true)]
 async fn a_flush_ends_at_the_slice_when_the_shutdown_has_longer_left() {
-    let collector = Collector::silent_grpc()
-        .await
-        .expect("a loopback port is free");
-    let none = |_name: &str| None;
-    let spans = start(
-        &configured(collector.endpoint(), 1.0, None),
-        NodeId::generate(),
-        &secrets_of(&none, &no_file),
-    )
-    .expect("the node starts");
+    let spans = NodeSpans::exporting(Silent, NodeId::generate(), SampleRatio::NEVER);
     spans.sink().finished(sampled());
     let started = Instant::now();
     let ends_by = started + Duration::from_secs(60);
@@ -179,21 +172,23 @@ async fn a_flush_ends_at_the_slice_when_the_shutdown_has_longer_left() {
 
 #[tokio::test(start_paused = true)]
 async fn a_flush_ends_when_the_shutdown_does_if_that_is_sooner_than_the_slice() {
-    let collector = Collector::silent_grpc()
-        .await
-        .expect("a loopback port is free");
-    let none = |_name: &str| None;
-    let spans = start(
-        &configured(collector.endpoint(), 1.0, None),
-        NodeId::generate(),
-        &secrets_of(&none, &no_file),
-    )
-    .expect("the node starts");
+    let spans = NodeSpans::exporting(Silent, NodeId::generate(), SampleRatio::NEVER);
     spans.sink().finished(sampled());
     let started = Instant::now();
     let ends_by = started + Duration::from_secs(2);
     assert_eq!(spans.flush_by(ends_by).await, Flushed::TimedOut);
     assert_eq!(started.elapsed(), Duration::from_secs(2));
+}
+
+/// An exporter that never answers, which these tests bound on the paused clock without a socket.
+#[derive(Debug)]
+struct Silent;
+
+impl SpanExporter for Silent {
+    async fn export(&self, _batch: Vec<SpanData>) -> OTelSdkResult {
+        std::future::pending::<()>().await;
+        Ok(())
+    }
 }
 
 /// A move that ends a call, which is all the node needs to reserve room for describing it.
@@ -216,16 +211,7 @@ fn call_ended() -> Moved {
 
 #[tokio::test(start_paused = true)]
 async fn a_flush_waits_for_the_ends_still_being_described_before_it_exports() {
-    let collector = Collector::silent_grpc()
-        .await
-        .expect("a loopback port is free");
-    let none = |_name: &str| None;
-    let spans = start(
-        &configured(collector.endpoint(), 1.0, None),
-        NodeId::generate(),
-        &secrets_of(&none, &no_file),
-    )
-    .expect("the node starts");
+    let spans = NodeSpans::exporting(Silent, NodeId::generate(), SampleRatio::NEVER);
     let ended = spans
         .ended(SpanDetail::default())
         .expect("the node exports");
@@ -248,16 +234,7 @@ async fn a_flush_waits_for_the_ends_still_being_described_before_it_exports() {
 
 #[tokio::test(start_paused = true)]
 async fn a_flush_gives_up_on_a_description_that_does_not_finish_within_its_slice() {
-    let collector = Collector::silent_grpc()
-        .await
-        .expect("a loopback port is free");
-    let none = |_name: &str| None;
-    let spans = start(
-        &configured(collector.endpoint(), 1.0, None),
-        NodeId::generate(),
-        &secrets_of(&none, &no_file),
-    )
-    .expect("the node starts");
+    let spans = NodeSpans::exporting(Silent, NodeId::generate(), SampleRatio::NEVER);
     let ended = spans
         .ended(SpanDetail::default())
         .expect("the node exports");

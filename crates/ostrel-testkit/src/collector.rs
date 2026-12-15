@@ -2,6 +2,7 @@
 //! never to answer.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use opentelemetry_proto::tonic::collector::trace::v1::trace_service_server::{
@@ -34,10 +35,17 @@ pub struct Received {
 #[derive(Default)]
 struct Inbox {
     received: Mutex<Vec<Received>>,
+    /// The exports that reached the collector, answered or not.
+    arrivals: AtomicUsize,
     arrived: Notify,
 }
 
 impl Inbox {
+    fn arrive(&self) {
+        let _before = self.arrivals.fetch_add(1, Ordering::SeqCst);
+        self.arrived.notify_waiters();
+    }
+
     fn keep(&self, received: Received) {
         self.received
             .lock()
@@ -71,6 +79,7 @@ impl TraceService for Traces {
         &self,
         request: Request<ExportTraceServiceRequest>,
     ) -> Result<Response<ExportTraceServiceResponse>, Status> {
+        self.inbox.arrive();
         if self.silent {
             std::future::pending::<()>().await;
         }
@@ -213,6 +222,20 @@ impl Collector {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Waits until at least `exports` gRPC exports reached the collector, answered or not, as a silent one
+    /// never answers. A test bounds the wait itself.
+    pub async fn until_arrivals(&self, exports: usize) {
+        loop {
+            let arrived = self.inbox.arrived.notified();
+            tokio::pin!(arrived);
+            arrived.as_mut().enable();
+            if self.inbox.arrivals.load(Ordering::SeqCst) >= exports {
+                return;
+            }
+            arrived.await;
+        }
     }
 
     /// Waits until at least `exports` exports arrived. A test bounds the wait itself.

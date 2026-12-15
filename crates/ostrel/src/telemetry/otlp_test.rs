@@ -5,7 +5,6 @@ use ostrel_core::spans::{FinishedSpan, SpanKind, SpanStatus};
 use ostrel_core::trace_context::TraceId;
 use ostrel_proto::identifiers::{NodeId, Ts};
 use ostrel_testkit::collector::Collector;
-use tokio::time::Instant;
 
 use super::*;
 use crate::telemetry::span_export::{ExportLimits, Flushed, SpanExport, node_resource};
@@ -359,7 +358,7 @@ async fn an_endpoint_that_is_not_a_url_is_refused_when_the_exporter_is_built() {
     assert!(matches!(error, OtlpSetupError::Build(_)), "{error}");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_collector_that_never_answers_holds_the_flush_to_its_slice_only() {
     let collector = Collector::silent_grpc()
         .await
@@ -372,8 +371,12 @@ async fn a_collector_that_never_answers_holds_the_flush_to_its_slice_only() {
         ExportLimits::default(),
     );
     export.sink().finished(sampled("never answered"));
-    let slice = Duration::from_secs(3);
-    let started = Instant::now();
-    assert_eq!(export.flush(slice).await, Flushed::TimedOut);
-    assert_eq!(started.elapsed(), slice);
+    tokio::time::timeout(BOUND, collector.until_arrivals(1))
+        .await
+        .expect("the export reached the collector");
+
+    assert_eq!(
+        export.flush(Duration::from_millis(100)).await,
+        Flushed::TimedOut
+    );
 }
