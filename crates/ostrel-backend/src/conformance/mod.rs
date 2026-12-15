@@ -186,6 +186,9 @@ pub use cluster_counts::{
     f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
     f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
     f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_queue_of_each_branch,
+    f401_a_reselection_moves_the_count_of_its_invocation_to_the_queue_it_lands_in,
+    f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the_next_attempt,
+    f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties_the_queues_of_its_other_branches,
 };
 pub use completion::{
     f34_the_first_result_of_an_attempt_wins, f36_a_result_after_the_final_one_is_already_completed,
@@ -747,6 +750,9 @@ macro_rules! run_conformance {
             f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
             f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
             f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_queue_of_each_branch,
+            f401_a_reselection_moves_the_count_of_its_invocation_to_the_queue_it_lands_in,
+            f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the_next_attempt,
+            f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties_the_queues_of_its_other_branches,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
             f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
             f24_an_expired_dedup_record_is_treated_absent,

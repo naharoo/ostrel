@@ -533,6 +533,10 @@ pub async fn f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_qu
         "the branch a responder claimed is out of its queue and the other still waits"
     );
     assert_eq!(claimed.calls_in_flight, in_flight(&[(&alerts, 1)]));
+    assert_eq!(
+        claimed.free_credits, started.free_credits,
+        "a claim leaves the credits a registration last advertised as they were"
+    );
 
     let branch = |name: &str| ostrel_proto::identifiers::AttemptRef {
         call_id: call.call_id,
@@ -561,5 +565,172 @@ pub async fn f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_qu
         "the last branch to end ends the call"
     );
     assert_eq!(ended.queue_depth, BTreeMap::new());
+    Ok(())
+}
+
+pub async fn f401_a_reselection_moves_the_count_of_its_invocation_to_the_queue_it_lands_in<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let create = create();
+    let (call, _registrations) =
+        super::reselection::queued_for(backend, "alpha", &["alpha", "beta"]).await?;
+    assert_eq!(
+        counts(backend).await?.queue_depth,
+        queued(&[(&create, queue_of("alpha"), 1)]),
+        "the invocation waits in the group it was dispatched to"
+    );
+
+    fixture.clock().set(super::reselection::first_expiry())?;
+    backend
+        .resolve(super::reselection::reselect(
+            super::reselection::first_attempt(call.call_id),
+            "beta",
+            later(super::reselection::first_expiry(), Duration::from_secs(10)),
+        ))
+        .await?;
+    let reselected = counts(backend).await?;
+    assert_eq!(
+        reselected.queue_depth,
+        queued(&[(&create, queue_of("beta"), 1)]),
+        "the whole invocation moved: the queue it left is empty and the one it reached counts it"
+    );
+    assert_eq!(
+        reselected.calls_in_flight,
+        in_flight(&[(&create, 1)]),
+        "a reselection ends nothing"
+    );
+    Ok(())
+}
+
+pub async fn f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the_next_attempt<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let (create, place) = (create(), place());
+
+    let retried = run(&fixture, new_call(&create, conformance_start())).await?;
+    let redelivered = run(&fixture, new_call(&place, conformance_start())).await?;
+    fixture.clock().advance(ATTEMPT_LEASE_TTL)?;
+    let due = later(conformance_start(), ATTEMPT_LEASE_TTL + Duration::from_secs(1));
+    backend
+        .resolve(lost(&retried.attempt(), Next::RetryAt(due)))
+        .await?;
+    let after_retry = counts(backend).await?;
+    assert_eq!(
+        after_retry.calls_in_flight,
+        in_flight(&[(&create, 1), (&place, 1)]),
+        "a call waiting for its retry is in flight"
+    );
+    assert_eq!(
+        after_retry.queue_depth,
+        BTreeMap::new(),
+        "and holds no invocation until its retry is dispatched"
+    );
+
+    backend
+        .resolve(lost(
+            &redelivered.attempt(),
+            super::samples::redelivery_until(later(due, Duration::from_secs(10))),
+        ))
+        .await?;
+    assert_eq!(
+        counts(backend).await?.queue_depth,
+        queued(&[(&place, queue_of(GROUP), 1)]),
+        "a redelivery queues the next attempt at once, in the same group"
+    );
+
+    fixture.clock().set(due)?;
+    let dispatched = backend
+        .dispatch(
+            &retried.call_id(),
+            super::retrying::dispatch_attempt(2, retried.call.deadline),
+        )
+        .await?;
+    assert!(
+        matches!(dispatched, Transition::Applied(_)),
+        "the retry dispatches its second attempt once it is due: {dispatched:?}"
+    );
+    let queued_again = counts(backend).await?;
+    assert_eq!(
+        queued_again.queue_depth,
+        queued(&[(&create, queue_of(GROUP), 1), (&place, queue_of(GROUP), 1)]),
+        "the retry's attempt joins the queue when it is dispatched"
+    );
+    assert_eq!(
+        queued_again.calls_in_flight,
+        in_flight(&[(&create, 1), (&place, 1)]),
+        "neither the retry nor the redelivery changed the calls in flight"
+    );
+    Ok(())
+}
+
+pub async fn f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties_the_queues_of_its_other_branches<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let alerts = super::broadcast::alerts();
+    let call = super::broadcast::broadcast_call(conformance_start());
+    let blue = registration(
+        &session("blue-session"),
+        node("1.0.0").node_id,
+        &group("blue"),
+        std::slice::from_ref(&alerts),
+    );
+    let green = registration(
+        &session("green-session"),
+        node("1.0.0").node_id,
+        &group("green"),
+        std::slice::from_ref(&alerts),
+    );
+    backend.register(blue.clone()).await?;
+    backend.register(green).await?;
+    backend.admit(call.clone()).await?;
+    backend
+        .dispatch(
+            &call.call_id,
+            broadcast_to(&["blue", "green"], Some(CollectRule::FirstOk), call.deadline),
+        )
+        .await?;
+    backend
+        .claim_invocations(claim_request(&blue, "blue-claim", 1))
+        .await?;
+    assert_eq!(
+        counts(backend).await?.queue_depth,
+        queued(&[(&alerts, queue_of("green"), 1)]),
+        "one branch runs and the other waits"
+    );
+
+    backend
+        .complete(
+            &ostrel_proto::identifiers::AttemptRef {
+                call_id: call.call_id,
+                branch: ostrel_proto::identifiers::Branch::Group(group("blue")),
+                attempt: super::retrying::number(1),
+            },
+            ok_result("done"),
+            Next::Final,
+        )
+        .await?;
+    let ended = counts(backend).await?;
+    assert_eq!(
+        ended.calls_in_flight,
+        BTreeMap::new(),
+        "the first OK satisfies the Collect Policy and ends the call with a branch undecided"
+    );
+    assert_eq!(
+        ended.queue_depth,
+        BTreeMap::new(),
+        "the branch nobody claimed is taken out of its queue"
+    );
     Ok(())
 }
