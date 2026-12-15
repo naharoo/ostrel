@@ -1288,3 +1288,31 @@ async fn the_lease_is_given_up_while_the_flush_waits_for_a_collector_that_never_
         "the lease was found missing at {left_at:?}, after the flush had run for its slice"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn the_warning_about_the_spans_a_flush_lost_gives_their_number() {
+    let (logs, _logger) = logging();
+    let exporter = Kept {
+        silent: true,
+        ..Kept::default()
+    };
+    let node = Node::new().await.exporting_through(exporter);
+    for name in ["one", "two", "three"] {
+        node.spans.sink().finished(sampled(name));
+    }
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::FlushedSpans { timed_out: true })
+    );
+    let lines = logs.lines();
+    let said: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("were not exported before its flush ended"))
+        .collect();
+    assert_eq!(said.len(), 1, "{lines:?}");
+    assert!(said[0].contains("lost=3"), "{}", said[0]);
+}

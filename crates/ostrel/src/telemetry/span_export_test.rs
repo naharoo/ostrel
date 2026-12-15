@@ -341,6 +341,7 @@ struct Scripted {
     release: Option<Arc<Semaphore>>,
     hangs_first: bool,
     fails_first: bool,
+    panics: bool,
 }
 
 impl Scripted {
@@ -363,6 +364,7 @@ impl SpanExporter for Scripted {
     async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
         let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
         self.entered.notify_one();
+        assert!(!self.panics, "the exporter panics");
         if self.hangs_first && attempt == 0 {
             std::future::pending::<()>().await;
         }
@@ -552,4 +554,191 @@ async fn a_span_that_ends_after_the_flush_is_dropped_and_counted() {
     sink.finished(finished("late", 0x01));
     assert_eq!(export.dropped(), 1);
     assert_eq!(exporter.batches(), Vec::<Vec<String>>::new());
+}
+
+/// A burst of `count` drops at a time when the queue holds two and the exporter is held, which a test then lets
+/// go so that the export task is idle.
+async fn dropping(export: &SpanExport, exporter: &Scripted, count: usize) {
+    let sink = export.sink();
+    sink.finished(finished("in flight", 0x01));
+    exporter.entered.notified().await;
+    sink.finished(finished("queued one", 0x01));
+    sink.finished(finished("queued two", 0x01));
+    for _ in 0..count {
+        sink.finished(finished("dropped", 0x01));
+    }
+    exporter.release.as_ref().unwrap().add_permits(8);
+}
+
+fn lines_with(logs: &crate::test_support::Logs, text: &str) -> Vec<String> {
+    logs.text()
+        .lines()
+        .filter(|line| line.contains(text))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_drops_and_then_silence_is_reported_in_one_line_with_the_whole_count_and_the_total()
+ {
+    let (logs, _logger) = crate::test_support::logging();
+    let exporter = Scripted::held();
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(2),
+    );
+
+    dropping(&export, &exporter, 4).await;
+    tokio::time::sleep(WARNING_INTERVAL + Duration::from_secs(1)).await;
+
+    let lines = lines_with(&logs, "spans were dropped");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("dropped=4"), "{}", lines[0]);
+    assert!(lines[0].contains("total=4"), "{}", lines[0]);
+    assert_eq!(export.dropped(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_line_carries_the_drops_since_the_last_one_and_the_total_and_a_quiet_interval_says_nothing()
+ {
+    let (logs, _logger) = crate::test_support::logging();
+    let exporter = Scripted::held();
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(2),
+    );
+    let after_an_interval = WARNING_INTERVAL + Duration::from_secs(1);
+
+    dropping(&export, &exporter, 3).await;
+    tokio::time::sleep(after_an_interval).await;
+    let sink = export.sink();
+    sink.lost();
+    sink.lost();
+    tokio::time::sleep(after_an_interval).await;
+    tokio::time::sleep(after_an_interval).await;
+
+    let lines = lines_with(&logs, "spans were dropped");
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(
+        lines[0].contains("dropped=3") && lines[0].contains("total=3"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("dropped=2") && lines[1].contains("total=5"),
+        "{}",
+        lines[1]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_drops_a_flush_leaves_unreported_are_reported_by_it() {
+    let (logs, _logger) = crate::test_support::logging();
+    let exporter = Scripted::held();
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(2),
+    );
+
+    dropping(&export, &exporter, 2).await;
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+
+    let lines = lines_with(&logs, "spans were dropped");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("dropped=2") && lines[0].contains("total=2"),
+        "{}",
+        lines[0]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_collector_that_refuses_or_does_not_answer_is_said_in_one_line_each() {
+    let (logs, _logger) = crate::test_support::logging();
+    let refusing = Scripted {
+        fails_first: true,
+        ..Scripted::default()
+    };
+    let export = SpanExport::start(
+        refusing.clone(),
+        &Resource::builder_empty().build(),
+        limits(8),
+    );
+    export.sink().finished(finished("refused", 0x01));
+    refusing.entered.notified().await;
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+    let lines = lines_with(&logs, "the collector refused a batch of spans");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("refused"), "{}", lines[0]);
+
+    let hanging = Scripted {
+        hangs_first: true,
+        ..Scripted::default()
+    };
+    let export = SpanExport::start(
+        hanging.clone(),
+        &Resource::builder_empty().build(),
+        limits(8),
+    );
+    export.sink().finished(finished("unanswered", 0x01));
+    hanging.entered.notified().await;
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+    assert_eq!(
+        lines_with(
+            &logs,
+            "the collector did not answer a batch of spans in time"
+        )
+        .len(),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_export_task_that_died_is_its_own_flush_outcome_and_is_said_once_as_an_error() {
+    let (logs, _logger) = crate::test_support::logging();
+    let exporter = Scripted {
+        panics: true,
+        ..Scripted::default()
+    };
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(8),
+    );
+    let sink = export.sink();
+    sink.finished(finished("kills the task", 0x01));
+    exporter.entered.notified().await;
+    sink.finished(finished("after the death", 0x01));
+    sink.finished(finished("and another", 0x01));
+
+    assert_eq!(export.flush(SLICE).await, Flushed::Stopped);
+
+    let lines = lines_with(&logs, "the export task of this node stopped");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("ERROR"), "{}", lines[0]);
+    assert_eq!(export.dropped(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_spans_not_yet_exported_are_the_queued_and_the_batch_in_flight() {
+    let exporter = Scripted::held();
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(4),
+    );
+    let sink = export.sink();
+    assert_eq!(export.unexported(), 0);
+    sink.finished(finished("in flight", 0x01));
+    exporter.entered.notified().await;
+    sink.finished(finished("queued", 0x01));
+    sink.finished(finished("also queued", 0x01));
+    assert_eq!(export.unexported(), 3);
+
+    exporter.release.as_ref().unwrap().add_permits(8);
+    assert_eq!(export.flush(SLICE).await, Flushed::Done);
+    assert_eq!(export.unexported(), 0);
 }
