@@ -161,6 +161,7 @@ async fn bulk(
     all: bool,
 ) -> Result<(Value, bool), CtlError> {
     let mut total = 0_u64;
+    let mut idle = false;
     loop {
         let answered = api.call(Method::Post, path, &[], Some(body)).await?;
         let cancelled = answered.get("cancelled").and_then(Value::as_u64);
@@ -181,9 +182,10 @@ async fn bulk(
                 false,
             ));
         }
-        if cancelled == 0 {
+        if cancelled == 0 && idle {
             return Err(CtlError::NoProgress);
         }
+        idle = cancelled == 0;
     }
 }
 

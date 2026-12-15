@@ -879,7 +879,8 @@ more       false
 }
 
 #[tokio::test]
-async fn cancel_bulk_with_all_asks_again_after_one_request_that_cancelled_none_and_says_more_remain() {
+async fn cancel_bulk_with_all_asks_again_after_one_request_that_cancelled_none_and_says_more_remain()
+ {
     let control = ScriptedControl::start(vec![
         Answer::json(200, "{\"cancelled\":0,\"more\":true}"),
         Answer::json(200, "{\"cancelled\":9,\"more\":false}"),

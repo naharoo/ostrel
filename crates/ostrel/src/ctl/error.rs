@@ -36,7 +36,7 @@ pub(crate) enum CtlError {
     #[error("cancel-bulk needs at least one filter: --op, --client-id, --tenant or --state")]
     NoFilter,
     #[error(
-        "the control plane cancelled no call and says more remain: stopping instead of asking again"
+        "two requests running cancelled no call and the control plane says more remain: stopping instead of asking again"
     )]
     NoProgress,
     #[error("the control plane answered {status}: {}", terminal::safe(body))]
