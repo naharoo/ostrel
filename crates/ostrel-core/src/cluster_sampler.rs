@@ -13,36 +13,18 @@ use crate::metrics::Metrics;
 use crate::node_clock::wait_on;
 
 /// How often the node that holds the sampler lease reads the counts, and how often the others ask for it.
-pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+pub(crate) const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How long a lease the sampler takes or renews lasts: three intervals, so a holder survives two it could not
 /// deliver and a standby takes over within this after a holder died without giving the lease up.
-pub const SAMPLER_LEASE_TTL: Duration = Duration::from_secs(15);
-
-/// Where the four sampled gauges are shown or taken away.
-pub trait ClusterGauges: Send + Sync {
-    /// Shows exactly these counts.
-    fn show(&self, counts: &ClusterCounts);
-    /// Shows none of the four gauges.
-    fn hide(&self);
-}
-
-impl ClusterGauges for Metrics {
-    fn show(&self, counts: &ClusterCounts) {
-        self.show_cluster_counts(counts);
-    }
-
-    fn hide(&self) {
-        self.hide_cluster_counts();
-    }
-}
+pub(crate) const SAMPLER_LEASE_TTL: Duration = Duration::from_secs(15);
 
 /// The sampler of one node.
 pub struct ClusterSampler<'a> {
     backend: &'a dyn Backend,
     clock: &'a dyn Clock,
     node: NodeId,
-    gauges: &'a dyn ClusterGauges,
+    metrics: &'a Metrics,
 }
 
 impl<'a> ClusterSampler<'a> {
@@ -51,13 +33,13 @@ impl<'a> ClusterSampler<'a> {
         backend: &'a dyn Backend,
         clock: &'a dyn Clock,
         node: NodeId,
-        gauges: &'a dyn ClusterGauges,
+        metrics: &'a Metrics,
     ) -> Self {
         Self {
             backend,
             clock,
             node,
-            gauges,
+            metrics,
         }
     }
 
@@ -72,9 +54,9 @@ impl<'a> ClusterSampler<'a> {
             .await
         {
             Ok(SamplerLease::Held) => self.read().await,
-            Ok(SamplerLease::HeldBy(_)) => self.gauges.hide(),
+            Ok(SamplerLease::HeldBy(_)) => self.metrics.hide_cluster_counts(),
             Err(error) => {
-                self.gauges.hide();
+                self.metrics.hide_cluster_counts();
                 tracing::warn!(%error, node_id = %self.node, "the sampler lease could not be asked for");
             }
         }
@@ -84,7 +66,7 @@ impl<'a> ClusterSampler<'a> {
     /// whose path to the Backend works can take it, and shows nothing meanwhile.
     async fn read(&self) {
         match self.backend.cluster_counts().await {
-            Ok(counts) => self.gauges.show(&counts),
+            Ok(counts) => self.metrics.show_cluster_counts(&counts),
             Err(error) => {
                 tracing::warn!(%error, node_id = %self.node, "the counts of the cluster could not be read");
                 self.give_up().await;
@@ -93,7 +75,7 @@ impl<'a> ClusterSampler<'a> {
     }
 
     async fn give_up(&self) {
-        self.gauges.hide();
+        self.metrics.hide_cluster_counts();
         if let Err(error) = self.backend.release_sampler(&self.node).await {
             tracing::warn!(%error, node_id = %self.node, "the sampler lease could not be given up; it ends with its ttl");
         }
