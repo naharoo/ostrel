@@ -1,6 +1,6 @@
 # 0494. The memory adapter counts by a walk and Redis by a counter and two indexes, never a scan of every call
 
-- Status: Accepted
+- Status: Accepted. Amended by [0499](0499-the-calls-in-flight-are-an-index-the-reads-reconcile-so-a-drift-of-the-count-lasts-one-round.md)
 - Date: 2026-12-15
 
 ## Context
