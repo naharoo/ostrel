@@ -129,6 +129,27 @@ impl UserAttribute {
         &self.value
     }
 
+    /// The attribute `name` of `user`, cut, if `listed` names it and the user has it.
+    fn listed(name: &str, user: &Attributes, listed: &[String]) -> Option<Self> {
+        if !listed.iter().any(|listed| listed == name) {
+            return None;
+        }
+        let value = match user.get(name)? {
+            AttributeValue::String(text) => UserValue::Text(cut_text(text)),
+            AttributeValue::StringList(texts) => UserValue::Texts(cut_list(
+                texts.iter(),
+                |text| cut_text(text),
+                || CUT_MARK.to_owned(),
+            )),
+            AttributeValue::Bool(flag) => UserValue::Bool(*flag),
+            AttributeValue::Int(number) => UserValue::Int(*number),
+        };
+        Some(Self {
+            name: name.to_owned(),
+            value,
+        })
+    }
+
     /// The attribute as the record of a call keeps it, already cut.
     fn stored(&self) -> TraceUserAttribute {
         let value = match &self.value {
@@ -168,10 +189,8 @@ pub(crate) fn stored_user_attributes(
 ) -> Option<TraceUserAttributes> {
     let entries: Vec<TraceUserAttribute> = listed
         .iter()
-        .filter_map(|name| match SpanAttribute::user(name, user, listed)? {
-            SpanAttribute::User(attribute) => Some(attribute.stored()),
-            _ => None,
-        })
+        .filter_map(|name| UserAttribute::listed(name, user, listed))
+        .map(|attribute| attribute.stored())
         .collect();
     (!entries.is_empty()).then_some(TraceUserAttributes { entries })
 }
@@ -226,23 +245,7 @@ impl SpanAttribute {
     /// The attribute `ostrel.user.<name>` of `user`, if the node lists the name and the user has it. The config
     /// refuses a listed name that is never shown, so no list holds one.
     pub fn user(name: &str, user: &Attributes, listed: &[String]) -> Option<Self> {
-        if !listed.iter().any(|listed| listed == name) {
-            return None;
-        }
-        let value = match user.get(name)? {
-            AttributeValue::String(text) => UserValue::Text(cut_text(text)),
-            AttributeValue::StringList(texts) => UserValue::Texts(cut_list(
-                texts.iter(),
-                |text| cut_text(text),
-                || CUT_MARK.to_owned(),
-            )),
-            AttributeValue::Bool(flag) => UserValue::Bool(*flag),
-            AttributeValue::Int(number) => UserValue::Int(*number),
-        };
-        Some(Self::User(UserAttribute {
-            name: name.to_owned(),
-            value,
-        }))
+        UserAttribute::listed(name, user, listed).map(Self::User)
     }
 }
 

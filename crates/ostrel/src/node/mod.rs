@@ -52,7 +52,7 @@ use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
 use ostrel_core::sdk_support::SupportWindow;
-use ostrel_core::spans::{AdmitSpans, SpanDetail, SpanSink};
+use ostrel_core::spans::{AdmitSpans, SpanSink};
 use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;

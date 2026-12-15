@@ -117,13 +117,13 @@ fn unicast_branch() -> BranchRecord {
             DispatchedAttempt {
                 attempt: attempt_number(1),
                 span_id: span(0xa1),
-                queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+                queued_at: Ts::UNIX_EPOCH,
                 unclaimed_end: None,
             },
             DispatchedAttempt {
                 attempt: attempt_number(2),
                 span_id: span(0xa2),
-                queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+                queued_at: Ts::UNIX_EPOCH,
                 unclaimed_end: None,
             },
         ],

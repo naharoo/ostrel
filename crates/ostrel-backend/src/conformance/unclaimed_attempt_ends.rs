@@ -297,7 +297,7 @@ async fn a_cancel_that_stops_a_live_attempt_ends_the_retry_queued_behind_it<F: B
         "the retry queued behind the attempt that is stopping"
     );
     assert_eq!(
-        dispatched.first().map(|first| first.2.clone()),
+        dispatched.first().map(|first| first.2),
         Some(None),
         "the claimed attempt that is stopping"
     );

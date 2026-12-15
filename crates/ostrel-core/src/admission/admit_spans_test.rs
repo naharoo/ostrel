@@ -8,7 +8,9 @@ use ostrel_proto::ostrel::internal::v1::{
     TraceUserAttribute, TraceUserAttributes, trace_user_attribute,
 };
 
-use super::mod_test::{fixture, pipeline, script_admission, shared_request, start, user_fixture};
+use super::mod_test::{
+    Fixture, fixture, pipeline, script_admission, shared_request, start, user_fixture,
+};
 use super::*;
 use crate::span_id_draw::SpanIdDraw;
 use crate::spans::{
@@ -394,7 +396,7 @@ fn listing(names: &[&str]) -> SpanDetail {
     }
 }
 
-fn stored_user_attributes(fixture: &super::mod_test::Fixture) -> Option<TraceUserAttributes> {
+fn stored_user_attributes(fixture: &Fixture) -> Option<TraceUserAttributes> {
     fixture
         .backend
         .admitted()

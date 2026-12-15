@@ -6405,7 +6405,7 @@ async fn the_fake_gives_the_attempt_the_span_id_its_dispatch_carried_in_the_clai
         vec![ostrel_backend::types::DispatchedAttempt {
             attempt: AttemptNumber::FIRST,
             span_id: span(7),
-            queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+            queued_at: Ts::UNIX_EPOCH,
             unclaimed_end: None,
         }]
     );
@@ -6463,7 +6463,7 @@ async fn the_fake_gives_each_branch_of_a_broadcast_the_span_id_its_own_dispatch_
             vec![ostrel_backend::types::DispatchedAttempt {
                 attempt: AttemptNumber::FIRST,
                 span_id: span(2),
-                queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+                queued_at: Ts::UNIX_EPOCH,
                 unclaimed_end: None,
             }],
             span(2)
@@ -6538,13 +6538,13 @@ async fn the_fake_gives_a_redelivered_attempt_the_span_id_of_its_redelivery_and_
             ostrel_backend::types::DispatchedAttempt {
                 attempt: AttemptNumber::FIRST,
                 span_id: span(7),
-                queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+                queued_at: Ts::UNIX_EPOCH,
                 unclaimed_end: None,
             },
             ostrel_backend::types::DispatchedAttempt {
                 attempt: AttemptNumber::try_from(2).unwrap(),
                 span_id: span(8),
-                queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+                queued_at: Ts::UNIX_EPOCH,
                 unclaimed_end: None,
             },
         ]

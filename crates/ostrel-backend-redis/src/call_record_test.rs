@@ -1237,7 +1237,7 @@ fn reads_the_span_id_when_queued_and_how_it_ended_unclaimed_of_each_attempt_a_di
     .unwrap()
     .unwrap();
 
-    let ts = |micros: i64| ostrel_proto::identifiers::Ts::try_from(micros).unwrap();
+    let ts = |micros: i64| Ts::try_from(micros).unwrap();
     assert_eq!(
         record.branches[0].dispatched,
         vec![
@@ -1251,12 +1251,11 @@ fn reads_the_span_id_when_queued_and_how_it_ended_unclaimed_of_each_attempt_a_di
                 attempt: AttemptNumber::try_from(2).unwrap(),
                 span_id: "0000000000000001".parse().unwrap(),
                 queued_at: ts(3_000),
-                unclaimed_end: Some(ostrel_backend::types::UnclaimedEnd {
+                unclaimed_end: Some(UnclaimedEnd {
                     at: ts(4_000),
-                    outcome: ostrel_proto::ostrel::gateway::v1::Outcome {
-                        code: ostrel_proto::ostrel::gateway::v1::OutcomeCode::DeadlineExceeded
-                            .into(),
-                        executed: ostrel_proto::ostrel::gateway::v1::Executed::No.into(),
+                    outcome: Outcome {
+                        code: OutcomeCode::DeadlineExceeded.into(),
+                        executed: Executed::No.into(),
                         ..Default::default()
                     },
                 }),
