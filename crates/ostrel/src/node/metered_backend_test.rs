@@ -1588,6 +1588,83 @@ async fn a_broadcast_has_an_attempt_span_per_branch_under_the_one_call_span_that
 }
 
 #[tokio::test]
+async fn a_result_that_wins_describes_the_live_attempt_it_superseded_with_its_own_span() {
+    let world = world().await;
+    let registration = registration(&world);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let mut call = new_call(world.backend_time());
+    call.record
+        .policy
+        .as_mut()
+        .expect("a policy snapshot")
+        .attempt_timeout_ms = Some(10_000);
+    let call_id = call.call_id;
+    world
+        .metered
+        .admit(call)
+        .await
+        .expect("the call is admitted");
+    dispatched_to(&world, &call_id, &group(), AttemptNumber::FIRST, 0x11).await;
+    let first = claimed_next(&world, &registration, "claim-1").await;
+    world.advance(Duration::from_secs(10));
+    world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptTimedOut,
+            target: ResolveTarget::Attempt(first.clone()),
+            next: Next::StopAndRetryAt(later(world.backend_time(), Duration::from_secs(2))),
+        })
+        .await
+        .expect("the attempt timeout is answered");
+    assert_eq!(
+        world.described().await,
+        Vec::new(),
+        "the attempt only stops"
+    );
+    world.advance(Duration::from_secs(2));
+    dispatched_to(
+        &world,
+        &call_id,
+        &group(),
+        AttemptNumber::try_from(2).expect("a second attempt"),
+        0x12,
+    )
+    .await;
+    claimed_next(&world, &registration, "claim-2").await;
+
+    world
+        .metered
+        .complete(&first, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let described = world.described().await;
+
+    assert_eq!(
+        described
+            .iter()
+            .map(|span| (span.span_id, outcome_of(span)))
+            .collect::<Vec<_>>(),
+        vec![
+            (span_of(0x11), Some(OutcomeCode::Ok)),
+            (span_of(0x12), Some(OutcomeCode::Cancelled)),
+            (call_span(), Some(OutcomeCode::Ok)),
+        ]
+    );
+    assert_eq!(
+        (
+            world.total("ostrel_attempts_total", &[("outcome", "OK")]),
+            world.total("ostrel_attempts_total", &[("outcome", "CANCELLED")])
+        ),
+        (Some(1.0), Some(1.0)),
+        "the superseded attempt is counted like the one that won"
+    );
+}
+
+#[tokio::test]
 async fn a_retry_is_a_sibling_attempt_span_with_its_own_stored_span_id_under_the_one_call_span() {
     let world = world().await;
     let registration = registration(&world);

@@ -147,7 +147,7 @@ pub(super) fn broadcast_to(
 }
 
 /// A branch retried in its own group.
-fn retry_branch(name: &str, attempt: u32, queue_expires_at: Ts) -> DispatchSpec {
+pub(super) fn retry_branch(name: &str, attempt: u32, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
             span_id: attempt_span_id(),
