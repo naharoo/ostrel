@@ -129,6 +129,15 @@ impl Proxy {
             .unwrap_or_else(PoisonError::into_inner) = backends;
     }
 
+    /// The backends new connections go to now.
+    pub fn backends(&self) -> Vec<SocketAddr> {
+        self.state
+            .backends
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Closes every connection that is open, as a network that drops them does.
     pub fn cut_connections(&self) {
         self.state.cut.send_modify(|generation| *generation += 1);

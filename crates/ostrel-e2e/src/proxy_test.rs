@@ -122,6 +122,26 @@ async fn pointing_the_relay_elsewhere_moves_only_the_connections_made_afterwards
 }
 
 #[tokio::test]
+async fn the_relay_names_the_backends_it_goes_to_and_a_relay_with_none_closes_what_it_accepts() {
+    let backend = named_backend("a").await;
+    let proxy = Proxy::start(vec![backend]).await.expect("the proxy starts");
+    assert_eq!(proxy.backends(), vec![backend]);
+
+    proxy.point_at(Vec::new());
+    assert_eq!(proxy.backends(), Vec::<SocketAddr>::new());
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut buffer = [0_u8; 8];
+    let read = bounded("the close", GRACE, stream.read(&mut buffer))
+        .await
+        .expect("the relay closes the connection");
+    assert_eq!(read.expect("a clean close"), 0);
+
+    proxy.point_at(vec![backend]);
+    let mut again = TcpStream::connect(proxy.address()).await.expect("accepted");
+    assert_eq!(exchange(&mut again, "x").await, "a:x");
+}
+
+#[tokio::test]
 async fn cutting_closes_the_connections_that_are_open() {
     let proxy = Proxy::start(vec![named_backend("a").await])
         .await
