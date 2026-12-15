@@ -2440,6 +2440,8 @@ dependencies = [
  "futures-core",
  "h2",
  "http",
+ "opentelemetry",
+ "opentelemetry_sdk",
  "ostrel-proto",
  "ostrel-testkit",
  "proptest",

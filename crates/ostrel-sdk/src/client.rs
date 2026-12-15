@@ -22,6 +22,7 @@ use crate::handle::{BroadcastHandle, CallHandle, Collected, decided};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
+use crate::propagation::CallSpan;
 use crate::responder::handlers::IntoHandlers;
 use crate::responder::serve::Serve;
 use crate::rpc_code::RpcCode;
@@ -221,7 +222,8 @@ impl Client {
     /// stream `REFUSED_STREAM`) is sent once more on a connection of its own whatever the call is, and that sending
     /// counts toward none of the `SUBMISSIONS`, and a token the gateway refused is renewed once in a submission: a submission is sent at most three times, a keyed call at most three times `SUBMISSIONS`.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
-        self.start_following(call, Following::Result).await
+        let span = CallSpan::begin(call.op());
+        Box::pin(self.start_following(call.traced(span.trace()), Following::Result)).await
     }
 
     async fn start_following(
@@ -375,7 +377,11 @@ impl Client {
         call: Call,
         observe: impl FnMut(ProgressReport),
     ) -> Completion {
-        match self.start(call).await {
+        let span = CallSpan::begin(call.op());
+        let started = self
+            .start_following(call.traced(span.trace()), Following::Result)
+            .await;
+        match started {
             Ok(Attachment::Running(handle)) => handle.result_reporting(observe).await,
             Ok(Attachment::Ended(completion)) => completion,
             Err(failure) => Completion::Failed(failure),
@@ -386,7 +392,11 @@ impl Client {
     /// the handle that yields each branch as it ends. A Broadcast the node refuses before accepting it
     /// fails with the outcome it ended with.
     pub async fn start_broadcast(&self, call: Call) -> Result<BroadcastHandle, Failure> {
-        Self::broadcast_of(self.start_following(call, Following::Branches).await?)
+        let span = CallSpan::begin(call.op());
+        Self::broadcast_of(
+            self.start_following(call.traced(span.trace()), Following::Branches)
+                .await?,
+        )
     }
 
     /// Joins the Broadcast another stream or another process started, as [`Client::start_broadcast`] does
@@ -415,7 +425,8 @@ impl Client {
     /// Opens a streaming call and waits for Ostrel to accept it, or answers how it ended before that. A
     /// streaming call is sent once: it is never submitted again and never re-attached.
     pub(crate) async fn open_streaming(&self, call: Call) -> Result<Opened, Failure> {
-        let header = call.header();
+        let span = CallSpan::begin(call.op());
+        let header = call.traced(span.trace()).header();
         let first_item = header
             .payload
             .as_ref()

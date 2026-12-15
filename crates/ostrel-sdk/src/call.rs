@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ostrel_proto::canonical_descriptor_set::ContentHash;
 use ostrel_proto::identifiers::{GroupName, OpId};
-use ostrel_proto::ostrel::gateway::v1::CallHeader;
+use ostrel_proto::ostrel::gateway::v1::{CallHeader, TraceContext};
 use ostrel_proto::reserved_metadata::is_reserved;
 use uuid::{Builder, Uuid};
 
@@ -27,6 +27,7 @@ pub struct Call {
     keyed_by_request: bool,
     deduplicates_on_header_key: bool,
     client_request_id: ClientRequestId,
+    trace: Option<TraceContext>,
 }
 
 impl Call {
@@ -45,6 +46,7 @@ impl Call {
             keyed_by_request: false,
             deduplicates_on_header_key: false,
             client_request_id: ClientRequestId::generate(),
+            trace: None,
         }
     }
 
@@ -188,6 +190,13 @@ impl Call {
         self
     }
 
+    /// The call carries `trace` in its header, as the context of the span it runs under.
+    #[must_use]
+    pub(crate) fn traced(mut self, trace: Option<TraceContext>) -> Self {
+        self.trace = trace;
+        self
+    }
+
     /// The header that opens the call's `Invoke` stream. Every option the caller left alone is left empty,
     /// which asks for the op policy's own value.
     pub(crate) fn header(self) -> CallHeader {
@@ -207,7 +216,7 @@ impl Call {
                 .into_iter()
                 .map(|(name, value)| (name.0, value))
                 .collect(),
-            trace: None,
+            trace: self.trace,
             initial_credits: 0,
             descriptor_hash: self.descriptor_hash.map_or_default(|hash| hash.to_string()),
             client_request_id: self.client_request_id.to_string(),

@@ -5,6 +5,7 @@
 //! node keeps its lease alive through the heartbeats that list it, and an attempt whose result nobody accepted
 //! is delivered again.
 
+use opentelemetry::trace::FutureExt as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +14,7 @@ use ostrel_proto::identifiers::AttemptRef;
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, Id, JoinSet};
 
+use crate::propagation::handling;
 use crate::responder::ctx::{Cancelled, Ctx, Progress, ProgressSlot};
 use crate::responder::frames::Invoked;
 use crate::responder::handlers::{Handled, Handler, HandlerFuture, Start};
@@ -179,11 +181,12 @@ impl Attempts {
     ) -> Result<(), AttemptsError> {
         let Invoked {
             reg_id: _,
-            op: _,
+            op,
             payload,
             details,
             time_left,
             stream,
+            trace,
         } = invoked;
         let attempt = details.attempt.clone();
         if self.running.contains_key(&attempt) {
@@ -217,8 +220,9 @@ impl Attempts {
             }
         };
         let ctx = Ctx::of(details, entry.stop.subscribe(), Arc::clone(&entry.progress));
+        let handling = handling(&op, trace.as_ref());
         let task = self.tasks.spawn(run_until_deadline(
-            handler.call(ctx, start),
+            Box::pin(handler.call(ctx, start).with_context(handling)),
             Arc::clone(&entry.stop),
             time_left,
             self.time.clone(),

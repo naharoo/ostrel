@@ -797,6 +797,7 @@ pub(crate) fn invoked(call: &str, number: u32) -> Invoked {
         },
         time_left: Some(Duration::from_secs(DEADLINE - NOW)),
         stream: None,
+        trace: None,
     }
 }
 
