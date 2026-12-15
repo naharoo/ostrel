@@ -14,6 +14,7 @@ mod cel_expression;
 mod cidr;
 mod duration;
 mod host_port;
+mod inert;
 mod key_prefix;
 mod load;
 mod never_logged;
