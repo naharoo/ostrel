@@ -67,6 +67,10 @@ impl<'a> OperatorCancels<'a> {
             .await
     }
 
+    pub async fn trace_id_of(&self, _call_id: CallId) -> String {
+        String::new()
+    }
+
     /// Cancels every call the filter matches that was admitted before the bulk began, page by page, and counts
     /// the ones this bulk cancelled. A filter that names no state matches the calls still in progress. The first
     /// Backend failure stops the bulk, which says how many it had cancelled by then; a call admitted while it

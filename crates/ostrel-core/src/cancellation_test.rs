@@ -25,7 +25,7 @@ use crate::call_authz::CallAuthz;
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings, KEYED_CONTRACT,
+    CALL_TRACE_ID, CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings, KEYED_CONTRACT,
     authz_defaults, backend_clock, caller, calling_client, cel_compiler, config, listener,
     new_call, op, orders_revision, synced_revisions,
 };
@@ -1728,6 +1728,16 @@ impl Audited {
         }
     }
 
+    /// The trace id of every record the queue took, once the queue has drained.
+    async fn trace_ids(&self) -> Vec<String> {
+        self.log.finish(std::future::pending()).await;
+        self.backend
+            .appended_audit()
+            .into_iter()
+            .map(|event| event.trace_id)
+            .collect()
+    }
+
     fn cancelling<'a>(
         &self,
         fixture: &'a CallFixture,
@@ -1945,5 +1955,71 @@ async fn a_cancel_whose_record_the_log_cannot_keep_is_still_answered() {
     assert!(
         matches!(answered, CancelResult::Stopping { call_id, .. } if call_id == fixture.call_id),
         "{answered:?}"
+    );
+}
+
+#[tokio::test]
+async fn every_cancel_a_party_makes_is_audited_in_the_trace_of_the_call() {
+    for role in [CallRole::MadeTheCall, CallRole::Attached] {
+        let fixture = CallFixture::running(CallSettings::default()).await;
+        let (cel, defaults) = (cel_compiler(), authz_defaults());
+        let audit = Audited::new();
+
+        audit
+            .cancelling(&fixture, &cel, &defaults)
+            .cancel_from_stream(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                role,
+                ListenerKind::Grpc,
+            )
+            .await
+            .expect("the cancel is answered");
+
+        assert_eq!(
+            audit.trace_ids().await,
+            vec![CALL_TRACE_ID.to_owned()],
+            "from its stream, {role:?}"
+        );
+    }
+
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let audit = Audited::new();
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_on(
+            &calling_client(),
+            fixture.call_id,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(
+        audit.trace_ids().await,
+        vec![CALL_TRACE_ID.to_owned()],
+        "by call id"
+    );
+
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed(&fixture).await;
+    let audit = Audited::new();
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_by_key(
+            &calling_client(),
+            &op(CREATE),
+            KEY,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(
+        audit.trace_ids().await,
+        vec![CALL_TRACE_ID.to_owned()],
+        "by key"
     );
 }
