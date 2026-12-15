@@ -990,6 +990,74 @@ async fn a_node_names_itself_the_same_in_its_logs_and_in_its_metrics() -> Ok {
     Ok(())
 }
 
+/// A migrated in-memory Backend that already holds the live registration of a responder of `acme.orders.v1.Orders/Create`
+/// in the group `blue`, as a Backend that another node took it to does, and the decoration that gives it to a node.
+async fn backend_holding_a_registration() -> Result<DecorateBackend, Box<dyn Error>> {
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    memory
+        .register(ostrel_backend::types::Registration {
+            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            client_id: "orders-app".to_owned(),
+            session_id: ostrel_backend::types::SessionId::try_from("session-1")?,
+            node_id: ostrel_proto::identifiers::NodeId::generate(),
+            group: "blue".parse()?,
+            ops: vec!["acme.orders.v1.Orders/Create".parse()?],
+            capacity: 4,
+            labels: std::collections::BTreeMap::new(),
+            lease_ttl: std::time::Duration::from_secs(3_600),
+            sdk: None,
+        })
+        .await?;
+    Ok(Box::new(move |_opened| Box::new(memory)))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_holds_the_sampler_lease_exposes_the_cluster_gauges_with_no_node_label_by_the_time_it_is_ready()
+-> Ok {
+    let path = config_file("serving-cluster-gauges", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let captured = Captured::default();
+    let serving = serve_decorated(
+        &cli,
+        &secrets,
+        backend_holding_a_registration().await?,
+        async move {
+            let _asked = stopped.await;
+        },
+    )
+    .with_subscriber(logger_of(&captured));
+    let scraping = async {
+        let ports = Ports::of_the_ready_node(&captured).await?;
+        let metrics = answered(&format!("http://127.0.0.1:{}/metrics", ports.ops)).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(metrics.1)
+    };
+    let (served, scraped) = tokio::join!(Box::pin(serving), scraping);
+    served?;
+    let exposition = scraped?;
+
+    for expected in [
+        "ostrel_registrations{op=\"acme.orders.v1.Orders/Create\",group=\"blue\"} 1",
+        "ostrel_responder_free_credits{op=\"acme.orders.v1.Orders/Create\",group=\"blue\"} 4",
+    ] {
+        assert!(
+            exposition.lines().any(|line| line == expected),
+            "the holder exposes {expected}: {exposition}"
+        );
+    }
+    assert!(
+        exposition
+            .lines()
+            .filter(|line| line.starts_with("ostrel_build_info{"))
+            .all(|line| line.contains("node=\"")),
+        "every other metric keeps its node label"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_metrics_of_a_node_count_the_requests_it_made_of_its_backend() -> Ok {
     let (exposition, _logged) = scraped_and_logged("serving-backend", "").await?;

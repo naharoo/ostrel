@@ -41,6 +41,7 @@ use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::attachments::Attachments;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::Cancellations;
+use ostrel_core::cluster_sampler::ClusterSampler;
 use ostrel_core::dispatch::group_selection::GroupDraw;
 use ostrel_core::dispatch::retry_timers::{RetryTimerQueue, RetryTimers, retry_timers};
 use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
@@ -287,6 +288,9 @@ async fn starting(
     taken.lease(lease);
     lease.renew().await?;
     housekeeping::probe_once(backend, &readiness).await?;
+    ClusterSampler::new(backend, clock.local(), node_id, &*metrics)
+        .sample()
+        .await;
     audit.record(node_started::node_started(
         version::BINARY_VERSION,
         &canonical_config,
@@ -714,7 +718,8 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         &config.housekeeping,
         IntervalJitter::UNIFORM,
     )
-    .measured_by(metrics);
+    .measured_by(Arc::clone(&metrics));
+    let cluster_sampler = ClusterSampler::new(backend, clock.local(), node_id, &*metrics);
     let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
         .backing_off_by(draws.backoff)
         .drawing_span_ids_by(draws.span_ids)
@@ -756,6 +761,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     tokio::join!(
         reaping,
         sweepers.run_until(stop.clone().signal()),
+        cluster_sampler.run_until(stop.clone().signal()),
         lease.hold(stop.clone().signal()),
         stopped(
             housekeeping::follow_contracts(
