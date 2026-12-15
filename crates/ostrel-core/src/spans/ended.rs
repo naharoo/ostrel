@@ -8,8 +8,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostrel_backend::types::{AttemptMove, CallRecord, Made, Moved};
-use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_backend::types::{
+    AttemptMove, CallRecord, DispatchedAttempt, Made, Moved, UnclaimedEnd,
+};
+use ostrel_proto::identifiers::{Branch, CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 
 use super::pending::{InFlight, PendingEnds};
@@ -106,12 +108,18 @@ pub(crate) fn ended_spans(
         flags: parent.flags,
         state: context.tracestate.clone(),
     };
-    let mut spans: Vec<FinishedSpan> = moved
-        .attempts
-        .iter()
-        .filter(|attempt| attempt.ended_it())
-        .filter_map(|attempt| attempt_span(record, attempt, &identity, finished_at, detail))
-        .collect();
+    let mut spans = if moved.call.completed_it() {
+        unclaimed_attempt_spans(call_id, &moved.call.op, record, &identity, detail)
+    } else {
+        Vec::new()
+    };
+    spans.extend(
+        moved
+            .attempts
+            .iter()
+            .filter(|attempt| attempt.ended_it())
+            .filter_map(|attempt| attempt_span(record, attempt, &identity, finished_at, detail)),
+    );
     if moved.call.completed_it()
         && let Some(end) = finished_at
     {
@@ -166,6 +174,59 @@ fn attempt_span(
         links: Vec::new(),
         status: status_of(outcome.code()),
     })
+}
+
+/// The spans of the attempts that left the queue with nobody having claimed them, each from the time its
+/// invocation was queued to the time it ended, in the order they were queued. A move lists only claimed attempts,
+/// so these are described when the call ends. The record keeps no group for them but the one a Broadcast branch is
+/// named for.
+fn unclaimed_attempt_spans(
+    call_id: CallId,
+    op: &OpId,
+    record: &CallRecord,
+    identity: &TraceIdentity,
+    detail: &SpanDetail,
+) -> Vec<FinishedSpan> {
+    let mut unclaimed: Vec<(&Branch, &DispatchedAttempt, &UnclaimedEnd)> = record
+        .branches
+        .iter()
+        .flat_map(|branch| {
+            branch.dispatched.iter().filter_map(move |dispatched| {
+                dispatched
+                    .unclaimed_end
+                    .as_ref()
+                    .map(|end| (&branch.branch, dispatched, end))
+            })
+        })
+        .collect();
+    unclaimed.sort_by_key(|(_, dispatched, _)| (dispatched.queued_at, dispatched.attempt));
+    unclaimed
+        .into_iter()
+        .map(|(branch, dispatched, end)| {
+            let mut attributes = fixed_attributes(op);
+            attributes.push(SpanAttribute::CallId(call_id));
+            attributes.push(SpanAttribute::Attempt(dispatched.attempt.get()));
+            if let Branch::Group(group) = branch {
+                attributes.push(SpanAttribute::Group(group.clone()));
+            }
+            attributes.extend(shared_attributes(record, &end.outcome, detail));
+            FinishedSpan {
+                trace_id: identity.trace_id,
+                span_id: dispatched.span_id,
+                parent_span_id: Some(record.span_id),
+                trace_flags: identity.flags,
+                trace_state: identity.state.clone(),
+                name: span_name("ostrel.attempt", op),
+                kind: SpanKind::Producer,
+                start: dispatched.queued_at,
+                end: end.at,
+                attributes,
+                events: Vec::new(),
+                links: Vec::new(),
+                status: status_of(end.outcome.code()),
+            }
+        })
+        .collect()
 }
 
 struct CallSpanOf<'a> {

@@ -1726,6 +1726,11 @@ async fn an_attempt_that_ended_unclaimed_has_its_span_between_its_queueing_and_i
     world.advance(Duration::from_secs(2));
     let second_number = AttemptNumber::try_from(2).expect("a second attempt");
     dispatched_to(&world, &call_id, &group(), second_number, 0x12).await;
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is renewed");
     let second = claimed_next(&world, &registration, "claim-2").await;
     let claimed_at = world.backend_time();
     world.advance(Duration::from_secs(1));
@@ -1766,13 +1771,18 @@ async fn an_attempt_that_ended_unclaimed_has_its_span_between_its_queueing_and_i
             ),
         ]
     );
-    assert_eq!(group_of(&described[0]), Some("payments".to_owned()));
+    assert_eq!(
+        group_of(&described[0]),
+        None,
+        "a unicast invocation that left its queue names none"
+    );
     assert_eq!(described[0].kind, SpanKind::Producer);
     assert_eq!(described[0].status, ostrel_core::spans::SpanStatus::Error);
 }
 
 #[tokio::test]
-async fn a_cancel_of_a_call_whose_invocation_nobody_claimed_describes_the_attempt_it_ended_with_the_call() {
+async fn a_cancel_of_a_call_whose_invocation_nobody_claimed_describes_the_attempt_it_ended_with_the_call()
+ {
     let world = world().await;
     let registration = registration(&world);
     world
