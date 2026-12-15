@@ -181,26 +181,26 @@ async fn the_parent_a_responder_is_given_is_the_span_id_of_the_attempt_span_the_
         .ok_or("the invocation carries no trace")?
         .traceparent;
     let given_parent = given.split('-').nth(2).ok_or("no parent id")?.to_owned();
+    let given_bytes = given_parent
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| Ok(u8::from_str_radix(std::str::from_utf8(pair)?, 16)?))
+        .collect::<Result<Vec<u8>, Box<dyn std::error::Error>>>()?;
     let exported = until(
         "the node exported the attempt span",
-        LONGEST_CALL,
+        Duration::from_secs(60),
         || async {
             collector
                 .received()
                 .iter()
                 .flat_map(|received| &received.spans)
                 .find(|span| span.name.starts_with("ostrel.attempt"))
-                .map(|span| {
-                    span.span_id
-                        .iter()
-                        .map(|byte| format!("{byte:02x}"))
-                        .collect::<String>()
-                })
+                .map(|span| span.span_id.clone())
         },
     )
     .await?;
 
-    assert_eq!(given_parent, exported, "{given}");
+    assert_eq!(given_bytes, exported, "{given}");
     assert_ne!(
         given_parent, CALLER_SPAN,
         "the caller's own span is not the parent"

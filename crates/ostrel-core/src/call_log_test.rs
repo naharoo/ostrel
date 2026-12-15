@@ -361,7 +361,7 @@ fn a_list_shows_its_first_entries_each_cut_and_a_mark_where_it_left_entries_out(
         short,
         "exactly at the limit nothing is left out"
     );
-    let mut shown = short.clone();
+    let mut shown = short;
     shown.push(CUT_MARK.to_owned());
     assert_eq!(marked(&long), shown, "one over the limit");
     assert_eq!(marked(&[]), Vec::<String>::new());

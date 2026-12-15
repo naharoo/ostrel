@@ -1262,7 +1262,11 @@ async fn a_read_of_the_record_held_after_the_answer_does_not_lengthen_the_call_t
         .map(|span| (span.start, span.end))
         .expect("the call span is described");
     assert_eq!(admitted_at.1, answered_at, "the span dates the answer");
-    let duration = (answered_at.unix_micros() - admitted_at.0.unix_micros()) as f64 / 1_000_000.0;
+    let duration = Duration::from_micros(
+        u64::try_from(answered_at.unix_micros() - admitted_at.0.unix_micros())
+            .expect("after admission"),
+    )
+    .as_secs_f64();
     assert_eq!(
         world.total(
             "ostrel_call_duration_seconds_sum",
@@ -1436,21 +1440,23 @@ async fn claimed_next(world: &World, registration: &Registration, claim: &str) -
 }
 
 fn attempt_number(span: &FinishedSpan) -> Option<u32> {
-    span.attributes
-        .iter()
-        .find_map(|attribute| match attribute {
-            ostrel_core::spans::SpanAttribute::Attempt(number) => Some(*number),
-            _ => None,
-        })
+    span.attributes.iter().find_map(|attribute| {
+        if let ostrel_core::spans::SpanAttribute::Attempt(number) = attribute {
+            Some(*number)
+        } else {
+            None
+        }
+    })
 }
 
 fn group_of(span: &FinishedSpan) -> Option<String> {
-    span.attributes
-        .iter()
-        .find_map(|attribute| match attribute {
-            ostrel_core::spans::SpanAttribute::Group(group) => Some(group.to_string()),
-            _ => None,
-        })
+    span.attributes.iter().find_map(|attribute| {
+        if let ostrel_core::spans::SpanAttribute::Group(group) = attribute {
+            Some(group.to_string())
+        } else {
+            None
+        }
+    })
 }
 
 #[tokio::test]
@@ -1718,12 +1724,13 @@ fn of_kind(spans: &[FinishedSpan], kind: SpanKind) -> Vec<&FinishedSpan> {
 }
 
 fn outcome_of(span: &FinishedSpan) -> Option<OutcomeCode> {
-    span.attributes
-        .iter()
-        .find_map(|attribute| match attribute {
-            ostrel_core::spans::SpanAttribute::Outcome(code) => Some(*code),
-            _ => None,
-        })
+    span.attributes.iter().find_map(|attribute| {
+        if let ostrel_core::spans::SpanAttribute::Outcome(code) = attribute {
+            Some(*code)
+        } else {
+            None
+        }
+    })
 }
 
 #[tokio::test]

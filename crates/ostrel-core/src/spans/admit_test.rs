@@ -74,9 +74,12 @@ fn the_listed_attributes_of_the_caller_are_on_the_span_in_the_listed_order_unlis
     let users: Vec<(&str, &UserValue)> = span
         .attributes
         .iter()
-        .filter_map(|attribute| match attribute {
-            SpanAttribute::User(user) => Some((user.name(), user.value())),
-            _ => None,
+        .filter_map(|attribute| {
+            if let SpanAttribute::User(user) = attribute {
+                Some((user.name(), user.value()))
+            } else {
+                None
+            }
         })
         .collect();
     assert_eq!(

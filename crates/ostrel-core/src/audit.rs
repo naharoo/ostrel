@@ -303,10 +303,10 @@ impl AuditLog {
     /// on the log as not stored.
     pub async fn finish(&self, give_up: impl Future<Output = ()>) {
         let mut give_up = std::pin::pin!(give_up);
-        let mut gave_up = false;
+        let mut ended_early = false;
         tokio::select! {
             () = self.late.idle() => {}
-            () = give_up.as_mut() => gave_up = true,
+            () = give_up.as_mut() => ended_early = true,
         }
         let Some(queue) = &self.queue else {
             return;
@@ -332,7 +332,7 @@ impl AuditLog {
         };
         tokio::select! {
             _ = &mut task => {}
-            () = async { if !gave_up { give_up.as_mut().await } } => {
+            () = async { if !ended_early { give_up.as_mut().await } } => {
                 abandon.send(()).unwrap_or_default();
                 drop(task.await);
             }

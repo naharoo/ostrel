@@ -2204,7 +2204,7 @@ async fn a_record_that_finds_the_limit_of_late_reads_reached_is_made_at_once_wit
     audit.knows(&held).await;
     audit.knows(&other).await;
     let read = audit.backend.hold_next_call_read();
-    for fixture in [&held, &other] {
+    for (index, fixture) in [&held, &other].into_iter().enumerate() {
         audit
             .cancelling(fixture, &cel, &defaults)
             .cancel_from_stream(
@@ -2216,7 +2216,7 @@ async fn a_record_that_finds_the_limit_of_late_reads_reached_is_made_at_once_wit
             )
             .await
             .expect("the cancel is answered");
-        if std::ptr::eq(fixture, &held) {
+        if index == 0 {
             tokio::time::timeout(Duration::from_secs(20), read.entered())
                 .await
                 .expect("the first read is made");
