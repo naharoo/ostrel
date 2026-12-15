@@ -435,3 +435,4 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0421](0421-no-token-and-no-device-code-leaves-the-cli-in-output-an-error-or-a-log.md) | No token and no device code leaves the CLI in output, an error or a log | Accepted |
 | [0422](0422-the-operator-prefix-is-refused-wherever-a-registered-client-is-built.md) | The operator prefix is refused wherever a registered Client is built | Accepted. Amends [0406](0406-an-operators-cancel-names-the-control-subject-with-a-prefix-a-client-id-may-not-have.md) |
 | [0423](0423-nothing-the-control-plane-or-the-issuer-sent-reaches-the-terminal-as-a-control-sequence.md) | Nothing the control plane or the issuer sent reaches the terminal as a control sequence | Accepted |
+| [0424](0424-the-token-goes-only-over-https-or-to-this-machine-and-the-cli-follows-no-redirect.md) | The token goes only over https or to this machine, and the CLI follows no redirect | Accepted |
