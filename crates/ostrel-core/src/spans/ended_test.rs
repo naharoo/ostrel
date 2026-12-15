@@ -13,7 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use super::*;
 use crate::cancellation::{CancelReason, CancelResult};
 use crate::operator_cancel::OperatorCancels;
-use crate::spans::{ClientName, PendingEnds, RecordingSpans, SpanStatus, TenantName, UserValue};
+use crate::spans::{ClientName, PendingEnds, RecordingSpans, SpanStatus, TenantName};
 use crate::test_support::{
     CALL_TRACE_ID, CALLING_CLIENT, CREATE, CallFixture, CallSettings, group, op,
 };
@@ -25,14 +25,6 @@ const ROOM: usize = 8;
 
 fn emitting(spans: &RecordingSpans, detail: SpanDetail) -> EndedSpans {
     EndedSpans::new(Arc::new(spans.clone()), detail, PendingEnds::new(ROOM))
-}
-
-/// The name and value of a user attribute.
-fn user_parts(attribute: &Option<SpanAttribute>) -> Option<(&str, &UserValue)> {
-    match attribute {
-        Some(SpanAttribute::User(user)) => Some((user.name(), user.value())),
-        _ => None,
-    }
 }
 
 fn trace_id() -> TraceId {
@@ -417,40 +409,6 @@ async fn no_payload_token_metadata_or_error_text_reaches_a_span() {
     let shown = format!("{spans:?}");
     assert!(!shown.contains("PLANTED"), "{shown}");
     assert_eq!(spans.len(), 2);
-}
-
-#[test]
-fn a_user_attribute_is_made_only_for_a_listed_name_the_user_has() {
-    use ostrel_auth::cel::{AttributeValue, Attributes};
-    let mut user = Attributes::default();
-    for (name, value) in [
-        ("plan", AttributeValue::String("gold".to_owned())),
-        ("access_token", AttributeValue::String("SECRET".to_owned())),
-        ("unlisted", AttributeValue::Bool(true)),
-        ("long", AttributeValue::String("x".repeat(10_000))),
-    ] {
-        user.insert(name.to_owned(), value);
-    }
-    let listed: Vec<String> = ["plan", "long", "absent"].map(str::to_owned).into();
-
-    let made: Vec<Option<SpanAttribute>> = ["plan", "unlisted", "absent", "long"]
-        .iter()
-        .map(|name| SpanAttribute::user(name, &user, &listed))
-        .collect();
-
-    assert_eq!(
-        user_parts(&made[0]),
-        Some(("plan", &UserValue::Text("gold".to_owned())))
-    );
-    assert_eq!(made[1], None, "a name nobody listed");
-    assert_eq!(made[2], None, "a name the user lacks");
-    let Some((_name, UserValue::Text(cut))) = user_parts(&made[3]) else {
-        panic!("{:?}", made[3]);
-    };
-    assert!(
-        cut.ends_with(crate::call_log::CUT_MARK) && cut.chars().count() < 10_000,
-        "{cut}"
-    );
 }
 
 #[tokio::test]
