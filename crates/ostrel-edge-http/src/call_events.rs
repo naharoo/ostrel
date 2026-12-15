@@ -203,6 +203,7 @@ impl HttpCalls {
         Waits {
             keepalive: self.waits.keepalive.clone(),
             claim: self.waits.poll.clone(),
+            heartbeat_deadline: self.waits.poll.clone(),
             attachment_poll: self.waits.poll.clone(),
             stream_poll: self.waits.poll.clone(),
             call_watch: self.waits.call_watch.clone(),

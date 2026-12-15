@@ -3524,6 +3524,97 @@ async fn one_heartbeat_is_in_flight_at_a_time_and_is_answered_in_the_order_sent(
     );
 }
 
+fn node_with_heartbeat_deadlines() -> (FakeNode, HandedWait) {
+    let deadlines = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        heartbeat_deadline: deadlines.wait(),
+        ..Waits::on_runtime()
+    });
+    (node, deadlines)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_the_backend_does_not_answer_is_given_up_when_the_next_one_is_due_and_that_one_reaches_the_backend()
+ {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let first = attempt_of(CallId::generate());
+    let second = attempt_of(CallId::generate());
+    node.will_rebind(Ok(vec![running(&second)]));
+    let heartbeats = node.will_hold_the_heartbeats();
+    let mut session = registered_session(&node).await;
+
+    session.send(heartbeat_naming(&first)).await;
+    session.send(heartbeat_naming(&second)).await;
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().rebound.len(),
+        1,
+        "the second heartbeat waits for the first, which the Backend has not answered"
+    );
+    assert_eq!(
+        deadlines.asked_at_least(1).await,
+        vec![Duration::from_secs(10)],
+        "the step waits one heartbeat interval for the Backend"
+    );
+
+    deadlines.end(0);
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().rebound.len(),
+        2,
+        "the first step was given up, so the second heartbeat reaches the Backend"
+    );
+    heartbeats.open_one();
+    assert_eq!(
+        the_attempts_a_heartbeat_ack_names(&session.next_frame().await),
+        vec![Some(wire_attempt(&second))],
+        "the given-up heartbeat is answered with nothing"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_deadline_of_a_heartbeat_step_is_a_wait_of_the_session_that_asked_for_it() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let mut session = registered_session(&node).await;
+
+    session
+        .send(heartbeat_naming(&attempt_of(CallId::generate())))
+        .await;
+    deadlines.asked_at_least(1).await;
+
+    assert_eq!(
+        deadlines.instances(),
+        vec![responder_instance().session_id.to_string()]
+    );
+    session.hang_up();
+    assert!(session.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_the_backend_answered_in_time_is_acknowledged_and_its_deadline_passing_later_changes_nothing()
+ {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let first = attempt_of(CallId::generate());
+    let second = attempt_of(CallId::generate());
+    node.will_rebind(Ok(vec![running(&first)]))
+        .will_rebind(Ok(vec![running(&second)]));
+    let mut session = registered_session(&node).await;
+
+    session.send(heartbeat_naming(&first)).await;
+    assert_eq!(
+        the_attempts_a_heartbeat_ack_names(&session.next_frame().await),
+        vec![Some(wire_attempt(&first))]
+    );
+    deadlines.end(0);
+    session.send(heartbeat_naming(&second)).await;
+
+    assert_eq!(
+        the_attempts_a_heartbeat_ack_names(&session.next_frame().await),
+        vec![Some(wire_attempt(&second))],
+        "the deadline of the answered step wrote no second acknowledgement"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_heartbeat_that_names_an_attempt_waits_for_the_result_of_it_read_before() {
     let node = FakeNode::new();

@@ -132,6 +132,10 @@ pub const KEEPALIVE_LABEL: &str = "keepalive";
 /// The label of the loops that claim for an open Session.
 pub const SESSION_CLAIM_LABEL: &str = "session-claim";
 
+/// The label of the waits that give up a heartbeat step of a Session the Backend has not answered by the time the
+/// next heartbeat is due: an instance is `session-heartbeat-deadline:<session id>`.
+pub const SESSION_HEARTBEAT_DEADLINE_LABEL: &str = "session-heartbeat-deadline";
+
 /// The label of the loops that read again a call a stream waits on.
 pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";
 

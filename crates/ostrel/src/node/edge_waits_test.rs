@@ -165,6 +165,19 @@ async fn the_claim_tick_of_a_session_sleeps_under_its_own_label_until_it_ends() 
 }
 
 #[tokio::test]
+async fn the_deadline_of_a_heartbeat_step_sleeps_under_its_own_label_until_it_ends() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let waits = waits_on(&local).await;
+    sleeps_under_its_own_label(
+        &waits.heartbeat_deadline,
+        "session-heartbeat-deadline",
+        "edge_waits_test_session_b",
+    );
+}
+
+#[tokio::test]
 async fn the_read_of_a_call_stream_sleeps_under_its_own_label_until_it_ends() {
     let local = Arc::new(ManualClock::new(
         Ts::try_from(1_700_000_000_000_000).unwrap(),
