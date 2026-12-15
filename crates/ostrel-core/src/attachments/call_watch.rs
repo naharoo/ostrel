@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use ostrel_backend::Backend;
+use ostrel_backend::{Backend, Clock};
 use ostrel_backend::types::{Channel, Event, EventStream};
 use ostrel_proto::identifiers::CallId;
 
@@ -31,7 +31,7 @@ impl CallWatch {
 
     /// Subscribes to the call's channel, for at most [`Self::OPEN_BOUND`]. Open it before the first read of the
     /// call, so a change between the read and the subscription cannot be missed.
-    pub async fn open(backend: &dyn Backend, call_id: CallId) -> Self {
+    pub async fn open(backend: &dyn Backend, _clock: &dyn Clock, call_id: CallId) -> Self {
         let subscribed = tokio::time::timeout(
             Self::OPEN_BOUND,
             backend.subscribe(&[Channel::Call(call_id)]),
