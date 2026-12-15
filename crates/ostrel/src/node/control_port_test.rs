@@ -1391,7 +1391,7 @@ mod bindings {
                 call_id,
                 outcome: None,
                 made: false,
-                trace_id: CALL_TRACE_ID.to_owned(),
+                trace_id: String::new(),
             }
         );
     }

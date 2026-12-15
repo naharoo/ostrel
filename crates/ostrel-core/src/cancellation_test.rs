@@ -1717,15 +1717,39 @@ struct Audited {
 
 impl Audited {
     fn new() -> Self {
+        Self::with_room_for(8)
+    }
+
+    fn with_room_for(room: usize) -> Self {
         let clock = Arc::new(ManualClock::new(
             Ts::try_from(1_767_225_600_000_000).expect("the instant is valid"),
         ));
         let backend: &'static FakeBackend = Box::leak(Box::new(FakeBackend::new(clock)));
         let now: AuditClock = Arc::new(|| Some(Ts::try_from(1_767_225_600_000_000).unwrap()));
         Self {
-            log: Arc::new(AuditLog::stored_in(backend, now)),
+            log: Arc::new(AuditLog::stored_in(backend, now).reading_calls_from(backend, room)),
             backend,
         }
+    }
+
+    /// The record of the fixture's call, as the Backend this log reads traces from holds it.
+    async fn knows(&self, fixture: &CallFixture) {
+        self.backend
+            .set_record(fixture.call_id, fixture.record().await);
+    }
+
+    /// How many reads of a call's record the fixture's Backend and this log's Backend were asked for.
+    fn record_reads(&self, fixture: &CallFixture) -> (usize, usize) {
+        let reads = |calls: Vec<FakeCall>| {
+            calls
+                .iter()
+                .filter(|call| matches!(call, FakeCall::Call { .. }))
+                .count()
+        };
+        (
+            reads(fixture.backend.take_calls()),
+            reads(self.backend.take_calls()),
+        )
     }
 
     /// The trace id of every record the queue took, once the queue has drained.
@@ -1964,6 +1988,7 @@ async fn every_cancel_a_party_makes_is_audited_in_the_trace_of_the_call() {
         let fixture = CallFixture::running(CallSettings::default()).await;
         let (cel, defaults) = (cel_compiler(), authz_defaults());
         let audit = Audited::new();
+        audit.knows(&fixture).await;
 
         audit
             .cancelling(&fixture, &cel, &defaults)
@@ -2021,5 +2046,181 @@ async fn every_cancel_a_party_makes_is_audited_in_the_trace_of_the_call() {
         audit.trace_ids().await,
         vec![CALL_TRACE_ID.to_owned()],
         "by key"
+    );
+}
+
+#[tokio::test]
+async fn a_party_that_read_the_call_to_cancel_it_reads_it_no_more_for_the_trace_of_the_audit_record() {
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let audit = Audited::new();
+    fixture.backend.take_calls();
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_from_stream(
+            &calling_client(),
+            fixture.call_id,
+            &reason(),
+            CallRole::Attached,
+            ListenerKind::Grpc,
+        )
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
+    assert_eq!(audit.record_reads(&fixture), (1, 0), "attached, by stream");
+
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let audit = Audited::new();
+    fixture.backend.take_calls();
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_on(
+            &calling_client(),
+            fixture.call_id,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
+    assert_eq!(audit.record_reads(&fixture), (1, 0), "by call id");
+
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed(&fixture).await;
+    let audit = Audited::new();
+    fixture.backend.take_calls();
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_by_key(
+            &calling_client(),
+            &op(CREATE),
+            KEY,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
+    assert_eq!(audit.record_reads(&fixture), (1, 0), "by key");
+}
+
+#[tokio::test]
+async fn the_cancel_of_the_maker_of_a_call_answers_while_the_read_of_its_trace_is_still_held() {
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let audit = Audited::new();
+    audit.knows(&fixture).await;
+    let read = audit.backend.hold_next_call_read();
+
+    let answered = tokio::time::timeout(
+        Duration::from_secs(20),
+        audit.cancelling(&fixture, &cel, &defaults).cancel_from_stream(
+            &calling_client(),
+            fixture.call_id,
+            &reason(),
+            CallRole::MadeTheCall,
+            ListenerKind::Grpc,
+        ),
+    )
+    .await
+    .expect("the answer does not wait for the read of the trace")
+    .expect("the cancel is answered");
+
+    assert!(
+        matches!(answered, CancelResult::Stopping { call_id, .. } if call_id == fixture.call_id),
+        "{answered:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(20), read.entered())
+        .await
+        .expect("the read of the trace is made");
+    assert_eq!(audit.backend.appended_audit(), Vec::new(), "not recorded yet");
+    read.release();
+    assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
+}
+
+#[tokio::test]
+async fn a_repeat_of_the_makers_cancel_reads_nothing_and_records_nothing() {
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let audit = Audited::new();
+    audit.knows(&fixture).await;
+    for _cancel in 0..2 {
+        audit
+            .cancelling(&fixture, &cel, &defaults)
+            .cancel_from_stream(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                CallRole::MadeTheCall,
+                ListenerKind::Grpc,
+            )
+            .await
+            .expect("the cancel is answered");
+    }
+
+    assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
+    assert_eq!(
+        audit.record_reads(&fixture).1,
+        1,
+        "one read, for the cancel that took effect"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_whose_record_cannot_be_read_is_recorded_with_no_trace() {
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let audit = Audited::new();
+    audit.backend.lose_record(fixture.call_id);
+
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_from_stream(
+            &calling_client(),
+            fixture.call_id,
+            &reason(),
+            CallRole::MadeTheCall,
+            ListenerKind::Grpc,
+        )
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(audit.trace_ids().await, vec![String::new()]);
+}
+
+#[tokio::test]
+async fn a_record_that_finds_the_limit_of_late_reads_reached_is_made_at_once_with_no_trace() {
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let audit = Audited::with_room_for(1);
+    let held = CallFixture::running(CallSettings::default()).await;
+    let other = CallFixture::running(CallSettings::default()).await;
+    audit.knows(&held).await;
+    audit.knows(&other).await;
+    let read = audit.backend.hold_next_call_read();
+    for fixture in [&held, &other] {
+        audit
+            .cancelling(fixture, &cel, &defaults)
+            .cancel_from_stream(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                CallRole::MadeTheCall,
+                ListenerKind::Grpc,
+            )
+            .await
+            .expect("the cancel is answered");
+        if std::ptr::eq(fixture, &held) {
+            tokio::time::timeout(Duration::from_secs(20), read.entered())
+                .await
+                .expect("the first read is made");
+        }
+    }
+
+    read.release();
+
+    assert_eq!(
+        audit.trace_ids().await,
+        vec![String::new(), CALL_TRACE_ID.to_owned()],
+        "the second was recorded at once, the first when its read answered"
     );
 }

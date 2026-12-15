@@ -44,15 +44,6 @@ async fn cancel(fixture: &CallFixture) -> Result<CancelResult, BackendError> {
 }
 
 #[tokio::test]
-async fn the_trace_of_a_call_is_the_one_its_record_keeps_and_empty_for_a_call_nobody_holds() {
-    let fixture = CallFixture::admitted(CallSettings::default()).await;
-    let cancels = OperatorCancels::new(&fixture.backend);
-
-    assert_eq!(cancels.trace_id_of(fixture.call_id).await, CALL_TRACE_ID);
-    assert_eq!(cancels.trace_id_of(CallId::generate()).await, "");
-}
-
-#[tokio::test]
 async fn an_operator_cancels_a_call_without_any_rule_reading_it_first() {
     let fixture = CallFixture::admitted(CallSettings::default()).await;
 

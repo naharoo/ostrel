@@ -11,6 +11,7 @@ use crate::span_id_draw::SpanIdDraw;
 use crate::spans::{
     RecordingSpans, SampleRatio, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanStatus,
 };
+use crate::test_backend::FakeCall;
 use crate::test_support::CREATE;
 use crate::trace_context::{SAMPLED, TraceParent};
 
@@ -236,12 +237,20 @@ async fn an_attached_duplicate_has_its_own_admit_span_linked_to_the_span_of_the_
         .unwrap()
         .span_id;
 
+    fixture.backend.take_calls();
     let second = describing(pipeline(&fixture), &spans, SpanDetail::default())
         .admit(first_request)
         .await
         .expect("the duplicate is attached");
 
     assert!(second.attached);
+    let reads = fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, FakeCall::Call { call_id } if *call_id == first.call_id))
+        .count();
+    assert_eq!(reads, 1, "the joined call's record is read once for the admission");
     let attached = spans.taken().remove(0);
     assert_ne!(attached.span_id, original.span_id, "its own span");
     assert_eq!(

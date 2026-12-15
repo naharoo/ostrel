@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::{CallFixture, CallSettings};
 
 const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
 const PARENT_ID: &str = "b7ad6b7169203331";
@@ -182,4 +183,36 @@ fn a_trace_id_shows_its_sixteen_bytes() {
             0x31, 0x9c
         ]
     );
+}
+
+async fn record_with(traceparent: Option<&str>) -> ostrel_backend::types::CallRecord {
+    let mut record = CallFixture::admitted(CallSettings::default())
+        .await
+        .record()
+        .await;
+    record.init.trace = traceparent.map(|traceparent| TraceContext {
+        traceparent: traceparent.to_owned(),
+        ..TraceContext::default()
+    });
+    record
+}
+
+#[tokio::test]
+async fn the_trace_of_a_call_is_the_one_its_record_keeps_and_none_where_the_caller_sent_no_usable_one() {
+    let usable = record_with(Some(
+        "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+    ))
+    .await;
+
+    assert_eq!(
+        TraceId::of_call(&usable).map(|trace| trace.to_string()),
+        Some("0af7651916cd43dd8448eb211c80319c".to_owned())
+    );
+    for unusable in [None, Some(""), Some("garbage")] {
+        assert_eq!(
+            TraceId::of_call(&record_with(unusable).await),
+            None,
+            "{unusable:?}"
+        );
+    }
 }
