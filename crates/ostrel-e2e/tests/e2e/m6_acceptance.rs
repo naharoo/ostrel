@@ -65,10 +65,46 @@ fn concerning(events: &Value, call_id: &str) -> Vec<Value> {
         .collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_operator_lists_a_running_call_and_cancels_it_with_ostrel_ctl_the_cancel_is_in_the_audit_log_with_the_operators_subject_and_a_viewer_is_refused_the_same_cancel_which_is_audited_too()
--> Test {
-    let cluster = cluster_with(ClusterOptions {
+fn assert_the_cancel_and_the_refusal_are_audited(audit: &Value, call_id: &str) {
+    let mut records: Vec<(String, String, String, String, String)> = concerning(audit, call_id)
+        .iter()
+        .map(|event| {
+            (
+                text(event, "/action"),
+                text(event, "/actor/subject"),
+                text(event, "/outcome"),
+                text(event, "/details/reason"),
+                text(event, "/details/detail"),
+            )
+        })
+        .collect();
+    records.sort();
+    assert_eq!(
+        records,
+        vec![
+            (
+                "call.cancelled".to_owned(),
+                OPERATOR.to_owned(),
+                "accepted".to_owned(),
+                "the operator says stop".to_owned(),
+                String::new()
+            ),
+            (
+                "control.denied".to_owned(),
+                VIEWER.to_owned(),
+                "denied".to_owned(),
+                String::new(),
+                format!(
+                    "POST /api/v1/calls/{call_id}:cancel needs the `operator` role and the bearer token grants `viewer`"
+                )
+            ),
+        ],
+        "{audit}"
+    );
+}
+
+async fn operated_cluster() -> Result<Cluster, Box<dyn std::error::Error>> {
+    cluster_with(ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
                 control_principals: vec![
@@ -81,7 +117,41 @@ async fn an_operator_lists_a_running_call_and_cancels_it_with_ostrel_ctl_the_can
         },
         ..options(3)
     })
-    .await?;
+    .await
+}
+
+async fn running_call_listed(
+    cluster: &Cluster,
+    token: &str,
+    control: &str,
+    call_id: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    Ok(until(
+        "the running call is listed by ostrel ctl",
+        GRACE,
+        || async {
+            let run = ctl(
+                cluster,
+                token,
+                control,
+                &["calls", "list", "--state", "running"],
+            )
+            .await
+            .ok()?;
+            let calls = json_of(&run).ok()?;
+            array(&calls)
+                .iter()
+                .any(|call| call["callId"] == json!(call_id))
+                .then_some(calls)
+        },
+    )
+    .await?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operator_lists_a_running_call_and_cancels_it_with_ostrel_ctl_the_cancel_is_in_the_audit_log_with_the_operators_subject_and_a_viewer_is_refused_the_same_cancel_which_is_audited_too()
+-> Test {
+    let cluster = operated_cluster().await?;
     let mut responder = cluster.responder(1, "warehouse", 2)?;
     let caller = cluster.client(0).await?;
     responder.until_ready(GRACE).await?;
@@ -96,26 +166,7 @@ async fn an_operator_lists_a_running_call_and_cancels_it_with_ostrel_ctl_the_can
     let viewer = cluster.issuer.token(VIEWER)?;
     let admin = cluster.admin_token()?;
 
-    let listed = until(
-        "the running call is listed by ostrel ctl",
-        GRACE,
-        || async {
-            let run = ctl(
-                &cluster,
-                &operator,
-                &control,
-                &["calls", "list", "--state", "running"],
-            )
-            .await
-            .ok()?;
-            let calls = json_of(&run).ok()?;
-            array(&calls)
-                .iter()
-                .any(|call| call["callId"] == json!(call_id))
-                .then_some(calls)
-        },
-    )
-    .await?;
+    let listed = running_call_listed(&cluster, &operator, &control, &call_id).await?;
     let refused = ctl(
         &cluster,
         &viewer,
@@ -186,41 +237,7 @@ async fn an_operator_lists_a_running_call_and_cancels_it_with_ostrel_ctl_the_can
     assert_eq!(cancelled["callId"], json!(call_id), "{cancelled}");
     assert_eq!(cancelled["made"], json!(true), "{cancelled}");
     assert_eq!(failed(completion)?.code(), OutcomeCode::Cancelled);
-    let mut records: Vec<(String, String, String, String, String)> = concerning(&audit, &call_id)
-        .iter()
-        .map(|event| {
-            (
-                text(event, "/action"),
-                text(event, "/actor/subject"),
-                text(event, "/outcome"),
-                text(event, "/details/reason"),
-                text(event, "/details/detail"),
-            )
-        })
-        .collect();
-    records.sort();
-    assert_eq!(
-        records,
-        vec![
-            (
-                "call.cancelled".to_owned(),
-                OPERATOR.to_owned(),
-                "accepted".to_owned(),
-                "the operator says stop".to_owned(),
-                String::new()
-            ),
-            (
-                "control.denied".to_owned(),
-                VIEWER.to_owned(),
-                "denied".to_owned(),
-                String::new(),
-                format!(
-                    "POST /api/v1/calls/{call_id}:cancel needs the `operator` role and the bearer token grants `viewer`"
-                )
-            ),
-        ],
-        "{audit}"
-    );
+    assert_the_cancel_and_the_refusal_are_audited(&audit, &call_id);
     Ok(())
 }
 
