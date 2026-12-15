@@ -10,7 +10,7 @@ use tokio::time::Instant;
 
 use ostrel_config::{ObservabilityConfig, SecretResolutionError, SecretSource};
 use ostrel_core::spans::{
-    DroppedSpans, EndedSpans, PendingEnds, SampleRatio, SpanDetail, SpanSink,
+    DroppedSpans, EndedSpans, PendingEnds, SampleRatio, SampleRatioError, SpanDetail, SpanSink,
 };
 use ostrel_proto::identifiers::NodeId;
 
@@ -23,6 +23,8 @@ pub enum NodeSpansError {
     HeadersUnreadable(SecretResolutionError),
     #[error("observability.otlp.headers is not UTF-8")]
     HeadersNotText,
+    #[error("observability.otlp.sample_ratio: {0}")]
+    SampleRatio(#[from] SampleRatioError),
     #[error(transparent)]
     Exporter(#[from] OtlpSetupError),
 }
@@ -57,12 +59,9 @@ pub fn start(
                 .map_err(|_not_utf8| NodeSpansError::HeadersNotText)
         })
         .transpose()?;
+    let sampling = SampleRatio::try_from(otlp.sample_ratio)?;
     let exporter = span_exporter(otlp, headers)?;
-    Ok(NodeSpans::exporting(
-        exporter,
-        node_id,
-        SampleRatio::try_from(otlp.sample_ratio).unwrap_or(SampleRatio::NEVER),
-    ))
+    Ok(NodeSpans::exporting(exporter, node_id, sampling))
 }
 
 /// How long a draining node waits for its collector to take the spans still queued.

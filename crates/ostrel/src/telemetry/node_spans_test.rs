@@ -269,3 +269,23 @@ async fn a_flush_gives_up_on_a_description_that_does_not_finish_within_its_slice
     assert_eq!(flushed, Flushed::TimedOut);
     assert_eq!(started.elapsed(), DRAIN_FLUSH_SLICE);
 }
+
+#[tokio::test]
+async fn a_sample_ratio_that_is_not_a_number_from_0_to_1_refuses_the_start_and_is_never_replaced() {
+    let none = |_name: &str| None;
+    for ratio in [1.5, -0.1, f64::NAN] {
+        let error = start(
+            &configured("http://127.0.0.1:4317".to_owned(), ratio, None),
+            NodeId::generate(),
+            &secrets_of(&none, &no_file),
+        )
+        .map(|_spans| ())
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "observability.otlp.sample_ratio: a sample ratio is a number from 0 to 1, not {ratio}"
+            ),
+        );
+    }
+}
