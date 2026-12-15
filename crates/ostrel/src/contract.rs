@@ -155,7 +155,7 @@ impl std::error::Error for Problems {}
 /// The whole dependency closure of the contract the files hold.
 ///
 /// A file that decodes as a `FileDescriptorSet` is one; anything else is compiled as a `.proto` source,
-/// against the `--proto-path` directories, so that a contract can be checked without a `protoc`.
+/// against the `-I` directories, so that a contract can be checked without a `protoc`.
 pub fn descriptor_set(
     files: &[PathBuf],
     proto_paths: &[PathBuf],

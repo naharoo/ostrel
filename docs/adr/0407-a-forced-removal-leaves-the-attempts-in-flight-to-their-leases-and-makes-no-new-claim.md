@@ -1,6 +1,6 @@
 # 0407. A forced removal leaves the attempts in flight to their leases and makes no new claim
 
-- Status: Accepted
+- Status: Accepted. Amends [0391](0391-a-forced-removal-is-found-in-the-live-listing-answers-what-it-removed-and-bars-nothing.md)
 - Date: 2026-12-15
 
 ## Context

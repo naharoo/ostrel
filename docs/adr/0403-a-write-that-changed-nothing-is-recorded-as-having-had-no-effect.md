@@ -1,6 +1,6 @@
 # 0403. A write that changed nothing is recorded as having had no effect
 
-- Status: Accepted
+- Status: Accepted. Amends [0389](0389-an-operators-cancel-is-a-use-case-of-its-own-that-no-call-rule-judges.md), [0392](0392-deleting-a-contract-is-refused-while-an-op-of-it-is-in-use-and-names-the-ops.md)
 - Date: 2026-12-15
 
 ## Context

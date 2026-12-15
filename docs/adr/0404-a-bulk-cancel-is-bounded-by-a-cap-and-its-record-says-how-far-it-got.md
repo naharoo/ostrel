@@ -1,6 +1,6 @@
 # 0404. A bulk cancel is bounded by a cap and its record says how far it got
 
-- Status: Accepted. Amended by [0425](0425-a-bulk-cancel-is-bounded-in-the-calls-it-looks-at-as-well-as-in-the-cancels-it-makes.md)
+- Status: Accepted. Amends [0390](0390-a-bulk-cancel-names-what-it-cancels-counts-what-it-cancelled-and-stops-at-the-first-failure.md). Amended by [0425](0425-a-bulk-cancel-is-bounded-in-the-calls-it-looks-at-as-well-as-in-the-cancels-it-makes.md)
 - Date: 2026-12-15
 
 ## Context

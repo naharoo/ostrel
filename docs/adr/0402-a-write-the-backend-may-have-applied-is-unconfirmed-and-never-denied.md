@@ -1,6 +1,6 @@
 # 0402. A write the Backend may have applied is unconfirmed and never denied
 
-- Status: Accepted. Amended by [0426](0426-a-backend-failure-of-its-own-on-a-write-is-unconfirmed.md)
+- Status: Accepted. Amends [0389](0389-an-operators-cancel-is-a-use-case-of-its-own-that-no-call-rule-judges.md), [0390](0390-a-bulk-cancel-names-what-it-cancels-counts-what-it-cancelled-and-stops-at-the-first-failure.md), [0391](0391-a-forced-removal-is-found-in-the-live-listing-answers-what-it-removed-and-bars-nothing.md), [0392](0392-deleting-a-contract-is-refused-while-an-op-of-it-is-in-use-and-names-the-ops.md). Amended by [0426](0426-a-backend-failure-of-its-own-on-a-write-is-unconfirmed.md)
 - Date: 2026-12-15
 
 ## Context

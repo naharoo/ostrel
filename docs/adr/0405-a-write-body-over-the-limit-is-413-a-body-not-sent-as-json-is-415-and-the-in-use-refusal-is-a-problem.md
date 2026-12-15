@@ -1,6 +1,6 @@
 # 0405. A write's body over the limit is 413, a body not sent as JSON is 415, and the in-use refusal is a problem document
 
-- Status: Accepted
+- Status: Accepted. Amends [0390](0390-a-bulk-cancel-names-what-it-cancels-counts-what-it-cancelled-and-stops-at-the-first-failure.md), [0392](0392-deleting-a-contract-is-refused-while-an-op-of-it-is-in-use-and-names-the-ops.md)
 - Date: 2026-12-15
 
 ## Context
