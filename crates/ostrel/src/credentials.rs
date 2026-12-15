@@ -329,7 +329,7 @@ impl CredentialStore {
     fn store(&self, document: &Document) -> Result<(), CredentialError> {
         let staged = self.stage(document)?;
         std::fs::rename(&staged, &self.path).map_err(|cause| {
-            self.discard(&staged);
+            Self::discard(&staged);
             self.io("written", cause)
         })
     }
@@ -354,7 +354,7 @@ impl CredentialStore {
         }
     }
 
-    fn discard(&self, staged: &Path) {
+    fn discard(staged: &Path) {
         if std::fs::remove_file(staged).is_err() {
             tracing::warn!("a half-written credentials file could not be removed");
         }
@@ -380,13 +380,13 @@ impl CredentialStore {
         match written {
             Ok(true) => Ok(staged),
             Ok(false) => {
-                self.discard(&staged);
+                Self::discard(&staged);
                 Err(CredentialError::DirectoryNotOwned {
                     path: directory.to_owned(),
                 })
             }
             Err(cause) => {
-                self.discard(&staged);
+                Self::discard(&staged);
                 Err(self.io("written", cause))
             }
         }

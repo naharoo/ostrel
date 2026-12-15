@@ -543,8 +543,6 @@ fn a_server_is_one_entry_with_or_without_its_trailing_slash() {
 }
 
 mod directory {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     fn existing_directory(base: &Path, mode: u32) -> CredentialStore {

@@ -46,14 +46,14 @@ pub(crate) struct EnvironmentToken<'a> {
 }
 
 impl<'a> EnvironmentToken<'a> {
-    pub fn new(secrets: &'a SecretSource<'a>) -> Self {
+    pub(crate) fn new(secrets: &'a SecretSource<'a>) -> Self {
         Self { secrets }
     }
 }
 
 impl EnvironmentToken<'_> {
     /// The token the environment holds, if it holds one.
-    pub fn value(&self) -> Option<Token> {
+    pub(crate) fn value(&self) -> Option<Token> {
         (self.secrets.env_var)(TOKEN_VAR)
             .and_then(|value| value.into_string().ok())
             .filter(|text| !text.is_empty())
@@ -75,7 +75,7 @@ pub(crate) struct CachedToken<'a> {
 }
 
 impl<'a> CachedToken<'a> {
-    pub fn new(secrets: &'a SecretSource<'a>, server: &'a str, now_unix: i64) -> Self {
+    pub(crate) fn new(secrets: &'a SecretSource<'a>, server: &'a str, now_unix: i64) -> Self {
         Self {
             secrets,
             server,
@@ -109,7 +109,7 @@ pub(crate) enum Origin {
 }
 
 impl Origin {
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Environment => "environment",
             Self::Cache => "cache",
@@ -132,7 +132,7 @@ pub(crate) struct TokenChain<'a> {
 }
 
 impl<'a> TokenChain<'a> {
-    pub fn new(secrets: &'a SecretSource<'a>, server: &'a str, now_unix: i64) -> Self {
+    pub(crate) fn new(secrets: &'a SecretSource<'a>, server: &'a str, now_unix: i64) -> Self {
         Self {
             environment: EnvironmentToken::new(secrets),
             cache: CachedToken::new(secrets, server, now_unix),
@@ -142,7 +142,7 @@ impl<'a> TokenChain<'a> {
     /// # Errors
     ///
     /// The cache refuses to give its token.
-    pub fn found(&self) -> Result<Option<Found>, CredentialError> {
+    pub(crate) fn found(&self) -> Result<Option<Found>, CredentialError> {
         if let Some(token) = self.environment.value() {
             return Ok(Some(Found {
                 token,

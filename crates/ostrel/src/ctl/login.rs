@@ -444,7 +444,7 @@ async fn await_approval(
 fn credential_of(
     issued: Issued,
     now_unix: i64,
-    issuer: &str,
+    issued_by: &str,
     kept: Option<RefreshToken>,
 ) -> Credential {
     Credential {
@@ -452,7 +452,7 @@ fn credential_of(
         expires_at_unix: issued
             .expires_in
             .map(|seconds| now_unix.saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))),
-        issuer: issuer.to_owned(),
+        issuer: issued_by.to_owned(),
         refresh: issued.refresh.or(kept),
     }
 }
