@@ -1,6 +1,6 @@
 # 0473. The attributes of a call's user that the spans show are stored on the call at admission and payload encryption must cover them
 
-- Status: Accepted. Amends [0446](0446-the-attributes-of-a-calls-user-are-on-the-admission-span-only.md)
+- Status: Accepted. Amends [0446](0446-the-attributes-of-a-calls-user-are-on-the-admission-span-only.md). Amended by [0477](0477-the-attributes-of-a-calls-user-are-stored-only-for-a-call-whose-trace-is-sampled.md)
 - Date: 2026-12-15
 
 ## Context

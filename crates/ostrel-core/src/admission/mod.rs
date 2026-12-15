@@ -843,6 +843,7 @@ impl<'a> AdmissionPipeline<'a> {
             trace_user_attributes: self
                 .spans
                 .as_ref()
+                .filter(|_| ostrel_backend::types::is_sampled(Some(&request.trace)))
                 .and_then(|spans| spans.stored_user_attributes(&caller.user)),
         };
         Ok(NewCall {
