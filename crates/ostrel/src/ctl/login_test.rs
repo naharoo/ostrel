@@ -1599,3 +1599,74 @@ mod refused_refresh {
         }
     }
 }
+
+mod announcement {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_person_is_told_which_server_the_token_is_for_and_which_issuer_is_asked_before_the_code() {
+        let rig = rig(vec![
+            Answer::json(200, &device(Some(5), 600)),
+            Answer::json(200, &tokens(3600)),
+        ])
+        .await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Ok);
+        assert_eq!(
+            ran.err,
+            format!(
+                "Logging in to {} through {}\nTo log in, open https://idp.example/activate and enter the code WDJB-MJHT\n",
+                rig.control.url, rig.issuer.url
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn the_line_comes_before_anything_is_asked_of_the_device_endpoint() {
+        let rig = rig(vec![Answer::json(
+            400,
+            "{\"error\":\"invalid_client\",\"error_description\":\"no such client\"}",
+        )])
+        .await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            format!(
+                "Logging in to {} through {}\nthe issuer refused the device authorization: invalid_client (no such client)\n",
+                rig.control.url, rig.issuer.url
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn the_names_are_escaped_like_everything_else_the_terminal_shows() {
+        let rig = rig(vec![Answer::json(400, "{\"error\":\"invalid_client\"}")]).await;
+        let control = ScriptedControl::start(vec![Answer::json(
+            200,
+            &format!(
+                "{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}",
+                rig.issuer.url
+            ),
+        )])
+        .await;
+        let server = format!("{}/?\u{7f}", control.url);
+
+        let ran = ctl(
+            &["--server", &server, "ctl", "login"],
+            &environment(rig.home.path(), None),
+        )
+        .await;
+
+        assert!(
+            ran.err
+                .starts_with(&format!("Logging in to {}/?\\x7f through ", control.url)),
+            "{}",
+            ran.err
+        );
+    }
+}
