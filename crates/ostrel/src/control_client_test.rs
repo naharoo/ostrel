@@ -187,3 +187,28 @@ fn a_client_never_prints_its_token() {
 
     assert!(!format!("{client:?}").contains("super-secret"));
 }
+
+#[tokio::test]
+async fn the_text_of_an_answer_that_is_not_json_reaches_the_error_escaped_and_bounded() {
+    let hostile = format!("<html>\u{1b}[2J\u{9b}\n\u{7f}{}", "z".repeat(2_000));
+    let control = ScriptedControl::start(vec![Answer {
+        status: 502,
+        content_type: "text/html",
+        body: hostile,
+    }])
+    .await;
+    let client = ControlClient::new(&control.url, token("t")).expect("a client");
+
+    let refused = sent(&client, Method::Get, "/api/v1/me", &[], None)
+        .await
+        .expect_err("not json");
+
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the control plane answered 502 without JSON: <html>\\x1b[2J\\x9b\\x0a\\x7f{}… (cut after {} characters)",
+            "z".repeat(crate::terminal::BODY_LIMIT - 11),
+            crate::terminal::BODY_LIMIT
+        )
+    );
+}

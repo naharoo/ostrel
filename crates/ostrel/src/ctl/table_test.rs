@@ -115,3 +115,51 @@ stopGraceUs       5s
 fn a_detail_of_something_that_is_not_an_object_is_its_json() {
     assert_eq!(detail(&json!([1, 2])), "[1,2]\n");
 }
+
+const HOSTILE: &str = "a\u{1b}[31m\u{9b}2J\nb\u{7f}c";
+const HOSTILE_SHOWN: &str = "a\\x1b[31m\\x9b2J\\x0ab\\x7fc";
+
+#[test]
+fn a_text_cell_never_carries_a_control_character_or_a_line_break() {
+    let columns = [Column::text("TENANT", "tenant"), Column::text("N", "n")];
+    let items = vec![json!({"tenant": HOSTILE, "n": 1})];
+
+    assert_eq!(
+        rows(&columns, &items),
+        format!("TENANT{}  N\n{HOSTILE_SHOWN}  1\n", " ".repeat(HOSTILE_SHOWN.len() - 6))
+    );
+}
+
+#[test]
+fn a_list_cell_and_a_time_cell_that_falls_back_to_its_text_are_escaped() {
+    let columns = [Column::list("OPS", "ops"), Column::time("AT", "at")];
+    let items = vec![json!({"ops": [HOSTILE, "b"], "at": HOSTILE})];
+
+    assert_eq!(
+        rows(&columns, &items),
+        format!(
+            "OPS{}  AT\n{HOSTILE_SHOWN},b  {HOSTILE_SHOWN}\n",
+            " ".repeat(HOSTILE_SHOWN.len() + 2 - 3)
+        )
+    );
+}
+
+#[test]
+fn a_nested_value_shown_as_json_escapes_del_and_c1() {
+    let columns = [Column::text("C", "c")];
+    let items = vec![json!({"c": {"k": "x\u{7f}y\u{9b}"}})];
+
+    assert_eq!(rows(&columns, &items), "C\n{\"k\":\"x\\u007fy\\u009b\"}\n");
+}
+
+#[test]
+fn a_detail_escapes_the_names_and_the_values() {
+    let value = json!({HOSTILE: HOSTILE});
+
+    assert_eq!(detail(&value), format!("{HOSTILE_SHOWN}  {HOSTILE_SHOWN}\n"));
+}
+
+#[test]
+fn a_detail_of_something_that_is_not_an_object_escapes_del_and_c1() {
+    assert_eq!(detail(&json!(["\u{7f}\u{9b}"])), "[\"\\u007f\\u009b\"]\n");
+}

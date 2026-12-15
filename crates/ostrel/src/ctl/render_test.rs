@@ -61,3 +61,29 @@ fn a_table_of_a_document_is_the_document_as_it_was_served() {
         "{\"config\":{\"a\":[1],\"b\":1},\"hash\":\"h\"}\n"
     );
 }
+
+#[test]
+fn json_and_a_document_escape_del_c1_and_the_unicode_line_separators() {
+    let value = json!({"a": "x\u{7f}\u{9b}\u{2028}"});
+    let expected_pretty = "{\n  \"a\": \"x\\u007f\\u009b\\u2028\"\n}\n";
+
+    assert_eq!(render(Output::Json, &Layout::Document, &value), expected_pretty);
+    assert_eq!(
+        render(Output::Table, &Layout::Document, &value),
+        "{\"a\":\"x\\u007f\\u009b\\u2028\"}\n"
+    );
+}
+
+#[test]
+fn rows_and_detail_of_the_table_output_escape_what_the_server_sent() {
+    let value = json!([{"nodeId": "a\u{1b}[2J"}]);
+
+    assert_eq!(
+        render(Output::Table, &Layout::Rows(NODES), &value),
+        "NODE\na\\x1b[2J\n"
+    );
+    assert_eq!(
+        render(Output::Table, &Layout::Detail, &json!({"nodeId": "a\u{9b}"})),
+        "nodeId  a\\x9b\n"
+    );
+}

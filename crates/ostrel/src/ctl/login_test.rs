@@ -1026,3 +1026,55 @@ mod refresh {
         }
     }
 }
+
+#[tokio::test]
+async fn the_instructions_of_a_login_never_carry_a_control_character_of_the_issuer() {
+    let hostile = format!(
+        "{{\"device_code\":\"{DEVICE}\",\"user_code\":\"AB\\u001b[2J\\u009bCD\\n\",\"verification_uri\":\"https://idp.example/\\u001b]0;x\\u0007\",\"verification_uri_complete\":\"https://idp.example/\\u009b31m\\u007f\",\"expires_in\":600}}"
+    );
+    let rig = rig(vec![
+        Answer::json(200, &hostile),
+        Answer::json(200, &tokens(3600)),
+    ])
+    .await;
+
+    let ran = rig.login().await;
+
+    assert_eq!(ran.exit, Exit::Ok);
+    assert_eq!(
+        ran.err,
+        "To log in, open https://idp.example/\\x1b]0;x\\x07 and enter the code AB\\x1b[2J\\x9bCD\\x0a\nOr open https://idp.example/\\x9b31m\\x7f\n"
+    );
+}
+
+#[tokio::test]
+async fn what_the_issuer_says_in_a_refusal_never_carries_a_control_character() {
+    let refused_device = rig(vec![Answer::json(
+        400,
+        "{\"error\":\"bad\\u001b[2J\",\"error_description\":\"x\\u009b\\ny\\u007f\"}",
+    )])
+    .await;
+    let ran = refused_device.login().await;
+    assert_eq!(ran.exit, Exit::Failed);
+    assert!(
+        ran.err.ends_with(
+            "the issuer refused the device authorization: bad\\x1b[2J (x\\x9b\\x0ay\\x7f)\n"
+        ),
+        "{}",
+        ran.err
+    );
+
+    let refused_token = rig(vec![
+        Answer::json(200, &device(Some(5), 600)),
+        error("odd\\u001b[2J\\u009b"),
+    ])
+    .await;
+    let ran = refused_token.login().await;
+    assert_eq!(ran.exit, Exit::Failed);
+    assert!(
+        ran.err
+            .ends_with("the issuer refused the login: odd\\x1b[2J\\x9b\n"),
+        "{}",
+        ran.err
+    );
+}

@@ -145,3 +145,39 @@ async fn a_redirect_status_is_not_a_success() {
         Err("the control plane answered 302: {\"x\":1}".to_owned())
     );
 }
+
+#[tokio::test]
+async fn an_answer_without_items_prints_its_json_with_del_and_c1_escaped() {
+    let control = ScriptedControl::start(vec![Answer::json(
+        200,
+        "{\"x\":\"\\u007f\\u009b\"}",
+    )])
+    .await;
+
+    assert_eq!(
+        listed(&control, &[], None).await,
+        Err("the control plane answered 200 without `items`: {\"x\":\"\\u007f\\u009b\"}".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_answer_with_an_unexpected_status_prints_its_json_with_del_and_c1_escaped() {
+    let control = ScriptedControl::start(vec![Answer::json(
+        302,
+        "{\"x\":\"\\u007f\\u009b\"}",
+    )])
+    .await;
+    let client = client(&control.url);
+
+    let answered = tokio::time::timeout(
+        BOUND,
+        Api::new(&client).call(Method::Get, "/api/v1/me", &[], None),
+    )
+    .await
+    .expect("within the bound");
+
+    assert_eq!(
+        answered.map_err(|e| e.to_string()),
+        Err("the control plane answered 302: {\"x\":\"\\u007f\\u009b\"}".to_owned())
+    );
+}

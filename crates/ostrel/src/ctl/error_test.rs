@@ -93,3 +93,29 @@ fn the_exit_codes_are_one_for_a_failure_and_three_for_an_unconfirmed_write() {
     assert_eq!(Exit::Failed.code(), 1);
     assert_eq!(Exit::Unconfirmed.code(), 3);
 }
+
+#[test]
+fn a_problem_never_prints_a_control_character_of_its_title_or_detail() {
+    let error = problem(
+        500,
+        &json!({"title": "Bad\u{1b}[2J", "status": 500, "detail": "x\u{9b}y\nz\u{7f}"}),
+    );
+
+    assert_eq!(error.to_string(), "Bad\\x1b[2J (500): x\\x9by\\x0az\\x7f");
+}
+
+#[test]
+fn an_answer_that_is_no_problem_prints_its_json_with_del_and_c1_escaped() {
+    assert_eq!(
+        problem(500, &json!({"x": "\u{7f}\u{9b}"})).to_string(),
+        "the control plane answered 500: {\"x\":\"\\u007f\\u009b\"}"
+    );
+    let no_items = CtlError::NoItems {
+        status: 200,
+        body: "\u{1b}\u{7f}".to_owned(),
+    };
+    assert_eq!(
+        no_items.to_string(),
+        "the control plane answered 200 without `items`: \\x1b\\x7f"
+    );
+}
