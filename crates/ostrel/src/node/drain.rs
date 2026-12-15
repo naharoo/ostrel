@@ -17,6 +17,7 @@ use tokio::time::Instant;
 use super::readiness::{Readiness, ReadinessCheck};
 use super::serving::Connections;
 use super::startup::leave;
+use crate::node::writes_end::writes_ended;
 use crate::telemetry::node_spans::NodeSpans;
 use crate::telemetry::span_export::Flushed;
 
@@ -273,7 +274,7 @@ pub struct StreamsEnd<'a> {
 }
 
 /// The node that is draining: what it must stop, in the places it is held.
-pub struct DrainOf<'a, 'b, L> {
+pub struct DrainOf<'a, 'b, L, W> {
     pub readiness: &'a Readiness,
     /// The switch the call streams of the gRPC edge watch, which moves every one of them elsewhere.
     pub streams: &'a Drain,
@@ -289,6 +290,9 @@ pub struct DrainOf<'a, 'b, L> {
     pub streams_end: StreamsEnd<'a>,
     /// The spans of the calls that ended, which are exported before the node leaves.
     pub spans: &'a NodeSpans,
+    /// Completes once no write of the control port is running: a write may end a call, whose span is queued
+    /// only then, so the drain waits for it (for at most half of the time left) before it flushes the spans.
+    pub writes_idle: W,
     /// `node.drain_timeout`: how long the drain waits for the connections.
     pub timeout: Duration,
     /// When the shutdown ends, `node.drain_timeout` plus `node.shutdown_grace` after it began: the housekeeping
@@ -338,8 +342,12 @@ async fn joined_while_streams_end(
 /// what it has. Housekeeping runs until the connections are gone, because a call still in flight needs its
 /// reapers and the lease must not lapse while the node serves; then it is stopped, and only then is the lease
 /// given up, so that nothing the node still did looks like the work of one that left. The connections and
-/// the housekeeping share one `node.drain_timeout`.
-pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<DrainStep> {
+/// the housekeeping share one `node.drain_timeout`. The writes of the control port that still run end next, then
+/// the spans their calls and the calls before them ended are exported while the lease is given up, and the audit
+/// log is finished by the node afterwards.
+pub async fn drain<L: Future<Output = ()>, W: Future<Output = ()>>(
+    node: DrainOf<'_, '_, L, W>,
+) -> Vec<DrainStep> {
     let DrainOf {
         readiness,
         streams,
@@ -349,6 +357,7 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         lease,
         streams_end,
         spans,
+        writes_idle,
         timeout,
         ends_by,
     } = node;
@@ -385,6 +394,7 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         tracing::warn!("the housekeeping of a draining node did not stop in time");
         steps.push(DrainStep::AbandonedHousekeeping);
     }
+    writes_ended(writes_idle, ends_by).await;
     let (left, flushed) = tokio::join!(
         tokio::time::timeout_at(ends_by, leave(lease)),
         spans.flush_by(ends_by)

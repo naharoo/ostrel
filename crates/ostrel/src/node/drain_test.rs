@@ -1227,11 +1227,13 @@ async fn a_write_that_never_ends_holds_the_flush_for_half_the_time_left_and_the_
         .await
         .exporting_through(exporter.clone())
         .with_writes_until(std::future::pending());
-    node.spans.sink().finished(sampled("ostrel.call acme/Create"));
+    node.spans
+        .sink()
+        .finished(sampled("ostrel.call acme/Create"));
 
     let drained = node.drained(Duration::from_secs(30)).await;
 
-    assert_eq!(drained.took, Duration::from_secs(15));
+    assert_eq!(drained.took, (Duration::from_secs(30) + GRACE) / 2);
     assert_eq!(
         *exporter.names.lock().unwrap(),
         vec!["ostrel.call acme/Create".to_owned()]

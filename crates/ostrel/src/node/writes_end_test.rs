@@ -48,14 +48,49 @@ async fn audit_with_one_record_held(
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_write_that_never_ends_leaves_the_audit_log_the_second_half_of_the_time() {
+async fn a_write_that_never_ends_is_waited_for_half_the_time_left_and_said_once() {
+    let (logs, _logger) = crate::test_support::logging();
+    let began = Instant::now();
+
+    writes_ended(std::future::pending(), began + BUDGET).await;
+
+    assert_eq!(Instant::now() - began, BUDGET / 2);
+    assert_eq!(
+        logs.text()
+            .matches("a write of the control port was still running")
+            .count(),
+        1,
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn writes_that_end_before_half_the_time_is_up_are_waited_for_no_longer_and_nothing_is_said() {
+    let (logs, _logger) = crate::test_support::logging();
+    let began = Instant::now();
+
+    writes_ended(
+        async {
+            tokio::time::sleep(Duration::from_secs(7)).await;
+        },
+        began + BUDGET,
+    )
+    .await;
+
+    assert_eq!(Instant::now() - began, Duration::from_secs(7));
+    assert_eq!(logs.text(), "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_audit_log_whose_append_ends_is_finished_as_soon_as_it_has_stored_it() {
     let backend = backend();
     let (log, hold) = audit_with_one_record_held(backend).await;
     let began = Instant::now();
 
     let (ended_at, ()) = tokio::join!(
         async {
-            finish_writes(std::future::pending(), &log, began + BUDGET).await;
+            finish_audit(&log, began + BUDGET).await;
             Instant::now()
         },
         async {
@@ -64,11 +99,7 @@ async fn a_write_that_never_ends_leaves_the_audit_log_the_second_half_of_the_tim
         },
     );
 
-    assert_eq!(
-        ended_at - began,
-        BUDGET / 2 + Duration::from_millis(1),
-        "the audit log finished as soon as its append did, after the writes' half of the time"
-    );
+    assert_eq!(ended_at - began, BUDGET / 2 + Duration::from_millis(1));
     let stored = backend
         .audit(
             AuditFilter::default(),
@@ -79,24 +110,16 @@ async fn a_write_that_never_ends_leaves_the_audit_log_the_second_half_of_the_tim
         )
         .await
         .expect("the Backend lists its audit records");
-    assert_eq!(
-        stored.items.len(),
-        1,
-        "the record queued before the write was held is stored"
-    );
+    assert_eq!(stored.items.len(), 1, "the record was stored");
 }
 
 #[tokio::test(start_paused = true)]
-async fn writes_that_have_ended_leave_the_audit_log_until_the_end_of_the_time() {
+async fn an_audit_log_whose_append_never_answers_is_given_up_on_when_the_time_is_over() {
     let backend = backend();
     let (log, _hold) = audit_with_one_record_held(backend).await;
     let began = Instant::now();
 
-    finish_writes(std::future::ready(()), &log, began + BUDGET).await;
+    finish_audit(&log, began + BUDGET).await;
 
-    assert_eq!(
-        Instant::now() - began,
-        BUDGET,
-        "the append never answered, so the audit log gave up when the time was over"
-    );
+    assert_eq!(Instant::now() - began, BUDGET);
 }
