@@ -44,7 +44,10 @@ async fn the_answers_come_in_order_and_what_was_asked_is_recorded() {
 
 #[tokio::test]
 async fn an_answer_can_name_the_url_of_the_port_that_gives_it() {
-    let control = ScriptedControl::start_with(|url| vec![Answer::json(200, &format!("{{\"self\":\"{url}\"}}"))]).await;
+    let control = ScriptedControl::start_with(|url| {
+        vec![Answer::json(200, &format!("{{\"self\":\"{url}\"}}"))]
+    })
+    .await;
 
     let (status, body) = call(&control.url, "/").await;
 

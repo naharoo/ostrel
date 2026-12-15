@@ -32,8 +32,7 @@ async fn send(
     let content_type = response
         .headers()
         .get(CONTENT_TYPE)
-        .map(|value| value.to_str().unwrap().to_owned())
-        .unwrap_or_default();
+        .map_or_else(String::new, |value| value.to_str().unwrap().to_owned());
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();

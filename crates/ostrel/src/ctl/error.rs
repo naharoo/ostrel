@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use super::login::LoginError;
 use crate::control_client::ClientError;
 use crate::credentials::CredentialError;
 use crate::run::Exit;
@@ -27,8 +28,8 @@ pub(crate) enum CtlError {
         detail: Option<String>,
         kind: Option<String>,
     },
-    #[error("`ostrel ctl login` is not built yet")]
-    LoginUnavailable,
+    #[error(transparent)]
+    Login(#[from] LoginError),
     #[error("`login` and `logout` ask the control plane for nothing")]
     NothingToAsk,
     #[error("cancel-bulk needs at least one filter: --op, --client-id, --tenant or --state")]
@@ -88,7 +89,7 @@ impl CtlError {
             } if kind == UNCONFIRMED => Exit::Unconfirmed,
             Self::NoServer
             | Self::NoToken
-            | Self::LoginUnavailable
+            | Self::Login(_)
             | Self::NothingToAsk
             | Self::NoFilter
             | Self::NoProgress

@@ -246,7 +246,9 @@ impl CredentialStore {
             })
             .and_then(|()| std::fs::rename(&staged, &self.path));
         written.map_err(|cause| {
-            std::fs::remove_file(&staged).ok();
+            if std::fs::remove_file(&staged).is_err() {
+                tracing::warn!("a half-written credentials file could not be removed");
+            }
             self.io("written", cause)
         })
     }

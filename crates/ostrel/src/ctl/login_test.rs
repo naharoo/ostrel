@@ -46,7 +46,10 @@ fn clock() -> ManualClock {
     ManualClock::new(Ts::try_from(NOW_UNIX * 1_000_000).expect("a time"))
 }
 
-fn environment(home: &Path, token: Option<&'static str>) -> impl Fn(&str) -> Option<OsString> + use<> {
+fn environment(
+    home: &Path,
+    token: Option<&'static str>,
+) -> impl Fn(&str) -> Option<OsString> + use<> {
     let home = home.as_os_str().to_owned();
     move |name| match name {
         "XDG_CONFIG_HOME" => Some(home.clone()),
@@ -125,7 +128,10 @@ async fn rig(rest: Vec<Answer>) -> Rig {
     .await;
     let control = ScriptedControl::start(vec![Answer::json(
         200,
-        &format!("{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}", issuer.url),
+        &format!(
+            "{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}",
+            issuer.url
+        ),
     )])
     .await;
     Rig {
@@ -159,7 +165,11 @@ impl Rig {
 
 #[tokio::test]
 async fn a_login_asks_the_device_grant_and_caches_what_it_is_given() {
-    let rig = rig(vec![Answer::json(200, &device(Some(5), 600)), Answer::json(200, &tokens(3600))]).await;
+    let rig = rig(vec![
+        Answer::json(200, &device(Some(5), 600)),
+        Answer::json(200, &tokens(3600)),
+    ])
+    .await;
 
     let ran = rig.login().await;
 
@@ -173,7 +183,11 @@ async fn a_login_asks_the_device_grant_and_caches_what_it_is_given() {
     let control_seen = rig.control.seen();
     assert_eq!(control_seen.len(), 1);
     assert_eq!(
-        (control_seen[0].method.as_str(), control_seen[0].path.as_str(), control_seen[0].authorization.as_deref()),
+        (
+            control_seen[0].method.as_str(),
+            control_seen[0].path.as_str(),
+            control_seen[0].authorization.as_deref()
+        ),
         ("GET", "/api/v1/login", None)
     );
     let seen: Vec<_> = rig
@@ -186,20 +200,35 @@ async fn a_login_asks_the_device_grant_and_caches_what_it_is_given() {
     assert_eq!(
         seen,
         vec![
-            ("GET".to_owned(), "/.well-known/openid-configuration".to_owned(), None, String::new()),
-            ("POST".to_owned(), "/device".to_owned(), form.clone(), "client_id=ostrel-cli&scope=openid".to_owned()),
+            (
+                "GET".to_owned(),
+                "/.well-known/openid-configuration".to_owned(),
+                None,
+                String::new()
+            ),
+            (
+                "POST".to_owned(),
+                "/device".to_owned(),
+                form.clone(),
+                "client_id=ostrel-cli&scope=openid".to_owned()
+            ),
             (
                 "POST".to_owned(),
                 "/token".to_owned(),
                 form,
-                format!("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code={DEVICE}&client_id=ostrel-cli")
+                format!(
+                    "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code={DEVICE}&client_id=ostrel-cli"
+                )
             ),
         ]
     );
     let login = rig.store().find(&rig.control.url).unwrap().unwrap();
     assert_eq!(login.access.bearer(), ACCESS);
     assert_eq!(login.expires_at_unix, NOW_UNIX + 3600);
-    assert_eq!(login.refresh.as_ref().map(RefreshToken::secret), Some(REFRESH));
+    assert_eq!(
+        login.refresh.as_ref().map(RefreshToken::secret),
+        Some(REFRESH)
+    );
 }
 
 #[tokio::test]
@@ -207,7 +236,11 @@ async fn a_complete_verification_uri_is_offered_too() {
     let with_complete = format!(
         "{{\"device_code\":\"{DEVICE}\",\"user_code\":\"WDJB-MJHT\",\"verification_uri\":\"https://idp.example/activate\",\"verification_uri_complete\":\"https://idp.example/activate?user_code=WDJB-MJHT\",\"expires_in\":600}}"
     );
-    let rig = rig(vec![Answer::json(200, &with_complete), Answer::json(200, &tokens(3600))]).await;
+    let rig = rig(vec![
+        Answer::json(200, &with_complete),
+        Answer::json(200, &tokens(3600)),
+    ])
+    .await;
 
     let ran = rig.login().await;
 
@@ -250,13 +283,22 @@ async fn each_slow_down_lengthens_the_wait_by_five_seconds() {
     assert_eq!(ran.exit, Exit::Ok);
     assert_eq!(
         ran.slept,
-        vec![FIVE, Duration::from_secs(10), Duration::from_secs(10), Duration::from_secs(15)]
+        vec![
+            FIVE,
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            Duration::from_secs(15)
+        ]
     );
 }
 
 #[tokio::test]
 async fn an_issuer_that_names_no_interval_is_polled_every_five_seconds() {
-    let rig = rig(vec![Answer::json(200, &device(None, 600)), Answer::json(200, &tokens(3600))]).await;
+    let rig = rig(vec![
+        Answer::json(200, &device(None, 600)),
+        Answer::json(200, &tokens(3600)),
+    ])
+    .await;
 
     let ran = rig.login().await;
 
@@ -265,7 +307,11 @@ async fn an_issuer_that_names_no_interval_is_polled_every_five_seconds() {
 
 #[tokio::test]
 async fn an_interval_of_zero_is_polled_every_second_rather_than_without_pause() {
-    let rig = rig(vec![Answer::json(200, &device(Some(0), 600)), Answer::json(200, &tokens(3600))]).await;
+    let rig = rig(vec![
+        Answer::json(200, &device(Some(0), 600)),
+        Answer::json(200, &tokens(3600)),
+    ])
+    .await;
 
     let ran = rig.login().await;
 
@@ -274,25 +320,39 @@ async fn an_interval_of_zero_is_polled_every_second_rather_than_without_pause() 
 
 #[tokio::test]
 async fn a_login_denied_at_the_issuer_is_refused_and_caches_nothing() {
-    let rig = rig(vec![Answer::json(200, &device(Some(5), 600)), error("access_denied")]).await;
+    let rig = rig(vec![
+        Answer::json(200, &device(Some(5), 600)),
+        error("access_denied"),
+    ])
+    .await;
 
     let ran = rig.login().await;
 
     assert_eq!(ran.exit, Exit::Failed);
     assert_eq!(ran.out, "");
-    assert!(ran.err.ends_with("the login was denied at the issuer\n"), "{}", ran.err);
+    assert!(
+        ran.err.ends_with("the login was denied at the issuer\n"),
+        "{}",
+        ran.err
+    );
     assert!(!rig.store().path().exists());
 }
 
 #[tokio::test]
 async fn a_device_code_the_issuer_says_expired_says_to_log_in_again() {
-    let rig = rig(vec![Answer::json(200, &device(Some(5), 600)), error("expired_token")]).await;
+    let rig = rig(vec![
+        Answer::json(200, &device(Some(5), 600)),
+        error("expired_token"),
+    ])
+    .await;
 
     let ran = rig.login().await;
 
     assert_eq!(ran.exit, Exit::Failed);
     assert!(
-        ran.err.ends_with("the device code expired before the login was approved: run `ostrel ctl login` again\n"),
+        ran.err.ends_with(
+            "the device code expired before the login was approved: run `ostrel ctl login` again\n"
+        ),
         "{}",
         ran.err
     );
@@ -311,7 +371,9 @@ async fn a_login_not_approved_by_the_second_the_code_lives_to_is_given_up() {
 
     assert_eq!(ran.exit, Exit::Failed);
     assert!(
-        ran.err.ends_with("the device code expired before the login was approved: run `ostrel ctl login` again\n"),
+        ran.err.ends_with(
+            "the device code expired before the login was approved: run `ostrel ctl login` again\n"
+        ),
         "{}",
         ran.err
     );
@@ -336,33 +398,55 @@ async fn a_poll_exactly_at_the_second_the_code_lives_to_is_still_made() {
 
 #[tokio::test]
 async fn an_error_the_grant_does_not_know_is_refused_by_its_code() {
-    let rig = rig(vec![Answer::json(200, &device(Some(5), 600)), error("invalid_grant")]).await;
+    let rig = rig(vec![
+        Answer::json(200, &device(Some(5), 600)),
+        error("invalid_grant"),
+    ])
+    .await;
 
     let ran = rig.login().await;
 
     assert_eq!(ran.exit, Exit::Failed);
-    assert!(ran.err.ends_with("the issuer refused the login: invalid_grant\n"), "{}", ran.err);
+    assert!(
+        ran.err
+            .ends_with("the issuer refused the login: invalid_grant\n"),
+        "{}",
+        ran.err
+    );
 }
 
 #[tokio::test]
 async fn an_issuer_without_the_device_grant_says_to_use_the_environment_token() {
     let issuer = ScriptedControl::start_with(|url| {
-        vec![Answer::json(200, &format!("{{\"token_endpoint\":\"{url}/token\"}}"))]
+        vec![Answer::json(
+            200,
+            &format!("{{\"token_endpoint\":\"{url}/token\"}}"),
+        )]
     })
     .await;
     let control = ScriptedControl::start(vec![Answer::json(
         200,
-        &format!("{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}", issuer.url),
+        &format!(
+            "{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}",
+            issuer.url
+        ),
     )])
     .await;
     let home = tempfile::tempdir().unwrap();
 
-    let ran = ctl(&["--server", &control.url, "ctl", "login"], &environment(home.path(), None)).await;
+    let ran = ctl(
+        &["--server", &control.url, "ctl", "login"],
+        &environment(home.path(), None),
+    )
+    .await;
 
     assert_eq!(ran.exit, Exit::Failed);
     assert_eq!(
         ran.err,
-        format!("the issuer `{}` offers no device authorization grant: use `OSTREL_TOKEN` (a login through a browser on this machine is not supported)\n", issuer.url)
+        format!(
+            "the issuer `{}` offers no device authorization grant: use `OSTREL_TOKEN` (a login through a browser on this machine is not supported)\n",
+            issuer.url
+        )
     );
     assert_eq!(issuer.seen().len(), 1);
 }
@@ -370,17 +454,27 @@ async fn an_issuer_without_the_device_grant_says_to_use_the_environment_token() 
 #[tokio::test]
 async fn an_issuer_that_names_no_token_endpoint_is_refused() {
     let issuer = ScriptedControl::start_with(|url| {
-        vec![Answer::json(200, &format!("{{\"device_authorization_endpoint\":\"{url}/device\"}}"))]
+        vec![Answer::json(
+            200,
+            &format!("{{\"device_authorization_endpoint\":\"{url}/device\"}}"),
+        )]
     })
     .await;
     let control = ScriptedControl::start(vec![Answer::json(
         200,
-        &format!("{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}", issuer.url),
+        &format!(
+            "{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}",
+            issuer.url
+        ),
     )])
     .await;
     let home = tempfile::tempdir().unwrap();
 
-    let ran = ctl(&["--server", &control.url, "ctl", "login"], &environment(home.path(), None)).await;
+    let ran = ctl(
+        &["--server", &control.url, "ctl", "login"],
+        &environment(home.path(), None),
+    )
+    .await;
 
     assert_eq!(
         ran.err,
@@ -398,7 +492,11 @@ async fn a_node_without_a_cli_login_says_so_and_asks_no_issuer() {
     .await;
     let home = tempfile::tempdir().unwrap();
 
-    let ran = ctl(&["--server", &control.url, "ctl", "login"], &environment(home.path(), None)).await;
+    let ran = ctl(
+        &["--server", &control.url, "ctl", "login"],
+        &environment(home.path(), None),
+    )
+    .await;
 
     assert_eq!(ran.exit, Exit::Failed);
     assert_eq!(
@@ -420,7 +518,11 @@ async fn an_issuer_that_is_not_https_and_not_this_machine_is_refused_before_it_i
     let control = control_naming("http://login.acme.com").await;
     let home = tempfile::tempdir().unwrap();
 
-    let ran = ctl(&["--server", &control.url, "ctl", "login"], &environment(home.path(), None)).await;
+    let ran = ctl(
+        &["--server", &control.url, "ctl", "login"],
+        &environment(home.path(), None),
+    )
+    .await;
 
     assert_eq!(ran.exit, Exit::Failed);
     assert_eq!(
@@ -441,7 +543,11 @@ async fn an_endpoint_the_discovery_names_must_be_secure_too() {
     let control = control_naming(&issuer.url).await;
     let home = tempfile::tempdir().unwrap();
 
-    let ran = ctl(&["--server", &control.url, "ctl", "login"], &environment(home.path(), None)).await;
+    let ran = ctl(
+        &["--server", &control.url, "ctl", "login"],
+        &environment(home.path(), None),
+    )
+    .await;
 
     assert_eq!(
         ran.err,
@@ -481,7 +587,10 @@ async fn a_device_authorization_the_issuer_refuses_is_refused_with_its_reason() 
     let ran = rig.login().await;
 
     assert_eq!(ran.exit, Exit::Failed);
-    assert_eq!(ran.err, "the issuer refused the device authorization: invalid_client (unknown client)\n");
+    assert_eq!(
+        ran.err,
+        "the issuer refused the device authorization: invalid_client (unknown client)\n"
+    );
 }
 
 #[tokio::test]
@@ -494,7 +603,10 @@ async fn a_device_authorization_without_a_device_code_is_refused_by_the_field() 
 
     let ran = rig.login().await;
 
-    assert_eq!(ran.err, "the issuer's device authorization answer has no `device_code`\n");
+    assert_eq!(
+        ran.err,
+        "the issuer's device authorization answer has no `device_code`\n"
+    );
 }
 
 #[tokio::test]
@@ -508,7 +620,12 @@ async fn a_token_answer_without_an_expiry_is_refused_by_the_field_and_without_th
     let ran = rig.login().await;
 
     assert_eq!(ran.exit, Exit::Failed);
-    assert!(ran.err.ends_with("the issuer's token answer has no `expires_in`\n"), "{}", ran.err);
+    assert!(
+        ran.err
+            .ends_with("the issuer's token answer has no `expires_in`\n"),
+        "{}",
+        ran.err
+    );
     assert!(!ran.err.contains(ACCESS));
     assert!(!rig.store().path().exists());
 }
@@ -524,11 +641,18 @@ async fn an_answer_that_is_not_json_is_refused_without_quoting_it() {
     let control = control_naming(&issuer.url).await;
     let home = tempfile::tempdir().unwrap();
 
-    let ran = ctl(&["--server", &control.url, "ctl", "login"], &environment(home.path(), None)).await;
+    let ran = ctl(
+        &["--server", &control.url, "ctl", "login"],
+        &environment(home.path(), None),
+    )
+    .await;
 
     assert_eq!(
         ran.err,
-        format!("the issuer at `{}/.well-known/openid-configuration` answered 200 without JSON\n", issuer.url)
+        format!(
+            "the issuer at `{}/.well-known/openid-configuration` answered 200 without JSON\n",
+            issuer.url
+        )
     );
 }
 
@@ -538,7 +662,10 @@ async fn a_login_names_no_control_plane_without_one() {
 
     let ran = ctl(&["ctl", "login"], &environment(home.path(), None)).await;
 
-    assert_eq!(ran.err, "no control plane is named: give --server or set OSTREL_CONTROL_URL\n");
+    assert_eq!(
+        ran.err,
+        "no control plane is named: give --server or set OSTREL_CONTROL_URL\n"
+    );
 }
 
 #[tokio::test]
@@ -547,48 +674,84 @@ async fn a_login_with_no_place_for_the_file_asks_nobody() {
 
     let ran = ctl(&["--server", &control.url, "ctl", "login"], &|_| None).await;
 
-    assert_eq!(ran.err, "no place for the credentials: set `XDG_CONFIG_HOME` or `HOME`\n");
+    assert_eq!(
+        ran.err,
+        "no place for the credentials: set `XDG_CONFIG_HOME` or `HOME`\n"
+    );
     assert_eq!(control.seen().len(), 0);
 }
 
 #[tokio::test]
 async fn the_file_a_login_writes_is_private() {
-    let rig = rig(vec![Answer::json(200, &device(Some(5), 600)), Answer::json(200, &tokens(3600))]).await;
+    let rig = rig(vec![
+        Answer::json(200, &device(Some(5), 600)),
+        Answer::json(200, &tokens(3600)),
+    ])
+    .await;
 
     rig.login().await;
 
     let file = rig.store().path().to_path_buf();
-    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(
-        std::fs::metadata(file.parent().unwrap()).unwrap().permissions().mode() & 0o777,
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(file.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
         0o700
     );
 }
 
 #[tokio::test]
 async fn a_file_others_can_read_is_not_written_over_by_a_login() {
-    let rig = rig(vec![Answer::json(200, &device(Some(5), 600)), Answer::json(200, &tokens(3600))]).await;
+    let rig = rig(vec![
+        Answer::json(200, &device(Some(5), 600)),
+        Answer::json(200, &tokens(3600)),
+    ])
+    .await;
     rig.store()
-        .put("http://other.example", &Credential { access: Token::new("a".to_owned()), expires_at_unix: 1, refresh: None })
+        .put(
+            "http://other.example",
+            &Credential {
+                access: Token::new("a".to_owned()),
+                expires_at_unix: 1,
+                refresh: None,
+            },
+        )
         .unwrap();
     std::fs::set_permissions(rig.store().path(), std::fs::Permissions::from_mode(0o644)).unwrap();
 
     let ran = rig.login().await;
 
     assert_eq!(ran.exit, Exit::Failed);
-    assert!(ran.err.contains("is accessible to others (mode 0644)"), "{}", ran.err);
+    assert!(
+        ran.err.contains("is accessible to others (mode 0644)"),
+        "{}",
+        ran.err
+    );
     assert_eq!(rig.tokens_requested(), 0);
 }
 
 #[tokio::test]
 async fn logins_to_two_control_planes_live_side_by_side() {
-    let first = rig(vec![Answer::json(200, &device(Some(5), 600)), Answer::json(200, &tokens(3600))]).await;
+    let first = rig(vec![
+        Answer::json(200, &device(Some(5), 600)),
+        Answer::json(200, &tokens(3600)),
+    ])
+    .await;
     first.login().await;
     let second_issuer = ScriptedControl::start_with(|url| {
         vec![
             Answer::json(200, &discovery(url)),
             Answer::json(200, &device(Some(5), 600)),
-            Answer::json(200, "{\"access_token\":\"second-access\",\"expires_in\":60}"),
+            Answer::json(
+                200,
+                "{\"access_token\":\"second-access\",\"expires_in\":60}",
+            ),
         ]
     })
     .await;
@@ -602,14 +765,32 @@ async fn logins_to_two_control_planes_live_side_by_side() {
 
     assert_eq!(ran.exit, Exit::Ok);
     let store = first.store();
-    assert_eq!(store.find(&first.control.url).unwrap().unwrap().access.bearer(), ACCESS);
+    assert_eq!(
+        store
+            .find(&first.control.url)
+            .unwrap()
+            .unwrap()
+            .access
+            .bearer(),
+        ACCESS
+    );
     let second = store.find(&second_control.url).unwrap().unwrap();
-    assert_eq!((second.access.bearer(), second.expires_at_unix, second.refresh), ("second-access", NOW_UNIX + 60, None));
+    assert_eq!(
+        (
+            second.access.bearer(),
+            second.expires_at_unix,
+            second.refresh
+        ),
+        ("second-access", NOW_UNIX + 60, None)
+    );
 }
 
 #[test]
 fn no_secret_of_the_grant_prints_by_debug() {
-    assert_eq!(format!("{:?}", DeviceCode::new(DEVICE.to_owned())), "DeviceCode(<redacted>)");
+    assert_eq!(
+        format!("{:?}", DeviceCode::new(DEVICE.to_owned())),
+        "DeviceCode(<redacted>)"
+    );
 }
 
 #[tokio::test]
@@ -621,10 +802,17 @@ async fn nothing_a_login_prints_holds_a_token_or_the_device_code() {
         Answer::json(200, &tokens(3600)),
     ])
     .await;
-    let denied = rig(vec![Answer::json(200, &device(Some(5), 600)), error("access_denied")]).await;
+    let denied = rig(vec![
+        Answer::json(200, &device(Some(5), 600)),
+        error("access_denied"),
+    ])
+    .await;
     let malformed = rig(vec![
         Answer::json(200, &device(Some(5), 600)),
-        Answer::json(200, &format!("{{\"access_token\":\"{ACCESS}\",\"refresh_token\":\"{REFRESH}\"}}")),
+        Answer::json(
+            200,
+            &format!("{{\"access_token\":\"{ACCESS}\",\"refresh_token\":\"{REFRESH}\"}}"),
+        ),
     ])
     .await;
 
@@ -659,11 +847,21 @@ mod refresh {
         })
         .await;
         let control = ScriptedControl::start(vec![
-            Answer::json(200, &format!("{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}", issuer.url)),
+            Answer::json(
+                200,
+                &format!(
+                    "{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}",
+                    issuer.url
+                ),
+            ),
             Answer::json(200, ME),
         ])
         .await;
-        let rig = Rig { issuer, control, home: tempfile::tempdir().unwrap() };
+        let rig = Rig {
+            issuer,
+            control,
+            home: tempfile::tempdir().unwrap(),
+        };
         rig.store()
             .put(
                 &rig.control.url,
@@ -687,7 +885,12 @@ mod refresh {
 
     #[tokio::test]
     async fn an_expired_login_with_a_refresh_token_is_refreshed_once_before_the_command() {
-        let rig = cached(vec![Answer::json(200, &tokens(3600))], EXPIRED, Some(STALE_REFRESH)).await;
+        let rig = cached(
+            vec![Answer::json(200, &tokens(3600))],
+            EXPIRED,
+            Some(STALE_REFRESH),
+        )
+        .await;
 
         let ran = whoami(&rig, None).await;
 
@@ -695,25 +898,42 @@ mod refresh {
         assert_eq!(ran.err, "");
         let issuer_seen = rig.issuer.seen();
         assert_eq!(
-            (issuer_seen[1].method.as_str(), issuer_seen[1].path.as_str(), issuer_seen[1].body.as_str()),
-            ("POST", "/token", "grant_type=refresh_token&refresh_token=stale-refresh-token&client_id=ostrel-cli")
+            (
+                issuer_seen[1].method.as_str(),
+                issuer_seen[1].path.as_str(),
+                issuer_seen[1].body.as_str()
+            ),
+            (
+                "POST",
+                "/token",
+                "grant_type=refresh_token&refresh_token=stale-refresh-token&client_id=ostrel-cli"
+            )
         );
         assert_eq!(issuer_seen.len(), 2);
         let control_seen = rig.control.seen();
         assert_eq!(control_seen.len(), 2);
         assert_eq!(
-            (control_seen[1].path.as_str(), control_seen[1].authorization.as_deref()),
+            (
+                control_seen[1].path.as_str(),
+                control_seen[1].authorization.as_deref()
+            ),
             ("/api/v1/me", Some("Bearer issued-access-token"))
         );
         let login = rig.store().find(&rig.control.url).unwrap().unwrap();
         assert_eq!(login.expires_at_unix, NOW_UNIX + 3600);
-        assert_eq!(login.refresh.as_ref().map(RefreshToken::secret), Some(REFRESH));
+        assert_eq!(
+            login.refresh.as_ref().map(RefreshToken::secret),
+            Some(REFRESH)
+        );
     }
 
     #[tokio::test]
     async fn a_refresh_that_names_no_new_refresh_token_keeps_the_old_one() {
         let rig = cached(
-            vec![Answer::json(200, "{\"access_token\":\"new-access\",\"expires_in\":60}")],
+            vec![Answer::json(
+                200,
+                "{\"access_token\":\"new-access\",\"expires_in\":60}",
+            )],
             EXPIRED,
             Some(STALE_REFRESH),
         )
@@ -724,7 +944,10 @@ mod refresh {
         assert_eq!(ran.exit, Exit::Ok);
         let login = rig.store().find(&rig.control.url).unwrap().unwrap();
         assert_eq!(login.access.bearer(), "new-access");
-        assert_eq!(login.refresh.as_ref().map(RefreshToken::secret), Some(STALE_REFRESH));
+        assert_eq!(
+            login.refresh.as_ref().map(RefreshToken::secret),
+            Some(STALE_REFRESH)
+        );
     }
 
     #[tokio::test]
@@ -738,7 +961,10 @@ mod refresh {
         assert_eq!(ran.out, "");
         assert_eq!(
             ran.err,
-            format!("the login to `{}` could not be refreshed (invalid_grant): run `ostrel ctl login`\n", rig.control.url)
+            format!(
+                "the login to `{}` could not be refreshed (invalid_grant): run `ostrel ctl login`\n",
+                rig.control.url
+            )
         );
         assert_eq!(std::fs::read(rig.store().path()).unwrap(), before);
         assert_eq!(rig.control.seen().len(), 1);
@@ -752,7 +978,10 @@ mod refresh {
 
         assert_eq!(
             ran.err,
-            format!("the login to `{}` has expired: run `ostrel ctl login`\n", rig.control.url)
+            format!(
+                "the login to `{}` has expired: run `ostrel ctl login`\n",
+                rig.control.url
+            )
         );
         assert_eq!(rig.issuer.seen().len(), 0);
         assert_eq!(rig.control.seen().len(), 0);
@@ -780,12 +1009,20 @@ mod refresh {
 
     #[tokio::test]
     async fn a_refresh_prints_no_token() {
-        let rig = cached(vec![Answer::json(200, &tokens(3600))], EXPIRED, Some(STALE_REFRESH)).await;
+        let rig = cached(
+            vec![Answer::json(200, &tokens(3600))],
+            EXPIRED,
+            Some(STALE_REFRESH),
+        )
+        .await;
 
         let ran = whoami(&rig, None).await;
 
         for secret in [ACCESS, REFRESH, STALE_REFRESH, "stale-access-token"] {
-            assert!(!ran.out.contains(secret) && !ran.err.contains(secret), "{secret}");
+            assert!(
+                !ran.out.contains(secret) && !ran.err.contains(secret),
+                "{secret}"
+            );
         }
     }
 }

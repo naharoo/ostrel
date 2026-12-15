@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::api::Api;
 use super::args::{CtlArgs, CtlCommand};
 use super::error::CtlError;
+use super::login::{Sleeper, TokioSleeper, login, refresh_if_expired};
 use super::plan::{Fetch, plan};
 use super::render::render;
 use crate::cli::Cli;
@@ -24,7 +25,18 @@ struct Answered {
 /// Runs the command: what it answers to the output stream, why it could not to the error stream. `clock`
 /// is what `--since` is counted back from.
 pub async fn run(cli: &Cli, args: &CtlArgs, io: &mut Io<'_>, clock: &dyn Clock) -> Exit {
-    match answer(cli, args, io, clock).await {
+    run_with(cli, args, io, clock, &TokioSleeper).await
+}
+
+/// [`run`], waiting between the polls of a login with `sleeper`.
+pub async fn run_with(
+    cli: &Cli,
+    args: &CtlArgs,
+    io: &mut Io<'_>,
+    clock: &dyn Clock,
+    sleeper: &dyn Sleeper,
+) -> Exit {
+    match answer(cli, args, io, clock, sleeper).await {
         Ok(answered) => {
             if let Some(note) = answered.note {
                 note_to(io, note);
@@ -59,16 +71,31 @@ const MORE_REMAIN: &str = "more calls remain: run the command again, or give --a
 async fn answer(
     cli: &Cli,
     args: &CtlArgs,
-    io: &Io<'_>,
+    io: &mut Io<'_>,
     clock: &dyn Clock,
+    sleeper: &dyn Sleeper,
 ) -> Result<Answered, CtlError> {
     let server =
         server_from(cli.server.as_deref(), io.secrets.env_var).ok_or(CtlError::NoServer)?;
     match args.command {
         CtlCommand::Logout => return logout(&server, io),
-        CtlCommand::Login => return Err(CtlError::LoginUnavailable),
-        _ => {}
+        CtlCommand::Login => {
+            return Ok(Answered {
+                out: login(&server, io, clock, sleeper).await?,
+                note: None,
+            });
+        }
+        CtlCommand::Whoami
+        | CtlCommand::Nodes { .. }
+        | CtlCommand::Config { .. }
+        | CtlCommand::Contracts { .. }
+        | CtlCommand::Ops { .. }
+        | CtlCommand::Registrations { .. }
+        | CtlCommand::Calls { .. }
+        | CtlCommand::Dedup { .. }
+        | CtlCommand::Audit { .. } => {}
     }
+    refresh_if_expired(&server, io, clock).await?;
     let planned = plan(&args.command, clock.wall_now().unix_micros())?;
     let now_unix = clock.wall_now().unix_micros().div_euclid(MICROS_PER_SECOND);
     let found = TokenChain::new(&io.secrets, &server, now_unix)
