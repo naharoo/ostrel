@@ -1,12 +1,11 @@
 use super::*;
 
 fn trace_with_low_half(low: [u8; 8]) -> TraceId {
-    let mut bytes = String::from("00-4bf92f3577b34da6");
-    for byte in low {
-        bytes.push_str(&format!("{byte:02x}"));
-    }
-    bytes.push_str("-00f067aa0ba902b7-01");
-    TraceId::from_traceparent(&bytes).expect("the test trace id is valid")
+    let low = u64::from_be_bytes(low);
+    TraceId::from_traceparent(&format!(
+        "00-4bf92f3577b34da6{low:016x}-00f067aa0ba902b7-01"
+    ))
+    .expect("the test trace id is valid")
 }
 
 fn ratio(ratio: f64) -> SampleRatio {
@@ -58,14 +57,12 @@ fn the_answer_depends_on_the_trace_only_so_two_nodes_agree() {
 
 #[test]
 fn the_high_half_of_the_trace_id_does_not_matter() {
-    let other_high = TraceId::from_traceparent(
-        "00-ffffffffffffffff0000000000000001-00f067aa0ba902b7-01",
-    )
-    .unwrap();
-    let low_only = TraceId::from_traceparent(
-        "00-00000000000000010000000000000001-00f067aa0ba902b7-01",
-    )
-    .unwrap();
+    let other_high =
+        TraceId::from_traceparent("00-ffffffffffffffff0000000000000001-00f067aa0ba902b7-01")
+            .unwrap();
+    let low_only =
+        TraceId::from_traceparent("00-00000000000000010000000000000001-00f067aa0ba902b7-01")
+            .unwrap();
     assert_eq!(ratio(0.5).samples(other_high), ratio(0.5).samples(low_only));
     assert!(ratio(0.5).samples(low_only));
 }

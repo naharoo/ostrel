@@ -8,18 +8,19 @@ use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode, TraceContext};
 
 use super::{
-    FinishedSpan, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanSink, TraceIdentity,
-    fixed_attributes, span_name, status_of,
+    FinishedSpan, SampleRatio, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanSink,
+    TraceIdentity, fixed_attributes, span_name, status_of,
 };
 use crate::admission::caller::Caller;
 use crate::span_id_draw::SpanIdDraw;
-use crate::trace_context::TraceParent;
+use crate::trace_context::{SAMPLED, TraceParent};
 
 /// The admission spans of a node.
 #[derive(Clone)]
 pub struct AdmitSpans {
     sink: Arc<dyn SpanSink>,
     detail: SpanDetail,
+    sampling: SampleRatio,
 }
 
 /// Where an admission sits in a trace: the trace, the id its span will have, and the caller's span it is a child
@@ -44,8 +45,17 @@ pub(crate) struct AdmitEnd<'a> {
 }
 
 impl AdmitSpans {
-    pub fn new(sink: Arc<dyn SpanSink>, detail: SpanDetail) -> Self {
-        Self { sink, detail }
+    /// `sampling` is the share of the traces this node starts that are sampled.
+    pub fn new(sink: Arc<dyn SpanSink>, detail: SpanDetail, sampling: SampleRatio) -> Self {
+        Self {
+            sink,
+            detail,
+            sampling,
+        }
+    }
+
+    pub(crate) fn sampling(&self) -> SampleRatio {
+        self.sampling
     }
 
     /// Hands the sink the span of an admission that started at `start` and answered at `end`.
@@ -95,9 +105,13 @@ impl AdmitSpans {
 
 /// The place of an admission in a trace, and the trace context the call is stored with. A request whose
 /// `traceparent` names a trace is a child of the span it names and is stored as it came; any other request
-/// starts a trace, and the call is stored as a child of the admission, since a call span needs a parent that
+/// starts a trace, sampled at the node's ratio, and the call is stored as a child of the admission, since a call span needs a parent that
 /// exists and the admission is the first span of the trace.
-pub(crate) fn begin(trace: &TraceContext, draw: &SpanIdDraw<'_>) -> (AdmitTrace, TraceContext) {
+pub(crate) fn begin(
+    trace: &TraceContext,
+    draw: &SpanIdDraw<'_>,
+    sampling: SampleRatio,
+) -> (AdmitTrace, TraceContext) {
     let span_id = draw.draw();
     match TraceParent::parse(&trace.traceparent) {
         Ok(parent) => (
@@ -114,18 +128,23 @@ pub(crate) fn begin(trace: &TraceContext, draw: &SpanIdDraw<'_>) -> (AdmitTrace,
         ),
         Err(_unusable) => {
             let trace_id = draw.draw_trace_id();
+            let flags = if sampling.samples(trace_id) {
+                SAMPLED
+            } else {
+                0
+            };
             (
                 AdmitTrace {
                     identity: TraceIdentity {
                         trace_id,
-                        flags: 0,
+                        flags,
                         state: String::new(),
                     },
                     span_id,
                     parent: None,
                 },
                 TraceContext {
-                    traceparent: TraceParent::format(trace_id, span_id, 0),
+                    traceparent: TraceParent::format(trace_id, span_id, flags),
                     tracestate: String::new(),
                     baggage: trace.baggage.clone(),
                 },

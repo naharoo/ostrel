@@ -291,7 +291,7 @@ impl<'a> AdmissionPipeline<'a> {
         let started = self.clock.local_now();
         let mut request = request;
         let traced = self.spans.as_ref().map(|spans| {
-            let (trace, stored) = admit::begin(&request.trace, &self.span_ids);
+            let (trace, stored) = admit::begin(&request.trace, &self.span_ids, spans.sampling());
             request.trace = stored;
             (spans, trace, self.clock.backend_now())
         });

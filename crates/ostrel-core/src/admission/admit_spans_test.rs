@@ -7,9 +7,11 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode, TraceConte
 
 use super::mod_test::{fixture, pipeline, script_admission, shared_request};
 use super::*;
-use crate::spans::{RecordingSpans, SampleRatio, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanStatus};
-use crate::test_support::CREATE;
 use crate::span_id_draw::SpanIdDraw;
+use crate::spans::{
+    RecordingSpans, SampleRatio, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanStatus,
+};
+use crate::test_support::CREATE;
 use crate::trace_context::{SAMPLED, TraceParent};
 
 const CALLERS_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -283,7 +285,8 @@ async fn flags_of_a_rootless_call(sampling: f64, low_half: u64) -> (u8, u8) {
 }
 
 #[tokio::test]
-async fn a_trace_the_node_starts_is_sampled_when_its_id_falls_below_the_ratio_and_the_call_is_stored_so() {
+async fn a_trace_the_node_starts_is_sampled_when_its_id_falls_below_the_ratio_and_the_call_is_stored_so()
+ {
     assert_eq!(
         flags_of_a_rootless_call(0.5, 0x7fff_ffff_0000_0000).await,
         (SAMPLED, SAMPLED)

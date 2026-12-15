@@ -52,7 +52,7 @@ use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
 use ostrel_core::sdk_support::SupportWindow;
-use ostrel_core::spans::{AdmitSpans, DroppedSpans, EndedSpans, SpanDetail, SpanSink};
+use ostrel_core::spans::{AdmitSpans, DroppedSpans, EndedSpans, SampleRatio, SpanDetail, SpanSink};
 use ostrel_core::stop_notices::{StopNotices, follow_stops};
 use ostrel_core::sweepers::Sweepers;
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
@@ -261,6 +261,12 @@ async fn starting(
         include_tenant: config.observability.logs.include_tenant,
         user_attributes: config.observability.trace_user_attributes.clone(),
     };
+    let sampling = config
+        .observability
+        .otlp
+        .as_ref()
+        .and_then(|otlp| SampleRatio::try_from(otlp.sample_ratio).ok())
+        .unwrap_or(SampleRatio::NEVER);
     let backend: &'static dyn Backend = Box::leak(Box::new(
         MeteredBackend::new(unmeasured, clock, Arc::clone(&metrics))
             .describing_ends_by(EndedSpans::new(Arc::clone(&span_sink), span_detail.clone())),
@@ -417,7 +423,11 @@ async fn starting(
                 node_id,
             )
             .measured_by(Arc::clone(&metrics))
-            .describing_admissions_by(AdmitSpans::new(Arc::clone(&span_sink), span_detail.clone()))
+            .describing_admissions_by(AdmitSpans::new(
+                Arc::clone(&span_sink),
+                span_detail.clone(),
+                sampling,
+            ))
             .backing_off_by(draws.backoff)
             .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers.clone())
