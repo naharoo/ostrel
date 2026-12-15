@@ -713,15 +713,37 @@ impl Cluster {
         group: &str,
         capacity: u32,
     ) -> Result<ResponderProcess, ClusterError> {
-        let file = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
-        let launch = format!("responder-{}", uuid::Uuid::now_v7().simple());
         let mut args = Self::responder_args(endpoint, group, capacity, false);
         args.token_endpoint = Some(format!("{token_server}/oauth2/token"));
+        self.start_following_the_manual_clock(&args)
+    }
+
+    /// As [`Cluster::responder_on_the_manual_clock`], of a responder that also serves the `Feed` streaming ops of
+    /// the orders contract: its heartbeat renews its registrations only when a scenario moves the clock, so the
+    /// credits it advertises change only then.
+    pub fn feed_responder_on_the_manual_clock(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.feed = true;
+        self.start_following_the_manual_clock(&args)
+    }
+
+    fn start_following_the_manual_clock(
+        &self,
+        args: &ResponderArgs,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let file = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let launch = format!("responder-{}", uuid::Uuid::now_v7().simple());
         let clock = FollowedClock {
             file: file.path().display().to_string(),
             token: launch.clone(),
         };
-        let process = ResponderProcess::start_following(&self.responder_binary, &args, &clock)?;
+        let process = ResponderProcess::start_following(&self.responder_binary, args, &clock)?;
         lock(&self.responders).push(FollowedResponder {
             launch,
             liveness: process.liveness(),

@@ -35,6 +35,7 @@ mod dev_node;
 mod dispatch;
 mod drain;
 mod exact_counters;
+mod feeder_credit_orderings;
 mod finished_attach;
 mod forwarded_token;
 mod half_open;

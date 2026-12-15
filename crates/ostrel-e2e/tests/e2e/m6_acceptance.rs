@@ -957,11 +957,12 @@ async fn a_deprecated_op_called(
 }
 
 /// A Broadcast to one group that answers: the call is one in flight and its branch one attempt, counted like any
-/// other call.
+/// other call. The Responder that answered is handed back: it is killed when its handle is dropped, and a
+/// registration of a Responder that is gone only lapses a lease later.
 async fn a_broadcast_answered(
     cluster: &Cluster,
     client: &ostrel_sdk::Client,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<ostrel_e2e::responder_process::ResponderProcess, Box<dyn std::error::Error>> {
     use futures_core::Stream as _;
     let announcers = cluster.notices_responder(1, "announcers", 2)?;
     announcers.until_ready(GRACE).await?;
@@ -990,7 +991,7 @@ async fn a_broadcast_answered(
         .await?
         .map_err(|failed| format!("{failed}"))?;
     assert_eq!(collected.branches().len(), 1);
-    Ok(())
+    Ok(announcers)
 }
 
 /// A stream of each direction: items down from a request stream, items up to a client stream.
@@ -1050,10 +1051,11 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
     let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
     responder.until_ready(GRACE).await?;
     run_the_known_workload(&cluster, &mut responder, &first, &second).await?;
-    let feeder = cluster.feed_responder(2, FEEDERS, 1)?;
+    let feeder = cluster.feed_responder_on_the_manual_clock(2, FEEDERS, 1)?;
     feeder.until_ready(GRACE).await?;
     streams_both_ways(&second).await?;
     a_deprecated_op_called(&first).await?;
+    let _announcers = a_broadcast_answered(&cluster, &first).await?;
     credentials_refused_on_every_surface(&cluster).await?;
     cluster
         .until_reapers_passed(ExpiryKind::AttemptLease)
@@ -1093,7 +1095,6 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
         (!missing).then_some(scrapes)
     })
     .await?;
-    a_broadcast_answered(&cluster, &first).await?;
     let mut scrapes = scrapes;
     scrapes.push(cluster.node(0).metrics().await?);
     assert_eq!(
