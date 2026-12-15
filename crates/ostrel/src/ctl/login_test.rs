@@ -112,6 +112,23 @@ fn error(code: &str) -> Answer {
     Answer::json(400, &format!("{{\"error\":\"{code}\"}}"))
 }
 
+const WHOAMI_FROM_CACHE: &str =
+    "role         viewer\nroles        [\"viewer\"]\nsubject      alice\ntokenSource  cache\n";
+
+const ME: &str = "{\"role\":\"viewer\",\"roles\":[\"viewer\"],\"subject\":\"alice\"}";
+
+/// A control plane that names `issuer` at its discovery route and answers `me` at its own.
+async fn control_of(issuer: &str) -> ScriptedControl {
+    let named = format!("{{\"issuer\":\"{issuer}\",\"clientId\":\"ostrel-cli\"}}");
+    ScriptedControl::start_by_path(|_url| {
+        vec![
+            ("/api/v1/login", Answer::json(200, &named)),
+            ("/api/v1/me", Answer::json(200, ME)),
+        ]
+    })
+    .await
+}
+
 struct Rig {
     issuer: ScriptedControl,
     control: ScriptedControl,
@@ -131,14 +148,7 @@ async fn rig_answering(configuration: impl FnOnce(&str) -> Answer, rest: Vec<Ans
         answers
     })
     .await;
-    let control = ScriptedControl::start(vec![Answer::json(
-        200,
-        &format!(
-            "{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}",
-            issuer.url
-        ),
-    )])
-    .await;
+    let control = control_of(&issuer.url).await;
     Rig {
         issuer,
         control,
@@ -832,7 +842,6 @@ mod refresh {
     const EXPIRED: i64 = NOW_UNIX - 60;
     const LIVE: i64 = NOW_UNIX + 60;
     const STALE_REFRESH: &str = "stale-refresh-token";
-    const ME: &str = "{\"role\":\"viewer\",\"roles\":[\"viewer\"],\"subject\":\"alice\"}";
 
     /// A rig whose control plane answers the discovery and then the `me` route, and whose cache holds a
     /// login to it that expires at `expires_at`.
@@ -858,17 +867,7 @@ mod refresh {
             answers
         })
         .await;
-        let control = ScriptedControl::start(vec![
-            Answer::json(
-                200,
-                &format!(
-                    "{{\"issuer\":\"{}\",\"clientId\":\"ostrel-cli\"}}",
-                    issuer.url
-                ),
-            ),
-            Answer::json(200, ME),
-        ])
-        .await;
+        let control = control_of(&issuer.url).await;
         let rig = Rig {
             issuer,
             control,
@@ -1075,7 +1074,17 @@ mod refresh {
         let ran = whoami(&rig, None).await;
 
         assert_eq!(ran.exit, Exit::Ok, "{}", ran.err);
+        assert_eq!(ran.out, WHOAMI_FROM_CACHE);
         assert_eq!(rig.issuer.seen().len(), 0);
+        let control_seen = rig.control.seen();
+        assert_eq!(control_seen.len(), 1);
+        assert_eq!(
+            (
+                control_seen[0].path.as_str(),
+                control_seen[0].authorization.as_deref()
+            ),
+            ("/api/v1/me", Some("Bearer stale-access-token"))
+        );
     }
 
     #[tokio::test]
@@ -1085,7 +1094,17 @@ mod refresh {
         let ran = whoami(&rig, Some("env-token")).await;
 
         assert_eq!(ran.exit, Exit::Ok, "{}", ran.err);
+        assert_eq!(
+            ran.out,
+            WHOAMI_FROM_CACHE.replace("cache", "environment")
+        );
         assert_eq!(rig.issuer.seen().len(), 0);
+        let control_seen = rig.control.seen();
+        assert_eq!(control_seen.len(), 1);
+        assert_eq!(
+            control_seen[0].authorization.as_deref(),
+            Some("Bearer env-token")
+        );
     }
 
     #[tokio::test]
@@ -1764,5 +1783,106 @@ mod scopes {
             "the issuer's login discovery answer has no `scopes`\n"
         );
         assert_eq!(rig.issuer.seen().len(), 0);
+    }
+}
+
+mod insecure_endpoints_and_logs {
+    use super::refresh::cached_answering;
+    use super::*;
+    use crate::test_support::logging;
+
+    const EXPIRED: i64 = NOW_UNIX - 60;
+    const STALE_REFRESH: &str = "stale-refresh-token";
+
+    fn plain_token_endpoint(url: &str) -> Answer {
+        Answer::json(
+            200,
+            &format!(
+                "{{\"issuer\":\"{url}\",\"device_authorization_endpoint\":\"{url}/device\",\"token_endpoint\":\"http://idp.example/token\"}}"
+            ),
+        )
+    }
+
+    const REFUSAL: &str = "the endpoint `http://idp.example/token` is not https and not on this machine: refusing to log in over a connection others can read; give --insecure-http to allow it\n";
+
+    #[tokio::test]
+    async fn a_refresh_token_is_not_sent_to_a_token_endpoint_that_others_can_read() {
+        let rig = cached_answering(
+            plain_token_endpoint,
+            vec![Answer::json(200, &tokens(3600))],
+            EXPIRED,
+            Some(STALE_REFRESH),
+        )
+        .await;
+        let before = std::fs::read(rig.store().path()).unwrap();
+
+        let ran = ctl(
+            &["--server", &rig.control.url, "ctl", "whoami"],
+            &environment(rig.home.path(), None),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(ran.out, "");
+        assert_eq!(ran.err, REFUSAL);
+        assert_eq!(rig.tokens_requested(), 0);
+        assert_eq!(rig.issuer.seen().len(), 1);
+        assert_eq!(std::fs::read(rig.store().path()).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn a_login_does_not_ask_for_a_device_code_when_the_token_endpoint_is_one_others_can_read() {
+        let rig = rig_answering(
+            plain_token_endpoint,
+            vec![Answer::json(200, &device(Some(5), 600))],
+        )
+        .await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(ran.err, REFUSAL);
+        assert_eq!(rig.issuer.seen().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_log_line_holds_a_token_or_a_device_code() {
+        let (logs, _guard) = logging();
+        tracing::info!("canary");
+        let rig = rig(vec![
+            Answer::json(200, &device(Some(5), 600)),
+            Answer::json(200, &tokens(3600)),
+            Answer::json(
+                400,
+                &format!("{{\"error\":\"invalid_grant\",\"error_description\":\"{ACCESS} {REFRESH} {DEVICE}\"}}"),
+            ),
+        ])
+        .await;
+        let first = rig.login().await;
+        rig.store()
+            .put(
+                &rig.control.url,
+                &Credential {
+                    access: Token::new("stale-access-token".to_owned()),
+                    expires_at_unix: Some(EXPIRED),
+                    issuer: rig.issuer.url.clone(),
+                    refresh: Some(RefreshToken::new(STALE_REFRESH.to_owned())),
+                },
+            )
+            .unwrap();
+
+        let refused = ctl(
+            &["--server", &rig.control.url, "ctl", "whoami"],
+            &environment(rig.home.path(), None),
+        )
+        .await;
+
+        assert_eq!(first.exit, Exit::Ok);
+        assert_eq!(refused.exit, Exit::Failed);
+        let logged = logs.text();
+        assert!(logged.contains("canary"), "{logged}");
+        for secret in [ACCESS, REFRESH, DEVICE, STALE_REFRESH, "stale-access-token"] {
+            assert!(!logged.contains(secret), "{secret} in the log");
+        }
     }
 }

@@ -409,6 +409,47 @@ fn a_file_whose_login_names_no_issuer_is_refused_as_malformed() {
 }
 
 #[test]
+fn the_staged_file_is_private_when_it_is_created_and_the_credentials_file_is_not_yet_replaced() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    let document = Document {
+        servers: BTreeMap::from([(
+            SERVER.to_owned(),
+            Stored::from(&credential("secret-access", 1, Some("secret-refresh"))),
+        )]),
+    };
+
+    let staged = store.stage(&document).unwrap();
+
+    assert_eq!(mode_of(&staged), 0o600);
+    assert_eq!(mode_of(staged.parent().unwrap()), 0o700);
+    assert!(!store.path().exists());
+    assert_eq!(
+        read_json(&staged),
+        json!({"servers": {SERVER: {"accessToken": "secret-access", "expiresAtUnix": 1, "issuer": ISSUER, "refreshToken": "secret-refresh"}}})
+    );
+}
+
+#[test]
+fn a_write_that_cannot_replace_the_file_leaves_no_staged_file_behind() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    std::fs::create_dir_all(store.path()).unwrap();
+
+    let refusal = store.store(&Document::default()).unwrap_err();
+
+    assert!(
+        matches!(refusal, CredentialError::Io { action: "written", .. }),
+        "{refusal}"
+    );
+    let left: Vec<_> = std::fs::read_dir(store.path().parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, vec![OsString::from("credentials.json")]);
+}
+
+#[test]
 fn one_server_is_one_entry_however_it_is_written() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(directory.path());

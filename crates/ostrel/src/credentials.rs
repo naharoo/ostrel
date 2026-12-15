@@ -244,9 +244,23 @@ impl CredentialStore {
         })
     }
 
-    /// Writes a new file beside the old one and renames it over, so the file is never seen half written and
-    /// is private from the first byte.
+    /// Writes a new file beside the old one and renames it over, so the file is never seen half written.
     fn store(&self, document: &Document) -> Result<(), CredentialError> {
+        let staged = self.stage(document)?;
+        std::fs::rename(&staged, &self.path).map_err(|cause| {
+            self.discard(&staged);
+            self.io("written", cause)
+        })
+    }
+
+    fn discard(&self, staged: &Path) {
+        if std::fs::remove_file(staged).is_err() {
+            tracing::warn!("a half-written credentials file could not be removed");
+        }
+    }
+
+    /// Writes `document` whole to a new file beside the credentials file, private from the first byte.
+    fn stage(&self, document: &Document) -> Result<PathBuf, CredentialError> {
         static WRITES: AtomicU64 = AtomicU64::new(0);
         let directory = self.path.parent().unwrap_or(Path::new("."));
         std::fs::DirBuilder::new()
@@ -268,14 +282,14 @@ impl CredentialStore {
                 serde_json::to_writer(&mut file, document).map_err(std::io::Error::from)?;
                 file.flush()?;
                 file.sync_all()
-            })
-            .and_then(|()| std::fs::rename(&staged, &self.path));
-        written.map_err(|cause| {
-            if std::fs::remove_file(&staged).is_err() {
-                tracing::warn!("a half-written credentials file could not be removed");
+            });
+        match written {
+            Ok(()) => Ok(staged),
+            Err(cause) => {
+                self.discard(&staged);
+                Err(self.io("written", cause))
             }
-            self.io("written", cause)
-        })
+        }
     }
 }
 

@@ -43,6 +43,28 @@ async fn the_answers_come_in_order_and_what_was_asked_is_recorded() {
 }
 
 #[tokio::test]
+async fn a_port_started_by_path_answers_each_path_with_its_answer_in_any_order_and_any_number_of_times() {
+    let control = ScriptedControl::start_by_path(|url| {
+        vec![
+            ("/a", Answer::json(200, &format!("{{\"a\":\"{url}\"}}"))),
+            ("/b", Answer::problem(404, "{\"b\":2}")),
+        ]
+    })
+    .await;
+
+    let b = call(&control.url, "/b").await;
+    let a = call(&control.url, "/a").await;
+    let a_again = call(&control.url, "/a").await;
+    let other = call(&control.url, "/c").await;
+
+    assert_eq!(b, (404, "{\"b\":2}".to_owned()));
+    assert_eq!(a, (200, format!("{{\"a\":\"{}\"}}", control.url)));
+    assert_eq!(a_again, a);
+    assert_eq!(other, (599, "unscripted".to_owned()));
+    assert_eq!(control.seen().len(), 4);
+}
+
+#[tokio::test]
 async fn an_answer_can_name_the_url_of_the_port_that_gives_it() {
     let control = ScriptedControl::start_with(|url| {
         vec![Answer::json(200, &format!("{{\"self\":\"{url}\"}}"))]

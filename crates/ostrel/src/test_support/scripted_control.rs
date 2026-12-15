@@ -57,13 +57,15 @@ pub(crate) struct Seen {
 
 struct Script {
     answers: Vec<Answer>,
+    routes: Vec<(String, Answer)>,
     seen: Vec<Seen>,
 }
 
 type Shared = Arc<Mutex<Script>>;
 
 /// The base URL of a scripted port and what it has seen. It answers its answers in order, one per request,
-/// and a request beyond them with a 599 that says so.
+/// and a request beyond them with a 599 that says so; a port started by path answers every request to a
+/// path with that path's answer, and any other path with the 599.
 pub(crate) struct ScriptedControl {
     pub url: String,
     script: Shared,
@@ -81,8 +83,32 @@ impl ScriptedControl {
             .expect("a port is bound");
         let url = format!("http://{}", listener.local_addr().expect("a bound address"));
         let answers = answers(&url);
+        Self::serve(listener, url, answers, Vec::new())
+    }
+
+    /// Starts a port that answers by the path asked, whatever the order of the requests; the routes are
+    /// made once the port's own URL is known.
+    pub(crate) async fn start_by_path(routes: impl FnOnce(&str) -> Vec<(&'static str, Answer)>) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port is bound");
+        let url = format!("http://{}", listener.local_addr().expect("a bound address"));
+        let routes = routes(&url)
+            .into_iter()
+            .map(|(path, answer)| (path.to_owned(), answer))
+            .collect();
+        Self::serve(listener, url, Vec::new(), routes)
+    }
+
+    fn serve(
+        listener: tokio::net::TcpListener,
+        url: String,
+        answers: Vec<Answer>,
+        routes: Vec<(String, Answer)>,
+    ) -> Self {
         let script: Shared = Arc::new(Mutex::new(Script {
             answers: answers.into_iter().rev().collect(),
+            routes,
             seen: Vec::new(),
         }));
         let app = axum::Router::new()
@@ -123,7 +149,12 @@ async fn record(
         content_type: header_text(header::CONTENT_TYPE),
         body: String::from_utf8_lossy(&body).into_owned(),
     });
-    match script.answers.pop() {
+    let routed = script
+        .routes
+        .iter()
+        .find(|(path, _answer)| path == uri.path())
+        .map(|(_path, answer)| answer.clone());
+    match routed.or_else(|| script.answers.pop()) {
         Some(answer) => {
             let mut response = (
                 StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
