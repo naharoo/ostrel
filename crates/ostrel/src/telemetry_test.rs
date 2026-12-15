@@ -477,3 +477,38 @@ fn no_op_that_forwards_its_token_means_no_warning() {
         [json!("the logger is live")]
     );
 }
+
+#[test]
+fn each_inert_section_a_file_sets_is_warned_of_once_by_name() {
+    let lines = logged(|| warn_about_inert_sections(&["control.session", "auth.control.ui"]));
+
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| (line["level"].clone(), line["section"].clone(), line["msg"].clone()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                json!("WARN"),
+                json!("control.session"),
+                json!("this release accepts this section of the config and does nothing with it")
+            ),
+            (
+                json!("WARN"),
+                json!("auth.control.ui"),
+                json!("this release accepts this section of the config and does nothing with it")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn no_inert_section_set_means_no_warning() {
+    let lines = logged(|| {
+        warn_about_inert_sections(&[]);
+        tracing::info!("the logger is live");
+    });
+
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["msg"], "the logger is live");
+}

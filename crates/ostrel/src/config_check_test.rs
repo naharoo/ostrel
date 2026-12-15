@@ -613,3 +613,34 @@ fn a_cluster_quota_warns_of_nothing_where_the_tenant_of_a_caller_nobody_identifi
     assert_eq!(warnings(&unresolvable), Vec::<String>::new());
     assert_eq!(warnings(&resolvable).len(), 2);
 }
+
+const INERT: &str = "SECTION_INERT: this release accepts the section and does nothing with it";
+
+#[test]
+fn a_section_the_file_sets_and_no_code_reads_is_a_warning_naming_it() {
+    let yaml = format!("{OPEN_LISTENERS}control:\n  session:\n    ttl: 1h\n");
+
+    assert_eq!(warnings(&yaml), [format!("control.session: {INERT}")]);
+}
+
+#[test]
+fn a_file_that_sets_no_inert_section_warns_of_none() {
+    assert_eq!(warnings(OPEN_LISTENERS), Vec::<String>::new());
+}
+
+#[test]
+fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_the_order_of_the_list() {
+    let yaml = format!(
+        "{OPEN_LISTENERS}quotas:\n{}crypto:\n  payload_encryption:\n    dek_cache:\n      max_entries: 5\ncontrol:\n  mcp:\n    allow_writes: true\n",
+        quota("per-client", "client.id")
+    );
+
+    assert_eq!(
+        warnings(&yaml),
+        [
+            anonymous(0, "per-client", "open"),
+            format!("control.mcp: {INERT}"),
+            format!("crypto.payload_encryption.dek_cache: {INERT}"),
+        ]
+    );
+}
