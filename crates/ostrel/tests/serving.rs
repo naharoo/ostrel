@@ -1259,6 +1259,92 @@ async fn a_node_counts_the_connections_each_listener_and_the_control_port_hold_a
     Ok(())
 }
 
+/// Sends one HTTP/1.1 request to `address` and answers the status line.
+async fn status_of(address: &str, request: &str) -> Result<String, Box<dyn Error>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let exchange = async {
+        let mut client = tokio::net::TcpStream::connect(address).await?;
+        client.write_all(request.as_bytes()).await?;
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).await?;
+        Ok::<_, Box<dyn Error>>(String::from_utf8_lossy(&answer).into_owned())
+    };
+    let answer = tokio::time::timeout(FAILURE_BOUND, exchange)
+        .await
+        .map_err(|_elapsed| format!("{address} did not answer in time"))??;
+    Ok(answer.lines().next().unwrap_or_default().to_owned())
+}
+
+fn failures_counted(exposition: &str, surface: &str, reason: &str) -> Option<String> {
+    let labels = [
+        format!("surface=\"{surface}\""),
+        format!("reason=\"{reason}\""),
+    ];
+    exposition
+        .lines()
+        .find(|line| {
+            line.starts_with("ostrel_auth_failures_total{")
+                && labels.iter().all(|label| line.contains(label))
+        })
+        .and_then(|line| line.rsplit_once(' '))
+        .map(|(_series, value)| value.to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_counts_the_credentials_its_control_port_and_token_endpoint_refuse() -> Ok {
+    let path = config_file("serving-auth-failures", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let scraping = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let ops = format!("http://127.0.0.1:{}/metrics", ports.ops);
+        let before = answered(&ops).await?.1;
+        let control = status_of(
+            &format!("127.0.0.1:{}", ports.control),
+            "GET /api/v1/contracts HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n",
+        )
+        .await?;
+        let form = "grant_type=client_credentials";
+        let token = status_of(
+            &format!("127.0.0.1:{}", ports.data),
+            &format!(
+                "POST /oauth2/token HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+                form.len()
+            ),
+        )
+        .await?;
+        let after = answered(&ops).await?.1;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((before, control, token, after))
+    };
+    let (served, scraped) = tokio::join!(Box::pin(serving), scraping);
+    served?;
+    let (before, control, token, after) = scraped?;
+
+    assert!(control.contains("401"), "{control}");
+    assert!(token.contains("401"), "{token}");
+    assert_eq!(failures_counted(&before, "control", "missing"), None);
+    assert_eq!(
+        failures_counted(&after, "control", "missing").as_deref(),
+        Some("1"),
+        "{after}"
+    );
+    assert_eq!(
+        failures_counted(&after, "token", "missing").as_deref(),
+        Some("1"),
+        "{after}"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_control_and_ops_ports_advertise_one_hundred_concurrent_streams_whatever_a_data_listener_is_given()
 -> Ok {

@@ -11,7 +11,7 @@ use ostrel_auth::client::ClientAuth;
 use ostrel_backend::Backend;
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::attachments::Attachments;
-use ostrel_core::auth_failures::AuthFailures;
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::call_use_cases::{
     CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
 };
@@ -269,6 +269,7 @@ pub fn responder_use_cases(
 ) -> ResponderUseCases {
     let authenticating = Arc::clone(client_auth);
     let authenticating_now = Arc::clone(&now);
+    let authenticating_failures = failures.clone();
     let renewing = Arc::clone(client_auth);
     let (begin_claim, ask_claim, finish_claim) = claiming(sessions);
     let (begin_heartbeat, ask_heartbeat, finish_heartbeat) = heartbeating(sessions);
@@ -277,13 +278,25 @@ pub fn responder_use_cases(
         authenticate: Arc::new(move |token| {
             let auth = Arc::clone(&authenticating);
             let now = Arc::clone(&authenticating_now);
-            Box::pin(async move { SessionToken::authenticate(token.as_deref(), &auth, now()) })
+            let failures = authenticating_failures.clone();
+            Box::pin(async move {
+                SessionToken::authenticate(token.as_deref(), &auth, now())
+                    .map_err(|rejection| failures.rejected(AuthSurface::Grpc, rejection))
+            })
         }),
         instance: naming_instances(),
         renew_token: Arc::new(move |held, renewing_token| {
             let auth = Arc::clone(&renewing);
             let now = Arc::clone(&now);
-            Box::pin(async move { held.renew(&renewing_token, &auth, now()) })
+            let failures = failures.clone();
+            Box::pin(async move {
+                held.renew(&renewing_token, &auth, now())
+                    .map_err(|refusal| {
+                        failures
+                            .refused(AuthSurface::Grpc, AuthFailureReason::of_renewal(&refusal));
+                        refusal
+                    })
+            })
         }),
         register: Arc::new(move |mut session: Session, request| {
             Box::pin(async move {
