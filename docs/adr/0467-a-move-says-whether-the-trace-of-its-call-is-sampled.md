@@ -1,6 +1,6 @@
 # 0467. A move says whether the trace of its call is sampled
 
-- Status: Accepted. Amends [0451](0451-a-node-with-no-otlp-endpoint-has-no-exporter-and-reads-no-record-to-describe-an-ended-call.md)
+- Status: Accepted. Amends [0451](0451-a-node-with-no-otlp-endpoint-has-no-exporter-and-reads-no-record-to-describe-an-ended-call.md). Amended by [0481](0481-the-exporter-trusts-the-sampled-flag-of-the-span-it-is-handed-and-three-limits-of-the-span-records.md)
 - Date: 2026-12-15
 
 ## Context
