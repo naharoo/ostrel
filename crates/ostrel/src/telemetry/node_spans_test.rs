@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use opentelemetry_sdk::error::OTelSdkResult;
@@ -276,15 +277,15 @@ async fn a_flush_waits_for_the_ends_still_being_described_before_it_exports() {
 
 /// An exporter that answers at once and keeps the names of the spans it was given.
 #[derive(Debug, Clone, Default)]
-struct Recording(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+struct Recording(Arc<std::sync::Mutex<Vec<String>>>);
 
 impl SpanExporter for Recording {
-    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+    fn export(&self, batch: Vec<SpanData>) -> impl Future<Output = OTelSdkResult> {
         self.0
             .lock()
             .unwrap()
             .extend(batch.into_iter().map(|span| span.name.to_string()));
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 
