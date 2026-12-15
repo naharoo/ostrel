@@ -62,6 +62,7 @@ use crate::admission::stream_opening::{
     OpeningFailed, StreamOpening, Window, first_item_limit, request_reader,
 };
 use crate::admission::user_identity::{UserKey, user_identity};
+use crate::auth_failures::AuthSurface;
 use crate::call_log::{CallLogContext, LogTrace};
 use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
@@ -501,14 +502,20 @@ impl<'a> AdmissionPipeline<'a> {
         request: &AdmissionRequest,
         now: std::time::SystemTime,
     ) -> Result<Caller, Rejection> {
-        identify_caller(
+        let identified = identify_caller(
             &request.listener,
             request.client_token.as_deref(),
             request.user_token.as_deref(),
             &self.auth,
             now,
         )
-        .await
+        .await;
+        match (&self.metrics, identified) {
+            (Some(metrics), Err(rejection)) => Err(metrics
+                .auth_failures()
+                .rejected(AuthSurface::of_listener(request.listener.kind), rejection)),
+            (_, identified) => identified,
+        }
     }
 
     async fn admit_call(
