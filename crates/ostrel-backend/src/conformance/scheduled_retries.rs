@@ -31,8 +31,7 @@ async fn scheduled_by<B: Backend>(
         .branches
         .into_iter()
         .find(|recorded| recorded.branch == branch.branch)
-        .map(|recorded| recorded.scheduled_retries)
-        .unwrap_or_default())
+        .map_or_default(|recorded| recorded.scheduled_retries))
 }
 
 fn retry(attempt: u32, scheduled_at: Ts, due_at: Ts) -> ScheduledRetry {

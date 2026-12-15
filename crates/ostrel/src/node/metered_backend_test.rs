@@ -2004,7 +2004,7 @@ async fn a_deadline_that_ends_a_call_nobody_claimed_describes_the_call_with_the_
             .iter()
             .map(|event| event.kind.clone())
             .collect::<Vec<_>>(),
-        vec![ostrel_core::spans::SpanEventKind::DeadlineReached]
+        vec![SpanEventKind::DeadlineReached]
     );
 }
 
@@ -2139,7 +2139,7 @@ async fn a_cancel_of_a_call_nobody_claimed_describes_the_call_with_the_reason_cu
     let [event] = described[0].events.as_slice() else {
         panic!("{:?}", described[0].events);
     };
-    let ostrel_core::spans::SpanEventKind::CancelRequested { reason } = &event.kind else {
+    let SpanEventKind::CancelRequested { reason } = &event.kind else {
         panic!("{event:?}");
     };
     assert_eq!(
