@@ -24,6 +24,7 @@ pub mod dispatch;
 pub mod drain;
 pub mod jitter;
 pub mod json_transcoding;
+pub(crate) mod payload_log;
 pub mod key_paging;
 pub mod membership_listing;
 pub mod metrics;
