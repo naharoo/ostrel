@@ -69,18 +69,27 @@ pub(super) async fn run_kinds(kinds: Vec<KindLoop>, stop: Stopper, readiness: Ar
         match outcome {
             Ok(()) if stop.is_flipped() => {}
             Ok(()) => {
-                tracing::error!(kind = kind.name, "a loop of this node ended while the node serves");
+                tracing::error!(
+                    kind = kind.name,
+                    "a loop of this node ended while the node serves"
+                );
                 readiness.withdraw(ReadinessCheck::TasksRunning);
             }
             Err(error) if error.is_cancelled() => {}
             Err(_panicked) if stop.is_flipped() => {
-                tracing::error!(kind = kind.name, "a loop of this node panicked while the node stops");
+                tracing::error!(
+                    kind = kind.name,
+                    "a loop of this node panicked while the node stops"
+                );
             }
             Err(_panicked) => {
                 let recent = restarts.get_mut(index);
                 let again = recent.is_some_and(|recent| may_restart(recent, Instant::now()));
                 if again {
-                    tracing::error!(kind = kind.name, "a loop of this node panicked; it is started again");
+                    tracing::error!(
+                        kind = kind.name,
+                        "a loop of this node panicked; it is started again"
+                    );
                     let _ = running.insert(tasks.spawn((kind.start)()).id(), index);
                 } else {
                     tracing::error!(

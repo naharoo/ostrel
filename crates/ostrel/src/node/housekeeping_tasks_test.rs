@@ -178,7 +178,8 @@ impl World {
     /// Runs the node's housekeeping and `scenario` together until `scenario` ends, the loops being driven on
     /// the thread of the test and every task they start on the workers of the runtime.
     async fn running<T>(&self, scenario: impl std::future::Future<Output = T>) -> T {
-        let sampler = ClusterSampler::new(self.metered, self.synced.local(), self.id, &self.metrics);
+        let sampler =
+            ClusterSampler::new(self.metered, self.synced.local(), self.id, &self.metrics);
         let loops = housekeeping_loops(Loops {
             backend: self.metered,
             clock: self.synced,
@@ -282,17 +283,13 @@ async fn a_sweep_that_holds_its_thread_stops_no_reaper_no_other_sweeper_the_leas
 async fn a_reaper_kind_whose_pass_panics_is_started_again_and_the_others_are_never_stopped() {
     let world = World::new().await;
     let kind = ExpiryKind::Queue;
-    world
-        .faulty
-        .faults()
-        .panic_pass_of(PassOf::Reaper(kind), 2);
+    world.faulty.faults().panic_pass_of(PassOf::Reaper(kind), 2);
 
     world
         .running(async {
             world
                 .moving_until(|world| {
-                    world.reaper_passes(kind) >= 1.0
-                        && world.everything_but(PassOf::Reaper(kind))
+                    world.reaper_passes(kind) >= 1.0 && world.everything_but(PassOf::Reaper(kind))
                 })
                 .await;
         })
@@ -314,8 +311,7 @@ async fn a_sweeper_kind_whose_pass_panics_is_started_again_and_the_others_are_ne
         .running(async {
             world
                 .moving_until(|world| {
-                    world.sweeper_passes(kind) >= 1.0
-                        && world.everything_but(PassOf::Sweeper(kind))
+                    world.sweeper_passes(kind) >= 1.0 && world.everything_but(PassOf::Sweeper(kind))
                 })
                 .await;
         })
@@ -325,7 +321,8 @@ async fn a_sweeper_kind_whose_pass_panics_is_started_again_and_the_others_are_ne
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_reaper_kind_that_panics_again_and_again_is_given_up_and_the_node_says_so_while_the_rest_run() {
+async fn a_reaper_kind_that_panics_again_and_again_is_given_up_and_the_node_says_so_while_the_rest_run()
+ {
     let world = World::new().await;
     let kind = ExpiryKind::Queue;
     world

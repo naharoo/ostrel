@@ -629,7 +629,8 @@ fn a_file_that_sets_no_inert_section_warns_of_none() {
 }
 
 #[test]
-fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_the_order_of_the_list() {
+fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_the_order_of_the_list()
+ {
     let yaml = format!(
         "{OPEN_LISTENERS}quotas:\n{}crypto:\n  payload_encryption:\n    dek_cache:\n      max_entries: 5\ncontrol:\n  mcp:\n    allow_writes: true\n",
         quota("per-client", "client.id")

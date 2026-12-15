@@ -62,7 +62,9 @@ pub const INERT_SECTIONS: [InertSection; 9] = [
     InertSection {
         path: "crypto.payload_encryption.dek_rotation",
         read_as: "payload_encryption.dek_rotation",
-        set_in: |config| config.crypto.payload_encryption.dek_rotation != DekRotationConfig::default(),
+        set_in: |config| {
+            config.crypto.payload_encryption.dek_rotation != DekRotationConfig::default()
+        },
     },
     InertSection {
         path: "crypto.payload_encryption.dek_cache",

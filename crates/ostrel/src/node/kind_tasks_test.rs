@@ -126,7 +126,11 @@ async fn a_kind_that_panics_is_started_again_and_no_other_kind_is_touched() {
         (2, 1),
         "the kind that panicked was started once more, the other never again"
     );
-    assert_eq!(readiness.failing(), Vec::new(), "a restart leaves the node ready");
+    assert_eq!(
+        readiness.failing(),
+        Vec::new(),
+        "a restart leaves the node ready"
+    );
 }
 
 /// A kind that panics at every start, and counts them.
@@ -276,7 +280,9 @@ async fn a_kind_that_ends_while_the_node_serves_is_not_started_again_and_the_nod
 async fn dropping_the_kinds_drops_their_tasks() {
     let switch = Switch::new();
     let starts = Arc::new(AtomicUsize::new(0));
-    let alive = tokio::runtime::Handle::current().metrics().num_alive_tasks();
+    let alive = tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks();
     let running = run_kinds(
         vec![counted("held", &starts, &switch.stopper())],
         switch.stopper(),
@@ -290,5 +296,11 @@ async fn dropping_the_kinds_drops_their_tasks() {
 
     drop(running);
 
-    until(|| tokio::runtime::Handle::current().metrics().num_alive_tasks() == alive).await;
+    until(|| {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+            == alive
+    })
+    .await;
 }

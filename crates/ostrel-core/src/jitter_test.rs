@@ -1,6 +1,6 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 use std::num::NonZeroU64;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -78,9 +78,7 @@ fn every_wait_the_uniform_jitter_draws_stays_within_a_fifth_of_the_interval() {
 fn every_wait_is_drawn_afresh_so_two_loops_drift_apart() {
     let drawn = AtomicU64::new(0);
     let counting = IntervalJitter {
-        below: &|_bound| {
-            drawn.fetch_add(1, Ordering::SeqCst)
-        },
+        below: &|_bound| drawn.fetch_add(1, Ordering::SeqCst),
     };
 
     let waits: Vec<Duration> = (0..3).map(|_| jittered(INTERVAL, &counting)).collect();

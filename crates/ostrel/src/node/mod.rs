@@ -11,9 +11,9 @@ pub mod housekeeping;
 #[cfg(test)]
 #[path = "housekeeping_tasks_test.rs"]
 mod housekeeping_tasks_test;
-mod kind_tasks;
 mod http_edge;
 mod key_sets;
+mod kind_tasks;
 pub mod metered_backend;
 mod node_started;
 pub mod ops_port;

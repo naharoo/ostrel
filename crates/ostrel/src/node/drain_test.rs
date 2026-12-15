@@ -1337,7 +1337,9 @@ async fn the_warning_about_the_spans_a_flush_lost_gives_their_number() {
 
 /// How many tasks of the runtime are alive, which a task stopped or aborted leaves.
 fn alive_tasks() -> usize {
-    tokio::runtime::Handle::current().metrics().num_alive_tasks()
+    tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks()
 }
 
 #[tokio::test(start_paused = true)]
@@ -1361,7 +1363,11 @@ async fn a_reaper_pass_in_flight_when_housekeeping_is_told_to_stop_is_waited_for
     let drained = node.drained(Duration::from_secs(30)).await;
 
     releasing.await.expect("the hold was released");
-    assert_eq!(hold.calls(), 1, "one pass was in flight when the drain began to stop it");
+    assert_eq!(
+        hold.calls(),
+        1,
+        "one pass was in flight when the drain began to stop it"
+    );
     assert_eq!(
         drained.steps,
         vec![
@@ -1400,7 +1406,11 @@ async fn a_reaper_pass_that_outlasts_the_drain_timeout_is_abandoned_with_its_tas
         "{:?}",
         drained.steps
     );
-    assert_eq!(hold.calls(), 1, "the pass was in flight when it was abandoned");
+    assert_eq!(
+        hold.calls(),
+        1,
+        "the pass was in flight when it was abandoned"
+    );
     for _ in 0..1_000 {
         if alive_tasks() <= alive_before {
             return;

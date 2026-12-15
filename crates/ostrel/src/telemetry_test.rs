@@ -485,7 +485,11 @@ fn each_inert_section_a_file_sets_is_warned_of_once_by_name() {
     assert_eq!(
         lines
             .iter()
-            .map(|line| (line["level"].clone(), line["section"].clone(), line["msg"].clone()))
+            .map(|line| (
+                line["level"].clone(),
+                line["section"].clone(),
+                line["msg"].clone()
+            ))
             .collect::<Vec<_>>(),
         [
             (

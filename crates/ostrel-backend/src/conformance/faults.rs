@@ -275,10 +275,7 @@ impl Faults {
     }
 
     pub(crate) fn take_panic(&self, pass: PassOf) -> bool {
-        self.plan()
-            .pass_panics
-            .get_mut(&pass)
-            .is_some_and(take_one)
+        self.plan().pass_panics.get_mut(&pass).is_some_and(take_one)
     }
 
     pub(crate) fn record_read_hold(&self) -> Option<Arc<Hold>> {

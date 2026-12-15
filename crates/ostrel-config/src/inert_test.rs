@@ -89,7 +89,10 @@ fn sources_that_read_config() -> Vec<String> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&crates).expect("the crates directory reads") {
         let entry = entry.expect("an entry reads").path();
-        let name = entry.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        let name = entry
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
         if ["ostrel-config", "ostrel-e2e", "ostrel-testkit"].contains(&name) {
             continue;
         }
@@ -107,7 +110,10 @@ fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
     };
     for entry in entries {
         let path = entry.expect("an entry reads").path();
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
         if path.is_dir() {
             if name != "tests" {
                 collect(&path, files);
@@ -130,11 +136,15 @@ fn is_word_char(byte: u8) -> bool {
 /// through a destructuring pattern or through a variable named otherwise; a reader written that way is
 /// found by the list of inert sections failing the day the section is built, not before.
 fn is_read(sources: &[String], read_as: &str) -> bool {
-    let (parent, field) = read_as.rsplit_once('.').expect("a chain has a parent and a field");
+    let (parent, field) = read_as
+        .rsplit_once('.')
+        .expect("a chain has a parent and a field");
     sources.iter().any(|source| {
         let bytes = source.as_bytes();
         source.match_indices(field).any(|(at, _)| {
-            let ends_word = bytes.get(at + field.len()).is_none_or(|byte| !is_word_char(*byte));
+            let ends_word = bytes
+                .get(at + field.len())
+                .is_none_or(|byte| !is_word_char(*byte));
             let before = source[..at].trim_end();
             let Some(before) = before.strip_suffix('.') else {
                 return false;
@@ -180,7 +190,10 @@ fn children_of(path: &[&str]) -> Vec<String> {
         return Vec::new();
     };
     let message = error.message();
-    let Some(listed) = message.split_once("expected one of ").map(|(_, listed)| listed) else {
+    let Some(listed) = message
+        .split_once("expected one of ")
+        .map(|(_, listed)| listed)
+    else {
         return Vec::new();
     };
     listed

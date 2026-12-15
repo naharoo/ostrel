@@ -541,9 +541,15 @@ async fn a_panic_set_on_a_reaper_kind_panics_its_claim_and_no_other_kind() {
     let panicked = claim(ExpiryKind::Queue).await;
     let after = claim(ExpiryKind::Queue).await;
 
-    assert_eq!(other.expect("the other kind ran").expect("answered").len(), 1);
+    assert_eq!(
+        other.expect("the other kind ran").expect("answered").len(),
+        1
+    );
     assert!(panicked.expect_err("the claim panicked").is_panic());
-    assert_eq!(after.expect("the panic was spent").expect("answered").len(), 1);
+    assert_eq!(
+        after.expect("the panic was spent").expect("answered").len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -561,7 +567,9 @@ async fn a_panic_set_on_a_sweeper_kind_panics_its_sweep_and_no_other_kind() {
     let panicked = sweep(SweepKind::Calls).await;
 
     assert_eq!(
-        other.expect("the other kind ran").map_err(|error| error.to_string()),
+        other
+            .expect("the other kind ran")
+            .map_err(|error| error.to_string()),
         Err(NOT_SCRIPTED.to_owned())
     );
     assert!(panicked.expect_err("the sweep panicked").is_panic());
@@ -621,11 +629,17 @@ async fn a_block_set_on_a_sweeper_kind_holds_that_sweep_only() {
 
     let other = backend.sweep(SweepKind::Nodes, 10).await;
 
-    assert_eq!(other.map_err(|error| error.to_string()), Err(NOT_SCRIPTED.to_owned()));
+    assert_eq!(
+        other.map_err(|error| error.to_string()),
+        Err(NOT_SCRIPTED.to_owned())
+    );
     assert!(!blocked.is_finished());
     block.release();
     assert_eq!(
-        blocked.await.expect("joined").map_err(|error| error.to_string()),
+        blocked
+            .await
+            .expect("joined")
+            .map_err(|error| error.to_string()),
         Err(NOT_SCRIPTED.to_owned())
     );
 }
@@ -681,11 +695,16 @@ async fn a_hold_set_on_one_sweeper_kind_holds_that_sweep_only_until_released() {
 
     let other = backend.sweep(SweepKind::Nodes, 10).await;
 
-    assert_eq!(other.map_err(|error| error.to_string()), Err(NOT_SCRIPTED.to_owned()));
+    assert_eq!(
+        other.map_err(|error| error.to_string()),
+        Err(NOT_SCRIPTED.to_owned())
+    );
     assert!(!held.is_finished());
     hold.release();
     assert_eq!(
-        held.await.expect("joined").map_err(|error| error.to_string()),
+        held.await
+            .expect("joined")
+            .map_err(|error| error.to_string()),
         Err(NOT_SCRIPTED.to_owned())
     );
 }
