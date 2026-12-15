@@ -1099,7 +1099,8 @@ fn opening_of(
     )
 }
 
-/// The request of a call this admission created, as an op that logs payloads has it written.
+/// The request of a call this admission created, as an op that logs payloads has it written. The payload of
+/// a call whose request is a stream is its first item, and the items of a stream are never written.
 fn log_request_payload(
     op: &ResolvedOp,
     caller: &Caller,
@@ -1107,6 +1108,12 @@ fn log_request_payload(
     call_id: CallId,
     call_span: SpanId,
 ) {
+    if matches!(
+        op.exchange_pattern,
+        ExchangePattern::StreamRequest | ExchangePattern::Channel
+    ) {
+        return;
+    }
     let Some(bytes) = &request.payload else {
         return;
     };
