@@ -317,7 +317,7 @@ async fn a_bulk_the_backend_stopped_midway_says_it_was_partial_and_how_many_it_c
 
 #[tokio::test]
 async fn a_bulk_whose_write_failed_as_a_whole_still_records_the_cancels_it_had_counted() {
-    let write = crate::admin_api::Write::new(|(_filter, _by, _reason, progress): BulkCommand| {
+    let write = Write::new(|(_filter, _by, _reason, progress): BulkCommand| {
         progress
             .counter()
             .fetch_add(3, std::sync::atomic::Ordering::SeqCst);

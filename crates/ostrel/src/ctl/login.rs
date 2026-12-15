@@ -27,7 +27,7 @@ const MICROS_PER_SECOND: i64 = 1_000_000;
 
 /// What a login waits with between two polls: the runtime's timer, and a recorder in tests.
 #[async_trait::async_trait]
-pub trait Sleeper: Sync {
+pub(crate) trait Sleeper: Sync {
     async fn sleep(&self, duration: Duration);
 }
 

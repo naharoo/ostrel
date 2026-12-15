@@ -25,12 +25,12 @@ struct Answered {
 
 /// Runs the command: what it answers to the output stream, why it could not to the error stream. `clock`
 /// is what `--since` is counted back from.
-pub async fn run(cli: &Cli, args: &CtlArgs, io: &mut Io<'_>, clock: &dyn Clock) -> Exit {
+pub(crate) async fn run(cli: &Cli, args: &CtlArgs, io: &mut Io<'_>, clock: &dyn Clock) -> Exit {
     run_with(cli, args, io, clock, &TokioSleeper).await
 }
 
 /// [`run`], waiting between the polls of a login with `sleeper`.
-pub async fn run_with(
+pub(crate) async fn run_with(
     cli: &Cli,
     args: &CtlArgs,
     io: &mut Io<'_>,
