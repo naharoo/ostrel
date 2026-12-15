@@ -1,6 +1,6 @@
 # 0454. The SDK sends the current context under an ostrel.call span and runs a handler under an ostrel.handle span
 
-- Status: Accepted
+- Status: Accepted. Amended by [0466](0466-the-sdks-spans-name-the-system-the-op-and-the-call-and-end-as-errors-when-the-call-or-handler-failed-baggage-passes-unchanged-and-the-handler-is-built-in-its-span.md)
 - Date: 2026-12-15
 
 ## Context

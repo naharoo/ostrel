@@ -383,7 +383,7 @@ fn a_traceparent_that_is_not_exactly_one_the_node_writes_starts_the_handler_span
         format!("00-{TRACE}-{PARENT}-01-extra"),
         format!("00-{}-{PARENT}-01", TRACE.to_uppercase()),
         "00-1-1-1".to_owned(),
-        format!("00-+{}-{PARENT}-01", &TRACE[1..]),
+        format!("00-+af7651916cd43dd8448eb211c80319c-{PARENT}-01"),
         format!("00-{TRACE}-{PARENT}-1"),
         format!("00-{TRACE}-{PARENT}"),
         format!("00-{}-{PARENT}-01", "0".repeat(32)),
@@ -466,5 +466,22 @@ async fn a_handler_that_is_dropped_before_it_finishes_has_an_error_span() {
     assert_eq!(
         status_of(&finished(&exporter)),
         Status::error("the handler did not finish")
+    );
+}
+
+#[test]
+fn a_call_span_is_an_error_when_the_op_answered_with_a_declared_error() {
+    let exporter = recording();
+    let ostrel_proto::ostrel::gateway::v1::invoke_server_frame::Frame::Final(frame) =
+        crate::test_support::declared("acme.orders.v1.OutOfStock")
+    else {
+        panic!("a declared error is a final frame");
+    };
+    let span = CallSpan::begin(&op());
+    span.completed(&Completion::of_final(frame));
+    drop(span);
+    assert_eq!(
+        status_of(&finished(&exporter)),
+        Status::error("the op answered with a declared error")
     );
 }

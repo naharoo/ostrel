@@ -67,7 +67,7 @@ impl CallSpan {
         match completion {
             Completion::Response(_) => {}
             Completion::Declared(_) => {
-                self.failed("the op answered with a declared error".to_owned())
+                self.failed("the op answered with a declared error".to_owned());
             }
             Completion::Failed(failure) => self.failed_with(failure),
         }
@@ -263,7 +263,7 @@ fn remote_span_context(trace: &TraceContext) -> Option<SpanContext> {
 }
 
 /// The baggage header of `context`: the text its handler received, if the baggage is as it came, and else its
-/// members, keys as they are and values percent-encoded, each with its properties.
+/// members, keys as they are (the baggage refuses a key that is not a token) and values percent-encoded, each with its properties.
 fn encode_baggage(context: &Context) -> String {
     let members = members_of(context.baggage());
     if let Some(received) = context.get::<Received>()
@@ -273,7 +273,6 @@ fn encode_baggage(context: &Context) -> String {
     }
     members
         .iter()
-        .filter(|(key, _value, _properties)| is_token(key))
         .map(|(key, value, properties)| {
             let mut member = format!("{key}={}", percent_encoded(value));
             if !properties.is_empty() {
