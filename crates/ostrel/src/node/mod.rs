@@ -270,10 +270,7 @@ async fn starting(
     };
     let sampling = spans.sampling();
     let measured = MeteredBackend::new(unmeasured, clock, Arc::clone(&metrics));
-    let measured = match spans.ended(span_detail.clone()) {
-        Some(ended) => measured.describing_ends_by(ended),
-        None => measured,
-    };
+    let measured = measured.describing_ends_of(&spans, span_detail.clone());
     let backend: &'static dyn Backend = Box::leak(Box::new(measured));
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     taken.audit(Arc::clone(&audit));

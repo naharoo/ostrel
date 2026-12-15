@@ -1626,6 +1626,50 @@ async fn a_redelivery_is_a_sibling_attempt_span_with_the_span_id_the_backend_sto
     assert_eq!(ended_second[0].parent_span_id, Some(call_span()));
 }
 
+/// An exporter that takes every batch.
+#[derive(Debug)]
+struct Accepting;
+
+impl opentelemetry_sdk::trace::SpanExporter for Accepting {
+    async fn export(
+        &self,
+        _batch: Vec<opentelemetry_sdk::trace::SpanData>,
+    ) -> opentelemetry_sdk::error::OTelSdkResult {
+        Ok(())
+    }
+}
+
+/// How many Backend methods ending a call reaches through the wiring the node uses for its spans, `spans`.
+async fn backend_calls_to_end_a_call_through(spans: &NodeSpans) -> usize {
+    let world = world_without_spans().await;
+    let attempt = running(&world).await;
+    let node = MeteredBackend::new(world.faulty, world.clock, Arc::clone(&world.metrics))
+        .describing_ends_of(spans, SpanDetail::default());
+    let hold = world.faulty.faults().hold_calls();
+    hold.release();
+    node.complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let _flushed = spans.flush(Duration::from_secs(30)).await;
+    hold.calls()
+}
+
+#[tokio::test]
+async fn a_node_with_no_exporter_reads_no_record_through_the_wiring_the_node_uses() {
+    let spans = NodeSpans::none();
+    assert_eq!(backend_calls_to_end_a_call_through(&spans).await, 1);
+}
+
+#[tokio::test]
+async fn a_node_with_an_exporter_reads_the_record_once_through_the_wiring_the_node_uses() {
+    let spans = NodeSpans::exporting(
+        Accepting,
+        NodeId::generate(),
+        ostrel_core::spans::SampleRatio::NEVER,
+    );
+    assert_eq!(backend_calls_to_end_a_call_through(&spans).await, 2);
+}
+
 /// A second node over the Backend of `world`: its own sink and its own limit.
 fn second_node(world: &World) -> (MeteredBackend, Arc<Described>, PendingEnds) {
     let spans = Arc::new(Described::default());

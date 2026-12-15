@@ -21,12 +21,14 @@ use ostrel_core::node_clock::{BackendTimeOutOfRange, NodeClock};
 use ostrel_core::observation::{
     measure_moved, moved_by_cancel, moved_by_completion, moved_by_transition,
 };
-use ostrel_core::spans::EndedSpans;
+use ostrel_core::spans::{EndedSpans, SpanDetail};
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use tokio::time::Instant;
+
+use crate::telemetry::node_spans::NodeSpans;
 
 /// A Backend that measures what passes through it.
 pub struct MeteredBackend {
@@ -56,6 +58,16 @@ impl MeteredBackend {
     pub fn describing_ends_by(mut self, spans: EndedSpans) -> Self {
         self.spans = Some(spans);
         self
+    }
+
+    /// The call and attempt spans of the ends this Backend answers are described to `spans`, if the node
+    /// exports any: a node that does not never reads the record of a call that ended.
+    #[must_use]
+    pub fn describing_ends_of(self, spans: &NodeSpans, detail: SpanDetail) -> Self {
+        match spans.ended(detail) {
+            Some(ended) => self.describing_ends_by(ended),
+            None => self,
+        }
     }
 
     /// Runs `call`, which is a call of the Backend method `method`, and records how long it took and why it
