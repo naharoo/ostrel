@@ -239,8 +239,8 @@ async fn a_node_record_without_a_lease_end_shows_no_health() {
 
 #[tokio::test]
 async fn the_counts_of_two_renewals_are_each_shown_as_they_were_read() {
-    let reads = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let counted = std::sync::Arc::clone(&reads);
+    let reads = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counted = Arc::clone(&reads);
     let (app, _queries) = listing(move || {
         let read = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(listed(vec![leased_until(

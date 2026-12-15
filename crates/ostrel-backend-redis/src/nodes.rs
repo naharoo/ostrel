@@ -77,7 +77,8 @@ fn counts(row: &mut Fields) -> Result<Option<NodeCounts>> {
     let read = |count: &str, row: &Fields| {
         count
             .parse::<u64>()
-            .map_err(|_| row.unexpected("a count of connections or Sessions", &Value::Nil))
+            .ok()
+            .ok_or_else(|| row.unexpected("a count of connections or Sessions", &Value::Nil))
     };
     Ok(Some(NodeCounts {
         connections: read(&connections, row)?,

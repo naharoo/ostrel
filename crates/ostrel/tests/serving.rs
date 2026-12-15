@@ -1354,7 +1354,7 @@ async fn scraped_around_a_call_without_a_credential<Refusing, Refused>(
 ) -> Result<(String, String), Box<dyn Error>>
 where
     Refusing: FnOnce(u16) -> Refused,
-    Refused: std::future::Future<Output = Result<(), Box<dyn Error>>>,
+    Refused: Future<Output = Result<(), Box<dyn Error>>>,
 {
     let path = config_file(name, yaml)?;
     let cli = cli(&path)?;
