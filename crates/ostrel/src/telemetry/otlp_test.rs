@@ -42,10 +42,26 @@ fn sampled(name: &str) -> FinishedSpan {
 
 const BOUND: Duration = Duration::from_secs(30);
 
+fn pairs(headers: Result<HeaderMap, HeadersError>) -> Result<Vec<(String, String)>, HeadersError> {
+    headers.map(|headers| {
+        let mut pairs: Vec<(String, String)> = headers
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    value.to_str().unwrap_or("not text").to_owned(),
+                )
+            })
+            .collect();
+        pairs.sort();
+        pairs
+    })
+}
+
 #[test]
 fn headers_are_names_and_values_separated_by_commas_and_the_first_equals_sign() {
     assert_eq!(
-        parse_headers("authorization=Bearer abc==, x-team = blue ,"),
+        pairs(parse_headers("authorization=Bearer abc==, x-team = blue ,")),
         Ok(vec![
             ("authorization".to_owned(), "Bearer abc==".to_owned()),
             ("x-team".to_owned(), "blue".to_owned()),
@@ -154,11 +170,83 @@ async fn a_span_reaches_an_http_collector_on_the_traces_path_with_the_headers() 
 #[test]
 fn a_header_value_is_percent_decoded_as_the_environment_variable_format_has_it() {
     assert_eq!(
-        parse_headers("authorization=Bearer%20abc%3D%3D,x-team=a%2Cb"),
+        pairs(parse_headers(
+            "authorization=Bearer%20abc%3D%3D,x-team=a%2Cb"
+        )),
         Ok(vec![
             ("authorization".to_owned(), "Bearer abc==".to_owned()),
             ("x-team".to_owned(), "a,b".to_owned()),
         ])
+    );
+}
+
+#[test]
+fn a_header_value_is_never_shown_by_the_debug_text_of_the_headers() {
+    let headers = parse_headers("x-token=s3cret").unwrap();
+    assert!(!format!("{headers:?}").contains("s3cret"), "{headers:?}");
+}
+
+#[test]
+fn the_grpc_interceptor_replaces_every_metadata_entry_with_those_of_the_config() {
+    let mut config = MetadataMap::new();
+    let _previous = config.insert("x-token", "s3cret".parse().unwrap());
+    let mut interceptor = ConfigMetadata(config);
+    let mut request = GrpcRequest::new(());
+    let _previous = request
+        .metadata_mut()
+        .insert("x-token", "from-the-environment".parse().unwrap());
+    let _previous = request
+        .metadata_mut()
+        .insert("x-extra", "from-the-environment".parse().unwrap());
+
+    let request = interceptor.call(request).unwrap();
+
+    let metadata: Vec<_> = request
+        .metadata()
+        .clone()
+        .into_headers()
+        .into_iter()
+        .collect();
+    assert_eq!(metadata.len(), 1, "{metadata:?}");
+    assert_eq!(request.metadata().get("x-token").unwrap(), "s3cret");
+}
+
+#[test]
+fn an_http_request_keeps_its_content_type_and_gets_the_config_headers_and_the_user_agent_only() {
+    let client =
+        ExportClient::new(parse_headers("x-token=s3cret,user-agent=custom").unwrap()).unwrap();
+    let request = Request::post("http://collector/v1/traces")
+        .header("content-type", "application/x-protobuf")
+        .header("x-token", "from-the-environment")
+        .header("x-extra", "from-the-environment")
+        .header("user-agent", "OTel-OTLP-Exporter-Rust/0")
+        .body(Bytes::from_static(b"body"))
+        .unwrap();
+
+    let sent = client.restricted(request).unwrap();
+
+    let mut names: Vec<_> = sent.headers().keys().map(|name| name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, vec!["content-type", "user-agent", "x-token"]);
+    assert_eq!(sent.headers()["x-token"], "s3cret");
+    assert_eq!(sent.headers()["user-agent"], "custom");
+    assert_eq!(sent.headers()["content-type"], "application/x-protobuf");
+    assert_eq!(sent.body(), &Bytes::from_static(b"body"));
+}
+
+#[test]
+fn a_compressed_http_export_is_refused_because_no_compression_is_configured() {
+    let client = ExportClient::new(HeaderMap::new()).unwrap();
+    let request = Request::post("http://collector/v1/traces")
+        .header("content-encoding", "gzip")
+        .body(Bytes::new())
+        .unwrap();
+
+    let error = client.restricted(request).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "the export is compressed, and no compression is configured"
     );
 }
 
@@ -249,6 +337,7 @@ async fn an_http_export_carries_the_headers_of_the_config_and_the_nodes_own_user
     assert_eq!(
         names,
         vec![
+            "accept",
             "content-length",
             "content-type",
             "host",
@@ -258,7 +347,7 @@ async fn an_http_export_carries_the_headers_of_the_config_and_the_nodes_own_user
     );
     assert!(received[0].headers.contains(&(
         "user-agent".to_owned(),
-        format!("ostrel/{}", crate::version::BINARY_VERSION)
+        format!("ostrel/{}", version::BINARY_VERSION)
     )));
 }
 

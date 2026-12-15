@@ -154,7 +154,7 @@ async fn headers_that_cannot_be_read_or_are_malformed_refuse_the_start_without_s
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "observability.otlp.headers is malformed: entry 1 is not name=value"
+        "observability.otlp.headers is malformed: entry 1 is not a usable name=value"
     );
 }
 
