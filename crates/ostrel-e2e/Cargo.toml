@@ -38,6 +38,10 @@ futures-util = { workspace = true }
 rcgen = { workspace = true }
 ostrel-backend-memory = { path = "../ostrel-backend-memory" }
 ostrel-config = { path = "../ostrel-config" }
+opentelemetry = { workspace = true }
+opentelemetry-otlp = { workspace = true }
+opentelemetry-proto = { workspace = true }
+opentelemetry_sdk = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [[bin]]

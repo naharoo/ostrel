@@ -1,26 +1,38 @@
 //! The acceptance of the audit log, the Admin API and `ostrel ctl`: an operator cancels a running call and a
 //! viewer is refused, each audited; the effective policy of an op names the layer of every value; an audit
-//! record past `audit.retention` is gone from the Backend.
+//! record past `audit.retention` is gone from the Backend. And of tracing: one call through three nodes exports
+//! one trace over OTLP, and a call whose trace is not sampled exports nothing.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use opentelemetry::trace::{FutureExt as _, TraceContextExt as _};
 use ostrel_backend::types::SweepKind;
 use ostrel_e2e::cluster::{CliRun, Cluster, ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::{
     ADMIN_SUBJECT, ConfigOptions, ControlPrincipal, ControlRole, TOKENS_OUT_OF_REACH_OF_THE_CLOCK,
 };
 use ostrel_e2e::descriptors::Contract;
+use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::OutcomeCode;
+use ostrel_testkit::collector::Collector;
 use ostrel_testkit::example_contract;
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use crate::support::{
-    BILLING_PACKAGE, LONG_CALL, Test, accepted, cluster_with, failed, issue_call, options,
+use crate::otlp_trace::{
+    CLIENT, CONSUMER, Exported, INTERNAL, PRODUCER, Responding, SERVER, SdkTracing, hex,
+    unsampled_caller_in, until_exported,
 };
+use crate::support::{
+    BILLING_PACKAGE, LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with,
+    create_call, failed, issue_call, options, retry_policy, retrying, until_backing_off,
+    until_the_retry_timers_sleep,
+};
+use crate::user_support::{user_auth_lines, user_token};
 use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
 
 const OPERATOR: &str = "e2e-operator";
@@ -415,5 +427,345 @@ async fn the_admin_api_shows_for_each_effective_policy_value_of_an_op_the_layer_
     ]
     .map(|(path, source)| (path.to_owned(), source.to_owned()));
     assert_eq!(sourced, expected);
+    Ok(())
+}
+
+const CALLER_TRACE: &str = "5b8efff798038103d269b633813fc60c";
+const UPSTREAM_SPAN: &str = "00f067aa0ba902b7";
+const PAYLOAD_MARKER: &str = "payload-marker-5b1e8c0a93d2447f";
+const CREATE_SPAN: &str = "acme.orders.v1.Orders/Create";
+
+/// The attributes a span may carry: those of the span table, and the user's attributes the config lists.
+const ALLOWED_ATTRIBUTES: [&str; 12] = [
+    "rpc.system",
+    "rpc.service",
+    "rpc.method",
+    "ostrel.op",
+    "ostrel.call_id",
+    "ostrel.attempt",
+    "ostrel.group",
+    "ostrel.exchange_pattern",
+    "ostrel.outcome",
+    "ostrel.executed",
+    "ostrel.client_id",
+    "ostrel.tenant",
+];
+
+fn attributes(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+fn attributes_of(span: &Exported) -> BTreeMap<String, String> {
+    span.attributes.iter().cloned().collect()
+}
+
+fn tracing_section(collector: &Collector) -> String {
+    format!(
+        "observability:\n  trace_user_attributes: [subject]\n  otlp:\n    endpoint: {}\n    protocol: grpc\n    sample_ratio: 1.0\n",
+        collector.endpoint()
+    )
+}
+
+async fn traced_cluster(
+    nodes: usize,
+    collector: &Collector,
+    idp: &Issuer,
+) -> Result<Cluster, Box<dyn std::error::Error>> {
+    let mut traced = retrying(nodes, retry_policy());
+    traced.extra.sections.push(tracing_section(collector));
+    traced
+        .extra
+        .auth_lines
+        .extend(user_auth_lines(idp, &["subject"]));
+    cluster_with(traced).await
+}
+
+fn only<'a>(
+    spans: &'a [Exported],
+    name: &str,
+    kind: i32,
+) -> Result<&'a Exported, Box<dyn std::error::Error>> {
+    let named: Vec<&Exported> = spans
+        .iter()
+        .filter(|span| span.name == name && span.kind == kind)
+        .collect();
+    match named.as_slice() {
+        [one] => Ok(one),
+        other => Err(format!("{} spans of {name} (kind {kind}): {spans:#?}", other.len()).into()),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_call_through_3_nodes_exports_a_single_trace_over_otlp_with_the_callers_trace_id_the_nodes_spans_and_the_responders_span_as_their_child()
+-> Test {
+    let collector = Collector::grpc().await?;
+    let tracing = SdkTracing::exporting_to(&collector)?;
+    let idp = Issuer::start().await?;
+    let cluster = traced_cluster(3, &collector, &idp).await?;
+    let caller = cluster.client(0).await?;
+    let user = user_token(&idp, "alice")?;
+    let first_responder = Responding::start(&cluster.client(1).await?, "warehouse").await?;
+    let order = Behaviour::PanicOnFirstAttempt("m6-panic".to_owned()).order_id(PAYLOAD_MARKER);
+    let context = tracing.caller_in(CALLER_TRACE, UPSTREAM_SPAN)?;
+
+    let handle = accepted(
+        &caller,
+        create_call(&order, LONGEST_CALL)?.on_behalf_of(user.parse()?),
+    )
+    .with_context(context.clone())
+    .await?;
+    let call_id = handle.call_id();
+    until_backing_off(&cluster, call_id).await?;
+    first_responder.stop().await?;
+    let second_responder = Responding::start(&cluster.client(2).await?, "warehouse").await?;
+    until_the_retry_timers_sleep(&cluster).await?;
+    cluster.advance_clock(PAST_THE_FIRST_BACKOFF).await?;
+    let completion = bounded("the call ending", GRACE, handle.result()).await?;
+    context.span().end();
+    let spans = until_exported("the eight spans of the call", &collector, |spans| {
+        spans.len() >= 8
+    })
+    .await?;
+    drop(second_responder);
+
+    assert!(
+        matches!(completion, ostrel_sdk::Completion::Response(_)),
+        "{completion:?}"
+    );
+    assert_eq!(spans.len(), 8, "{spans:#?}");
+    let traces: BTreeSet<String> = spans.iter().map(|span| hex(&span.trace)).collect();
+    assert_eq!(traces, BTreeSet::from([CALLER_TRACE.to_owned()]));
+    let name = format!("ostrel.call {CREATE_SPAN}");
+    let attempt_name = format!("ostrel.attempt {CREATE_SPAN}");
+    let handle_name = format!("ostrel.handle {CREATE_SPAN}");
+    let app = only(&spans, "m6.caller", INTERNAL)?;
+    let sdk_call = only(&spans, &name, CLIENT)?;
+    let admit = only(&spans, &format!("ostrel.admit {CREATE_SPAN}"), SERVER)?;
+    let node_call = only(&spans, &name, INTERNAL)?;
+    let attempts: Vec<&Exported> = spans
+        .iter()
+        .filter(|span| span.name == attempt_name)
+        .collect();
+    let handles: Vec<&Exported> = spans
+        .iter()
+        .filter(|span| span.name == handle_name)
+        .collect();
+    assert_eq!(
+        (attempts.len(), handles.len()),
+        (2, 2),
+        "a retry is a sibling attempt: {spans:#?}"
+    );
+    let attempt_of = |number: &str| -> Result<&Exported, Box<dyn std::error::Error>> {
+        attempts
+            .iter()
+            .find(|attempt| attempt.attribute("ostrel.attempt") == Some(number))
+            .copied()
+            .ok_or_else(|| format!("no attempt {number}: {spans:#?}").into())
+    };
+    let (first, second) = (attempt_of("1")?, attempt_of("2")?);
+    let handle_of = |attempt: &Exported| -> Result<&Exported, Box<dyn std::error::Error>> {
+        handles
+            .iter()
+            .find(|handle| handle.parent == attempt.id)
+            .copied()
+            .ok_or_else(|| format!("no handler span under {}: {spans:#?}", attempt.name).into())
+    };
+    let (first_handle, second_handle) = (handle_of(first)?, handle_of(second)?);
+
+    assert_eq!(hex(&app.parent), UPSTREAM_SPAN, "the caller's own span");
+    assert_eq!(
+        sdk_call.parent, app.id,
+        "the SDK's span is under the caller's"
+    );
+    assert_eq!(admit.parent, sdk_call.id, "{admit:#?}");
+    assert_eq!(node_call.parent, sdk_call.id, "{node_call:#?}");
+    for attempt in [first, second] {
+        assert_eq!(attempt.kind, PRODUCER, "{attempt:#?}");
+        assert_eq!(attempt.parent, node_call.id, "{attempt:#?}");
+    }
+    for handler in [first_handle, second_handle] {
+        assert_eq!(handler.kind, CONSUMER, "{handler:#?}");
+    }
+    assert_ne!(first_handle.id, second_handle.id);
+    let ids: BTreeSet<&Vec<u8>> = spans.iter().map(|span| &span.id).collect();
+    assert_eq!(ids.len(), 8, "every span has an id of its own");
+    assert!(
+        spans.iter().all(|span| span.links == 0),
+        "no attach or re-attach was made: {spans:#?}"
+    );
+    for span in &spans {
+        assert!(span.start <= span.end, "{span:#?}");
+    }
+    assert!(
+        node_call.start <= first.start && first.end <= second.start && second.end <= node_call.end,
+        "on the clock of the Backend, the attempts follow one another inside the call: {spans:#?}"
+    );
+    let nodes: BTreeSet<&str> = [admit, first, second]
+        .iter()
+        .filter_map(|span| span.instance.as_deref())
+        .collect();
+    assert_eq!(
+        nodes.len(),
+        3,
+        "three nodes made the node's spans: {spans:#?}"
+    );
+    assert_eq!(
+        node_call.instance, second.instance,
+        "the call ends on the node that ended the last attempt"
+    );
+    assert_eq!(sdk_call.instance, None, "the SDK's spans come from no node");
+    for span in &spans {
+        for (key, _value) in &span.attributes {
+            assert!(
+                ALLOWED_ATTRIBUTES.contains(&key.as_str()) || key == "ostrel.user.subject",
+                "{key}: {span:#?}"
+            );
+        }
+    }
+    let secrets = {
+        let mut secrets = vec![PAYLOAD_MARKER.to_owned(), user.clone()];
+        secrets.extend(user.split('.').map(str::to_owned));
+        secrets.push(ostrel_e2e::node_config::CLIENT_SECRET.to_owned());
+        secrets
+    };
+    for span in &spans {
+        for secret in &secrets {
+            let found = span
+                .bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes());
+            assert!(!found, "{secret} is in {span:#?}");
+        }
+    }
+    assert!(
+        node_call.events.contains(&"retry_scheduled".to_owned()),
+        "{node_call:#?}"
+    );
+    let id = call_id.to_string();
+    let sdk = |_name: &str| {
+        attributes(&[
+            ("rpc.system", "ostrel"),
+            ("ostrel.op", CREATE_SPAN),
+            ("ostrel.call_id", &id),
+        ])
+    };
+    let on_the_node = |extra: &[(&str, &str)]| {
+        let mut shared = attributes(&[
+            ("rpc.system", "ostrel"),
+            ("rpc.service", "Orders"),
+            ("rpc.method", "Create"),
+            ("ostrel.op", CREATE_SPAN),
+            ("ostrel.call_id", &id),
+            ("ostrel.exchange_pattern", "REQUEST_RESPONSE"),
+            ("ostrel.client_id", "e2e-client"),
+            ("ostrel.tenant", ""),
+            ("ostrel.user.subject", "alice"),
+        ]);
+        shared.extend(attributes(extra));
+        shared
+    };
+    assert_eq!(app.attributes, vec![], "{app:#?}");
+    assert_eq!(attributes_of(sdk_call), sdk("call"), "{sdk_call:#?}");
+    assert_eq!(
+        attributes_of(first_handle),
+        sdk("handle"),
+        "{first_handle:#?}"
+    );
+    assert_eq!(
+        attributes_of(second_handle),
+        sdk("handle"),
+        "{second_handle:#?}"
+    );
+    assert_eq!(attributes_of(admit), on_the_node(&[]), "{admit:#?}");
+    assert_eq!(
+        attributes_of(node_call),
+        on_the_node(&[("ostrel.outcome", "OK"), ("ostrel.executed", "YES")]),
+        "{node_call:#?}"
+    );
+    assert_eq!(
+        attributes_of(first),
+        on_the_node(&[
+            ("ostrel.attempt", "1"),
+            ("ostrel.group", "warehouse"),
+            ("ostrel.outcome", "RESPONDER_FAILED"),
+            ("ostrel.executed", "UNKNOWN"),
+        ]),
+        "{first:#?}"
+    );
+    assert_eq!(
+        attributes_of(second),
+        on_the_node(&[
+            ("ostrel.attempt", "2"),
+            ("ostrel.group", "warehouse"),
+            ("ostrel.outcome", "OK"),
+            ("ostrel.executed", "YES"),
+        ]),
+        "{second:#?}"
+    );
+    Ok(())
+}
+
+const UNSAMPLED_TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_trace_is_not_sampled_exports_nothing_from_any_node_or_sdk_and_the_call_after_it_that_is_sampled_exports_all_its_spans()
+-> Test {
+    let collector = Collector::grpc().await?;
+    let tracing = SdkTracing::exporting_to(&collector)?;
+    let idp = Issuer::start().await?;
+    let cluster = traced_cluster(2, &collector, &idp).await?;
+    let caller = cluster.client(0).await?;
+    let _responder = Responding::start(&cluster.client(1).await?, "warehouse").await?;
+    let unsampled_order = Behaviour::Answer.order_id("unsampled");
+    let order = Behaviour::Answer.order_id("sampled");
+
+    let unsampled = unsampled_caller_in(UNSAMPLED_TRACE, UPSTREAM_SPAN)?;
+    let silent = accepted(&caller, create_call(&unsampled_order, LONGEST_CALL)?)
+        .with_context(unsampled.clone())
+        .await?;
+    let silent = bounded("the unsampled call ending", GRACE, silent.result()).await?;
+    let sampled = tracing.caller_in(CALLER_TRACE, UPSTREAM_SPAN)?;
+    let loud = accepted(&caller, create_call(&order, LONGEST_CALL)?)
+        .with_context(sampled.clone())
+        .await?;
+    let loud = bounded("the sampled call ending", GRACE, loud.result()).await?;
+    sampled.span().end();
+    let spans = until_exported("the six spans of the sampled call", &collector, |spans| {
+        spans.len() >= 6
+    })
+    .await?;
+
+    assert!(
+        matches!(silent, ostrel_sdk::Completion::Response(_)),
+        "the unsampled call was served all the same: {silent:?}"
+    );
+    assert!(
+        matches!(loud, ostrel_sdk::Completion::Response(_)),
+        "{loud:?}"
+    );
+    let traces: BTreeSet<String> = spans.iter().map(|span| hex(&span.trace)).collect();
+    assert_eq!(
+        traces,
+        BTreeSet::from([CALLER_TRACE.to_owned()]),
+        "nothing of the unsampled trace {UNSAMPLED_TRACE}: {spans:#?}"
+    );
+    let mut named: Vec<(String, i32)> = spans
+        .iter()
+        .map(|span| (span.name.clone(), span.kind))
+        .collect();
+    named.sort();
+    let mut wanted = vec![
+        ("m6.caller".to_owned(), INTERNAL),
+        (format!("ostrel.admit {CREATE_SPAN}"), SERVER),
+        (format!("ostrel.attempt {CREATE_SPAN}"), PRODUCER),
+        (format!("ostrel.call {CREATE_SPAN}"), CLIENT),
+        (format!("ostrel.call {CREATE_SPAN}"), INTERNAL),
+        (format!("ostrel.handle {CREATE_SPAN}"), CONSUMER),
+    ];
+    wanted.sort();
+    assert_eq!(named, wanted, "{spans:#?}");
     Ok(())
 }

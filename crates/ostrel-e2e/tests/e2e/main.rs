@@ -65,6 +65,7 @@ mod observability;
 mod op_quotas;
 mod operations;
 mod options;
+mod otlp_trace;
 mod party_wakes;
 mod payload_limits;
 mod progress;
