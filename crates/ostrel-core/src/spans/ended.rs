@@ -228,8 +228,8 @@ fn shared_attributes(
     attributes
 }
 
-/// The events of the call span the record holds what to say for: the cancel and the deadline. A retry and a
-/// redelivery are counted by the record but not dated, and carry no delay, so they name no event.
+/// The events of the call span the record holds what to say for, in the order they happened: the cancel, the
+/// deadline and the end of each attempt that led to a redelivery.
 fn call_events(record: &CallRecord, outcome: &Outcome) -> Vec<SpanEvent> {
     let mut events = Vec::new();
     if let Some(cancel) = &record.cancel {
@@ -246,6 +246,19 @@ fn call_events(record: &CallRecord, outcome: &Outcome) -> Vec<SpanEvent> {
             kind: SpanEventKind::DeadlineReached,
         });
     }
+    events.extend(
+        record
+            .branches
+            .iter()
+            .flat_map(|branch| &branch.attempts)
+            .filter(|attempt| attempt.redelivered)
+            .filter_map(|attempt| attempt.ended_at)
+            .map(|at| SpanEvent {
+                at,
+                kind: SpanEventKind::Redelivered,
+            }),
+    );
+    events.sort_by_key(|event| event.at);
     events
 }
 

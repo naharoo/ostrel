@@ -489,3 +489,64 @@ async fn an_end_of_a_call_whose_trace_is_not_sampled_takes_no_room_and_loses_not
     assert_eq!(spans.lost(), 0, "an unsampled end is not a lost one");
     assert!(ended.start(&sampled).is_some(), "no room was taken");
 }
+
+fn ts(micros: i64) -> Ts {
+    Ts::try_from(micros).unwrap()
+}
+
+#[tokio::test]
+async fn the_events_of_a_call_span_are_in_the_order_they_happened_and_a_redelivery_is_dated_by_its_attempts_end()
+ {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let mut record = fixture.record().await;
+    let attempt = record.branches[0].attempts[0].clone();
+    record.cancel = Some(ostrel_backend::types::CancelMark {
+        requested_at: ts(5_000_000),
+        reason: "the customer left".to_owned(),
+        by: "olga".to_owned(),
+    });
+    record.branches[0].attempts = vec![
+        ostrel_backend::types::AttemptRecord {
+            redelivered: true,
+            ended_at: Some(ts(9_000_000)),
+            ..attempt.clone()
+        },
+        ostrel_backend::types::AttemptRecord {
+            redelivered: true,
+            ended_at: Some(ts(3_000_000)),
+            ..attempt.clone()
+        },
+        ostrel_backend::types::AttemptRecord {
+            redelivered: true,
+            ended_at: None,
+            ..attempt.clone()
+        },
+        ostrel_backend::types::AttemptRecord {
+            redelivered: false,
+            ended_at: Some(ts(4_000_000)),
+            ..attempt
+        },
+    ];
+
+    let events = call_events(&record, &Outcome::default());
+
+    assert_eq!(
+        events,
+        vec![
+            SpanEvent {
+                at: ts(3_000_000),
+                kind: SpanEventKind::Redelivered,
+            },
+            SpanEvent {
+                at: ts(5_000_000),
+                kind: SpanEventKind::CancelRequested {
+                    reason: "the customer left".to_owned(),
+                },
+            },
+            SpanEvent {
+                at: ts(9_000_000),
+                kind: SpanEventKind::Redelivered,
+            },
+        ]
+    );
+}
