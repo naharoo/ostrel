@@ -37,8 +37,8 @@ use ostrel_core::call_use_cases::{
 };
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
-use ostrel_core::open_count::OpenCount;
 use ostrel_core::drain::{Drain, DrainSignal};
+use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
     AskedHeartbeat, Claimed, InvocationTypes, RegisterError, RegisterRefused, ReportId,
     ResponderInstance, ResponderSessions, Resumed, SessionId, SessionTerms, SessionToken,

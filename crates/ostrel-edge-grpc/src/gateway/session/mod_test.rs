@@ -655,9 +655,13 @@ async fn a_session_that_was_never_opened_is_never_counted() {
 async fn a_session_the_node_refuses_for_a_frame_before_its_welcome_is_not_left_counted() {
     let node = FakeNode::new();
 
-    let refusal = open_session(&node, hello(), &[session_frame(Client::Drain(wire::Drain {}))])
-        .await
-        .refusal();
+    let refusal = open_session(
+        &node,
+        hello(),
+        &[session_frame(Client::Drain(wire::Drain {}))],
+    )
+    .await
+    .refusal();
 
     assert_eq!(refusal.code(), Code::InvalidArgument);
     assert_eq!(node.sessions_open(), 0);

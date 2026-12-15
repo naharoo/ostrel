@@ -23,8 +23,8 @@ use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
 use crate::cluster_gauges::ClusterSeries;
-use crate::open_count::OpenCount;
 use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
+use crate::open_count::OpenCount;
 
 pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
 
@@ -542,11 +542,9 @@ impl Metrics {
 
     /// The count of the connections open on `listener`, which shows as a series at zero from now on.
     pub fn connections_on(&self, listener: &str) -> OpenCount {
-        OpenCount::of(
-            self.connections.get_or_create_owned(&ListenerLabels {
-                listener: listener.to_owned(),
-            }),
-        )
+        OpenCount::of(self.connections.get_or_create_owned(&ListenerLabels {
+            listener: listener.to_owned(),
+        }))
     }
 
     /// The count of the Responder Sessions open on this node.
