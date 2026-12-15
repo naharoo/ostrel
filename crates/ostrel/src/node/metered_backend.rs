@@ -102,9 +102,11 @@ impl MeteredBackend {
         let (spans, metrics, inner) = (spans.clone(), Arc::clone(&self.metrics), self.inner);
         let (moved, call_id) = (moved.clone(), *call_id);
         tokio::spawn(async move {
-            let _room = room;
+            let mut room = room;
             match measured_by(&metrics, "call", inner.call(&call_id)).await {
-                Ok(Some(record)) => spans.describe(&call_id, &record, &moved, answered_at),
+                Ok(Some(record)) => {
+                    room.describing(|| spans.describe(&call_id, &record, &moved, answered_at));
+                }
                 Ok(None) => {}
                 Err(error) => {
                     tracing::warn!(%error, %call_id, "the record of a call that ended could not be read; its spans are not described");

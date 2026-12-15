@@ -148,7 +148,7 @@ impl NodeSpans {
             .await
             .is_err();
         if reads_abandoned {
-            for _held in 0..self.pending.in_flight() {
+            for _held in 0..self.pending.abandon() {
                 self.sink.lost();
             }
         }

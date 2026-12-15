@@ -1399,6 +1399,35 @@ async fn the_answer_of_a_result_does_not_wait_for_the_read_of_the_record_that_de
 }
 
 #[tokio::test]
+async fn a_read_the_drain_gave_up_on_describes_nothing_when_it_finishes_late() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    let hold = world.faulty.faults().hold_record_reads();
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    reached(&hold, 1).await;
+
+    let given_up = world.pending.abandon();
+    hold.release();
+    world.pending.idle().await;
+
+    assert_eq!(given_up, 1, "the held description is the drain's to count");
+    assert_eq!(
+        world
+            .spans
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        0,
+        "a description counted lost is not also exported"
+    );
+}
+
+#[tokio::test]
 async fn the_read_that_describes_an_end_is_counted_among_the_backend_requests_like_any_other() {
     let world = world().await;
     let attempt = running(&world).await;

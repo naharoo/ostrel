@@ -119,7 +119,7 @@ async fn a_description_that_ends_without_spans_is_not_lost_by_a_later_abandoning
 
 #[tokio::test]
 async fn a_description_reserved_after_an_abandoning_hands_over_and_counts_for_the_next() {
-    let pending = PendingEnds::new(2);
+    let pending = PendingEnds::new(3);
     let _abandoned = pending.reserve().expect("room");
     assert_eq!(pending.abandon(), 1);
     let mut fresh = pending.reserve().expect("room");
