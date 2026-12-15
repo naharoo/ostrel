@@ -47,6 +47,9 @@ mod ttl;
 mod waiting;
 
 pub use backend::RedisBackend;
+
+/// Whether this build of the crate has `test-clock` on, which a shipped binary never has.
+pub const COMPILED_WITH_TEST_CLOCK: bool = cfg!(feature = "test-clock");
 pub use error::{ConnectError, RedisBackendError, UnsupportedFeature};
 pub use keys::{KeyPrefix, KeyPrefixError};
 pub use settings::{RedisSettings, RedisTarget, SettingsError};

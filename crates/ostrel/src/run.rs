@@ -254,6 +254,7 @@ pub async fn run_decorated(cli: &Cli, io: &mut Io<'_>, decorate: DecorateBackend
                 version::BINARY_VERSION,
                 release,
                 &SupportWindow::new(release, &SdkConfig::default()),
+                version::BuildFeatures::compiled(),
             );
             printed(io, &report)
         }

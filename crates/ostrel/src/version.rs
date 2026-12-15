@@ -43,7 +43,30 @@ fn line(major: u32, minor: u32) -> String {
     format!("{major}.{minor}")
 }
 
-pub fn report(binary: &str, release: SdkVersion, sdks: &SupportWindow) -> Value {
+/// The cargo features that change what a binary is, as this build has them: a shipped binary has both off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildFeatures {
+    pub test_clock: bool,
+    pub profiling: bool,
+}
+
+impl BuildFeatures {
+    /// The features of the binary being run, read from the crates whose code each one changes.
+    pub const fn compiled() -> Self {
+        Self {
+            test_clock: ostrel_core::node_clock::COMPILED_WITH_TEST_CLOCK
+                || ostrel_backend_redis::COMPILED_WITH_TEST_CLOCK,
+            profiling: cfg!(feature = "profiling"),
+        }
+    }
+}
+
+pub fn report(
+    binary: &str,
+    release: SdkVersion,
+    sdks: &SupportWindow,
+    features: BuildFeatures,
+) -> Value {
     let supported = oldest_minor(sdks, release, &[SdkSupport::Supported]);
     let served = oldest_minor(
         sdks,
@@ -53,6 +76,10 @@ pub fn report(binary: &str, release: SdkVersion, sdks: &SupportWindow) -> Value 
     json!({
         "binary": binary,
         "gateway_protocols": [gateway_protocol()],
+        "features": {
+            "test_clock": features.test_clock,
+            "profiling": features.profiling,
+        },
         "sdks": {
             "release": release.to_string(),
             "oldest_supported": line(release.major, supported),
