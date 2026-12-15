@@ -1,6 +1,6 @@
 //! The Backend steps a Session has in flight, and the work that waits for a step to end.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use ostrel_core::attachments::{CallWatch, Woken};
@@ -225,20 +225,36 @@ pub(crate) struct Flight {
     /// Stops of attempts the Session did not hold, each with the registrations whose claims were in flight when it
     /// arrived: the attempt can only come from one of those.
     kept_stops: Vec<(AttemptRef, BTreeSet<RegId>)>,
-    /// The trace context each invocation the Session sent carried, until its result is read: the lines about the
-    /// attempt are logged under it.
-    sent: HashMap<AttemptRef, TraceContext>,
+    /// The `traceparent` each invocation the Session sent carried, with the order it was kept in, until the
+    /// Session learns the attempt is over: the lines about the attempt are logged under it. At most
+    /// [`SENT_TRACES_KEPT`].
+    sent: HashMap<AttemptRef, (u64, String)>,
+    /// The attempts of `sent` by the order they were kept in, oldest first.
+    sent_order: BTreeMap<u64, AttemptRef>,
+    kept_so_far: u64,
 }
 
 impl Flight {
     /// Keeps the trace context of the invocation sent for `attempt`.
     pub(crate) fn keep_sent(&mut self, attempt: AttemptRef, trace: TraceContext) {
-        let _earlier = self.sent.insert(attempt, trace);
+        self.forget_sent(&attempt);
+        while self.sent.len() >= SENT_TRACES_KEPT {
+            let Some((_oldest, dropped)) = self.sent_order.pop_first() else {
+                break;
+            };
+            self.sent.remove(&dropped);
+        }
+        self.kept_so_far += 1;
+        self.sent_order.insert(self.kept_so_far, attempt.clone());
+        self.sent
+            .insert(attempt, (self.kept_so_far, trace.traceparent));
     }
 
-    /// Forgets the trace context of `attempt`, whose result was read.
+    /// Forgets the trace of `attempt`, which the Session learned is over.
     pub(crate) fn forget_sent(&mut self, attempt: &AttemptRef) {
-        let _sent = self.sent.remove(attempt);
+        if let Some((order, _traceparent)) = self.sent.remove(attempt) {
+            self.sent_order.remove(&order);
+        }
     }
 
     /// What the lines about `attempt` carry: its call and number, and the trace and span of the invocation sent for
@@ -246,7 +262,10 @@ impl Flight {
     pub(crate) fn log_context(&self, attempt: &AttemptRef) -> CallLogContext {
         let context = CallLogContext::of(attempt.call_id).attempt(attempt.attempt);
         match self.sent.get(attempt) {
-            Some(trace) => context.attempt_trace(trace),
+            Some((_order, traceparent)) => context.attempt_trace(&TraceContext {
+                traceparent: traceparent.clone(),
+                ..TraceContext::default()
+            }),
             None => context,
         }
     }

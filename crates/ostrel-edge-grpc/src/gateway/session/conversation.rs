@@ -667,13 +667,16 @@ async fn book_done(
                     flight.forget_sent(&attempt);
                     ResultAck::ACCEPTED
                 }
-                Err(refused) => flight
-                    .log_context(&attempt)
-                    .span()
-                    .in_scope(|| {
+                Err(refused) => {
+                    let ack = flight.log_context(&attempt).span().in_scope(|| {
                         tracing::info!(reason = %refused, "a result a responder reported was not recorded");
                         refused.ack()
-                    }),
+                    });
+                    if !ack.retry {
+                        flight.forget_sent(&attempt);
+                    }
+                    ack
+                }
             };
             written(sink, result_ack(&attempt, ack)).await
         }
@@ -714,6 +717,7 @@ async fn book_done(
         Done::Heartbeat(begun, asked) => {
             match (service.responders.finish_heartbeat)(session, &begun, asked) {
                 Ok(heartbeated) => {
+                    forget_gone(flight, &heartbeated.states);
                     written(
                         sink,
                         heartbeat_ack(&heartbeated.leases, &heartbeated.states),
@@ -725,6 +729,15 @@ async fn book_done(
                     Booked::Go
                 }
             }
+        }
+    }
+}
+
+/// The Session learned the attempts that are gone are over: it keeps their trace no longer.
+fn forget_gone(flight: &mut Flight, states: &[(AttemptRef, AttemptState)]) {
+    for (attempt, state) in states {
+        if *state == AttemptState::Gone {
+            flight.forget_sent(attempt);
         }
     }
 }
@@ -839,7 +852,10 @@ async fn stopped(
             let step = write(sink, vec![cancel_invocation(&attempt, &reason)], session).await;
             then_tell_ended_streams(step, flight, sink).await
         }
-        Ok(Some(ended)) => write(sink, vec![heartbeat_ack(&[], &[ended])], session).await,
+        Ok(Some(ended)) => {
+            forget_gone(flight, std::slice::from_ref(&ended));
+            write(sink, vec![heartbeat_ack(&[], &[ended])], session).await
+        }
         Ok(None) => {
             if keeping && flight.has_a_claim_in_flight() {
                 flight.keep_stop(attempt);
