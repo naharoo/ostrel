@@ -1690,6 +1690,56 @@ async fn the_check_of_stale_members_resumes_after_the_batch_it_ended_on() {
 }
 
 #[tokio::test]
+async fn a_member_of_the_index_without_its_separator_is_skipped_by_every_read_and_removed_once_the_check_reaches_it()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut connection = redis.admin().await;
+    for number in 0..(RECONCILE_BATCH + 20) {
+        let call_id = format!("real-{number:04}");
+        let _: () = connection
+            .zadd("test:calls:active", &call_id, 1)
+            .await
+            .unwrap();
+        let _: () = connection
+            .hset(format!("test:call:{call_id}"), "op", CREATE)
+            .await
+            .unwrap();
+        let _: () = connection
+            .zadd("test:calls:by_op", format!("{CREATE}\u{1f}{call_id}"), 0)
+            .await
+            .unwrap();
+    }
+    let _: () = connection
+        .zadd("test:calls:by_op", "zz-foreign-member", 0)
+        .await
+        .unwrap();
+
+    let first = in_flight_of_create(&backend).await;
+    let kept: Option<f64> = connection
+        .zscore("test:calls:by_op", "zz-foreign-member")
+        .await
+        .unwrap();
+    let second = in_flight_of_create(&backend).await;
+    let removed: Option<f64> = connection
+        .zscore("test:calls:by_op", "zz-foreign-member")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (first, second),
+        (120, 120),
+        "a member that is not of the index's shape is no call and no error of the read"
+    );
+    assert_eq!(
+        kept,
+        Some(0.0),
+        "the first check ended before the member, so the read only skipped it"
+    );
+    assert_eq!(removed, None, "the check that reached it removed it");
+}
+
+#[tokio::test]
 async fn an_active_call_the_index_lacks_is_found_by_the_reads_within_a_bounded_number_of_them() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
