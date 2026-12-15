@@ -22,6 +22,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
+use crate::auth_failures::{AuthFailureLabels, AuthFailures};
 use crate::cluster_gauges::ClusterSeries;
 use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
 use crate::open_count::OpenCount;
@@ -297,6 +298,7 @@ pub struct Metrics {
     registry_invalid_ops: Gauge,
     connections: Family<ListenerLabels, Gauge>,
     sessions: Gauge,
+    auth_failures: AuthFailures,
     cluster: ClusterSeries,
 }
 
@@ -333,6 +335,12 @@ impl Metrics {
         let sweeper_passes = Family::default();
         let registry_invalid_ops = registry_gauges(&mut registry, build);
         let (connections, sessions) = open_gauges(&mut registry);
+        let auth_failures = AuthFailures::default();
+        registry.register(
+            "ostrel_auth_failures",
+            "Credentials a surface of this node refused, by the surface and a fixed reason",
+            auth_failures.counted.clone(),
+        );
 
         registry.register(
             "ostrel_calls",
@@ -396,6 +404,7 @@ impl Metrics {
             registry_invalid_ops,
             connections,
             sessions,
+            auth_failures,
             cluster: ClusterSeries::new(group_label),
         }
     }
@@ -558,6 +567,11 @@ impl Metrics {
         OpenCount::of(self.connections.get_or_create_owned(&ListenerLabels {
             listener: listener.to_owned(),
         }))
+    }
+
+    /// The handle every surface that refuses a credential counts its refusals through.
+    pub fn auth_failures(&self) -> AuthFailures {
+        self.auth_failures.clone()
     }
 
     /// The count of the Responder Sessions open on this node.

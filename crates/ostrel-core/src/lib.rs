@@ -7,6 +7,7 @@ pub mod attempt_end;
 pub mod attempt_lease;
 pub mod attempt_timeout;
 pub mod audit;
+pub mod auth_failures;
 pub mod call_authz;
 pub mod call_conversation;
 pub mod call_deadline;

@@ -6,6 +6,8 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use ostrel_backend::types::{QueueGroup, StreamDirection};
 
 use super::*;
+use crate::admission::rejection::Rejection;
+use crate::auth_failures::{AuthFailureReason, AuthSurface};
 
 const OP: &str = "acme.orders.v1.Orders/Create";
 
@@ -87,7 +89,7 @@ const TABLE: [(&str, &str, &[&str], bool); 24] = [
         "ostrel_auth_failures_total",
         "counter",
         &["surface", "reason", "node"],
-        false,
+        true,
     ),
     (
         "ostrel_backend_requests_seconds",
@@ -327,6 +329,9 @@ fn measured() -> (Metrics, NodeId) {
     metrics.set_registry_invalid_ops(1);
     drop(metrics.connections_on("public").enter());
     drop(metrics.sessions().enter());
+    metrics
+        .auth_failures()
+        .refused(AuthSurface::Grpc, AuthFailureReason::Missing);
     metrics.show_cluster_counts(&ClusterCounts {
         calls_in_flight: BTreeMap::from([(op(), 3)]),
         queue_depth: BTreeMap::from([((op(), QueueGroup::Unassigned), 2)]),
@@ -1078,4 +1083,65 @@ fn the_sessions_of_the_node_are_counted_and_fall_as_they_end() {
     assert_eq!(count(), Some(1.0));
     drop(second);
     assert_eq!(count(), Some(0.0));
+}
+
+#[test]
+fn a_refused_credential_is_counted_by_surface_and_reason_on_the_node_that_refused_it() {
+    let node = node();
+    let metrics = metrics_of(node);
+    let failures = metrics.auth_failures();
+
+    failures.refused(AuthSurface::Grpc, AuthFailureReason::Expired);
+    failures.refused(AuthSurface::Grpc, AuthFailureReason::Expired);
+    failures.refused(AuthSurface::Token, AuthFailureReason::Invalid);
+
+    let read = exposed(&metrics.render());
+    let node_label = node.to_string();
+    let count = |surface: &str, reason: &str| {
+        read.value(
+            "ostrel_auth_failures_total",
+            &[
+                ("surface", surface),
+                ("reason", reason),
+                ("node", &node_label),
+            ],
+        )
+    };
+    assert_eq!(count("grpc", "expired"), Some(2.0));
+    assert_eq!(count("token", "invalid"), Some(1.0));
+    assert_eq!(count("http", "expired"), None);
+}
+
+#[test]
+fn a_node_that_refused_no_credential_exposes_no_failure_series() {
+    let metrics = metrics_of(node());
+
+    let read = exposed(&metrics.render());
+
+    assert!(
+        read.samples
+            .iter()
+            .all(|sample| sample.name != "ostrel_auth_failures_total"),
+        "no series before the first refusal"
+    );
+}
+
+#[test]
+fn a_call_refused_for_its_credential_is_counted_once_under_the_reason_it_was_decided() {
+    let metrics = metrics_of(node());
+    let failures = metrics.auth_failures();
+
+    let answered = failures.rejected(AuthSurface::Http, Rejection::AuthorizationNotText);
+    let untouched = failures.rejected(AuthSurface::Http, Rejection::UnknownOp);
+
+    assert_eq!(answered, Rejection::AuthorizationNotText);
+    assert_eq!(untouched, Rejection::UnknownOp);
+    let read = exposed(&metrics.render());
+    let total: f64 = read
+        .samples
+        .iter()
+        .filter(|sample| sample.name == "ostrel_auth_failures_total")
+        .map(|sample| sample.value)
+        .sum();
+    assert_eq!(total, 1.0);
 }
