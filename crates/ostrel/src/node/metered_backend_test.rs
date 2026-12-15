@@ -1203,6 +1203,7 @@ async fn backend_calls_to_end_a_call(world: &World) -> usize {
         .complete(&attempt, ok_result(), Next::Final)
         .await
         .expect("the result is answered");
+    world.pending.idle().await;
     hold.calls()
 }
 

@@ -17,7 +17,7 @@ use ostrel_backend::types::{
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_core::metrics::Metrics;
-use ostrel_core::node_clock::NodeClock;
+use ostrel_core::node_clock::{BackendTimeOutOfRange, NodeClock};
 use ostrel_core::observation::{
     measure_moved, moved_by_cancel, moved_by_completion, moved_by_transition,
 };
@@ -65,23 +65,40 @@ impl MeteredBackend {
         method: &'static str,
         call: impl Future<Output = Result<T>>,
     ) -> Result<T> {
-        let started = Instant::now();
-        let answered = call.await;
-        self.metrics
-            .backend_request(method, started.elapsed(), answered.as_ref().err());
-        answered
+        measured_by(&self.metrics, method, call).await
+    }
+
+    /// Describes the spans of the end `moved` made, in a unit of its own that the answer does not wait for: it
+    /// reads the record of the call, as a Backend request like the others, and hands the spans to the sink.
+    fn describe_ends_of(&self, moved: &Moved, call_id: &CallId, answered_at: Result<Ts, BackendTimeOutOfRange>) {
+        let Some(spans) = &self.spans else {
+            return;
+        };
+        let Some(room) = spans.start(moved) else {
+            return;
+        };
+        let (spans, metrics, inner) = (spans.clone(), Arc::clone(&self.metrics), self.inner);
+        let (moved, call_id) = (moved.clone(), *call_id);
+        tokio::spawn(async move {
+            let _room = room;
+            match measured_by(&metrics, "call", inner.call(&call_id)).await {
+                Ok(Some(record)) => spans.describe(&call_id, &record, &moved, answered_at),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%error, %call_id, "the record of a call that ended could not be read; its spans are not described");
+                }
+            }
+        });
     }
 
     /// Measures the ends the move a transition answered made of attempts and of its call. A transition that made
     /// no move, or found its change made already, measures nothing.
-    async fn measure_moved_by(&self, moved: Option<&Moved>, call_id: &CallId) {
+    fn measure_moved_by(&self, moved: Option<&Moved>, call_id: &CallId) {
         let Some(moved) = moved else {
             return;
         };
         let answered_at = self.clock.backend_now();
-        if let Some(spans) = &self.spans {
-            spans.after(self.inner, call_id, moved, answered_at).await;
-        }
+        self.describe_ends_of(moved, call_id, answered_at);
         let measured = measure_moved(moved, answered_at);
         for ended in &measured.attempts {
             self.metrics.attempt_ended(ended);
@@ -109,8 +126,7 @@ impl MeteredBackend {
         let completion = self
             .measured("complete", self.inner.complete(attempt, result, next))
             .await?;
-        self.measure_moved_by(moved_by_completion(&completion), &attempt.call_id)
-            .await;
+        self.measure_moved_by(moved_by_completion(&completion), &attempt.call_id);
         Ok(completion)
     }
 
@@ -124,8 +140,7 @@ impl MeteredBackend {
         let transition = self
             .measured("resolve", self.inner.resolve(resolve))
             .await?;
-        self.measure_moved_by(moved_by_transition(&transition), &call_id)
-            .await;
+        self.measure_moved_by(moved_by_transition(&transition), &call_id);
         Ok(transition)
     }
 
@@ -138,10 +153,23 @@ impl MeteredBackend {
             .measured("cancel", self.inner.cancel(selector, request))
             .await?;
         if let Some((call_id, moved)) = moved_by_cancel(&cancelled) {
-            self.measure_moved_by(Some(moved), call_id).await;
+            self.measure_moved_by(Some(moved), call_id);
         }
         Ok(cancelled)
     }
+}
+
+/// Runs `call`, which is a call of the Backend method `method`, and records how long it took and why it failed,
+/// if it did.
+async fn measured_by<T>(
+    metrics: &Metrics,
+    method: &'static str,
+    call: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let started = Instant::now();
+    let answered = call.await;
+    metrics.backend_request(method, started.elapsed(), answered.as_ref().err());
+    answered
 }
 
 #[async_trait::async_trait]

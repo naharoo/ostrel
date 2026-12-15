@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_backend::Clock as _;
+use ostrel_backend::{Backend as _, Clock as _};
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptResult, CallMove, CallState, LedTo, Made, Moved, Next, SpanId,
 };

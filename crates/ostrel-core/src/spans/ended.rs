@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use ostrel_backend::Backend;
 use ostrel_backend::types::{AttemptMove, AttemptPhase, CallRecord, CallState, Made, Moved};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
@@ -16,44 +15,53 @@ use super::{
     FinishedSpan, SpanAttribute, SpanDetail, SpanEvent, SpanEventKind, SpanKind, SpanSink,
     TraceIdentity, fixed_attributes, span_name, status_of,
 };
+use super::pending::{InFlight, PendingEnds};
 use crate::call_log::cut_text;
 use crate::node_clock::BackendTimeOutOfRange;
 use crate::trace_context::TraceParent;
 
-/// The spans of the ends a node made: it reads the record of a call whose end a transition made and hands the
-/// spans of that end to its sink.
+/// The spans of the ends a node made: for a transition that ended something it reserves room, and once the
+/// record of the call is read it describes the spans of that end to its sink.
 #[derive(Clone)]
 pub struct EndedSpans {
     sink: Arc<dyn SpanSink>,
     detail: SpanDetail,
+    pending: PendingEnds,
 }
 
 impl EndedSpans {
-    pub fn new(sink: Arc<dyn SpanSink>, detail: SpanDetail) -> Self {
-        Self { sink, detail }
+    pub fn new(sink: Arc<dyn SpanSink>, detail: SpanDetail, pending: PendingEnds) -> Self {
+        Self {
+            sink,
+            detail,
+            pending,
+        }
     }
 
-    /// Hands the sink the spans `moved` ended, which are none for a replay, for a move that ended no attempt and
-    /// not the call, and for a call whose record cannot be read: a span never fails the transition it describes.
-    /// `finished_at` is this node's estimate of Backend time as it read the answer.
-    pub async fn after(
+    /// Room to describe the end `moved` made, which there is none of for a replay and for a move that ended no
+    /// attempt and not the call. While the limit of descriptions in flight is reached the end is lost: the sink
+    /// counts it and there is no room.
+    pub fn start(&self, moved: &Moved) -> Option<InFlight> {
+        if !ends_something(moved) {
+            return None;
+        }
+        let room = self.pending.reserve();
+        if room.is_none() {
+            self.sink.lost();
+        }
+        room
+    }
+
+    /// Hands the sink the spans `moved` ended, which are none for a call whose trace context is unusable: a span
+    /// never fails the transition it describes. `finished_at` is this node's estimate of Backend time as it read
+    /// the answer.
+    pub fn describe(
         &self,
-        backend: &dyn Backend,
         call_id: &CallId,
+        record: &CallRecord,
         moved: &Moved,
         finished_at: Result<Ts, BackendTimeOutOfRange>,
     ) {
-        if !ends_something(moved) {
-            return;
-        }
-        let record = match backend.call(call_id).await {
-            Ok(Some(record)) => record,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::warn!(%error, %call_id, "the record of a call that ended could not be read; its spans are not described");
-                return;
-            }
-        };
         let finished_at = match finished_at {
             Ok(at) => Some(at),
             Err(error) => {
@@ -61,7 +69,7 @@ impl EndedSpans {
                 None
             }
         };
-        for span in ended_spans(*call_id, &record, moved, finished_at, &self.detail) {
+        for span in ended_spans(*call_id, record, moved, finished_at, &self.detail) {
             self.sink.finished(span);
         }
     }

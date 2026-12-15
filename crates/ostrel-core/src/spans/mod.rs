@@ -7,6 +7,7 @@
 
 pub mod admit;
 pub mod ended;
+mod pending;
 pub mod sampling;
 
 use std::time::Duration;
@@ -21,12 +22,17 @@ use crate::trace_context::TraceId;
 
 pub use admit::AdmitSpans;
 pub use ended::EndedSpans;
+pub use pending::{InFlight, PendingEnds};
 pub use sampling::{SampleRatio, SampleRatioError};
 
 /// Who receives the spans a node finishes. A sink answers at once and cannot fail: whatever it does with a span,
 /// it never delays the call the span describes, and a span it cannot take is its own to drop.
 pub trait SpanSink: Send + Sync {
     fn finished(&self, span: FinishedSpan);
+
+    /// An end the node could not describe because too many were being described: its spans are lost, and counted
+    /// as the sink counts the spans it drops.
+    fn lost(&self);
 }
 
 /// A sink that drops every span, for a node that exports none.
@@ -35,6 +41,8 @@ pub struct DroppedSpans;
 
 impl SpanSink for DroppedSpans {
     fn finished(&self, _span: FinishedSpan) {}
+
+    fn lost(&self) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,15 +212,20 @@ pub(crate) use test_sink::RecordingSpans;
 
 #[cfg(test)]
 mod test_sink {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
     use super::{FinishedSpan, SpanSink};
 
     /// The spans a test's node handed to its sink, in the order it handed them.
     #[derive(Debug, Clone, Default)]
-    pub(crate) struct RecordingSpans(Arc<Mutex<Vec<FinishedSpan>>>);
+    pub(crate) struct RecordingSpans(Arc<Mutex<Vec<FinishedSpan>>>, Arc<AtomicUsize>);
 
     impl RecordingSpans {
+        pub(crate) fn lost(&self) -> usize {
+            self.1.load(Ordering::SeqCst)
+        }
+
         pub(crate) fn taken(&self) -> Vec<FinishedSpan> {
             std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
         }
@@ -224,6 +237,10 @@ mod test_sink {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(span);
+        }
+
+        fn lost(&self) {
+            self.1.fetch_add(1, Ordering::SeqCst);
         }
     }
 }

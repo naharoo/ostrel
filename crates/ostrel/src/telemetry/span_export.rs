@@ -218,14 +218,24 @@ impl SpanSink for QueuedSpans {
             return;
         }
         if self.queue.try_send(span_data(&span)).is_err() {
-            let _total = self.dropped.fetch_add(1, Ordering::Relaxed);
-            let _pending = self.unreported.fetch_add(1, Ordering::Relaxed);
-            if self.warning.due() {
-                tracing::warn!(
-                    dropped = self.unreported.swap(0, Ordering::Relaxed),
-                    "spans were dropped because the export queue is full or closed"
-                );
-            }
+            self.drop_one();
+        }
+    }
+
+    fn lost(&self) {
+        self.drop_one();
+    }
+}
+
+impl QueuedSpans {
+    fn drop_one(&self) {
+        let _total = self.dropped.fetch_add(1, Ordering::Relaxed);
+        let _pending = self.unreported.fetch_add(1, Ordering::Relaxed);
+        if self.warning.due() {
+            tracing::warn!(
+                dropped = self.unreported.swap(0, Ordering::Relaxed),
+                "spans were dropped because the export queue is full or closed, or too many ends were being described"
+            );
         }
     }
 }

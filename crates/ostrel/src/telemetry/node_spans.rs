@@ -9,7 +9,9 @@ use opentelemetry_sdk::trace::SpanExporter;
 use tokio::time::Instant;
 
 use ostrel_config::{ObservabilityConfig, SecretResolutionError, SecretSource};
-use ostrel_core::spans::{DroppedSpans, EndedSpans, SampleRatio, SpanDetail, SpanSink};
+use ostrel_core::spans::{
+    DroppedSpans, EndedSpans, PendingEnds, SampleRatio, SpanDetail, SpanSink,
+};
 use ostrel_proto::identifiers::NodeId;
 
 use super::otlp::{OtlpSetupError, span_exporter};
@@ -29,6 +31,7 @@ pub struct NodeSpans {
     sink: Arc<dyn SpanSink>,
     export: Option<SpanExport>,
     sampling: SampleRatio,
+    pending: PendingEnds,
 }
 
 /// Starts what `observability` asks for.
@@ -72,6 +75,7 @@ impl NodeSpans {
             sink: Arc::new(DroppedSpans),
             export: None,
             sampling: SampleRatio::NEVER,
+            pending: PendingEnds::new(0),
         }
     }
 
@@ -81,8 +85,10 @@ impl NodeSpans {
         node_id: NodeId,
         sampling: SampleRatio,
     ) -> Self {
-        let export = SpanExport::start(exporter, &node_resource(node_id), ExportLimits::default());
+        let limits = ExportLimits::default();
+        let export = SpanExport::start(exporter, &node_resource(node_id), limits);
         Self {
+            pending: PendingEnds::new(limits.queue),
             sink: export.sink(),
             sampling,
             export: Some(export),
@@ -102,21 +108,31 @@ impl NodeSpans {
     pub fn ended(&self, detail: SpanDetail) -> Option<EndedSpans> {
         self.export
             .as_ref()
-            .map(|_export| EndedSpans::new(Arc::clone(&self.sink), detail))
+            .map(|_export| EndedSpans::new(Arc::clone(&self.sink), detail, self.pending.clone()))
     }
 
-    /// Exports what is queued, for at most [`DRAIN_FLUSH_SLICE`] and not past `ends_by`, when the shutdown ends.
+    /// Describes the ends still being described and then exports what is queued, for at most
+    /// [`DRAIN_FLUSH_SLICE`] in all and not past `ends_by`, when the shutdown ends.
     pub async fn flush_by(&self, ends_by: Instant) -> Flushed {
         let left = ends_by.saturating_duration_since(Instant::now());
         self.flush(DRAIN_FLUSH_SLICE.min(left)).await
     }
 
-    /// Exports what is queued, for at most `slice`.
+    /// Describes the ends still being described and then exports what is queued, for at most `slice` in all.
     pub async fn flush(&self, slice: Duration) -> Flushed {
-        match &self.export {
-            Some(export) => export.flush(slice).await,
-            None => Flushed::Done,
+        let Some(export) = &self.export else {
+            return Flushed::Done;
+        };
+        let ends_by = Instant::now() + slice;
+        if tokio::time::timeout_at(ends_by, self.pending.idle())
+            .await
+            .is_err()
+        {
+            return Flushed::TimedOut;
         }
+        export
+            .flush(ends_by.saturating_duration_since(Instant::now()))
+            .await
     }
 }
 
