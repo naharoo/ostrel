@@ -171,13 +171,27 @@ impl Collector {
     /// An HTTP/protobuf collector: it answers every request with an empty `200`, and keeps the spans of those
     /// that are valid protobuf.
     pub async fn http() -> std::io::Result<Self> {
+        Self::serving_http(None).await
+    }
+
+    /// An HTTP/protobuf collector that keeps the spans it is sent, then answers `307` with the same path on
+    /// `target`, a collector's endpoint.
+    pub async fn http_redirecting_to(target: &str) -> std::io::Result<Self> {
+        Self::serving_http(Some(Arc::from(target))).await
+    }
+
+    async fn serving_http(redirect_to: Option<Arc<str>>) -> std::io::Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let address = listener.local_addr()?;
         let inbox = Arc::new(Inbox::default());
         let kept = Arc::clone(&inbox);
         let server = tokio::spawn(async move {
             while let Ok((stream, _peer)) = listener.accept().await {
-                drop(tokio::spawn(answer_http(stream, Arc::clone(&kept))));
+                drop(tokio::spawn(answer_http(
+                    stream,
+                    Arc::clone(&kept),
+                    redirect_to.clone(),
+                )));
             }
         });
         Ok(Self {
@@ -216,7 +230,11 @@ impl Collector {
     }
 }
 
-async fn answer_http(mut stream: tokio::net::TcpStream, inbox: Arc<Inbox>) {
+async fn answer_http(
+    mut stream: tokio::net::TcpStream,
+    inbox: Arc<Inbox>,
+    redirect_to: Option<Arc<str>>,
+) {
     let Some((head, body)) = read_request(&mut stream).await else {
         return;
     };
@@ -230,14 +248,16 @@ async fn answer_http(mut stream: tokio::net::TcpStream, inbox: Arc<Inbox>) {
         .filter_map(|line| line.split_once(':'))
         .map(|(name, value)| (name.to_ascii_lowercase(), value.trim().to_owned()))
         .collect();
+    let answer = match &redirect_to {
+        Some(target) => format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nlocation: {target}{path}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        ),
+        None => "HTTP/1.1 200 OK\r\ncontent-type: application/x-protobuf\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned(),
+    };
     if let Ok(request) = prost::Message::decode(body.as_slice()) {
         inbox.keep(received_from(request, headers, path));
     }
-    let _written = stream
-        .write_all(
-            b"HTTP/1.1 200 OK\r\ncontent-type: application/x-protobuf\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-        )
-        .await;
+    let _written = stream.write_all(answer.as_bytes()).await;
 }
 
 /// The head and the body of one HTTP/1 request, whose body is as long as its `content-length` says.

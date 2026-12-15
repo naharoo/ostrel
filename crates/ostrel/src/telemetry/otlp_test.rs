@@ -151,6 +151,117 @@ async fn a_span_reaches_an_http_collector_on_the_traces_path_with_the_headers() 
     assert_eq!(received[0].spans[0].name, "ostrel.admit acme/Create");
 }
 
+#[test]
+fn a_header_value_is_percent_decoded_as_the_environment_variable_format_has_it() {
+    assert_eq!(
+        parse_headers("authorization=Bearer%20abc%3D%3D,x-team=a%2Cb"),
+        Ok(vec![
+            ("authorization".to_owned(), "Bearer abc==".to_owned()),
+            ("x-team".to_owned(), "a,b".to_owned()),
+        ])
+    );
+}
+
+#[test]
+fn a_header_value_that_cannot_be_sent_is_refused_by_the_number_of_its_entry_without_showing_it() {
+    for text in [
+        "a=1,b=caf\u{e9}",
+        "a=1,b=x\u{7}y",
+        "a=1,b=%07",
+        "a=1,b=%C3%A9",
+        "a=1,b=%zz",
+        "a=1,b=%4",
+    ] {
+        let error = parse_headers(text).unwrap_err();
+        assert_eq!(error, HeadersError::Malformed { entry: 2 }, "{text:?}");
+        assert_eq!(error.to_string(), "entry 2 is not a usable name=value");
+    }
+}
+
+#[tokio::test]
+async fn both_protocols_refuse_the_same_header_before_an_exporter_is_built() {
+    for protocol in [OtlpProtocol::Grpc, OtlpProtocol::Http] {
+        let error = span_exporter(
+            &config("http://127.0.0.1:4317".to_owned(), protocol),
+            Some("a=1,b=caf\u{e9}"),
+        )
+        .map(|_exporter| ())
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                OtlpSetupError::Headers(HeadersError::Malformed { entry: 2 })
+            ),
+            "{protocol:?}: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_http_export_that_is_answered_with_a_redirect_is_not_followed() {
+    let second = Collector::http().await.expect("a loopback port is free");
+    let first = Collector::http_redirecting_to(&second.endpoint())
+        .await
+        .expect("a loopback port is free");
+    let exporter = span_exporter(
+        &config(first.endpoint(), OtlpProtocol::Http),
+        Some("x-token=s3cret"),
+    )
+    .expect("the exporter is built");
+    let export = SpanExport::start(
+        exporter,
+        &node_resource(NodeId::generate()),
+        ExportLimits::default(),
+    );
+    export.sink().finished(sampled("redirected"));
+    let sent = tokio::time::timeout(BOUND, first.until_exports(1))
+        .await
+        .expect("the first collector is sent the span");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(export.flush(BOUND).await, Flushed::Done);
+    assert_eq!(second.received(), vec![]);
+}
+
+#[tokio::test]
+async fn an_http_export_carries_the_headers_of_the_config_and_the_nodes_own_user_agent_only() {
+    let collector = Collector::http().await.expect("a loopback port is free");
+    let exporter = span_exporter(
+        &config(collector.endpoint(), OtlpProtocol::Http),
+        Some("x-token=s3cret"),
+    )
+    .expect("the exporter is built");
+    let export = SpanExport::start(
+        exporter,
+        &node_resource(NodeId::generate()),
+        ExportLimits::default(),
+    );
+    export.sink().finished(sampled("headers"));
+    let received = tokio::time::timeout(BOUND, collector.until_exports(1))
+        .await
+        .expect("the collector is sent the span");
+    assert_eq!(export.flush(BOUND).await, Flushed::Done);
+    let mut names: Vec<&str> = received[0]
+        .headers
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec![
+            "content-length",
+            "content-type",
+            "host",
+            "user-agent",
+            "x-token"
+        ]
+    );
+    assert!(received[0].headers.contains(&(
+        "user-agent".to_owned(),
+        format!("ostrel/{}", crate::version::BINARY_VERSION)
+    )));
+}
+
 #[tokio::test]
 async fn an_endpoint_that_is_not_a_url_is_refused_when_the_exporter_is_built() {
     let error = span_exporter(&config("not a url".to_owned(), OtlpProtocol::Http), None)
