@@ -39,6 +39,7 @@ impl From<CancelAnswer> for CancelBody {
             call_id,
             outcome,
             made,
+            trace_id: _,
         } = answer;
         let finished = outcome.is_some();
         Self {

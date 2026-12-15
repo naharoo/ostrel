@@ -1105,6 +1105,7 @@ mod bindings {
     };
     use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
     use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+    use ostrel_proto::ostrel::gateway::v1::TraceContext;
     use ostrel_proto::ostrel::internal::v1::policy_snapshot;
     use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
     use ostrel_proto::ostrel::{Delivery, Dispatch};
@@ -1113,6 +1114,7 @@ mod bindings {
     use super::*;
 
     const FORWARD: &str = "acme.tokens.v1.Tokens/Forward";
+    const CALL_TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 
     fn package() -> ContractPackage {
         "acme.tokens.v1".parse().unwrap()
@@ -1278,6 +1280,10 @@ mod bindings {
                 idempotency_key: dedup.map_or_else(String::new, |(_, key)| key.to_owned()),
                 client_id: label.to_owned(),
                 caller_node: "caller-node".to_owned(),
+                trace: Some(TraceContext {
+                    traceparent: format!("00-{CALL_TRACE_ID}-00f067aa0ba902b7-01"),
+                    ..TraceContext::default()
+                }),
                 ..CallRecordInit::default()
             },
             forwarded_token: None,
@@ -1375,7 +1381,8 @@ mod bindings {
             CancelAnswer {
                 call_id,
                 outcome: None,
-                made: true
+                made: true,
+                trace_id: CALL_TRACE_ID.to_owned(),
             }
         );
         assert_eq!(
@@ -1383,7 +1390,8 @@ mod bindings {
             CancelAnswer {
                 call_id,
                 outcome: None,
-                made: false
+                made: false,
+                trace_id: CALL_TRACE_ID.to_owned(),
             }
         );
     }

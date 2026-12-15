@@ -48,6 +48,7 @@ async fn a_cancel_made_after_its_request_was_dropped_is_recorded() {
                 ..Outcome::default()
             }),
             made: true,
+            trace_id: String::new(),
         }))
     });
     let writes = AdminWrites {

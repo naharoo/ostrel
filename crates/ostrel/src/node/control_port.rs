@@ -381,6 +381,7 @@ fn cancel_write(
                     call_id,
                     outcome: None,
                     made: moved.made == Made::New,
+                    trace_id: String::new(),
                 })),
                 Ok(CancelResult::Finished {
                     call_id,
@@ -390,6 +391,7 @@ fn cancel_write(
                     call_id,
                     outcome: Some(outcome),
                     made: moved.made == Made::New,
+                    trace_id: String::new(),
                 })),
                 Ok(CancelResult::NotFound) => Ok(None),
                 Err(error) => Err(write_failure(&error, "the cancel")),

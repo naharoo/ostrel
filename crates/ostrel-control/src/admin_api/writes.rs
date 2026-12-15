@@ -65,6 +65,8 @@ pub struct CancelAnswer {
     pub outcome: Option<Outcome>,
     /// Whether this cancel changed the call; false when the call was finished or already stopping.
     pub made: bool,
+    /// The trace the call belongs to, which the audit record of the cancel carries; empty when the call has none.
+    pub trace_id: String,
 }
 
 /// How many calls a bulk cancel has cancelled so far: the write raises it as it goes and the route reads it, so

@@ -24,6 +24,7 @@ fn finished(made: bool) -> CancelAnswer {
             ..Outcome::default()
         }),
         made,
+        trace_id: String::new(),
     }
 }
 

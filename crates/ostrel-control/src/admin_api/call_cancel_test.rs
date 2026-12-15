@@ -12,6 +12,7 @@ use crate::admin_api::test_support::{
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
 const PATH: &str = "/api/v1/calls/c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01:cancel";
+const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const REASON: &str = "the orders contract is being replaced";
 
 type CancelCommand = (CallId, String, CancelReason);
@@ -48,6 +49,7 @@ fn finished() -> CancelAnswer {
         call_id: call_id(),
         outcome: Some(cancelled()),
         made: true,
+        trace_id: TRACE.to_owned(),
     }
 }
 
@@ -107,6 +109,7 @@ async fn a_call_the_cancel_is_stopping_answers_that_it_is_running_and_asked_to_s
             call_id: call_id(),
             outcome: None,
             made: true,
+            trace_id: String::new(),
         }))
     });
 
@@ -278,4 +281,20 @@ async fn a_cancel_the_backend_did_not_take_is_answered_as_it_failed_and_audited_
         assert!(audited.contains("outcome=denied"), "{audited}");
         assert!(audited.contains(&format!("detail={detail}")), "{audited}");
     }
+}
+
+#[tokio::test]
+async fn an_operators_cancel_is_audited_in_the_trace_of_the_call_it_cancelled() {
+    let (app, _commands) = cancelling(|| Ok(Some(finished())));
+    let log = CapturedLog::default();
+
+    let (status, _answer) = {
+        let _guard = log.guard();
+        post_json(app, PATH, &operator_token(), &body()).await
+    };
+
+    assert_eq!(status, StatusCode::OK);
+    let audited = log.text();
+    assert!(audited.contains("action=call.cancelled"), "{audited}");
+    assert!(audited.contains(&format!("trace_id={TRACE}")), "{audited}");
 }
