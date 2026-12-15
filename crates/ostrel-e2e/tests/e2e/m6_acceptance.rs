@@ -498,6 +498,223 @@ fn only<'a>(
     }
 }
 
+/// The spans of the retried call, each found by what it is and not by where it arrived.
+struct Trace<'a> {
+    app: &'a Exported,
+    sdk_call: &'a Exported,
+    admit: &'a Exported,
+    node_call: &'a Exported,
+    first: &'a Exported,
+    second: &'a Exported,
+    first_handle: &'a Exported,
+    second_handle: &'a Exported,
+}
+
+impl<'a> Trace<'a> {
+    fn identify(spans: &'a [Exported]) -> Result<Self, Box<dyn std::error::Error>> {
+        let name = format!("ostrel.call {CREATE_SPAN}");
+        let attempt_name = format!("ostrel.attempt {CREATE_SPAN}");
+        let handle_name = format!("ostrel.handle {CREATE_SPAN}");
+        let app = only(spans, "m6.caller", INTERNAL)?;
+        let sdk_call = only(spans, &name, CLIENT)?;
+        let admit = only(spans, &format!("ostrel.admit {CREATE_SPAN}"), SERVER)?;
+        let node_call = only(spans, &name, INTERNAL)?;
+        let attempts: Vec<&Exported> = spans
+            .iter()
+            .filter(|span| span.name == attempt_name)
+            .collect();
+        let handles: Vec<&Exported> = spans
+            .iter()
+            .filter(|span| span.name == handle_name)
+            .collect();
+        assert_eq!(
+            (attempts.len(), handles.len()),
+            (2, 2),
+            "a retry is a sibling attempt: {spans:#?}"
+        );
+        let attempt_of = |number: &str| -> Result<&Exported, Box<dyn std::error::Error>> {
+            attempts
+                .iter()
+                .find(|attempt| attempt.attribute("ostrel.attempt") == Some(number))
+                .copied()
+                .ok_or_else(|| format!("no attempt {number}: {spans:#?}").into())
+        };
+        let (first, second) = (attempt_of("1")?, attempt_of("2")?);
+        let handle_of = |attempt: &Exported| -> Result<&Exported, Box<dyn std::error::Error>> {
+            handles
+                .iter()
+                .find(|handle| handle.parent == attempt.id)
+                .copied()
+                .ok_or_else(|| format!("no handler span under {}: {spans:#?}", attempt.name).into())
+        };
+        let (first_handle, second_handle) = (handle_of(first)?, handle_of(second)?);
+
+        Ok(Self {
+            app,
+            sdk_call,
+            admit,
+            node_call,
+            first,
+            second,
+            first_handle,
+            second_handle,
+        })
+    }
+
+    fn assert_parents_kinds_and_times(&self, spans: &[Exported]) {
+        let Self {
+            app,
+            sdk_call,
+            admit,
+            node_call,
+            first,
+            second,
+            first_handle,
+            second_handle,
+        } = self;
+        assert_eq!(hex(&app.parent), UPSTREAM_SPAN, "the caller's own span");
+        assert_eq!(
+            sdk_call.parent, app.id,
+            "the SDK's span is under the caller's"
+        );
+        assert_eq!(admit.parent, sdk_call.id, "{admit:#?}");
+        assert_eq!(node_call.parent, sdk_call.id, "{node_call:#?}");
+        for attempt in [first, second] {
+            assert_eq!(attempt.kind, PRODUCER, "{attempt:#?}");
+            assert_eq!(attempt.parent, node_call.id, "{attempt:#?}");
+        }
+        for handler in [first_handle, second_handle] {
+            assert_eq!(handler.kind, CONSUMER, "{handler:#?}");
+        }
+        assert_ne!(first_handle.id, second_handle.id);
+        let ids: BTreeSet<&Vec<u8>> = spans.iter().map(|span| &span.id).collect();
+        assert_eq!(ids.len(), 8, "every span has an id of its own");
+        assert!(
+            spans.iter().all(|span| span.links == 0),
+            "no attach or re-attach was made: {spans:#?}"
+        );
+        for span in spans {
+            assert!(span.start <= span.end, "{span:#?}");
+        }
+        assert!(
+            node_call.start <= first.start
+                && first.end <= second.start
+                && second.end <= node_call.end,
+            "on the clock of the Backend, the attempts follow one another inside the call: {spans:#?}"
+        );
+        let nodes: BTreeSet<&str> = [admit, first, second]
+            .iter()
+            .filter_map(|span| span.instance.as_deref())
+            .collect();
+        assert_eq!(
+            nodes.len(),
+            3,
+            "three nodes made the node's spans: {spans:#?}"
+        );
+        assert_eq!(
+            node_call.instance, second.instance,
+            "the call ends on the node that ended the last attempt"
+        );
+        assert_eq!(sdk_call.instance, None, "the SDK's spans come from no node");
+        assert!(
+            node_call.events.contains(&"retry_scheduled".to_owned()),
+            "{node_call:#?}"
+        );
+    }
+
+    fn assert_attributes(&self, call_id: ostrel_proto::identifiers::CallId) {
+        let Self {
+            app,
+            sdk_call,
+            admit,
+            node_call,
+            first,
+            second,
+            first_handle,
+            second_handle,
+        } = self;
+        let id = call_id.to_string();
+        let sdk = || {
+            attributes(&[
+                ("rpc.system", "ostrel"),
+                ("ostrel.op", CREATE_SPAN),
+                ("ostrel.call_id", &id),
+            ])
+        };
+        let on_the_node = |extra: &[(&str, &str)]| {
+            let mut shared = attributes(&[
+                ("rpc.system", "ostrel"),
+                ("rpc.service", "Orders"),
+                ("rpc.method", "Create"),
+                ("ostrel.op", CREATE_SPAN),
+                ("ostrel.call_id", &id),
+                ("ostrel.exchange_pattern", "REQUEST_RESPONSE"),
+                ("ostrel.client_id", "e2e-client"),
+                ("ostrel.tenant", ""),
+                ("ostrel.user.subject", "alice"),
+            ]);
+            shared.extend(attributes(extra));
+            shared
+        };
+        assert_eq!(app.attributes, vec![], "{app:#?}");
+        assert_eq!(attributes_of(sdk_call), sdk(), "{sdk_call:#?}");
+        assert_eq!(attributes_of(first_handle), sdk(), "{first_handle:#?}");
+        assert_eq!(attributes_of(second_handle), sdk(), "{second_handle:#?}");
+        assert_eq!(attributes_of(admit), on_the_node(&[]), "{admit:#?}");
+        assert_eq!(
+            attributes_of(node_call),
+            on_the_node(&[("ostrel.outcome", "OK"), ("ostrel.executed", "YES")]),
+            "{node_call:#?}"
+        );
+        assert_eq!(
+            attributes_of(first),
+            on_the_node(&[
+                ("ostrel.attempt", "1"),
+                ("ostrel.group", "warehouse"),
+                ("ostrel.outcome", "RESPONDER_FAILED"),
+                ("ostrel.executed", "UNKNOWN"),
+            ]),
+            "{first:#?}"
+        );
+        assert_eq!(
+            attributes_of(second),
+            on_the_node(&[
+                ("ostrel.attempt", "2"),
+                ("ostrel.group", "warehouse"),
+                ("ostrel.outcome", "OK"),
+                ("ostrel.executed", "YES"),
+            ]),
+            "{second:#?}"
+        );
+    }
+}
+
+fn assert_only_allowed_attributes(spans: &[Exported]) {
+    for span in spans {
+        for (key, _value) in &span.attributes {
+            assert!(
+                ALLOWED_ATTRIBUTES.contains(&key.as_str()) || key == "ostrel.user.subject",
+                "{key}: {span:#?}"
+            );
+        }
+    }
+}
+
+fn assert_nothing_secret(spans: &[Exported], user: &str) {
+    let mut secrets = vec![PAYLOAD_MARKER.to_owned(), user.to_owned()];
+    secrets.extend(user.split('.').map(str::to_owned));
+    secrets.push(ostrel_e2e::node_config::CLIENT_SECRET.to_owned());
+    for span in spans {
+        for secret in &secrets {
+            let found = span
+                .bytes
+                .windows(secret.len())
+                .any(|window| window == secret.as_bytes());
+            assert!(!found, "{secret} is in {span:#?}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn one_call_through_3_nodes_exports_a_single_trace_over_otlp_with_the_callers_trace_id_the_nodes_spans_and_the_responders_span_as_their_child()
 -> Test {
@@ -538,173 +755,11 @@ async fn one_call_through_3_nodes_exports_a_single_trace_over_otlp_with_the_call
     assert_eq!(spans.len(), 8, "{spans:#?}");
     let traces: BTreeSet<String> = spans.iter().map(|span| hex(&span.trace)).collect();
     assert_eq!(traces, BTreeSet::from([CALLER_TRACE.to_owned()]));
-    let name = format!("ostrel.call {CREATE_SPAN}");
-    let attempt_name = format!("ostrel.attempt {CREATE_SPAN}");
-    let handle_name = format!("ostrel.handle {CREATE_SPAN}");
-    let app = only(&spans, "m6.caller", INTERNAL)?;
-    let sdk_call = only(&spans, &name, CLIENT)?;
-    let admit = only(&spans, &format!("ostrel.admit {CREATE_SPAN}"), SERVER)?;
-    let node_call = only(&spans, &name, INTERNAL)?;
-    let attempts: Vec<&Exported> = spans
-        .iter()
-        .filter(|span| span.name == attempt_name)
-        .collect();
-    let handles: Vec<&Exported> = spans
-        .iter()
-        .filter(|span| span.name == handle_name)
-        .collect();
-    assert_eq!(
-        (attempts.len(), handles.len()),
-        (2, 2),
-        "a retry is a sibling attempt: {spans:#?}"
-    );
-    let attempt_of = |number: &str| -> Result<&Exported, Box<dyn std::error::Error>> {
-        attempts
-            .iter()
-            .find(|attempt| attempt.attribute("ostrel.attempt") == Some(number))
-            .copied()
-            .ok_or_else(|| format!("no attempt {number}: {spans:#?}").into())
-    };
-    let (first, second) = (attempt_of("1")?, attempt_of("2")?);
-    let handle_of = |attempt: &Exported| -> Result<&Exported, Box<dyn std::error::Error>> {
-        handles
-            .iter()
-            .find(|handle| handle.parent == attempt.id)
-            .copied()
-            .ok_or_else(|| format!("no handler span under {}: {spans:#?}", attempt.name).into())
-    };
-    let (first_handle, second_handle) = (handle_of(first)?, handle_of(second)?);
-
-    assert_eq!(hex(&app.parent), UPSTREAM_SPAN, "the caller's own span");
-    assert_eq!(
-        sdk_call.parent, app.id,
-        "the SDK's span is under the caller's"
-    );
-    assert_eq!(admit.parent, sdk_call.id, "{admit:#?}");
-    assert_eq!(node_call.parent, sdk_call.id, "{node_call:#?}");
-    for attempt in [first, second] {
-        assert_eq!(attempt.kind, PRODUCER, "{attempt:#?}");
-        assert_eq!(attempt.parent, node_call.id, "{attempt:#?}");
-    }
-    for handler in [first_handle, second_handle] {
-        assert_eq!(handler.kind, CONSUMER, "{handler:#?}");
-    }
-    assert_ne!(first_handle.id, second_handle.id);
-    let ids: BTreeSet<&Vec<u8>> = spans.iter().map(|span| &span.id).collect();
-    assert_eq!(ids.len(), 8, "every span has an id of its own");
-    assert!(
-        spans.iter().all(|span| span.links == 0),
-        "no attach or re-attach was made: {spans:#?}"
-    );
-    for span in &spans {
-        assert!(span.start <= span.end, "{span:#?}");
-    }
-    assert!(
-        node_call.start <= first.start && first.end <= second.start && second.end <= node_call.end,
-        "on the clock of the Backend, the attempts follow one another inside the call: {spans:#?}"
-    );
-    let nodes: BTreeSet<&str> = [admit, first, second]
-        .iter()
-        .filter_map(|span| span.instance.as_deref())
-        .collect();
-    assert_eq!(
-        nodes.len(),
-        3,
-        "three nodes made the node's spans: {spans:#?}"
-    );
-    assert_eq!(
-        node_call.instance, second.instance,
-        "the call ends on the node that ended the last attempt"
-    );
-    assert_eq!(sdk_call.instance, None, "the SDK's spans come from no node");
-    for span in &spans {
-        for (key, _value) in &span.attributes {
-            assert!(
-                ALLOWED_ATTRIBUTES.contains(&key.as_str()) || key == "ostrel.user.subject",
-                "{key}: {span:#?}"
-            );
-        }
-    }
-    let secrets = {
-        let mut secrets = vec![PAYLOAD_MARKER.to_owned(), user.clone()];
-        secrets.extend(user.split('.').map(str::to_owned));
-        secrets.push(ostrel_e2e::node_config::CLIENT_SECRET.to_owned());
-        secrets
-    };
-    for span in &spans {
-        for secret in &secrets {
-            let found = span
-                .bytes
-                .windows(secret.len())
-                .any(|window| window == secret.as_bytes());
-            assert!(!found, "{secret} is in {span:#?}");
-        }
-    }
-    assert!(
-        node_call.events.contains(&"retry_scheduled".to_owned()),
-        "{node_call:#?}"
-    );
-    let id = call_id.to_string();
-    let sdk = |_name: &str| {
-        attributes(&[
-            ("rpc.system", "ostrel"),
-            ("ostrel.op", CREATE_SPAN),
-            ("ostrel.call_id", &id),
-        ])
-    };
-    let on_the_node = |extra: &[(&str, &str)]| {
-        let mut shared = attributes(&[
-            ("rpc.system", "ostrel"),
-            ("rpc.service", "Orders"),
-            ("rpc.method", "Create"),
-            ("ostrel.op", CREATE_SPAN),
-            ("ostrel.call_id", &id),
-            ("ostrel.exchange_pattern", "REQUEST_RESPONSE"),
-            ("ostrel.client_id", "e2e-client"),
-            ("ostrel.tenant", ""),
-            ("ostrel.user.subject", "alice"),
-        ]);
-        shared.extend(attributes(extra));
-        shared
-    };
-    assert_eq!(app.attributes, vec![], "{app:#?}");
-    assert_eq!(attributes_of(sdk_call), sdk("call"), "{sdk_call:#?}");
-    assert_eq!(
-        attributes_of(first_handle),
-        sdk("handle"),
-        "{first_handle:#?}"
-    );
-    assert_eq!(
-        attributes_of(second_handle),
-        sdk("handle"),
-        "{second_handle:#?}"
-    );
-    assert_eq!(attributes_of(admit), on_the_node(&[]), "{admit:#?}");
-    assert_eq!(
-        attributes_of(node_call),
-        on_the_node(&[("ostrel.outcome", "OK"), ("ostrel.executed", "YES")]),
-        "{node_call:#?}"
-    );
-    assert_eq!(
-        attributes_of(first),
-        on_the_node(&[
-            ("ostrel.attempt", "1"),
-            ("ostrel.group", "warehouse"),
-            ("ostrel.outcome", "RESPONDER_FAILED"),
-            ("ostrel.executed", "UNKNOWN"),
-        ]),
-        "{first:#?}"
-    );
-    assert_eq!(
-        attributes_of(second),
-        on_the_node(&[
-            ("ostrel.attempt", "2"),
-            ("ostrel.group", "warehouse"),
-            ("ostrel.outcome", "OK"),
-            ("ostrel.executed", "YES"),
-        ]),
-        "{second:#?}"
-    );
+    let trace = Trace::identify(&spans)?;
+    trace.assert_parents_kinds_and_times(&spans);
+    trace.assert_attributes(call_id);
+    assert_only_allowed_attributes(&spans);
+    assert_nothing_secret(&spans, &user);
     Ok(())
 }
 

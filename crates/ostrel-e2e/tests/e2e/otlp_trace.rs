@@ -52,8 +52,14 @@ impl SpanExporter for Forwarding {
 /// process. Every test of this suite runs in a process of its own (nextest), which is what keeps a provider a
 /// test installs from being seen by another; no test that installs one may run beside another in one process.
 pub(crate) struct SdkTracing {
-    _provider: SdkTracerProvider,
-    _sending: JoinHandle<()>,
+    provider: SdkTracerProvider,
+    sending: JoinHandle<()>,
+}
+
+impl Drop for SdkTracing {
+    fn drop(&mut self) {
+        self.sending.abort();
+    }
 }
 
 impl SdkTracing {
@@ -74,16 +80,13 @@ impl SdkTracing {
             .with_simple_exporter(Forwarding(sender))
             .build();
         global::set_tracer_provider(provider.clone());
-        Ok(Self {
-            _provider: provider,
-            _sending: sending,
-        })
+        Ok(Self { provider, sending })
     }
 
     /// The context of a caller that is inside a span of its own, in the trace `trace` that an upstream span
     /// named `upstream` started and sampled.
     pub(crate) fn caller_in(&self, trace: &str, upstream: &str) -> Result<Context, Box<dyn Error>> {
-        let tracer = self._provider.tracer("m6-acceptance");
+        let tracer = self.provider.tracer("m6-acceptance");
         let origin = remote_context(trace, upstream, TraceFlags::SAMPLED)?;
         let span = tracer.start_with_context("m6.caller", &origin);
         Ok(Context::new().with_span(span))
@@ -260,5 +263,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes
         .iter()
         .map(|byte| format!("{byte:02x}"))
-        .collect::<String>()
+        .collect::<Vec<_>>()
+        .concat()
 }
