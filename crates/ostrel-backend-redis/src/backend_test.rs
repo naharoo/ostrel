@@ -1526,11 +1526,19 @@ async fn admitting_a_broadcast_call_stores_its_dispatch() {
 }
 
 #[tokio::test]
-async fn the_counts_of_the_cluster_rest_on_a_counter_of_calls_in_flight_and_an_index_of_queues() {
+async fn the_counts_of_the_cluster_rest_on_an_index_of_calls_in_flight_and_an_index_of_queues() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
     let call = sample_call();
-    let in_flight = || async { text_hash(&redis, "test:count:in_flight").await };
+    let in_flight = || async {
+        let members: Vec<String> = redis
+            .admin()
+            .await
+            .zrange("test:calls:by_op", 0, -1)
+            .await
+            .unwrap();
+        members
+    };
     let queues = || async {
         let members: Vec<String> = redis
             .admin()
@@ -1545,8 +1553,8 @@ async fn the_counts_of_the_cluster_rest_on_a_counter_of_calls_in_flight_and_an_i
     backend.admit(call.clone()).await.unwrap();
     assert_eq!(
         in_flight().await,
-        BTreeMap::from([(CREATE.to_owned(), "1".to_owned())]),
-        "an admission counts its call once, however often it is sent"
+        [format!("{CREATE}\u{1f}{}", call.call_id)],
+        "an admission indexes its call once, however often it is sent"
     );
     assert_eq!(queues().await, Vec::<String>::new());
 
@@ -1569,8 +1577,8 @@ async fn the_counts_of_the_cluster_rest_on_a_counter_of_calls_in_flight_and_an_i
         .unwrap();
     assert_eq!(
         in_flight().await,
-        BTreeMap::new(),
-        "the end of the call removes its count, and no count is left at zero"
+        Vec::<String>::new(),
+        "the end of the call takes it out of the index"
     );
     assert_eq!(
         backend.cluster_counts().await.unwrap(),
@@ -1582,6 +1590,109 @@ async fn the_counts_of_the_cluster_rest_on_a_counter_of_calls_in_flight_and_an_i
         Vec::<String>::new(),
         "and the read that found it empty drops it from the index"
     );
+}
+
+const RECONCILE_BATCH: usize = 100;
+
+async fn plant_stale_index_members(redis: &TestRedis, how_many: usize) {
+    let mut connection = redis.admin().await;
+    for number in 0..how_many {
+        let _: () = connection
+            .zadd("test:calls:by_op", format!("{CREATE}\u{1f}ghost-{number:04}"), 0)
+            .await
+            .unwrap();
+    }
+}
+
+async fn in_flight_of_create(backend: &RedisBackend) -> u64 {
+    backend
+        .cluster_counts()
+        .await
+        .unwrap()
+        .calls_in_flight
+        .get(&create())
+        .copied()
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn a_call_the_index_holds_though_it_ended_is_dropped_by_the_reads_a_batch_at_a_time() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    plant_stale_index_members(&redis, 2 * RECONCILE_BATCH + 50).await;
+
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.push(in_flight_of_create(&backend).await);
+    }
+
+    assert_eq!(
+        seen,
+        [150, 50, 0],
+        "each read drops one batch of members no active call stands behind"
+    );
+}
+
+#[tokio::test]
+async fn a_stale_member_among_calls_in_flight_is_dropped_and_the_real_calls_stay() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    backend.admit(call.clone()).await.unwrap();
+    plant_stale_index_members(&redis, 1).await;
+
+    assert_eq!(in_flight_of_create(&backend).await, 1);
+    assert_eq!(in_flight_of_create(&backend).await, 1);
+}
+
+#[tokio::test]
+async fn an_active_call_the_index_lacks_is_found_by_the_reads_within_a_bounded_number_of_them() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let planted = 10 * RECONCILE_BATCH;
+    let mut connection = redis.admin().await;
+    for number in 0..planted {
+        let call_id = format!("lost-{number:04}");
+        let _: () = connection
+            .zadd("test:calls:active", &call_id, 1)
+            .await
+            .unwrap();
+        let _: () = connection
+            .hset(format!("test:call:{call_id}"), "op", CREATE)
+            .await
+            .unwrap();
+    }
+
+    let first = in_flight_of_create(&backend).await;
+    assert!(first < planted as u64, "one read finds a batch, not all: {first}");
+    let mut reads = 1;
+    let mut last = first;
+    while last < planted as u64 && reads < 40 {
+        last = in_flight_of_create(&backend).await;
+        reads += 1;
+    }
+    assert_eq!(last, planted as u64, "found after {reads} reads");
+}
+
+#[tokio::test]
+async fn an_active_call_whose_record_is_gone_is_not_indexed() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let _: () = redis
+        .admin()
+        .await
+        .zadd("test:calls:active", "recordless", 1)
+        .await
+        .unwrap();
+
+    assert_eq!(in_flight_of_create(&backend).await, 0);
+    let members: Vec<String> = redis
+        .admin()
+        .await
+        .zrange("test:calls:by_op", 0, -1)
+        .await
+        .unwrap();
+    assert_eq!(members, Vec::<String>::new());
 }
 
 #[tokio::test]
