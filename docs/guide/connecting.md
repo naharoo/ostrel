@@ -108,3 +108,12 @@ A listener with a `cors` block answers a browser's preflight `OPTIONS` without a
 - **Token refresh** and re-auth on open Sessions.
 
 What the SDK never does is retry a call on its own judgment — retries are policy, declared in the contract and enforced by Ostrel ([§13](../spec/13-retries-redelivery.md)).
+
+## Tracing from the SDK
+
+The SDK uses the OpenTelemetry API and nothing else of OpenTelemetry: it reads the process-wide tracer provider and the current context, and never installs, replaces or shuts down a provider. Install your own provider (with an OTLP exporter, or any other) before you connect; with none installed, the SDK's spans are no-ops, and the context your application already has is passed on as it is.
+
+- **As a caller**, the SDK starts an `ostrel.call {op}` span (CLIENT) as a child of your current span and sends its context, and the baggage, with the call in `traceparent`, `tracestate` and `baggage`. The span carries the system, the op and the call id, and ends as an error if the call fails. Make the call inside your own span, and the trace is yours from the first span to the Responder's.
+- **As a Responder**, the SDK runs each handler under an `ostrel.handle {op}` span (CONSUMER) that is a child of the attempt span the node names in the invocation; a handler that panics or is dropped ends it as an error. Calls the handler makes are children of that span, and the baggage it received passes on unchanged.
+- **What it never does**: put a payload or a token in a span, or touch the global provider. Its spans follow the sampling decision of the context they are started in, so a call whose trace is not sampled exports nothing from the SDK and nothing from the nodes.
+- A stream's `ostrel.call` span ends when the node accepted the call, and a re-attach sends no context; see [what is deferred](../DEFERRED.md).

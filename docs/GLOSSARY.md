@@ -281,6 +281,11 @@ Rules:
 | Term | Definition |
 |---|---|
 | **Call context** | The fields a node's log line carries while the node works on a call (`trace_id`, `call_id`, `op`, `group`, `attempt`, `client_id`, `tenant`, `outcome`), set by the `call` span; `CallLogContext` in code. |
+| **Span** | What a node or an SDK says of a finished piece of a call, in OpenTelemetry's terms: the admission, the call, an attempt, a handler. A node's call and attempt spans are made by whichever node ends the call or the attempt, from the span ids stored in the call's record and the Backend's times. |
+| **Span sink** | Where a node hands each span it finishes: the core describes a span as plain data and gives it to the sink the composition root fills, so that the core knows no telemetry library and a node with no collector drops every span. |
+| **Sampled trace** | A trace whose spans are exported: a call inherits the decision of the caller's trace flags, and a trace a node starts is sampled when its id falls under `observability.otlp.sample_ratio`. A call whose trace is not sampled exports nothing from any node or SDK. |
+| **Span exporter** | The part of a node that queues finished spans, drops and counts what does not fit, and sends the rest to the collector over OTLP; a drain flushes it within a slice. |
+| **Collector** | The OpenTelemetry endpoint named by `observability.otlp.endpoint`, which receives the spans over OTLP, gRPC or HTTP. |
 | **Metered Backend** | The Backend of a node wrapped so that every method call is timed and counted and the end of an attempt or of a call is measured once the transition that made it applied; `MeteredBackend` in code. |
 | **Moved** | (Not the **Moved frame**.) What a Backend transition reports it made: whether it made the change itself or an earlier send of the same request had (`Made`), the states the call and its attempts left and entered, and the outcomes they ended with; a node counts an outcome once, when it reads one that is new. |
 | **Fence** | In a test harness, a line a test sends a Responder process that the process answers with the same line once it has handled every line before it, so the test knows the process has seen them. |

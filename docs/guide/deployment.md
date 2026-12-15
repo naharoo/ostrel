@@ -132,6 +132,30 @@ On SIGTERM a node immediately turns `/readyz` to 503, stops accepting connection
 - No proxy or ingress on the path may impose a request timeout shorter than the largest op timeout (`caps.max_timeout`) — Ostrel calls legitimately run for hours. Idle timeouts must exceed the keepalive intervals.
 - Ostrel sends application-level keepalives on every open call stream, so SDKs detect a dead node end-to-end even behind a mesh ([§6.6](../spec/06-deployment-runtime.md)).
 
+## Turning tracing on
+
+A node exports spans only when `observability.otlp` names a collector; without it the node has no exporter, starts no trace and reads no record to describe a call.
+
+```yaml
+observability:
+  otlp:
+    endpoint: http://otel-collector.observability:4317   # for protocol: http, a base URL: /v1/traces is appended
+    protocol: grpc                                       # or http
+    headers_env: OTEL_COLLECTOR_HEADERS                  # name=value pairs, comma separated; a secret, never printed
+    sample_ratio: 0.1                                    # of the traces the node starts; default 1.0
+  trace_user_attributes: [subject]                       # optional, opt-in: may be personal data
+```
+
+- **Sampling is parent-based.** A call whose caller sent a trace context follows the caller's sampled flag: sampled, it exports; not sampled, nothing exports from any node or SDK. A call whose caller sent none starts a trace at admission, sampled when its id falls under `sample_ratio`. A caller that sets the sampled flag costs the node a bounded queue, never an unbounded one.
+- **Which spans you see**, all in one trace: `ostrel.call {op}` (CLIENT) from the caller's SDK; `ostrel.admit {op}` (SERVER) from the node that received the call, once per admission, so an attached duplicate or a re-attach has its own, linked to the call span; `ostrel.call {op}` (INTERNAL) and `ostrel.attempt {op}` (PRODUCER) from whichever node ended the call or the attempt, emitted when they end with the Backend's times, so a retry is a sibling attempt and a call that lived for hours on three nodes is still one trace; `ostrel.handle {op}` (CONSUMER) from the Responder's SDK, a child of the attempt span. The call span carries the events `cancel_requested`, `deadline_reached`, `retry_scheduled` and `redelivered`.
+- **Attributes** are the system, the op, the call id, the attempt and group, the exchange pattern, the outcome and whether the handler executed, the Client id, the tenant (unless `logs.include_tenant` is off) and, for each name in `trace_user_attributes`, `ostrel.user.<name>`. A payload or a token is never an attribute. The attributes of a user are kept in the call's record in the clear for a sampled call, until payload encryption covers them.
+- **Spans go through a bounded queue** that drops and counts what does not fit; an export is given up after 10 seconds, and a drain flushes for at most 5 seconds.
+- **Log lines of a call** carry `trace_id` and `span_id`: the attempt's span where the line is of an attempt, else the call's.
+
+### Logging payloads
+
+An op with `log_payloads: true` (in the contract, the service defaults, or the cluster's `defaults.op_policy`) has its request payload logged once at admission and its response, or declared error, once where the result is recorded, as JSON cut to 4 KiB, **only when the node's log level is DEBUG**. **This writes what callers and Responders exchange into your logs**, after decryption, so treat the log store with the care of the data itself; turn it on for one op while you look into it, not for a cluster. A payload that does not decode is logged as its size, and the items of a stream are not logged. Tokens are never logged.
+
 ## Choosing a Backend
 
 | | `memory` | `redis` |
