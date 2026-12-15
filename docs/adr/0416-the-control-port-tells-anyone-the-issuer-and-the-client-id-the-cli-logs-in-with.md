@@ -1,6 +1,6 @@
 # 0416. The control port tells anyone the issuer and the client id the CLI logs in with
 
-- Status: Accepted
+- Status: Accepted. Amended by [0438](0438-a-login-says-which-server-the-token-is-for-and-which-issuer-is-asked-before-the-code.md), [0439](0439-auth-control-cli-takes-the-scopes-the-login-asks-for-the-audience-stays-unserved.md)
 - Date: 2026-12-15
 
 ## Context

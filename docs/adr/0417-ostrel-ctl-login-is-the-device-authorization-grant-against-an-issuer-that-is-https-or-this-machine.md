@@ -1,6 +1,6 @@
 # 0417. `ostrel ctl login` is the device authorization grant against an issuer that is https or this machine
 
-- Status: Accepted. Amended by [0434](0434-the-issuers-configuration-must-name-the-issuer-asked-for-and-a-refused-configuration-is-an-error.md), [0436](0436-a-token-answer-may-name-no-expiry-the-login-then-has-none-and-is-never-refreshed-ahead-of-use.md)
+- Status: Accepted. Amended by [0434](0434-the-issuers-configuration-must-name-the-issuer-asked-for-and-a-refused-configuration-is-an-error.md), [0436](0436-a-token-answer-may-name-no-expiry-the-login-then-has-none-and-is-never-refreshed-ahead-of-use.md), [0439](0439-auth-control-cli-takes-the-scopes-the-login-asks-for-the-audience-stays-unserved.md)
 - Date: 2026-12-15
 
 ## Context
