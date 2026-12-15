@@ -3,6 +3,8 @@ use super::*;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use std::os::unix::fs::PermissionsExt as _;
+
 use serde_json::json;
 
 const SERVER: &str = "https://ostrel.acme.com";
@@ -527,4 +529,126 @@ fn a_server_is_one_entry_with_or_without_its_trailing_slash() {
     assert!(store.find("https://ostrel.acme.com").unwrap().is_some());
     store.forget("https://ostrel.acme.com//").unwrap();
     assert!(!store.path().exists());
+}
+
+mod directory {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    fn existing_directory(base: &Path, mode: u32) -> CredentialStore {
+        let store = store_in(base);
+        let directory = store.path().parent().unwrap().to_owned();
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+        store
+    }
+
+    #[test]
+    fn a_relative_xdg_config_home_is_ignored() {
+        let env = environment(&[
+            ("XDG_CONFIG_HOME", Path::new("relative/config")),
+            ("HOME", Path::new("/home/me")),
+        ]);
+
+        let store = CredentialStore::in_environment(&env).unwrap();
+
+        assert_eq!(
+            store.path(),
+            Path::new("/home/me/.config/ostrel/credentials.json")
+        );
+    }
+
+    #[test]
+    fn a_relative_xdg_config_home_with_no_home_is_no_place_for_the_file() {
+        let env = environment(&[("XDG_CONFIG_HOME", Path::new("relative/config"))]);
+
+        let refusal = CredentialStore::in_environment(&env).unwrap_err();
+
+        assert!(matches!(refusal, CredentialError::NoHome), "{refusal}");
+    }
+
+    #[test]
+    fn an_existing_directory_others_can_enter_is_refused_by_every_operation() {
+        for mode in [0o755, 0o710, 0o770, 0o701] {
+            let base = tempfile::tempdir().unwrap();
+            let store = existing_directory(base.path(), mode);
+            let directory = store.path().parent().unwrap().to_owned();
+            let expected = format!(
+                "the credentials directory `{0}` is accessible to others (mode {mode:04o}): run `chmod 700 {0}`",
+                directory.display()
+            );
+
+            let put = store.put(SERVER, &credential("a", 1, None)).unwrap_err();
+            let find = store.find(SERVER).unwrap_err();
+            let forget = store.forget(SERVER).unwrap_err();
+
+            for refusal in [put, find, forget] {
+                assert_eq!(refusal.to_string(), expected, "{mode:04o}");
+            }
+            let left: Vec<_> = std::fs::read_dir(&directory).unwrap().collect();
+            assert!(left.is_empty(), "{mode:04o}");
+        }
+    }
+
+    #[test]
+    fn an_existing_directory_only_its_owner_can_enter_is_accepted() {
+        for mode in [0o700, 0o500] {
+            let base = tempfile::tempdir().unwrap();
+            let store = existing_directory(base.path(), 0o700);
+            std::fs::set_permissions(
+                store.path().parent().unwrap(),
+                std::fs::Permissions::from_mode(mode),
+            )
+            .unwrap();
+
+            let found = store.find(SERVER).unwrap();
+
+            assert_eq!(found, None, "{mode:04o}");
+        }
+    }
+
+    #[test]
+    fn a_directory_that_belongs_to_another_user_is_refused_and_leaves_nothing_in_it() {
+        let base = tempfile::tempdir().unwrap();
+        let store = existing_directory(base.path(), 0o700);
+        let directory = store.path().parent().unwrap().to_owned();
+        std::os::unix::fs::chown(&directory, Some(12_345), None)
+            .expect("the tests run as root, as they do in the container, so that a directory can be given away");
+
+        let refusal = store.put(SERVER, &credential("a", 1, None)).unwrap_err();
+
+        assert_eq!(
+            refusal.to_string(),
+            format!(
+                "the credentials directory `{}` is not owned by you: refusing to keep logins in it",
+                directory.display()
+            )
+        );
+        let left: Vec<_> = std::fs::read_dir(&directory).unwrap().collect();
+        assert!(left.is_empty());
+    }
+
+    #[test]
+    fn the_staged_file_has_a_name_nobody_can_guess() {
+        let base = tempfile::tempdir().unwrap();
+        let store = store_in(base.path());
+
+        let first = store.stage(&Document::default()).unwrap();
+        let second = store.stage(&Document::default()).unwrap();
+
+        let names: Vec<String> = [&first, &second]
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_ne!(names[0], names[1]);
+        for name in names {
+            let middle = name
+                .strip_prefix(".credentials.")
+                .and_then(|rest| rest.strip_suffix(".tmp"))
+                .unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(middle.len(), 32, "{name}");
+            assert!(middle.bytes().all(|byte| byte.is_ascii_hexdigit()), "{name}");
+        }
+    }
 }
