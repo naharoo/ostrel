@@ -2145,6 +2145,7 @@ impl FakeBackend {
             collect: stored.collect,
             branches: if stored.branches.is_empty() {
                 vec![BranchRecord {
+                    scheduled_retries: Vec::new(),
                     dispatched: stored.dispatched_of(&Branch::Unicast),
                     queued_group: stored.queued_in.as_ref().map(|(group, _)| group.clone()),
                     passed_over: stored.passed_over.clone(),
@@ -2166,6 +2167,7 @@ impl FakeBackend {
                     .branches
                     .iter()
                     .map(|(group, branch)| BranchRecord {
+                        scheduled_retries: Vec::new(),
                         dispatched: stored.dispatched_of(&Branch::Group(group.clone())),
                         queued_group: branch.queued_until.map(|_| group.clone()),
                         passed_over: Vec::new(),

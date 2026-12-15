@@ -674,6 +674,17 @@ pub struct BranchRecord {
     /// The id of the span of every attempt a dispatch or a redelivery created for the branch, claimed or not, in
     /// the order of the attempts.
     pub dispatched: Vec<DispatchedAttempt>,
+    /// Every retry the branch scheduled, in the order they were scheduled.
+    pub scheduled_retries: Vec<ScheduledRetry>,
+}
+
+/// A retry a transition scheduled: the attempt it will make, the Backend time of the transition that scheduled it
+/// and the time it is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduledRetry {
+    pub attempt: AttemptNumber,
+    pub scheduled_at: Ts,
+    pub due_at: Ts,
 }
 
 impl BranchRecord {

@@ -58,6 +58,7 @@ mod retrying;
 mod revision_retention;
 mod samples;
 mod scenarios;
+mod scheduled_retries;
 mod span_ids;
 mod stale_continuations;
 mod streams;
@@ -359,6 +360,7 @@ pub use revision_retention::{
     f380_a_revision_sweep_deletes_the_oldest_up_to_its_batch_and_a_second_finds_nothing_more,
     f381_a_revision_sweep_leaves_the_contracts_sequence_and_the_revision_numbers_as_they_were,
 };
+pub use scheduled_retries::f384_the_record_dates_each_retry_a_branch_scheduled_and_when_it_is_due;
 pub use waiting::{
     f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_a_responder_appears,
     f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiting_one,
@@ -703,6 +705,7 @@ macro_rules! run_conformance {
             f251_a_move_of_a_broadcast_branch_says_what_the_end_of_its_attempt_led_to,
             f382_a_move_says_whether_the_trace_of_its_call_is_sampled,
             f383_the_record_says_whether_the_end_of_an_attempt_led_to_a_redelivery,
+            f384_the_record_dates_each_retry_a_branch_scheduled_and_when_it_is_due,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
             f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
             f24_an_expired_dedup_record_is_treated_absent,

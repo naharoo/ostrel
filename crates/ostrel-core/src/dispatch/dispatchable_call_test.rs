@@ -79,6 +79,7 @@ fn record(call_id: CallId, policy: Option<PolicySnapshot>) -> CallRecord {
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            scheduled_retries: Vec::new(),
             dispatched: Vec::new(),
             queued_group: None,
             passed_over: Vec::new(),
@@ -493,6 +494,7 @@ fn a_first_attempt_has_no_session_to_avoid() {
 
 fn branch_on(group: &str, current: u32, attempts: Vec<AttemptRecord>) -> BranchRecord {
     BranchRecord {
+        scheduled_retries: Vec::new(),
         dispatched: Vec::new(),
         queued_group: None,
         passed_over: Vec::new(),

@@ -22,6 +22,7 @@ const ONE_MICROSECOND: Duration = Duration::from_micros(1);
 /// The one unicast branch of a call as `admit` stores it, not dispatched yet.
 fn admitted_branch() -> BranchRecord {
     BranchRecord {
+        scheduled_retries: Vec::new(),
         dispatched: Vec::new(),
         branch: Branch::Unicast,
         state: CallState::Admitted,
@@ -269,6 +270,7 @@ pub async fn f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded
             state: CallState::Completed,
             outcome: Some(deadline_exceeded.clone()),
             branches: vec![BranchRecord {
+                scheduled_retries: Vec::new(),
                 state: CallState::Completed,
                 outcome: Some(deadline_exceeded),
                 ..admitted_branch()

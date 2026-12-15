@@ -89,6 +89,7 @@ fn record(call_id: CallId, op: &str, client_id: &str, scope: &str) -> CallRecord
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            scheduled_retries: Vec::new(),
             dispatched: Vec::new(),
             queued_group: None,
             passed_over: Vec::new(),

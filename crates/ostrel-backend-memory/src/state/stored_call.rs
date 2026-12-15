@@ -292,6 +292,7 @@ impl StoredCall {
             span_id: admitted.span_id,
         };
         let branch = BranchRecord {
+            scheduled_retries: Vec::new(),
             dispatched: Vec::new(),
             branch: Branch::Unicast,
             state: CallState::Admitted,
@@ -385,6 +386,7 @@ impl StoredCall {
     /// The branch with its attempts, as a call record lists it.
     pub(crate) fn branch_record(&self) -> BranchRecord {
         BranchRecord {
+            scheduled_retries: Vec::new(),
             attempts: self
                 .attempts
                 .iter()
@@ -442,6 +444,7 @@ impl StoredCall {
             state: self.branch.state,
             outcome: self.branch.outcome.clone(),
             branches: vec![BranchRecord {
+                scheduled_retries: Vec::new(),
                 attempts: self
                     .attempts
                     .iter()

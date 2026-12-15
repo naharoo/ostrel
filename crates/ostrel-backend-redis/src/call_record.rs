@@ -214,6 +214,7 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         .collect::<Result<_>>()?;
     row.finish()?;
     Ok(BranchRecord {
+        scheduled_retries: Vec::new(),
         dispatched,
         branch,
         state,

@@ -1432,6 +1432,7 @@ mod holding_a_branchs_attempt {
         record.branches = ["east", "west"]
             .into_iter()
             .map(|name| BranchRecord {
+                scheduled_retries: Vec::new(),
                 branch: Branch::Group(name.parse().expect("the test group name is valid")),
                 attempts: if name == "east" {
                     claimed.attempts.clone()

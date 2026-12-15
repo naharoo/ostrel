@@ -47,6 +47,7 @@ fn record(call_id: CallId, state: CallState) -> CallRecord {
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            scheduled_retries: Vec::new(),
             dispatched: Vec::new(),
             queued_group: None,
             passed_over: Vec::new(),
@@ -108,6 +109,7 @@ fn a_call_in_progress_reports_what_a_status_read_shows() {
         }),
         progress: Some(progress.clone()),
         branches: vec![BranchRecord {
+            scheduled_retries: Vec::new(),
             pending_outcome: Some(pending.clone()),
             ..record(call_id, CallState::Running).branches.remove(0)
         }],
@@ -216,6 +218,7 @@ fn group(name: &str) -> Branch {
 
 fn branch_of(name: &str, state: CallState) -> BranchRecord {
     BranchRecord {
+        scheduled_retries: Vec::new(),
         branch: group(name),
         ..record(CallId::generate(), state).branches.remove(0)
     }

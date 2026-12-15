@@ -751,6 +751,7 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         call_moved(CallState::Admitted, CallState::Queued, None)
     );
     let queued = |name: &str| BranchRecord {
+        scheduled_retries: Vec::new(),
         dispatched: vec![crate::types::DispatchedAttempt {
             attempt: number(1),
             span_id: first_branch_span_id(&group(name)),

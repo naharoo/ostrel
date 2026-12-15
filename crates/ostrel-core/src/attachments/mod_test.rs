@@ -393,6 +393,7 @@ async fn node_of_a_broadcast(decided: Option<DecidedOutcome>) -> Node {
         .dispatch = Dispatch::Broadcast.into();
     record.branches = ["east", "north"]
         .map(|group| BranchRecord {
+            scheduled_retries: Vec::new(),
             branch: Branch::Group(group.parse().expect("a group name")),
             ..record.branches[0].clone()
         })

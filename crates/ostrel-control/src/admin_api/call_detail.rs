@@ -305,6 +305,7 @@ impl From<BranchRecord> for BranchBody {
             queued_group,
             passed_over,
             dispatched,
+            scheduled_retries: _,
         } = record;
         Self {
             branch: match branch {

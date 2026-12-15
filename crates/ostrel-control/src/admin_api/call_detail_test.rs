@@ -101,6 +101,7 @@ fn first_attempt() -> AttemptRecord {
 
 fn unicast_branch() -> BranchRecord {
     BranchRecord {
+        scheduled_retries: Vec::new(),
         branch: Branch::Unicast,
         state: CallState::Completed,
         current_attempt: attempt_number(2),
@@ -406,6 +407,7 @@ async fn a_backend_that_does_not_answer_is_unavailable_and_one_that_fails_is_int
 async fn a_unicast_branch_names_no_branch_and_a_broadcast_branch_names_its_group() {
     let mut broadcast = record();
     broadcast.branches = vec![BranchRecord {
+        scheduled_retries: Vec::new(),
         branch: Branch::Group("billing".parse().unwrap()),
         ..unicast_branch()
     }];

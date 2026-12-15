@@ -197,6 +197,7 @@ fn record_of(record: &CallRecordInit, state: CallState, branch: BranchRecord) ->
 
 fn unicast_branch(state: CallState) -> BranchRecord {
     BranchRecord {
+        scheduled_retries: Vec::new(),
         dispatched: Vec::new(),
         queued_group: None,
         passed_over: Vec::new(),
@@ -266,6 +267,7 @@ fn reads_the_groups_a_queued_invocation_was_moved_out_of_in_the_order_it_left_th
             &record,
             CallState::Queued,
             BranchRecord {
+                scheduled_retries: Vec::new(),
                 queued_group: Some("gamma".parse().expect("the group name is valid")),
                 passed_over: vec![
                     "beta".parse().expect("the group name is valid"),
@@ -295,6 +297,7 @@ fn reads_the_group_whose_queue_holds_the_invocation_of_a_queued_branch() {
             &record,
             CallState::Queued,
             BranchRecord {
+                scheduled_retries: Vec::new(),
                 queued_group: Some("eu".parse().expect("the group name is valid")),
                 passed_over: Vec::new(),
                 ..unicast_branch(CallState::Queued)
@@ -359,6 +362,7 @@ fn reads_the_claimed_attempts_of_a_branch() {
             &record,
             CallState::Running,
             BranchRecord {
+                scheduled_retries: Vec::new(),
                 attempts: vec![attempt],
                 ..unicast_branch(CallState::Running)
             }
@@ -393,6 +397,7 @@ fn reads_the_outcome_of_a_completed_call_and_its_branch_naming_the_call() {
                 &record,
                 CallState::Completed,
                 BranchRecord {
+                    scheduled_retries: Vec::new(),
                     outcome: Some(outcome),
                     ..unicast_branch(CallState::Completed)
                 }
