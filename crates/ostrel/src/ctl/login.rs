@@ -329,6 +329,7 @@ enum Polled {
     Issued(Issued),
     Pending,
     SlowDown,
+    Refused(String),
 }
 
 async fn exchange(
@@ -339,13 +340,11 @@ async fn exchange(
     let answered = read(http.post(endpoint).form(form), endpoint).await?;
     if answered.body.get("access_token").is_none() || answered.status >= 400 {
         let error = optional_text(&answered.body, "error").unwrap_or_else(|| "unknown".to_owned());
-        return match error.as_str() {
-            "authorization_pending" => Ok(Polled::Pending),
-            "slow_down" => Ok(Polled::SlowDown),
-            "access_denied" => Err(LoginError::Denied),
-            "expired_token" => Err(LoginError::Expired),
-            _ => Err(LoginError::Refused { error }),
-        };
+        return Ok(match error.as_str() {
+            "authorization_pending" => Polled::Pending,
+            "slow_down" => Polled::SlowDown,
+            _ => Polled::Refused(error),
+        });
     }
     Ok(Polled::Issued(Issued {
         access: Token::new(text(&answered.body, TOKEN_ANSWER, "access_token")?),
@@ -380,6 +379,13 @@ async fn await_approval(
             Polled::Issued(issued) => return Ok(issued),
             Polled::Pending => {}
             Polled::SlowDown => interval += SLOWER_BY,
+            Polled::Refused(error) => {
+                return Err(match error.as_str() {
+                    "access_denied" => LoginError::Denied,
+                    "expired_token" => LoginError::Expired,
+                    _ => LoginError::Refused { error },
+                });
+            }
         }
     }
 }
@@ -515,7 +521,7 @@ pub(crate) async fn refresh_if_expired(
         Ok(Polled::Pending | Polled::SlowDown) => {
             return Err(failed("unexpected_answer".to_owned()).into());
         }
-        Err(LoginError::Refused { error }) => return Err(failed(error).into()),
+        Ok(Polled::Refused(error)) => return Err(failed(error).into()),
         Err(other) => return Err(other.into()),
     };
     store.put(
