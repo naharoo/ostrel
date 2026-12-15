@@ -1,6 +1,6 @@
 # 0446. The attributes of a call's user are on the admission span only
 
-- Status: Accepted
+- Status: Accepted. Amended by [0459](0459-a-never-logged-name-in-trace-user-attributes-is-refused-at-config-check-as-in-log-user-attributes.md)
 - Date: 2026-12-15
 
 ## Context
