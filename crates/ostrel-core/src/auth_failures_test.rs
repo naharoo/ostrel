@@ -2,8 +2,8 @@ use std::time::{Duration, SystemTime};
 
 use ostrel_auth::client::TokenRequestError;
 use ostrel_auth::client::{
-    AccessTokenError, ClientLookupError, FederationError, JwksCacheError, JwksFetchError, RateLimited,
-    TokenEndpointError,
+    AccessTokenError, ClientLookupError, FederationError, JwksCacheError, JwksFetchError,
+    RateLimited, TokenEndpointError,
 };
 use ostrel_auth::control::ControlAuthError;
 use ostrel_auth::jwt::{ClaimError, JwsError, JwsMalformation};

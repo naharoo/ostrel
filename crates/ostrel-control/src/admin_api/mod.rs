@@ -47,7 +47,7 @@ use axum::routing::{MethodRouter, delete, get, post};
 use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal, ControlRole};
 use ostrel_auth::token_issuers::BearerToken;
 use ostrel_core::audit::AuditLog;
-use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface, UnreadableBearer};
 use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport, PushRequest};
 
 use self::audit::Actor;
@@ -519,7 +519,7 @@ async fn authenticate(
         Err(unreadable) => {
             state
                 .failures
-                .refused(AuthSurface::Control, unreadable.reason);
+                .refused(AuthSurface::Control, unreadable.kind.reason());
             let actor = Actor::unauthenticated(ip);
             audit::record_control_denied(&state.audit, &actor, unreadable.detail);
             return Err(unauthorized(unreadable.detail.to_owned()));
@@ -566,39 +566,41 @@ const INVALID_TOKEN_DETAIL: &str = "the bearer token is not valid";
 
 /// Why a request carries no bearer token to verify, and what the caller is told of it.
 struct Unreadable {
-    reason: AuthFailureReason,
+    kind: UnreadableBearer,
     detail: &'static str,
 }
 
 fn bearer_token(request: &Request) -> Result<BearerToken, Unreadable> {
-    let malformed = |detail| Unreadable {
-        reason: AuthFailureReason::Malformed,
-        detail,
-    };
     let Some(header) = request.headers().get(AUTHORIZATION) else {
         return Err(Unreadable {
-            reason: AuthFailureReason::Missing,
+            kind: UnreadableBearer::Absent,
             detail: "the request has no bearer token",
         });
     };
     let Ok(header) = header.to_str() else {
-        return Err(malformed("the Authorization header is not text"));
+        return Err(Unreadable {
+            kind: UnreadableBearer::NotText,
+            detail: "the Authorization header is not text",
+        });
     };
     let Some((scheme, token)) = header.split_once(' ') else {
-        return Err(malformed(
-            "the Authorization header carries no bearer token",
-        ));
+        return Err(Unreadable {
+            kind: UnreadableBearer::NoToken,
+            detail: "the Authorization header carries no bearer token",
+        });
     };
     if !scheme.eq_ignore_ascii_case("Bearer") {
-        return Err(malformed(
-            "the Authorization header does not carry a bearer token",
-        ));
+        return Err(Unreadable {
+            kind: UnreadableBearer::NotBearer,
+            detail: "the Authorization header does not carry a bearer token",
+        });
     }
     let token = token.trim();
     if token.is_empty() {
-        return Err(malformed(
-            "the Authorization header carries no bearer token",
-        ));
+        return Err(Unreadable {
+            kind: UnreadableBearer::EmptyToken,
+            detail: "the Authorization header carries no bearer token",
+        });
     }
     Ok(BearerToken::new(token.to_owned()))
 }

@@ -3,7 +3,10 @@
 //! A reason is one of a fixed set, chosen by an exhaustive match on the refusal the surface decided: nothing of
 //! a token, a client id or a peer reaches a label.
 
-use ostrel_auth::client::{AccessTokenError, IssueError, TokenEndpointError, TokenRequestError};
+use ostrel_auth::client::{
+    AccessTokenError, ClientLookupError, FederationError, IssueError, JwksCacheError,
+    TokenEndpointError, TokenRequestError,
+};
 use ostrel_auth::control::ControlAuthError;
 use ostrel_auth::jwt::{ClaimError, JwsError};
 use ostrel_auth::token_issuers::IssuedTokenError;
@@ -41,7 +44,7 @@ impl AuthSurface {
     }
 
     /// The surface of the credentials a Listener of this kind reads.
-    pub const fn of_listener(kind: ListenerKind) -> Self {
+    pub(crate) const fn of_listener(kind: ListenerKind) -> Self {
         match kind {
             ListenerKind::Grpc => Self::Grpc,
             ListenerKind::Http => Self::Http,
@@ -64,16 +67,20 @@ pub enum AuthFailureReason {
     UnknownIssuer,
     /// A credential the Listener does not take at all.
     NotAccepted,
+    /// A token whose issuer's keys could not be had: the node could not judge it, so nothing is said of the
+    /// credential itself.
+    KeysUnavailable,
 }
 
 impl AuthFailureReason {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Missing,
         Self::Malformed,
         Self::Expired,
         Self::Invalid,
         Self::UnknownIssuer,
         Self::NotAccepted,
+        Self::KeysUnavailable,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -84,6 +91,7 @@ impl AuthFailureReason {
             Self::Invalid => "invalid",
             Self::UnknownIssuer => "unknown_issuer",
             Self::NotAccepted => "not_accepted",
+            Self::KeysUnavailable => "keys_unavailable",
         }
     }
 
@@ -138,9 +146,8 @@ impl AuthFailureReason {
     /// cause than its credentials: a malformed form, an unsupported grant, a limit, a server that failed.
     pub fn of_token_endpoint(refusal: &TokenEndpointError) -> Option<Self> {
         match refusal {
-            TokenEndpointError::Client(_) | TokenEndpointError::Federation(_) => {
-                Some(Self::Invalid)
-            }
+            TokenEndpointError::Client(error) => Some(Self::of_client_lookup(error)),
+            TokenEndpointError::Federation(error) => Some(Self::of_federation(error)),
             TokenEndpointError::Issue(IssueError::ClientDisabled { .. }) => Some(Self::Invalid),
             TokenEndpointError::Request(request) => match request {
                 TokenRequestError::NoClientAuthentication => Some(Self::Missing),
@@ -196,9 +203,41 @@ impl AuthFailureReason {
             IssuedTokenError::Jws(error) => Self::of_jws(error),
             IssuedTokenError::Claims(error) => Self::of_claims(error),
             IssuedTokenError::UnknownIssuer { .. } => Self::UnknownIssuer,
-            IssuedTokenError::MissingIssuer
-            | IssuedTokenError::Keys(_)
-            | IssuedTokenError::MissingRequiredAttribute { .. } => Self::Invalid,
+            IssuedTokenError::Keys(error) => Self::of_keys(error),
+            IssuedTokenError::MissingIssuer | IssuedTokenError::MissingRequiredAttribute { .. } => {
+                Self::Invalid
+            }
+        }
+    }
+
+    fn of_keys(error: &JwksCacheError) -> Self {
+        match error {
+            JwksCacheError::UnknownKey { .. } => Self::Invalid,
+            JwksCacheError::KeysUnavailable | JwksCacheError::Fetch(_) => Self::KeysUnavailable,
+        }
+    }
+
+    fn of_federation(error: &FederationError) -> Self {
+        match error {
+            FederationError::Jws(error) => Self::of_jws(error),
+            FederationError::UnknownIssuer { .. } => Self::UnknownIssuer,
+            FederationError::Keys(error) => Self::of_keys(error),
+            FederationError::Claims(error) => Self::of_claims(error),
+            FederationError::Client(error) => Self::of_client_lookup(error),
+            FederationError::MissingIssuer
+            | FederationError::ConditionNotMet { .. }
+            | FederationError::ConditionFailed { .. }
+            | FederationError::ClientIdFailed { .. }
+            | FederationError::ClientIdMismatch { .. } => Self::Invalid,
+        }
+    }
+
+    fn of_client_lookup(error: &ClientLookupError) -> Self {
+        match error {
+            ClientLookupError::UnknownClient { .. }
+            | ClientLookupError::ClientDisabled { .. }
+            | ClientLookupError::MethodNotAllowed { .. }
+            | ClientLookupError::SecretMismatch { .. } => Self::Invalid,
         }
     }
 
@@ -221,6 +260,32 @@ impl AuthFailureReason {
             | ClaimError::AudienceMismatch
             | ClaimError::NotYetValid
             | ClaimError::IssuedInFuture => Self::Invalid,
+        }
+    }
+}
+
+/// Why the control port finds no bearer token to verify in a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreadableBearer {
+    /// The request has no `Authorization` header.
+    Absent,
+    /// The header is not text.
+    NotText,
+    /// The header holds no scheme and token.
+    NoToken,
+    /// The scheme is not `Bearer`.
+    NotBearer,
+    /// The scheme is `Bearer` and the token empty.
+    EmptyToken,
+}
+
+impl UnreadableBearer {
+    pub const fn reason(self) -> AuthFailureReason {
+        match self {
+            Self::Absent => AuthFailureReason::Missing,
+            Self::NotText | Self::NoToken | Self::NotBearer | Self::EmptyToken => {
+                AuthFailureReason::Malformed
+            }
         }
     }
 }
