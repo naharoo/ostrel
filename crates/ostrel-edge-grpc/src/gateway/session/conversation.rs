@@ -51,6 +51,7 @@ pub(crate) async fn converse(
         registrations,
         gone,
         drain_ack,
+        open: _counted_until_the_session_ends,
     } = opened;
     let session_id = session.instance.session_id.to_string();
     let opening = std::iter::once(welcome(

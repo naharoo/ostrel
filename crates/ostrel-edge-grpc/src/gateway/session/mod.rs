@@ -8,6 +8,7 @@ pub mod hello;
 pub mod invocations;
 pub mod use_cases;
 
+use ostrel_core::open_count::Open;
 use ostrel_core::responders::{RegisterRefused, Registered, SessionRegistrations};
 use ostrel_core::sdk_support::SdkSupport;
 use ostrel_proto::identifiers::AttemptRef;
@@ -32,6 +33,8 @@ pub(crate) struct Opened {
     gone: Vec<AttemptRef>,
     /// Whether the `Hello` lists `drain_ack`, which is what makes the node answer a `Drain`.
     drain_ack: bool,
+    /// Counts the Session in the node's gauge of open Sessions until the Session is dropped, however it ends.
+    open: Open,
 }
 
 /// Serves one `Session` of a responder the node authenticated: it reads the `Hello`, opens the Session,
@@ -89,6 +92,7 @@ async fn open(
             registrations: Vec::new(),
             gone: Vec::new(),
             drain_ack,
+            open: service.responders.sessions.enter(),
         }),
         Some(resume) => resume_session(service, session, sdk, drain_ack, resume).await,
     }
@@ -125,6 +129,7 @@ async fn resume_session(
         registrations: references.into_iter().zip(rebound.registrations).collect(),
         gone: gone(&rebound.attempts),
         drain_ack,
+        open: service.responders.sessions.enter(),
     })
 }
 
