@@ -879,8 +879,44 @@ more       false
 }
 
 #[tokio::test]
-async fn cancel_bulk_with_all_stops_when_the_control_plane_cancels_none_and_says_more_remain() {
+async fn cancel_bulk_with_all_asks_again_after_one_request_that_cancelled_none_and_says_more_remain() {
     let control = ScriptedControl::start(vec![
+        Answer::json(200, "{\"cancelled\":0,\"more\":true}"),
+        Answer::json(200, "{\"cancelled\":9,\"more\":false}"),
+    ])
+    .await;
+
+    let ran = ctl(
+        &[
+            "--server",
+            &control.url,
+            "ctl",
+            "calls",
+            "cancel-bulk",
+            "--op",
+            "a.b/C",
+            "--reason",
+            "drain",
+            "--all",
+        ],
+        &environment(None),
+    )
+    .await;
+
+    assert_eq!((ran.exit, ran.err.as_str()), (Exit::Ok, ""));
+    assert_eq!(
+        ran.out,
+        "cancelled  9
+more       false
+"
+    );
+    assert_eq!(control.seen().len(), 2);
+}
+
+#[tokio::test]
+async fn cancel_bulk_with_all_stops_when_two_requests_running_cancel_none_and_say_more_remain() {
+    let control = ScriptedControl::start(vec![
+        Answer::json(200, "{\"cancelled\":0,\"more\":true}"),
         Answer::json(200, "{\"cancelled\":0,\"more\":true}"),
         Answer::json(200, "{\"cancelled\":9,\"more\":false}"),
     ])
@@ -906,9 +942,9 @@ async fn cancel_bulk_with_all_stops_when_the_control_plane_cancels_none_and_says
     assert_eq!((ran.exit, ran.out.as_str()), (Exit::Failed, ""));
     assert_eq!(
         ran.err,
-        "the control plane cancelled no call and says more remain: stopping instead of asking again\n"
+        "two requests running cancelled no call and the control plane says more remain: stopping instead of asking again\n"
     );
-    assert_eq!(control.seen().len(), 1);
+    assert_eq!(control.seen().len(), 2);
 }
 
 #[tokio::test]

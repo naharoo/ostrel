@@ -20,7 +20,11 @@ const PAGE_SIZE: NonZeroU32 = match NonZeroU32::new(100) {
 };
 
 /// How many calls one bulk cancel cancels at most.
-pub const BULK_CANCEL_CAP: u64 = 1_000;
+pub(crate) const BULK_CANCEL_CAP: u64 = 1_000;
+
+/// How many calls one bulk cancel looks at at most, whether or not its cancel changed them: a call already
+/// stopping or finished costs a Backend round trip too.
+const BULK_LOOKED_AT_CAP: u64 = 10_000;
 
 /// What a bulk cancel did: how many calls it cancelled, whether it left matching calls it did not look at, and
 /// the Backend failure that stopped it, if any.
@@ -28,8 +32,8 @@ pub const BULK_CANCEL_CAP: u64 = 1_000;
 pub struct BulkCancel {
     /// The calls this bulk cancelled: a call it found finished, or already stopping, is not counted.
     pub cancelled: u64,
-    /// Whether the bulk stopped at its cap with calls of the listing left unread: the operator repeats the
-    /// request.
+    /// Whether the bulk stopped at one of its caps, cancels made or calls looked at, with calls of the listing
+    /// left unread: the operator repeats the request.
     pub more: bool,
     pub failure: Option<BackendError>,
 }
@@ -100,6 +104,7 @@ impl<'a> OperatorCancels<'a> {
             ..filter
         };
         let mut after = None;
+        let mut looked_at = 0_u64;
         loop {
             let page = Page {
                 after,
@@ -108,17 +113,17 @@ impl<'a> OperatorCancels<'a> {
             let listed = self.backend.calls(filter.clone(), page).await?;
             let mut calls = listed.items.iter().filter(|call| call.admitted_at <= began);
             while let Some(call) = calls.next() {
-                match self.cancel(call.call_id, by, reason).await? {
-                    CancelResult::Stopping { moved, .. } | CancelResult::Finished { moved, .. }
-                        if moved.made == Made::New =>
-                    {
-                        if progress.fetch_add(1, Ordering::SeqCst) + 1 == BULK_CANCEL_CAP {
-                            return Ok(calls.next().is_some() || listed.next.is_some());
-                        }
+                looked_at += 1;
+                let made_new = match self.cancel(call.call_id, by, reason).await? {
+                    CancelResult::Stopping { moved, .. } | CancelResult::Finished { moved, .. } => {
+                        moved.made == Made::New
                     }
-                    CancelResult::Stopping { .. }
-                    | CancelResult::Finished { .. }
-                    | CancelResult::NotFound => {}
+                    CancelResult::NotFound => false,
+                };
+                let cap_reached =
+                    made_new && progress.fetch_add(1, Ordering::SeqCst) + 1 == BULK_CANCEL_CAP;
+                if cap_reached || looked_at == BULK_LOOKED_AT_CAP {
+                    return Ok(calls.next().is_some() || listed.next.is_some());
                 }
             }
             match listed.next {
