@@ -10,7 +10,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use opentelemetry::trace::{
@@ -27,9 +27,10 @@ use ostrel_core::spans::{
 };
 use ostrel_core::trace_context::{SAMPLED, TraceId};
 use ostrel_proto::identifiers::{NodeId, Ts};
+use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::version;
 
@@ -200,7 +201,7 @@ fn link(link: &SpanLink) -> Link {
     )
 }
 
-/// Speaks at most once in [`WARNING_INTERVAL`], on tokio's clock.
+/// Speaks at most once in [`WARNING_INTERVAL`], on tokio's clock, which the export task's own timers run on.
 #[derive(Debug, Default)]
 struct Throttle(Mutex<Option<Instant>>);
 
@@ -216,12 +217,43 @@ impl Throttle {
     }
 }
 
+/// What the sink and the export task both count.
+#[derive(Debug, Default)]
+struct Counts {
+    /// Every sampled span the queue refused, since the node started.
+    dropped: AtomicU64,
+    /// The drops no line has reported yet.
+    unreported: AtomicU64,
+    /// The sampled spans that were queued and not yet exported: the queue and the batch in flight.
+    unexported: AtomicU64,
+}
+
+impl Counts {
+    fn drop_one(&self) {
+        let _total = self.dropped.fetch_add(1, Ordering::Relaxed);
+        let _pending = self.unreported.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Says how many spans were dropped since the last line, if any were.
+    fn report_drops(&self) {
+        let dropped = self.unreported.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            tracing::warn!(
+                dropped,
+                total = self.dropped.load(Ordering::Relaxed),
+                "spans were dropped because the export queue is full or closed, or too many ends were being described"
+            );
+        }
+    }
+}
+
 /// The sink of a node that exports: it queues the sampled spans and drops what does not fit.
 struct QueuedSpans {
     queue: mpsc::Sender<SpanData>,
-    dropped: AtomicU64,
-    unreported: AtomicU64,
-    warning: Throttle,
+    counts: Arc<Counts>,
+    /// Set once a flush begins, after which a closed queue is expected.
+    flushing: AtomicBool,
+    stopped_said: AtomicBool,
 }
 
 impl SpanSink for QueuedSpans {
@@ -229,24 +261,31 @@ impl SpanSink for QueuedSpans {
         if span.trace_flags & SAMPLED == 0 {
             return;
         }
-        if self.queue.try_send(span_data(&span)).is_err() {
-            self.drop_one();
+        match self.queue.try_reserve() {
+            Ok(permit) => {
+                let _queued = self.counts.unexported.fetch_add(1, Ordering::Relaxed);
+                permit.send(span_data(&span));
+            }
+            Err(TrySendError::Full(())) => self.counts.drop_one(),
+            Err(TrySendError::Closed(())) => {
+                self.counts.drop_one();
+                if !self.flushing.load(Ordering::Relaxed) {
+                    self.say_stopped();
+                }
+            }
         }
     }
 
     fn lost(&self) {
-        self.drop_one();
+        self.counts.drop_one();
     }
 }
 
 impl QueuedSpans {
-    fn drop_one(&self) {
-        let _total = self.dropped.fetch_add(1, Ordering::Relaxed);
-        let _pending = self.unreported.fetch_add(1, Ordering::Relaxed);
-        if self.warning.due() {
-            tracing::warn!(
-                dropped = self.unreported.swap(0, Ordering::Relaxed),
-                "spans were dropped because the export queue is full or closed, or too many ends were being described"
+    fn say_stopped(&self) {
+        if !self.stopped_said.swap(true, Ordering::Relaxed) {
+            tracing::error!(
+                "the export task of this node stopped, so its spans are not exported any more"
             );
         }
     }
@@ -257,6 +296,8 @@ impl QueuedSpans {
 pub enum Flushed {
     Done,
     TimedOut,
+    /// The export task had ended before the flush: it panicked.
+    Stopped,
 }
 
 /// The exporter of a node: the sink the node's spans go to, and the task that sends them.
@@ -275,14 +316,15 @@ impl SpanExport {
     ) -> Self {
         exporter.set_resource(resource);
         let (queue, spans) = mpsc::channel(limits.queue.max(1));
+        let counts = Arc::new(Counts::default());
         let sink = Arc::new(QueuedSpans {
             queue,
-            dropped: AtomicU64::new(0),
-            unreported: AtomicU64::new(0),
-            warning: Throttle::default(),
+            counts: Arc::clone(&counts),
+            flushing: AtomicBool::new(false),
+            stopped_said: AtomicBool::new(false),
         });
         let stop = Arc::new(Notify::new());
-        let worker = tokio::spawn(send(exporter, spans, Arc::clone(&stop), limits));
+        let worker = tokio::spawn(send(exporter, spans, Arc::clone(&stop), counts, limits));
         Self {
             sink,
             stop,
@@ -296,11 +338,17 @@ impl SpanExport {
 
     /// How many sampled spans the queue refused.
     pub fn dropped(&self) -> u64 {
-        self.sink.dropped.load(Ordering::Relaxed)
+        self.sink.counts.dropped.load(Ordering::Relaxed)
+    }
+
+    /// How many sampled spans were queued and are not yet exported, the batch being exported included.
+    pub fn unexported(&self) -> u64 {
+        self.sink.counts.unexported.load(Ordering::Relaxed)
     }
 
     /// Stops taking spans and exports those queued, for at most `slice`. A span that ends later is dropped.
     pub async fn flush(&self, slice: Duration) -> Flushed {
+        self.sink.flushing.store(true, Ordering::Relaxed);
         self.stop.notify_one();
         let Some(worker) = self
             .worker
@@ -311,12 +359,19 @@ impl SpanExport {
             return Flushed::Done;
         };
         let abort = worker.abort_handle();
-        if tokio::time::timeout(slice, worker).await.is_ok() {
-            Flushed::Done
-        } else {
-            abort.abort();
-            Flushed::TimedOut
-        }
+        let flushed = match tokio::time::timeout(slice, worker).await {
+            Ok(Ok(())) => Flushed::Done,
+            Ok(Err(_panicked)) => {
+                self.sink.say_stopped();
+                Flushed::Stopped
+            }
+            Err(_elapsed) => {
+                abort.abort();
+                Flushed::TimedOut
+            }
+        };
+        self.sink.counts.report_drops();
+        flushed
     }
 }
 
@@ -324,9 +379,12 @@ async fn send<E: SpanExporter>(
     exporter: E,
     mut spans: mpsc::Receiver<SpanData>,
     stop: Arc<Notify>,
+    counts: Arc<Counts>,
     limits: ExportLimits,
 ) {
     let refused = Throttle::default();
+    let mut report = tokio::time::interval_at(Instant::now() + WARNING_INTERVAL, WARNING_INTERVAL);
+    report.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut batch = Vec::with_capacity(limits.batch);
     let mut stopping = false;
     loop {
@@ -338,6 +396,7 @@ async fn send<E: SpanExporter>(
                     spans.close();
                 }
                 _received = spans.recv_many(&mut batch, limits.batch) => {}
+                _ticked = report.tick() => counts.report_drops(),
             }
         }
         if stopping {
@@ -362,11 +421,13 @@ async fn send<E: SpanExporter>(
             }
             continue;
         }
+        let exported = batch.len() as u64;
         let sent = tokio::time::timeout(
             limits.export_timeout,
             exporter.export(std::mem::take(&mut batch)),
         )
         .await;
+        let _exported = counts.unexported.fetch_sub(exported, Ordering::Relaxed);
         match sent {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {

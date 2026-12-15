@@ -111,6 +111,11 @@ impl NodeSpans {
             .map(|_export| EndedSpans::new(Arc::clone(&self.sink), detail, self.pending.clone()))
     }
 
+    /// How many sampled spans were queued and are not yet exported.
+    pub fn unexported(&self) -> u64 {
+        self.export.as_ref().map_or(0, SpanExport::unexported)
+    }
+
     /// Describes the ends still being described and then exports what is queued, for at most
     /// [`DRAIN_FLUSH_SLICE`] in all and not past `ends_by`, when the shutdown ends.
     pub async fn flush_by(&self, ends_by: Instant) -> Flushed {

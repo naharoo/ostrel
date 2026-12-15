@@ -400,9 +400,10 @@ pub async fn drain<L: Future<Output = ()>, W: Future<Output = ()>>(
         spans.flush_by(ends_by)
     );
     let timed_out = flushed == Flushed::TimedOut;
-    if timed_out {
+    if flushed != Flushed::Done {
         tracing::warn!(
-            "spans of this node were still queued when its flush ran out; they are lost"
+            lost = spans.unexported(),
+            "spans of this node were not exported before its flush ended; they are lost"
         );
     }
     steps.push(DrainStep::FlushedSpans { timed_out });
