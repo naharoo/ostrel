@@ -1223,7 +1223,13 @@ fn reads_the_span_id_when_queued_and_how_it_ended_unclaimed_of_each_attempt_a_di
             Value::Int(2),
             text("0000000000000001"),
             Value::Int(3_000),
-            Value::Array(vec![Value::Int(4_000), deadline_exceeded(0)]),
+            Value::Array(vec![Value::Int(4_000), deadline_exceeded(0), text("eu")]),
+        ]),
+        Value::Array(vec![
+            Value::Int(3),
+            text("0000000000000002"),
+            Value::Int(5_000),
+            Value::Array(vec![Value::Int(6_000), deadline_exceeded(0), text("")]),
         ]),
     ]));
     fields.push(Value::Array(Vec::new()));
@@ -1258,6 +1264,21 @@ fn reads_the_span_id_when_queued_and_how_it_ended_unclaimed_of_each_attempt_a_di
                         executed: Executed::No.into(),
                         ..Default::default()
                     },
+                    group: Some("eu".parse().unwrap()),
+                }),
+            },
+            DispatchedAttempt {
+                attempt: AttemptNumber::try_from(3).unwrap(),
+                span_id: "0000000000000002".parse().unwrap(),
+                queued_at: ts(5_000),
+                unclaimed_end: Some(UnclaimedEnd {
+                    at: ts(6_000),
+                    outcome: Outcome {
+                        code: OutcomeCode::DeadlineExceeded.into(),
+                        executed: Executed::No.into(),
+                        ..Default::default()
+                    },
+                    group: None,
                 }),
             },
         ]

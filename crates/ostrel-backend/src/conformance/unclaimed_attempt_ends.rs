@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use ostrel_proto::identifiers::{AttemptNumber, CallId, Ts};
+use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
 
 use super::broadcast::broadcast_to;
@@ -13,11 +13,11 @@ use super::retrying::{
     by_id, cancel_request, claim_one, dispatch_attempt, number, plain_call, queue_expired,
     register_responder, timed_out_for_retry,
 };
-use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later};
+use super::samples::{ATTEMPT_LEASE_TTL, attempt_span_id, dispatch_to, group, later};
 use super::scenarios::{ok_result, record_of};
 use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
 use crate::Backend;
-use crate::types::{CollectRule, DispatchedAttempt, Next};
+use crate::types::{CollectRule, DispatchSpec, DispatchedAttempt, Next, Target};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 const QUEUE_FOR: Duration = Duration::from_secs(5);
@@ -25,7 +25,11 @@ const RETRY_AFTER: Duration = Duration::from_secs(2);
 
 /// What the record keeps of each attempt dispatched to the branch: its number, when it was queued and how it ended
 /// unclaimed.
-type Dispatched = Vec<(AttemptNumber, Ts, Option<(Ts, OutcomeCode, Executed)>)>;
+type Dispatched = Vec<(
+    AttemptNumber,
+    Ts,
+    Option<(Ts, OutcomeCode, Executed, Option<GroupName>)>,
+)>;
 
 async fn dispatched_of<B: Backend>(
     backend: &FaultyBackend<B>,
@@ -49,7 +53,9 @@ async fn dispatched_of<B: Backend>(
                 (
                     attempt,
                     queued_at,
-                    unclaimed_end.map(|end| (end.at, end.outcome.code(), end.outcome.executed())),
+                    unclaimed_end.map(|end| {
+                        (end.at, end.outcome.code(), end.outcome.executed(), end.group)
+                    }),
                 )
             },
         )
@@ -66,7 +72,8 @@ pub async fn f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_o
     a_cancel_of_a_queued_call_ends_its_attempt(factory).await?;
     a_claimed_attempt_has_no_unclaimed_end(factory).await?;
     a_cancel_that_stops_a_live_attempt_ends_the_retry_queued_behind_it(factory).await?;
-    a_cancel_of_a_broadcast_ends_the_queued_attempt_of_each_branch(factory).await
+    a_cancel_of_a_broadcast_ends_the_queued_attempt_of_each_branch(factory).await?;
+    a_cancel_of_a_call_in_the_unassigned_queue_ends_its_attempt_for_no_group(factory).await
 }
 
 async fn a_queue_expiry_that_retries_ends_the_attempt_and_the_retry_is_queued_later<
@@ -109,7 +116,7 @@ async fn a_queue_expiry_that_retries_ends_the_attempt_and_the_retry_is_queued_la
         vec![(
             number(1),
             queued_at,
-            Some((expires_at, OutcomeCode::NoResponders, Executed::Unspecified))
+            Some((expires_at, OutcomeCode::NoResponders, Executed::Unspecified, Some(group(super::scenarios::GROUP))))
         )],
         "the queue expiry ended the attempt unclaimed and the call backs off"
     );
@@ -127,7 +134,7 @@ async fn a_queue_expiry_that_retries_ends_the_attempt_and_the_retry_is_queued_la
             (
                 number(1),
                 queued_at,
-                Some((expires_at, OutcomeCode::NoResponders, Executed::Unspecified))
+                Some((expires_at, OutcomeCode::NoResponders, Executed::Unspecified, Some(group(super::scenarios::GROUP))))
             ),
             (number(2), due_at, None)
         ],
@@ -171,7 +178,7 @@ async fn a_queue_expiry_that_ends_the_call_ends_the_attempt<F: BackendFactory>(
         vec![(
             number(1),
             queued_at,
-            Some((expires_at, OutcomeCode::NoResponders, Executed::No))
+            Some((expires_at, OutcomeCode::NoResponders, Executed::No, Some(group(super::scenarios::GROUP))))
         )]
     );
     Ok(())
@@ -211,7 +218,7 @@ async fn a_cancel_of_a_queued_call_ends_its_attempt<F: BackendFactory>(
         vec![(
             number(1),
             queued_at,
-            Some((cancelled_at, OutcomeCode::Cancelled, Executed::No))
+            Some((cancelled_at, OutcomeCode::Cancelled, Executed::No, Some(group(super::scenarios::GROUP))))
         )]
     );
     Ok(())
@@ -292,12 +299,12 @@ async fn a_cancel_that_stops_a_live_attempt_ends_the_retry_queued_behind_it<F: B
         Some(&(
             number(2),
             queued_at,
-            Some((cancelled_at, OutcomeCode::Cancelled, Executed::No))
+            Some((cancelled_at, OutcomeCode::Cancelled, Executed::No, Some(group(super::scenarios::GROUP))))
         )),
         "the retry queued behind the attempt that is stopping"
     );
     assert_eq!(
-        dispatched.first().map(|first| first.2),
+        dispatched.first().map(|first| first.2.clone()),
         Some(None),
         "the claimed attempt that is stopping"
     );
@@ -342,10 +349,58 @@ async fn a_cancel_of_a_broadcast_ends_the_queued_attempt_of_each_branch<F: Backe
             vec![(
                 number(1),
                 queued_at,
-                Some((cancelled_at, OutcomeCode::Cancelled, Executed::No))
+                Some((cancelled_at, OutcomeCode::Cancelled, Executed::No, Some(group(name))))
             )],
             "the branch {name}"
         );
     }
+    Ok(())
+}
+
+async fn a_cancel_of_a_call_in_the_unassigned_queue_ends_its_attempt_for_no_group<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = plain_call(backend).await?;
+    backend.admit(call.clone()).await?;
+    register_responder(backend, "responder-session", &call).await?;
+    let queued_at = backend.now().await?;
+    applied(
+        backend
+            .dispatch(
+                &call.call_id,
+                DispatchSpec {
+                    target: Target::Unassigned {
+                        allowed_groups: None,
+                        span_id: attempt_span_id(),
+                    },
+                    ..dispatch_attempt(1, later(queued_at, QUEUE_FOR))
+                },
+            )
+            .await?,
+    )?;
+    let cancelled_at = later(queued_at, Duration::from_secs(1));
+    fixture.clock().set(cancelled_at)?;
+    moved_by_cancel(
+        backend
+            .cancel(by_id(call.call_id), cancel_request())
+            .await?,
+    )?;
+    assert_eq!(
+        dispatched_of(
+            backend,
+            &call.call_id,
+            &ostrel_proto::identifiers::Branch::Unicast
+        )
+        .await?,
+        vec![(
+            number(1),
+            queued_at,
+            Some((cancelled_at, OutcomeCode::Cancelled, Executed::No, None))
+        )]
+    );
     Ok(())
 }

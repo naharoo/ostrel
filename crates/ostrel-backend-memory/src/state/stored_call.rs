@@ -771,6 +771,7 @@ impl StoredCall {
             dispatched.unclaimed_end = Some(UnclaimedEnd {
                 at: now,
                 outcome: outcome.clone(),
+                group: None,
             });
         }
         Some(queued)

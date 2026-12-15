@@ -718,6 +718,9 @@ pub struct DispatchedAttempt {
 pub struct UnclaimedEnd {
     pub at: Ts,
     pub outcome: Outcome,
+    /// The group whose queue held the invocation, which is the group the attempt was for; `None` for an
+    /// invocation in the op's unassigned queue, which is for no group.
+    pub group: Option<GroupName>,
 }
 
 /// A claimed attempt.

@@ -274,7 +274,11 @@ fn unclaimed_end(mut fields: Fields) -> Result<Option<UnclaimedEnd>> {
     let outcome = read_outcome(fields.nested()?)?
         .ok_or_else(|| fields.unexpected_word("an outcome", "nothing"))?;
     fields.finish()?;
-    Ok(Some(UnclaimedEnd { at, outcome }))
+    Ok(Some(UnclaimedEnd {
+        at,
+        outcome,
+        group: None,
+    }))
 }
 
 /// Reads `1` or `0`, naming `what` when it is another number.
