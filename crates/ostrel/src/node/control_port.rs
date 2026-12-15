@@ -26,7 +26,7 @@ use ostrel_core::contract_listing::{
     list_revisions,
 };
 use ostrel_core::key_paging::page_by_key;
-use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
+use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
 use ostrel_core::operator_cancel::OperatorCancels;
 use ostrel_core::registration_removal::RegistrationRemovals;
@@ -205,14 +205,21 @@ fn registrations_read(
 /// The nodes read of this node: the nodes its Backend lists, paged by node id.
 fn nodes_read(
     backend: &'static dyn Backend,
-) -> impl Fn(Page) -> ReadFuture<Paged<NodeInfo>> + Send + Sync + 'static {
+) -> impl Fn(Page) -> ReadFuture<NodesAt> + Send + Sync + 'static {
     move |page| {
         Box::pin(async move {
-            backend
+            let nodes = backend
                 .nodes()
                 .await
-                .map(|nodes| page_by_key(nodes, |node| node.node_id.to_string(), &page))
-                .map_err(|error| listing_failure(&error, "the nodes"))
+                .map_err(|error| listing_failure(&error, "the nodes"))?;
+            let at = backend
+                .now()
+                .await
+                .map_err(|error| listing_failure(&error, "the Backend time"))?;
+            Ok(NodesAt {
+                at,
+                nodes: page_by_key(nodes, |node| node.node_id.to_string(), &page),
+            })
         })
     }
 }

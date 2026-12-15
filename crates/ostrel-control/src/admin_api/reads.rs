@@ -11,7 +11,7 @@ use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
 use ostrel_core::contract_diff::RevisionDiff;
 use ostrel_core::contract_listing::{ContractView, RevisionMeta, RevisionNumber};
-use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
+use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
 pub use ostrel_core::op_listing::OpView;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
 
@@ -80,7 +80,7 @@ pub struct AdminReads {
     /// The live registrations the filter matches, by registration id.
     pub registrations: Read<(RegFilter, Page), Paged<RegistrationInfo>>,
     /// The nodes the Backend lists, by node id.
-    pub nodes: Read<Page, Paged<NodeInfo>>,
+    pub nodes: Read<Page, NodesAt>,
     /// The Listeners this node's config declares, by name.
     pub listeners: Read<Page, Paged<ListenerConfig>>,
     /// The Clients of the client registry, by id.

@@ -8,7 +8,7 @@ use axum::Json;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use ostrel_core::audit::{Cursor, Page};
-use ostrel_core::membership_listing::NodeInfo;
+use ostrel_core::membership_listing::{NodeInfo, NodesAt};
 use serde::Serialize;
 
 use super::AdminApiState;
@@ -36,6 +36,8 @@ impl From<NodeInfo> for NodeBody {
             node_id,
             version,
             started_at,
+            counts: _,
+            lease_ends_at: _,
         } = info;
         Self {
             node_id: node_id.to_string(),
@@ -55,7 +57,7 @@ pub(super) async fn nodes(state: &AdminApiState, uri: &Uri) -> Response {
         Err(error) => return response::query_problem(&error).into_response(),
     };
     match state.reads.nodes.read(page).await {
-        Ok(page) => Json(NodesPage {
+        Ok(NodesAt { at: _, nodes: page }) => Json(NodesPage {
             items: page.items.into_iter().map(NodeBody::from).collect(),
             next: page.next.as_ref().map(Cursor::to_string),
         })
