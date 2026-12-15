@@ -13,7 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use super::*;
 use crate::cancellation::{CancelReason, CancelResult};
 use crate::operator_cancel::OperatorCancels;
-use crate::spans::{RecordingSpans, SpanStatus, UserValue};
+use crate::spans::{PendingEnds, RecordingSpans, SpanStatus, UserValue};
 use crate::test_support::{
     CALL_TRACE_ID, CALLING_CLIENT, CREATE, CallFixture, CallSettings, group, op,
 };
@@ -21,8 +21,10 @@ use crate::trace_context::TraceId;
 
 const CALLER_SPAN: &str = "00f067aa0ba902b7";
 
+const ROOM: usize = 8;
+
 fn emitting(spans: &RecordingSpans, detail: SpanDetail) -> EndedSpans {
-    EndedSpans::new(Arc::new(spans.clone()), detail)
+    EndedSpans::new(Arc::new(spans.clone()), detail, PendingEnds::new(ROOM))
 }
 
 fn trace_id() -> TraceId {
@@ -93,14 +95,11 @@ async fn finish_ok(fixture: &CallFixture) -> Moved {
 }
 
 async fn after(ended: &EndedSpans, fixture: &CallFixture, moved: &Moved) {
-    ended
-        .after(
-            &fixture.backend,
-            &fixture.call_id,
-            moved,
-            Ok(fixture.clock.now()),
-        )
-        .await;
+    let Some(_room) = ended.start(moved) else {
+        return;
+    };
+    let record = fixture.record().await;
+    ended.describe(&fixture.call_id, &record, moved, Ok(fixture.clock.now()));
 }
 
 #[tokio::test]
@@ -456,4 +455,58 @@ fn a_user_attribute_is_made_only_for_a_listed_name_the_user_has_and_that_is_not_
         cut.ends_with(crate::call_log::CUT_MARK) && cut.chars().count() < 10_000,
         "{cut}"
     );
+}
+
+#[tokio::test]
+async fn an_end_is_described_only_while_fewer_than_the_limit_are_being_described() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let spans = RecordingSpans::default();
+    let ended = EndedSpans::new(
+        Arc::new(spans.clone()),
+        SpanDetail::default(),
+        PendingEnds::new(1),
+    );
+    let moved = finish_ok(&fixture).await;
+
+    let first = ended.start(&moved);
+    let second = ended.start(&moved);
+
+    assert!(first.is_some(), "the first end has room");
+    assert!(second.is_none(), "the second end finds the room taken");
+    assert_eq!(spans.lost(), 1, "the end that found no room was counted");
+    drop(first);
+    assert!(
+        ended.start(&moved).is_some(),
+        "a description that finished gives its room back"
+    );
+    assert_eq!(spans.lost(), 1);
+}
+
+#[tokio::test]
+async fn a_move_that_ends_nothing_and_a_replay_take_no_room_and_lose_nothing() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let spans = RecordingSpans::default();
+    let ended = EndedSpans::new(
+        Arc::new(spans.clone()),
+        SpanDetail::default(),
+        PendingEnds::new(1),
+    );
+    let first = finish_ok(&fixture).await;
+    let replay = Moved {
+        made: Made::Replay,
+        ..first.clone()
+    };
+    let stopping = moved_by(
+        &fixture,
+        Made::New,
+        &Outcome::default(),
+        (CallState::Running, Some(AttemptPhase::Running)),
+        (CallState::Running, Some(AttemptPhase::Stopping)),
+    );
+
+    assert!(ended.start(&replay).is_none());
+    assert!(ended.start(&stopping).is_none());
+
+    assert_eq!(spans.lost(), 0);
+    assert!(ended.start(&first).is_some(), "no room was taken");
 }

@@ -11,7 +11,9 @@ use ostrel_backend::types::{
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::metrics::BuildInfo;
-use ostrel_core::spans::{EndedSpans, FinishedSpan, SpanDetail, SpanKind, SpanSink};
+use ostrel_core::spans::{
+    EndedSpans, FinishedSpan, PendingEnds, SpanDetail, SpanKind, SpanSink,
+};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, GroupName, RegId};
 use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
@@ -33,11 +35,15 @@ struct World {
     metrics: Arc<Metrics>,
     node: NodeId,
     spans: Arc<Described>,
+    pending: PendingEnds,
 }
 
-/// The spans the node described, in the order it described them.
+/// The spans the node described, in the order it described them, and how many it lost.
 #[derive(Default)]
-struct Described(std::sync::Mutex<Vec<FinishedSpan>>);
+struct Described(
+    std::sync::Mutex<Vec<FinishedSpan>>,
+    std::sync::atomic::AtomicUsize,
+);
 
 impl SpanSink for Described {
     fn finished(&self, span: FinishedSpan) {
@@ -46,19 +52,31 @@ impl SpanSink for Described {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(span);
     }
+
+    fn lost(&self) {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
+
+/// How many ends the node may be describing at once, in a world that is not testing the limit.
+const ROOM: usize = 64;
 
 /// A world whose backend is `ahead` ahead of the node's own clock when the node syncs with it.
 async fn world_ahead_by(ahead: Duration) -> World {
-    built_world(ahead, true).await
+    built_world(ahead, Some(ROOM)).await
+}
+
+/// A world whose node describes at most `room` ends at once.
+async fn world_with_room_for(room: usize) -> World {
+    built_world(Duration::ZERO, Some(room)).await
 }
 
 /// A world whose node describes no span, as a node does that has no OTLP endpoint.
 async fn world_without_spans() -> World {
-    built_world(Duration::ZERO, false).await
+    built_world(Duration::ZERO, None).await
 }
 
-async fn built_world(ahead: Duration, describing: bool) -> World {
+async fn built_world(ahead: Duration, room: Option<usize>) -> World {
     let start = conformance_start();
     let backend_clock = Arc::new(ManualClock::new(start));
     let node_clock = Arc::new(ManualClock::new(start));
@@ -82,15 +100,18 @@ async fn built_world(ahead: Duration, describing: bool) -> World {
     ));
     let spans = Arc::new(Described::default());
     let measured = MeteredBackend::new(faulty, synced, Arc::clone(&metrics));
+    let pending = PendingEnds::new(room.unwrap_or(ROOM));
     World {
-        metered: if describing {
+        metered: if room.is_some() {
             measured.describing_ends_by(EndedSpans::new(
                 Arc::clone(&spans) as Arc<dyn SpanSink>,
                 SpanDetail::default(),
+                pending.clone(),
             ))
         } else {
             measured
         },
+        pending,
         spans,
         faulty,
         backend_clock,
@@ -109,6 +130,18 @@ impl World {
     fn advance(&self, by: Duration) {
         self.backend_clock.advance(by).expect("the clock advances");
         self.node_clock.advance(by).expect("the clock advances");
+    }
+
+    /// The spans the node described, once it has described every end it was describing.
+    async fn described(&self) -> Vec<FinishedSpan> {
+        self.pending.idle().await;
+        std::mem::take(
+            &mut *self
+                .spans
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     fn exposition(&self) -> String {
@@ -1145,10 +1178,8 @@ async fn the_ends_a_node_answered_are_described_once_with_the_spans_the_record_n
     assert!(matches!(completion, Completion::Accepted { .. }));
     assert!(matches!(again, Completion::Accepted { .. }));
     let described = world
-        .spans
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .described()
+        .await
         .iter()
         .map(|span| (span.name.clone(), span.kind))
         .collect::<Vec<_>>();
@@ -1217,16 +1248,13 @@ async fn a_read_of_the_record_held_after_the_answer_does_not_lengthen_the_call_t
         hold.release();
     };
     let (completion, ()) = tokio::join!(completing, holding);
+    let described = world.described().await;
 
     assert!(matches!(
         completion.expect("the result is answered"),
         Completion::Accepted { is_final: true, .. }
     ));
-    let admitted_at = world
-        .spans
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    let admitted_at = described
         .iter()
         .find(|span| span.kind == SpanKind::Internal)
         .map(|span| (span.start, span.end))
@@ -1240,5 +1268,107 @@ async fn a_read_of_the_record_held_after_the_answer_does_not_lengthen_the_call_t
         ),
         Some(duration),
         "the metric dates the answer, not the end of the read"
+    );
+}
+
+#[tokio::test]
+async fn the_answer_of_a_result_does_not_wait_for_the_read_of_the_record_that_describes_its_end() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    let hold = world.faulty.faults().hold_record_reads();
+
+    let completion = tokio::time::timeout(
+        Duration::from_secs(20),
+        world.metered.complete(&attempt, ok_result(), Next::Final),
+    )
+    .await
+    .expect("the answer does not wait for the record read")
+    .expect("the result is answered");
+
+    assert!(matches!(
+        completion,
+        Completion::Accepted { is_final: true, .. }
+    ));
+    reached(&hold, 1).await;
+    assert_eq!(
+        world
+            .spans
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len(),
+        0,
+        "the spans wait for the read"
+    );
+    hold.release();
+    let described = world.described().await;
+    assert_eq!(
+        described
+            .iter()
+            .map(|span| span.name.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            format!("ostrel.attempt {OP}").as_str(),
+            format!("ostrel.call {OP}").as_str()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_read_that_describes_an_end_is_counted_among_the_backend_requests_like_any_other() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    let reads = |world: &World| {
+        world.total(
+            "ostrel_backend_requests_seconds_count",
+            &[("method", "call")],
+        )
+    };
+    assert_eq!(reads(&world), None);
+
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    world.pending.idle().await;
+
+    assert_eq!(reads(&world), Some(1.0));
+}
+
+#[tokio::test]
+async fn an_end_that_finds_the_limit_of_descriptions_reached_is_not_described_and_is_counted_lost() {
+    let world = world_with_room_for(1).await;
+    let attempt = running(&world).await;
+    let hold = world.faulty.faults().hold_record_reads();
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    reached(&hold, 1).await;
+    let other = admitted(&world).await;
+
+    world
+        .metered
+        .cancel(CallSelector::CallId(other), cancel_request())
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(world.spans.1.load(std::sync::atomic::Ordering::SeqCst), 1);
+    hold.release();
+    let described = world.described().await;
+    assert_eq!(
+        described.len(),
+        2,
+        "the attempt and the call of the first end; the second end described nothing"
+    );
+    assert_eq!(
+        world.total(
+            "ostrel_backend_requests_seconds_count",
+            &[("method", "call")]
+        ),
+        Some(1.0),
+        "the end that was lost read nothing"
     );
 }

@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use ostrel_config::{ObservabilityConfig, OtlpConfig, OtlpProtocol, SecretRef, SecretSource};
 use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanDetail, SpanKind, SpanStatus};
+use ostrel_backend::types::{CallMove, CallState, LedTo, Made, Moved};
 use ostrel_core::trace_context::TraceId;
-use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome};
+use ostrel_proto::identifiers::{NodeId, OpId, Ts};
 use ostrel_testkit::collector::Collector;
 use tokio::time::Instant;
 
@@ -192,4 +194,72 @@ async fn a_flush_ends_when_the_shutdown_does_if_that_is_sooner_than_the_slice() 
     let ends_by = started + Duration::from_secs(2);
     assert_eq!(spans.flush_by(ends_by).await, Flushed::TimedOut);
     assert_eq!(started.elapsed(), Duration::from_secs(2));
+}
+
+/// A move that ends a call, which is all the node needs to reserve room for describing it.
+fn call_ended() -> Moved {
+    let op = OpId::try_from("acme.orders.v1.Orders/Create").unwrap();
+    Moved {
+        made: Made::New,
+        call: CallMove {
+            op,
+            exchange_pattern: ExchangePattern::RequestResponse,
+            admitted_at: Ts::UNIX_EPOCH,
+            left: CallState::Running,
+            entered: CallState::Completed,
+            outcome: Some(Outcome::default()),
+            led_to: LedTo::Nothing,
+        },
+        attempts: Vec::new(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_flush_waits_for_the_ends_still_being_described_before_it_exports() {
+    let collector = Collector::silent_grpc()
+        .await
+        .expect("a loopback port is free");
+    let none = |_name: &str| None;
+    let spans = start(
+        &configured(collector.endpoint(), 1.0, None),
+        NodeId::generate(),
+        &secrets_of(&none, &no_file),
+    )
+    .expect("the node starts");
+    let ended = spans.ended(SpanDetail::default()).expect("the node exports");
+    let describing = ended.start(&call_ended()).expect("there is room");
+    let started = Instant::now();
+
+    let (flushed, ()) = tokio::join!(
+        spans.flush_by(started + Duration::from_secs(60)),
+        async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            drop(describing);
+        }
+    );
+
+    assert_eq!(flushed, Flushed::Done);
+    assert_eq!(started.elapsed(), Duration::from_secs(2));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_flush_gives_up_on_a_description_that_does_not_finish_within_its_slice() {
+    let collector = Collector::silent_grpc()
+        .await
+        .expect("a loopback port is free");
+    let none = |_name: &str| None;
+    let spans = start(
+        &configured(collector.endpoint(), 1.0, None),
+        NodeId::generate(),
+        &secrets_of(&none, &no_file),
+    )
+    .expect("the node starts");
+    let ended = spans.ended(SpanDetail::default()).expect("the node exports");
+    let _describing = ended.start(&call_ended()).expect("there is room");
+    let started = Instant::now();
+
+    let flushed = spans.flush_by(started + Duration::from_secs(60)).await;
+
+    assert_eq!(flushed, Flushed::TimedOut);
+    assert_eq!(started.elapsed(), DRAIN_FLUSH_SLICE);
 }
