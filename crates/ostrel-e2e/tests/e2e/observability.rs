@@ -548,3 +548,64 @@ async fn no_secret_token_key_or_payload_a_workload_used_appears_in_any_log_of_an
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scrape_that_asks_for_openmetrics_shows_the_trace_id_of_a_sampled_call_on_its_duration_and_one_end_of_the_document()
+-> Test {
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            sections: vec!["observability:\n  metrics:\n    exemplars: true\n".to_owned()],
+            ..Extra::default()
+        },
+        ..options(2)
+    })
+    .await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    responder.until_ready(GRACE).await?;
+    let mut call = cluster.raw_client(0).await?.invoke();
+    call.send(traced_header("o-exemplar")).await?;
+    accepted_call_id(&mut call).await?;
+    final_of(&mut call).await?;
+
+    let scraped = || async {
+        let mut texts = Vec::new();
+        for node in &cluster.nodes {
+            let text = reqwest::Client::new()
+                .get(format!("{}/metrics", node.ops_url()))
+                .header("accept", "application/openmetrics-text")
+                .send()
+                .await
+                .ok()?
+                .text()
+                .await
+                .ok()?;
+            texts.push(text);
+        }
+        Some(texts)
+    };
+    let texts = until("the duration of the call carrying its trace id", GRACE, || async {
+        let texts = scraped().await?;
+        texts
+            .iter()
+            .any(|text| exemplar_of_the_duration(text))
+            .then_some(texts)
+    })
+    .await?;
+
+    for text in &texts {
+        assert_eq!(text.matches("# EOF").count(), 1, "{text}");
+    }
+    let with_the_exemplar = texts
+        .iter()
+        .filter(|text| exemplar_of_the_duration(text))
+        .count();
+    assert_eq!(with_the_exemplar, 1, "the node that ended the call shows it");
+    Ok(())
+}
+
+fn exemplar_of_the_duration(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.starts_with("ostrel_call_duration_seconds_bucket")
+            && line.contains(&format!("# {{trace_id=\"{TRACE_ID}\"}}"))
+    })
+}
