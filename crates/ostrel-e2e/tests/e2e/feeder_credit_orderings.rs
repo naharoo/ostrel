@@ -1,9 +1,14 @@
 //! A no-wait stream dispatched to the only Responder that serves its op, while that Responder holds a stream on
 //! its one credit. The Responder runs on the cluster's manual clock, so its heartbeat renews its registration
 //! only when a scenario moves the clock: until then the Backend still holds the credit it advertised, and the
-//! stream waits in the queue.
+//! stream waits in the queue; once it has renewed, the zero it advertises ends a no-wait stream at once.
 
-use ostrel_e2e::wait::GRACE;
+use std::pin::Pin;
+use std::time::Duration;
+
+use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_sdk::time::waits;
+use ostrel_sdk::{CallError, OutcomeCode, Stream as _};
 use ostrel_testkit::example_contract;
 
 use crate::m6_acceptance::{scraped, until_every_node_sampled_after_moving_by_its_interval};
@@ -61,5 +66,62 @@ async fn a_stream_dispatched_while_no_heartbeat_renewed_the_credit_of_the_held_o
         (depth - 1.0).abs() < f64::EPSILON,
         "the queue depth is {depth}"
     );
+    Ok(())
+}
+
+/// How many times the node `node` has asked the Backend to renew a lease.
+async fn renewals_of(cluster: &ostrel_e2e::cluster::Cluster, node: usize) -> Option<f64> {
+    let text = cluster.node(node).metrics().await.ok()?;
+    Some(ostrel_e2e::metrics::sum(
+        &ostrel_e2e::metrics::parse(&text),
+        "ostrel_backend_requests_seconds_count",
+        &[("method", "renew")],
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_dispatched_after_a_heartbeat_advertised_no_credit_ends_overloaded_and_is_never_queued()
+-> Test {
+    let cluster = cluster_with(retrying(2, retry_policy())).await?;
+    let caller = cluster.client(0).await?;
+    let feeder = cluster.feed_responder_on_the_manual_clock(1, FEEDERS, 1)?;
+    feeder.until_ready(GRACE).await?;
+    let feed = example_contract::FeedClient::new(&caller);
+    let _holding = feed.watch(watch_of("forever")).await?;
+    feeder
+        .event("the held stream starting", "started forever", GRACE)
+        .await?;
+    cluster
+        .until_responder_asleep(&feeder, waits::SESSION_HEARTBEAT, 1)
+        .await?;
+    let renewed_before = renewals_of(&cluster, 1)
+        .await
+        .ok_or("the node was not scraped")?;
+    cluster.advance_clock(Duration::from_secs(5)).await?;
+    until(
+        "the node renewing the lease of the feeders",
+        GRACE,
+        || async { (renewals_of(&cluster, 1).await? > renewed_before).then_some(()) },
+    )
+    .await?;
+
+    let mut refused = feed.watch(watch_of("forever")).await?;
+    let ended = bounded(
+        "the stream the feeders have no credit for ending",
+        GRACE,
+        std::future::poll_fn(|cx| Pin::new(&mut refused).poll_next(cx)),
+    )
+    .await?;
+
+    let Some(Err(CallError::Ostrel(failure))) = ended else {
+        return Err(format!("the stream ended {ended:?}, not as a failure").into());
+    };
+    assert_eq!(failure.code(), OutcomeCode::Overloaded);
+    let mut depth = 0.0;
+    for _ in 0..MOVES_TO_SAMPLE {
+        until_every_node_sampled_after_moving_by_its_interval(&cluster).await?;
+        depth = queue_depth(&scraped(&cluster).await?);
+    }
+    assert!(depth.abs() < f64::EPSILON, "nothing was queued: {depth}");
     Ok(())
 }
