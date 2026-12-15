@@ -698,11 +698,26 @@ impl BranchRecord {
     }
 }
 
-/// An attempt a dispatch or a redelivery created, with the id of its span.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An attempt a dispatch or a redelivery created, with the id of its span, when its invocation was queued and,
+/// for an attempt that left the queue unclaimed, how it ended.
+#[derive(Debug, Clone, PartialEq)]
 pub struct DispatchedAttempt {
     pub attempt: AttemptNumber,
     pub span_id: SpanId,
+    /// The Backend time of the dispatch or redelivery that queued the invocation. A move to another group's
+    /// queue keeps it.
+    pub queued_at: Ts,
+    /// How the attempt ended when its invocation left the queue with nobody having claimed it: a queue expiry
+    /// that retried or ended the call, or the end of the call itself. `None` while it is queued and for an attempt
+    /// that was claimed, which its [`AttemptRecord`] dates.
+    pub unclaimed_end: Option<UnclaimedEnd>,
+}
+
+/// When an attempt that was never claimed ended, and with what outcome.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnclaimedEnd {
+    pub at: Ts,
+    pub outcome: Outcome,
 }
 
 /// A claimed attempt.

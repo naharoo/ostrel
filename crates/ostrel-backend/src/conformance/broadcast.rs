@@ -734,6 +734,7 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         call: call.clone(),
         responders,
     };
+    let dispatched_at = backend.now().await?;
     let dispatched = backend
         .dispatch(
             &call.call_id,
@@ -755,6 +756,8 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         dispatched: vec![crate::types::DispatchedAttempt {
             attempt: number(1),
             span_id: first_branch_span_id(&group(name)),
+            queued_at: dispatched_at,
+            unclaimed_end: None,
         }],
         branch: branch_of_group(name),
         state: CallState::Queued,

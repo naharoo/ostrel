@@ -1,0 +1,304 @@
+//! What the record says about an attempt that left the queue with nobody having claimed it: when its invocation
+//! was queued and, if it ended, when and with what outcome. An attempt a responder claimed says nothing here: its
+//! own record dates it.
+
+use std::time::Duration;
+
+use ostrel_proto::identifiers::{AttemptNumber, CallId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{Executed, OutcomeCode};
+
+use super::broadcast::broadcast_to;
+use super::move_identity::{Passing, admitted, applied, moved_by_cancel};
+use super::retrying::{
+    by_id, cancel_request, claim_one, dispatch_attempt, number, plain_call, queue_expired,
+    register_responder,
+};
+use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later};
+use super::scenarios::{ok_result, record_of};
+use super::{BackendFactory, ConformanceError, ConformanceFixture, FaultyBackend};
+use crate::Backend;
+use crate::types::{CollectRule, DispatchedAttempt, Next};
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+
+const QUEUE_FOR: Duration = Duration::from_secs(5);
+const RETRY_AFTER: Duration = Duration::from_secs(2);
+
+/// What the record keeps of each attempt dispatched to the branch: its number, when it was queued and how it ended
+/// unclaimed.
+type Dispatched = Vec<(AttemptNumber, Ts, Option<(Ts, OutcomeCode, Executed)>)>;
+
+async fn dispatched_of<B: Backend>(
+    backend: &FaultyBackend<B>,
+    call_id: &CallId,
+    branch: &ostrel_proto::identifiers::Branch,
+) -> Result<Dispatched, ConformanceError> {
+    let record = record_of(backend, call_id).await?;
+    Ok(record
+        .branches
+        .into_iter()
+        .find(|recorded| &recorded.branch == branch)
+        .map_or_default(|recorded| recorded.dispatched)
+        .into_iter()
+        .map(
+            |DispatchedAttempt {
+                 attempt,
+                 queued_at,
+                 unclaimed_end,
+                 ..
+             }| {
+                (
+                    attempt,
+                    queued_at,
+                    unclaimed_end.map(|end| (end.at, end.outcome.code(), end.outcome.executed())),
+                )
+            },
+        )
+        .collect())
+}
+
+pub async fn f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    a_queue_expiry_that_retries_ends_the_attempt_and_the_retry_is_queued_later(factory).await?;
+    a_queue_expiry_that_ends_the_call_ends_the_attempt(factory).await?;
+    a_cancel_of_a_queued_call_ends_its_attempt(factory).await?;
+    a_claimed_attempt_has_no_unclaimed_end(factory).await?;
+    a_cancel_of_a_broadcast_ends_the_queued_attempt_of_each_branch(factory).await
+}
+
+async fn a_queue_expiry_that_retries_ends_the_attempt_and_the_retry_is_queued_later<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = plain_call(backend).await?;
+    backend.admit(call.clone()).await?;
+    register_responder(backend, "responder-session", &call).await?;
+    let queued_at = backend.now().await?;
+    let expires_at = later(queued_at, QUEUE_FOR);
+    applied(
+        backend
+            .dispatch(&call.call_id, dispatch_attempt(1, expires_at))
+            .await?,
+    )?;
+    let branch = ostrel_proto::identifiers::Branch::Unicast;
+    assert_eq!(
+        dispatched_of(backend, &call.call_id, &branch).await?,
+        vec![(number(1), queued_at, None)],
+        "queued and waiting"
+    );
+
+    fixture.clock().set(expires_at)?;
+    let due_at = later(expires_at, RETRY_AFTER);
+    applied(
+        backend
+            .resolve(queue_expired(
+                &super::samples::unicast_attempt(call.call_id, 1),
+                OutcomeCode::NoResponders,
+                Next::RetryAt(due_at),
+            ))
+            .await?,
+    )?;
+    assert_eq!(
+        dispatched_of(backend, &call.call_id, &branch).await?,
+        vec![(
+            number(1),
+            queued_at,
+            Some((expires_at, OutcomeCode::NoResponders, Executed::No))
+        )],
+        "the queue expiry ended the attempt unclaimed and the call backs off"
+    );
+
+    fixture.clock().set(due_at)?;
+    let second_expires_at = later(due_at, QUEUE_FOR);
+    applied(
+        backend
+            .dispatch(&call.call_id, dispatch_attempt(2, second_expires_at))
+            .await?,
+    )?;
+    assert_eq!(
+        dispatched_of(backend, &call.call_id, &branch).await?,
+        vec![
+            (
+                number(1),
+                queued_at,
+                Some((expires_at, OutcomeCode::NoResponders, Executed::No))
+            ),
+            (number(2), due_at, None)
+        ],
+        "the retry is queued when it is dispatched"
+    );
+    Ok(())
+}
+
+async fn a_queue_expiry_that_ends_the_call_ends_the_attempt<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = plain_call(backend).await?;
+    backend.admit(call.clone()).await?;
+    register_responder(backend, "responder-session", &call).await?;
+    let queued_at = backend.now().await?;
+    let expires_at = later(queued_at, QUEUE_FOR);
+    applied(
+        backend
+            .dispatch(&call.call_id, dispatch_attempt(1, expires_at))
+            .await?,
+    )?;
+    fixture.clock().set(expires_at)?;
+    applied(
+        backend
+            .resolve(queue_expired(
+                &super::samples::unicast_attempt(call.call_id, 1),
+                OutcomeCode::NoResponders,
+                Next::Final,
+            ))
+            .await?,
+    )?;
+    assert_eq!(
+        dispatched_of(
+            backend,
+            &call.call_id,
+            &ostrel_proto::identifiers::Branch::Unicast
+        )
+        .await?,
+        vec![(
+            number(1),
+            queued_at,
+            Some((expires_at, OutcomeCode::NoResponders, Executed::No))
+        )]
+    );
+    Ok(())
+}
+
+async fn a_cancel_of_a_queued_call_ends_its_attempt<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = plain_call(backend).await?;
+    backend.admit(call.clone()).await?;
+    register_responder(backend, "responder-session", &call).await?;
+    let queued_at = backend.now().await?;
+    applied(
+        backend
+            .dispatch(
+                &call.call_id,
+                dispatch_attempt(1, later(queued_at, QUEUE_FOR)),
+            )
+            .await?,
+    )?;
+    let cancelled_at = later(queued_at, Duration::from_secs(1));
+    fixture.clock().set(cancelled_at)?;
+    moved_by_cancel(
+        backend
+            .cancel(by_id(call.call_id), cancel_request())
+            .await?,
+    )?;
+    assert_eq!(
+        dispatched_of(
+            backend,
+            &call.call_id,
+            &ostrel_proto::identifiers::Branch::Unicast
+        )
+        .await?,
+        vec![(
+            number(1),
+            queued_at,
+            Some((cancelled_at, OutcomeCode::Cancelled, Executed::No))
+        )]
+    );
+    Ok(())
+}
+
+async fn a_claimed_attempt_has_no_unclaimed_end<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = plain_call(backend).await?;
+    backend.admit(call.clone()).await?;
+    let responder = register_responder(backend, "responder-session", &call).await?;
+    let queued_at = backend.now().await?;
+    applied(
+        backend
+            .dispatch(
+                &call.call_id,
+                dispatch_to(&group(super::scenarios::GROUP), later(queued_at, QUEUE_FOR)),
+            )
+            .await?,
+    )?;
+    let claimed_at = later(queued_at, Duration::from_secs(1));
+    fixture.clock().set(claimed_at)?;
+    claim_one(backend, &responder, "claim", ATTEMPT_LEASE_TTL).await?;
+    let attempt = super::samples::unicast_attempt(call.call_id, 1);
+    let branch = ostrel_proto::identifiers::Branch::Unicast;
+    assert_eq!(
+        dispatched_of(backend, &call.call_id, &branch).await?,
+        vec![(number(1), queued_at, None)],
+        "claimed"
+    );
+    fixture
+        .clock()
+        .set(later(claimed_at, Duration::from_secs(1)))?;
+    backend
+        .complete(&attempt, ok_result("done"), Next::Final)
+        .await?;
+    assert_eq!(
+        dispatched_of(backend, &call.call_id, &branch).await?,
+        vec![(number(1), queued_at, None)],
+        "completed"
+    );
+    Ok(())
+}
+
+async fn a_cancel_of_a_broadcast_ends_the_queued_attempt_of_each_branch<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let mut time = Passing::new();
+    let (call, _whose) = admitted(&fixture, ExchangePattern::StreamRequest, true).await?;
+    for name in ["eu", "us"] {
+        super::move_identity::responder_in(backend, name, name).await?;
+    }
+    time.on(&fixture).await?;
+    let queued_at = backend.now().await?;
+    applied(
+        backend
+            .dispatch(
+                &call.call_id,
+                broadcast_to(&["eu", "us"], Some(CollectRule::All), call.deadline),
+            )
+            .await?,
+    )?;
+    time.on(&fixture).await?;
+    let cancelled_at = backend.now().await?;
+    moved_by_cancel(
+        backend
+            .cancel(by_id(call.call_id), cancel_request())
+            .await?,
+    )?;
+    for name in ["eu", "us"] {
+        assert_eq!(
+            dispatched_of(
+                backend,
+                &call.call_id,
+                &ostrel_proto::identifiers::Branch::Group(group(name))
+            )
+            .await?,
+            vec![(
+                number(1),
+                queued_at,
+                Some((cancelled_at, OutcomeCode::Cancelled, Executed::No))
+            )],
+            "the branch {name}"
+        );
+    }
+    Ok(())
+}

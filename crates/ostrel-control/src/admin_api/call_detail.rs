@@ -238,7 +238,12 @@ impl From<DecidedOutcome> for DecidedBody {
 
 impl From<DispatchedAttempt> for DispatchedBody {
     fn from(dispatched: DispatchedAttempt) -> Self {
-        let DispatchedAttempt { attempt, span_id } = dispatched;
+        let DispatchedAttempt {
+            attempt,
+            span_id,
+            queued_at: _,
+            unclaimed_end: _,
+        } = dispatched;
         Self {
             attempt: attempt.get(),
             span_id: span_id.to_string(),

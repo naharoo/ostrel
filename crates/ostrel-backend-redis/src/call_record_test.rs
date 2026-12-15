@@ -1233,10 +1233,14 @@ fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
             DispatchedAttempt {
                 attempt: AttemptNumber::try_from(1).unwrap(),
                 span_id: "00f067aa0ba902b7".parse().unwrap(),
+                queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+                unclaimed_end: None,
             },
             DispatchedAttempt {
                 attempt: AttemptNumber::try_from(2).unwrap(),
                 span_id: "0000000000000001".parse().unwrap(),
+                queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+                unclaimed_end: None,
             },
         ]
     );

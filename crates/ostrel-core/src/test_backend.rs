@@ -474,8 +474,15 @@ impl StoredAttempt {
 impl StoredCall {
     /// Keeps the span id the dispatch or redelivery of `attempt` carried.
     fn keep_span_id(&mut self, branch: &Branch, attempt: AttemptNumber, span_id: SpanId) {
-        self.dispatched
-            .push((branch.clone(), DispatchedAttempt { attempt, span_id }));
+        self.dispatched.push((
+            branch.clone(),
+            DispatchedAttempt {
+                attempt,
+                span_id,
+                queued_at: Ts::UNIX_EPOCH,
+                unclaimed_end: None,
+            },
+        ));
     }
 
     fn progress_id_of(&self, branch: &Branch) -> Option<(AttemptNumber, ReportId)> {
@@ -507,7 +514,7 @@ impl StoredCall {
         self.dispatched
             .iter()
             .filter(|(kept, _)| kept == branch)
-            .map(|(_, dispatched)| *dispatched)
+            .map(|(_, dispatched)| dispatched.clone())
             .collect()
     }
 

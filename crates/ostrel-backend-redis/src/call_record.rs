@@ -254,7 +254,12 @@ fn dispatched_attempt(mut row: Fields) -> Result<DispatchedAttempt> {
         .parse()
         .map_err(|_malformed| row.unexpected_word("a span id", &text))?;
     row.finish()?;
-    Ok(DispatchedAttempt { attempt, span_id })
+    Ok(DispatchedAttempt {
+        attempt,
+        span_id,
+        queued_at: Ts::UNIX_EPOCH,
+        unclaimed_end: None,
+    })
 }
 
 /// Reads `1` or `0`, naming `what` when it is another number.

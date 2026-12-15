@@ -169,6 +169,8 @@ fn a_call_in_progress_reports_the_attempts_it_has_made_as_the_last_attempt_dispa
         .map(|number| DispatchedAttempt {
             attempt: AttemptNumber::try_from(number).expect("a valid attempt number"),
             span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+            queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+            unclaimed_end: None,
         })
         .to_vec();
     retried.branches[0].current_attempt = AttemptNumber::try_from(4).expect("valid");
@@ -280,6 +282,8 @@ fn a_broadcast_in_progress_reports_the_attempts_of_all_its_branches() {
             .map(|number| DispatchedAttempt {
                 attempt: AttemptNumber::try_from(*number).expect("a valid attempt number"),
                 span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+                unclaimed_end: None,
             })
             .collect()
     };

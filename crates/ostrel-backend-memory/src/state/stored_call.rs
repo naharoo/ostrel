@@ -598,9 +598,12 @@ impl StoredCall {
         expires_at: Ts,
         span_id: SpanId,
     ) -> QueuedInvocation {
-        self.branch
-            .dispatched
-            .push(DispatchedAttempt { attempt, span_id });
+        self.branch.dispatched.push(DispatchedAttempt {
+            attempt,
+            span_id,
+            queued_at: Ts::UNIX_EPOCH,
+            unclaimed_end: None,
+        });
         self.waiting = None;
         self.retry_due = None;
         self.branch.current_attempt = attempt;

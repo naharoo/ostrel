@@ -32,7 +32,7 @@ pub use calls::{
     Claimed, CollectRule, Completion, DecidedOutcome, DedupRecord, DedupRecordState, DedupRef,
     DedupSpec, DispatchSpec, DispatchedAttempt, Invocation, MAX_BACKEND_TIME_MICROS, NewCall, Next,
     NextError, QuotaCheck, ReportedProgress, Resolve, ResolveReason, ResolveTarget, ScheduledRetry,
-    StateFilter, StoppingMark, Target, Transition, check_time_range,
+    StateFilter, StoppingMark, Target, Transition, UnclaimedEnd, check_time_range,
 };
 pub use capabilities::Capabilities;
 pub use contracts::{

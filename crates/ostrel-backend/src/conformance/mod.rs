@@ -64,6 +64,7 @@ mod stale_continuations;
 mod streams;
 mod superseded_branch;
 mod superseding;
+mod unclaimed_attempt_ends;
 mod unclaimed_failures;
 mod waiting;
 
@@ -363,6 +364,7 @@ pub use revision_retention::{
 };
 pub use scheduled_retries::f384_the_record_dates_each_retry_a_branch_scheduled_and_when_it_is_due;
 pub use superseded_branch::f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded;
+pub use unclaimed_attempt_ends::f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed;
 pub use waiting::{
     f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_a_responder_appears,
     f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiting_one,
@@ -709,6 +711,7 @@ macro_rules! run_conformance {
             f383_the_record_says_whether_the_end_of_an_attempt_led_to_a_redelivery,
             f384_the_record_dates_each_retry_a_branch_scheduled_and_when_it_is_due,
             f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded,
+            f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
             f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
             f24_an_expired_dedup_record_is_treated_absent,
