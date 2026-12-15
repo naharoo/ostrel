@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
     AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, CollectRule, DecidedOutcome,
-    DedupRef, DispatchedAttempt, ScheduledRetry, SessionId, StoppingMark,
+    DedupRef, DispatchedAttempt, ScheduledRetry, SessionId, StoppingMark, UnclaimedEnd,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
@@ -246,20 +246,35 @@ fn scheduled_retry(mut row: Fields) -> Result<ScheduledRetry> {
     Ok(retry)
 }
 
-/// Reads `attempt, span id` of an attempt a dispatch or a redelivery created.
+/// Reads `attempt, span id, queued at` and nothing or `ended at, outcome` of an attempt a dispatch or a
+/// redelivery created.
 fn dispatched_attempt(mut row: Fields) -> Result<DispatchedAttempt> {
     let attempt = row.attempt_number()?;
     let text = row.text()?;
     let span_id = text
         .parse()
         .map_err(|_malformed| row.unexpected_word("a span id", &text))?;
+    let queued_at = row.ts()?;
+    let unclaimed_end = unclaimed_end(row.nested()?)?;
     row.finish()?;
     Ok(DispatchedAttempt {
         attempt,
         span_id,
-        queued_at: Ts::UNIX_EPOCH,
-        unclaimed_end: None,
+        queued_at,
+        unclaimed_end,
     })
+}
+
+/// Reads nothing or `ended at, outcome`.
+fn unclaimed_end(mut fields: Fields) -> Result<Option<UnclaimedEnd>> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let at = fields.ts()?;
+    let outcome = read_outcome(fields.nested()?)?
+        .ok_or_else(|| fields.unexpected_word("an outcome", "nothing"))?;
+    fields.finish()?;
+    Ok(Some(UnclaimedEnd { at, outcome }))
 }
 
 /// Reads `1` or `0`, naming `what` when it is another number.

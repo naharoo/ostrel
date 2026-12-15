@@ -108,7 +108,7 @@ async fn a_queue_expiry_that_retries_ends_the_attempt_and_the_retry_is_queued_la
         vec![(
             number(1),
             queued_at,
-            Some((expires_at, OutcomeCode::NoResponders, Executed::No))
+            Some((expires_at, OutcomeCode::NoResponders, Executed::Unspecified))
         )],
         "the queue expiry ended the attempt unclaimed and the call backs off"
     );
@@ -126,7 +126,7 @@ async fn a_queue_expiry_that_retries_ends_the_attempt_and_the_retry_is_queued_la
             (
                 number(1),
                 queued_at,
-                Some((expires_at, OutcomeCode::NoResponders, Executed::No))
+                Some((expires_at, OutcomeCode::NoResponders, Executed::Unspecified))
             ),
             (number(2), due_at, None)
         ],

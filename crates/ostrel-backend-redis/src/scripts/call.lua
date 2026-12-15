@@ -44,7 +44,10 @@ local function branch_row(name)
   for number = 1, current_attempt do
     local span = redis.call('HGET', call, dispatched_field(name, number))
     if span then
-      table.insert(dispatched, {number, span})
+      local queued = tonumber(redis.call('HGET', call, queued_field(name, number))) or tonumber(stored[2])
+      local unclaimed = decoded(redis.call('HGET', call, unclaimed_end_field(name, number)))
+      table.insert(dispatched, {number, span, queued,
+        optional(unclaimed, function(end_of) return {tonumber(end_of.at), outcome_row(end_of.outcome)} end)})
     end
   end
   local scheduled = {}

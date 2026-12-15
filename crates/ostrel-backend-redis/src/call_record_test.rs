@@ -1206,15 +1206,25 @@ fn a_report_that_has_a_time_but_no_text_is_a_report_with_that_time() {
 }
 
 #[test]
-fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
+fn reads_the_span_id_when_queued_and_how_it_ended_unclaimed_of_each_attempt_a_dispatch_created() {
     let Value::Array(mut fields) = branch_row("QUEUED", no_outcome(), Vec::new()) else {
         unreachable!("a branch row is an array")
     };
     fields.pop();
     fields.pop();
     fields.push(Value::Array(vec![
-        Value::Array(vec![Value::Int(1), text("00f067aa0ba902b7")]),
-        Value::Array(vec![Value::Int(2), text("0000000000000001")]),
+        Value::Array(vec![
+            Value::Int(1),
+            text("00f067aa0ba902b7"),
+            Value::Int(1_000),
+            no_outcome(),
+        ]),
+        Value::Array(vec![
+            Value::Int(2),
+            text("0000000000000001"),
+            Value::Int(3_000),
+            Value::Array(vec![Value::Int(4_000), deadline_exceeded(0)]),
+        ]),
     ]));
     fields.push(Value::Array(Vec::new()));
 
@@ -1227,20 +1237,29 @@ fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
     .unwrap()
     .unwrap();
 
+    let ts = |micros: i64| ostrel_proto::identifiers::Ts::try_from(micros).unwrap();
     assert_eq!(
         record.branches[0].dispatched,
         vec![
             DispatchedAttempt {
                 attempt: AttemptNumber::try_from(1).unwrap(),
                 span_id: "00f067aa0ba902b7".parse().unwrap(),
-                queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
+                queued_at: ts(1_000),
                 unclaimed_end: None,
             },
             DispatchedAttempt {
                 attempt: AttemptNumber::try_from(2).unwrap(),
                 span_id: "0000000000000001".parse().unwrap(),
-                queued_at: ostrel_proto::identifiers::Ts::UNIX_EPOCH,
-                unclaimed_end: None,
+                queued_at: ts(3_000),
+                unclaimed_end: Some(ostrel_backend::types::UnclaimedEnd {
+                    at: ts(4_000),
+                    outcome: ostrel_proto::ostrel::gateway::v1::Outcome {
+                        code: ostrel_proto::ostrel::gateway::v1::OutcomeCode::DeadlineExceeded
+                            .into(),
+                        executed: ostrel_proto::ostrel::gateway::v1::Executed::No.into(),
+                        ..Default::default()
+                    },
+                }),
             },
         ]
     );

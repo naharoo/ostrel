@@ -92,6 +92,16 @@ local function dispatched_field(branch, attempt)
   return 'dsp:' .. branch .. ':' .. digits(attempt)
 end
 
+-- The call hash field holding the Backend time an attempt's invocation was queued at.
+local function queued_field(branch, attempt)
+  return 'dsq:' .. branch .. ':' .. digits(attempt)
+end
+
+-- The call hash field holding when and with what outcome an attempt ended with nobody having claimed it, as JSON.
+local function unclaimed_end_field(branch, attempt)
+  return 'dse:' .. branch .. ':' .. digits(attempt)
+end
+
 -- When something living for `ttl` from `now` ends, or nil if that is beyond the times scripts hold exactly.
 local function lease_end(now, ttl)
   local ends = now + ttl
@@ -558,9 +568,13 @@ local function settle_dedup(call, outcome, won, now, result_size)
   return expires_at
 end
 
--- Deletes the invocation the call has queued, if any, with its queue expiry.
-local function dequeue(call)
+-- Deletes the invocation the call has queued, if any, with its queue expiry: its attempt ends at `now` with `ended`
+-- as its outcome, nobody having claimed it.
+local function dequeue(call, ended, now)
   if call.inv then
+    redis.call('HSET', call.key, unclaimed_end_field(call.branch, call.current_attempt),
+      cjson.encode({at = digits(now), outcome = {code = ended.code, executed = ended.executed or 'EXECUTED_UNSPECIFIED',
+        attempts = ended.attempts, details = ended.details}}))
     redis.call('ZREM', keys.queue(call.op, call.group), call.inv)
     redis.call('DEL', keys.inv(call.inv))
     redis.call('ZREM', keys.expiry('Queue'), attempt_id(call.id, call.branch, call.current_attempt))
@@ -604,7 +618,7 @@ local function complete_branch(call, attempts, source, won, now, payload, result
     supersede_live_attempts(call, attempts, now)
   end
   local outcome = call_outcome(call, attempts, source, won)
-  dequeue(call)
+  dequeue(call, won and {code = 'CANCELLED', executed = 'NO'} or outcome, now)
   cancel_retry(call)
   redis.call('HSET', call.key, branch_field(call.branch, 'state'), 'COMPLETED', branch_field(call.branch, 'outcome'),
     cjson.encode(outcome))
@@ -839,7 +853,7 @@ end
 -- Marks every live attempt stopping for `reason`, or gives one already stopping the later reason while it keeps its
 -- start, and tells each attempt's node to cancel it. The call runs on, so its queued invocation and its retry are gone.
 local function stop_live_attempts(call, attempts, reason, now)
-  dequeue(call)
+  dequeue(call, {code = 'CANCELLED', executed = 'NO'}, now)
   cancel_retry(call)
   set_branch_state(call, 'RUNNING')
   for _, attempt in ipairs(attempts) do
@@ -894,7 +908,8 @@ end
 -- the group `*` is the op's unassigned queue, which only the registrations of `allowed_groups` (a JSON list, if
 -- any) may claim from. A session to avoid may not claim it for a second.
 local function enqueue_invocation(call, group, attempt, queue_expires_at, now, avoid, allowed_groups, span)
-  redis.call('HSET', call.key, dispatched_field(call.branch, attempt), span)
+  redis.call('HSET', call.key, dispatched_field(call.branch, attempt), span, queued_field(call.branch, attempt),
+    digits(now))
   redis.call('HDEL', call.key, branch_field(call.branch, 'passed'))
   -- Fixed-width ids sort as they were issued, so invocations enqueued at the same time are taken in order.
   local inv_id = string.format('%016.0f', redis.call('INCR', keys.invs_seq()))

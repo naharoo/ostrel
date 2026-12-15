@@ -32,6 +32,7 @@ fn queued() -> StoredCall {
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
         crate::state::test_support::span(),
+        ts(0),
     );
     stored
 }
@@ -63,6 +64,7 @@ fn running_with(change: impl FnOnce(&mut NewCall)) -> (StoredCall, NodeId) {
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
         crate::state::test_support::span(),
+        ts(0),
     );
     let node_id = NodeId::generate();
     stored.start(claimed(node_id));
@@ -2085,6 +2087,7 @@ fn retried_and_running() -> (StoredCall, NodeId, NodeId) {
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
         crate::state::test_support::span(),
+        ts(0),
     );
     stored.start(AttemptRecord {
         redelivered: false,
@@ -2372,6 +2375,7 @@ fn the_attempts_a_call_made_are_the_last_attempt_dispatched() {
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
         crate::state::test_support::span(),
+        ts(0),
     );
     assert_eq!(attempts_of(&mut stored), 3);
 }

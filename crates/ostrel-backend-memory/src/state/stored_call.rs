@@ -4,7 +4,7 @@ use ostrel_backend::types::{
     CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef,
     DispatchedAttempt, ForwardedToken, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect,
     ReportId, ReportedProgress, ScheduledRetry, SessionId, SpanId, StoppingMark, StoredResult,
-    is_sampled,
+    UnclaimedEnd, is_sampled,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -597,11 +597,12 @@ impl StoredCall {
         group: QueueGroup,
         expires_at: Ts,
         span_id: SpanId,
+        now: Ts,
     ) -> QueuedInvocation {
         self.branch.dispatched.push(DispatchedAttempt {
             attempt,
             span_id,
-            queued_at: Ts::UNIX_EPOCH,
+            queued_at: now,
             unclaimed_end: None,
         });
         self.waiting = None;
@@ -713,7 +714,7 @@ impl StoredCall {
         match next {
             Next::RetryAt(at) => {
                 let mut effects = CallEffects {
-                    dequeued: self.take_queued(),
+                    dequeued: self.end_queued(source, now),
                     ..CallEffects::default()
                 };
                 self.back_off(*at, source.clone(), now, &mut effects);
@@ -754,6 +755,25 @@ impl StoredCall {
     /// Whether the call is of an exchange pattern that streams.
     pub(crate) fn is_streaming(&self) -> bool {
         self.snapshot.exchange_pattern != ExchangePattern::RequestResponse
+    }
+
+    /// The invocation the call has queued, which is no longer wanted because its attempt ended with `outcome` at
+    /// `now`, nobody having claimed it.
+    fn end_queued(&mut self, outcome: &Outcome, now: Ts) -> Option<QueuedInvocation> {
+        let queued = self.take_queued()?;
+        let current = self.branch.current_attempt;
+        if let Some(dispatched) = self
+            .branch
+            .dispatched
+            .iter_mut()
+            .find(|dispatched| dispatched.attempt == current)
+        {
+            dispatched.unclaimed_end = Some(UnclaimedEnd {
+                at: now,
+                outcome: outcome.clone(),
+            });
+        }
+        Some(queued)
     }
 
     /// The invocation the call has queued, which is no longer wanted.
@@ -802,7 +822,13 @@ impl StoredCall {
             group: group.clone(),
         };
         self.branch.redeliveries += 1;
-        let invocation = self.queue(attempt, QueueGroup::Group(group), queue_expires_at, span_id);
+        let invocation = self.queue(
+            attempt,
+            QueueGroup::Group(group),
+            queue_expires_at,
+            span_id,
+            now,
+        );
         effects.enqueue = Some(Enqueue {
             invocation,
             expires_at: queue_expires_at,
@@ -904,10 +930,17 @@ impl StoredCall {
         if won {
             self.supersede_live_attempts(now, effects);
         }
-        effects.dequeued = self.take_queued().or(effects.dequeued.take());
         effects.cancel_retry |= self.retry_due.take().is_some();
         self.waiting = None;
         let outcome = self.call_outcome(source, won);
+        let queued_end = if won {
+            for_attempt(&of_code(OutcomeCode::Cancelled), Executed::No)
+        } else {
+            outcome.clone()
+        };
+        effects.dequeued = self
+            .end_queued(&queued_end, now)
+            .or(effects.dequeued.take());
         self.branch.state = CallState::Completed;
         self.branch.pending_outcome = None;
         self.branch.outcome = Some(outcome.clone());
@@ -1318,7 +1351,10 @@ impl StoredCall {
     fn stop_live_attempts(&mut self, reason: &str, now: Ts) -> CallEffects {
         let mut effects = CallEffects {
             changed: Some(CallState::Running),
-            dequeued: self.take_queued(),
+            dequeued: self.end_queued(
+                &for_attempt(&of_code(OutcomeCode::Cancelled), Executed::No),
+                now,
+            ),
             cancel_retry: self.retry_due.take().is_some(),
             ..CallEffects::default()
         };

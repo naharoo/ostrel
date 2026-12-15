@@ -28,7 +28,7 @@ fn admitted(calls: &mut CallsState, deadline: Ts) -> NewCall {
 fn queued(calls: &mut CallsState, deadline: Ts) -> NewCall {
     let call = admitted(calls, deadline);
     calls
-        .queue(&call.call_id, &dispatch_to("default", deadline))
+        .queue(&call.call_id, &dispatch_to("default", deadline), ts(0))
         .unwrap();
     call
 }
@@ -202,7 +202,7 @@ fn queueing_an_admitted_call_makes_it_and_its_branch_queued_at_the_dispatched_at
         ..dispatch_to("default", ts(300))
     };
 
-    let queued = calls.queue(&call.call_id, &spec).unwrap();
+    let queued = calls.queue(&call.call_id, &spec, ts(0)).unwrap();
 
     assert_eq!(
         queued,
@@ -230,11 +230,11 @@ fn only_an_admitted_call_is_queued() {
     let call = queued(&mut calls, ts(500));
 
     assert_eq!(
-        calls.queue(&call.call_id, &dispatch_to("default", ts(300))),
+        calls.queue(&call.call_id, &dispatch_to("default", ts(300)), ts(0)),
         Ok(None)
     );
     assert_eq!(
-        calls.queue(&CallId::generate(), &dispatch_to("default", ts(300))),
+        calls.queue(&CallId::generate(), &dispatch_to("default", ts(300)), ts(0)),
         Ok(None)
     );
 }
@@ -285,7 +285,7 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
     ];
 
     for (spec, expected, message) in rejected {
-        let error = calls.queue(&call_id, &spec).unwrap_err();
+        let error = calls.queue(&call_id, &spec, ts(0)).unwrap_err();
 
         assert_eq!(error, expected);
         assert_eq!(error.to_string(), message);
@@ -312,7 +312,7 @@ fn a_dispatch_to_the_unassigned_queue_queues_the_call_there() {
     };
 
     assert_eq!(
-        calls.queue(&call.call_id, &spec),
+        calls.queue(&call.call_id, &spec, ts(0)),
         Ok(Some(vec![QueuedInvocation {
             op: create(),
             group: QueueGroup::Unassigned,
@@ -333,7 +333,7 @@ fn a_queue_expiry_beyond_the_time_range_is_invalid_and_leaves_the_call_admitted(
     let beyond = ts(MAX_BACKEND_TIME_MICROS + 1);
     let spec = dispatch_to("default", beyond);
 
-    let error = calls.queue(&call_id, &spec).unwrap_err();
+    let error = calls.queue(&call_id, &spec, ts(0)).unwrap_err();
 
     assert_eq!(
         error,
@@ -352,7 +352,7 @@ fn a_queue_expiry_beyond_the_time_range_is_invalid_and_leaves_the_call_admitted(
     ));
     let unknown = CallId::generate();
     assert_eq!(
-        calls.queue(&unknown, &spec),
+        calls.queue(&unknown, &spec, ts(0)),
         Err(QueueCallError::QueueExpiryBeyondRange {
             call_id: unknown,
             queue_expires_at: beyond
@@ -376,7 +376,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
     }
     calls.admit(call.clone(), ts(0)).unwrap();
     calls
-        .queue(&call.call_id, &dispatch_to("default", ts(300)))
+        .queue(&call.call_id, &dispatch_to("default", ts(300)), ts(0))
         .unwrap();
     let running = assigned(1, ts(40), crate::state::test_support::span());
 
@@ -430,7 +430,7 @@ fn a_call_without_a_trace_is_delivered_with_an_empty_trace_context() {
     call.record.trace = None;
     calls.admit(call.clone(), ts(0)).unwrap();
     calls
-        .queue(&call.call_id, &dispatch_to("default", ts(300)))
+        .queue(&call.call_id, &dispatch_to("default", ts(300)), ts(0))
         .unwrap();
 
     let started = calls

@@ -164,7 +164,7 @@ if kind == 'queue_expired' then
     return {'stale'}
   end
   if upon.kind == 'retry' then
-    dequeue(call)
+    dequeue(call, source, now)
     back_off(call, upon.at, source, now)
     return {'applied', moved()}
   end

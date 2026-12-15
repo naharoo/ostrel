@@ -293,6 +293,7 @@ impl StoredBroadcast {
         rule: CollectRule,
         attempt: AttemptNumber,
         queue_expires_at: Ts,
+        now: Ts,
     ) -> Vec<QueuedInvocation> {
         let Phase::Head(head) = &self.phase else {
             return Vec::new();
@@ -322,6 +323,7 @@ impl StoredBroadcast {
                     QueueGroup::Group(group.clone()),
                     queue_expires_at,
                     target.span_id,
+                    now,
                 ));
                 branch
             })
@@ -354,6 +356,7 @@ impl StoredBroadcast {
         group: GroupName,
         queue_expires_at: Ts,
         span_id: SpanId,
+        now: Ts,
     ) -> Option<QueuedInvocation> {
         let Phase::Dispatched(dispatched) = &mut self.phase else {
             return None;
@@ -366,7 +369,13 @@ impl StoredBroadcast {
             .iter_mut()
             .find(|stored| stored.branch() == branch)
             .filter(|stored| stored.accepts_dispatch_of(attempt))?;
-        Some(stored.queue(attempt, QueueGroup::Group(group), queue_expires_at, span_id))
+        Some(stored.queue(
+            attempt,
+            QueueGroup::Group(group),
+            queue_expires_at,
+            span_id,
+            now,
+        ))
     }
 
     pub(crate) fn wait(&mut self, until: Ts, due: Ts) -> Waited {

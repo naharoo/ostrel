@@ -28,7 +28,13 @@ fn broadcast() -> StoredBroadcast {
 fn dispatched(rule: CollectRule, names: &[&str]) -> StoredBroadcast {
     let mut stored = broadcast();
     let groups = targets(names);
-    let invocations = stored.dispatch(&groups, rule, AttemptNumber::FIRST, ts(QUEUE_EXPIRES_AT));
+    let invocations = stored.dispatch(
+        &groups,
+        rule,
+        AttemptNumber::FIRST,
+        ts(QUEUE_EXPIRES_AT),
+        ts(0),
+    );
     assert_eq!(invocations.len(), names.len());
     stored
 }
@@ -135,7 +141,8 @@ fn a_dispatch_makes_one_queued_branch_per_group_and_is_made_once() {
             &targets(&["ap"]),
             CollectRule::All,
             AttemptNumber::FIRST,
-            ts(QUEUE_EXPIRES_AT)
+            ts(QUEUE_EXPIRES_AT),
+            ts(0)
         ),
         Vec::new()
     );

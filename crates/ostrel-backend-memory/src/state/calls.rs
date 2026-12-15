@@ -356,6 +356,7 @@ impl CallsState {
         &mut self,
         call_id: &CallId,
         spec: &DispatchSpec,
+        now: Ts,
     ) -> Result<Option<Vec<QueuedInvocation>>, QueueCallError> {
         let Some(stored) = self.calls.get_mut(call_id) else {
             check_expiry(*call_id, spec)?;
@@ -363,12 +364,16 @@ impl CallsState {
         };
         let plan = plan(stored, *call_id, spec)?;
         Ok(match (stored, plan) {
-            (Stored::Unicast(stored), Plan::One { group, span_id }) => stored
-                .accepts_dispatch_of(spec.attempt)
-                .then(|| vec![stored.queue(spec.attempt, group, spec.queue_expires_at, span_id)]),
-            (Stored::Broadcast(stored), Plan::Every { branches, rule }) => stored
-                .accepts_dispatch_of(spec.attempt)
-                .then(|| stored.dispatch(&branches, rule, spec.attempt, spec.queue_expires_at)),
+            (Stored::Unicast(stored), Plan::One { group, span_id }) => {
+                stored.accepts_dispatch_of(spec.attempt).then(|| {
+                    vec![stored.queue(spec.attempt, group, spec.queue_expires_at, span_id, now)]
+                })
+            }
+            (Stored::Broadcast(stored), Plan::Every { branches, rule }) => {
+                stored.accepts_dispatch_of(spec.attempt).then(|| {
+                    stored.dispatch(&branches, rule, spec.attempt, spec.queue_expires_at, now)
+                })
+            }
             (
                 Stored::Broadcast(stored),
                 Plan::Branch {
@@ -377,7 +382,14 @@ impl CallsState {
                     span_id,
                 },
             ) => stored
-                .dispatch_branch(&branch, spec.attempt, group, spec.queue_expires_at, span_id)
+                .dispatch_branch(
+                    &branch,
+                    spec.attempt,
+                    group,
+                    spec.queue_expires_at,
+                    span_id,
+                    now,
+                )
                 .map(|invocation| vec![invocation]),
             (Stored::Unicast(_), Plan::Every { .. } | Plan::Branch { .. })
             | (Stored::Broadcast(_), Plan::One { .. }) => None,
