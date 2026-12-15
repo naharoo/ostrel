@@ -1,6 +1,6 @@
 # 0478. The drain waits for span reads for half its slice and exports with the rest
 
-- Status: Accepted. Amends [0463](0463-a-drain-ends-the-control-ports-writes-then-the-span-reads-then-flushes-while-the-lease-is-given-up-and-the-audit-log-is-finished-last.md)
+- Status: Accepted. Amends [0463](0463-a-drain-ends-the-control-ports-writes-then-the-span-reads-then-flushes-while-the-lease-is-given-up-and-the-audit-log-is-finished-last.md). Amended by [0490](0490-a-description-the-drain-gave-up-on-is-counted-lost-once-and-exports-nothing-when-its-read-finishes.md)
 - Date: 2026-12-15
 
 ## Context

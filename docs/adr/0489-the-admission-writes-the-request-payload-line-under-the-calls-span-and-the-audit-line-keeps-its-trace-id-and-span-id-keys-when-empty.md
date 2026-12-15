@@ -8,7 +8,7 @@
 [0474](0474-a-line-of-a-call-carries-the-span-it-belongs-to-decided-in-one-place.md) says "the admission logs no line
 with the call context" and that both fields are absent from a line where there is no trace. Neither is quite so:
 
-- Since [0475](0475-payloads-are-logged-as-json-once-only-for-an-op-that-opts-in-and-only-at-debug.md) the admission
+- Since [0475](0475-a-payload-is-logged-once-where-it-is-known-only-for-an-op-that-opts-in-and-only-at-debug.md) the admission
   writes the request payload line of an op that opts in, under the call's context and the call's span.
 - The audit line is not a call line. It carries `trace_id` and `span_id` as the audit record does, empty where the
   action had no trace, and the Admin API's tests and the record shape of the audit log rely on both keys being there.
