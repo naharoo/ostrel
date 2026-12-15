@@ -1,6 +1,6 @@
 # 0449. The OTLP exporter is built in the binary, and its HTTP transport rides the workspace reqwest
 
-- Status: Accepted
+- Status: Accepted. Amended by [0462](0462-the-config-is-the-only-source-of-what-an-otlp-export-sends-and-an-export-follows-no-redirect.md)
 - Date: 2026-12-15
 
 ## Context

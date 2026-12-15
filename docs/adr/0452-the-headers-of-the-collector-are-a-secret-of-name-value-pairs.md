@@ -1,6 +1,6 @@
 # 0452. The headers of the collector are a secret of name=value pairs
 
-- Status: Accepted
+- Status: Accepted. Amended by [0462](0462-the-config-is-the-only-source-of-what-an-otlp-export-sends-and-an-export-follows-no-redirect.md)
 - Date: 2026-12-15
 
 ## Context
