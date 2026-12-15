@@ -1,6 +1,6 @@
 # 0442. An audit record about a call carries the call's trace id, read after the cancel took effect
 
-- Status: Accepted
+- Status: Accepted. Amended by [0457](0457-an-audit-record-of-a-cancel-takes-its-trace-from-the-record-the-cancel-read-and-an-audit-log-reads-it-late-where-none-was-read.md)
 - Date: 2026-12-15
 
 ## Context

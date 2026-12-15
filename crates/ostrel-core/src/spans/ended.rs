@@ -11,11 +11,11 @@ use ostrel_backend::types::{AttemptMove, AttemptPhase, CallRecord, CallState, Ma
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 
+use super::pending::{InFlight, PendingEnds};
 use super::{
     FinishedSpan, SpanAttribute, SpanDetail, SpanEvent, SpanEventKind, SpanKind, SpanSink,
     TraceIdentity, fixed_attributes, span_name, status_of,
 };
-use super::pending::{InFlight, PendingEnds};
 use crate::call_log::cut_text;
 use crate::node_clock::BackendTimeOutOfRange;
 use crate::trace_context::TraceParent;

@@ -2050,7 +2050,8 @@ async fn every_cancel_a_party_makes_is_audited_in_the_trace_of_the_call() {
 }
 
 #[tokio::test]
-async fn a_party_that_read_the_call_to_cancel_it_reads_it_no_more_for_the_trace_of_the_audit_record() {
+async fn a_party_that_read_the_call_to_cancel_it_reads_it_no_more_for_the_trace_of_the_audit_record()
+ {
     let (cel, defaults) = (cel_compiler(), authz_defaults());
     let fixture = CallFixture::running(CallSettings::default()).await;
     let audit = Audited::new();
@@ -2114,13 +2115,15 @@ async fn the_cancel_of_the_maker_of_a_call_answers_while_the_read_of_its_trace_i
 
     let answered = tokio::time::timeout(
         Duration::from_secs(20),
-        audit.cancelling(&fixture, &cel, &defaults).cancel_from_stream(
-            &calling_client(),
-            fixture.call_id,
-            &reason(),
-            CallRole::MadeTheCall,
-            ListenerKind::Grpc,
-        ),
+        audit
+            .cancelling(&fixture, &cel, &defaults)
+            .cancel_from_stream(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                CallRole::MadeTheCall,
+                ListenerKind::Grpc,
+            ),
     )
     .await
     .expect("the answer does not wait for the read of the trace")
@@ -2133,7 +2136,11 @@ async fn the_cancel_of_the_maker_of_a_call_answers_while_the_read_of_its_trace_i
     tokio::time::timeout(Duration::from_secs(20), read.entered())
         .await
         .expect("the read of the trace is made");
-    assert_eq!(audit.backend.appended_audit(), Vec::new(), "not recorded yet");
+    assert_eq!(
+        audit.backend.appended_audit(),
+        Vec::new(),
+        "not recorded yet"
+    );
     read.release();
     assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
 }

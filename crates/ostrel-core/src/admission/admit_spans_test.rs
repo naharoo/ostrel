@@ -250,7 +250,10 @@ async fn an_attached_duplicate_has_its_own_admit_span_linked_to_the_span_of_the_
         .into_iter()
         .filter(|call| matches!(call, FakeCall::Call { call_id } if *call_id == first.call_id))
         .count();
-    assert_eq!(reads, 1, "the joined call's record is read once for the admission");
+    assert_eq!(
+        reads, 1,
+        "the joined call's record is read once for the admission"
+    );
     let attached = spans.taken().remove(0);
     assert_ne!(attached.span_id, original.span_id, "its own span");
     assert_eq!(

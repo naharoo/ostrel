@@ -198,7 +198,8 @@ async fn record_with(traceparent: Option<&str>) -> ostrel_backend::types::CallRe
 }
 
 #[tokio::test]
-async fn the_trace_of_a_call_is_the_one_its_record_keeps_and_none_where_the_caller_sent_no_usable_one() {
+async fn the_trace_of_a_call_is_the_one_its_record_keeps_and_none_where_the_caller_sent_no_usable_one()
+ {
     let usable = record_with(Some(
         "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
     ))

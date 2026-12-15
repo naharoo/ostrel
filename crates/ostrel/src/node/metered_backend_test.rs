@@ -11,9 +11,7 @@ use ostrel_backend::types::{
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::metrics::BuildInfo;
-use ostrel_core::spans::{
-    EndedSpans, FinishedSpan, PendingEnds, SpanDetail, SpanKind, SpanSink,
-};
+use ostrel_core::spans::{EndedSpans, FinishedSpan, PendingEnds, SpanDetail, SpanKind, SpanSink};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, GroupName, RegId};
 use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
@@ -1235,7 +1233,8 @@ async fn reached(hold: &ostrel_backend::conformance::Hold, calls: usize) {
 }
 
 #[tokio::test]
-async fn a_read_of_the_record_held_after_the_answer_does_not_lengthen_the_call_the_metric_and_the_span_date() {
+async fn a_read_of_the_record_held_after_the_answer_does_not_lengthen_the_call_the_metric_and_the_span_date()
+ {
     let world = world().await;
     let attempt = running(&world).await;
     world.advance(Duration::from_secs(3));
@@ -1338,7 +1337,8 @@ async fn the_read_that_describes_an_end_is_counted_among_the_backend_requests_li
 }
 
 #[tokio::test]
-async fn an_end_that_finds_the_limit_of_descriptions_reached_is_not_described_and_is_counted_lost() {
+async fn an_end_that_finds_the_limit_of_descriptions_reached_is_not_described_and_is_counted_lost()
+{
     let world = world_with_room_for(1).await;
     let attempt = running(&world).await;
     let hold = world.faulty.faults().hold_record_reads();

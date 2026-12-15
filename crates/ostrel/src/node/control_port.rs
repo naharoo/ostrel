@@ -25,11 +25,11 @@ use ostrel_core::contract_listing::{
     list_revisions,
 };
 use ostrel_core::key_paging::page_by_key;
-use ostrel_core::trace_context::read_trace_id;
 use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
 use ostrel_core::operator_cancel::OperatorCancels;
 use ostrel_core::registration_removal::RegistrationRemovals;
+use ostrel_core::trace_context::read_trace_id;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, DeleteError, delete_contract};

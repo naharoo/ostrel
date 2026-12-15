@@ -481,7 +481,8 @@ async fn the_audit_gate_counts_only_audit_appends() {
 }
 
 #[tokio::test]
-async fn a_record_read_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass() {
+async fn a_record_read_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass()
+ {
     let backend = Arc::new(faulty());
     let hold = backend.faults().hold_record_reads();
     let reading = tokio::spawn({

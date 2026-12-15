@@ -2,10 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_backend::{Backend as _, Clock as _};
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptResult, CallMove, CallState, LedTo, Made, Moved, Next, SpanId,
 };
+use ostrel_backend::{Backend as _, Clock as _};
 use ostrel_proto::ostrel::gateway::v1::{
     ExchangePattern, Executed, Outcome, OutcomeCode, TraceContext,
 };

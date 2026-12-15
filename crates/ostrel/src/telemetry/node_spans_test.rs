@@ -2,12 +2,12 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
+use ostrel_backend::types::{CallMove, CallState, LedTo, Made, Moved};
 use ostrel_config::{ObservabilityConfig, OtlpConfig, OtlpProtocol, SecretRef, SecretSource};
 use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanDetail, SpanKind, SpanStatus};
-use ostrel_backend::types::{CallMove, CallState, LedTo, Made, Moved};
 use ostrel_core::trace_context::TraceId;
-use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome};
 use ostrel_proto::identifiers::{NodeId, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome};
 use ostrel_testkit::collector::Collector;
 use tokio::time::Instant;
 
@@ -226,7 +226,9 @@ async fn a_flush_waits_for_the_ends_still_being_described_before_it_exports() {
         &secrets_of(&none, &no_file),
     )
     .expect("the node starts");
-    let ended = spans.ended(SpanDetail::default()).expect("the node exports");
+    let ended = spans
+        .ended(SpanDetail::default())
+        .expect("the node exports");
     let describing = ended.start(&call_ended()).expect("there is room");
     let started = Instant::now();
 
@@ -256,7 +258,9 @@ async fn a_flush_gives_up_on_a_description_that_does_not_finish_within_its_slice
         &secrets_of(&none, &no_file),
     )
     .expect("the node starts");
-    let ended = spans.ended(SpanDetail::default()).expect("the node exports");
+    let ended = spans
+        .ended(SpanDetail::default())
+        .expect("the node exports");
     let _describing = ended.start(&call_ended()).expect("there is room");
     let started = Instant::now();
 

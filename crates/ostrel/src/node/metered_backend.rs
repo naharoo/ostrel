@@ -70,7 +70,12 @@ impl MeteredBackend {
 
     /// Describes the spans of the end `moved` made, in a unit of its own that the answer does not wait for: it
     /// reads the record of the call, as a Backend request like the others, and hands the spans to the sink.
-    fn describe_ends_of(&self, moved: &Moved, call_id: &CallId, answered_at: Result<Ts, BackendTimeOutOfRange>) {
+    fn describe_ends_of(
+        &self,
+        moved: &Moved,
+        call_id: &CallId,
+        answered_at: Result<Ts, BackendTimeOutOfRange>,
+    ) {
         let Some(spans) = &self.spans else {
             return;
         };
