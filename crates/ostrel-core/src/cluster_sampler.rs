@@ -142,6 +142,11 @@ impl<'a> ClusterSampler<'a> {
         }
     }
 
+    /// Hides what is shown when its deadline passes, whenever that is; never completes.
+    pub async fn keep_the_deadline(&self) -> std::convert::Infallible {
+        std::future::pending().await
+    }
+
     /// Samples at once and then every `SAMPLE_INTERVAL` until `stop` resolves, then gives the lease up.
     pub async fn run_until(&self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);

@@ -1040,6 +1040,7 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
             order_id: "forever".to_owned(),
         })
         .await?;
+    a_backend_error_counted(&cluster).await?;
     // The queued stream is dispatched after its caller was told it is accepted, so the first sample after the
     // change may not see it: the clock is moved by the sampler's interval until a sample does.
     let scrapes = until("the queue depth sampled", GRACE * 3, || async {
@@ -1054,14 +1055,57 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
         (!missing).then_some(scrapes)
     })
     .await?;
-    // Last, because a node whose Redis went quiet is not one the scenario can wait on again.
-    a_backend_error_counted(&cluster).await?;
     let mut scrapes = scrapes;
     scrapes.push(cluster.node(0).metrics().await?);
     assert_eq!(
         crate::spec_metrics::what_the_scrapes_get_wrong(&scrapes),
         Vec::<String>::new()
     );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sampler_of_a_node_whose_relay_was_held_and_released_keeps_taking_turns() -> Test {
+    let mut options = retrying(3, retry_policy());
+    options.extra.redis_relay = true;
+    options.extra.redis_command_timeout = Some(GRACE);
+    let cluster =
+        crate::http_support::cluster_of_forms_on(&crate::http_support::Web::of_clients(), options)
+            .await?;
+    let mut responder = cluster.responder(0, WAREHOUSE, 8)?;
+    responder.until_ready(GRACE).await?;
+    until_every_node_sampled_after_moving_by_its_interval(&cluster).await?;
+    let mut report = Vec::new();
+    let label = ostrel_core::armed_waits::CLUSTER_SAMPLER_LABEL;
+    for held in 0..3 {
+        let relay = cluster.node(held).redis_relay().ok_or("no relay")?;
+        let mut asleep = Vec::new();
+        for node in 0..3 {
+            asleep.push(cluster.until_asleep(node, label).await?);
+        }
+        relay.hold().await;
+        cluster.advance_clock(Duration::from_secs(5)).await?;
+        until("a node counting the Backend error", GRACE * 3, || async {
+            let text = cluster.node(held).metrics().await.ok()?;
+            text.contains("ostrel_backend_errors_total{").then_some(())
+        })
+        .await?;
+        relay.release();
+        for node in 0..3 {
+            let started = std::time::Instant::now();
+            let result = cluster.until_asleep_after(node, label, asleep[node]).await;
+            report.push(format!("held {held} node {node}: {result:?} after {:?}", started.elapsed()));
+        }
+        for turn in 0..3 {
+            let started = std::time::Instant::now();
+            let result = until_every_node_sampled_after_moving_by_its_interval(&cluster).await;
+            report.push(format!("held {held} turn {turn}: {result:?} after {:?}", started.elapsed()));
+            if result.is_err() {
+                break;
+            }
+        }
+    }
+    assert_eq!(report, Vec::<String>::new(), "EXPERIMENT");
     Ok(())
 }
 

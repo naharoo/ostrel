@@ -425,3 +425,169 @@ async fn a_holder_whose_turn_ends_before_the_deadline_shows_the_new_reading_with
 
     assert_eq!(holder.exposed(), shown_by_a_holder());
 }
+
+async fn until_sleepers(clock: &ManualClock, wanted: usize, who: &str) {
+    for _ in 0..10_000 {
+        if clock.sleepers() == wanted {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("{who}: {wanted} waits on the clock never held");
+}
+
+async fn until_shown(node: &Node) {
+    for _ in 0..10_000 {
+        if !node.exposed().is_empty() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("the node never showed its reading");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reading_a_slow_turn_showed_is_hidden_at_the_deadline_of_its_ask_while_the_loop_waits() {
+    let (backend, _backend_clock) = fake();
+    let holder = Node::new();
+    let sampler = holder.sampler(&backend);
+    let gate = backend.hold_next_acquire_sampler();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        gate.entered().await;
+        local_time_passes(&holder, Duration::from_secs(7));
+        gate.release();
+        until_shown(&holder).await;
+        until_sleepers(
+            &holder.local,
+            2,
+            "the loop waiting for its next turn and the deadline of what is shown",
+        )
+        .await;
+        local_time_passes(&holder, Duration::from_secs(3).saturating_sub(A_MICROSECOND));
+        assert_eq!(
+            holder.exposed(),
+            shown_by_a_holder(),
+            "a microsecond before the deadline of the ask"
+        );
+        local_time_passes(&holder, A_MICROSECOND);
+        until_hidden(&holder).await;
+        stop.notify_one();
+    };
+
+    tokio::join!(sampler.run_until(stop.notified()), scenario);
+
+    assert_eq!(holder.exposed(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reading_shown_before_the_loop_starts_is_hidden_at_its_deadline_by_the_deadline_alone() {
+    let (backend, _backend_clock) = fake();
+    let holder = Node::new();
+    let sampler = holder.sampler(&backend);
+    sampler.sample().await;
+    assert_eq!(holder.exposed(), shown_by_a_holder());
+    let scenario = async {
+        until_sleepers(&holder.local, 1, "the deadline of what is shown").await;
+        local_time_passes(&holder, SHOWN_FOR.saturating_sub(A_MICROSECOND));
+        assert_eq!(holder.exposed(), shown_by_a_holder());
+        local_time_passes(&holder, A_MICROSECOND);
+        until_hidden(&holder).await;
+    };
+
+    tokio::select! {
+        never = sampler.keep_the_deadline() => match never {},
+        () = scenario => {}
+    }
+
+    assert_eq!(holder.exposed(), Vec::<String>::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_whose_ask_never_answers_is_dropped_at_the_deadline_of_its_ask_and_the_loop_takes_the_next_turn()
+ {
+    let (backend, _backend_clock) = fake();
+    let holder = Node::new();
+    let sampler = holder.sampler(&backend);
+    let gate = backend.hold_next_acquire_sampler();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        gate.entered().await;
+        until_sleepers(&holder.local, 1, "the bound of the turn").await;
+        local_time_passes(&holder, SHOWN_FOR);
+        until_sleepers(&holder.local, 1, "the loop waiting for its next turn").await;
+        backend.take_calls();
+        local_time_passes(&holder, SAMPLE_INTERVAL);
+        until_shown(&holder).await;
+        assert_eq!(
+            backend.take_calls(),
+            vec![
+                FakeCall::AcquireSampler {
+                    node: holder.id,
+                    ttl: SAMPLER_LEASE_TTL
+                },
+                FakeCall::ClusterCounts,
+            ]
+        );
+        stop.notify_one();
+    };
+
+    tokio::join!(sampler.run_until(stop.notified()), scenario);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_whose_read_never_answers_is_dropped_at_the_deadline_of_its_ask_and_the_loop_takes_the_next_turn()
+ {
+    let (backend, _backend_clock) = fake();
+    let holder = Node::new();
+    let sampler = holder.sampler(&backend);
+    let gate = backend.hold_next_cluster_counts();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        gate.entered().await;
+        until_sleepers(&holder.local, 1, "the bound of the turn").await;
+        local_time_passes(&holder, SHOWN_FOR);
+        until_sleepers(&holder.local, 1, "the loop waiting for its next turn").await;
+        backend.take_calls();
+        local_time_passes(&holder, SAMPLE_INTERVAL);
+        until_shown(&holder).await;
+        assert_eq!(
+            backend.take_calls(),
+            vec![
+                FakeCall::AcquireSampler {
+                    node: holder.id,
+                    ttl: SAMPLER_LEASE_TTL
+                },
+                FakeCall::ClusterCounts,
+            ]
+        );
+        stop.notify_one();
+    };
+
+    tokio::join!(sampler.run_until(stop.notified()), scenario);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_asked_to_stop_while_its_turn_hangs_gives_the_lease_up_and_stops() {
+    let (backend, _backend_clock) = fake();
+    let holder = Node::new();
+    let sampler = holder.sampler(&backend);
+    let gate = backend.hold_next_acquire_sampler();
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        gate.entered().await;
+        backend.take_calls();
+        stop.notify_one();
+    };
+
+    let ended = tokio::time::timeout(Duration::from_secs(600), async {
+        tokio::join!(sampler.run_until(stop.notified()), scenario);
+    })
+    .await;
+
+    assert_eq!(ended, Ok(()));
+    assert_eq!(
+        backend.take_calls(),
+        vec![FakeCall::ReleaseSampler { node: holder.id }]
+    );
+}
