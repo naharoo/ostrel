@@ -47,7 +47,7 @@ local function branch_row(name)
       local queued = tonumber(redis.call('HGET', call, queued_field(name, number))) or tonumber(stored[2])
       local unclaimed = decoded(redis.call('HGET', call, unclaimed_end_field(name, number)))
       table.insert(dispatched, {number, span, queued,
-        optional(unclaimed, function(end_of) return {tonumber(end_of.at), outcome_row(end_of.outcome)} end)})
+        optional(unclaimed, function(end_of) return {tonumber(end_of.at), outcome_row(end_of.outcome), end_of.group or ''} end)})
     end
   end
   local scheduled = {}

@@ -573,7 +573,8 @@ end
 local function dequeue(call, ended, now)
   if call.inv then
     redis.call('HSET', call.key, unclaimed_end_field(call.branch, call.current_attempt),
-      cjson.encode({at = digits(now), outcome = {code = ended.code, executed = ended.executed or 'EXECUTED_UNSPECIFIED',
+      cjson.encode({at = digits(now), group = call.group ~= '*' and call.group or nil,
+        outcome = {code = ended.code, executed = ended.executed or 'EXECUTED_UNSPECIFIED',
         attempts = ended.attempts, details = ended.details}}))
     redis.call('ZREM', keys.queue(call.op, call.group), call.inv)
     redis.call('DEL', keys.inv(call.inv))

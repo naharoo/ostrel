@@ -273,11 +273,21 @@ fn unclaimed_end(mut fields: Fields) -> Result<Option<UnclaimedEnd>> {
     let at = fields.ts()?;
     let outcome = read_outcome(fields.nested()?)?
         .ok_or_else(|| fields.unexpected_word("an outcome", "nothing"))?;
+    let named = fields.text()?;
+    let group = if named.is_empty() {
+        None
+    } else {
+        Some(
+            named
+                .parse()
+                .map_err(|_malformed| fields.unexpected_word("a group name", &named))?,
+        )
+    };
     fields.finish()?;
     Ok(Some(UnclaimedEnd {
         at,
         outcome,
-        group: None,
+        group,
     }))
 }
 
