@@ -114,6 +114,26 @@ fn a_call_a_move_completed_is_finished_with_its_op_pattern_outcome_and_duration(
 }
 
 #[test]
+fn a_call_a_move_completed_names_the_trace_id_its_move_carried() {
+    let mut moved = new(
+        call_move(
+            CallState::Running,
+            CallState::Completed,
+            Some(outcome(OutcomeCode::Ok)),
+        ),
+        Vec::new(),
+    );
+    moved.call.trace_id = Some("0af7651916cd43dd8448eb211c80319c".to_owned());
+
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS + 1)));
+
+    assert_eq!(
+        measured.call.and_then(|call| call.trace_id),
+        Some("0af7651916cd43dd8448eb211c80319c".to_owned())
+    );
+}
+
+#[test]
 fn a_call_finished_before_its_admission_by_the_nodes_estimate_has_no_duration() {
     let moved = new(
         call_move(

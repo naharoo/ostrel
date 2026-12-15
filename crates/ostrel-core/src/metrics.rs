@@ -14,9 +14,10 @@ use ostrel_backend::types::{ClusterCounts, ExpiryKind, StreamDirection, SweepKin
 use ostrel_proto::identifiers::{NodeId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use prometheus_client::encoding::{
-    EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text,
+    EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text, text,
 };
 use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::exemplar::HistogramWithExemplars;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
@@ -168,16 +169,23 @@ struct BuildLabels {
     protocol: String,
 }
 
-type HistogramFamily<Labels> = Family<Labels, Histogram, fn() -> Histogram>;
+/// The only labels an exemplar carries: the trace the observation belongs to.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct TraceLabels {
+    trace_id: String,
+}
+
+type DurationHistogram = HistogramWithExemplars<TraceLabels>;
+type HistogramFamily<Labels> = Family<Labels, DurationHistogram, fn() -> DurationHistogram>;
 
 /// From 5 ms to about 78 minutes: a call lasts as long as its op's timeout allows.
-fn call_duration_histogram() -> Histogram {
-    Histogram::new(exponential_buckets(0.005, 2.5, 16))
+fn call_duration_histogram() -> DurationHistogram {
+    HistogramWithExemplars::new(exponential_buckets(0.005, 2.5, 16))
 }
 
 /// From 0.5 ms to 16 s: what one admission or one Backend request takes.
-fn request_duration_histogram() -> Histogram {
-    Histogram::new(exponential_buckets(0.0005, 2.0, 16))
+fn request_duration_histogram() -> DurationHistogram {
+    HistogramWithExemplars::new(exponential_buckets(0.0005, 2.0, 16))
 }
 
 fn build_info_gauge(build: &BuildInfo<'_>) -> Family<BuildLabels, Gauge> {
@@ -280,6 +288,7 @@ fn led_to_counters(
 pub struct Metrics {
     registry: Registry,
     group_label: bool,
+    exemplars: bool,
     admission_duration: HistogramFamily<OpLabels>,
     deprecated_calls: Family<OpLabels, Counter>,
     stream_items: Family<StreamItemLabels, Counter>,
@@ -312,9 +321,9 @@ impl Metrics {
         let calls = Family::default();
         let (dedup, throttled) = admission_counters(&mut registry);
         let call_duration =
-            Family::new_with_constructor(call_duration_histogram as fn() -> Histogram);
+            Family::new_with_constructor(call_duration_histogram as fn() -> DurationHistogram);
         let admission_duration =
-            Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
+            Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let attempts = Family::default();
         let (redeliveries, retries) = led_to_counters(&mut registry);
         let deprecated_calls = counters(
@@ -328,7 +337,7 @@ impl Metrics {
             "Items appended to the channels of streams",
         );
         let backend_requests =
-            Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
+            Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let backend_errors = Family::default();
         let reaper_claims = Family::default();
         let reaper_passes = Family::default();
@@ -406,13 +415,31 @@ impl Metrics {
             sessions,
             auth_failures,
             cluster: ClusterSeries::new(group_label),
+            exemplars: false,
         }
+    }
+
+    /// `observability.metrics.exemplars`: where it is true, the duration of a call whose trace is sampled
+    /// carries its trace id as an exemplar of the OpenMetrics exposition.
+    #[must_use]
+    pub fn with_exemplars(mut self, on: bool) -> Self {
+        self.exemplars = on;
+        self
+    }
+
+    /// The exemplar of an observation whose call has a sampled trace `trace_id`, when exemplars are on.
+    fn exemplar_of(&self, trace_id: Option<&str>) -> Option<TraceLabels> {
+        trace_id
+            .filter(|_| self.exemplars)
+            .map(|trace_id| TraceLabels {
+                trace_id: trace_id.to_owned(),
+            })
     }
 
     pub fn admission_observed(&self, op: &OpId, took: Duration) {
         self.admission_duration
             .get_or_create(&OpLabels { op: op.to_string() })
-            .observe(took.as_secs_f64());
+            .observe(took.as_secs_f64(), None, None);
     }
 
     pub fn deprecated_call_admitted(&self, op: &OpId) {
@@ -446,7 +473,11 @@ impl Metrics {
             .inc();
         self.call_duration
             .get_or_create(&CallOutcomeLabels { op, outcome })
-            .observe(finished.duration.as_secs_f64());
+            .observe(
+                finished.duration.as_secs_f64(),
+                self.exemplar_of(finished.trace_id.as_deref()),
+                None,
+            );
     }
 
     /// A call the admission refused: it is counted under the outcome the caller got and has no duration, as it
@@ -551,7 +582,7 @@ impl Metrics {
     ) {
         self.backend_requests
             .get_or_create(&MethodLabels { method })
-            .observe(took.as_secs_f64());
+            .observe(took.as_secs_f64(), None, None);
         if let Some(error) = failure {
             self.backend_errors
                 .get_or_create(&MethodFailureLabels {
@@ -603,14 +634,19 @@ impl Metrics {
         reason = "encoding into a String cannot fail: the only error an encoder reports is its writer's, and a String's never fails"
     )]
     pub fn render_openmetrics(&self) -> String {
-        self.render()
+        let mut exposition = String::new();
+        text::encode_registry(&mut exposition, &self.registry).expect("a String takes every write");
+        self.cluster
+            .render_openmetrics_into(&mut exposition)
+            .expect("a String takes every write");
+        text::encode_eof(&mut exposition).expect("a String takes every write");
+        exposition
     }
 
-    #[must_use]
-    pub fn with_exemplars(self, _on: bool) -> Self {
-        self
-    }
-
+    #[expect(
+        clippy::expect_used,
+        reason = "encoding into a String cannot fail: the only error an encoder reports is its writer's, and a String's never fails"
+    )]
     pub fn render(&self) -> String {
         let mut exposition = String::new();
         prometheus_text::encode(&mut exposition, &self.registry)

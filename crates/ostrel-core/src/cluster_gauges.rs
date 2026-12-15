@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use ostrel_backend::types::ClusterCounts;
 use ostrel_proto::identifiers::OpId;
 use prometheus_client::encoding::{
-    EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text,
+    EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text, text,
 };
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
@@ -149,6 +149,12 @@ impl ClusterSeries {
             op: op.to_string(),
             group: self.group_label.then(|| group.to_owned()),
         }
+    }
+
+    /// The series as OpenMetrics, without the end marker the whole document ends with.
+    pub(crate) fn render_openmetrics_into(&self, exposition: &mut String) -> fmt::Result {
+        let _whole_reading = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        text::encode_registry(exposition, &self.registry)
     }
 
     pub(crate) fn render_into(&self, exposition: &mut String) -> fmt::Result {

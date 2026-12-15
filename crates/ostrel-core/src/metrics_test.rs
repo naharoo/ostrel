@@ -1173,13 +1173,13 @@ fn a_sampled_call_that_finished_attaches_its_trace_id_to_the_bucket_its_duration
     let lines = exemplar_lines(&exposition);
     assert_eq!(lines.len(), 1, "{exposition}");
     assert!(
-        lines[0].starts_with("ostrel_call_duration_seconds_bucket{op=\"acme.orders.v1.Orders/Create\",outcome=\"OK\","),
+        lines[0].starts_with("ostrel_call_duration_seconds_bucket{node="),
         "{}",
         lines[0]
     );
     assert!(
-        lines[0].contains(
-            "le=\"0.48828125\"} 1 # {trace_id=\"0af7651916cd43dd8448eb211c80319c\"} 0.25"
+        lines[0].ends_with(
+            "le=\"0.48828125\",op=\"acme.orders.v1.Orders/Create\",outcome=\"OK\"} 1 # {trace_id=\"0af7651916cd43dd8448eb211c80319c\"} 0.25"
         ),
         "{}",
         lines[0]

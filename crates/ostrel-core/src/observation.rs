@@ -172,7 +172,7 @@ fn call_finished(call: &CallMove, finished_at: Ts) -> Result<CallFinished, Unobs
                 .saturating_sub(call.admitted_at.unix_micros()),
         )
         .map_or(Duration::ZERO, Duration::from_micros),
-        trace_id: None,
+        trace_id: call.trace_id.clone(),
     })
 }
 
