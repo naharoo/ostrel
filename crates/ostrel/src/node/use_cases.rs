@@ -291,10 +291,8 @@ pub fn responder_use_cases(
             let failures = failures.clone();
             Box::pin(async move {
                 held.renew(&renewing_token, &auth, now())
-                    .map_err(|refusal| {
-                        failures
-                            .refused(AuthSurface::Grpc, AuthFailureReason::of_renewal(&refusal));
-                        refusal
+                    .inspect_err(|refusal| {
+                        failures.refused(AuthSurface::Grpc, AuthFailureReason::of_renewal(refusal));
                     })
             })
         }),

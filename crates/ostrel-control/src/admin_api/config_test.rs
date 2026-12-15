@@ -55,7 +55,7 @@ fn app(
     let (check, _) = scripted_check(|| unreachable!("no check is asked"));
     let (push, _) = scripted_push(|| unreachable!("no push is asked"));
     let router = router(AdminApiState {
-        failures: Default::default(),
+        failures: ostrel_core::auth_failures::AuthFailures::default(),
         auth: Arc::new(control_auth()),
         check,
         push,

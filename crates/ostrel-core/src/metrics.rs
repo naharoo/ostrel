@@ -22,7 +22,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
-use crate::auth_failures::{AuthFailureLabels, AuthFailures};
+use crate::auth_failures::AuthFailures;
 use crate::cluster_gauges::ClusterSeries;
 use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
 use crate::open_count::OpenCount;
