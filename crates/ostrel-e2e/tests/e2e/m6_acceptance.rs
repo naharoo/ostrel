@@ -650,7 +650,6 @@ impl<'a> Trace<'a> {
                 ("ostrel.call_id", &id),
                 ("ostrel.exchange_pattern", "REQUEST_RESPONSE"),
                 ("ostrel.client_id", "e2e-client"),
-                ("ostrel.tenant", ""),
                 ("ostrel.user.subject", "alice"),
             ]);
             shared.extend(attributes(extra));

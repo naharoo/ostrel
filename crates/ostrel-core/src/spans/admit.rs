@@ -114,7 +114,7 @@ impl AdmitSpans {
             attributes.push(SpanAttribute::ClientId(ClientName::new(
                 caller.client.id.clone(),
             )));
-            if self.detail.include_tenant {
+            if self.detail.include_tenant && !caller.tenant.is_empty() {
                 attributes.push(SpanAttribute::Tenant(TenantName::new(
                     caller.tenant.clone(),
                 )));

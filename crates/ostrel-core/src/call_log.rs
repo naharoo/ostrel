@@ -143,7 +143,7 @@ impl CallLogContext {
     #[must_use]
     pub fn client(mut self, client_id: &str, tenant: &str) -> Self {
         self.client_id = Some(client_id.to_owned());
-        self.tenant = Some(tenant.to_owned());
+        self.tenant = Some(tenant.to_owned()).filter(|tenant| !tenant.is_empty());
         self
     }
 

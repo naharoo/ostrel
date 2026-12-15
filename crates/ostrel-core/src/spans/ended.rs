@@ -285,7 +285,7 @@ fn shared_attributes(
         SpanAttribute::Executed(outcome.executed()),
         SpanAttribute::ClientId(ClientName::new(record.init.client_id.clone())),
     ];
-    if detail.include_tenant {
+    if detail.include_tenant && !record.init.tenant.is_empty() {
         attributes.push(SpanAttribute::Tenant(TenantName::new(
             record.init.tenant.clone(),
         )));
