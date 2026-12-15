@@ -119,24 +119,6 @@ async fn dropping_a_watch_closes_its_subscription_and_leaves_the_others() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_subscription_that_never_answers_leaves_a_watch_that_polls_instead_of_holding_the_party()
-{
-    let backend = FakeBackend::new(backend_clock());
-    let call_id = CallId::generate();
-    let _held = backend.hold_next_subscribe();
-
-    let started = tokio::time::Instant::now();
-
-    let mut watch = tokio::time::timeout(BOUND, CallWatch::open(&backend, &*local_clock(), call_id))
-        .await
-        .expect("a watch that cannot be opened in time is given up, not waited for");
-
-    assert_eq!(started.elapsed(), CallWatch::OPEN_BOUND);
-
-    assert!(is_pending(&mut watch).await, "an unwatched call only polls");
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_subscription_held_longer_than_the_bound_in_real_time_is_waited_for_while_the_nodes_clock_stands_still()
  {
     let backend = FakeBackend::new(backend_clock());
@@ -252,11 +234,23 @@ async fn a_watch_the_backend_refused_holds_no_mark() {
 #[tokio::test(start_paused = true)]
 async fn a_watch_the_backend_did_not_open_in_time_holds_no_mark() {
     let backend = FakeBackend::new(backend_clock());
-    let _held = backend.hold_next_subscribe();
+    let gate = backend.hold_next_subscribe();
     let mark = Arc::new(());
+    let clock = local_clock();
+    let opening = CallWatch::open(&backend, &*clock, CallId::generate());
+    let mut opening = std::pin::pin!(opening);
+    tokio::select! {
+        biased;
+        _ = &mut opening => panic!("the watch opened while its subscription was held"),
+        () = gate.entered() => {}
+    }
+    clock
+        .advance(CallWatch::OPEN_BOUND)
+        .expect("test time stays in range");
 
-    let watch = CallWatch::open(&backend, &*local_clock(), CallId::generate())
+    let watch = tokio::time::timeout(BOUND, opening)
         .await
+        .expect("the open ended once the clock reached the bound")
         .marked_while_subscribed(|| Arc::clone(&mark));
 
     assert!(!watch.is_subscribed());

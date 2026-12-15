@@ -48,8 +48,8 @@ async fn cancelled_through_the_responders_node(
 }
 
 /// Waits until the node of the parties holds the open watch of the call for both of its parties. A party is marked
-/// exactly while its watch holds a live subscription. A party opens its watch within a bound of real time
-/// (`CallWatch::OPEN_BOUND`) and polls instead where the Backend does not subscribe it in that time, or refuses:
+/// exactly while its watch holds a live subscription. A party opens its watch within a bound of its node's
+/// clock (`CallWatch::OPEN_BOUND`) and polls instead where the Backend does not subscribe it in that time, or refuses:
 /// such a party is never marked, and the mark of one whose subscription ended is dropped, so the wait fails here
 /// saying how many parties were marked, and the scenario never goes on to wait for a notification that no longer
 /// comes. There is no retry: a party that did not get its subscription fails the scenario, truthfully.
