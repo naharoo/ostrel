@@ -1,7 +1,10 @@
 use std::time::{Duration, SystemTime};
 
 use ostrel_auth::client::TokenRequestError;
-use ostrel_auth::client::{AccessTokenError, ClientLookupError, RateLimited, TokenEndpointError};
+use ostrel_auth::client::{
+    AccessTokenError, ClientLookupError, FederationError, JwksCacheError, JwksFetchError, RateLimited,
+    TokenEndpointError,
+};
 use ostrel_auth::control::ControlAuthError;
 use ostrel_auth::jwt::{ClaimError, JwsError, JwsMalformation};
 use ostrel_auth::token_issuers::IssuedTokenError;
@@ -30,6 +33,7 @@ fn every_surface_and_reason_is_a_fixed_label() {
         (AuthFailureReason::Invalid, "invalid"),
         (AuthFailureReason::UnknownIssuer, "unknown_issuer"),
         (AuthFailureReason::NotAccepted, "not_accepted"),
+        (AuthFailureReason::KeysUnavailable, "keys_unavailable"),
     ];
     for (reason, label) in reasons {
         assert_eq!(reason.label(), label);
@@ -218,4 +222,118 @@ fn a_token_a_session_will_not_renew_is_expired_or_invalid() {
         }),
         AuthFailureReason::Invalid
     );
+}
+
+fn keys_not_fetched() -> JwksCacheError {
+    JwksCacheError::Fetch(JwksFetchError::Unreachable {
+        url: "https://issuer.example/jwks".to_owned(),
+    })
+}
+
+#[test]
+fn an_issuer_whose_keys_cannot_be_had_is_not_an_invalid_credential() {
+    let cases = [
+        (
+            IssuedTokenError::Keys(JwksCacheError::KeysUnavailable),
+            AuthFailureReason::KeysUnavailable,
+        ),
+        (
+            IssuedTokenError::Keys(keys_not_fetched()),
+            AuthFailureReason::KeysUnavailable,
+        ),
+        (
+            IssuedTokenError::Keys(JwksCacheError::UnknownKey { kid: None }),
+            AuthFailureReason::Invalid,
+        ),
+    ];
+    for (error, reason) in cases {
+        assert_eq!(
+            AuthFailureReason::of_control(&ControlAuthError::Token(error.clone())),
+            Some(reason),
+            "{error:?}"
+        );
+        assert_eq!(
+            AuthFailureReason::of_rejection(&Rejection::UserTokenInvalid(error.clone())),
+            Some(reason),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn each_refusal_of_a_client_assertion_has_the_reason_of_what_was_wrong_with_it() {
+    let unknown = || ClientLookupError::UnknownClient {
+        client_id: "ghost".to_owned(),
+    };
+    let cases = [
+        (
+            FederationError::Claims(ClaimError::Expired),
+            AuthFailureReason::Expired,
+        ),
+        (
+            FederationError::Claims(ClaimError::NotYetValid),
+            AuthFailureReason::Invalid,
+        ),
+        (
+            FederationError::Jws(malformed_jws()),
+            AuthFailureReason::Malformed,
+        ),
+        (
+            FederationError::UnknownIssuer {
+                issuer: "https://who.example".to_owned(),
+            },
+            AuthFailureReason::UnknownIssuer,
+        ),
+        (
+            FederationError::Keys(JwksCacheError::KeysUnavailable),
+            AuthFailureReason::KeysUnavailable,
+        ),
+        (
+            FederationError::Keys(keys_not_fetched()),
+            AuthFailureReason::KeysUnavailable,
+        ),
+        (
+            FederationError::Keys(JwksCacheError::UnknownKey { kid: None }),
+            AuthFailureReason::Invalid,
+        ),
+        (FederationError::MissingIssuer, AuthFailureReason::Invalid),
+        (
+            FederationError::ConditionNotMet {
+                entry: "ci".to_owned(),
+            },
+            AuthFailureReason::Invalid,
+        ),
+        (
+            FederationError::ClientIdMismatch {
+                requested: "a".to_owned(),
+                mapped: "b".to_owned(),
+            },
+            AuthFailureReason::Invalid,
+        ),
+        (
+            FederationError::Client(unknown()),
+            AuthFailureReason::Invalid,
+        ),
+    ];
+    for (error, reason) in cases {
+        assert_eq!(
+            AuthFailureReason::of_token_endpoint(&TokenEndpointError::Federation(error.clone())),
+            Some(reason),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_bearer_header_the_control_port_cannot_read_is_missing_or_malformed() {
+    let cases = [
+        (UnreadableBearer::Absent, AuthFailureReason::Missing),
+        (UnreadableBearer::NotText, AuthFailureReason::Malformed),
+        (UnreadableBearer::NoToken, AuthFailureReason::Malformed),
+        (UnreadableBearer::NotBearer, AuthFailureReason::Malformed),
+        (UnreadableBearer::EmptyToken, AuthFailureReason::Malformed),
+    ];
+    for (unreadable, reason) in cases {
+        assert_eq!(unreadable.reason(), reason, "{unreadable:?}");
+    }
 }
