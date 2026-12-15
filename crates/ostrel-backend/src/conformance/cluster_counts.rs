@@ -533,6 +533,12 @@ pub async fn f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_qu
         "the branch a responder claimed is out of its queue and the other still waits"
     );
     assert_eq!(claimed.calls_in_flight, in_flight(&[(&alerts, 1)]));
+    let advertised = u64::from(CAPACITY);
+    assert_eq!(
+        started.free_credits,
+        per_group(&[(&alerts, "blue", advertised), (&alerts, "green", advertised)]),
+        "a registration's credits are what it last advertised, whatever calls are in flight"
+    );
     assert_eq!(
         claimed.free_credits, started.free_credits,
         "a claim leaves the credits a registration last advertised as they were"
