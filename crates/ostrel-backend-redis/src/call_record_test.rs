@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CancelMark, CollectRule, DedupRef, DispatchedAttempt, SessionId,
-    StoppingMark,
+    AttemptRecord, BranchRecord, CancelMark, CollectRule, DedupRef, DispatchedAttempt,
+    ScheduledRetry, SessionId, StoppingMark,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -100,6 +100,7 @@ fn branch_row_pending(state: &str, outcome: Value, attempts: Vec<Value>, pending
         no_outcome(),
         Value::Array(Vec::new()),
         Value::Array(Vec::new()),
+        Value::Array(Vec::new()),
     ])
 }
 
@@ -110,7 +111,9 @@ fn queued_branch_row(group: &str) -> Value {
     fields.pop();
     fields.pop();
     fields.pop();
+    fields.pop();
     fields.push(texts(&[group]));
+    fields.push(Value::Array(Vec::new()));
     fields.push(Value::Array(Vec::new()));
     fields.push(Value::Array(Vec::new()));
     Value::Array(fields)
@@ -248,10 +251,12 @@ fn reads_the_groups_a_queued_invocation_was_moved_out_of_in_the_order_it_left_th
     let Value::Array(mut fields) = queued_branch_row("gamma") else {
         unreachable!("a branch row is an array")
     };
+    let scheduled = fields.pop().unwrap();
     let dispatched = fields.pop().unwrap();
     fields.pop();
     fields.push(Value::Array(vec![texts(&["beta"]), texts(&["alpha"])]));
     fields.push(dispatched);
+    fields.push(scheduled);
 
     let stored = stored_call(call_reply(
         &record,
@@ -1206,10 +1211,12 @@ fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
         unreachable!("a branch row is an array")
     };
     fields.pop();
+    fields.pop();
     fields.push(Value::Array(vec![
         Value::Array(vec![Value::Int(1), text("00f067aa0ba902b7")]),
         Value::Array(vec![Value::Int(2), text("0000000000000001")]),
     ]));
+    fields.push(Value::Array(Vec::new()));
 
     let record = stored_call(call_reply(
         &sample_call().record,
@@ -1233,6 +1240,72 @@ fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
             },
         ]
     );
+}
+
+fn branch_with_scheduled(scheduled: Vec<Value>) -> Value {
+    let Value::Array(mut fields) = branch_row("BACKOFF", no_outcome(), Vec::new()) else {
+        unreachable!("a branch row is an array")
+    };
+    fields.pop();
+    fields.push(Value::Array(scheduled));
+    Value::Array(fields)
+}
+
+#[test]
+fn reads_each_retry_a_branch_scheduled_in_order() {
+    let record = stored_call(call_reply(
+        &sample_call().record,
+        "BACKOFF",
+        no_outcome(),
+        branch_with_scheduled(vec![
+            Value::Array(vec![Value::Int(2), Value::Int(1_000), Value::Int(3_000)]),
+            Value::Array(vec![Value::Int(3), Value::Int(8_000), Value::Int(9_500)]),
+        ]),
+    ))
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(
+        record.branches[0].scheduled_retries,
+        vec![
+            ScheduledRetry {
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                scheduled_at: ts(1_000),
+                due_at: ts(3_000),
+            },
+            ScheduledRetry {
+                attempt: AttemptNumber::try_from(3).unwrap(),
+                scheduled_at: ts(8_000),
+                due_at: ts(9_500),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_scheduled_retry_with_a_field_more_or_less_is_unexpected() {
+    let more = stored_call(call_reply(
+        &sample_call().record,
+        "BACKOFF",
+        no_outcome(),
+        branch_with_scheduled(vec![Value::Array(vec![
+            Value::Int(2),
+            Value::Int(1_000),
+            Value::Int(3_000),
+            Value::Int(4),
+        ])]),
+    ))
+    .unwrap_err();
+    assert_unexpected(&more, "no more fields", "int(4)");
+
+    let less = stored_call(call_reply(
+        &sample_call().record,
+        "BACKOFF",
+        no_outcome(),
+        branch_with_scheduled(vec![Value::Array(vec![Value::Int(2), Value::Int(1_000)])]),
+    ))
+    .unwrap_err();
+    assert!(matches!(less, BackendError::Internal { .. }), "{less:?}");
 }
 
 #[test]

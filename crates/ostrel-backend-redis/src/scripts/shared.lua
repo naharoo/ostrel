@@ -871,9 +871,13 @@ local function retry_pending(view, now)
 end
 
 -- Sends the call to BACKOFF with its next attempt due at `at`: the attempt that ended, or never started, is followed
--- by the next number. `retried_after` is the outcome of that attempt.
-local function back_off(call, at, retried_after)
+-- by the next number. `retried_after` is the outcome of that attempt, and `now` the time of the transition, which the
+-- branch keeps with when the retry is due.
+local function back_off(call, at, retried_after, now)
   local following, retries = call.current_attempt + 1, call.retries + 1
+  local scheduled = decoded(redis.call('HGET', call.key, branch_field(call.branch, 'retry_log'))) or {}
+  table.insert(scheduled, {attempt = following, scheduled_at = digits(now), due_at = digits(at)})
+  redis.call('HSET', call.key, branch_field(call.branch, 'retry_log'), cjson.encode(scheduled))
   led_to = {'retry', retried_outcome_row(retried_after), following, tonumber(at)}
   set_branch_state(call, 'BACKOFF')
   redis.call('HSET', call.key, branch_field(call.branch, 'begun'), digits(call.begun),
@@ -961,7 +965,7 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
     return
   end
   if upon.kind == 'retry' then
-    back_off(call, upon.at, attempt.record.outcome)
+    back_off(call, upon.at, attempt.record.outcome, now)
   elseif upon.kind == 'redeliver' then
     attempt.record.redelivered = true
     save_attempt(call, attempt)

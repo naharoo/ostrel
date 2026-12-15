@@ -3,7 +3,8 @@ use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
     CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef,
     DispatchedAttempt, ForwardedToken, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect,
-    ReportId, ReportedProgress, SessionId, SpanId, StoppingMark, StoredResult, is_sampled,
+    ReportId, ReportedProgress, ScheduledRetry, SessionId, SpanId, StoppingMark, StoredResult,
+    is_sampled,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -386,7 +387,6 @@ impl StoredCall {
     /// The branch with its attempts, as a call record lists it.
     pub(crate) fn branch_record(&self) -> BranchRecord {
         BranchRecord {
-            scheduled_retries: Vec::new(),
             attempts: self
                 .attempts
                 .iter()
@@ -444,7 +444,6 @@ impl StoredCall {
             state: self.branch.state,
             outcome: self.branch.outcome.clone(),
             branches: vec![BranchRecord {
-                scheduled_retries: Vec::new(),
                 attempts: self
                     .attempts
                     .iter()
@@ -714,7 +713,7 @@ impl StoredCall {
                     dequeued: self.take_queued(),
                     ..CallEffects::default()
                 };
-                self.back_off(*at, source.clone(), &mut effects);
+                self.back_off(*at, source.clone(), now, &mut effects);
                 effects
             }
             Next::Final | Next::Redeliver { .. } | Next::Stop { .. } | Next::StopAndRetryAt(_) => {
@@ -766,7 +765,7 @@ impl StoredCall {
 
     /// Sends the call to `BACKOFF` with its next attempt due at `at`: the attempt that ended, or never started,
     /// is followed by the next number.
-    fn back_off(&mut self, at: Ts, retried_after: Outcome, effects: &mut CallEffects) {
+    fn back_off(&mut self, at: Ts, retried_after: Outcome, now: Ts, effects: &mut CallEffects) {
         self.waiting = None;
         self.branch.current_attempt = following(self.branch.current_attempt);
         self.latest_led_to = LedTo::Retry {
@@ -775,6 +774,11 @@ impl StoredCall {
             at,
         };
         self.branch.retries += 1;
+        self.branch.scheduled_retries.push(ScheduledRetry {
+            attempt: self.branch.current_attempt,
+            scheduled_at: now,
+            due_at: at,
+        });
         self.branch.state = CallState::Backoff;
         self.retry_due = Some(at);
         effects.schedule_retry = Some(at);
@@ -805,13 +809,13 @@ impl StoredCall {
     }
 
     /// Sends a call that has not claimed its current attempt to `BACKOFF`; `None` for a call in another state.
-    fn pre_claim_retry(&mut self, at: Ts, source: &Outcome) -> Option<CallEffects> {
+    fn pre_claim_retry(&mut self, at: Ts, source: &Outcome, now: Ts) -> Option<CallEffects> {
         match self.branch.state {
             CallState::Admitted | CallState::Waiting | CallState::Backoff => {}
             CallState::Queued | CallState::Running | CallState::Completed => return None,
         }
         let mut effects = CallEffects::default();
-        self.back_off(at, source.clone(), &mut effects);
+        self.back_off(at, source.clone(), now, &mut effects);
         Some(effects)
     }
 
@@ -1058,7 +1062,7 @@ impl StoredCall {
         match next {
             Next::RetryAt(at) => {
                 let retried_after = self.outcome_of(ended).unwrap_or_else(|| source.clone());
-                self.back_off(*at, retried_after, &mut effects);
+                self.back_off(*at, retried_after, now, &mut effects);
             }
             Next::Redeliver {
                 queue_expires_at,
@@ -1196,7 +1200,7 @@ impl StoredCall {
         if let Some(index) = self.attempt_index(attempt_ref) {
             self.stop_one(index, reason, now, &mut effects);
         }
-        self.back_off(at, stop_grace_outcome(reason), &mut effects);
+        self.back_off(at, stop_grace_outcome(reason), now, &mut effects);
         effects
     }
 
@@ -1247,7 +1251,7 @@ impl StoredCall {
             return None;
         }
         match next {
-            Next::RetryAt(at) => self.pre_claim_retry(*at, source),
+            Next::RetryAt(at) => self.pre_claim_retry(*at, source, now),
             Next::Final | Next::Redeliver { .. } | Next::Stop { .. } | Next::StopAndRetryAt(_) => {
                 Some(self.end_call_by(source, now))
             }

@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
     AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, CollectRule, DecidedOutcome,
-    DedupRef, DispatchedAttempt, SessionId, StoppingMark,
+    DedupRef, DispatchedAttempt, ScheduledRetry, SessionId, StoppingMark,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
@@ -212,9 +212,15 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         .into_iter()
         .map(dispatched_attempt)
         .collect::<Result<_>>()?;
+    let scheduled_retries = row
+        .nested()?
+        .rows()?
+        .into_iter()
+        .map(scheduled_retry)
+        .collect::<Result<_>>()?;
     row.finish()?;
     Ok(BranchRecord {
-        scheduled_retries: Vec::new(),
+        scheduled_retries,
         dispatched,
         branch,
         state,
@@ -227,6 +233,17 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         queued_group,
         passed_over,
     })
+}
+
+/// Reads `attempt, scheduled_at, due_at` of a retry a transition scheduled.
+fn scheduled_retry(mut row: Fields) -> Result<ScheduledRetry> {
+    let retry = ScheduledRetry {
+        attempt: row.attempt_number()?,
+        scheduled_at: row.ts()?,
+        due_at: row.ts()?,
+    };
+    row.finish()?;
+    Ok(retry)
 }
 
 /// Reads `attempt, span id` of an attempt a dispatch or a redelivery created.

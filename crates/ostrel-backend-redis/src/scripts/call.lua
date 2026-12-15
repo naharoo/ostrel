@@ -47,13 +47,17 @@ local function branch_row(name)
       table.insert(dispatched, {number, span})
     end
   end
+  local scheduled = {}
+  for _, retry in ipairs(decoded(redis.call('HGET', call, branch_field(name, 'retry_log'))) or {}) do
+    table.insert(scheduled, {retry.attempt, tonumber(retry.scheduled_at), tonumber(retry.due_at)})
+  end
   local passed = {}
   for _, group in ipairs(decoded(branch[8]) or {}) do
     table.insert(passed, {group})
   end
   return {name, branch[1], current_attempt, tonumber(branch[3]), tonumber(branch[4]),
     outcome_row(decoded(branch[5])), attempts, outcome_row(decoded(branch[6])),
-    optional(branch[7] ~= '*' and branch[7], function(group) return {group} end), passed, dispatched}
+    optional(branch[7] ~= '*' and branch[7], function(group) return {group} end), passed, dispatched, scheduled}
 end
 local extra = redis.call('HMGET', call, 'outcome', 'branches', 'collect', 'decided', 'dispatch')
 local names = decoded(extra[2])
