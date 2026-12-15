@@ -274,6 +274,52 @@ async fn a_flush_waits_for_the_ends_still_being_described_before_it_exports() {
     assert_eq!(flushed, (Flushed::Done, Duration::from_secs(2)));
 }
 
+/// An exporter that answers at once and keeps the names of the spans it was given.
+#[derive(Debug, Clone, Default)]
+struct Recording(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl SpanExporter for Recording {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        self.0
+            .lock()
+            .unwrap()
+            .extend(batch.into_iter().map(|span| span.name.to_string()));
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_description_that_stays_held_costs_the_queued_spans_nothing_and_is_counted_lost() {
+    let recording = Recording::default();
+    let spans = NodeSpans::exporting(recording.clone(), NodeId::generate(), SampleRatio::NEVER);
+    spans.sink().finished(sampled());
+    spans.sink().finished(sampled());
+    let ended = spans
+        .ended(SpanDetail::default())
+        .expect("the node exports");
+    let _held = ended.start(&call_ended()).expect("there is room");
+    let started = Instant::now();
+
+    let flushed = spans.flush_by(started + Duration::from_secs(60)).await;
+
+    assert_eq!(
+        (
+            flushed,
+            started.elapsed(),
+            recording.0.lock().unwrap().clone()
+        ),
+        (
+            Flushed::TimedOut,
+            DRAIN_FLUSH_SLICE / 2,
+            vec!["ostrel.call".to_owned(); 2]
+        ),
+        "the read gets half the slice and the queued spans go out after it"
+    );
+    assert_eq!(
+        spans.export.as_ref().expect("the node exports").dropped(),
+        1, "the description still held is lost");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_flush_gives_up_on_a_description_that_does_not_finish_within_its_slice() {
     let spans = NodeSpans::exporting(Silent, NodeId::generate(), SampleRatio::NEVER);
@@ -286,7 +332,7 @@ async fn a_flush_gives_up_on_a_description_that_does_not_finish_within_its_slice
     let flushed = spans.flush_by(started + Duration::from_secs(60)).await;
 
     assert_eq!(flushed, Flushed::TimedOut);
-    assert_eq!(started.elapsed(), DRAIN_FLUSH_SLICE);
+    assert_eq!(started.elapsed(), DRAIN_FLUSH_SLICE / 2);
 }
 
 #[tokio::test]

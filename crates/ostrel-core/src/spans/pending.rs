@@ -49,6 +49,11 @@ impl PendingEnds {
             .map(|_taken| InFlight(Arc::clone(&self.running)))
     }
 
+    /// How many descriptions are in flight now.
+    pub fn in_flight(&self) -> usize {
+        self.running.count.load(Ordering::SeqCst)
+    }
+
     /// Completes once no description is in flight.
     pub async fn idle(&self) {
         loop {

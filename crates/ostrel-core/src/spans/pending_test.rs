@@ -58,3 +58,19 @@ async fn a_clone_shares_the_room_and_the_idleness() {
     drop(taken);
     idle.await;
 }
+
+#[tokio::test]
+async fn the_descriptions_in_flight_are_counted_up_to_the_limit_and_given_back_by_dropping() {
+    let pending = PendingEnds::new(2);
+    assert_eq!(pending.in_flight(), 0);
+
+    let first = pending.reserve();
+    let second = pending.reserve();
+    let refused = pending.reserve();
+    assert_eq!(pending.in_flight(), 2, "a refused reservation is not counted");
+
+    drop(first);
+    assert_eq!(pending.in_flight(), 1);
+    drop((second, refused));
+    assert_eq!(pending.in_flight(), 0);
+}
