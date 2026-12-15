@@ -1,6 +1,6 @@
 # 0520. The bound of a registration's queue subscription is a time of the node's clock, so a node whose clock a scenario moves waits for the Backend until the scenario moves it
 
-- Status: Accepted
+- Status: Accepted. Amended by [0522](0522-the-bound-of-a-partys-watch-of-a-call-is-a-time-of-the-nodes-clock-as-the-bound-of-a-queue-subscription-is-and-the-other-bounds-of-real-time-in-the-nodes-were-read-and-each-has-its-verdict.md)
 - Date: 2026-12-15
 
 ## Context

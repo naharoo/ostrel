@@ -1,6 +1,6 @@
 # 0507. The sampler's deadline is a wait of its own that runs through every wait, and a turn the Backend does not answer by the deadline of its ask is dropped
 
-- Status: Accepted. Amends [0500](0500-a-holder-shows-its-reading-for-ten-seconds-after-it-asked-for-its-lease-whatever-the-backend-has-not-answered.md)
+- Status: Accepted. Amends [0500](0500-a-holder-shows-its-reading-for-ten-seconds-after-it-asked-for-its-lease-whatever-the-backend-has-not-answered.md). Amended by [0523](0523-the-backend-error-of-the-completeness-scenario-is-a-redis-that-cannot-be-reached-so-no-step-waits-out-a-command-timeout-and-what-0507-did-not-fix-is-said.md)
 - Date: 2026-12-15
 
 ## Context

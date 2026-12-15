@@ -41,6 +41,7 @@
 - The canonical rendering of the effective config and its hash ([§7.4](07-configuration.md)): JSON with sorted keys, a secret as the reference that names it, an inline client-secret hash as a digest of it, and a URL field that is not a secret refusing credentials (ADRs 0380, 0381, 0393, 0394).
 - The shapes, queries and rules of the Admin API's reads and writes beyond the table of [§29.1](29-control-plane.md): [§29.1.1](29-control-plane.md) whole (ADRs 0363 to 0392, 0397 to 0399, 0401 to 0413, 0425 to 0428, 0430).
 - What `ostrel ctl` and `ostrel contract` take, print and leave with: [§29.4.1](29-control-plane.md) whole (ADRs 0414, 0415, 0422 to 0424, 0429, 0431), and how it logs in, what it caches and what it never prints ([§25.4](25-auth.md), the `GET /login` row of [§29.1.1](29-control-plane.md), ADRs 0416 to 0421, 0432 to 0441).
+- A heartbeat step unanswered at the next due one is given up ([§18.3](18-responders.md), ADR 0518); the bounds on a registration's queue subscription and on a party's watch of a call run on the node's clock ([§18.5](18-responders.md), ADRs 0520 and 0522).
 
 ## 33.2 Resolved open items
 
