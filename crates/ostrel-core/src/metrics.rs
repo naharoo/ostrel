@@ -602,6 +602,15 @@ impl Metrics {
         clippy::expect_used,
         reason = "encoding into a String cannot fail: the only error an encoder reports is its writer's, and a String's never fails"
     )]
+    pub fn render_openmetrics(&self) -> String {
+        self.render()
+    }
+
+    #[must_use]
+    pub fn with_exemplars(self, _on: bool) -> Self {
+        self
+    }
+
     pub fn render(&self) -> String {
         let mut exposition = String::new();
         prometheus_text::encode(&mut exposition, &self.registry)

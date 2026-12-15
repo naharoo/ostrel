@@ -24,6 +24,8 @@ pub struct CallFinished {
     /// From admission to the instant the call finished, both in Backend time; zero where the finishing
     /// node's estimate of Backend time is behind the admission.
     pub duration: Duration,
+    /// The trace id of the call when its trace is sampled: what its duration's exemplar names.
+    pub trace_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +172,7 @@ fn call_finished(call: &CallMove, finished_at: Ts) -> Result<CallFinished, Unobs
                 .saturating_sub(call.admitted_at.unix_micros()),
         )
         .map_or(Duration::ZERO, Duration::from_micros),
+        trace_id: None,
     })
 }
 

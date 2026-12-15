@@ -281,6 +281,7 @@ fn finished(outcome: OutcomeCode) -> CallFinished {
         exchange_pattern: ExchangePattern::RequestResponse,
         outcome,
         duration: Duration::from_millis(250),
+        trace_id: None,
     }
 }
 
@@ -1144,4 +1145,106 @@ fn a_call_refused_for_its_credential_is_counted_once_under_the_reason_it_was_dec
         .map(|sample| sample.value)
         .sum();
     assert_eq!(total, 1.0);
+}
+
+const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+
+fn finished_in_trace(trace_id: Option<&str>) -> CallFinished {
+    CallFinished {
+        trace_id: trace_id.map(str::to_owned),
+        ..finished(OutcomeCode::Ok)
+    }
+}
+
+fn exemplar_lines(exposition: &str) -> Vec<&str> {
+    exposition
+        .lines()
+        .filter(|line| line.contains(" # {"))
+        .collect()
+}
+
+#[test]
+fn a_sampled_call_that_finished_attaches_its_trace_id_to_the_bucket_its_duration_fell_in() {
+    let metrics = metrics_of(node()).with_exemplars(true);
+    metrics.call_finished(&finished_in_trace(Some(TRACE)));
+
+    let exposition = metrics.render_openmetrics();
+
+    let lines = exemplar_lines(&exposition);
+    assert_eq!(lines.len(), 1, "{exposition}");
+    assert!(
+        lines[0].starts_with("ostrel_call_duration_seconds_bucket{op=\"acme.orders.v1.Orders/Create\",outcome=\"OK\","),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains(
+            "le=\"0.48828125\"} 1 # {trace_id=\"0af7651916cd43dd8448eb211c80319c\"} 0.25"
+        ),
+        "{}",
+        lines[0]
+    );
+}
+
+#[test]
+fn a_call_whose_trace_is_not_sampled_attaches_no_exemplar() {
+    let metrics = metrics_of(node()).with_exemplars(true);
+    metrics.call_finished(&finished_in_trace(None));
+
+    let exposition = metrics.render_openmetrics();
+
+    assert_eq!(exemplar_lines(&exposition), Vec::<&str>::new());
+    assert!(
+        exposition.contains("ostrel_call_duration_seconds_count{"),
+        "the call was still observed"
+    );
+}
+
+#[test]
+fn with_exemplars_off_a_sampled_call_attaches_none() {
+    let metrics = metrics_of(node()).with_exemplars(false);
+    metrics.call_finished(&finished_in_trace(Some(TRACE)));
+
+    assert_eq!(
+        exemplar_lines(&metrics.render_openmetrics()),
+        Vec::<&str>::new()
+    );
+}
+
+#[test]
+fn the_text_format_is_the_same_bytes_with_exemplars_on_or_off() {
+    let node = node();
+    let on = metrics_of(node).with_exemplars(true);
+    let off = metrics_of(node).with_exemplars(false);
+    for metrics in [&on, &off] {
+        metrics.call_finished(&finished_in_trace(Some(TRACE)));
+    }
+
+    let text = on.render();
+
+    assert_eq!(text, off.render());
+    assert!(!text.contains("trace_id"), "{text}");
+    assert!(!text.contains("# EOF"), "{text}");
+}
+
+#[test]
+fn the_openmetrics_document_has_one_end_marker_and_the_cluster_gauges_before_it() {
+    let (metrics, _node) = measured();
+    let metrics = metrics.with_exemplars(true);
+
+    let document = metrics.render_openmetrics();
+
+    assert_eq!(document.matches("# EOF").count(), 1, "{document}");
+    assert!(document.ends_with("# EOF\n"), "{document}");
+    let eof = document.find("# EOF").unwrap_or_default();
+    for name in [
+        "ostrel_calls_in_flight{",
+        "ostrel_queue_depth{",
+        "ostrel_registrations{",
+        "ostrel_responder_free_credits{",
+        "ostrel_calls_total{",
+    ] {
+        let at = document.find(name);
+        assert!(at.is_some_and(|at| at < eof), "{name} in {document}");
+    }
 }

@@ -106,6 +106,7 @@ fn a_call_a_move_completed_is_finished_with_its_op_pattern_outcome_and_duration(
             exchange_pattern: ExchangePattern::RequestStream,
             outcome: OutcomeCode::Ok,
             duration: Duration::from_millis(2_500),
+            trace_id: None,
         })
     );
     assert_eq!(measured.attempts, Vec::new());
