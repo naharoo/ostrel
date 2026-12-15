@@ -16,6 +16,14 @@ fn node(version: &str) -> NodeInfo {
     }
 }
 
+/// What `live` answers of `info` whose lease ends at `ends` microseconds.
+fn ending(info: &NodeInfo, ends: i64) -> NodeInfo {
+    NodeInfo {
+        lease_ends_at: Some(ts(ends)),
+        ..info.clone()
+    }
+}
+
 #[test]
 fn a_node_is_live_until_just_before_its_lease_ends() {
     let mut nodes = NodesState::default();
@@ -23,7 +31,7 @@ fn a_node_is_live_until_just_before_its_lease_ends() {
 
     nodes.heartbeat(info.clone(), ts(10));
 
-    assert_eq!(nodes.live(ts(9)), vec![info]);
+    assert_eq!(nodes.live(ts(9)), vec![ending(&info, 10)]);
     assert_eq!(nodes.live(ts(10)), Vec::new());
 }
 
@@ -39,7 +47,7 @@ fn a_heartbeat_replaces_the_record_and_the_lease() {
 
     nodes.heartbeat(upgraded.clone(), ts(20));
 
-    assert_eq!(nodes.live(ts(15)), vec![upgraded]);
+    assert_eq!(nodes.live(ts(15)), vec![ending(&upgraded, 20)]);
 }
 
 #[test]
@@ -50,7 +58,7 @@ fn live_nodes_are_listed_by_node_id() {
     nodes.heartbeat(second.clone(), ts(10));
     nodes.heartbeat(first.clone(), ts(10));
 
-    let mut expected = vec![first, second];
+    let mut expected = vec![ending(&first, 10), ending(&second, 10)];
     expected.sort_by_key(|info| info.node_id);
     assert_eq!(nodes.live(ts(1)), expected);
 }
@@ -83,7 +91,7 @@ fn a_sweep_removes_the_nodes_whose_lease_ended_and_counts_them() {
 
     assert_eq!(nodes.sweep(ts(10), batch(10)), 2);
     assert_eq!(nodes.nodes.len(), 1);
-    assert_eq!(nodes.live(ts(10)), vec![live]);
+    assert_eq!(nodes.live(ts(10)), vec![ending(&live, 11)]);
 }
 
 #[test]

@@ -43,6 +43,36 @@ fn a_heartbeat_sends_the_node_its_ttl_and_its_node_lease_entry() {
             .text("15000000")
             .text("NodeLease")
             .text(FIRST)
+            .text("")
+            .text("")
+    );
+}
+
+#[test]
+fn a_heartbeat_sends_the_counts_of_its_node_and_an_empty_pair_for_none() {
+    let counted = NodeInfo {
+        counts: Some(NodeCounts {
+            connections: 3,
+            sessions: 0,
+        }),
+        ..node(FIRST, "1.0.0", 5)
+    };
+
+    let args = Heartbeat::new(&counted, Duration::from_secs(15))
+        .unwrap()
+        .args();
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text(FIRST)
+            .text("1.0.0")
+            .text("5")
+            .text("15000000")
+            .text("NodeLease")
+            .text(FIRST)
+            .text("3")
+            .text("0")
     );
 }
 
@@ -114,13 +144,40 @@ fn a_node_leaving_sends_its_id_and_its_node_lease_entry() {
 #[test]
 fn lists_live_nodes_by_node_id() {
     let reply = Value::Array(vec![
-        Value::Array(vec![text(SECOND), text("1.1.0"), Value::Int(7)]),
-        Value::Array(vec![text(FIRST), text("1.0.0"), Value::Int(5)]),
+        Value::Array(vec![
+            text(SECOND),
+            text("1.1.0"),
+            Value::Int(7),
+            Value::Int(900),
+            text("4"),
+            text("0"),
+        ]),
+        Value::Array(vec![
+            text(FIRST),
+            text("1.0.0"),
+            Value::Int(5),
+            Value::Int(800),
+            text(""),
+            text(""),
+        ]),
     ]);
 
     assert_eq!(
         live_nodes(reply).unwrap(),
-        vec![node(FIRST, "1.0.0", 5), node(SECOND, "1.1.0", 7)]
+        vec![
+            NodeInfo {
+                lease_ends_at: Some(Ts::try_from(800).unwrap()),
+                ..node(FIRST, "1.0.0", 5)
+            },
+            NodeInfo {
+                lease_ends_at: Some(Ts::try_from(900).unwrap()),
+                counts: Some(NodeCounts {
+                    connections: 4,
+                    sessions: 0
+                }),
+                ..node(SECOND, "1.1.0", 7)
+            }
+        ]
     );
 }
 
@@ -130,6 +187,9 @@ fn a_node_row_with_extra_fields_is_unexpected() {
         text(FIRST),
         text("1.0.0"),
         Value::Int(5),
+        Value::Int(800),
+        text(""),
+        text(""),
         text("extra"),
     ])]);
 
@@ -144,6 +204,32 @@ fn a_node_row_with_extra_fields_is_unexpected() {
             script: "nodes",
             expected: "no more fields",
             found: "bulk-string(<5 bytes>)".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_node_whose_count_is_not_a_number_is_unexpected() {
+    let reply = Value::Array(vec![Value::Array(vec![
+        text(FIRST),
+        text("1.0.0"),
+        Value::Int(5),
+        Value::Int(800),
+        text("many"),
+        text("0"),
+    ])]);
+
+    let error = live_nodes(reply).unwrap_err();
+
+    let BackendError::Internal { source } = &error else {
+        panic!("expected an internal error, got {error:?}");
+    };
+    assert_eq!(
+        source.downcast_ref::<RedisBackendError>(),
+        Some(&RedisBackendError::UnexpectedReply {
+            script: "nodes",
+            expected: "a count of connections or Sessions",
+            found: "nil".to_owned(),
         })
     );
 }

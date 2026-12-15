@@ -10,6 +10,17 @@ use crate::{Backend, BackendError};
 const NODE_TTL: Duration = Duration::from_secs(15);
 const CLAIM_TTL: Duration = Duration::from_secs(30);
 
+/// The nodes as `nodes()` answered them, without the end of their lease, for a scenario that is not about it.
+pub(super) fn without_lease_ends(nodes: Vec<NodeInfo>) -> Vec<NodeInfo> {
+    nodes
+        .into_iter()
+        .map(|node| NodeInfo {
+            lease_ends_at: None,
+            ..node
+        })
+        .collect()
+}
+
 fn by_node_id(mut nodes: Vec<NodeInfo>) -> Vec<NodeInfo> {
     nodes.sort_by_key(|info| info.node_id);
     nodes
@@ -28,7 +39,7 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
     backend.node_heartbeat(&second, NODE_TTL).await?;
 
     assert_eq!(
-        backend.nodes().await?,
+        without_lease_ends(backend.nodes().await?),
         by_node_id(vec![first.clone(), second.clone()]),
         "every node that heartbeats is listed"
     );
@@ -41,7 +52,7 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
     backend.node_heartbeat(&upgraded, NODE_TTL).await?;
 
     assert_eq!(
-        backend.nodes().await?,
+        without_lease_ends(backend.nodes().await?),
         by_node_id(vec![upgraded.clone(), second.clone()]),
         "a heartbeat replaces the node's record"
     );
@@ -58,7 +69,7 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
     fixture.clock().advance(Duration::from_secs(5))?;
 
     assert_eq!(
-        backend.nodes().await?,
+        without_lease_ends(backend.nodes().await?),
         vec![upgraded],
         "a node whose lease ends now is absent, without a sweep"
     );
@@ -163,7 +174,7 @@ pub async fn f108_node_leave_removes_the_node_and_makes_its_node_lease_due_now<
     backend.node_leave(&NodeId::generate()).await?;
 
     assert_eq!(
-        backend.nodes().await?,
+        without_lease_ends(backend.nodes().await?),
         vec![staying],
         "a node that left is not listed"
     );
@@ -215,7 +226,7 @@ pub async fn f109_leases_a_backend_cannot_represent_are_rejected<F: BackendFacto
         );
     }
     assert_eq!(
-        backend.nodes().await?,
+        without_lease_ends(backend.nodes().await?),
         Vec::new(),
         "a rejected heartbeat stores no node"
     );

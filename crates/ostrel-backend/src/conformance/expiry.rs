@@ -428,7 +428,7 @@ pub async fn f62_sweep_removes_only_expired_records_of_its_kind<F: BackendFactor
     assert_nothing_more_to_sweep(backend, "sweeping again removes nothing more").await?;
     assert_eq!(
         (
-            backend.nodes().await?,
+            super::nodes::without_lease_ends(backend.nodes().await?),
             backend
                 .members(&create())
                 .await?
@@ -493,7 +493,7 @@ pub async fn f63_every_record_is_absent_once_expired_without_a_sweep<F: BackendF
     );
     assert_eq!(
         (
-            backend.nodes().await?,
+            super::nodes::without_lease_ends(backend.nodes().await?),
             backend.members(&running.call.op).await?
         ),
         (Vec::new(), Vec::new()),
