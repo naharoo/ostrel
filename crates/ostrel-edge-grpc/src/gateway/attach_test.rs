@@ -917,6 +917,9 @@ async fn what_an_attach_logs_carries_the_trace_and_span_of_the_call_it_waits_on(
     .will_poll(Ok(Waiting::Poll {
         after: Duration::from_secs(1),
     }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
     .will_cancel(Err(CallRefused::NotFound { call_id }))
     .will_poll(Ok(Waiting::Answered(Finished {
         outcome: ok_outcome(),

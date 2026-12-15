@@ -13,6 +13,7 @@ use ostrel_core::attachments::{
     Attached, CallLookup, CallRefused, CallState, CallWatch, CancelAnswer, Finished, InProgress,
     Polled, Waiting,
 };
+use ostrel_core::call_log::LogTrace;
 use ostrel_core::call_revision::{CallTelling, RevisionUnread};
 use ostrel_core::call_use_cases::{
     AttachToCall, CallUseCases, CancelUnruled, LookUpAfterCancel, LookUpCall,
@@ -438,7 +439,21 @@ fn next_answer<T: Clone, E>(answers: &mut VecDeque<Result<T, E>>) -> Result<T, E
 /// What each attach answers in turn, and the last answer again after that. It logs the caller, the call and the
 /// listener it was asked for.
 pub(crate) fn attaching(answers: Vec<Result<Attached, CallRefused>>, log: &Log) -> AttachToCall {
-    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    attaching_in(None, answers, log)
+}
+
+/// [`attaching`], where the record of the call kept `trace`.
+pub(crate) fn attaching_in(
+    trace: Option<LogTrace>,
+    answers: Vec<Result<Attached, CallRefused>>,
+    log: &Log,
+) -> AttachToCall {
+    let answers = Arc::new(Mutex::new(VecDeque::from(
+        answers
+            .into_iter()
+            .map(|answer| answer.map(|attached| (attached, trace)))
+            .collect::<Vec<_>>(),
+    )));
     let log = log.clone();
     Arc::new(move |party, call_id, timeout, expected_op, listener| {
         log.add(&format!(

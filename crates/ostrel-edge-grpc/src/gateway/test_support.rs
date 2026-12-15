@@ -19,6 +19,7 @@ use ostrel_config::{
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
+use ostrel_core::call_log::LogTrace;
 use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, CancelAnswer, Polled,
     Waiting,
@@ -505,7 +506,7 @@ struct Programmed {
     now: Option<Ts>,
     time_unreadable: bool,
     admits: VecDeque<Result<(Caller, AdmittedCall), AdmissionError>>,
-    attaches: VecDeque<Result<Attached, CallRefused>>,
+    attaches: VecDeque<Result<(Attached, Option<LogTrace>), CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
     branch_polls: VecDeque<Result<Polled, CallRefused>>,
     progress_polls: VecDeque<Result<Polled, CallRefused>>,
@@ -777,7 +778,21 @@ impl FakeNode {
     }
 
     pub(crate) fn will_attach(&self, answer: Result<Attached, CallRefused>) -> &Self {
-        self.programmed().attaches.push_back(answer);
+        self.programmed()
+            .attaches
+            .push_back(answer.map(|attached| (attached, None)));
+        self
+    }
+
+    /// An attach whose call's record kept `trace`.
+    pub(crate) fn will_attach_in(
+        &self,
+        trace: LogTrace,
+        answer: Result<Attached, CallRefused>,
+    ) -> &Self {
+        self.programmed()
+            .attaches
+            .push_back(answer.map(|attached| (attached, Some(trace))));
         self
     }
 

@@ -594,7 +594,7 @@ fn the_branches_of_a_finished_call_the_party_was_not_given_keep_the_order_they_c
 async fn an_attach_to_a_call_in_progress_knows_whether_it_is_a_broadcast_from_the_record_it_read() {
     let fleet = BroadcastFixture::running(CallSettings::default(), |_policy| {}).await;
     let node = Node::of(&fleet.backend).await;
-    let attached = attachments(&node, &fleet.backend, &fleet.latest)
+    let (attached, _trace) = attachments(&node, &fleet.backend, &fleet.latest)
         .attach(
             &calling_client(),
             fleet.call_id,
@@ -612,7 +612,7 @@ async fn an_attach_to_a_call_in_progress_knows_whether_it_is_a_broadcast_from_th
     let fixture = CallFixture::running(CallSettings::default()).await;
     let node = Node::of(&fixture.backend).await;
     fixture.backend.take_calls();
-    let attached = attachments(&node, &fixture.backend, &fixture.latest)
+    let (attached, _trace) = attachments(&node, &fixture.backend, &fixture.latest)
         .attach(
             &calling_client(),
             fixture.call_id,

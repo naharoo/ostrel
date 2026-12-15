@@ -12,6 +12,7 @@ use crate::admission::{AdmissionRequest, AdmittedCall};
 use crate::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
+use crate::call_log::LogTrace;
 use crate::cancellation::{CallRole, CancelReason, CancelResult, KeyCancelRefused};
 use crate::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
 use crate::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
@@ -35,7 +36,7 @@ pub type AttachToCall = Arc<
             Option<Duration>,
             Option<OpId>,
             ListenerConfig,
-        ) -> Answer<Result<Attached, CallRefused>>
+        ) -> Answer<Result<(Attached, Option<LogTrace>), CallRefused>>
         + Send
         + Sync,
 >;

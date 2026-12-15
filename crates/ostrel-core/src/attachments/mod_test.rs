@@ -139,7 +139,7 @@ fn ok(call_id: CallId) -> Outcome {
 async fn the_caller_of_an_admitted_call_waits_until_the_calls_own_deadline() {
     let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -163,7 +163,7 @@ async fn a_re_attach_that_asks_for_less_time_keeps_its_own_deadline() {
     node.advance(Duration::from_secs(10));
     let now = node.fixture.clock.now();
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -190,7 +190,7 @@ async fn a_re_attach_that_asks_for_more_time_than_the_op_allows_is_tightened() {
     let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
     let now = node.fixture.clock.now();
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -272,7 +272,7 @@ async fn attaching_to_a_finished_call_delivers_its_outcome_and_response() {
         .expect("the responder's result completes the call");
     node.fixture.backend.take_calls();
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -321,7 +321,7 @@ async fn a_client_of_the_scope_of_a_call_reads_the_result_another_client_made_it
         .expect("the responder's result completes the call");
     let colleague = caller("billing-app", "acme");
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &colleague,
@@ -1160,7 +1160,7 @@ async fn an_attachment_cannot_be_made_while_backend_time_is_out_of_range() {
 async fn the_client_that_made_the_call_may_attach_to_it() {
     let node = Node::running().await;
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -1707,7 +1707,7 @@ async fn a_call_of_an_invalid_op_the_listener_exposes_is_still_looked_up_and_att
         .look_up(&calling_client(), call_id, &listener("internal"))
         .await
         .expect("a call whose op can no longer be called is still seen");
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -2030,7 +2030,8 @@ async fn an_attach_expecting_the_op_the_call_is_of_waits_on_it_as_one_expecting_
             Some(&expected),
             &listener("internal"),
         )
-        .await;
+        .await
+        .map(|(attached, _trace)| attached);
     let expecting_nothing = node
         .attachments()
         .attach(
@@ -2040,7 +2041,8 @@ async fn an_attach_expecting_the_op_the_call_is_of_waits_on_it_as_one_expecting_
             None,
             &listener("internal"),
         )
-        .await;
+        .await
+        .map(|(attached, _trace)| attached);
 
     assert_eq!(expecting, expecting_nothing);
     assert!(matches!(expecting, Ok(Attached::Waiting(_))));
@@ -2137,7 +2139,8 @@ async fn an_attach_expecting_the_op_of_a_finished_call_delivers_its_result() {
             Some(&expected),
             &listener("internal"),
         )
-        .await;
+        .await
+        .map(|(attached, _trace)| attached);
 
     assert_eq!(
         attached,

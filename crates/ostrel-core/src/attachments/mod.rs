@@ -33,6 +33,7 @@ pub use self::progress_feed::{Offer, PROGRESS_WINDOW, ProgressFeed};
 use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
+use crate::call_log::LogTrace;
 use crate::call_deadline::{DeadlineReached, reach_deadline};
 use crate::node_clock::{NodeClock, wait_on};
 use crate::span_id_draw::SpanIdDraw;
@@ -119,7 +120,8 @@ impl<'a> Attachments<'a> {
     /// Attaches a party to the call: it gets the outcome at once if the call has finished, else an attachment
     /// with a deadline of its own, `timeout` tightened to the call's own. A party that names the op it expects
     /// is refused, once the attach rule admits it, a call of any other op: nothing of the call is read beyond
-    /// its record, so no result of another op reaches it.
+    /// its record, so no result of another op reaches it. The trace and span of the call the record keeps come
+    /// with the answer, so the lines written for the party are written in them.
     pub async fn attach(
         &self,
         party: &Caller,
@@ -127,7 +129,7 @@ impl<'a> Attachments<'a> {
         timeout: Option<Duration>,
         expected_op: Option<&OpId>,
         listener: &ListenerConfig,
-    ) -> Result<Attached, CallRefused> {
+    ) -> Result<(Attached, Option<LogTrace>), CallRefused> {
         let began = self.spans.as_ref().map(|_spans| self.clock.backend_now());
         let record = self.record_for(party, call_id, listener).await?;
         if let Some(expected) = expected_op {
@@ -156,7 +158,7 @@ impl<'a> Attachments<'a> {
                 }
             }
         }
-        Ok(attached)
+        Ok((attached, LogTrace::of_record(&record)))
     }
 
     /// The call as a status read finds it, with the result a finished one kept, for a party the attach rule

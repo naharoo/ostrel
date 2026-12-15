@@ -299,7 +299,11 @@ impl Node {
                 }),
                 attach: Arc::new(move |_party, call_id, _timeout, _expected_op, _listener| {
                     let answer = attach.clone();
-                    Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
+                    Box::pin(async move {
+                        answer
+                            .map(|attached| (attached, None))
+                            .ok_or(CallRefused::NotFound { call_id })
+                    })
                 }),
                 watch: Arc::new(|call_id| Box::pin(async move { CallWatch::unwatched(call_id) })),
                 poll: Arc::new(move |_attachment| {

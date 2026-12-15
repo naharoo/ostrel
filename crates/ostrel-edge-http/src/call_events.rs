@@ -69,10 +69,12 @@ impl HttpCalls {
         };
         let attached =
             (self.calls.attach)(caller.clone(), call_id, None, None, self.listener.clone()).await;
-        let start = match attached {
-            Ok(Attached::Finished(finished)) => Start::Ended(finished),
-            Ok(Attached::Waiting(attachment)) => Start::Going { attachment },
-            Err(expired @ CallRefused::ResultExpired { .. }) => Start::Expired(expired.outcome()),
+        let (start, trace) = match attached {
+            Ok((Attached::Finished(finished), trace)) => (Start::Ended(finished), trace),
+            Ok((Attached::Waiting(attachment), trace)) => (Start::Going { attachment }, trace),
+            Err(expired @ CallRefused::ResultExpired { .. }) => {
+                (Start::Expired(expired.outcome()), None)
+            }
             Err(refused) => return problem(&refused.outcome(), &ProblemExtras::default()),
         };
         let telling = match &start {
@@ -81,7 +83,12 @@ impl HttpCalls {
                 self.read_telling(TellingOf::Call(call_id)).await.ok()
             }
         };
-        let span = CallLogContext::of(call_id).caller(&caller).span();
+        let context = CallLogContext::of(call_id).caller(&caller);
+        let span = match &trace {
+            Some(trace) => context.in_call_trace(trace),
+            None => context,
+        }
+        .span();
         self.follow(caller, call_id, telling, start, None, span)
     }
 
