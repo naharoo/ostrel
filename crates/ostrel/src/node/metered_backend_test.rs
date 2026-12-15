@@ -1277,6 +1277,16 @@ async fn a_call_whose_trace_is_not_sampled_is_not_read_when_it_ends() {
             0,
             "no span for {traceparent:?}"
         );
+        assert_eq!(
+            [
+                "ostrel_calls_total",
+                "ostrel_attempts_total",
+                "ostrel_call_duration_seconds_count",
+            ]
+            .map(|name| world.total(name, &[])),
+            [Some(1.0); 3],
+            "the end is still counted for {traceparent:?}"
+        );
     }
 }
 
