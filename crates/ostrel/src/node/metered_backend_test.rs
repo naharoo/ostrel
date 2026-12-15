@@ -1786,8 +1786,8 @@ async fn an_attempt_that_ended_unclaimed_has_its_span_between_its_queueing_and_i
     );
     assert_eq!(
         group_of(&described[0]),
-        None,
-        "a unicast invocation that left its queue names none"
+        Some(group().to_string()),
+        "a unicast invocation that left its queue names the group of that queue"
     );
     assert_eq!(described[0].kind, SpanKind::Producer);
     assert_eq!(described[0].status, ostrel_core::spans::SpanStatus::Error);
