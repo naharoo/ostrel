@@ -11,7 +11,7 @@ use super::broadcast::broadcast_to;
 use super::move_identity::{Passing, admitted, applied, moved_by_cancel};
 use super::retrying::{
     by_id, cancel_request, claim_one, dispatch_attempt, number, plain_call, queue_expired,
-    register_responder,
+    register_responder, timed_out_for_retry,
 };
 use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later};
 use super::scenarios::{ok_result, record_of};
@@ -65,6 +65,7 @@ pub async fn f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_o
     a_queue_expiry_that_ends_the_call_ends_the_attempt(factory).await?;
     a_cancel_of_a_queued_call_ends_its_attempt(factory).await?;
     a_claimed_attempt_has_no_unclaimed_end(factory).await?;
+    a_cancel_that_stops_a_live_attempt_ends_the_retry_queued_behind_it(factory).await?;
     a_cancel_of_a_broadcast_ends_the_queued_attempt_of_each_branch(factory).await
 }
 
@@ -253,6 +254,52 @@ async fn a_claimed_attempt_has_no_unclaimed_end<F: BackendFactory>(
         dispatched_of(backend, &call.call_id, &branch).await?,
         vec![(number(1), queued_at, None)],
         "completed"
+    );
+    Ok(())
+}
+
+async fn a_cancel_that_stops_a_live_attempt_ends_the_retry_queued_behind_it<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = plain_call(backend).await?;
+    let stopped = timed_out_for_retry(
+        &fixture,
+        call,
+        Duration::from_secs(30),
+        Duration::from_secs(600),
+        RETRY_AFTER,
+    )
+    .await?;
+    stopped.second_attempt_queued(&fixture).await?;
+    let queued_at = backend.now().await?;
+    let cancelled_at = later(queued_at, Duration::from_secs(1));
+    fixture.clock().set(cancelled_at)?;
+    moved_by_cancel(
+        backend
+            .cancel(by_id(stopped.call_id()), cancel_request())
+            .await?,
+    )?;
+    let dispatched = dispatched_of(
+        backend,
+        &stopped.call_id(),
+        &ostrel_proto::identifiers::Branch::Unicast,
+    )
+    .await?;
+    assert_eq!(
+        dispatched.get(1),
+        Some(&(
+            number(2),
+            queued_at,
+            Some((cancelled_at, OutcomeCode::Cancelled, Executed::No))
+        )),
+        "the retry queued behind the attempt that is stopping"
+    );
+    assert_eq!(
+        dispatched.first().map(|first| first.2.clone()),
+        Some(None),
+        "the claimed attempt that is stopping"
     );
     Ok(())
 }
