@@ -1,0 +1,156 @@
+use std::ffi::OsString;
+use std::path::Path;
+use std::time::Duration;
+
+use ostrel_config::{ObservabilityConfig, OtlpConfig, OtlpProtocol, SecretRef, SecretSource};
+use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanDetail, SpanKind, SpanStatus};
+use ostrel_core::trace_context::TraceId;
+use ostrel_proto::identifiers::{NodeId, Ts};
+use ostrel_testkit::collector::Collector;
+
+use super::*;
+use crate::telemetry::span_export::Flushed;
+
+fn secrets_of<'a>(
+    env: &'a dyn Fn(&str) -> Option<OsString>,
+    files: &'a dyn Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> SecretSource<'a> {
+    SecretSource {
+        env_var: env,
+        read_file: files,
+    }
+}
+
+fn no_file(_path: &Path) -> std::io::Result<Vec<u8>> {
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+fn configured(endpoint: String, ratio: f64, headers: Option<SecretRef>) -> ObservabilityConfig {
+    ObservabilityConfig {
+        otlp: Some(OtlpConfig {
+            endpoint,
+            protocol: OtlpProtocol::Grpc,
+            headers,
+            sample_ratio: ratio,
+        }),
+        ..ObservabilityConfig::default()
+    }
+}
+
+fn sampled() -> FinishedSpan {
+    FinishedSpan {
+        trace_id: TraceId::from_traceparent(
+            "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01",
+        )
+        .unwrap(),
+        span_id: ostrel_backend::types::SpanId::try_from([0, 0, 0, 0, 0, 0, 0, 2]).unwrap(),
+        parent_span_id: None,
+        trace_flags: 1,
+        trace_state: String::new(),
+        name: "ostrel.call".to_owned(),
+        kind: SpanKind::Internal,
+        start: Ts::try_from(1).unwrap(),
+        end: Ts::try_from(2).unwrap(),
+        attributes: Vec::new(),
+        events: Vec::new(),
+        links: Vec::new(),
+        status: SpanStatus::Unset,
+    }
+}
+
+#[tokio::test]
+async fn a_node_with_no_endpoint_exports_nothing_describes_no_ended_call_and_samples_nothing() {
+    let none = |_name: &str| None;
+    let spans = start(
+        &ObservabilityConfig::default(),
+        NodeId::generate(),
+        &secrets_of(&none, &no_file),
+    )
+    .expect("the node starts");
+    assert!(spans.ended(SpanDetail::default()).is_none());
+    assert_eq!(spans.sampling(), SampleRatio::NEVER);
+    assert_eq!(spans.flush(Duration::from_secs(1)).await, Flushed::Done);
+}
+
+#[tokio::test]
+async fn a_node_with_an_endpoint_describes_ended_calls_samples_at_the_ratio_and_exports() {
+    let collector = Collector::grpc().await;
+    let none = |_name: &str| None;
+    let spans = start(
+        &configured(collector.endpoint(), 0.25, None),
+        NodeId::generate(),
+        &secrets_of(&none, &no_file),
+    )
+    .expect("the node starts");
+    assert!(spans.ended(SpanDetail::default()).is_some());
+    assert_eq!(spans.sampling(), SampleRatio::try_from(0.25).unwrap());
+    spans.sink().finished(sampled());
+    let received = tokio::time::timeout(Duration::from_secs(30), collector.until_exports(1))
+        .await
+        .expect("the collector is sent the span");
+    assert_eq!(received[0].spans[0].name, "ostrel.call");
+    assert_eq!(spans.flush(Duration::from_secs(30)).await, Flushed::Done);
+}
+
+#[tokio::test]
+async fn the_headers_are_read_from_their_secret_reference() {
+    let collector = Collector::grpc().await;
+    let env = |name: &str| (name == "OTLP_HEADERS").then(|| OsString::from("x-token=from-env"));
+    let spans = start(
+        &configured(
+            collector.endpoint(),
+            1.0,
+            Some(SecretRef::Env("OTLP_HEADERS".to_owned())),
+        ),
+        NodeId::generate(),
+        &secrets_of(&env, &no_file),
+    )
+    .expect("the node starts");
+    spans.sink().finished(sampled());
+    let received = tokio::time::timeout(Duration::from_secs(30), collector.until_exports(1))
+        .await
+        .expect("the collector is sent the span");
+    assert!(
+        received[0]
+            .headers
+            .contains(&("x-token".to_owned(), "from-env".to_owned()))
+    );
+    assert_eq!(spans.flush(Duration::from_secs(30)).await, Flushed::Done);
+}
+
+#[tokio::test]
+async fn headers_that_cannot_be_read_or_are_malformed_refuse_the_start_without_showing_them() {
+    let unset = |_name: &str| None;
+    let error = start(
+        &configured(
+            "http://127.0.0.1:4317".to_owned(),
+            1.0,
+            Some(SecretRef::Env("OTLP_HEADERS".to_owned())),
+        ),
+        NodeId::generate(),
+        &secrets_of(&unset, &no_file),
+    )
+    .map(|_spans| ())
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "observability.otlp.headers cannot be read: environment variable `OTLP_HEADERS` is not set"
+    );
+
+    let garbage = |_name: &str| Some(OsString::from("hunter2"));
+    let error = start(
+        &configured(
+            "http://127.0.0.1:4317".to_owned(),
+            1.0,
+            Some(SecretRef::Env("OTLP_HEADERS".to_owned())),
+        ),
+        NodeId::generate(),
+        &secrets_of(&garbage, &no_file),
+    )
+    .map(|_spans| ())
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "observability.otlp.headers is malformed: entry 1 is not name=value"
+    );
+}

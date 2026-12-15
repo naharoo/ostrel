@@ -12,6 +12,8 @@ use self::json_lines::{JsonLines, Naming};
 use crate::cli::{LogFormat, LogLevel};
 
 mod json_lines;
+pub mod node_spans;
+pub mod otlp;
 pub mod span_export;
 
 /// Installs the logger for this process, in the format and at the level the command line asks for.
