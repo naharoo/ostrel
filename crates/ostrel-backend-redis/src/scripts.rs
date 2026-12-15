@@ -22,6 +22,8 @@ pub(crate) enum ScriptName {
     NodeHeartbeat,
     NodeLeave,
     Nodes,
+    AcquireSampler,
+    ReleaseSampler,
     Register,
     Renew,
     Deregister,
@@ -62,7 +64,7 @@ pub(crate) enum ScriptName {
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 46] = [
+    pub(crate) const ALL: [Self; 48] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -73,6 +75,8 @@ impl ScriptName {
         Self::NodeHeartbeat,
         Self::NodeLeave,
         Self::Nodes,
+        Self::AcquireSampler,
+        Self::ReleaseSampler,
         Self::Register,
         Self::Renew,
         Self::Deregister,
@@ -123,6 +127,8 @@ impl ScriptName {
             Self::NodeHeartbeat => "node_heartbeat",
             Self::NodeLeave => "node_leave",
             Self::Nodes => "nodes",
+            Self::AcquireSampler => "acquire_sampler",
+            Self::ReleaseSampler => "release_sampler",
             Self::Register => "register",
             Self::Renew => "renew",
             Self::Deregister => "deregister",
@@ -174,6 +180,8 @@ impl ScriptName {
             Self::NodeHeartbeat => include_str!("scripts/node_heartbeat.lua"),
             Self::NodeLeave => include_str!("scripts/node_leave.lua"),
             Self::Nodes => include_str!("scripts/nodes.lua"),
+            Self::AcquireSampler => include_str!("scripts/acquire_sampler.lua"),
+            Self::ReleaseSampler => include_str!("scripts/release_sampler.lua"),
             Self::Register => include_str!("scripts/register.lua"),
             Self::Renew => include_str!("scripts/renew.lua"),
             Self::Deregister => include_str!("scripts/deregister.lua"),

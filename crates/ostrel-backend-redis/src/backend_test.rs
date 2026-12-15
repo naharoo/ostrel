@@ -366,6 +366,8 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "node_heartbeat",
         "node_leave",
         "nodes",
+        "acquire_sampler",
+        "release_sampler",
         "register",
         "renew",
         "deregister",
@@ -414,7 +416,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 4);
+    assert_eq!(called.len() - implemented.len(), 2);
 }
 
 const ORDERS: &str = "acme.orders.v1";
@@ -627,6 +629,30 @@ async fn a_contract_at_the_last_revision_number_cannot_be_pushed_again() {
         &RedisBackendError::RevisionsExhausted { package: orders() }
     );
     assert_eq!(backend.contracts(Seq::ZERO).await.unwrap().seq, Seq::ZERO);
+}
+
+#[tokio::test]
+async fn acquire_sampler_stores_its_holder_and_the_end_of_its_lease_expiring_natively() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let holder = NodeId::generate();
+
+    backend
+        .acquire_sampler(&holder, Duration::from_secs(10))
+        .await
+        .unwrap();
+
+    let stored = text_hash(&redis, "test:sampler").await;
+    assert_eq!(stored.get("node"), Some(&holder.to_string()));
+    let expires_at: i64 = stored["expires_at"].parse().unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(
+        expire_time_millis(&redis, "test:sampler").await,
+        (expires_at + 999) / 1_000
+    );
+
+    backend.release_sampler(&holder).await.unwrap();
+    assert_eq!(text_hash(&redis, "test:sampler").await, BTreeMap::new());
 }
 
 #[tokio::test]

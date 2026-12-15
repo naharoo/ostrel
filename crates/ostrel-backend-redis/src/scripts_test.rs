@@ -55,6 +55,8 @@ fn every_script_has_a_distinct_name() {
             "node_heartbeat",
             "node_leave",
             "nodes",
+            "acquire_sampler",
+            "release_sampler",
             "register",
             "renew",
             "deregister",

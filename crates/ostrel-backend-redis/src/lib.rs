@@ -27,6 +27,7 @@ mod layout;
 mod membership;
 mod moved;
 mod nodes;
+mod sampler;
 mod notifications;
 mod outcomes;
 mod quotas;

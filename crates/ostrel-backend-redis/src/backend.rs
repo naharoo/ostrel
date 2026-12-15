@@ -47,6 +47,7 @@ use crate::membership::{Listing, Registering, deregister_args, group_members, le
 use crate::nodes::{Heartbeat, live_nodes, node_leave_args};
 use crate::notifications::{Notifications, published};
 use crate::resolution::Resolving;
+use crate::sampler::{Acquiring, release_args};
 use crate::scripts::{ScriptArgs, ScriptName, Scripts};
 use crate::settings::RedisSettings;
 use crate::stored_result::{stored_branch_results, stored_result};
@@ -263,12 +264,18 @@ impl Backend for RedisBackend {
         live_nodes(self.run(ScriptName::Nodes, &ScriptArgs::new()).await?)
     }
 
-    async fn acquire_sampler(&self, _node: &NodeId, _ttl: Duration) -> Result<SamplerLease> {
-        not_implemented("acquire_sampler")
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        let acquiring = Acquiring::new(*node, ttl)?;
+        let reply = self
+            .run(ScriptName::AcquireSampler, &acquiring.args())
+            .await?;
+        acquiring.outcome(reply)
     }
 
-    async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
-        not_implemented("release_sampler")
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.run(ScriptName::ReleaseSampler, &release_args(*node))
+            .await?;
+        Ok(())
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {

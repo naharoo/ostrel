@@ -29,6 +29,7 @@ local keys = {
   audit = function() return key('audit') end,
   nodes = function() return key('nodes') end,
   node = function(node_id) return key('node:' .. node_id) end,
+  sampler = function() return key('sampler') end,
   reg = function(reg_id) return key('reg:' .. reg_id) end,
   regs = function() return key('regs') end,
   members = function(op) return key('members:' .. op) end,
