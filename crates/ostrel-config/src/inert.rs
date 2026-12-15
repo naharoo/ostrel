@@ -6,18 +6,25 @@ use crate::{
 
 /// A section of the config that the schema accepts and no code reads yet, which a node says so at start when
 /// the operator's file sets it.
-pub struct InertSection {
+pub(crate) struct InertSection {
     /// The section as the file writes it.
-    pub path: &'static str,
+    pub(crate) path: &'static str,
     /// The Rust field a reader of the section goes through, `parent.field`, which a test searches the code
     /// for: a section with a reader no longer belongs here.
-    pub read_as: &'static str,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only the test that checks the list against the sources reads it"
+        )
+    )]
+    pub(crate) read_as: &'static str,
     set_in: fn(&ClusterConfig) -> bool,
 }
 
 /// Every inert section, in the order a file lists them. A section leaves the list in the change that builds
 /// what reads it.
-pub const INERT_SECTIONS: [InertSection; 9] = [
+pub(crate) const INERT_SECTIONS: [InertSection; 9] = [
     InertSection {
         path: "control.public_url",
         read_as: "control.public_url",

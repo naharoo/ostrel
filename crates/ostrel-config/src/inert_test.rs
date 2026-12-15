@@ -445,9 +445,9 @@ fn a_line_comment_and_a_doc_comment_are_not_code() {
 
     let code = without_comments(source);
 
-    assert!(!is_read(&[code.clone()], "node.a"), "{code:?}");
-    assert!(!is_read(&[code.clone()], "node.b"), "{code:?}");
-    assert!(!is_read(&[code.clone()], "node.c"), "{code:?}");
+    assert!(!is_read(std::slice::from_ref(&code), "node.a"), "{code:?}");
+    assert!(!is_read(std::slice::from_ref(&code), "node.b"), "{code:?}");
+    assert!(!is_read(std::slice::from_ref(&code), "node.c"), "{code:?}");
     assert!(code.contains("let x = 1;"), "{code:?}");
 }
 
@@ -458,9 +458,12 @@ fn a_block_comment_nested_or_over_several_lines_is_not_code() {
     let code = without_comments(source);
 
     for key in ["node.a", "node.b", "node.c"] {
-        assert!(!is_read(&[code.clone()], key), "{key}: {code:?}");
+        assert!(
+            !is_read(std::slice::from_ref(&code), key),
+            "{key}: {code:?}"
+        );
     }
-    assert!(is_read(&[code.clone()], "node.d"), "{code:?}");
+    assert!(is_read(std::slice::from_ref(&code), "node.d"), "{code:?}");
 }
 
 #[test]
@@ -469,8 +472,8 @@ fn the_text_of_a_string_literal_is_not_code_and_a_slash_pair_inside_one_starts_n
 
     let code = without_comments(source);
 
-    assert!(!is_read(&[code.clone()], "node.a"), "{code:?}");
-    assert!(is_read(&[code.clone()], "node.b"), "{code:?}");
+    assert!(!is_read(std::slice::from_ref(&code), "node.a"), "{code:?}");
+    assert!(is_read(std::slice::from_ref(&code), "node.b"), "{code:?}");
 }
 
 #[test]
@@ -479,8 +482,8 @@ fn a_raw_string_and_a_quote_character_do_not_hide_the_code_after_them() {
 
     let code = without_comments(source);
 
-    assert!(!is_read(&[code.clone()], "node.a"), "{code:?}");
-    assert!(is_read(&[code.clone()], "node.b"), "{code:?}");
+    assert!(!is_read(std::slice::from_ref(&code), "node.a"), "{code:?}");
+    assert!(is_read(std::slice::from_ref(&code), "node.b"), "{code:?}");
 }
 
 #[test]
@@ -489,6 +492,6 @@ fn a_read_next_to_a_comment_on_the_same_line_is_still_a_read() {
 
     let code = without_comments(source);
 
-    assert!(is_read(&[code.clone()], "node.a"), "{code:?}");
-    assert!(!is_read(&[code.clone()], "node.b"), "{code:?}");
+    assert!(is_read(std::slice::from_ref(&code), "node.a"), "{code:?}");
+    assert!(!is_read(std::slice::from_ref(&code), "node.b"), "{code:?}");
 }

@@ -82,8 +82,9 @@ impl Display for ReaperLabel {
     }
 }
 
-/// The label of the loop that sweeps every record family the core loop leaves behind.
-pub const SWEEPER_LABEL: &str = "sweeper";
+/// The label of the loop that sweeps every record family the core loop leaves behind, which only tests run.
+#[cfg(test)]
+pub(crate) const SWEEPER_LABEL: &str = "sweeper";
 
 /// The label of the loop that sweeps one record family.
 pub fn sweeper_label(kind: SweepKind) -> impl Display {

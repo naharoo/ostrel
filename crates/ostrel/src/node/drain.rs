@@ -181,7 +181,7 @@ pub struct Stopper {
 
 impl Stopper {
     /// Whether the switch was flipped.
-    pub fn is_flipped(&self) -> bool {
+    pub(super) fn is_flipped(&self) -> bool {
         *self.flipped.borrow()
     }
 
@@ -299,13 +299,17 @@ impl<'a, L: Future<Output = ()>> Housekeeping<'a, L> {
                 }
             }
         });
-        let _ = tokio::time::timeout(KINDS_ABORT_GRACE, async {
+        let unfinished = tokio::time::timeout(KINDS_ABORT_GRACE, async {
             tokio::select! {
                 () = &mut aborted => {}
                 () = self.loops.as_mut() => self.ended = true,
             }
         })
-        .await;
+        .await
+        .is_err();
+        if unfinished {
+            tracing::warn!("the tasks of the housekeeping kinds did not end once aborted");
+        }
     }
 }
 

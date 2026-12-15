@@ -8,7 +8,9 @@ use ostrel_backend::types::{Capabilities, SweepKind};
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::HousekeepingConfig;
 
-use crate::armed_waits::{SWEEPER_LABEL, announced, sweeper_label};
+#[cfg(test)]
+use crate::armed_waits::SWEEPER_LABEL;
+use crate::armed_waits::{announced, sweeper_label};
 use crate::jitter::{IntervalJitter, wait_a_jittered};
 
 /// The record families the core loop's calls leave behind: a terminal call and the result it kept once their
@@ -83,7 +85,9 @@ impl<'a> Sweepers<'a> {
 
     /// Sweeps every record family of the core loop, one after another, until `stop` resolves. The first wait
     /// comes before the first pass, so the nodes of a cluster that started together do not all sweep at once.
-    pub async fn run_until(&self, stop: impl Future<Output = ()>) {
+    /// A node runs [`Self::run_kind_until`] for each family instead; this is the loop the sweeper tests drive.
+    #[cfg(test)]
+    pub(crate) async fn run_until(&self, stop: impl Future<Output = ()>) {
         self.run_families_until(&SWEEPER_LABEL, &SWEPT, stop).await;
     }
 
