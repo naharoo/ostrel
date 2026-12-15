@@ -1554,7 +1554,20 @@ mod login_discovery_of_the_config {
             Some(LoginDiscovery {
                 issuer: "https://login.acme.com".to_owned(),
                 client_id: "ostrel-cli".to_owned(),
+                scopes: vec!["openid".to_owned()],
             })
+        );
+    }
+
+    #[test]
+    fn the_scopes_of_the_cli_are_the_scopes_the_discovery_gives() {
+        let config = config_with(
+            "    cli:\n      issuer: corp\n      client_id: ostrel-cli\n      scopes: [openid, offline_access]\n",
+        );
+
+        assert_eq!(
+            login_discovery(&config.auth).map(|discovery| discovery.scopes),
+            Some(vec!["openid".to_owned(), "offline_access".to_owned()])
         );
     }
 

@@ -12,6 +12,7 @@ fn configured() -> Router {
     login_route(Some(LoginDiscovery {
         issuer: "https://login.acme.com".to_owned(),
         client_id: "ostrel-cli".to_owned(),
+        scopes: vec!["openid".to_owned(), "offline_access".to_owned()],
     }))
 }
 
@@ -51,7 +52,7 @@ async fn the_discovery_names_the_issuer_and_the_client_and_nothing_else() {
     assert_eq!(content_type, "application/json");
     assert_eq!(
         body,
-        json!({"issuer": "https://login.acme.com", "clientId": "ostrel-cli"})
+        json!({"issuer": "https://login.acme.com", "clientId": "ostrel-cli", "scopes": ["openid", "offline_access"]})
     );
 }
 

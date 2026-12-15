@@ -1683,3 +1683,86 @@ mod announcement {
         );
     }
 }
+
+mod scopes {
+    use super::*;
+
+    async fn named_by_control(control_answer: String, rest: Vec<Answer>) -> Rig {
+        let rig = rig(rest).await;
+        let control = ScriptedControl::start(vec![Answer::json(
+            200,
+            &control_answer.replace("ISSUER", &rig.issuer.url),
+        )])
+        .await;
+        Rig {
+            issuer: rig.issuer,
+            control,
+            home: rig.home,
+        }
+    }
+
+    fn device_request_body(rig: &Rig) -> String {
+        rig.issuer
+            .seen()
+            .into_iter()
+            .find(|seen| seen.path == "/device")
+            .expect("a device request")
+            .body
+    }
+
+    #[tokio::test]
+    async fn the_scopes_the_control_plane_names_are_the_scopes_asked_for() {
+        let rig = named_by_control(
+            "{\"issuer\":\"ISSUER\",\"clientId\":\"ostrel-cli\",\"scopes\":[\"openid\",\"offline_access\"]}"
+                .to_owned(),
+            vec![
+                Answer::json(200, &device(Some(5), 600)),
+                Answer::json(200, &tokens(3600)),
+            ],
+        )
+        .await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Ok, "{}", ran.err);
+        assert_eq!(
+            device_request_body(&rig),
+            "client_id=ostrel-cli&scope=openid+offline_access"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_control_plane_that_names_no_scopes_is_asked_for_openid() {
+        let rig = named_by_control(
+            "{\"issuer\":\"ISSUER\",\"clientId\":\"ostrel-cli\"}".to_owned(),
+            vec![
+                Answer::json(200, &device(Some(5), 600)),
+                Answer::json(200, &tokens(3600)),
+            ],
+        )
+        .await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Ok, "{}", ran.err);
+        assert_eq!(device_request_body(&rig), "client_id=ostrel-cli&scope=openid");
+    }
+
+    #[tokio::test]
+    async fn scopes_that_are_not_a_list_of_texts_are_refused() {
+        let rig = named_by_control(
+            "{\"issuer\":\"ISSUER\",\"clientId\":\"ostrel-cli\",\"scopes\":\"openid\"}".to_owned(),
+            vec![],
+        )
+        .await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            "the issuer's login discovery answer has no `scopes`\n"
+        );
+        assert_eq!(rig.issuer.seen().len(), 0);
+    }
+}
