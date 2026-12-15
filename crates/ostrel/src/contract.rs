@@ -229,8 +229,7 @@ fn accepted(status: u16, answered: &Value) -> Result<ContractAcceptance, Contrac
             diff_summary: answered
                 .get("diff_summary")
                 .and_then(Value::as_str)
-                .map(terminal::safe)
-                .unwrap_or_default(),
+                .map_or_default(terminal::safe),
             warnings: warnings_of(answered),
         });
     }
@@ -267,8 +266,7 @@ fn problem(reported: &Value) -> String {
         reported
             .get(name)
             .and_then(Value::as_str)
-            .map(terminal::safe)
-            .unwrap_or_default()
+            .map_or_default(terminal::safe)
     };
     format!("{}: {}: {}", field("path"), field("code"), field("message"))
 }

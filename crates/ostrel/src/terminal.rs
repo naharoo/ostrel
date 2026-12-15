@@ -1,7 +1,5 @@
 //! What may be printed of text a control plane or an issuer sent: nothing in it acts as a control sequence.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 
 /// How many characters of an answer that is no JSON an error shows.
@@ -19,9 +17,11 @@ pub(crate) fn safe(text: &str) -> String {
         if !is_unprintable(character) {
             shown.push(character);
         } else if u32::from(character) < 0x100 {
-            let _ = write!(shown, "\\x{:02x}", u32::from(character));
+            let code = format!("\\x{:02x}", u32::from(character));
+            shown.push_str(&code);
         } else {
-            let _ = write!(shown, "\\u{{{:04x}}}", u32::from(character));
+            let code = format!("\\u{{{:04x}}}", u32::from(character));
+            shown.push_str(&code);
         }
     }
     shown
@@ -44,7 +44,8 @@ pub(crate) fn escape_json_extras(serialized: &str) -> String {
     let mut shown = String::with_capacity(serialized.len());
     for character in serialized.chars() {
         if matches!(character, '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}') {
-            let _ = write!(shown, "\\u{:04x}", u32::from(character));
+            let code = format!("\\u{:04x}", u32::from(character));
+            shown.push_str(&code);
         } else {
             shown.push(character);
         }
