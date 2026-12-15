@@ -1,6 +1,6 @@
 # 0419. `ostrel ctl` presents the environment token, else the cached login, and refreshes an expired one once
 
-- Status: Accepted. Amended by [0433](0433-a-bad-command-line-is-refused-before-the-token-is-sought-or-refreshed.md), [0435](0435-a-login-records-the-issuer-that-issued-it-and-a-refresh-goes-only-to-that-issuer.md), [0436](0436-a-token-answer-may-name-no-expiry-the-login-then-has-none-and-is-never-refreshed-ahead-of-use.md), [0437](0437-a-refused-refresh-always-says-the-login-could-not-be-refreshed.md)
+- Status: Accepted. Amended by [0433](0433-a-bad-command-line-is-refused-before-the-token-is-sought-or-refreshed.md), [0435](0435-a-login-records-the-issuer-that-issued-it-and-a-refresh-goes-only-to-that-issuer.md), [0436](0436-a-token-answer-may-name-no-expiry-the-login-then-has-none-and-is-never-refreshed-ahead-of-use.md), [0437](0437-a-refused-refresh-always-says-the-login-could-not-be-refreshed.md), [0440](0440-a-token-answer-must-be-a-bearer-token-an-interval-over-the-life-of-the-code-is-refused-a-login-is-expired-thirty-seconds-early-and-every-answer-is-read-through-one-bound.md)
 - Date: 2026-12-15
 
 ## Context

@@ -1,6 +1,6 @@
 # 0418. The login of the CLI is cached per control plane in a private file that is written whole and never read when others can read it
 
-- Status: Accepted. Amended by [0432](0432-a-control-plane-has-one-cache-key-made-by-one-function-every-path-uses.md), [0435](0435-a-login-records-the-issuer-that-issued-it-and-a-refresh-goes-only-to-that-issuer.md)
+- Status: Accepted. Amended by [0432](0432-a-control-plane-has-one-cache-key-made-by-one-function-every-path-uses.md), [0435](0435-a-login-records-the-issuer-that-issued-it-and-a-refresh-goes-only-to-that-issuer.md), [0441](0441-the-credentials-directory-is-checked-like-the-file-its-staged-file-is-named-by-chance-and-a-relative-xdg-config-home-is-ignored.md)
 - Date: 2026-12-15
 
 ## Context
