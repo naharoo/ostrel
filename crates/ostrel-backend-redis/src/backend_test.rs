@@ -707,6 +707,7 @@ async fn register_stores_the_registration_its_members_entries_and_its_listing_en
         stored,
         BTreeMap::from([
             ("advertised_credits".to_owned(), "4".to_owned()),
+            ("claimed".to_owned(), "0".to_owned()),
             ("capacity".to_owned(), "4".to_owned()),
             ("client".to_owned(), "client-a".to_owned()),
             ("expires_at".to_owned(), expires_at.to_string()),

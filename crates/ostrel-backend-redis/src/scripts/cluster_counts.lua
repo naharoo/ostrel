@@ -77,14 +77,14 @@ for _, op in ipairs(redis.call('SMEMBERS', keys.index_member_ops())) do
   for _, member in ipairs(redis.call('ZRANGE', members, 0, -1)) do
     local separator = string.find(member, MEMBER_SEPARATOR, 1, true)
     local group, reg_id = string.sub(member, 1, separator - 1), string.sub(member, separator + 1)
-    local stored = redis.call('HMGET', keys.reg(reg_id), 'group', 'advertised_credits', 'expires_at')
+    local stored = redis.call('HMGET', keys.reg(reg_id), 'group', 'advertised_credits', 'expires_at', 'claimed')
     if stored[1] == group and tonumber(stored[3]) > now then
       if not groups[group] then
         groups[group] = {0, 0}
         table.insert(order, group)
       end
       groups[group][1] = groups[group][1] + 1
-      groups[group][2] = groups[group][2] + tonumber(stored[2])
+      groups[group][2] = groups[group][2] + math.max(tonumber(stored[2]) - tonumber(stored[4] or 0), 0)
     end
   end
   if #order == 0 then
