@@ -928,7 +928,8 @@ impl CallFixture {
         let claimed = self
             .backend
             .claim_invocations(ClaimRequest {
-                claim_id: ClaimId::try_from("claim-other").expect("the test claim id is not empty"),
+                claim_id: ClaimId::try_from(format!("claim-other-{call_id}"))
+                    .expect("the test claim id is not empty"),
                 reg_id: self.reg_id,
                 session_id: self.session.clone(),
                 node_id: self.node_id,

@@ -319,6 +319,93 @@ mod bulk {
     }
 
     #[tokio::test]
+    async fn the_cap_counts_the_calls_cancelled_and_not_the_calls_stopping_the_listing_shows_first()
+    {
+        let fixture = CallFixture::running(CallSettings::default()).await;
+        let mut stopping = vec![fixture.call_id];
+        for _ in 0..149 {
+            let call_id = fixture.admit_call_of(CREATE).await;
+            fixture.run_another(call_id).await;
+            stopping.push(call_id);
+        }
+        for call_id in &stopping {
+            OperatorCancels::new(&fixture.backend)
+                .cancel(*call_id, OPERATOR, &reason())
+                .await
+                .expect("the first cancel stops the attempt");
+        }
+        let mut fresh = Vec::new();
+        for _ in 0..BULK_CANCEL_CAP {
+            fresh.push(fixture.admit_call_of(CREATE).await);
+        }
+
+        let done = cancel_matching(&fixture, of_op(CREATE)).await;
+
+        assert_eq!(done.cancelled, BULK_CANCEL_CAP);
+        assert!(!done.more);
+        assert!(done.failure.is_none());
+        let completed = fresh
+            .iter()
+            .filter(|id| fixture.backend.state_of(id) == Some(CallState::Completed))
+            .count();
+        assert_eq!(completed, 1_000);
+    }
+
+    const LOOKED_AT_CAP: usize = 10_000;
+
+    async fn finished_calls_of_create(fixture: &CallFixture, count: usize) {
+        for call_id in calls_of_create(fixture, count).await {
+            OperatorCancels::new(&fixture.backend)
+                .cancel(call_id, OPERATOR, &reason())
+                .await
+                .expect("the cancel ends the call");
+        }
+        fixture.backend.take_calls();
+    }
+
+    fn cancels_asked(fixture: &CallFixture) -> usize {
+        fixture
+            .backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Cancel { .. }))
+            .count()
+    }
+
+    fn finished_calls() -> CallFilter {
+        CallFilter {
+            state: Some(StateFilter::Is(CallState::Completed)),
+            ..of_op(CREATE)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bulk_looks_at_no_more_than_the_bound_of_calls_and_says_calls_are_left() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        finished_calls_of_create(&fixture, LOOKED_AT_CAP + 1).await;
+
+        let done = cancel_matching(&fixture, finished_calls()).await;
+
+        assert_eq!(done.cancelled, 0);
+        assert!(done.more, "one call of the listing was left unread");
+        assert!(done.failure.is_none());
+        assert_eq!(cancels_asked(&fixture), LOOKED_AT_CAP);
+    }
+
+    #[tokio::test]
+    async fn a_bulk_over_exactly_the_bound_of_calls_looked_at_leaves_none() {
+        let fixture = CallFixture::admitted(CallSettings::default()).await;
+        finished_calls_of_create(&fixture, LOOKED_AT_CAP).await;
+
+        let done = cancel_matching(&fixture, finished_calls()).await;
+
+        assert_eq!(done.cancelled, 0);
+        assert!(!done.more);
+        assert!(done.failure.is_none());
+        assert_eq!(cancels_asked(&fixture), LOOKED_AT_CAP);
+    }
+
+    #[tokio::test]
     async fn a_call_admitted_while_the_bulk_runs_is_not_cancelled() {
         let fixture = CallFixture::admitted(CallSettings::default()).await;
         fixture.backend.take_calls();
