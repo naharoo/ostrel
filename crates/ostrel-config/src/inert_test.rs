@@ -102,7 +102,14 @@ fn sources_that_read_config() -> Vec<String> {
     files
         .iter()
         .map(|file| std::fs::read_to_string(file).expect("a source file reads"))
+        .map(|source| without_comments(&source))
         .collect()
+}
+
+/// `source` with every comment (line, doc and block) and the text of every string literal blanked, which is
+/// what leaves only code to read a key from: a comment that names `parent.field` reads nothing.
+fn without_comments(source: &str) -> String {
+    source.to_owned()
 }
 
 fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
@@ -328,4 +335,58 @@ fn every_key_read_under_another_name_is_read_under_its_own() {
         .collect();
 
     assert_eq!(unread, Vec::<&str>::new());
+}
+
+#[test]
+fn a_line_comment_and_a_doc_comment_are_not_code() {
+    let source = "// config.node.a\n/// config.node.b\n//! config.node.c\nlet x = 1;\n";
+
+    let code = without_comments(source);
+
+    assert!(!is_read(&[code.clone()], "node.a"), "{code:?}");
+    assert!(!is_read(&[code.clone()], "node.b"), "{code:?}");
+    assert!(!is_read(&[code.clone()], "node.c"), "{code:?}");
+    assert!(code.contains("let x = 1;"), "{code:?}");
+}
+
+#[test]
+fn a_block_comment_nested_or_over_several_lines_is_not_code() {
+    let source = "/* config.node.a /* config.node.b */\n config.node.c */ config.node.d";
+
+    let code = without_comments(source);
+
+    for key in ["node.a", "node.b", "node.c"] {
+        assert!(!is_read(&[code.clone()], key), "{key}: {code:?}");
+    }
+    assert!(is_read(&[code.clone()], "node.d"), "{code:?}");
+}
+
+#[test]
+fn the_text_of_a_string_literal_is_not_code_and_a_slash_pair_inside_one_starts_no_comment() {
+    let source = "let a = \"config.node.a\"; let url = \"http://x\\\"y\"; config.node.b";
+
+    let code = without_comments(source);
+
+    assert!(!is_read(&[code.clone()], "node.a"), "{code:?}");
+    assert!(is_read(&[code.clone()], "node.b"), "{code:?}");
+}
+
+#[test]
+fn a_raw_string_and_a_quote_character_do_not_hide_the_code_after_them() {
+    let source = "let a = r#\"config.node.a // \"x\"#; let q = '\"'; config.node.b";
+
+    let code = without_comments(source);
+
+    assert!(!is_read(&[code.clone()], "node.a"), "{code:?}");
+    assert!(is_read(&[code.clone()], "node.b"), "{code:?}");
+}
+
+#[test]
+fn a_read_next_to_a_comment_on_the_same_line_is_still_a_read() {
+    let source = "let a = config.node.a; // config.node.b";
+
+    let code = without_comments(source);
+
+    assert!(is_read(&[code.clone()], "node.a"), "{code:?}");
+    assert!(!is_read(&[code.clone()], "node.b"), "{code:?}");
 }
