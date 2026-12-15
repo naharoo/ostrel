@@ -321,7 +321,7 @@ async fn a_forced_removal_lets_the_attempt_in_flight_finish_and_the_session_regi
     else {
         return Err("the registration was refused".into());
     };
-    grant_credits(&mut session, &removed.reg_id, 1).await?;
+    grant_credits(&mut session, &removed.reg_id, 2).await?;
     let caller = cluster.client(0).await?;
     let handle = accepted(&caller, issue_call("INV-in-flight", LONGEST_CALL)?).await?;
     let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut session).await?
@@ -361,6 +361,7 @@ async fn a_forced_removal_lets_the_attempt_in_flight_finish_and_the_session_regi
     let session_server_frame::Frame::Invocation(next) = next_frame(&mut session).await? else {
         return Err("the new registration was given no invocation".into());
     };
+    let claimed_under = next.reg_id.clone();
     session
         .send(result_frame(
             &next
@@ -379,6 +380,10 @@ async fn a_forced_removal_lets_the_attempt_in_flight_finish_and_the_session_regi
         .collect();
     assert_eq!(states, vec![(removed.reg_id.clone(), false)]);
     assert_ne!(again.reg_id, removed.reg_id);
+    assert_eq!(
+        claimed_under, again.reg_id,
+        "the second call was claimed under the new registration, though the removed one still had a credit"
+    );
     assert_eq!(
         (accepted_result.accepted, accepted_result.retry),
         (true, false)
