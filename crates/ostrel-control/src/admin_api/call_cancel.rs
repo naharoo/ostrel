@@ -40,6 +40,7 @@ impl From<CancelAnswer> for CancelBody {
             outcome,
             made,
             trace_id: _,
+            span_id: _,
         } = answer;
         let finished = outcome.is_some();
         Self {
@@ -120,6 +121,7 @@ pub(super) async fn cancel_call(
                         reason.as_str(),
                         answer.made,
                         &answer.trace_id,
+                        &answer.span_id,
                     );
                     Json(CancelBody::from(answer)).into_response()
                 }

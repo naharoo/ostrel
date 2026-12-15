@@ -44,6 +44,7 @@ pub(super) fn node_started(version: &str, config: &CanonicalConfig, node_id: Nod
         ],
         outcome: AuditOutcome::Accepted,
         trace_id: String::new(),
+        span_id: String::new(),
         storage: AuditStorage::Always,
     }
 }

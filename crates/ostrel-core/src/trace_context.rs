@@ -41,16 +41,19 @@ pub(crate) struct TraceParent {
     pub flags: u8,
 }
 
-/// The id of the trace of call `call_id`, as text, which an audit record of a cancel carries: empty for a call the
-/// Backend does not hold or cannot read, and for one whose caller sent no usable trace. The read never decides
-/// anything; a Backend that fails it is said on the log.
-pub async fn read_trace_id(backend: &dyn Backend, call_id: &CallId) -> String {
+/// The id of the trace of call `call_id` and the id of the call's span, as text, which an audit record of a cancel
+/// carries: empty for a call the Backend does not hold or cannot read, and for one whose caller sent no usable
+/// trace. The read never decides anything; a Backend that fails it is said on the log.
+pub async fn read_trace(backend: &dyn Backend, call_id: &CallId) -> (String, String) {
     match backend.call(call_id).await {
-        Ok(Some(record)) => TraceId::of_call(&record).map_or_else(String::new, |id| id.to_string()),
-        Ok(None) => String::new(),
+        Ok(Some(record)) => TraceId::of_call(&record).map_or_else(
+            || (String::new(), String::new()),
+            |id| (id.to_string(), record.span_id.to_string()),
+        ),
+        Ok(None) => (String::new(), String::new()),
         Err(error) => {
             tracing::warn!(%error, %call_id, "the trace of a call could not be read; its audit record carries none");
-            String::new()
+            (String::new(), String::new())
         }
     }
 }

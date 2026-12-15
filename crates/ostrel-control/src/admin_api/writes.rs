@@ -67,6 +67,8 @@ pub struct CancelAnswer {
     pub made: bool,
     /// The trace the call belongs to, which the audit record of the cancel carries; empty when the call has none.
     pub trace_id: String,
+    /// The span of the call, which the log line of that audit record carries; empty when the call has none.
+    pub span_id: String,
 }
 
 /// How many calls a bulk cancel has cancelled so far: the write raises it as it goes and the route reads it, so

@@ -787,7 +787,7 @@ async fn an_authorization_header_that_carries_no_bearer_token_is_audited_as_a_co
         assert!(
             audited.contains(&format!(
                 "surface=admin_api subject= client_id= ip=10.0.0.1 action=control.denied target= \
-                 outcome=denied trace_id= details=detail={detail}\n"
+                 outcome=denied trace_id= span_id= details=detail={detail}\n"
             )),
             "{detail}: {audited}"
         );

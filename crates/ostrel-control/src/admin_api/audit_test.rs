@@ -47,7 +47,7 @@ async fn a_push_is_audited_with_its_actor_its_target_and_its_outcome() {
         without_id(&log.text()),
         format!(
             " INFO ostrel::audit: ts={AT} surface=admin_api subject=ann client_id= ip=10.0.0.1 \
-             action=contract.pushed target=acme.orders.v1 outcome=accepted trace_id= \
+             action=contract.pushed target=acme.orders.v1 outcome=accepted trace_id= span_id= \
              details=detail=compatible with revision 2\n"
         )
     );
@@ -73,7 +73,7 @@ async fn a_forced_push_is_audited_as_forced() {
         without_id(&log.text()),
         format!(
             " INFO ostrel::audit: ts={AT} surface=admin_api subject=ann client_id= ip=10.0.0.1 \
-             action=contract.pushed_forced target=acme.orders.v1 outcome=accepted trace_id= \
+             action=contract.pushed_forced target=acme.orders.v1 outcome=accepted trace_id= span_id= \
              details=detail=forced over 1 breaking change from revision 2\n"
         )
     );
@@ -99,7 +99,7 @@ async fn an_ownership_denial_is_audited_as_denied() {
         without_id(&log.text()),
         format!(
             " INFO ostrel::audit: ts={AT} surface=admin_api subject=ann client_id= ip=10.0.0.1 \
-             action=contract.ownership_denied target=acme.orders.v1 outcome=denied trace_id= \
+             action=contract.ownership_denied target=acme.orders.v1 outcome=denied trace_id= span_id= \
              details=detail=the registry.ownership rule of prefix `acme.` does not allow pushing acme.orders.v1\n"
         )
     );
@@ -124,7 +124,7 @@ async fn a_refused_role_is_audited_as_a_control_denial() {
         without_id(&log.text()),
         format!(
             " INFO ostrel::audit: ts={AT} surface=admin_api subject=ann client_id= ip=10.0.0.1 \
-             action=control.denied target= outcome=denied trace_id= \
+             action=control.denied target= outcome=denied trace_id= span_id= \
              details=detail=the bearer token grants no control role\n"
         )
     );
@@ -143,7 +143,7 @@ async fn a_peer_with_no_address_is_audited_with_an_empty_ip() {
         without_id(&log.text()),
         format!(
             " INFO ostrel::audit: ts={AT} surface=admin_api subject= client_id= ip= \
-             action=control.denied target= outcome=denied trace_id= details=detail=no token\n"
+             action=control.denied target= outcome=denied trace_id= span_id= details=detail=no token\n"
         )
     );
 }

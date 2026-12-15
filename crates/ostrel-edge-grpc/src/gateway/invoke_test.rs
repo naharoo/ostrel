@@ -914,18 +914,18 @@ async fn what_an_invoke_logs_is_in_the_context_of_its_call_and_holds_neither_its
         }),
         ..admitted_call(call_id)
     }))
-        .will_poll(Ok(Waiting::Poll {
-            after: Duration::from_secs(1),
-        }))
-        .will_poll(Ok(Waiting::Poll {
-            after: Duration::from_secs(1),
-        }))
-        .will_cancel(Err(CallRefused::NotFound { call_id }))
-        .will_poll(Ok(Waiting::Answered(Finished {
-            outcome: ok_outcome(),
-            response: "".into(),
-            branches: Vec::new(),
-        })));
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_cancel(Err(CallRefused::NotFound { call_id }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "".into(),
+        branches: Vec::new(),
+    })));
     let mut invoke = invoke(
         &node,
         header(CallHeader {

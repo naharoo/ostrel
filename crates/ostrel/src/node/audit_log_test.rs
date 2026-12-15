@@ -132,6 +132,7 @@ async fn the_log_of_a_node_reads_the_trace_of_the_call_a_late_record_is_about() 
             outcome: AuditOutcome::Accepted,
             trace_id: String::new(),
             storage: AuditStorage::Always,
+            span_id: String::new(),
         },
         call_id,
     );

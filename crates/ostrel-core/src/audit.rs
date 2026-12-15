@@ -19,7 +19,7 @@ use tracing::{error, info};
 use uuid::Uuid;
 
 use crate::spans::PendingEnds;
-use crate::trace_context::read_trace_id;
+use crate::trace_context::read_trace;
 
 /// The log target of every audit line, and of the line that says one was not stored.
 pub(crate) const AUDIT_TARGET: &str = "ostrel::audit";
@@ -94,6 +94,8 @@ pub struct AuditEntry {
     pub outcome: AuditOutcome,
     /// The trace the request carried, or empty.
     pub trace_id: String,
+    /// The span of the call the action is about, or empty. Written on the log line only.
+    pub span_id: String,
     pub storage: AuditStorage,
 }
 
@@ -248,7 +250,7 @@ impl AuditLog {
         tokio::spawn(
             async move {
                 let _room = room;
-                entry.trace_id = read_trace_id(backend, &call_id).await;
+                (entry.trace_id, entry.span_id) = read_trace(backend, &call_id).await;
                 log.record(entry);
             }
             .with_current_subscriber(),
@@ -257,13 +259,14 @@ impl AuditLog {
 
     pub fn record(&self, entry: AuditEntry) {
         let storage = entry.storage;
+        let span_id = entry.span_id.clone();
         let at = (self.now)();
         let event = event_of(
             entry,
             Uuid::now_v7().to_string(),
             at.map_or(0, Ts::unix_micros),
         );
-        log_line(&event, at);
+        log_line(&event, &span_id, at);
         let Some(queue) = &self.queue else {
             return;
         };
@@ -480,7 +483,7 @@ fn event_of(entry: AuditEntry, id: String, at_unix_us: i64) -> AuditEvent {
 
 /// Writes the record to the log; `at` is the Backend's time, which a line leaves out when it could not be read
 /// rather than write an epoch that reads as a date.
-fn log_line(event: &AuditEvent, at: Option<Ts>) {
+fn log_line(event: &AuditEvent, span_id: &str, at: Option<Ts>) {
     let actor = event.actor.clone().unwrap_or_default();
     let details = event
         .details
@@ -504,6 +507,7 @@ fn log_line(event: &AuditEvent, at: Option<Ts>) {
         target = %printable(&event.target),
         outcome = %event.outcome,
         trace_id = %printable(&event.trace_id),
+        span_id = %printable(span_id),
         details = %details,
     );
 }

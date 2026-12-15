@@ -354,6 +354,7 @@ impl<'a> Cancellations<'a> {
             details: vec![("reason", reason.as_str().to_owned())],
             outcome: AuditOutcome::Accepted,
             trace_id: judged.trace_id.clone().unwrap_or_default(),
+            span_id: judged.span_id.clone().unwrap_or_default(),
             storage: AuditStorage::Always,
         };
         if judged.trace_id.is_some() {
@@ -368,6 +369,7 @@ impl<'a> Cancellations<'a> {
 struct Judged {
     result: CancelResult,
     trace_id: Option<String>,
+    span_id: Option<String>,
 }
 
 impl Judged {
@@ -375,13 +377,16 @@ impl Judged {
         Self {
             result,
             trace_id: None,
+            span_id: None,
         }
     }
 
     fn of_record(result: CancelResult, record: &CallRecord) -> Self {
+        let trace = TraceId::of_call(record);
         Self {
             result,
-            trace_id: Some(TraceId::of_call(record).map_or_else(String::new, |id| id.to_string())),
+            trace_id: Some(trace.map_or_else(String::new, |id| id.to_string())),
+            span_id: Some(trace.map_or_else(String::new, |_id| record.span_id.to_string())),
         }
     }
 }

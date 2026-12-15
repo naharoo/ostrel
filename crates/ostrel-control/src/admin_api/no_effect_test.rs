@@ -25,6 +25,7 @@ fn finished(made: bool) -> CancelAnswer {
         }),
         made,
         trace_id: String::new(),
+        span_id: String::new(),
     }
 }
 

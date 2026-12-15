@@ -12,6 +12,7 @@ use crate::admin_api::test_support::{
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
 const PATH: &str = "/api/v1/calls/c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01:cancel";
+const SPAN: &str = "00f067aa0ba902b7";
 const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const REASON: &str = "the orders contract is being replaced";
 
@@ -50,6 +51,7 @@ fn finished() -> CancelAnswer {
         outcome: Some(cancelled()),
         made: true,
         trace_id: TRACE.to_owned(),
+        span_id: SPAN.to_owned(),
     }
 }
 
@@ -110,6 +112,7 @@ async fn a_call_the_cancel_is_stopping_answers_that_it_is_running_and_asked_to_s
             outcome: None,
             made: true,
             trace_id: String::new(),
+            span_id: String::new(),
         }))
     });
 
@@ -296,5 +299,8 @@ async fn an_operators_cancel_is_audited_in_the_trace_of_the_call_it_cancelled() 
     assert_eq!(status, StatusCode::OK);
     let audited = log.text();
     assert!(audited.contains("action=call.cancelled"), "{audited}");
-    assert!(audited.contains(&format!("trace_id={TRACE}")), "{audited}");
+    assert!(
+        audited.contains(&format!("trace_id={TRACE} span_id={SPAN}")),
+        "{audited}"
+    );
 }

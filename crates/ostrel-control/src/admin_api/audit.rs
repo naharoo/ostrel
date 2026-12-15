@@ -96,6 +96,7 @@ pub(super) fn record_call_cancelled(
     reason: &str,
     made: bool,
     trace_id: &str,
+    span_id: &str,
 ) {
     let mut details = vec![("reason", reason.to_owned())];
     push_effect(&mut details, made);
@@ -107,6 +108,7 @@ pub(super) fn record_call_cancelled(
         target,
         details,
         trace_id,
+        span_id,
     );
 }
 
@@ -305,7 +307,7 @@ fn record_named(
     target: &str,
     details: Vec<(&'static str, String)>,
 ) {
-    record_in_trace(log, action, outcome, actor, target, details, "");
+    record_in_trace(log, action, outcome, actor, target, details, "", "");
 }
 
 fn record_in_trace(
@@ -316,6 +318,7 @@ fn record_in_trace(
     target: &str,
     details: Vec<(&'static str, String)>,
     trace_id: &str,
+    span_id: &str,
 ) {
     log.record(AuditEntry {
         action,
@@ -329,6 +332,7 @@ fn record_in_trace(
         details,
         outcome,
         trace_id: trace_id.to_owned(),
+        span_id: span_id.to_owned(),
         storage: if actor.verified {
             AuditStorage::Always
         } else {

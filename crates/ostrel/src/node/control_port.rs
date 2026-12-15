@@ -29,7 +29,7 @@ use ostrel_core::membership_listing::{NodeInfo, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
 use ostrel_core::operator_cancel::OperatorCancels;
 use ostrel_core::registration_removal::RegistrationRemovals;
-use ostrel_core::trace_context::read_trace_id;
+use ostrel_core::trace_context::read_trace;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::pipeline::{ContractPipeline, DeleteError, delete_contract};
@@ -376,22 +376,30 @@ fn cancel_write(
         Box::pin(async move {
             let cancels = OperatorCancels::new(backend);
             match cancels.cancel(call_id, &by, &reason).await {
-                Ok(CancelResult::Stopping { call_id, moved }) => Ok(Some(CancelAnswer {
-                    call_id,
-                    outcome: None,
-                    made: moved.made == Made::New,
-                    trace_id: trace_of_made(backend, call_id, &moved).await,
-                })),
+                Ok(CancelResult::Stopping { call_id, moved }) => {
+                    let (trace_id, span_id) = trace_of_made(backend, call_id, &moved).await;
+                    Ok(Some(CancelAnswer {
+                        call_id,
+                        outcome: None,
+                        made: moved.made == Made::New,
+                        trace_id,
+                        span_id,
+                    }))
+                }
                 Ok(CancelResult::Finished {
                     call_id,
                     outcome,
                     moved,
-                }) => Ok(Some(CancelAnswer {
-                    call_id,
-                    outcome: Some(outcome),
-                    made: moved.made == Made::New,
-                    trace_id: trace_of_made(backend, call_id, &moved).await,
-                })),
+                }) => {
+                    let (trace_id, span_id) = trace_of_made(backend, call_id, &moved).await;
+                    Ok(Some(CancelAnswer {
+                        call_id,
+                        outcome: Some(outcome),
+                        made: moved.made == Made::New,
+                        trace_id,
+                        span_id,
+                    }))
+                }
                 Ok(CancelResult::NotFound) => Ok(None),
                 Err(error) => Err(write_failure(&error, "the cancel")),
             }
@@ -401,11 +409,11 @@ fn cancel_write(
 
 /// The trace of a call the operator's cancel changed, which its audit record carries; a repeat that changed nothing
 /// is recorded with none and reads nothing.
-async fn trace_of_made(backend: &dyn Backend, call_id: CallId, moved: &Moved) -> String {
+async fn trace_of_made(backend: &dyn Backend, call_id: CallId, moved: &Moved) -> (String, String) {
     if moved.made == Made::New {
-        read_trace_id(backend, &call_id).await
+        read_trace(backend, &call_id).await
     } else {
-        String::new()
+        (String::new(), String::new())
     }
 }
 

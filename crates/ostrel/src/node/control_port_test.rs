@@ -133,6 +133,7 @@ mod audit_read {
             outcome: AuditOutcome::Accepted,
             trace_id: String::new(),
             storage: AuditStorage::Always,
+            span_id: String::new(),
         }
     }
 
@@ -1383,6 +1384,13 @@ mod bindings {
                 outcome: None,
                 made: true,
                 trace_id: CALL_TRACE_ID.to_owned(),
+                span_id: backend
+                    .call(&call_id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .span_id
+                    .to_string(),
             }
         );
         assert_eq!(
@@ -1392,6 +1400,7 @@ mod bindings {
                 outcome: None,
                 made: false,
                 trace_id: String::new(),
+                span_id: String::new(),
             }
         );
     }
