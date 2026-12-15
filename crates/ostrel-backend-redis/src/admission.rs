@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use ostrel_backend::types::{Admission, CallRecordError, Made, NewCall, QuotaTerms, ValidatedCall};
+use ostrel_backend::types::{
+    Admission, CallRecordError, Made, NewCall, QuotaTerms, ValidatedCall, is_sampled,
+};
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{CallId, Ts};
 use ostrel_proto::ostrel::Dispatch;
@@ -146,6 +148,7 @@ impl<'c> Admitting<'c> {
                 .as_ref()
                 .map_or(&[][..], |token| token.expose().as_ref()),
         )
+        .text(u8::from(is_sampled(self.call.record.trace.as_ref())))
     }
 
     /// A call id admitted already, or answered already, is a replay when it was sent with the same record,

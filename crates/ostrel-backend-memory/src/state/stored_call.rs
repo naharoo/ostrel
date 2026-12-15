@@ -3,7 +3,7 @@ use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptRecord, AttemptResult, AttemptState, BranchRecord, CallMove,
     CallRecord, CallState, CallSummary, CancelMark, CancelResult, Completion, DedupRef,
     DispatchedAttempt, ForwardedToken, LedTo, Made, Moved, NewCall, Next, QueueGroup, RecordEffect,
-    ReportId, ReportedProgress, SessionId, SpanId, StoppingMark, StoredResult,
+    ReportId, ReportedProgress, SessionId, SpanId, StoppingMark, StoredResult, is_sampled,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, GroupName, NodeId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -528,7 +528,7 @@ impl StoredCall {
     ) -> CallMove {
         CallMove {
             led_to: LedTo::Nothing,
-            sampled: false,
+            sampled: is_sampled(self.admitted.record.trace.as_ref()),
             op: self.admitted.op.clone(),
             exchange_pattern: self.snapshot.exchange_pattern,
             admitted_at: self.record.admitted_at,

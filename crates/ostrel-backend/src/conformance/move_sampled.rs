@@ -13,7 +13,9 @@ use super::move_identity::{
     accepted, applied, branch_attempt, invoices, moved_by_cancel, responder_in,
 };
 use super::retrying::{by_id, cancel_request, lost};
-use super::samples::{claim_request, dispatch_to, group, later, new_call, unicast_attempt};
+use super::samples::{
+    ATTEMPT_LEASE_TTL, claim_request, dispatch_to, group, later, new_call, unicast_attempt,
+};
 use super::scenarios::ok_result;
 use super::{BackendFactory, ConformanceError, ConformanceFixture, conformance_start};
 use crate::Backend;
@@ -153,12 +155,11 @@ async fn a_cancel_and_a_loss_say_it_too<F: BackendFactory>(
         let fixture = ConformanceFixture::new(factory).await?;
         let call = admitted_with(&fixture, &traceparent(flags), false).await?;
         let attempt: AttemptRef = unicast_attempt(call.call_id, 1);
-        let ended = applied(
-            fixture
-                .backend()
-                .resolve(lost(&attempt, Next::Final))
-                .await?,
-        )?;
+        let backend = fixture.backend();
+        fixture
+            .clock()
+            .set(later(backend.now().await?, ATTEMPT_LEASE_TTL))?;
+        let ended = applied(backend.resolve(lost(&attempt, Next::Final)).await?)?;
         assert_sampled(&format!("a lost attempt, flags {flags}"), &ended, sampled);
     }
     Ok(())

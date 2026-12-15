@@ -17,6 +17,7 @@ mod opaque_id;
 mod quota;
 mod report_id;
 mod retention;
+mod sampled;
 mod span_id;
 mod streams;
 
@@ -54,5 +55,6 @@ pub use ostrel_proto::ostrel::internal::v1::{AuditEvent, StoredResult, WrappedDe
 pub use quota::{QuotaTerms, QuotaTermsError, RateDecision, RateTerms, quota_key_hash};
 pub use report_id::ReportId;
 pub use retention::Retention;
+pub use sampled::is_sampled;
 pub use span_id::{SpanId, SpanIdError};
 pub use streams::{AppendResult, StreamDirection, StreamItem, StreamRef, StreamState};

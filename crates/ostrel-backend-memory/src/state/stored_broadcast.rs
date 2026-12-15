@@ -4,7 +4,7 @@ use std::time::Duration;
 use ostrel_backend::types::{
     AttemptRecord, BranchTarget, CallMove, CallRecord, CallState, CallSummary, CancelMark,
     CancelResult, CollectRule, Completion, DecidedOutcome, DedupTerms, LedTo, Made, Moved, NewCall,
-    Next, QueueGroup, RecordEffect, SpanId, StoredResult,
+    Next, QueueGroup, RecordEffect, SpanId, StoredResult, is_sampled,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -620,7 +620,7 @@ impl Dispatched {
     fn call_move(&self, left: CallState, entered: CallState, outcome: Option<Outcome>) -> CallMove {
         CallMove {
             led_to: LedTo::Nothing,
-            sampled: false,
+            sampled: is_sampled(self.base.init.trace.as_ref()),
             op: self.op.clone(),
             exchange_pattern: self.exchange_pattern,
             admitted_at: self.admitted_at,

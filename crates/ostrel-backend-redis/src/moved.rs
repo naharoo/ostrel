@@ -13,7 +13,7 @@ use crate::outcomes::{call_outcome, read_outcome};
 use crate::reply::Fields;
 
 /// Reads the next field of `reply` as `made, op, exchange pattern (or the call's stored record), admitted at, left, entered, [call outcome],
-/// [[branch, attempt, op, group, left, entered, [outcome]]…], led_to`, an empty array being an outcome the call or attempt
+/// [[branch, attempt, op, group, left, entered, [outcome]]…], led_to, sampled`, an empty array being an outcome the call or attempt
 /// does not have yet.
 pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
     let mut row = reply.nested()?;
@@ -31,11 +31,12 @@ pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
         .map(|attempt| attempt_move(attempt, call_id))
         .collect::<Result<Vec<_>>>()?;
     let led_to = led_to(row.nested()?)?;
+    let sampled = sampled(&mut row)?;
     row.finish()?;
     Ok(Moved {
         made,
         call: CallMove {
-            sampled: false,
+            sampled,
             led_to,
             op,
             exchange_pattern,
@@ -46,6 +47,18 @@ pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
         },
         attempts,
     })
+}
+
+/// Reads `1` or `0`: whether the call's trace is sampled.
+fn sampled(row: &mut Fields) -> Result<bool> {
+    match row.int()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(row.unexpected(
+            "0 or 1 for whether the trace is sampled",
+            &Value::Int(other),
+        )),
+    }
 }
 
 /// Reads `nothing`, `retry, [outcome]` or `redelivery, group`: what the end of an attempt led to.

@@ -40,6 +40,7 @@ fn applied(made: &str, left: &str) -> Value {
             Value::Array(Vec::new()),
             Value::Array(Vec::new()),
             Value::Array(vec![text("nothing")]),
+            Value::Int(0),
         ]),
     ])
 }

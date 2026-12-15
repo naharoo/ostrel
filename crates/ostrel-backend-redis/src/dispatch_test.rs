@@ -398,6 +398,7 @@ fn a_dispatch_is_applied_or_stale() {
                     Value::Array(Vec::new()),
                     Value::Array(Vec::new()),
                     Value::Array(vec![text("nothing")]),
+                    Value::Int(0),
                 ]),
             ]))
             .unwrap(),

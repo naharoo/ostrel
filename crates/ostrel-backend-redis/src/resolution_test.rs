@@ -785,6 +785,7 @@ fn a_resolution_is_applied_with_what_it_moved_or_stale() {
                 ]),
             ])]),
             Value::Array(vec![text("nothing")]),
+            Value::Int(0),
         ]),
     ]);
 
