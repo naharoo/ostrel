@@ -7,6 +7,7 @@
 
 pub mod admit;
 pub mod ended;
+pub mod sampling;
 
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use crate::trace_context::TraceId;
 
 pub use admit::AdmitSpans;
 pub use ended::EndedSpans;
+pub use sampling::{SampleRatio, SampleRatioError};
 
 /// Who receives the spans a node finishes. A sink answers at once and cannot fail: whatever it does with a span,
 /// it never delays the call the span describes, and a span it cannot take is its own to drop.

@@ -1,23 +1,39 @@
+use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ostrel_backend::types::{Admission, DedupRecordState, Made};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode, TraceContext};
 
 use super::mod_test::{fixture, pipeline, script_admission, shared_request};
 use super::*;
-use crate::spans::{RecordingSpans, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanStatus};
+use crate::spans::{RecordingSpans, SampleRatio, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanStatus};
 use crate::test_support::CREATE;
-use crate::trace_context::TraceParent;
+use crate::span_id_draw::SpanIdDraw;
+use crate::trace_context::{SAMPLED, TraceParent};
 
 const CALLERS_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const CALLERS_SPAN: &str = "00f067aa0ba902b7";
+
+fn ratio(ratio: f64) -> SampleRatio {
+    SampleRatio::try_from(ratio).expect("the test ratio is valid")
+}
 
 fn describing<'a>(
     pipeline: AdmissionPipeline<'a>,
     spans: &RecordingSpans,
     detail: SpanDetail,
 ) -> AdmissionPipeline<'a> {
-    pipeline.describing_admissions_by(AdmitSpans::new(Arc::new(spans.clone()), detail))
+    describing_at(pipeline, spans, detail, ratio(0.0))
+}
+
+fn describing_at<'a>(
+    pipeline: AdmissionPipeline<'a>,
+    spans: &RecordingSpans,
+    detail: SpanDetail,
+    sampling: SampleRatio,
+) -> AdmissionPipeline<'a> {
+    pipeline.describing_admissions_by(AdmitSpans::new(Arc::new(spans.clone()), detail, sampling))
 }
 
 fn traced() -> TraceContext {
@@ -233,4 +249,97 @@ async fn an_attached_duplicate_has_its_own_admit_span_linked_to_the_span_of_the_
             span_id: call_span
         }]
     );
+}
+
+/// A trace the node starts whose low half is `low`: the span id of the admission is drawn first, then the two
+/// halves of the trace id.
+fn admitting_in_trace_with_low_half(low: u64) -> impl Fn(NonZeroU64) -> u64 + Sync {
+    let draws = AtomicUsize::new(0);
+    move |_bound| {
+        let numbers = [6, 8, low.wrapping_sub(1)];
+        numbers[draws.fetch_add(1, Ordering::SeqCst) % numbers.len()]
+    }
+}
+
+async fn flags_of_a_rootless_call(sampling: f64, low_half: u64) -> (u8, u8) {
+    let mut fixture = fixture().await;
+    fixture.request.trace = TraceContext::default();
+    let spans = RecordingSpans::default();
+    let below = admitting_in_trace_with_low_half(low_half);
+    describing_at(
+        pipeline(&fixture).drawing_span_ids_by(SpanIdDraw { below: &below }),
+        &spans,
+        SpanDetail::default(),
+        ratio(sampling),
+    )
+    .admit(fixture.request.clone())
+    .await
+    .expect("the call is admitted");
+    let stored = fixture.backend.admitted().remove(0).0.record.trace.unwrap();
+    (
+        spans.taken().remove(0).trace_flags,
+        TraceParent::parse(&stored.traceparent).unwrap().flags,
+    )
+}
+
+#[tokio::test]
+async fn a_trace_the_node_starts_is_sampled_when_its_id_falls_below_the_ratio_and_the_call_is_stored_so() {
+    assert_eq!(
+        flags_of_a_rootless_call(0.5, 0x7fff_ffff_0000_0000).await,
+        (SAMPLED, SAMPLED)
+    );
+}
+
+#[tokio::test]
+async fn a_trace_the_node_starts_is_not_sampled_when_its_id_is_at_or_above_the_ratio() {
+    assert_eq!(
+        flags_of_a_rootless_call(0.5, 0x8000_0000_0000_0000).await,
+        (0, 0)
+    );
+}
+
+#[tokio::test]
+async fn a_ratio_of_one_samples_every_trace_the_node_starts_and_a_ratio_of_zero_none() {
+    for low_half in [1, u64::MAX] {
+        assert_eq!(
+            flags_of_a_rootless_call(1.0, low_half).await,
+            (SAMPLED, SAMPLED),
+            "{low_half:#x}"
+        );
+        assert_eq!(
+            flags_of_a_rootless_call(0.0, low_half).await,
+            (0, 0),
+            "{low_half:#x}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_caller_that_named_a_trace_decides_whether_it_is_sampled_whatever_the_ratio() {
+    for (flags, sampling, expected) in [("00", 1.0, 0), ("01", 0.0, SAMPLED)] {
+        let mut fixture = fixture().await;
+        fixture.request.trace = TraceContext {
+            traceparent: format!("00-{CALLERS_TRACE}-{CALLERS_SPAN}-{flags}"),
+            ..TraceContext::default()
+        };
+        let spans = RecordingSpans::default();
+        describing_at(
+            pipeline(&fixture),
+            &spans,
+            SpanDetail::default(),
+            ratio(sampling),
+        )
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+        let stored = fixture.backend.admitted().remove(0).0.record.trace.unwrap();
+        assert_eq!(
+            (
+                spans.taken().remove(0).trace_flags,
+                TraceParent::parse(&stored.traceparent).unwrap().flags
+            ),
+            (expected, expected),
+            "flags {flags}"
+        );
+    }
 }
