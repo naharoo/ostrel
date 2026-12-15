@@ -175,11 +175,12 @@ impl HttpEdge {
         let authorization =
             match once(headers, &AUTHORIZATION).map_err(|refused| invalid(&refused))? {
                 None => None,
-                Some(value) => Some(
-                    value
-                        .to_str()
-                        .map_err(|_not_text| rejected(Rejection::AuthorizationNotText))?,
-                ),
+                Some(value) => Some(value.to_str().map_err(|_not_text| {
+                    rejected(
+                        self.authentication
+                            .counted_refusal(Rejection::AuthorizationNotText),
+                    )
+                })?),
             };
         if self.authentication.listener().require_client_auth {
             let authenticated = self
@@ -203,7 +204,12 @@ impl HttpEdge {
         let user_token = match authorization {
             None => String::new(),
             Some(credential) => bearer_of(credential)
-                .ok_or_else(|| rejected(Rejection::AuthorizationNotABearerToken))?
+                .ok_or_else(|| {
+                    rejected(
+                        self.authentication
+                            .counted_refusal(Rejection::AuthorizationNotABearerToken),
+                    )
+                })?
                 .to_owned(),
         };
         let authenticated = self.authentication.authenticate(None).map_err(rejected)?;
