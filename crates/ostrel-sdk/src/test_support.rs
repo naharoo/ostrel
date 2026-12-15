@@ -690,3 +690,23 @@ pub(crate) fn set_logger(
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;
+
+/// Installs a tracer provider whose finished spans a test reads. The provider is process-wide, so a test that
+/// installs one runs in a process of its own, as every test of the workspace does under nextest.
+pub(crate) fn recording() -> opentelemetry_sdk::trace::InMemorySpanExporter {
+    let exporter = opentelemetry_sdk::trace::InMemorySpanExporter::default();
+    opentelemetry::global::set_tracer_provider(
+        opentelemetry_sdk::trace::SdkTracerProvider::builder()
+            .with_simple_exporter(exporter.clone())
+            .build(),
+    );
+    exporter
+}
+
+/// The value of attribute `key` of `span`, as text.
+pub(crate) fn attribute(span: &opentelemetry_sdk::trace::SpanData, key: &str) -> Option<String> {
+    span.attributes
+        .iter()
+        .find(|pair| pair.key.as_str() == key)
+        .map(|pair| pair.value.to_string())
+}

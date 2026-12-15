@@ -223,7 +223,10 @@ impl Client {
     /// counts toward none of the `SUBMISSIONS`, and a token the gateway refused is renewed once in a submission: a submission is sent at most three times, a keyed call at most three times `SUBMISSIONS`.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
         let span = CallSpan::begin(call.op());
-        Box::pin(self.start_following(call.traced(span.trace()), Following::Result)).await
+        let started =
+            Box::pin(self.start_following(call.traced(span.trace()), Following::Result)).await;
+        span.started(&started);
+        started
     }
 
     async fn start_following(
@@ -381,11 +384,14 @@ impl Client {
         let started = self
             .start_following(call.traced(span.trace()), Following::Result)
             .await;
-        match started {
+        span.started(&started);
+        let completion = match started {
             Ok(Attachment::Running(handle)) => handle.result_reporting(observe).await,
             Ok(Attachment::Ended(completion)) => completion,
             Err(failure) => Completion::Failed(failure),
-        }
+        };
+        span.completed(&completion);
+        completion
     }
 
     /// Submits a call of an op that dispatches to every group and waits for Ostrel to accept it, answering
@@ -393,10 +399,11 @@ impl Client {
     /// fails with the outcome it ended with.
     pub async fn start_broadcast(&self, call: Call) -> Result<BroadcastHandle, Failure> {
         let span = CallSpan::begin(call.op());
-        Self::broadcast_of(
-            self.start_following(call.traced(span.trace()), Following::Branches)
-                .await?,
-        )
+        let started = self
+            .start_following(call.traced(span.trace()), Following::Branches)
+            .await;
+        span.started(&started);
+        Self::broadcast_of(started?)
     }
 
     /// Joins the Broadcast another stream or another process started, as [`Client::start_broadcast`] does
@@ -427,6 +434,15 @@ impl Client {
     pub(crate) async fn open_streaming(&self, call: Call) -> Result<Opened, Failure> {
         let span = CallSpan::begin(call.op());
         let header = call.traced(span.trace()).header();
+        let opened = self.open_streaming_with(header).await;
+        span.opened(|opened| opened.call.call_id(), &opened);
+        opened
+    }
+
+    async fn open_streaming_with(
+        &self,
+        header: ostrel_proto::ostrel::gateway::v1::CallHeader,
+    ) -> Result<Opened, Failure> {
         let first_item = header
             .payload
             .as_ref()
