@@ -956,6 +956,43 @@ async fn a_deprecated_op_called(
     Ok(())
 }
 
+/// A Broadcast to one group that answers: the call is one in flight and its branch one attempt, counted like any
+/// other call.
+async fn a_broadcast_answered(
+    cluster: &Cluster,
+    client: &ostrel_sdk::Client,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let announcers = cluster.notices_responder(1, "announcers", 2)?;
+    announcers.until_ready(GRACE).await?;
+    let mut branches = example_contract::NoticesClient::new(client)
+        .announce(example_contract::pb::Total { value: 0 })
+        .timeout(LONG_CALL)
+        .branches()
+        .await
+        .map_err(|failure| format!("{failure:?}"))?;
+    use futures_core::Stream as _;
+    let mut answered = 0;
+    while let Some(branch) = bounded(
+        "a branch of the Broadcast",
+        GRACE,
+        std::future::poll_fn(|cx| std::pin::Pin::new(&mut branches).poll_next(cx)),
+    )
+    .await?
+    {
+        branch
+            .result()
+            .as_ref()
+            .map_err(|failure| format!("{failure:?}"))?;
+        answered += 1;
+    }
+    assert_eq!(answered, 1, "one branch for the one group");
+    let collected = bounded("the Broadcast decided", GRACE, branches.collect())
+        .await?
+        .map_err(|failed| format!("{failed}"))?;
+    assert_eq!(collected.branches().len(), 1);
+    Ok(())
+}
+
 /// A stream of each direction: items down from a request stream, items up to a client stream.
 async fn streams_both_ways(client: &ostrel_sdk::Client) -> Result<(), Box<dyn std::error::Error>> {
     use ostrel_sdk::Stream as _;
@@ -1049,12 +1086,14 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
             return None;
         }
         let scrapes = scraped(&cluster).await.ok()?;
-        let missing = crate::spec_metrics::what_the_scrapes_get_wrong(&scrapes)
+        let wrongs = crate::spec_metrics::what_the_scrapes_get_wrong(&scrapes);
+        let missing = wrongs
             .iter()
             .any(|wrong| wrong.starts_with("ostrel_queue_depth"));
         (!missing).then_some(scrapes)
     })
     .await?;
+    a_broadcast_answered(&cluster, &first).await?;
     let mut scrapes = scrapes;
     scrapes.push(cluster.node(0).metrics().await?);
     assert_eq!(
