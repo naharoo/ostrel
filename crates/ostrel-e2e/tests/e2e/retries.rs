@@ -108,7 +108,7 @@ async fn a_retry_after_no_responders_waits_for_the_lower_bound_of_its_backoff_an
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
     let dispatches_before = dispatches_of(&cluster, 1).await?;
-    let responder = cluster.responder(1, "warehouse", 1)?;
+    let responder = cluster.responder_on_the_manual_clock(1, "warehouse", 1)?;
     responder.until_ready(GRACE).await?;
     until_the_responder_served(
         &cluster,
@@ -159,7 +159,7 @@ async fn a_calls_failure_after_the_attempts_its_caller_allows_is_the_last_outcom
         },
     ))
     .await?;
-    let responder = cluster.responder(0, "warehouse", 1)?;
+    let responder = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
     responder.until_ready(GRACE).await?;
     let order = Behaviour::Panic("always".to_owned()).order_id("budget");
     let started = format!("started {order}");
@@ -260,7 +260,7 @@ async fn a_caller_that_allows_one_attempt_ends_its_call_at_the_first_failure_wha
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not_fail() -> Test {
     let cluster = cluster_with(retrying(1, retry_policy())).await?;
-    let failing = cluster.responder(0, "warehouse", 1)?;
+    let failing = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     failing.until_ready(GRACE).await?;
     let order = Behaviour::PanicOnFirstAttempt("first".to_owned()).order_id("elsewhere");
@@ -276,7 +276,7 @@ async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not
     let marker = Behaviour::Answer.order_id("after-the-retry");
     let marker_done = accepted(&caller, create_call(&marker, LONGEST_CALL)?).await?;
     let marker_completion = bounded("the marker call ending", GRACE, marker_done.result()).await?;
-    let other = cluster.responder(0, "warehouse", 1)?;
+    let other = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
     let completion = bounded("the call ending", GRACE, handle.result()).await?;
 
     assert!(
@@ -301,7 +301,7 @@ async fn a_retry_in_a_group_of_two_responders_runs_on_the_responder_that_did_not
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_that_prefers_another_responder_runs_on_the_only_one_and_is_not_starved() -> Test {
     let cluster = cluster_with(retrying(1, retry_policy())).await?;
-    let responder = cluster.responder(0, "warehouse", 1)?;
+    let responder = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     responder.until_ready(GRACE).await?;
     let order = Behaviour::PanicOnFirstAttempt("only".to_owned()).order_id("alone");
@@ -354,7 +354,7 @@ async fn a_retry_is_dispatched_at_its_instant_plus_the_grace_though_the_reaper_w
     let handle = accepted(&caller, create_call(&order, LONGEST_CALL)?).await?;
     let call_id = handle.call_id();
     until_in(&cluster, call_id, WireState::Backoff).await?;
-    let responder = cluster.responder(0, "warehouse", 1)?;
+    let responder = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
     responder.until_ready(GRACE).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
     cluster
@@ -424,7 +424,7 @@ async fn a_retry_the_timer_dispatched_that_ended_before_a_claim_is_itself_dispat
             &first_timer,
         )
         .await?;
-    let responder = cluster.responder(0, "warehouse", 1)?;
+    let responder = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
     responder.until_ready(GRACE).await?;
     cluster.until_credits_advertised(Orders::CREATE, 1).await?;
     cluster
@@ -466,8 +466,8 @@ async fn a_retry_that_avoids_the_session_the_wake_reached_is_taken_by_the_idle_r
         ..options.extra
     };
     let cluster = cluster_with(options).await?;
-    let first = cluster.responder(0, "warehouse", 1)?;
-    let second = cluster.responder(0, "warehouse", 1)?;
+    let first = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
+    let second = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
     let caller = cluster.client(0).await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;
     let registered = cluster.redis.registered_ids(Orders::CREATE).await?;
