@@ -43,6 +43,9 @@ const NODES: &[Column] = &[
     Column::text("NODE", "nodeId"),
     Column::text("VERSION", "version"),
     Column::time("STARTED", "startedAtUnixUs"),
+    Column::text("HEALTH", "health"),
+    Column::text("CONNECTIONS", "connections"),
+    Column::text("SESSIONS", "sessions"),
 ];
 
 const CONTRACTS: &[Column] = &[
