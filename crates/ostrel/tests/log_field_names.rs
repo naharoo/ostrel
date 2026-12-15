@@ -100,12 +100,26 @@ fn names_the_field(call: &str) -> bool {
     })
 }
 
+/// Whether the text records a value on a span under the name `json`: `span.record("json", ...)`.
+fn records_the_field(text: &str) -> bool {
+    const RECORD: &str = "record(";
+    text.match_indices(RECORD).any(|(at, _)| {
+        call_text(text, at + RECORD.len())
+            .split(',')
+            .next()
+            .is_some_and(|first| first.trim() == "\"json\"")
+    })
+}
+
 /// The files of `files` that are not the payload log and name a log field `json`.
 fn files_that_name_the_field(files: &[(String, String)]) -> Vec<String> {
     let mut offenders = Vec::new();
     for (relative, text) in files {
         if relative == PAYLOAD_LOG || is_test_code(relative) {
             continue;
+        }
+        if records_the_field(text) {
+            offenders.push(relative.clone());
         }
         for macro_open in LOG_MACROS {
             for (at, _) in text.match_indices(macro_open) {
