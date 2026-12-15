@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -81,6 +82,8 @@ struct Node {
     synced: &'static NodeClock,
     latest: &'static LatestRevisions,
     spans: NodeSpans,
+    /// Completes when the writes of the control port the drain waits for have ended.
+    writes_idle: Pin<Box<dyn Future<Output = ()>>>,
 }
 
 impl Node {
@@ -133,7 +136,14 @@ impl Node {
             synced: node_clock,
             latest,
             spans: no_spans(),
+            writes_idle: Box::pin(std::future::ready(())),
         }
+    }
+
+    /// A node whose control port still runs a write that ends when `writes_idle` completes.
+    fn with_writes_until(mut self, writes_idle: impl Future<Output = ()> + 'static) -> Self {
+        self.writes_idle = Box::pin(writes_idle);
+        self
     }
 
     /// A node that exports its spans through `exporter`.
@@ -206,6 +216,7 @@ impl Node {
                 lease: self.lease,
                 streams_end: streams_end(self.backend, self.synced, self.id),
                 spans: &self.spans,
+                writes_idle: self.writes_idle,
                 timeout,
                 ends_by: ends_after(timeout),
             }) => steps,
@@ -320,6 +331,7 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
         lease: node.lease,
         streams_end: streams_end(node.backend, node.synced, node.id),
         spans: &node.spans,
+        writes_idle: std::future::ready(()),
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -366,6 +378,7 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         lease: node.lease,
         streams_end: streams_end(node.backend, node.synced, node.id),
         spans: &node.spans,
+        writes_idle: std::future::ready(()),
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -603,6 +616,7 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         lease: node.lease,
         streams_end: streams_end(node.backend, node.synced, node.id),
         spans: &node.spans,
+        writes_idle: std::future::ready(()),
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -884,6 +898,7 @@ async fn drained_with<L: Future<Output = ()>>(
             lease: node.lease,
             streams_end: streams_end(node.backend, node.synced, node.id),
             spans: &node.spans,
+            writes_idle: std::future::ready(()),
             timeout: Duration::from_secs(30),
             ends_by: ends_after(Duration::from_secs(30)),
         }),
@@ -1171,4 +1186,64 @@ async fn a_collector_that_never_answers_holds_the_drain_for_the_flush_slice_and_
         Some(&DrainStep::LeftTheCluster { given_up: true }),
         "the lease is given up while the flush waits, not after it"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_that_ends_a_call_while_the_node_drains_has_its_span_exported_before_the_flush() {
+    let exporter = Kept::default();
+    let node = Node::new().await.exporting_through(exporter.clone());
+    let sink = node.spans.sink();
+    let (ended, gate) = tokio::sync::oneshot::channel::<()>();
+    let node = node.with_writes_until(async move {
+        let _opened = gate.await;
+        sink.finished(sampled("ostrel.call acme/Cancelled"));
+    });
+
+    let (drained, ()) = tokio::join!(node.drained(Duration::from_secs(30)), async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let _sent = ended.send(());
+    });
+
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::FlushedSpans { timed_out: false }),
+        "{:?}",
+        drained.steps
+    );
+    assert_eq!(
+        *exporter.names.lock().unwrap(),
+        vec!["ostrel.call acme/Cancelled".to_owned()]
+    );
+    assert_eq!(drained.took, Duration::from_secs(3));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_that_never_ends_holds_the_flush_for_half_the_time_left_and_the_spans_queued_are_still_exported()
+ {
+    let (logs, _logger) = logging();
+    let exporter = Kept::default();
+    let node = Node::new()
+        .await
+        .exporting_through(exporter.clone())
+        .with_writes_until(std::future::pending());
+    node.spans.sink().finished(sampled("ostrel.call acme/Create"));
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(drained.took, Duration::from_secs(15));
+    assert_eq!(
+        *exporter.names.lock().unwrap(),
+        vec!["ostrel.call acme/Create".to_owned()]
+    );
+    assert_eq!(
+        drained.steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: true })
+    );
+    let lines = logs.lines();
+    let said = lines
+        .iter()
+        .filter(|line| line.contains("a write of the control port was still running"))
+        .count();
+    assert_eq!(said, 1);
 }
