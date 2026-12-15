@@ -175,12 +175,15 @@ impl Backend for MemoryBackend {
         Ok(state.nodes.live(now))
     }
 
-    async fn acquire_sampler(&self, _node: &NodeId, _ttl: Duration) -> Result<SamplerLease> {
-        not_implemented("acquire_sampler")
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        let (mut state, now) = self.lock_at_now()?;
+        let lease_ends = expires_at(now, ttl)?;
+        Ok(state.sampler.acquire(*node, now, lease_ends))
     }
 
-    async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
-        not_implemented("release_sampler")
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.lock()?.sampler.release(node);
+        Ok(())
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
