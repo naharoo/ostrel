@@ -223,9 +223,13 @@ housekeeping:
             issuer = self.control_issuer,
             jwks = self.control_jwks_uri,
         );
+        for line in &self.extra.auth_lines {
+            yaml.push_str(line);
+            yaml.push('\n');
+        }
         yaml.push_str(&self.extra.options.defaults_section());
         yaml.push_str(&self.extra.options.caps_section());
-        for line in self.extra.auth_lines.iter().chain(&self.extra.sections) {
+        for line in &self.extra.sections {
             yaml.push_str(line);
             yaml.push('\n');
         }
