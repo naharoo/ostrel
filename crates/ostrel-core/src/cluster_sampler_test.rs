@@ -311,14 +311,24 @@ fn local_time_passes(node: &Node, by: Duration) {
     node.local.advance(by).expect("in range");
 }
 
-async fn until_hidden(node: &Node) {
-    for _ in 0..10_000 {
-        if node.exposed().is_empty() {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("the node never took its series away");
+/// Answers once what the sampler shows is hidden, which the sampler signals by clearing its deadline.
+async fn until_hidden(sampler: &ClusterSampler<'_>) {
+    sampler
+        .shown_until
+        .subscribe()
+        .wait_for(Option::is_none)
+        .await
+        .expect("the sampler is alive");
+}
+
+/// Answers once the sampler shows a reading, which it signals by setting the deadline of what it shows.
+async fn until_shown(sampler: &ClusterSampler<'_>) {
+    sampler
+        .shown_until
+        .subscribe()
+        .wait_for(Option::is_some)
+        .await
+        .expect("the sampler is alive");
 }
 
 #[tokio::test(start_paused = true)]
@@ -353,7 +363,7 @@ async fn a_holder_whose_ask_hangs_hides_before_its_lease_can_pass_and_before_the
             "a microsecond before the deadline"
         );
         local_time_passes(&holder, A_MICROSECOND);
-        until_hidden(&holder).await;
+        until_hidden(&sampler).await;
 
         backend_clock.advance(SAMPLER_LEASE_TTL).expect("in range");
         standby.sampler(&backend).sample().await;
@@ -385,7 +395,7 @@ async fn a_holder_whose_read_hangs_hides_at_the_deadline_and_stays_hidden_when_i
         gate.entered().await;
         until_sleepers(&holder.local, 2, "the deadline of the holder's series").await;
         local_time_passes(&holder, SHOWN_FOR.saturating_sub(SAMPLE_INTERVAL));
-        until_hidden(&holder).await;
+        until_hidden(&sampler).await;
         local_time_passes(&holder, SAMPLE_INTERVAL);
         gate.release();
     };
@@ -436,16 +446,6 @@ async fn until_sleepers(clock: &ManualClock, wanted: usize, who: &str) {
     panic!("{who}: {wanted} waits on the clock never held");
 }
 
-async fn until_shown(node: &Node) {
-    for _ in 0..10_000 {
-        if !node.exposed().is_empty() {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("the node never showed its reading");
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_reading_a_slow_turn_showed_is_hidden_at_the_deadline_of_its_ask_while_the_loop_waits() {
     let (backend, _backend_clock) = fake();
@@ -457,7 +457,7 @@ async fn a_reading_a_slow_turn_showed_is_hidden_at_the_deadline_of_its_ask_while
         gate.entered().await;
         local_time_passes(&holder, Duration::from_secs(7));
         gate.release();
-        until_shown(&holder).await;
+        until_shown(&sampler).await;
         until_sleepers(
             &holder.local,
             2,
@@ -474,7 +474,7 @@ async fn a_reading_a_slow_turn_showed_is_hidden_at_the_deadline_of_its_ask_while
             "a microsecond before the deadline of the ask"
         );
         local_time_passes(&holder, A_MICROSECOND);
-        until_hidden(&holder).await;
+        until_hidden(&sampler).await;
         stop.notify_one();
     };
 
@@ -495,7 +495,7 @@ async fn a_reading_shown_before_the_loop_starts_is_hidden_at_its_deadline_by_the
         local_time_passes(&holder, SHOWN_FOR.saturating_sub(A_MICROSECOND));
         assert_eq!(holder.exposed(), shown_by_a_holder());
         local_time_passes(&holder, A_MICROSECOND);
-        until_hidden(&holder).await;
+        until_hidden(&sampler).await;
     };
 
     tokio::select! {
@@ -521,7 +521,7 @@ async fn a_turn_whose_ask_never_answers_is_dropped_at_the_deadline_of_its_ask_an
         until_sleepers(&holder.local, 1, "the loop waiting for its next turn").await;
         backend.take_calls();
         local_time_passes(&holder, SAMPLE_INTERVAL);
-        until_shown(&holder).await;
+        until_shown(&sampler).await;
         assert_eq!(
             backend.take_calls(),
             vec![
@@ -553,7 +553,7 @@ async fn a_turn_whose_read_never_answers_is_dropped_at_the_deadline_of_its_ask_a
         until_sleepers(&holder.local, 1, "the loop waiting for its next turn").await;
         backend.take_calls();
         local_time_passes(&holder, SAMPLE_INTERVAL);
-        until_shown(&holder).await;
+        until_shown(&sampler).await;
         assert_eq!(
             backend.take_calls(),
             vec![
