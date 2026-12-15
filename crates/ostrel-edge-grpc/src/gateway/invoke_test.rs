@@ -904,7 +904,16 @@ async fn what_an_invoke_logs_is_in_the_context_of_its_call_and_holds_neither_its
     let (logs, _logger) = capturing_logs();
     let call_id = CallId::generate();
     let node = FakeNode::new();
-    node.will_admit(Ok(admitted_call(call_id)))
+    node.will_admit(Ok(AdmittedCall {
+        log_trace: Some(ostrel_core::call_log::LogTrace {
+            trace_id: ostrel_core::trace_context::TraceId::from_traceparent(CALLERS_TRACEPARENT)
+                .expect("a trace id"),
+            call_span: ostrel_core::responders::SpanId::from_nonzero(
+                std::num::NonZeroU64::new(0xa1).expect("a span number"),
+            ),
+        }),
+        ..admitted_call(call_id)
+    }))
         .will_poll(Ok(Waiting::Poll {
             after: Duration::from_secs(1),
         }))
@@ -945,6 +954,7 @@ async fn what_an_invoke_logs_is_in_the_context_of_its_call_and_holds_neither_its
     for field in [
         format!("call{{call_id={call_id}"),
         "trace_id=0af7651916cd43dd8448eb211c80319c".to_owned(),
+        "span_id=00000000000000a1".to_owned(),
         "op=acme.orders.v1.Orders/Create".to_owned(),
         format!("client_id=\"{CLIENT}\""),
     ] {

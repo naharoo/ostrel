@@ -83,6 +83,7 @@ fn the_attachment_of_the_caller_a_call_was_admitted_for_has_the_calls_own_deadli
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
         up_judge: None,
+        log_trace: None,
     };
 
     let attachment = Attachment::of_caller(&admitted);
@@ -207,6 +208,7 @@ fn admitted_with(plan: DispatchPlan) -> AdmittedCall {
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
         up_judge: None,
+        log_trace: None,
     }
 }
 

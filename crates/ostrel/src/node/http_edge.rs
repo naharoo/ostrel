@@ -78,6 +78,7 @@ fn calls_settings(http: &HttpListenerConfig, config: &ClusterConfig) -> HttpCall
         max_sync_wait: http.max_sync_wait.as_duration(),
         poll_interval: config.housekeeping.poll_interval.as_duration(),
         sse_keepalive_interval: http.sse_keepalive_interval.as_duration(),
+        logged_user_attributes: config.observability.log_user_attributes.clone(),
     }
 }
 

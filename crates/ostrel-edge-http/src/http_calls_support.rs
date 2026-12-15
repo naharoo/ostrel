@@ -307,6 +307,7 @@ pub(crate) fn rig(node: &Node, calls: CallUseCases, telling: ReadTelling) -> Rig
             max_sync_wait: MAX_SYNC_WAIT,
             poll_interval: POLL_INTERVAL,
             sse_keepalive_interval: SSE_KEEPALIVE_INTERVAL,
+            logged_user_attributes: Vec::new(),
         },
         drain.signal(),
     );

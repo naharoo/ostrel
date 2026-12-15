@@ -1486,9 +1486,7 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
                     call_id: admitted.call_id,
                     spec: DispatchSpec {
                         target: Target::Group {
-                            span_id: ostrel_backend::types::SpanId::from_nonzero(
-                                std::num::NonZeroU64::new(42).unwrap()
-                            ),
+                            span_id: SpanId::from_nonzero(std::num::NonZeroU64::new(42).unwrap()),
                             branch: Branch::Unicast,
                             group: "eu".parse().unwrap(),
                         },
@@ -4188,11 +4186,11 @@ async fn each_admission_gives_its_call_the_next_span_id_the_nodes_draw_answers()
     };
     assert_eq!(
         span_of(first.call_id),
-        Some(ostrel_backend::types::SpanId::try_from(41_u64.to_be_bytes()).unwrap())
+        Some(SpanId::try_from(41_u64.to_be_bytes()).unwrap())
     );
     assert_eq!(
         span_of(second.call_id),
-        Some(ostrel_backend::types::SpanId::try_from(42_u64.to_be_bytes()).unwrap())
+        Some(SpanId::try_from(42_u64.to_be_bytes()).unwrap())
     );
 }
 

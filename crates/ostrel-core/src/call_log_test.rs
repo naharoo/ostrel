@@ -428,7 +428,11 @@ fn a_line_of_an_attempt_carries_the_attempt_span_and_not_the_call_span() {
 
 #[test]
 fn an_attempt_span_without_a_trace_leaves_the_span_id_out() {
-    let seen = seen_span(|| CallLogContext::of(call_id()).attempt_span(span(0xb2)).span());
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .attempt_span(span(0xb2))
+            .span()
+    });
 
     assert_eq!(seen.values.get("span_id"), None);
     assert_eq!(seen.values.get("trace_id"), None);
@@ -464,4 +468,63 @@ fn the_trace_of_an_invocation_that_is_not_valid_gives_neither() {
 
     assert_eq!(seen.values.get("trace_id"), None);
     assert_eq!(seen.values.get("span_id"), None);
+}
+
+#[test]
+fn the_context_of_an_admitted_call_has_its_op_and_its_trace() {
+    let mut admitted = admitted_call();
+    admitted.log_trace = Some(logged_trace(0xa1));
+
+    let seen = seen_span(|| CallLogContext::of_admitted(&admitted).span());
+
+    assert_eq!(
+        seen.values,
+        BTreeMap::from([
+            ("call_id".to_owned(), admitted.call_id.to_string()),
+            ("op".to_owned(), admitted.op.to_string()),
+            ("span_id".to_owned(), "00000000000000a1".to_owned()),
+            (
+                "trace_id".to_owned(),
+                "0af7651916cd43dd8448eb211c80319c".to_owned()
+            ),
+        ])
+    );
+}
+
+#[test]
+fn the_context_of_an_admitted_call_without_a_trace_has_neither_id() {
+    let mut admitted = admitted_call();
+    admitted.log_trace = None;
+
+    let seen = seen_span(|| CallLogContext::of_admitted(&admitted).span());
+
+    assert_eq!(seen.values.get("trace_id"), None);
+    assert_eq!(seen.values.get("span_id"), None);
+}
+
+fn admitted_call() -> AdmittedCall {
+    AdmittedCall {
+        plan: crate::dispatch::DispatchPlan::Unicast,
+        call_id: call_id(),
+        op: op(),
+        revision: 1,
+        admitted_at: ts(1),
+        deadline: ts(2),
+        effective_timeout: std::time::Duration::from_secs(30),
+        effective_wait_for_responder: std::time::Duration::ZERO,
+        effective_max_attempts: 1,
+        effective_attempt_timeout: None,
+        attached: false,
+        deprecated: false,
+        selection: crate::dispatch::GroupSelection::Any,
+        group_limits: ostrel_backend::types::GroupLimits::default(),
+        exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+        up_window: None,
+        up_judge: None,
+        log_trace: None,
+    }
+}
+
+fn ts(micros: i64) -> ostrel_proto::identifiers::Ts {
+    ostrel_proto::identifiers::Ts::try_from(micros).expect("a timestamp")
 }

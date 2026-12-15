@@ -1,13 +1,15 @@
 //! The call context of a log line: the fields a node attaches to everything it logs while it works on a call.
 
 use ostrel_auth::cel::{AttributeValue, Attributes};
+use ostrel_backend::types::SpanId;
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
 use ostrel_proto::ostrel::gateway::v1::{OutcomeCode, TraceContext};
 use tracing::Span;
 use tracing::field::{Empty, display};
 
+use crate::admission::AdmittedCall;
 use crate::admission::caller::Caller;
-use crate::trace_context::TraceId;
+use crate::trace_context::{TraceId, TraceParent};
 
 /// The name of the span that carries the call context. Only the fields of spans of this name reach a log
 /// line, so no other span can put a field there by accident.
@@ -23,8 +25,9 @@ pub const USER_ATTRIBUTES: &str = "user_attributes";
 /// Every field of the call context, which is all a call may add to a log line. A payload and a token are not
 /// among them, and the attributes of the user are only those `log_user_attributes` names, which the log writer
 /// holds to the same never-logged rule and the same length limit as any value of a token.
-pub const FIELDS: [&str; 9] = [
+pub const FIELDS: [&str; 10] = [
     "trace_id",
+    "span_id",
     "call_id",
     "op",
     "group",
@@ -77,6 +80,13 @@ pub fn cut_list<T, U>(
     shown
 }
 
+/// The trace of a call as its admission stored it, and the id of the call's own span in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LogTrace {
+    pub trace_id: TraceId,
+    pub call_span: SpanId,
+}
+
 /// What a node knows of a call where it works on it. Everything but the call id is optional, because a
 /// node works on a call from places that know no more than the id of what they were handed.
 #[derive(Debug, Clone)]
@@ -86,6 +96,8 @@ pub struct CallLogContext {
     client_id: Option<String>,
     tenant: Option<String>,
     trace_id: Option<TraceId>,
+    call_span: Option<SpanId>,
+    attempt_span: Option<SpanId>,
     group: Option<GroupName>,
     attempt: Option<AttemptNumber>,
     user_attributes: Option<String>,
@@ -99,9 +111,20 @@ impl CallLogContext {
             client_id: None,
             tenant: None,
             trace_id: None,
+            call_span: None,
+            attempt_span: None,
             group: None,
             attempt: None,
             user_attributes: None,
+        }
+    }
+
+    /// The context of a call an admission answered: the call, its op, and its trace where it has one.
+    pub fn of_admitted(admitted: &AdmittedCall) -> Self {
+        let context = Self::of(admitted.call_id).op(&admitted.op);
+        match &admitted.log_trace {
+            Some(trace) => context.in_call_trace(trace),
+            None => context,
         }
     }
 
@@ -137,6 +160,39 @@ impl CallLogContext {
         self
     }
 
+    /// The trace the call is in and the span of the call itself, which the lines of the call carry.
+    #[must_use]
+    pub fn in_call_trace(mut self, trace: &LogTrace) -> Self {
+        self.trace_id = Some(trace.trace_id);
+        self.call_span = Some(trace.call_span);
+        self
+    }
+
+    /// The trace an invocation carries and the attempt span it names as its parent, which the lines of that
+    /// attempt carry. A context that is not valid leaves both out.
+    #[must_use]
+    pub fn attempt_trace(mut self, invocation: &TraceContext) -> Self {
+        if let Ok(parsed) = TraceParent::parse(&invocation.traceparent) {
+            self.trace_id = Some(parsed.trace_id);
+            self.attempt_span = Some(parsed.parent_id);
+        }
+        self
+    }
+
+    /// The span of the attempt the lines belong to, in the trace the context already has.
+    #[must_use]
+    pub fn attempt_span(mut self, span: SpanId) -> Self {
+        self.attempt_span = Some(span);
+        self
+    }
+
+    /// The span a line belongs to: the attempt's where the line is of an attempt, else the call's, and none
+    /// where the line carries no trace.
+    fn logged_span(&self) -> Option<SpanId> {
+        self.trace_id?;
+        self.attempt_span.or(self.call_span)
+    }
+
     #[must_use]
     pub fn group(mut self, group: &GroupName) -> Self {
         self.group = Some(group.clone());
@@ -156,6 +212,7 @@ impl CallLogContext {
             "call",
             call_id = %self.call_id,
             trace_id = Empty,
+            span_id = Empty,
             op = Empty,
             group = Empty,
             attempt = Empty,
@@ -166,6 +223,9 @@ impl CallLogContext {
         );
         if let Some(trace_id) = &self.trace_id {
             span.record("trace_id", display(trace_id));
+        }
+        if let Some(span_id) = self.logged_span() {
+            span.record("span_id", display(span_id));
         }
         if let Some(op) = &self.op {
             span.record("op", display(op));

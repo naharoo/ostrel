@@ -25,7 +25,7 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::{
-    Admission, DedupRecordState, DedupSpec, ForwardedToken, NewCall, RevisionNumber,
+    Admission, DedupRecordState, DedupSpec, ForwardedToken, NewCall, RevisionNumber, SpanId,
     StreamDirection,
 };
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
@@ -62,6 +62,7 @@ use crate::admission::stream_opening::{
     OpeningFailed, StreamOpening, Window, first_item_limit, request_reader,
 };
 use crate::admission::user_identity::{UserKey, user_identity};
+use crate::call_log::LogTrace;
 use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::retry_timers::RetryTimers;
@@ -80,6 +81,7 @@ use crate::spans::admit::{self, AdmitEnd, AdmitTrace};
 use crate::spans::{AdmitSpans, SpanLink};
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
 use crate::supported_semantics::check_supported_semantics;
+use crate::trace_context::TraceId;
 
 /// The user token of a call whose effective Op Policy forwards it: the one the caller presented, none for a call
 /// with no user.
@@ -174,6 +176,9 @@ pub struct AdmittedCall {
     /// The judge of the items the caller sends after the call is admitted, which counts the first item the header
     /// carried. None for a call whose pattern has no such channel and for one that joined a call.
     pub up_judge: Option<ItemJudge>,
+    /// The trace of the call as its record stores it, and the call's own span in it, which every line of the
+    /// call carries. None where the call has no usable trace context.
+    pub log_trace: Option<LogTrace>,
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -584,6 +589,7 @@ impl<'a> AdmissionPipeline<'a> {
             Err(failure) => return Err(refused_admission(failure, call_id)),
         };
         self.dedup_observed(&op.id, answer, claim.is_some());
+        let new_call_span = new_call.span_id;
         let waits_on = self.joined(answer, call_id, &op).await?;
         let admitted = AdmittedCall {
             call_id: waits_on.call_id(),
@@ -603,6 +609,7 @@ impl<'a> AdmissionPipeline<'a> {
             exchange_pattern: op.exchange_pattern,
             up_window: trail.opening.as_ref().and_then(StreamOpening::up_window),
             up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
+            log_trace: log_trace_of(&request.trace, new_call_span),
         };
         let admitted = self
             .told_of_the_joined_call(admitted, waits_on, &op, &mut trail.link)
@@ -629,6 +636,10 @@ impl<'a> AdmissionPipeline<'a> {
             Err(refusal) => return Err(self.duplicate_refused(refusal, op)),
         };
         *link = joined_link;
+        admitted.log_trace = joined_link.map(|link| LogTrace {
+            trace_id: link.trace_id,
+            call_span: link.span_id,
+        });
         admitted.deprecated = self.deprecated_under(revision, op).await;
         admitted.revision = values.revision;
         admitted.effective_timeout = values.effective_timeout;
@@ -1073,6 +1084,15 @@ fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
         AdmitFailure::Ambiguous => AdmissionError::BackendAmbiguous { call_id },
         AdmitFailure::Contradicted(_) => AdmissionError::BackendContradicted { call_id },
     }
+}
+
+/// The trace a call is stored in and the call's own span: none where the context the call is stored with is
+/// not usable.
+fn log_trace_of(stored: &TraceContext, call_span: SpanId) -> Option<LogTrace> {
+    Some(LogTrace {
+        trace_id: TraceId::from_traceparent(&stored.traceparent).ok()?,
+        call_span,
+    })
 }
 
 #[cfg(test)]

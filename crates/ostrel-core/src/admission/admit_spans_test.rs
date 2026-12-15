@@ -12,13 +12,14 @@ use super::mod_test::{
     Fixture, fixture, pipeline, script_admission, shared_request, start, user_fixture,
 };
 use super::*;
+use crate::call_log::LogTrace;
 use crate::span_id_draw::SpanIdDraw;
 use crate::spans::{
     RecordingSpans, SampleRatio, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanStatus,
 };
 use crate::test_backend::FakeCall;
 use crate::test_support::{CREATE, access_token, system_time};
-use crate::trace_context::{SAMPLED, TraceParent};
+use crate::trace_context::{SAMPLED, TraceId, TraceParent};
 
 const CALLERS_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const CALLERS_SPAN: &str = "00f067aa0ba902b7";
@@ -266,6 +267,93 @@ async fn an_attached_duplicate_has_its_own_admit_span_linked_to_the_span_of_the_
             span_id: call_span
         }]
     );
+}
+
+#[tokio::test]
+async fn an_admitted_call_logs_in_the_callers_trace_under_the_span_stored_with_the_call() {
+    let mut fixture = fixture().await;
+    fixture.request.trace = traced();
+
+    let admitted = describing(
+        pipeline(&fixture),
+        &RecordingSpans::default(),
+        SpanDetail::default(),
+    )
+    .admit(fixture.request.clone())
+    .await
+    .expect("the call is admitted");
+
+    let call_span = fixture
+        .backend
+        .call(&admitted.call_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .span_id;
+    assert_eq!(
+        admitted.log_trace,
+        Some(LogTrace {
+            trace_id: TraceId::from_traceparent(&traced().traceparent).unwrap(),
+            call_span,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_call_whose_caller_named_no_trace_logs_in_the_trace_the_node_started() {
+    let fixture = fixture().await;
+    let spans = RecordingSpans::default();
+
+    let admitted = describing(pipeline(&fixture), &spans, SpanDetail::default())
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let call_span = fixture
+        .backend
+        .call(&admitted.call_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .span_id;
+    let started = spans.taken().remove(0);
+    assert_eq!(
+        admitted.log_trace,
+        Some(LogTrace {
+            trace_id: started.trace_id,
+            call_span,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_logs_under_the_span_of_the_call_it_joined() {
+    let (fixture, first_request) = shared_request("orders-app").await;
+    let spans = RecordingSpans::default();
+    let first = describing(pipeline(&fixture), &spans, SpanDetail::default())
+        .admit(AdmissionRequest {
+            trace: traced(),
+            ..first_request.clone()
+        })
+        .await
+        .expect("the first call is admitted");
+    script_admission(
+        &fixture,
+        Admission::Attached {
+            call_id: first.call_id,
+            record_state: DedupRecordState::InFlight,
+            made: Made::New,
+        },
+    );
+
+    let second = describing(pipeline(&fixture), &spans, SpanDetail::default())
+        .admit(first_request)
+        .await
+        .expect("the duplicate is attached");
+
+    assert!(second.attached);
+    assert_eq!(second.log_trace, first.log_trace);
+    assert_ne!(second.log_trace, None);
 }
 
 /// A trace the node starts whose low half is `low`: the span id of the admission is drawn first, then the two

@@ -22,7 +22,7 @@ use ostrel_proto::detail_code::ACCEPT_UNSUPPORTED;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
 use serde_json::json;
-use tracing::Instrument as _;
+use tracing::{Instrument as _, Span};
 
 use crate::call_document::instant;
 use crate::call_resource::unknown_call;
@@ -81,7 +81,8 @@ impl HttpCalls {
                 self.read_telling(TellingOf::Call(call_id)).await.ok()
             }
         };
-        self.follow(caller, call_id, telling, start, None)
+        let span = CallLogContext::of(call_id).caller(&caller).span();
+        self.follow(caller, call_id, telling, start, None, span)
     }
 
     /// An invoke that asked for an event stream, whose call was admitted: its `accepted` event, then what
@@ -90,6 +91,7 @@ impl HttpCalls {
         &self,
         caller: Caller,
         admitted: &AdmittedCall,
+        span: Span,
     ) -> Response {
         let telling = self
             .read_telling(TellingOf::Op {
@@ -106,6 +108,7 @@ impl HttpCalls {
                 attachment: Attachment::of_caller(admitted),
             },
             CallerStream::of(admitted),
+            span,
         )
     }
 
@@ -118,6 +121,7 @@ impl HttpCalls {
         telling: Option<CallTelling>,
         start: Start,
         stream: Option<CallerStream>,
+        span: Span,
     ) -> Response {
         let (writer, body) = sse_channel();
         let mut response = Response::new(body);
@@ -129,7 +133,6 @@ impl HttpCalls {
             headers.insert(DEPRECATION, HeaderValue::from_static("true"));
         }
         let answers = self.clone();
-        let span = CallLogContext::of(call_id).caller(&caller).span();
         let mut link = EventLink::new(writer, call_id, telling);
         if let Some(stream) = stream {
             link = link.streaming(self.calls.clone(), stream);

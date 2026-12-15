@@ -45,6 +45,7 @@ fn admitted(call_id: CallId, wait_for_responder: Duration) -> AdmittedCall {
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
         up_judge: None,
+        log_trace: None,
     }
 }
 

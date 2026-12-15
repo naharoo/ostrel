@@ -301,6 +301,7 @@ pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
         up_judge: None,
+        log_trace: None,
     }
 }
 
