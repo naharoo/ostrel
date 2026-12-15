@@ -17,6 +17,7 @@ use ostrel_control::admin_api::{
 use ostrel_core::audit::{
     AuditFilter, AuditListError, AuditLog, AuditRecord, BackendError, Page, Paged,
 };
+use ostrel_core::auth_failures::AuthFailures;
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
 use ostrel_core::cancellation::{CancelReason, CancelResult};
 use ostrel_core::contract_diff::{DiffError, RevisionDiff, diff_revisions};
@@ -491,6 +492,7 @@ fn delete_contract_write(
 pub struct Recording {
     pub audit: Arc<AuditLog>,
     pub tasks: WriteTasks,
+    pub failures: AuthFailures,
 }
 
 /// What the CLI is told to log in with: the URL of the issuer `auth.control.cli` names, its client id and the
@@ -519,7 +521,11 @@ pub fn admin_api(
     listeners: Arc<[ListenerConfig]>,
     client_auth: Option<Arc<ClientAuth>>,
 ) -> Router {
-    let Recording { audit, tasks } = recording;
+    let Recording {
+        audit,
+        tasks,
+        failures,
+    } = recording;
     let (check, push) = contract_endpoints(parts);
     let reads = AdminReads {
         audit: Read::new(audit_read(Arc::clone(&audit))),
@@ -547,7 +553,7 @@ pub fn admin_api(
         delete_contract: Write::new(delete_contract_write(parts.backend, parts.latest)),
     };
     router(AdminApiState {
-        failures: Default::default(),
+        failures,
         auth,
         check,
         push,

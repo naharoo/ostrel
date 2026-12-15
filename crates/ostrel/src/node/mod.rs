@@ -39,6 +39,7 @@ use ostrel_control::admin_api::{WriteTasks, login_route};
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::attachments::Attachments;
+use ostrel_core::auth_failures::AuthFailures;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::Cancellations;
 use ostrel_core::cluster_sampler::ClusterSampler;
@@ -395,6 +396,7 @@ async fn starting(
             control_port::Recording {
                 audit: Arc::clone(&audit),
                 tasks: write_tasks.clone(),
+                failures: metrics.auth_failures(),
             },
             Arc::clone(&canonical_config),
             config.listeners.clone().into(),
@@ -402,9 +404,13 @@ async fn starting(
         );
         let admin_api = admin_api.merge(login_route(control_port::login_discovery(&config.auth)));
         let admin_api = match (&client, config.auth.client.as_ref()) {
-            (Some(client), Some(client_config)) => {
-                admin_api.merge(oauth_routes(client, clock, client_config, Vec::new()))
-            }
+            (Some(client), Some(client_config)) => admin_api.merge(oauth_routes(
+                client,
+                clock,
+                client_config,
+                Vec::new(),
+                metrics.auth_failures(),
+            )),
             _ => admin_api,
         };
         Some((control_listener, admin_api))
@@ -528,7 +534,8 @@ async fn starting(
                         listener.clone(),
                         caller_auth.clone(),
                         wall_clock(clock),
-                    ),
+                    )
+                    .counting(metrics.auth_failures()),
                     drain: streams.signal(),
                     sdks: sdks.clone(),
                     node_id,
@@ -549,6 +556,7 @@ async fn starting(
                         clock,
                         node_id,
                         config: &config,
+                        failures: metrics.auth_failures(),
                     },
                 ),
             };
@@ -563,6 +571,7 @@ async fn starting(
                     clock,
                     client_config,
                     listener.trusted_proxies.clone(),
+                    metrics.auth_failures(),
                 )),
                 None => routes,
             };
@@ -836,6 +845,7 @@ fn oauth_routes(
     clock: &'static NodeClock,
     client_config: &ClientAuthConfig,
     trusted_proxies: Vec<Cidr>,
+    failures: AuthFailures,
 ) -> Router {
     OAuthRoutes::new(
         Arc::clone(&client.auth),
@@ -845,5 +855,6 @@ fn oauth_routes(
         wall_clock(clock),
     )
     .limited_at(steady_clock(clock))
+    .counting(failures)
     .into_router()
 }

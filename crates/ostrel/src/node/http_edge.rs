@@ -7,6 +7,7 @@ use ostrel_backend::Backend;
 use ostrel_config::{ClusterConfig, HttpListenerConfig, ListenerConfig};
 use ostrel_core::admission::authentication::CallerAuthentication;
 use ostrel_core::admission::caller::CallerAuth;
+use ostrel_core::auth_failures::AuthFailures;
 use ostrel_core::call_revision::{CallRevisions, CallTelling};
 use ostrel_core::call_use_cases::CallUseCases;
 use ostrel_core::drain::DrainSignal;
@@ -30,6 +31,7 @@ pub(super) struct HttpParts<'a> {
     pub(super) clock: &'static NodeClock,
     pub(super) node_id: NodeId,
     pub(super) config: &'a ClusterConfig,
+    pub(super) failures: AuthFailures,
 }
 
 /// The routes that serve the call API on `listener`: every request of it, which the edge identifies, admits and
@@ -44,6 +46,7 @@ pub(super) fn http_routes(listener: &ListenerConfig, parts: HttpParts<'_>) -> Ro
         clock,
         node_id,
         config,
+        failures,
     } = parts;
     let http = listener.http.clone().unwrap_or_default();
     let allowed_prefixes = config.metadata.allowed_prefixes.clone();
@@ -66,7 +69,8 @@ pub(super) fn http_routes(listener: &ListenerConfig, parts: HttpParts<'_>) -> Ro
     );
     HttpEdge::new(
         Arc::clone(&calls.admit),
-        CallerAuthentication::new(listener.clone(), caller_auth, wall_clock(clock)),
+        CallerAuthentication::new(listener.clone(), caller_auth, wall_clock(clock))
+            .counting(failures),
         settings,
         Arc::new(responses),
     )
