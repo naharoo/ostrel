@@ -205,6 +205,57 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
     Ok(())
 }
 
+/// What the control port of a node on `yaml` answers to a request for the CLI login, which carries no token.
+async fn login_answered(yaml: &str) -> Result<(u16, String), Box<dyn Error>> {
+    let path = config_file("login", yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let answer = answered(&format!("http://127.0.0.1:{}/api/v1/login", ports.control)).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(answer)
+    };
+    let (served, answer) = tokio::join!(Box::pin(serving), probing);
+    assert!(served.is_ok(), "a node that drained exits zero");
+    answer
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_control_port_tells_anyone_the_issuer_and_the_client_the_cli_logs_in_with() -> Ok {
+    let yaml = format!(
+        "{}    cli:\n      issuer: corporate\n      client_id: ostrel-cli\n",
+        config()
+    );
+
+    let (status, body) = login_answered(&yaml).await?;
+
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body)?,
+        serde_json::json!({"issuer": "https://login.acme.com", "clientId": "ostrel-cli"})
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_control_port_without_a_cli_login_answers_the_discovery_not_found() -> Ok {
+    let (status, body) = login_answered(&config()).await?;
+
+    assert_eq!(status, 404);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body)?["detail"],
+        "this control plane configures no `auth.control.cli`: use `OSTREL_TOKEN`"
+    );
+    Ok(())
+}
+
 /// A migrated in-memory Backend for a node, whose subscriptions alone wait at the returned gate.
 async fn backend_holding_subscriptions()
 -> Result<(DecorateBackend, std::sync::Arc<Hold>), Box<dyn Error>> {
