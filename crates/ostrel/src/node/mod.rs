@@ -807,7 +807,7 @@ async fn housekeeping_loops(loops: Loops<'_>) {
     });
     let kinds = reaping.chain(sweeping).collect();
     tokio::join!(
-        run_kinds(kinds, stop.clone(), Arc::clone(&readiness)),
+        run_kinds(kinds, stop.clone(), Arc::clone(&readiness), clock.local()),
         cluster_sampler.run_until(stop.clone().signal()),
         lease.hold(stop.clone().signal()),
         stopped(

@@ -6,6 +6,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ostrel_backend::Clock;
 use tokio::task::{Id, JoinSet};
 use tokio::time::Instant;
 
@@ -48,7 +49,12 @@ impl KindLoop {
 /// with its name and started again, and the others are never touched; one that panics more than
 /// [`RESTARTS_WITHIN_WINDOW`] times within [`RESTART_WINDOW`], or ends before `stop` was flipped, is not started
 /// again and makes the node not ready. Dropping this future aborts every task.
-pub(super) async fn run_kinds(kinds: Vec<KindLoop>, stop: Stopper, readiness: Arc<Readiness>) {
+pub(super) async fn run_kinds(
+    kinds: Vec<KindLoop>,
+    stop: Stopper,
+    readiness: Arc<Readiness>,
+    _clock: &dyn Clock,
+) {
     let mut tasks = JoinSet::new();
     let mut running: HashMap<Id, usize> = HashMap::new();
     let mut restarts: Vec<VecDeque<Instant>> = kinds.iter().map(|_| VecDeque::new()).collect();

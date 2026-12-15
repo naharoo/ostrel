@@ -189,7 +189,10 @@ impl Stopper {
     pub(super) fn abandoned(&self) -> impl Future<Output = ()> + Send + 'static {
         let mut kinds = self.kinds.subscribe();
         async move {
-            while matches!(*kinds.borrow_and_update(), KindTasks::Absent | KindTasks::Running) {
+            while matches!(
+                *kinds.borrow_and_update(),
+                KindTasks::Absent | KindTasks::Running
+            ) {
                 if kinds.changed().await.is_err() {
                     return;
                 }

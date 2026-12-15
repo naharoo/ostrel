@@ -22,6 +22,13 @@ fn a_ready_node() -> Arc<Readiness> {
     readiness
 }
 
+/// The node's clock, which stands still unless a test moves it.
+fn a_clock() -> &'static ManualClock {
+    Box::leak(Box::new(ManualClock::new(
+        Ts::try_from(1_800_000_000_000_000).expect("an instant"),
+    )))
+}
+
 /// A kind that counts how often it was started and runs until it is told to stop.
 fn counted(name: &str, starts: &Arc<AtomicUsize>, stop: &Stopper) -> KindLoop {
     let starts = Arc::clone(starts);
@@ -70,7 +77,7 @@ async fn every_kind_runs_on_a_task_of_its_own() {
             })
         })
         .collect();
-    let running = run_kinds(kinds, switch.stopper(), a_ready_node());
+    let running = run_kinds(kinds, switch.stopper(), a_ready_node(), a_clock());
     let mut running = std::pin::pin!(running);
 
     tokio::select! {
@@ -108,6 +115,7 @@ async fn a_kind_that_panics_is_started_again_and_no_other_kind_is_touched() {
         vec![flaky, counted("steady", &steady, &switch.stopper())],
         switch.stopper(),
         Arc::clone(&readiness),
+        a_clock(),
     );
     let mut running = std::pin::pin!(running);
 
@@ -155,6 +163,7 @@ async fn a_kind_that_keeps_panicking_is_given_up_and_the_node_is_not_ready_while
         ],
         switch.stopper(),
         Arc::clone(&readiness),
+        a_clock(),
     );
     let mut running = std::pin::pin!(running);
 
@@ -178,47 +187,128 @@ async fn a_kind_that_keeps_panicking_is_given_up_and_the_node_is_not_ready_while
     assert_eq!(steady.load(Ordering::SeqCst), 1);
 }
 
+/// A kind whose start number `n` moves the node's `clock` by `pauses[n - 1]` (none past the list) and then
+/// panics, until its start number `quiet_from`, which runs until it is stopped.
+fn panicking_after_moves_of(
+    clock: &'static ManualClock,
+    pauses: &'static [Duration],
+    quiet_from: usize,
+    starts: &Arc<AtomicUsize>,
+    stop: &Stopper,
+) -> KindLoop {
+    let starts = Arc::clone(starts);
+    let stop = stop.clone();
+    KindLoop::new("moving", move || {
+        let start = starts.fetch_add(1, Ordering::SeqCst) + 1;
+        let stop = stop.clone();
+        async move {
+            if start >= quiet_from {
+                stop.signal().await;
+                return;
+            }
+            if let Some(pause) = pauses.get(start - 1) {
+                let _ = clock.advance(*pause).expect("the clock stays in range");
+            }
+            panic!("the kind fails at this start");
+        }
+    })
+}
+
+const NINE_SECONDS: [Duration; 5] = [Duration::from_secs(9); 5];
+const A_WINDOW_AND_A_SECOND: [Duration; 6] = [
+    Duration::ZERO,
+    Duration::ZERO,
+    Duration::ZERO,
+    Duration::ZERO,
+    Duration::ZERO,
+    Duration::from_secs(61),
+];
+
 #[tokio::test(start_paused = true)]
-async fn restarts_older_than_the_window_do_not_count_against_a_kind() {
+async fn a_sixth_panic_within_a_minute_of_the_nodes_clock_gives_the_kind_up() {
     let switch = Switch::new();
     let readiness = a_ready_node();
     let starts = Arc::new(AtomicUsize::new(0));
-    let started_again = Arc::new(Notify::new());
-    let slow = {
-        let starts = Arc::clone(&starts);
-        let stop = switch.stopper();
-        let started_again = Arc::clone(&started_again);
-        KindLoop::new("slow", move || {
-            let start = starts.fetch_add(1, Ordering::SeqCst) + 1;
-            let stop = stop.clone();
-            if start == RESTARTS_WITHIN_WINDOW + 2 {
-                started_again.notify_one();
-            }
-            async move {
-                assert!(
-                    start > RESTARTS_WITHIN_WINDOW,
-                    "the first starts fail at once"
-                );
-                if start == RESTARTS_WITHIN_WINDOW + 1 {
-                    tokio::time::sleep(RESTART_WINDOW + Duration::from_secs(1)).await;
-                    panic!("the sixth start fails a window later");
-                }
-                stop.signal().await;
-            }
-        })
-    };
-    let running = run_kinds(vec![slow], switch.stopper(), Arc::clone(&readiness));
+    let clock = a_clock();
+    let moving =
+        panicking_after_moves_of(clock, &NINE_SECONDS, usize::MAX, &starts, &switch.stopper());
+
+    let running = run_kinds(
+        vec![moving],
+        switch.stopper(),
+        Arc::clone(&readiness),
+        clock,
+    );
+    tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .expect("the kind was given up, which ends the kinds");
+
+    assert_eq!(starts.load(Ordering::SeqCst), 1 + RESTARTS_WITHIN_WINDOW);
+    assert_eq!(readiness.failing(), vec![ReadinessCheck::TasksRunning]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn restarts_older_than_a_minute_of_the_nodes_clock_do_not_count_against_a_kind() {
+    let switch = Switch::new();
+    let readiness = a_ready_node();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let clock = a_clock();
+    let moving = panicking_after_moves_of(
+        clock,
+        &A_WINDOW_AND_A_SECOND,
+        RESTARTS_WITHIN_WINDOW + 2,
+        &starts,
+        &switch.stopper(),
+    );
+    let running = run_kinds(
+        vec![moving],
+        switch.stopper(),
+        Arc::clone(&readiness),
+        clock,
+    );
     let mut running = std::pin::pin!(running);
 
     tokio::select! {
         () = &mut running => panic!("the kind ended before it was stopped"),
-        () = started_again.notified() => {}
+        () = until(|| starts.load(Ordering::SeqCst) == RESTARTS_WITHIN_WINDOW + 2) => {}
     }
     switch.flip();
     ended(running).await;
 
     assert_eq!(starts.load(Ordering::SeqCst), RESTARTS_WITHIN_WINDOW + 2);
     assert_eq!(readiness.failing(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_minute_the_nodes_clock_did_not_see_does_not_clear_the_restarts_of_a_kind() {
+    let switch = Switch::new();
+    let readiness = a_ready_node();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let slow = {
+        let starts = Arc::clone(&starts);
+        KindLoop::new("slow", move || {
+            let start = starts.fetch_add(1, Ordering::SeqCst) + 1;
+            async move {
+                if start == RESTARTS_WITHIN_WINDOW + 1 {
+                    tokio::time::sleep(RESTART_WINDOW + Duration::from_secs(1)).await;
+                }
+                panic!("the kind fails at every start");
+            }
+        })
+    };
+
+    let running = run_kinds(
+        vec![slow],
+        switch.stopper(),
+        Arc::clone(&readiness),
+        a_clock(),
+    );
+    tokio::time::timeout(Duration::from_secs(600), running)
+        .await
+        .expect("the kind was given up, which ends the kinds");
+
+    assert_eq!(starts.load(Ordering::SeqCst), 1 + RESTARTS_WITHIN_WINDOW);
+    assert_eq!(readiness.failing(), vec![ReadinessCheck::TasksRunning]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -239,7 +329,12 @@ async fn a_kind_that_panics_once_the_node_is_stopping_is_not_started_again() {
         })
     };
     let readiness = a_ready_node();
-    let running = run_kinds(vec![finishing], switch.stopper(), Arc::clone(&readiness));
+    let running = run_kinds(
+        vec![finishing],
+        switch.stopper(),
+        Arc::clone(&readiness),
+        a_clock(),
+    );
     let mut running = std::pin::pin!(running);
     tokio::select! {
         () = &mut running => panic!("the kind ended before it was stopped"),
@@ -271,7 +366,13 @@ async fn a_kind_that_ends_while_the_node_serves_is_not_started_again_and_the_nod
         })
     };
 
-    run_kinds(vec![ending], switch.stopper(), Arc::clone(&readiness)).await;
+    run_kinds(
+        vec![ending],
+        switch.stopper(),
+        Arc::clone(&readiness),
+        a_clock(),
+    )
+    .await;
 
     assert_eq!(starts.load(Ordering::SeqCst), 1);
     assert_eq!(readiness.failing(), vec![ReadinessCheck::TasksRunning]);
@@ -288,6 +389,7 @@ async fn dropping_the_kinds_drops_their_tasks() {
         vec![counted("held", &starts, &switch.stopper())],
         switch.stopper(),
         a_ready_node(),
+        a_clock(),
     );
     let mut running = Box::pin(running);
     tokio::select! {
