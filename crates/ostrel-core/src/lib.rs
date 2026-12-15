@@ -18,6 +18,8 @@ pub mod call_use_cases;
 pub mod caller_stream;
 pub mod cancellation;
 pub mod capabilities;
+mod cluster_gauges;
+pub mod cluster_sampler;
 pub mod contract_diff;
 pub mod contract_listing;
 pub mod dispatch;

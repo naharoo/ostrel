@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
-use ostrel_backend::types::StreamDirection;
+use ostrel_backend::types::{QueueGroup, StreamDirection};
 
 use super::*;
 
@@ -48,14 +48,14 @@ const TABLE: [(&str, &str, &[&str], bool); 24] = [
         &["op", "outcome", "node"],
         true,
     ),
-    ("ostrel_calls_in_flight", "gauge", &["op"], false),
-    ("ostrel_queue_depth", "gauge", &["op", "group"], false),
-    ("ostrel_registrations", "gauge", &["op", "group"], false),
+    ("ostrel_calls_in_flight", "gauge", &["op"], true),
+    ("ostrel_queue_depth", "gauge", &["op", "group"], true),
+    ("ostrel_registrations", "gauge", &["op", "group"], true),
     (
         "ostrel_responder_free_credits",
         "gauge",
         &["op", "group"],
-        false,
+        true,
     ),
     (
         "ostrel_stream_items_total",
@@ -325,6 +325,12 @@ fn measured() -> (Metrics, NodeId) {
         Some(&failing("ambiguous")),
     );
     metrics.set_registry_invalid_ops(1);
+    metrics.show_cluster_counts(&ClusterCounts {
+        calls_in_flight: BTreeMap::from([(op(), 3)]),
+        queue_depth: BTreeMap::from([((op(), QueueGroup::Unassigned), 2)]),
+        registrations: BTreeMap::from([((op(), group_named("payments")), 1)]),
+        free_credits: BTreeMap::from([((op(), group_named("payments")), 4)]),
+    });
     (metrics, node)
 }
 
@@ -397,6 +403,69 @@ fn no_metric_carries_a_label_outside_the_allowed_set_or_one_that_identifies_a_ca
     }
 }
 
+/// The four gauges that are facts of the cluster, which carry no node.
+const CLUSTER_GAUGES: [&str; 4] = [
+    "ostrel_calls_in_flight",
+    "ostrel_queue_depth",
+    "ostrel_registrations",
+    "ostrel_responder_free_credits",
+];
+
+fn group_named(name: &str) -> GroupName {
+    GroupName::try_from(name).expect("a group name")
+}
+
+#[test]
+fn the_four_gauges_of_the_cluster_carry_no_node_and_every_other_sample_does() {
+    let (metrics, node) = measured();
+
+    let read = exposed(&metrics.render());
+
+    for name in CLUSTER_GAUGES {
+        assert_ne!(
+            read.samples
+                .iter()
+                .filter(|sample| sample.name == name)
+                .count(),
+            0,
+            "{name} has a series"
+        );
+    }
+    for sample in &read.samples {
+        let node_label = sample.labels.get("node").map(String::as_str);
+        if CLUSTER_GAUGES.contains(&sample.name.as_str()) {
+            assert_eq!(node_label, None, "{} carries no node", sample.name);
+        } else {
+            assert_eq!(
+                node_label,
+                Some(node.to_string().as_str()),
+                "{} carries its node",
+                sample.name
+            );
+        }
+    }
+}
+
+#[test]
+fn a_node_that_shows_nothing_exposes_none_of_the_four_gauges_and_keeps_its_other_metrics() {
+    let (metrics, _node) = measured();
+
+    metrics.hide_cluster_counts();
+
+    let read = exposed(&metrics.render());
+    for name in CLUSTER_GAUGES {
+        assert_eq!(
+            read.samples
+                .iter()
+                .filter(|sample| sample.name == name)
+                .count(),
+            0,
+            "{name} has no series, which is not a series of zero"
+        );
+    }
+    assert_ne!(read.value("ostrel_registry_invalid_ops", &[]), None);
+}
+
 #[test]
 fn every_sample_carries_the_node_it_was_measured_on() {
     let (metrics, node) = measured();
@@ -404,7 +473,11 @@ fn every_sample_carries_the_node_it_was_measured_on() {
     let read = exposed(&metrics.render());
 
     assert_ne!(read.samples.len(), 0, "the node measured something");
-    for sample in &read.samples {
+    for sample in read
+        .samples
+        .iter()
+        .filter(|sample| !CLUSTER_GAUGES.contains(&sample.name.as_str()))
+    {
         assert_eq!(
             sample.labels.get("node").map(String::as_str),
             Some(node.to_string().as_str()),

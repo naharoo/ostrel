@@ -10,7 +10,7 @@ use std::hash::Hash;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{ExpiryKind, StreamDirection, SweepKind};
+use ostrel_backend::types::{ClusterCounts, ExpiryKind, StreamDirection, SweepKind};
 use ostrel_proto::identifiers::{NodeId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use prometheus_client::encoding::{
@@ -22,6 +22,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
 use prometheus_client::registry::Registry;
 
+use crate::cluster_gauges::ClusterSeries;
 use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
 
 pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
@@ -254,6 +255,7 @@ pub struct Metrics {
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
+    cluster: ClusterSeries,
 }
 
 impl Metrics {
@@ -360,6 +362,7 @@ impl Metrics {
             backend_requests,
             backend_errors,
             registry_invalid_ops,
+            cluster: ClusterSeries::new(group_label),
         }
     }
 
@@ -516,6 +519,16 @@ impl Metrics {
         }
     }
 
+    /// Shows the cluster's counts as the four sampled gauges, replacing what was shown.
+    pub(crate) fn show_cluster_counts(&self, counts: &ClusterCounts) {
+        self.cluster.show(counts);
+    }
+
+    /// Shows none of the four sampled gauges.
+    pub(crate) fn hide_cluster_counts(&self) {
+        self.cluster.hide();
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "a count of ops held in memory is at most isize::MAX, which an i64 holds"
@@ -532,6 +545,9 @@ impl Metrics {
     pub fn render(&self) -> String {
         let mut exposition = String::new();
         prometheus_text::encode(&mut exposition, &self.registry)
+            .expect("a String takes every write");
+        self.cluster
+            .render_into(&mut exposition)
             .expect("a String takes every write");
         exposition
     }

@@ -10,12 +10,12 @@ use ostrel_backend::types::{
     Admission, AppErrorBlob, AppendResult, AttemptProgress, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallSelector, CallState, CallSummary,
     CancelRequest, CancelResult, Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest,
-    Claimed, CollectRule, Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec, Event,
-    ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, NewCall, Next,
-    NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId,
-    StateFilter, StreamDirection, StreamItem, StreamRef, StreamState, SweepKind, Target,
-    Transition, WrappedDek, quota_key_hash,
+    Claimed, ClusterCounts, CollectRule, Completion, Cursor, DedupRecordState, DedupSpec,
+    DispatchSpec, Event, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made,
+    NewCall, Next, NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, StateFilter, StreamDirection, StreamItem, StreamRef, StreamState,
+    SweepKind, Target, Transition, WrappedDek, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_proto::identifiers::{
@@ -7625,4 +7625,75 @@ async fn the_fake_lists_no_registration_that_was_deregistered_and_narrows_by_op(
             .collect::<Vec<_>>(),
         vec![creating]
     );
+}
+
+#[tokio::test]
+async fn the_fake_grants_the_sampler_lease_as_the_port_specifies_it() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (first, second) = (NodeId::generate(), NodeId::generate());
+    let ttl = Duration::from_secs(10);
+
+    assert_eq!(
+        backend.acquire_sampler(&first, ttl).await.unwrap(),
+        SamplerLease::Held
+    );
+    assert_eq!(
+        backend.acquire_sampler(&second, ttl).await.unwrap(),
+        SamplerLease::HeldBy(first)
+    );
+    clock.advance(ttl - Duration::from_micros(1)).unwrap();
+    assert_eq!(
+        backend.acquire_sampler(&second, ttl).await.unwrap(),
+        SamplerLease::HeldBy(first),
+        "a microsecond before its end the lease is the holder's"
+    );
+    backend.release_sampler(&second).await.unwrap();
+    assert_eq!(
+        backend.acquire_sampler(&first, ttl).await.unwrap(),
+        SamplerLease::Held,
+        "a release by a node that does not hold it changes nothing, and the holder renews"
+    );
+    backend.release_sampler(&first).await.unwrap();
+    assert_eq!(
+        backend.acquire_sampler(&second, ttl).await.unwrap(),
+        SamplerLease::Held,
+        "a release passes the lease on at once"
+    );
+    clock.advance(ttl).unwrap();
+    assert_eq!(
+        backend.acquire_sampler(&first, ttl).await.unwrap(),
+        SamplerLease::Held,
+        "an expired lease passes on"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_answers_the_counts_it_was_given_and_fails_each_sampling_method_as_never_sent() {
+    let backend = FakeBackend::new(backend_clock());
+    let node = NodeId::generate();
+    let counts = ClusterCounts {
+        calls_in_flight: BTreeMap::from([("acme.orders.v1.Orders/Create".parse().unwrap(), 2)]),
+        ..ClusterCounts::default()
+    };
+    backend.set_cluster_counts(counts.clone());
+
+    assert_eq!(backend.cluster_counts().await.unwrap(), counts);
+
+    backend.fail(FailingMethod::ClusterCounts, 1);
+    backend.fail(FailingMethod::AcquireSampler, 1);
+    backend.fail(FailingMethod::ReleaseSampler, 1);
+    assert!(matches!(
+        backend.cluster_counts().await,
+        Err(BackendError::NotExecuted { .. })
+    ));
+    assert!(matches!(
+        backend.acquire_sampler(&node, Duration::from_secs(1)).await,
+        Err(BackendError::NotExecuted { .. })
+    ));
+    assert!(matches!(
+        backend.release_sampler(&node).await,
+        Err(BackendError::NotExecuted { .. })
+    ));
+    assert_eq!(backend.cluster_counts().await.unwrap(), counts);
 }

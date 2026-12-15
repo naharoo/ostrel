@@ -88,6 +88,9 @@ pub const SWEEPER_LABEL: &str = "sweeper";
 /// The label of the loop that renews the lease of the node.
 pub const NODE_LEASE_HEARTBEAT_LABEL: &str = "node-lease-heartbeat";
 
+/// The label of the loop that samples the counts of the cluster.
+pub const CLUSTER_SAMPLER_LABEL: &str = "cluster-sampler";
+
 /// The label of the loop that probes the Backend to keep the readiness of the node current.
 pub const BACKEND_PROBE_LABEL: &str = "backend-probe";
 

@@ -98,6 +98,14 @@ pub(crate) enum FakeCall {
         node_id: NodeId,
     },
     Nodes,
+    AcquireSampler {
+        node: NodeId,
+        ttl: Duration,
+    },
+    ReleaseSampler {
+        node: NodeId,
+    },
+    ClusterCounts,
     Admit(NewCall),
     Members {
         op: OpId,
@@ -201,6 +209,9 @@ pub(crate) enum FakeCall {
 pub(crate) enum FailingMethod {
     Subscribe,
     NodeHeartbeat,
+    AcquireSampler,
+    ReleaseSampler,
+    ClusterCounts,
     Members,
     /// The listing of the live registrations fails as never sent.
     Registrations,
@@ -662,6 +673,10 @@ struct FakeState {
     contracts: BTreeMap<ContractPackage, (Seq, Vec<Revision>)>,
     /// The nodes that heartbeated, with their leases.
     nodes: BTreeMap<NodeId, StoredNode>,
+    /// The holder of the sampler lease and when its lease ends.
+    sampler: Option<(NodeId, Ts)>,
+    /// What `cluster_counts` answers.
+    cluster_counts: ClusterCounts,
     admitted: BTreeMap<CallId, StoredCall>,
     /// The record each claimed key holds, by op, scope hash and key hash, which outlives the call it names as a
     /// real record may outlive a call a sweep deleted.
@@ -970,6 +985,11 @@ impl FakeBackend {
     }
 
     /// The next `calls` calls of `method` fail as never sent; later calls answer normally.
+    /// What `cluster_counts` answers from now on.
+    pub(crate) fn set_cluster_counts(&self, counts: ClusterCounts) {
+        self.state().cluster_counts = counts;
+    }
+
     pub(crate) fn fail(&self, method: FailingMethod, calls: u32) {
         self.state().failures.insert(method, calls);
     }
@@ -4219,22 +4239,46 @@ impl Backend for FakeBackend {
             .collect())
     }
 
-    async fn acquire_sampler(&self, _node: &NodeId, _ttl: Duration) -> Result<SamplerLease> {
-        Err(BackendError::Invalid {
-            detail: "the fake Backend does not implement acquire_sampler".to_owned(),
-        })
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        self.record(FakeCall::AcquireSampler { node: *node, ttl });
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::AcquireSampler) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let lease_ends = expires_at(now, ttl).map_err(|error| BackendError::Invalid {
+            detail: error.to_string(),
+        })?;
+        match state.sampler {
+            Some((holder, ends)) if ends > now && holder != *node => {
+                Ok(SamplerLease::HeldBy(holder))
+            }
+            _ => {
+                state.sampler = Some((*node, lease_ends));
+                Ok(SamplerLease::Held)
+            }
+        }
     }
 
-    async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
-        Err(BackendError::Invalid {
-            detail: "the fake Backend does not implement release_sampler".to_owned(),
-        })
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.record(FakeCall::ReleaseSampler { node: *node });
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::ReleaseSampler) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if state.sampler.is_some_and(|(holder, _)| holder == *node) {
+            state.sampler = None;
+        }
+        Ok(())
     }
 
     async fn cluster_counts(&self) -> Result<ClusterCounts> {
-        Err(BackendError::Invalid {
-            detail: "the fake Backend does not implement cluster_counts".to_owned(),
-        })
+        self.record(FakeCall::ClusterCounts);
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::ClusterCounts) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        Ok(state.cluster_counts.clone())
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {

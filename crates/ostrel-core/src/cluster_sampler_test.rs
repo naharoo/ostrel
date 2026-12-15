@@ -1,0 +1,306 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ostrel_backend::ManualClock;
+use ostrel_backend::types::QueueGroup;
+use ostrel_proto::identifiers::OpId;
+
+use super::*;
+use crate::metrics::BuildInfo;
+use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
+use crate::test_support::{backend_clock, group, local_clock, until_waiting_on};
+
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+const A_MICROSECOND: Duration = Duration::from_micros(1);
+
+fn op() -> OpId {
+    CREATE.parse().expect("an op id")
+}
+
+fn counts(in_flight: u64) -> ClusterCounts {
+    ClusterCounts {
+        calls_in_flight: BTreeMap::from([(op(), in_flight)]),
+        queue_depth: BTreeMap::from([((op(), QueueGroup::Group(group())), 2)]),
+        registrations: BTreeMap::from([((op(), group()), 1)]),
+        free_credits: BTreeMap::from([((op(), group()), 4)]),
+    }
+}
+
+/// One node of a cluster: its id, its metrics and its own local clock.
+struct Node {
+    id: NodeId,
+    metrics: Metrics,
+    local: Arc<ManualClock>,
+}
+
+impl Node {
+    fn new() -> Self {
+        let id = NodeId::generate();
+        Self {
+            id,
+            metrics: Metrics::new(
+                id,
+                true,
+                &BuildInfo {
+                    version: "1.2.3",
+                    protocol: "ostrel.gateway.v1",
+                },
+            ),
+            local: local_clock(),
+        }
+    }
+
+    fn sampler<'a>(&'a self, backend: &'a FakeBackend) -> ClusterSampler<'a> {
+        ClusterSampler::new(backend, &*self.local, self.id, &self.metrics)
+    }
+
+    /// The sample lines of the four gauges this node exposes.
+    fn exposed(&self) -> Vec<String> {
+        self.metrics
+            .render()
+            .lines()
+            .filter(|line| {
+                [
+                    "ostrel_calls_in_flight",
+                    "ostrel_queue_depth",
+                    "ostrel_registrations",
+                    "ostrel_responder_free_credits",
+                ]
+                .iter()
+                .any(|name| line.starts_with(name))
+            })
+            .filter(|line| !line.starts_with('#'))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+fn shown_by_a_holder() -> Vec<String> {
+    vec![
+        "ostrel_calls_in_flight{op=\"acme.orders.v1.Orders/Create\"} 3".to_owned(),
+        "ostrel_queue_depth{op=\"acme.orders.v1.Orders/Create\",group=\"default\"} 2".to_owned(),
+        "ostrel_registrations{op=\"acme.orders.v1.Orders/Create\",group=\"default\"} 1".to_owned(),
+        "ostrel_responder_free_credits{op=\"acme.orders.v1.Orders/Create\",group=\"default\"} 4"
+            .to_owned(),
+    ]
+}
+
+fn fake() -> (FakeBackend, Arc<ManualClock>) {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    backend.set_cluster_counts(counts(3));
+    (backend, clock)
+}
+
+#[tokio::test]
+async fn the_lease_ttl_is_three_intervals_so_a_holder_survives_two_it_could_not_deliver() {
+    assert_eq!(SAMPLER_LEASE_TTL, SAMPLE_INTERVAL * 3);
+}
+
+#[tokio::test]
+async fn the_node_that_gets_the_lease_reads_the_counts_and_exposes_them() {
+    let (backend, _clock) = fake();
+    let node = Node::new();
+
+    node.sampler(&backend).sample().await;
+
+    assert_eq!(
+        backend.take_calls(),
+        vec![
+            FakeCall::AcquireSampler {
+                node: node.id,
+                ttl: SAMPLER_LEASE_TTL
+            },
+            FakeCall::ClusterCounts,
+        ]
+    );
+    assert_eq!(node.exposed(), shown_by_a_holder());
+}
+
+#[tokio::test]
+async fn a_node_that_does_not_hold_the_lease_reads_nothing_and_exposes_none_of_the_four() {
+    let (backend, _clock) = fake();
+    let (holder, standby) = (Node::new(), Node::new());
+    holder.sampler(&backend).sample().await;
+    backend.take_calls();
+
+    standby.sampler(&backend).sample().await;
+
+    assert_eq!(
+        backend.take_calls(),
+        vec![FakeCall::AcquireSampler {
+            node: standby.id,
+            ttl: SAMPLER_LEASE_TTL
+        }],
+        "a standby asks for the lease and does not read the counts"
+    );
+    assert_eq!(standby.exposed(), Vec::<String>::new());
+    assert_eq!(holder.exposed(), shown_by_a_holder());
+}
+
+#[tokio::test]
+async fn a_node_that_lost_the_lease_takes_its_series_away_at_once() {
+    let (backend, clock) = fake();
+    let (first, second) = (Node::new(), Node::new());
+    first.sampler(&backend).sample().await;
+    clock.advance(SAMPLER_LEASE_TTL).expect("in range");
+    second.sampler(&backend).sample().await;
+    assert_eq!(second.exposed(), shown_by_a_holder());
+
+    first.sampler(&backend).sample().await;
+
+    assert_eq!(first.exposed(), Vec::<String>::new());
+    assert_eq!(second.exposed(), shown_by_a_holder());
+}
+
+#[tokio::test]
+async fn a_standby_takes_over_exactly_when_the_lease_of_a_crashed_holder_has_passed() {
+    let (backend, clock) = fake();
+    let (crashed, standby) = (Node::new(), Node::new());
+    crashed.sampler(&backend).sample().await;
+
+    clock
+        .advance(SAMPLER_LEASE_TTL - A_MICROSECOND)
+        .expect("in range");
+    standby.sampler(&backend).sample().await;
+    assert_eq!(
+        standby.exposed(),
+        Vec::<String>::new(),
+        "a microsecond before the lease ends it is still the crashed node's"
+    );
+
+    clock.advance(A_MICROSECOND).expect("in range");
+    standby.sampler(&backend).sample().await;
+    assert_eq!(standby.exposed(), shown_by_a_holder());
+}
+
+#[tokio::test]
+async fn a_holder_whose_read_failed_takes_its_series_away_at_once_and_gives_the_lease_up() {
+    let (backend, _clock) = fake();
+    let (holder, standby) = (Node::new(), Node::new());
+    holder.sampler(&backend).sample().await;
+    assert_eq!(holder.exposed(), shown_by_a_holder());
+    backend.fail(FailingMethod::ClusterCounts, 1);
+    backend.take_calls();
+
+    holder.sampler(&backend).sample().await;
+
+    assert_eq!(
+        holder.exposed(),
+        Vec::<String>::new(),
+        "a stale gauge is worse than none"
+    );
+    assert_eq!(
+        backend.take_calls(),
+        vec![
+            FakeCall::AcquireSampler {
+                node: holder.id,
+                ttl: SAMPLER_LEASE_TTL
+            },
+            FakeCall::ClusterCounts,
+            FakeCall::ReleaseSampler { node: holder.id },
+        ]
+    );
+    standby.sampler(&backend).sample().await;
+    assert_eq!(
+        standby.exposed(),
+        shown_by_a_holder(),
+        "a node whose Backend path reads takes the lease a failing one gave up"
+    );
+}
+
+#[tokio::test]
+async fn a_holder_that_could_not_ask_for_the_lease_takes_its_series_away_at_once() {
+    let (backend, _clock) = fake();
+    let holder = Node::new();
+    holder.sampler(&backend).sample().await;
+    backend.fail(FailingMethod::AcquireSampler, 1);
+
+    holder.sampler(&backend).sample().await;
+
+    assert_eq!(holder.exposed(), Vec::<String>::new());
+    holder.sampler(&backend).sample().await;
+    assert_eq!(
+        holder.exposed(),
+        shown_by_a_holder(),
+        "the next turn that is answered shows them again"
+    );
+}
+
+#[tokio::test]
+async fn a_holder_shows_what_each_reading_says_and_nothing_of_an_earlier_one() {
+    let (backend, _clock) = fake();
+    let node = Node::new();
+    node.sampler(&backend).sample().await;
+
+    backend.set_cluster_counts(ClusterCounts {
+        calls_in_flight: BTreeMap::from([(op(), 9)]),
+        ..ClusterCounts::default()
+    });
+    node.sampler(&backend).sample().await;
+
+    assert_eq!(
+        node.exposed(),
+        vec!["ostrel_calls_in_flight{op=\"acme.orders.v1.Orders/Create\"} 9".to_owned()]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_sampler_samples_at_once_and_then_each_interval_of_the_node_clock() {
+    let (backend, _clock) = fake();
+    let node = Node::new();
+    let sampler = node.sampler(&backend);
+    let stop = tokio::sync::Notify::new();
+    let asked = || {
+        backend
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::AcquireSampler { .. }))
+            .count()
+    };
+    let scenario = async {
+        until_waiting_on(&node.local, "the sampler").await;
+        let mut seen = vec![asked()];
+        node.local
+            .advance(SAMPLE_INTERVAL - A_MICROSECOND)
+            .expect("in range");
+        seen.push(asked());
+        node.local.advance(A_MICROSECOND).expect("in range");
+        until_waiting_on(&node.local, "the sampler after its second turn").await;
+        seen.push(asked());
+        stop.notify_one();
+        seen
+    };
+
+    let ((), seen) = tokio::join!(sampler.run_until(stop.notified()), scenario);
+
+    assert_eq!(
+        seen,
+        vec![1, 0, 1],
+        "one at once, none a microsecond short of the interval, one at it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_holder_that_is_stopped_takes_its_series_away_and_gives_the_lease_up_at_once() {
+    let (backend, _clock) = fake();
+    let (holder, standby) = (Node::new(), Node::new());
+    let sampler = holder.sampler(&backend);
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&holder.local, "the sampler").await;
+        assert_eq!(holder.exposed(), shown_by_a_holder());
+        stop.notify_one();
+    };
+
+    tokio::join!(sampler.run_until(stop.notified()), scenario);
+
+    assert_eq!(holder.exposed(), Vec::<String>::new());
+    standby.sampler(&backend).sample().await;
+    assert_eq!(
+        standby.exposed(),
+        shown_by_a_holder(),
+        "the standby takes the lease with no time passed"
+    );
+}
