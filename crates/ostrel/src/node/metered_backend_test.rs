@@ -239,8 +239,17 @@ fn new_call_of(admitted_at: Ts, pattern: ExchangePattern, dispatch: Dispatch) ->
     }
 }
 
+const SAMPLED: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
 async fn admitted(world: &World) -> CallId {
-    let call = new_call(world.backend_time());
+    admitted_with_trace(world, SAMPLED).await
+}
+
+async fn admitted_with_trace(world: &World, traceparent: &str) -> CallId {
+    let mut call = new_call(world.backend_time());
+    if let Some(trace) = call.record.trace.as_mut() {
+        traceparent.clone_into(&mut trace.traceparent);
+    }
     let call_id = call.call_id;
     world
         .metered
@@ -271,13 +280,18 @@ fn registration_in(world: &World, group: GroupName, session: &str) -> Registrati
 
 /// A call a responder claimed: dispatched to the group, and claimed by its registration.
 async fn running(world: &World) -> AttemptRef {
+    running_with_trace(world, SAMPLED).await
+}
+
+/// [`running`] for a call admitted with the trace context `traceparent`.
+async fn running_with_trace(world: &World, traceparent: &str) -> AttemptRef {
     let registration = registration(world);
     world
         .metered
         .register(registration.clone())
         .await
         .expect("the registration is written");
-    let call_id = admitted(world).await;
+    let call_id = admitted_with_trace(world, traceparent).await;
     world
         .metered
         .dispatch(
@@ -1195,7 +1209,12 @@ async fn the_ends_a_node_answered_are_described_once_with_the_spans_the_record_n
 
 /// How many Backend methods one result that ends a call reaches, which is every call the node makes for it.
 async fn backend_calls_to_end_a_call(world: &World) -> usize {
-    let attempt = running(world).await;
+    backend_calls_to_end_a_call_traced(world, SAMPLED).await
+}
+
+/// [`backend_calls_to_end_a_call`] for a call admitted with the trace context `traceparent`.
+async fn backend_calls_to_end_a_call_traced(world: &World, traceparent: &str) -> usize {
+    let attempt = running_with_trace(world, traceparent).await;
     let hold = world.faulty.faults().hold_calls();
     hold.release();
     world
@@ -1220,6 +1239,40 @@ async fn a_node_that_describes_no_span_reads_no_record_when_a_call_ends() {
 async fn a_node_that_describes_spans_reads_the_record_of_the_call_once_when_it_ends() {
     assert_eq!(
         backend_calls_to_end_a_call(&world().await).await,
+        2,
+        "the completion and one read of the record"
+    );
+}
+
+#[tokio::test]
+async fn a_call_whose_trace_is_not_sampled_is_not_read_when_it_ends() {
+    for traceparent in [
+        "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00",
+        "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-02",
+        "not a traceparent",
+    ] {
+        let world = world().await;
+        assert_eq!(
+            backend_calls_to_end_a_call_traced(&world, traceparent).await,
+            1,
+            "only the completion itself, for {traceparent:?}"
+        );
+        assert_eq!(
+            world.described().await.len(),
+            0,
+            "no span for {traceparent:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_whose_trace_is_sampled_with_other_flags_set_is_read_once_when_it_ends() {
+    assert_eq!(
+        backend_calls_to_end_a_call_traced(
+            &world().await,
+            "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-03"
+        )
+        .await,
         2,
         "the completion and one read of the record"
     );
