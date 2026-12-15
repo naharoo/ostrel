@@ -1,6 +1,6 @@
 # 0516. A test decides whether a config key has a reader by searching the code for the field chain, and says what that cannot see
 
-- Status: Accepted
+- Status: Accepted. Amended by [0528](0528-a-comment-or-a-string-is-not-a-reader-of-a-config-key.md)
 - Date: 2026-12-15
 
 ## Context

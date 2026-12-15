@@ -1,6 +1,6 @@
 # 0511. Each reaper kind and each sweeper family runs on a task of its own, because the jitter draw is Sync
 
-- Status: Accepted. Amends [0077](0077-core-reapers-sweepers-and-the-node-lease.md)
+- Status: Accepted. Amends [0077](0077-core-reapers-sweepers-and-the-node-lease.md). Amended by [0529](0529-a-node-needs-at-least-two-runtime-workers-for-the-isolation-of-its-kinds-to-hold.md)
 - Date: 2026-12-15
 
 ## Context

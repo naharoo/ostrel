@@ -330,8 +330,8 @@ pub enum DrainStep {
     /// The reapers, sweepers and polling loops ended, after the connections had closed or the drain timeout
     /// had run out.
     StoppedHousekeeping,
-    /// The housekeeping loops were still running when the drain timeout ran out, so they are dropped where
-    /// they stood.
+    /// The housekeeping loops were still running when the drain timeout ran out, so the tasks of its reaper
+    /// and sweeper kinds were aborted and awaited before anything after this step, the lease's release included.
     AbandonedHousekeeping,
     /// Exported the spans still queued, while the lease was given up; `timed_out` when the collector had not
     /// taken them within the flush slice.

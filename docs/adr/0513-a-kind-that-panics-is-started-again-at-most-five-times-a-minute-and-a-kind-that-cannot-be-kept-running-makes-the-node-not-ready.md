@@ -1,6 +1,6 @@
 # 0513. A kind that panics is started again, at most five times a minute, and a kind that cannot be kept running makes the node not ready
 
-- Status: Accepted
+- Status: Accepted. Amended by [0527](0527-the-restart-window-of-a-kind-is-read-from-the-nodes-clock.md)
 - Date: 2026-12-15
 
 ## Context

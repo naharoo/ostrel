@@ -1,6 +1,6 @@
 # 0512. The tasks of the kinds belong to the housekeeping loops, so the drain keeps what it guaranteed about a pass in flight
 
-- Status: Accepted
+- Status: Accepted. Amended by [0526](0526-a-pass-the-drain-gave-up-on-is-aborted-and-awaited-before-the-nodes-lease-is-given-up.md)
 - Date: 2026-12-15
 
 ## Context
