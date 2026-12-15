@@ -1664,6 +1664,150 @@ async fn a_result_that_wins_describes_the_live_attempt_it_superseded_with_its_ow
     );
 }
 
+/// The shape of an attempt span the tests compare: its id, start, end, attempt number, outcome and parent.
+type Attempted = (
+    ostrel_backend::types::SpanId,
+    Ts,
+    Ts,
+    Option<u32>,
+    Option<OutcomeCode>,
+    Option<ostrel_backend::types::SpanId>,
+);
+
+fn attempted(span: &FinishedSpan) -> Attempted {
+    (
+        span.span_id,
+        span.start,
+        span.end,
+        attempt_number(span),
+        outcome_of(span),
+        span.parent_span_id,
+    )
+}
+
+#[tokio::test]
+async fn an_attempt_that_ended_unclaimed_has_its_span_between_its_queueing_and_its_end_when_the_call_ends()
+ {
+    let world = world().await;
+    let registration = registration(&world);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let call_id = admitted(&world).await;
+    let queued_at = world.backend_time();
+    dispatched_to(&world, &call_id, &group(), AttemptNumber::FIRST, 0x11).await;
+    world.advance(Duration::from_secs(31));
+    let expired_at = world.backend_time();
+    world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::QueueExpired {
+                outcome: Outcome {
+                    code: OutcomeCode::NoResponders.into(),
+                    ..Outcome::default()
+                },
+            },
+            target: ResolveTarget::Attempt(AttemptRef {
+                call_id,
+                branch: Branch::Unicast,
+                attempt: AttemptNumber::FIRST,
+            }),
+            next: Next::RetryAt(later(expired_at, Duration::from_secs(2))),
+        })
+        .await
+        .expect("the queue expiry is answered");
+    assert_eq!(
+        world.described().await,
+        Vec::new(),
+        "the call goes on: nothing ended it"
+    );
+    world.advance(Duration::from_secs(2));
+    let second_number = AttemptNumber::try_from(2).expect("a second attempt");
+    dispatched_to(&world, &call_id, &group(), second_number, 0x12).await;
+    let second = claimed_next(&world, &registration, "claim-2").await;
+    let claimed_at = world.backend_time();
+    world.advance(Duration::from_secs(1));
+
+    world
+        .metered
+        .complete(&second, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let described = world.described().await;
+
+    assert_eq!(
+        described.iter().map(attempted).collect::<Vec<_>>(),
+        vec![
+            (
+                span_of(0x11),
+                queued_at,
+                expired_at,
+                Some(1),
+                Some(OutcomeCode::NoResponders),
+                Some(call_span())
+            ),
+            (
+                span_of(0x12),
+                claimed_at,
+                world.backend_time(),
+                Some(2),
+                Some(OutcomeCode::Ok),
+                Some(call_span())
+            ),
+            (
+                call_span(),
+                described[2].start,
+                described[2].end,
+                None,
+                Some(OutcomeCode::Ok),
+                described[2].parent_span_id
+            ),
+        ]
+    );
+    assert_eq!(group_of(&described[0]), Some("payments".to_owned()));
+    assert_eq!(described[0].kind, SpanKind::Producer);
+    assert_eq!(described[0].status, ostrel_core::spans::SpanStatus::Error);
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_call_whose_invocation_nobody_claimed_describes_the_attempt_it_ended_with_the_call() {
+    let world = world().await;
+    let registration = registration(&world);
+    world
+        .metered
+        .register(registration)
+        .await
+        .expect("the registration is written");
+    let call_id = admitted(&world).await;
+    let queued_at = world.backend_time();
+    dispatched_to(&world, &call_id, &group(), AttemptNumber::FIRST, 0x11).await;
+    world.advance(Duration::from_secs(3));
+    let cancelled_at = world.backend_time();
+
+    world
+        .metered
+        .cancel(CallSelector::CallId(call_id), cancel_request())
+        .await
+        .expect("the cancel is answered");
+    let described = world.described().await;
+
+    assert_eq!(
+        described.iter().take(1).map(attempted).collect::<Vec<_>>(),
+        vec![(
+            span_of(0x11),
+            queued_at,
+            cancelled_at,
+            Some(1),
+            Some(OutcomeCode::Cancelled),
+            Some(call_span())
+        )]
+    );
+    assert_eq!(described.len(), 2, "{described:?}");
+    assert_eq!(described[1].span_id, call_span());
+}
+
 #[tokio::test]
 async fn a_retry_is_a_sibling_attempt_span_with_its_own_stored_span_id_under_the_one_call_span() {
     let world = world().await;
