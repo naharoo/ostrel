@@ -85,3 +85,20 @@ async fn the_discovery_answers_nothing_but_a_get() {
 
     assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
 }
+
+#[tokio::test]
+async fn a_method_but_get_is_answered_with_the_problem_every_other_route_gives() {
+    for configured in [configured(), login_route(None)] {
+        let (status, content_type, body) = send(configured, Method::POST, None).await;
+
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(content_type, "application/problem+json");
+        assert_eq!(body["type"], "urn:ostrel:control:method-not-allowed");
+        assert_eq!(body["title"], "Method not allowed");
+        assert_eq!(body["status"], 405);
+        assert_eq!(
+            body["detail"],
+            "the Admin API serves this path with another method"
+        );
+    }
+}

@@ -1899,3 +1899,158 @@ mod insecure_endpoints_and_logs {
         }
     }
 }
+
+mod grant_answers {
+    use super::refresh::cached;
+    use super::*;
+
+    const EXPIRED: i64 = NOW_UNIX - 60;
+    const STALE_REFRESH: &str = "stale-refresh-token";
+
+    fn issued(token_type: &str) -> String {
+        format!("{{\"access_token\":\"{ACCESS}\",\"token_type\":\"{token_type}\",\"expires_in\":60}}")
+    }
+
+    #[tokio::test]
+    async fn a_token_that_is_not_a_bearer_token_is_refused_without_being_cached() {
+        let rig = rig(vec![
+            Answer::json(200, &device(Some(5), 600)),
+            Answer::json(200, &issued("DPoP")),
+        ])
+        .await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert!(
+            ran.err
+                .ends_with("the issuer issued a `DPoP` token: only Bearer tokens are accepted\n"),
+            "{}",
+            ran.err
+        );
+        assert!(!ran.err.contains(ACCESS));
+        assert!(!rig.store().path().exists());
+    }
+
+    #[tokio::test]
+    async fn bearer_is_accepted_in_any_case() {
+        for spelling in ["Bearer", "bearer", "BEARER"] {
+            let rig = rig(vec![
+                Answer::json(200, &device(Some(5), 600)),
+                Answer::json(200, &issued(spelling)),
+            ])
+            .await;
+
+            let ran = rig.login().await;
+
+            assert_eq!(ran.exit, Exit::Ok, "{spelling}: {}", ran.err);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_answer_that_names_no_token_type_is_refused() {
+        let rig = rig(vec![
+            Answer::json(200, &device(Some(5), 600)),
+            Answer::json(200, &format!("{{\"access_token\":\"{ACCESS}\",\"expires_in\":60}}")),
+        ])
+        .await;
+
+        let ran = rig.login().await;
+
+        assert!(
+            ran.err
+                .ends_with("the issuer's token answer has no `token_type`\n"),
+            "{}",
+            ran.err
+        );
+        assert!(!rig.store().path().exists());
+    }
+
+    #[tokio::test]
+    async fn a_refresh_that_issues_another_kind_of_token_is_refused_and_leaves_the_cache() {
+        let rig = cached(
+            vec![Answer::json(200, &issued("DPoP"))],
+            EXPIRED,
+            Some(STALE_REFRESH),
+        )
+        .await;
+        let before = std::fs::read(rig.store().path()).unwrap();
+
+        let ran = ctl(
+            &["--server", &rig.control.url, "ctl", "whoami"],
+            &environment(rig.home.path(), None),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            "the issuer issued a `DPoP` token: only Bearer tokens are accepted\n"
+        );
+        assert_eq!(std::fs::read(rig.store().path()).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn an_interval_longer_than_the_life_of_the_code_is_refused_with_what_it_is() {
+        let rig = rig(vec![Answer::json(200, &device(Some(601), 600))]).await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert!(
+            ran.err.ends_with(
+                "the issuer asks for a wait of 601 s between polls but its device code lives 600 s: the login cannot be completed\n"
+            ),
+            "{}",
+            ran.err
+        );
+        assert_eq!(ran.slept, Vec::<Duration>::new());
+        assert_eq!(rig.tokens_requested(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_interval_as_long_as_the_life_of_the_code_is_polled_once() {
+        let rig = rig(vec![
+            Answer::json(200, &device(Some(600), 600)),
+            Answer::json(200, &issued("Bearer")),
+        ])
+        .await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Ok, "{}", ran.err);
+        assert_eq!(ran.slept, vec![Duration::from_secs(600)]);
+    }
+
+    #[tokio::test]
+    async fn a_login_is_refreshed_from_thirty_seconds_before_it_expires_and_not_before() {
+        for (expires_at, refreshed) in [(NOW_UNIX + 30, true), (NOW_UNIX + 31, false)] {
+            let rig = cached(
+                vec![Answer::json(200, &tokens(3600))],
+                expires_at,
+                Some(STALE_REFRESH),
+            )
+            .await;
+
+            let ran = ctl(
+                &["--server", &rig.control.url, "ctl", "whoami"],
+                &environment(rig.home.path(), None),
+            )
+            .await;
+
+            assert_eq!(ran.exit, Exit::Ok, "{expires_at}: {}", ran.err);
+            assert_eq!(rig.tokens_requested(), usize::from(refreshed), "{expires_at}");
+            let presented = if refreshed {
+                "Bearer issued-access-token"
+            } else {
+                "Bearer stale-access-token"
+            };
+            let control_seen = rig.control.seen();
+            assert_eq!(
+                control_seen.last().and_then(|seen| seen.authorization.as_deref()),
+                Some(presented),
+                "{expires_at}"
+            );
+        }
+    }
+}

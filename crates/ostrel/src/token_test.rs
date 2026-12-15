@@ -112,9 +112,22 @@ mod cached {
         let directory = tempfile::tempdir().unwrap();
         put(directory.path(), "cached-token");
 
-        let token = cached(directory.path(), EXPIRES - 1).unwrap();
+        let token = cached(directory.path(), EXPIRES - 31).unwrap();
 
         assert_eq!(token.as_ref().map(Token::bearer), Some("cached-token"));
+    }
+
+    #[test]
+    fn a_login_is_expired_thirty_seconds_before_the_second_it_names() {
+        let directory = tempfile::tempdir().unwrap();
+        put(directory.path(), "cached-token");
+
+        let refusal = cached(directory.path(), EXPIRES - 30).unwrap_err();
+
+        assert_eq!(
+            refusal.to_string(),
+            "the login to `https://ostrel.acme.com` has expired: run `ostrel ctl login`"
+        );
     }
 
     #[test]

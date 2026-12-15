@@ -450,6 +450,22 @@ fn a_write_that_cannot_replace_the_file_leaves_no_staged_file_behind() {
 }
 
 #[test]
+fn a_file_larger_than_the_bound_is_refused_as_malformed_rather_than_read_whole() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("a", 1, None)).unwrap();
+    let padded = format!("{{\"servers\":{}{{}}}}", " ".repeat((1 << 20) + 1));
+    std::fs::write(store.path(), padded).unwrap();
+
+    let refusal = store.find(SERVER).unwrap_err();
+
+    assert!(
+        matches!(refusal, CredentialError::Malformed { .. }),
+        "{refusal}"
+    );
+}
+
+#[test]
 fn one_server_is_one_entry_however_it_is_written() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(directory.path());

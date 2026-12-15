@@ -284,3 +284,32 @@ async fn a_redirect_is_an_error_naming_the_host_and_the_token_goes_nowhere_else(
     assert_eq!(control.seen().len(), 1);
     assert_eq!(elsewhere.seen(), Vec::new());
 }
+
+#[tokio::test]
+async fn an_answer_of_the_size_of_the_limit_is_read_and_one_byte_more_is_refused() {
+    let at_limit = format!("{{\"pad\":\"{}\"}}", "x".repeat(ANSWER_LIMIT - 10));
+    assert_eq!(at_limit.len(), ANSWER_LIMIT);
+    let over = format!("{{\"pad\":\"{}\"}}", "x".repeat(ANSWER_LIMIT - 9));
+    let control = ScriptedControl::start(vec![
+        Answer::json(200, &at_limit),
+        Answer::json(200, &over),
+    ])
+    .await;
+    let client = ControlClient::new(&control.url, token("t0k")).expect("a client");
+
+    let read = sent(&client, Method::Get, "/api/v1/me", &[], None)
+        .await
+        .expect("an answer at the limit");
+    let refused = sent(&client, Method::Get, "/api/v1/me", &[], None)
+        .await
+        .expect_err("an answer over the limit");
+
+    assert_eq!(read.status, 200);
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the control plane at `{}/api/v1/me` answered more than 1048576 bytes",
+            control.url
+        )
+    );
+}
