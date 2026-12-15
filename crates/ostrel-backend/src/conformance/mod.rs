@@ -190,6 +190,7 @@ pub use cluster_counts::{
     f401_a_reselection_moves_the_count_of_its_invocation_to_the_queue_it_lands_in,
     f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the_next_attempt,
     f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties_the_queues_of_its_other_branches,
+    f406_a_claim_uses_the_credits_of_its_registration_and_a_renewal_sets_them_again,
 };
 pub use completion::{
     f34_the_first_result_of_an_attempt_wins, f36_a_result_after_the_final_one_is_already_completed,
@@ -756,6 +757,7 @@ macro_rules! run_conformance {
             f401_a_reselection_moves_the_count_of_its_invocation_to_the_queue_it_lands_in,
             f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the_next_attempt,
             f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties_the_queues_of_its_other_branches,
+            f406_a_claim_uses_the_credits_of_its_registration_and_a_renewal_sets_them_again,
             f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers_them_with_the_end_of_the_lease,
             f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_another,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,

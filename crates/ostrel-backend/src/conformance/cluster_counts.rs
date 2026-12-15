@@ -540,11 +540,15 @@ pub async fn f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_qu
             (&alerts, "blue", advertised),
             (&alerts, "green", advertised)
         ]),
-        "a registration's credits are what it last advertised, whatever calls are in flight"
+        "a registration's credits are what it last advertised, whatever calls are in flight and until a claim uses them"
     );
     assert_eq!(
-        claimed.free_credits, started.free_credits,
-        "a claim leaves the credits a registration last advertised as they were"
+        claimed.free_credits,
+        per_group(&[
+            (&alerts, "blue", advertised - 1),
+            (&alerts, "green", advertised)
+        ]),
+        "a claim uses one of the credits of the registration that made it and of no other"
     );
 
     let branch = |name: &str| ostrel_proto::identifiers::AttemptRef {
@@ -747,6 +751,113 @@ pub async fn f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties
         ended.queue_depth,
         BTreeMap::new(),
         "the branch nobody claimed is taken out of its queue"
+    );
+    Ok(())
+}
+
+pub async fn f406_a_claim_uses_the_credits_of_its_registration_and_a_renewal_sets_them_again<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let create = create();
+    let calls: Vec<_> = (0..6)
+        .map(|_| new_call(&create, conformance_start()))
+        .collect();
+    for call in &calls {
+        queue(backend, call).await?;
+    }
+    let responder = register_responder(backend, "responder-session", &calls[0]).await?;
+    let free = || async { Ok::<_, ConformanceError>(counts(backend).await?.free_credits) };
+    let credits = |free: u64| per_group(&[(&create, GROUP, free)]);
+    let advertised_to_dispatch = || async {
+        let members = backend.members(&create).await?;
+        Ok::<_, ConformanceError>(
+            members
+                .iter()
+                .map(|info| info.advertised_credits)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        free().await?,
+        credits(u64::from(CAPACITY)),
+        "a registration has its capacity before it claims"
+    );
+
+    let first = claim_request(&responder, "first-claim", 2);
+    assert_eq!(
+        backend
+            .claim_invocations(first.clone())
+            .await?
+            .invocations
+            .len(),
+        2
+    );
+    assert_eq!(
+        free().await?,
+        credits(u64::from(CAPACITY) - 2),
+        "each invocation a claim takes uses a credit"
+    );
+    assert_eq!(
+        advertised_to_dispatch().await?,
+        vec![u64::from(CAPACITY)],
+        "what dispatch reads is what the registration last advertised, whatever it has claimed since"
+    );
+
+    assert_eq!(backend.claim_invocations(first).await?.invocations.len(), 2);
+    assert_eq!(
+        free().await?,
+        credits(u64::from(CAPACITY) - 2),
+        "the replay of a claim uses no credit again"
+    );
+
+    backend
+        .claim_invocations(claim_request(&responder, "second-claim", 1))
+        .await?;
+    assert_eq!(free().await?, credits(u64::from(CAPACITY) - 3));
+
+    backend
+        .renew(&responder.session_id, &[renewal(&responder, 2)])
+        .await?;
+    assert_eq!(
+        free().await?,
+        credits(2),
+        "a renewal sets the credits the registration has, whatever it claimed before"
+    );
+
+    assert_eq!(
+        backend
+            .claim_invocations(claim_request(&responder, "third-claim", 3))
+            .await?
+            .invocations
+            .len(),
+        3
+    );
+    assert_eq!(
+        free().await?,
+        credits(0),
+        "a claim of more invocations than the credits left leaves none, not a negative number"
+    );
+
+    backend
+        .renew(&responder.session_id, &[renewal(&responder, 4)])
+        .await?;
+    assert_eq!(free().await?, credits(4));
+    assert_eq!(
+        backend
+            .claim_invocations(claim_request(&responder, "fourth-claim", 4))
+            .await?
+            .invocations
+            .len(),
+        0
+    );
+    assert_eq!(
+        free().await?,
+        credits(4),
+        "a claim that takes nothing uses nothing"
     );
     Ok(())
 }
