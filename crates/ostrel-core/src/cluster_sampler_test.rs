@@ -324,12 +324,12 @@ async fn until_hidden(node: &Node) {
 async fn a_holder_whose_ask_hangs_hides_before_its_lease_can_pass_and_before_the_standby_shows() {
     let (backend, backend_clock) = fake();
     let (holder, standby) = (Node::new(), Node::new());
-    holder.sampler(&backend).sample().await;
+    let sampler = holder.sampler(&backend);
+    sampler.sample().await;
     assert_eq!(holder.exposed(), shown_by_a_holder());
     local_time_passes(&holder, SAMPLE_INTERVAL).await;
     let gate = backend.hold_next_acquire_sampler();
     backend.take_calls();
-    let hung = holder.sampler(&backend);
 
     let scenario = async {
         gate.entered().await;
@@ -360,7 +360,7 @@ async fn a_holder_whose_ask_hangs_hides_before_its_lease_can_pass_and_before_the
         gate.release();
     };
 
-    tokio::join!(hung.sample(), scenario);
+    tokio::join!(sampler.sample(), scenario);
 
     assert_eq!(holder.exposed(), Vec::<String>::new());
     assert_eq!(standby.exposed(), shown_by_a_holder());
@@ -370,20 +370,21 @@ async fn a_holder_whose_ask_hangs_hides_before_its_lease_can_pass_and_before_the
 async fn a_holder_whose_read_hangs_hides_at_the_deadline_and_stays_hidden_when_it_answers_late() {
     let (backend, _backend_clock) = fake();
     let holder = Node::new();
-    holder.sampler(&backend).sample().await;
+    let sampler = holder.sampler(&backend);
+    sampler.sample().await;
     local_time_passes(&holder, SAMPLE_INTERVAL).await;
     let gate = backend.hold_next_cluster_counts();
-    let hung = holder.sampler(&backend);
 
     let scenario = async {
         gate.entered().await;
         until_waiting_on(&holder.local, "the deadline of the holder's series").await;
         local_time_passes(&holder, SHOWN_FOR - SAMPLE_INTERVAL).await;
         until_hidden(&holder).await;
+        local_time_passes(&holder, SAMPLE_INTERVAL).await;
         gate.release();
     };
 
-    tokio::join!(hung.sample(), scenario);
+    tokio::join!(sampler.sample(), scenario);
 
     assert_eq!(
         holder.exposed(),
@@ -396,13 +397,13 @@ async fn a_holder_whose_read_hangs_hides_at_the_deadline_and_stays_hidden_when_i
 async fn a_holder_whose_turn_ends_before_the_deadline_shows_the_new_reading_with_a_new_deadline() {
     let (backend, _backend_clock) = fake();
     let holder = Node::new();
-    holder.sampler(&backend).sample().await;
+    let sampler = holder.sampler(&backend);
+    sampler.sample().await;
     local_time_passes(&holder, SAMPLE_INTERVAL).await;
-    holder.sampler(&backend).sample().await;
+    sampler.sample().await;
 
     local_time_passes(&holder, Duration::from_secs(7)).await;
     let gate = backend.hold_next_acquire_sampler();
-    let hung = holder.sampler(&backend);
     let scenario = async {
         gate.entered().await;
         until_waiting_on(&holder.local, "the deadline of the holder's series").await;
@@ -414,7 +415,7 @@ async fn a_holder_whose_turn_ends_before_the_deadline_shows_the_new_reading_with
         gate.release();
     };
 
-    tokio::join!(hung.sample(), scenario);
+    tokio::join!(sampler.sample(), scenario);
 
     assert_eq!(holder.exposed(), shown_by_a_holder());
 }

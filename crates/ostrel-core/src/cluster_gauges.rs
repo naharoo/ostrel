@@ -152,6 +152,7 @@ impl ClusterSeries {
     }
 
     pub(crate) fn render_into(&self, exposition: &mut String) -> fmt::Result {
+        let _whole_reading = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
         prometheus_text::encode(exposition, &self.registry)
     }
 }

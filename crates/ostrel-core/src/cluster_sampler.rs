@@ -2,13 +2,14 @@
 //! four sampled gauges.
 
 use std::future::Future;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::{ClusterCounts, SamplerLease};
 use ostrel_backend::{Backend, Clock};
 use ostrel_proto::identifiers::NodeId;
 
-use crate::armed_waits::{CLUSTER_SAMPLER_LABEL, announced};
+use crate::armed_waits::{CLUSTER_SAMPLER_DEADLINE_LABEL, CLUSTER_SAMPLER_LABEL, announced};
 use crate::metrics::Metrics;
 use crate::node_clock::wait_on;
 
@@ -29,10 +30,13 @@ pub struct ClusterSampler<'a> {
     clock: &'a dyn Clock,
     node: NodeId,
     metrics: &'a Metrics,
+    /// The reading of the node's monotonic clock after which what is shown is hidden: when the turn that showed it
+    /// asked for the lease, plus `SHOWN_FOR`. Nothing is shown while it is `None`.
+    shown_until: Mutex<Option<Duration>>,
 }
 
 impl<'a> ClusterSampler<'a> {
-    /// `clock` is the node's local clock, which the interval waits on.
+    /// `clock` is the node's local clock, which the interval and the deadline of what is shown wait on.
     pub fn new(
         backend: &'a dyn Backend,
         clock: &'a dyn Clock,
@@ -44,33 +48,68 @@ impl<'a> ClusterSampler<'a> {
             clock,
             node,
             metrics,
+            shown_until: Mutex::new(None),
         }
     }
 
     /// One turn: asks for the lease and, if this node holds it, reads the counts and shows them.
     ///
-    /// A node that does not hold the lease, and one that could not ask for it, shows none of the four gauges, so
-    /// the cluster never has two readings of one fact and never a stale one.
+    /// A node that does not hold the lease, and one that could not ask for it, shows none of the four gauges.
+    /// What a holder shows is hidden at the latest `SHOWN_FOR` after the turn asked for its lease, whatever the
+    /// Backend has not answered by then, so that no node shows while the lease may have passed to another.
     pub async fn sample(&self) {
+        let asked = self.clock.monotonic_now();
+        tokio::select! {
+            () = self.turn(asked) => {}
+            () = self.hide_at_the_deadline() => {}
+        }
+    }
+
+    async fn turn(&self, asked: Duration) {
         match self
             .backend
             .acquire_sampler(&self.node, SAMPLER_LEASE_TTL)
             .await
         {
-            Ok(SamplerLease::Held) => self.read().await,
-            Ok(SamplerLease::HeldBy(_)) => self.metrics.hide_cluster_counts(),
+            Ok(SamplerLease::Held) => self.read(asked).await,
+            Ok(SamplerLease::HeldBy(_)) => self.hide(),
             Err(error) => {
-                self.metrics.hide_cluster_counts();
+                self.hide();
                 tracing::warn!(%error, node_id = %self.node, "the sampler lease could not be asked for");
             }
         }
     }
 
-    /// Shows the counts the Backend answers. A holder that cannot read them gives the lease up, so that a node
-    /// whose path to the Backend works can take it, and shows nothing meanwhile.
-    async fn read(&self) {
+    /// Hides what is shown once its deadline has passed, which is what ends a turn the Backend left hanging.
+    /// Never completes: the turn does.
+    async fn hide_at_the_deadline(&self) {
+        loop {
+            let deadline = *self.shown_until.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(deadline) = deadline else { break };
+            let remaining = deadline.saturating_sub(self.clock.monotonic_now());
+            if remaining.is_zero() {
+                self.hide();
+                break;
+            }
+            announced(&CLUSTER_SAMPLER_DEADLINE_LABEL, wait_on(self.clock, remaining)).await;
+        }
+        std::future::pending::<()>().await;
+    }
+
+    /// Shows the counts the Backend answers, unless the deadline of the turn's own ask has passed meanwhile. A
+    /// holder that cannot read them gives the lease up, so that a node whose path to the Backend works can take
+    /// it, and shows nothing meanwhile.
+    async fn read(&self, asked: Duration) {
         match self.backend.cluster_counts().await {
-            Ok(counts) => self.metrics.show_cluster_counts(&counts),
+            Ok(counts) => {
+                let deadline = asked + SHOWN_FOR;
+                if self.clock.monotonic_now() < deadline {
+                    self.metrics.show_cluster_counts(&counts);
+                    *self.shown_until.lock().unwrap_or_else(PoisonError::into_inner) = Some(deadline);
+                } else {
+                    self.hide();
+                }
+            }
             Err(error) => {
                 tracing::warn!(%error, node_id = %self.node, "the counts of the cluster could not be read");
                 self.give_up().await;
@@ -78,8 +117,13 @@ impl<'a> ClusterSampler<'a> {
         }
     }
 
-    async fn give_up(&self) {
+    fn hide(&self) {
+        *self.shown_until.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.metrics.hide_cluster_counts();
+    }
+
+    async fn give_up(&self) {
+        self.hide();
         if let Err(error) = self.backend.release_sampler(&self.node).await {
             tracing::warn!(%error, node_id = %self.node, "the sampler lease could not be given up; it ends with its ttl");
         }

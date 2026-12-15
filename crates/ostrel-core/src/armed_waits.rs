@@ -91,6 +91,9 @@ pub const NODE_LEASE_HEARTBEAT_LABEL: &str = "node-lease-heartbeat";
 /// The label of the loop that samples the counts of the cluster.
 pub const CLUSTER_SAMPLER_LABEL: &str = "cluster-sampler";
 
+/// The label of the wait that hides what the sampler shows once its deadline passes.
+pub const CLUSTER_SAMPLER_DEADLINE_LABEL: &str = "cluster-sampler-deadline";
+
 /// The label of the loop that probes the Backend to keep the readiness of the node current.
 pub const BACKEND_PROBE_LABEL: &str = "backend-probe";
 
