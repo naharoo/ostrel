@@ -536,7 +536,10 @@ pub async fn f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_qu
     let advertised = u64::from(CAPACITY);
     assert_eq!(
         started.free_credits,
-        per_group(&[(&alerts, "blue", advertised), (&alerts, "green", advertised)]),
+        per_group(&[
+            (&alerts, "blue", advertised),
+            (&alerts, "green", advertised)
+        ]),
         "a registration's credits are what it last advertised, whatever calls are in flight"
     );
     assert_eq!(
@@ -624,7 +627,10 @@ pub async fn f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the
     let retried = run(&fixture, new_call(&create, conformance_start())).await?;
     let redelivered = run(&fixture, new_call(&place, conformance_start())).await?;
     fixture.clock().advance(ATTEMPT_LEASE_TTL)?;
-    let due = later(conformance_start(), ATTEMPT_LEASE_TTL + Duration::from_secs(1));
+    let due = later(
+        conformance_start(),
+        ATTEMPT_LEASE_TTL + Duration::from_secs(1),
+    );
     backend
         .resolve(lost(&retried.attempt(), Next::RetryAt(due)))
         .await?;
@@ -704,7 +710,11 @@ pub async fn f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties
     backend
         .dispatch(
             &call.call_id,
-            broadcast_to(&["blue", "green"], Some(CollectRule::FirstOk), call.deadline),
+            broadcast_to(
+                &["blue", "green"],
+                Some(CollectRule::FirstOk),
+                call.deadline,
+            ),
         )
         .await?;
     backend
