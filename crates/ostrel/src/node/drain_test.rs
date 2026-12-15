@@ -1358,22 +1358,31 @@ async fn a_reaper_pass_in_flight_when_housekeeping_is_told_to_stop_is_waited_for
         .backend
         .faults()
         .hold_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+    let housekeeping_told_to_stop = node.housekeeping.stopper();
+    let backend = node.backend;
+    let node_id = node.id;
     let releasing = tokio::spawn({
         let hold = Arc::clone(&hold);
         async move {
             hold.until_calls(1).await;
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            housekeeping_told_to_stop.signal().await;
+            let live = backend.nodes().await.expect("the nodes read");
             hold.release();
+            live.iter().any(|node| node.node_id == node_id)
         }
     });
 
     let drained = node.drained(Duration::from_secs(30)).await;
 
-    releasing.await.expect("the hold was released");
+    let lease_held_at_release = releasing.await.expect("the hold was released");
     assert_eq!(
         hold.calls(),
         1,
         "one pass was in flight when the drain began to stop it"
+    );
+    assert!(
+        lease_held_at_release,
+        "the drain waited for the pass in flight: the node was still in the cluster when the pass was released"
     );
     assert_eq!(
         drained.steps,
@@ -1386,12 +1395,6 @@ async fn a_reaper_pass_in_flight_when_housekeeping_is_told_to_stop_is_waited_for
             DrainStep::FlushedSpans { timed_out: false },
             DrainStep::LeftTheCluster { given_up: true },
         ]
-    );
-    assert!(
-        drained.took >= Duration::from_secs(15),
-        "the drain waited for the pass in flight, which the hold kept until the {:?} mark: {:?}",
-        Duration::from_secs(15),
-        drained.took
     );
 }
 
