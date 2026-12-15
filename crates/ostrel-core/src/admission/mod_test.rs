@@ -20,6 +20,7 @@ use prost_reflect::{DynamicMessage, Value};
 
 use super::*;
 use crate::admission::request_hash::request_hash;
+use crate::auth_failures::{AuthFailureReason, AuthSurface};
 use crate::capabilities::StreamsCapability;
 use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
@@ -5218,6 +5219,102 @@ async fn every_refusal_of_a_user_token_is_unauthenticated_and_writes_nothing() {
             "{what} creates no call record"
         );
     }
+}
+
+fn auth_failures_counted(metrics: &Metrics) -> Vec<(AuthSurface, AuthFailureReason, u64)> {
+    let failures = metrics.auth_failures();
+    let mut counted = Vec::new();
+    for surface in AuthSurface::ALL {
+        for reason in AuthFailureReason::ALL {
+            let total = failures.total(surface, reason);
+            if total > 0 {
+                counted.push((surface, reason, total));
+            }
+        }
+    }
+    counted
+}
+
+#[tokio::test]
+async fn a_user_token_the_admission_refuses_is_counted_once_under_the_surface_of_its_listener() {
+    use ostrel_config::ListenerKind;
+    let an_hour_ago = Ts::try_from(LOCAL_START_MICROS - 3_600_000_000).unwrap();
+    let genuine = access_token("billing-app", system_time(start()));
+    let forged = format!("{}.{}", genuine.rsplit_once('.').unwrap().0, "A".repeat(86));
+    let cases: Vec<(&str, String, Box<dyn Fn(&mut Fixture)>, AuthFailureReason)> = vec![
+        (
+            "an expired token",
+            access_token("billing-app", system_time(an_hour_ago)),
+            Box::new(|_| {}),
+            AuthFailureReason::Expired,
+        ),
+        (
+            "a token of an issuer nobody trusts",
+            genuine.clone(),
+            Box::new(|fixture: &mut Fixture| {
+                fixture.user_auth = crate::test_support::no_user_auth();
+            }),
+            AuthFailureReason::UnknownIssuer,
+        ),
+        (
+            "a token that is not a jwt",
+            "not-a-jwt".to_owned(),
+            Box::new(|_| {}),
+            AuthFailureReason::Malformed,
+        ),
+        (
+            "a token whose signature does not verify",
+            forged,
+            Box::new(|_| {}),
+            AuthFailureReason::Invalid,
+        ),
+        (
+            "a token on a listener that accepts no user auth",
+            genuine,
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.listener.accept_user_auth = false;
+            }),
+            AuthFailureReason::NotAccepted,
+        ),
+    ];
+
+    for (kind, surface) in [
+        (ListenerKind::Grpc, AuthSurface::Grpc),
+        (ListenerKind::Http, AuthSurface::Http),
+    ] {
+        for (what, user_token, change, reason) in &cases {
+            let mut fixture = user_fixture(user_token).await;
+            change(&mut fixture);
+            fixture.request.listener.kind = kind;
+            let metrics = metrics_of(&fixture);
+
+            pipeline(&fixture)
+                .measured_by(Arc::clone(&metrics))
+                .admit(fixture.request.clone())
+                .await
+                .expect_err("the call is refused");
+
+            assert_eq!(
+                auth_failures_counted(&metrics),
+                vec![(surface, *reason, 1)],
+                "{what} on {kind:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_call_whose_user_token_is_verified_counts_no_refusal() {
+    let fixture = user_fixture(&access_token("billing-app", system_time(start()))).await;
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(auth_failures_counted(&metrics), Vec::new());
 }
 
 #[tokio::test]
