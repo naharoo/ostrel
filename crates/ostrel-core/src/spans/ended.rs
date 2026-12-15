@@ -6,6 +6,7 @@
 //! times the attempts were claimed and ended. A replay made nothing and describes nothing.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use ostrel_backend::types::{AttemptMove, CallRecord, Made, Moved};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
@@ -229,7 +230,7 @@ fn shared_attributes(
 }
 
 /// The events of the call span the record holds what to say for, in the order they happened: the cancel, the
-/// deadline and the end of each attempt that led to a redelivery.
+/// deadline, each retry scheduled with its delay and the end of each attempt that led to a redelivery.
 fn call_events(record: &CallRecord, outcome: &Outcome) -> Vec<SpanEvent> {
     let mut events = Vec::new();
     if let Some(cancel) = &record.cancel {
@@ -256,6 +257,23 @@ fn call_events(record: &CallRecord, outcome: &Outcome) -> Vec<SpanEvent> {
             .map(|at| SpanEvent {
                 at,
                 kind: SpanEventKind::Redelivered,
+            }),
+    );
+    events.extend(
+        record
+            .branches
+            .iter()
+            .flat_map(|branch| &branch.scheduled_retries)
+            .map(|retry| SpanEvent {
+                at: retry.scheduled_at,
+                kind: SpanEventKind::RetryScheduled {
+                    delay: Duration::from_micros(
+                        u64::try_from(
+                            retry.due_at.unix_micros() - retry.scheduled_at.unix_micros(),
+                        )
+                        .unwrap_or(0),
+                    ),
+                },
             }),
     );
     events.sort_by_key(|event| event.at);

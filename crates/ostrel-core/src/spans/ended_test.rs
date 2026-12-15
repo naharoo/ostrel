@@ -550,3 +550,41 @@ async fn the_events_of_a_call_span_are_in_the_order_they_happened_and_a_redelive
         ]
     );
 }
+
+#[tokio::test]
+async fn a_retry_scheduled_names_its_delay_from_the_time_it_was_scheduled_to_the_time_it_is_due() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let mut record = fixture.record().await;
+    record.branches[0].scheduled_retries = vec![
+        ostrel_backend::types::ScheduledRetry {
+            attempt: 2.try_into().unwrap(),
+            scheduled_at: ts(2_000_000),
+            due_at: ts(2_500_000),
+        },
+        ostrel_backend::types::ScheduledRetry {
+            attempt: 3.try_into().unwrap(),
+            scheduled_at: ts(1_000_000),
+            due_at: ts(1_000_000),
+        },
+    ];
+
+    let events = call_events(&record, &Outcome::default());
+
+    assert_eq!(
+        events,
+        vec![
+            SpanEvent {
+                at: ts(1_000_000),
+                kind: SpanEventKind::RetryScheduled {
+                    delay: Duration::ZERO
+                },
+            },
+            SpanEvent {
+                at: ts(2_000_000),
+                kind: SpanEventKind::RetryScheduled {
+                    delay: Duration::from_millis(500)
+                },
+            },
+        ]
+    );
+}
