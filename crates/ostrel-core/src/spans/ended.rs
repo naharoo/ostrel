@@ -178,8 +178,7 @@ fn attempt_span(
 
 /// The spans of the attempts that left the queue with nobody having claimed them, each from the time its
 /// invocation was queued to the time it ended, in the order they were queued. A move lists only claimed attempts,
-/// so these are described when the call ends. The record keeps no group for them but the one a Broadcast branch is
-/// named for.
+/// so these are described when the call ends, with the group of the queue they waited in, if it had one.
 fn unclaimed_attempt_spans(
     call_id: CallId,
     op: &OpId,
@@ -206,7 +205,11 @@ fn unclaimed_attempt_spans(
             let mut attributes = fixed_attributes(op);
             attributes.push(SpanAttribute::CallId(call_id));
             attributes.push(SpanAttribute::Attempt(dispatched.attempt.get()));
-            if let Branch::Group(group) = branch {
+            let group = match branch {
+                Branch::Group(group) => Some(group),
+                Branch::Unicast => end.group.as_ref(),
+            };
+            if let Some(group) = group {
                 attributes.push(SpanAttribute::Group(group.clone()));
             }
             attributes.extend(shared_attributes(record, &end.outcome, detail));

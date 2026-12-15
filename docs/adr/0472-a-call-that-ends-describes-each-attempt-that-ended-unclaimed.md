@@ -1,6 +1,6 @@
 # 0472. A call that ends describes each attempt that ended unclaimed
 
-- Status: Accepted
+- Status: Accepted. Amended by [0479](0479-an-attempt-that-ended-unclaimed-carries-the-group-of-its-queue.md)
 - Date: 2026-12-15
 
 ## Context
