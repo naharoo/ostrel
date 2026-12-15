@@ -216,7 +216,14 @@ async fn a_request_over_the_wire_bound_is_logged_as_its_size_and_one_under_it_is
         assert!(
             lines[0].contains(&expected),
             "{expected} is not in {}",
-            &lines[0][lines[0].len().saturating_sub(120)..]
+            lines[0]
+                .chars()
+                .rev()
+                .take(120)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>()
         );
         assert!(
             lines[0].len() < 6 * 1024,

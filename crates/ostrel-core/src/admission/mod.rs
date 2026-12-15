@@ -1124,7 +1124,7 @@ fn log_request_payload(
         None => context,
     };
     log_payload(&context, PayloadLine::Request, bytes.len(), || {
-        shown(decoded, bytes.len()).text
+        shown(decoded, bytes.len())
     });
 }
 

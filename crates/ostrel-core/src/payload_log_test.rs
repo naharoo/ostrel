@@ -143,39 +143,35 @@ fn a_payload_of_exactly_the_wire_bound_is_decoded() {
 fn a_message_over_the_wire_bound_is_shown_as_its_size_without_rendering_it() {
     let message = numbered(10);
 
-    let shown = shown(&message, MAX_RENDERED_WIRE_BYTES + 1);
+    let (text, offered) = shown_counting(&message, MAX_RENDERED_WIRE_BYTES + 1);
 
-    assert_eq!(shown.text, "[a payload of 65537 bytes, too large to show]");
-    assert_eq!(shown.offered, 0, "nothing was serialised");
+    assert_eq!(text, "[a payload of 65537 bytes, too large to show]");
+    assert_eq!(offered, 0, "nothing was serialised");
 }
 
 #[test]
 fn a_text_of_exactly_the_limit_is_shown_whole_and_one_byte_more_is_cut_with_the_size_of_the_payload()
  {
-    let base = shown(&reservation_of(""), 0).text.len();
+    let base = shown(&reservation_of(""), 0).len();
     let exact = shown(&reservation_of(&"a".repeat(MAX_LOGGED_BYTES - base)), 5000);
     let over = shown(
         &reservation_of(&"a".repeat(MAX_LOGGED_BYTES - base + 1)),
         5001,
     );
 
-    assert_eq!(exact.text.len(), MAX_LOGGED_BYTES);
-    assert!(exact.text.ends_with("\"}"), "{}", exact.text);
+    assert_eq!(exact.len(), MAX_LOGGED_BYTES);
+    assert!(exact.ends_with("\"}"), "{exact}");
     assert_eq!(
-        over.text.len(),
+        over.len(),
         MAX_LOGGED_BYTES + "… [cut: 5001 bytes of protobuf]".len()
     );
-    assert!(
-        over.text.ends_with("… [cut: 5001 bytes of protobuf]"),
-        "{}",
-        over.text
-    );
+    assert!(over.ends_with("… [cut: 5001 bytes of protobuf]"), "{over}");
 }
 
 #[test]
 fn a_text_is_cut_on_a_character_boundary_and_says_how_large_the_payload_was() {
-    let base = shown(&reservation_of(""), 0).text.len();
-    let lead = if (MAX_LOGGED_BYTES - base) % 2 == 0 {
+    let base = shown(&reservation_of(""), 0).len();
+    let lead = if (MAX_LOGGED_BYTES - base).is_multiple_of(2) {
         "a"
     } else {
         ""
@@ -190,15 +186,10 @@ fn a_text_is_cut_on_a_character_boundary_and_says_how_large_the_payload_was() {
         "the limit falls inside a character"
     );
 
-    let shown = shown(&message, 6010);
+    let text = shown(&message, 6010);
 
-    assert_eq!(
-        shown.text,
-        format!(
-            "{}… [cut: 6010 bytes of protobuf]",
-            &whole[..MAX_LOGGED_BYTES - 1]
-        )
-    );
+    let kept = whole.get(..MAX_LOGGED_BYTES - 1).expect("a boundary");
+    assert_eq!(text, format!("{kept}… [cut: 6010 bytes of protobuf]"));
 }
 
 #[test]
@@ -207,18 +198,12 @@ fn rendering_stops_at_the_cut_and_never_builds_the_whole_text() {
     let wire = message.encode_to_vec().len();
     assert!(wire <= MAX_RENDERED_WIRE_BYTES, "{wire}");
 
-    let shown = shown(&message, wire);
+    let (text, offered) = shown_counting(&message, wire);
 
     assert!(
-        shown.offered <= MAX_LOGGED_BYTES + 16,
-        "{} bytes were offered to the writer",
-        shown.offered
+        offered <= MAX_LOGGED_BYTES + 16,
+        "{offered} bytes were offered to the writer"
     );
-    assert!(
-        shown
-            .text
-            .ends_with(&format!("… [cut: {wire} bytes of protobuf]")),
-        "{}",
-        &shown.text[shown.text.len() - 40..]
-    );
+    let mark = format!("… [cut: {wire} bytes of protobuf]");
+    assert!(text.ends_with(&mark), "{text}");
 }

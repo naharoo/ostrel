@@ -47,7 +47,8 @@ fn call_text(text: &str, start: usize) -> &str {
     let mut depth = 1_usize;
     let mut in_string = false;
     let mut escaped = false;
-    for (offset, character) in text[start..].char_indices() {
+    let rest = text.get(start..).unwrap_or_default();
+    for (offset, character) in rest.char_indices() {
         if in_string {
             match (escaped, character) {
                 (true, _) => escaped = false,
@@ -63,13 +64,13 @@ fn call_text(text: &str, start: usize) -> &str {
             ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    return &text[start..start + offset];
+                    return rest.get(..offset).unwrap_or_default();
                 }
             }
             _ => {}
         }
     }
-    &text[start..]
+    rest
 }
 
 /// Whether a log macro call names a field `json`: `json = x`, `%json`, `?json` or a bare `json`.

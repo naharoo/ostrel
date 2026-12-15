@@ -102,8 +102,8 @@ async fn a_report_waits_for_the_earlier_report_of_its_attempt_and_the_others_go_
     );
 }
 
-fn sent_trace(span: u64) -> ostrel_proto::ostrel::gateway::v1::TraceContext {
-    ostrel_proto::ostrel::gateway::v1::TraceContext {
+fn sent_trace(span: u64) -> TraceContext {
+    TraceContext {
         traceparent: format!("00-0af7651916cd43dd8448eb211c80319c-{span:016x}-01"),
         ..Default::default()
     }
@@ -112,7 +112,7 @@ fn sent_trace(span: u64) -> ostrel_proto::ostrel::gateway::v1::TraceContext {
 /// The line the log context of `attempt` writes.
 fn line_of(
     flight: &Flight,
-    attempt: &ostrel_proto::identifiers::AttemptRef,
+    attempt: &AttemptRef,
     logs: &crate::gateway::test_support::Logs,
     message: &str,
 ) -> String {

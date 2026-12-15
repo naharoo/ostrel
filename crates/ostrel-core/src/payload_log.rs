@@ -56,26 +56,22 @@ pub(crate) fn rendered(message: &MessageDescriptor, bytes: &[u8]) -> String {
         return too_large(bytes.len());
     }
     match DynamicMessage::decode(message.clone(), bytes) {
-        Ok(decoded) => shown(&decoded, bytes.len()).text,
+        Ok(decoded) => shown(&decoded, bytes.len()),
         Err(_undecodable) => format!("[a payload of {} bytes that does not decode]", bytes.len()),
     }
-}
-
-/// What rendering a message showed, and how many bytes of JSON were offered to the writer to get there.
-pub(crate) struct Shown {
-    pub(crate) text: String,
-    pub(crate) offered: usize,
 }
 
 /// The JSON of `message`, which was `wire_bytes` long on the wire, as a line shows it: the whole text up to
 /// [`MAX_LOGGED_BYTES`], else its first bytes and a mark with the size of the payload. The writer stops the
 /// serialisation at the cut, so a message that renders to far more than it weighs costs no more than the cut.
-pub(crate) fn shown(message: &DynamicMessage, wire_bytes: usize) -> Shown {
+pub(crate) fn shown(message: &DynamicMessage, wire_bytes: usize) -> String {
+    shown_counting(message, wire_bytes).0
+}
+
+/// [`shown`], with how many bytes of JSON were offered to the writer to get there.
+fn shown_counting(message: &DynamicMessage, wire_bytes: usize) -> (String, usize) {
     if wire_bytes > MAX_RENDERED_WIRE_BYTES {
-        return Shown {
-            text: too_large(wire_bytes),
-            offered: 0,
-        };
+        return (too_large(wire_bytes), 0);
     }
     let mut kept = CutWriter::default();
     let mut serializer = serde_json::Serializer::new(&mut kept);
@@ -92,7 +88,7 @@ pub(crate) fn shown(message: &DynamicMessage, wire_bytes: usize) -> Shown {
             format!("[a payload of {wire_bytes} bytes that does not decode]")
         }
     };
-    Shown { text, offered }
+    (text, offered)
 }
 
 fn too_large(wire_bytes: usize) -> String {

@@ -1245,7 +1245,7 @@ fn accepted_final(fixture: &Fixture) -> CompleteReply {
     CompleteReply::Answer(Box::new(Completion::Accepted {
         is_final: true,
         moved: ostrel_backend::types::Moved {
-            made: ostrel_backend::types::Made::New,
+            made: Made::New,
             call: ostrel_backend::types::CallMove {
                 sampled: false,
                 led_to: ostrel_backend::types::LedTo::Nothing,
