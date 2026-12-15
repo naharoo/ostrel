@@ -120,8 +120,13 @@ struct Rig {
 
 /// An issuer that answers its discovery document first and then `rest`, and a control plane naming it.
 async fn rig(rest: Vec<Answer>) -> Rig {
+    rig_answering(|url| Answer::json(200, &discovery(url)), rest).await
+}
+
+/// [`rig`] whose issuer answers its configuration request with `configuration`.
+async fn rig_answering(configuration: impl FnOnce(&str) -> Answer, rest: Vec<Answer>) -> Rig {
     let issuer = ScriptedControl::start_with(|url| {
-        let mut answers = vec![Answer::json(200, &discovery(url))];
+        let mut answers = vec![configuration(url)];
         answers.extend(rest);
         answers
     })
@@ -841,8 +846,23 @@ mod refresh {
     /// A rig whose control plane answers the discovery and then the `me` route, and whose cache holds a
     /// login to it that expires at `expires_at`.
     async fn cached(rest: Vec<Answer>, expires_at: i64, refresh: Option<&str>) -> Rig {
+        cached_answering(
+            |url| Answer::json(200, &discovery(url)),
+            rest,
+            expires_at,
+            refresh,
+        )
+        .await
+    }
+
+    pub(super) async fn cached_answering(
+        configuration: impl FnOnce(&str) -> Answer,
+        rest: Vec<Answer>,
+        expires_at: i64,
+        refresh: Option<&str>,
+    ) -> Rig {
         let issuer = ScriptedControl::start_with(|url| {
-            let mut answers = vec![Answer::json(200, &discovery(url))];
+            let mut answers = vec![configuration(url)];
             answers.extend(rest);
             answers
         })
@@ -1236,4 +1256,165 @@ async fn an_answer_of_the_token_endpoint_larger_than_the_limit_is_refused() {
             rig.issuer.url
         )
     );
+}
+
+mod configuration {
+    use super::refresh::cached_answering;
+    use super::*;
+
+    fn other_issuer(url: &str) -> Answer {
+        Answer::json(
+            200,
+            &discovery(url).replace(
+                &format!("\"issuer\":\"{url}\""),
+                "\"issuer\":\"https://evil.example\"",
+            ),
+        )
+    }
+
+    fn slashed_issuer(url: &str) -> Answer {
+        Answer::json(
+            200,
+            &discovery(url).replace(
+                &format!("\"issuer\":\"{url}\""),
+                &format!("\"issuer\":\"{url}/\""),
+            ),
+        )
+    }
+
+    fn nameless(url: &str) -> Answer {
+        Answer::json(
+            200,
+            &format!(
+                "{{\"device_authorization_endpoint\":\"{url}/device\",\"token_endpoint\":\"{url}/token\"}}"
+            ),
+        )
+    }
+
+    fn not_found(_url: &str) -> Answer {
+        Answer::json(404, "{\"error\":\"not_found\"}")
+    }
+
+    #[tokio::test]
+    async fn a_configuration_that_names_another_issuer_is_refused_before_anything_is_asked_of_it() {
+        let rig = rig_answering(other_issuer, vec![]).await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(ran.out, "");
+        assert_eq!(
+            ran.err,
+            format!(
+                "the issuer at `{}` names another issuer in its configuration, `https://evil.example`: nothing is sent to it\n",
+                rig.issuer.url
+            )
+        );
+        assert_eq!(rig.issuer.seen().len(), 1);
+        assert!(rig.store().find(&rig.control.url).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn the_issuers_name_is_compared_exactly_a_trailing_slash_is_another_name() {
+        let rig = rig_answering(slashed_issuer, vec![]).await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            format!(
+                "the issuer at `{0}` names another issuer in its configuration, `{0}/`: nothing is sent to it\n",
+                rig.issuer.url
+            )
+        );
+        assert_eq!(rig.issuer.seen().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_configuration_that_names_no_issuer_is_refused() {
+        let rig = rig_answering(nameless, vec![]).await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            "the issuer's configuration answer has no `issuer`\n"
+        );
+        assert_eq!(rig.issuer.seen().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_configuration_the_issuer_refuses_to_give_is_an_error_not_a_document() {
+        let rig = rig_answering(not_found, vec![]).await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            format!(
+                "the issuer at `{}/.well-known/openid-configuration` answered 404 to the request for its configuration\n",
+                rig.issuer.url
+            )
+        );
+        assert_eq!(rig.issuer.seen().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_is_not_sent_to_an_issuer_whose_configuration_names_another() {
+        let rig = cached_answering(
+            other_issuer,
+            vec![Answer::json(200, &tokens(3600))],
+            NOW_UNIX - 60,
+            Some("stale-refresh-token"),
+        )
+        .await;
+
+        let ran = ctl(
+            &["--server", &rig.control.url, "ctl", "whoami"],
+            &environment(rig.home.path(), None),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            format!(
+                "the issuer at `{}` names another issuer in its configuration, `https://evil.example`: nothing is sent to it\n",
+                rig.issuer.url
+            )
+        );
+        assert_eq!(rig.issuer.seen().len(), 1);
+        assert_eq!(rig.tokens_requested(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_is_not_sent_when_the_configuration_is_refused() {
+        let rig = cached_answering(
+            not_found,
+            vec![Answer::json(200, &tokens(3600))],
+            NOW_UNIX - 60,
+            Some("stale-refresh-token"),
+        )
+        .await;
+
+        let ran = ctl(
+            &["--server", &rig.control.url, "ctl", "whoami"],
+            &environment(rig.home.path(), None),
+        )
+        .await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            format!(
+                "the issuer at `{}/.well-known/openid-configuration` answered 404 to the request for its configuration\n",
+                rig.issuer.url
+            )
+        );
+        assert_eq!(rig.issuer.seen().len(), 1);
+        assert_eq!(rig.tokens_requested(), 0);
+    }
 }
