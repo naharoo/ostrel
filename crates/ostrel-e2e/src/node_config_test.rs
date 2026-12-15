@@ -185,6 +185,26 @@ fn extra_sections_are_appended_to_the_file() {
 }
 
 #[test]
+fn an_auth_line_stays_under_auth_whatever_defaults_the_options_give() {
+    let extra = Extra {
+        options: ConfigOptions {
+            op_timeout: Some(Duration::from_secs(90)),
+            ..ConfigOptions::default()
+        },
+        auth_lines: vec![
+            "  user:\n    issuers:\n      - name: idp\n        issuer: https://idp.test\n        audiences: [ostrel-api]"
+                .to_owned(),
+        ],
+        ..Extra::default()
+    };
+
+    let rendered = NodeConfig { extra, ..config() }.render();
+
+    let parsed = ClusterConfig::from_yaml(&rendered);
+    assert!(parsed.is_ok(), "{parsed:?}\n{rendered}");
+}
+
+#[test]
 fn the_signing_keys_are_one_active_key() {
     let keys: serde_json::Value =
         serde_json::from_str(&signing_keys()).expect("the signing keys are JSON");
