@@ -78,6 +78,8 @@ A call's duration (`ostrel_call_duration_seconds`) ends when the node read the a
 
 `op` and `group` are bounded by registered contracts/groups; operators with very many groups can disable the `group` label via config `observability.metrics.group_label: false` [SD].
 
+With `observability.metrics.exemplars` on, the duration of a call whose trace is sampled (`ostrel_call_duration_seconds`) carries its trace id as the exemplar label `trace_id`; no other label is an exemplar label, and an unsampled call attaches none [SD]. Exemplars are served only in the OpenMetrics exposition (`application/openmetrics-text`), which a scrape gets when its `Accept` ranks it above the text format and which holds both registries of the node under one `# EOF`; any other scrape gets the Prometheus text format without exemplars [SD] ([ADR 0503](../adr/0503-a-move-names-the-trace-id-of-a-sampled-call-so-an-exemplar-needs-no-backend-read.md), [ADR 0504](../adr/0504-exemplars-are-served-only-in-the-openmetrics-exposition-chosen-by-the-scrapes-accept-and-the-text-format-is-never-changed.md)).
+
 ## 28.4 Audit log
 
 - Events: `contract.pushed`, `contract.pushed_forced`, `contract.deleted`, `contract.ownership_denied`, `call.cancelled` (any surface; with actor, reason), `call.bulk_cancelled` (filter, count), `registration.force_removed`, `payload.viewed`, `control.login`, `control.denied` (role check failures), `node.started` (version, config hash), `crypto.dek_created` (dek_id, scope; no key material).
