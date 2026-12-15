@@ -1,6 +1,6 @@
 # 0474. A line of a call carries the span it belongs to, decided in one place
 
-- Status: Accepted
+- Status: Accepted. Amended by [0482](0482-a-session-keeps-the-trace-context-of-each-invocation-it-sent-and-logs-the-lines-of-that-attempt-under-it.md)
 - Date: 2026-12-15
 
 ## Context
