@@ -29,7 +29,7 @@ use self::forwarded_for::forwarded_for;
 use self::response::{OAuthErrorResponse, token_response};
 use self::token_form::{TOKEN_REQUEST_BODY_LIMIT, TokenFormError, parse_token_request};
 
-use ostrel_core::auth_failures::AuthFailures;
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::wall_clock::WallClock;
 
 /// The OAuth routes of one listener: the node's client auth, its token endpoint limits (one set for every listener
@@ -118,7 +118,12 @@ async fn token(
         .await
     {
         Ok(issued) => token_response(&issued),
-        Err(refusal) => OAuthErrorResponse::from(&refusal).into_response(),
+        Err(refusal) => {
+            if let Some(reason) = AuthFailureReason::of_token_endpoint(&refusal) {
+                routes.failures.refused(AuthSurface::Token, reason);
+            }
+            OAuthErrorResponse::from(&refusal).into_response()
+        }
     }
 }
 
