@@ -74,9 +74,23 @@ pub enum CredentialError {
     Expired { server: String },
 }
 
-/// A control plane is one entry whether or not its URL ends in a slash.
-fn entry_name(server: &str) -> &str {
-    server.trim_end_matches('/')
+/// The one name a control plane has in the file: scheme and host in lower case, the default port of the
+/// scheme dropped, no trailing slash. Every store, lookup and removal goes through it.
+fn entry_name(server: &str) -> String {
+    match reqwest::Url::parse(server) {
+        Ok(url) if url.has_host() => {
+            let authority = url.port().map_or_else(
+                || url.host_str().unwrap_or_default().to_owned(),
+                |port| format!("{}:{port}", url.host_str().unwrap_or_default()),
+            );
+            format!(
+                "{}://{authority}{}",
+                url.scheme(),
+                url.path().trim_end_matches('/')
+            )
+        }
+        _ => server.trim_end_matches('/').to_owned(),
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -149,7 +163,11 @@ impl CredentialStore {
     ///
     /// The file cannot be read, is accessible to others, or is not in the format.
     pub fn find(&self, server: &str) -> Result<Option<Credential>, CredentialError> {
-        Ok(self.load()?.servers.remove(server).map(Credential::from))
+        Ok(self
+            .load()?
+            .servers
+            .remove(&entry_name(server))
+            .map(Credential::from))
     }
 
     /// Records the login to `server`, replacing the one it had.
@@ -161,7 +179,7 @@ impl CredentialStore {
         let mut document = self.load()?;
         document
             .servers
-            .insert(entry_name(server).to_owned(), Stored::from(credential));
+            .insert(entry_name(server), Stored::from(credential));
         self.store(&document)
     }
 
@@ -173,7 +191,7 @@ impl CredentialStore {
     /// The file cannot be read or is refused as by [`Self::find`], or cannot be written or removed.
     pub fn forget(&self, server: &str) -> Result<(), CredentialError> {
         let mut document = self.load()?;
-        if document.servers.remove(entry_name(server)).is_none() {
+        if document.servers.remove(&entry_name(server)).is_none() {
             return Ok(());
         }
         if document.servers.is_empty() {

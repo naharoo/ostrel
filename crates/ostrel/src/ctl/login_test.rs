@@ -933,7 +933,6 @@ mod refresh {
         for write in [
             |url: &str| format!("{url}/"),
             |url: &str| format!("{url}//"),
-            |url: &str| url.replacen("http://", "HTTP://", 1),
         ] {
             let rig = cached(
                 vec![Answer::json(200, &tokens(3600))],

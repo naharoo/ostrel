@@ -96,8 +96,8 @@ async fn answer(
         | CtlCommand::Dedup { .. }
         | CtlCommand::Audit { .. } => {}
     }
-    refresh_if_expired(&server, cli.insecure_http, io, clock).await?;
     let planned = plan(&args.command, clock.wall_now().unix_micros())?;
+    refresh_if_expired(&server, cli.insecure_http, io, clock).await?;
     let now_unix = clock.wall_now().unix_micros().div_euclid(MICROS_PER_SECOND);
     let found = TokenChain::new(&io.secrets, &server, now_unix)
         .found()?
