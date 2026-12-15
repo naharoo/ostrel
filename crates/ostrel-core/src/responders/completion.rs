@@ -13,11 +13,10 @@ use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::DescriptorPool;
 
 use crate::attempt_end::{allows_retries, next_after};
-use crate::call_log::CallLogContext;
+use crate::call_log::{CallLogContext, LogTrace};
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::payload_log::{PayloadLine, log_payload, rendered};
 use crate::retry_decision::BackoffDraw;
-use crate::trace_context::attempt_context;
 
 use super::result::{
     CheckableResult, PayloadResult, ReportedResult, ResultSchema, unchecked_result,
@@ -191,13 +190,16 @@ fn log_result_payload(
     if let Ok(op) = record.init.op_id.parse::<OpId>() {
         context = context.op(&op);
     }
-    let attempt_span = record
-        .branches
-        .iter()
-        .find(|branch| branch.branch == attempt.branch)
-        .and_then(|branch| branch.span_id_of(attempt.attempt));
-    if let (Some(trace), Some(span)) = (&record.init.trace, attempt_span) {
-        context = context.attempt_trace(&attempt_context(trace, span));
+    if let Some(trace) = LogTrace::of_record(record) {
+        context = context.in_call_trace(&trace);
+        if let Some(span) = record
+            .branches
+            .iter()
+            .find(|branch| branch.branch == attempt.branch)
+            .and_then(|branch| branch.span_id_of(attempt.attempt))
+        {
+            context = context.attempt_span(span);
+        }
     }
     match reported {
         PayloadResult::Response(payload) => {
