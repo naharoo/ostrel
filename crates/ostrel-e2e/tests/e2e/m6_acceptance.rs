@@ -9,10 +9,12 @@ use ostrel_e2e::cluster::{CliRun, Cluster, ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::{
     ADMIN_SUBJECT, ConfigOptions, ControlPrincipal, ControlRole, TOKENS_OUT_OF_REACH_OF_THE_CLOCK,
 };
+use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::OutcomeCode;
+use ostrel_testkit::example_contract;
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -290,5 +292,111 @@ async fn an_audit_record_older_than_audit_retention_is_gone_from_the_backend_and
         "{:?}",
         listed.body
     );
+    Ok(())
+}
+
+const CREATE: &str = "acme.orders.v1.Orders/Create";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_api_shows_for_each_effective_policy_value_of_an_op_the_layer_it_came_from()
+-> Test {
+    let cluster = Cluster::start(ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                op_timeout: Some(Duration::from_secs(90)),
+                attempt_timeout: Some(Duration::from_secs(20)),
+                progress_interval: Some(Duration::from_secs(6)),
+                ..ConfigOptions::default()
+            },
+            sections: vec![
+                format!(
+                    "groups:\n  overrides:\n    - ops: [\"{CREATE}\"]\n      group: billing\n      group_max_in_flight: 4\n"
+                ),
+            ],
+            ..Extra::default()
+        },
+        ..options(2)
+    })
+    .await?;
+    let layered = Contract::of(example_contract::DESCRIPTOR_SET)?
+        .with_service_defaults("Orders", |defaults| {
+            defaults.progress_interval = Some("8s".to_owned());
+            defaults.max_request_bytes = Some(4096);
+        })?
+        .with_op_options("Orders", "Create", |op| {
+            op.timeout = Some("60s".to_owned());
+        })?;
+    let pushed = cluster
+        .push_everywhere(0, example_contract::PACKAGE, &layered.descriptor_set)
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    let operator = cluster.admin_token()?;
+    let control = cluster.node(1).control_url();
+
+    let through_ctl = json_of(&ctl(&cluster, &operator, &control, &["ops", "get", CREATE]).await?)?;
+    let through_the_api = cluster
+        .admin_get(0, "/ops/acme.orders.v1.Orders%2FCreate")
+        .await?;
+
+    assert_eq!(through_the_api.status, 200, "{:?}", through_the_api.body);
+    assert_eq!(through_ctl, through_the_api.body);
+    let fields = through_ctl["policy"]["fields"]
+        .as_object()
+        .ok_or("the op shows no policy")?;
+    let shown = |field: &str| {
+        (
+            text(&fields[field], "/source"),
+            fields[field]["value"].clone(),
+        )
+    };
+    assert_eq!(
+        shown("attempt_timeout"),
+        ("cluster".to_owned(), json!("20s")),
+        "set by the cluster defaults alone"
+    );
+    assert_eq!(
+        shown("progress_interval"),
+        ("service".to_owned(), json!("8s")),
+        "the service's default beats the cluster's 6s"
+    );
+    assert_eq!(
+        shown("max_request_bytes"),
+        ("service".to_owned(), json!(4096)),
+        "set by the service defaults alone"
+    );
+    assert_eq!(
+        shown("timeout"),
+        ("op".to_owned(), json!("1m")),
+        "the op's own timeout beats the cluster's 90s"
+    );
+    assert_eq!(
+        shown("dispatch"),
+        ("builtin".to_owned(), json!("UNICAST")),
+        "nothing above the built-in sets it"
+    );
+    assert_eq!(
+        through_ctl["policy"]["groupMaxInFlight"],
+        json!({"billing": {"value": 4, "source": "group_override"}})
+    );
+    let mut sourced: Vec<(String, String)> = fields
+        .iter()
+        .filter(|(_path, field)| field["source"] != json!("builtin"))
+        .map(|(path, field)| (path.clone(), text(field, "/source")))
+        .collect();
+    sourced.sort();
+    let expected = [
+        ("attempt_timeout", "cluster"),
+        ("authz.call", "cluster"),
+        ("authz.serve", "cluster"),
+        ("delivery", "op"),
+        ("errors", "op"),
+        ("idempotency.source", "op"),
+        ("max_request_bytes", "service"),
+        ("progress_interval", "service"),
+        ("retry.retry_on", "op"),
+        ("timeout", "op"),
+    ]
+    .map(|(path, source)| (path.to_owned(), source.to_owned()));
+    assert_eq!(sourced, expected);
     Ok(())
 }
