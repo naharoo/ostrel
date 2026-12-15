@@ -1,6 +1,6 @@
 # 0492. A node samples every five seconds on a lease of fifteen, and a holder that cannot read removes its series
 
-- Status: Accepted
+- Status: Accepted. Amended by [0500](0500-a-holder-shows-its-reading-for-ten-seconds-after-it-asked-for-its-lease-whatever-the-backend-has-not-answered.md)
 - Date: 2026-12-15
 
 ## Context
