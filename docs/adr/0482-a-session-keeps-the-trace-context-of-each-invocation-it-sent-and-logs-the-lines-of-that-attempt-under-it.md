@@ -1,6 +1,6 @@
 # 0482. A Session keeps the trace context of each invocation it sent and logs the lines of that attempt under it
 
-- Status: Accepted. Amends [0474](0474-a-line-of-a-call-carries-the-span-it-belongs-to-decided-in-one-place.md). Amended by [0483](0483-a-session-forgets-the-trace-of-an-attempt-when-it-learns-the-attempt-is-over-and-keeps-a-bounded-number.md)
+- Status: Accepted. Amends [0474](0474-a-line-of-a-call-carries-the-span-it-belongs-to-decided-in-one-place.md). Amended by [0483](0483-a-session-forgets-the-trace-of-an-attempt-when-it-learns-the-attempt-is-over-and-keeps-a-bounded-number.md), [0488](0488-a-re-attachs-lines-carry-the-trace-of-the-record-its-attach-read-and-the-reason-adr-0482-gave-for-leaving-them-out-was-wrong.md)
 - Date: 2026-12-15
 
 ## Context

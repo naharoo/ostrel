@@ -162,7 +162,7 @@ fn a_full_context_records_every_field_it_knows() {
         CallLogContext::of(id)
             .op(&op())
             .caller(&caller("orders-app", "acme"))
-            .trace(&trace(TRACEPARENT))
+            .in_call_trace(&logged_trace(0xa1))
             .group(&group())
             .attempt(attempt)
             .span()
@@ -176,6 +176,7 @@ fn a_full_context_records_every_field_it_knows() {
             ("client_id".to_owned(), "orders-app".to_owned()),
             ("group".to_owned(), "payments".to_owned()),
             ("op".to_owned(), "acme.orders.v1.Orders/Create".to_owned()),
+            ("span_id".to_owned(), "00000000000000a1".to_owned()),
             ("tenant".to_owned(), "acme".to_owned()),
             (
                 "trace_id".to_owned(),
@@ -201,7 +202,7 @@ fn a_traceparent_that_is_not_valid_leaves_the_trace_id_out() {
     for traceparent in ["", "00-abc-def-01", "garbage"] {
         let seen = seen_span(|| {
             CallLogContext::of(call_id())
-                .trace(&trace(traceparent))
+                .attempt_trace(&trace(traceparent))
                 .span()
         });
 
@@ -240,7 +241,7 @@ fn no_value_is_ever_recorded_under_a_name_outside_the_standard_fields() {
         let span = CallLogContext::of(call_id())
             .op(&op())
             .caller(&caller("orders-app", "acme"))
-            .trace(&trace(TRACEPARENT))
+            .in_call_trace(&logged_trace(0xa1))
             .group(&group())
             .attempt(AttemptNumber::FIRST)
             .span();

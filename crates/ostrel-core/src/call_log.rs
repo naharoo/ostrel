@@ -171,13 +171,6 @@ impl CallLogContext {
         self
     }
 
-    /// The trace the caller put the call in. A `traceparent` that is not valid leaves the trace id out.
-    #[must_use]
-    pub fn trace(mut self, trace: &TraceContext) -> Self {
-        self.trace_id = TraceId::from_traceparent(&trace.traceparent).ok();
-        self
-    }
-
     /// The trace the call is in and the span of the call itself, which the lines of the call carry.
     #[must_use]
     pub fn in_call_trace(mut self, trace: &LogTrace) -> Self {

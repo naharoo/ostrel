@@ -83,7 +83,7 @@ fn call_span(call_id: CallId) -> tracing::Span {
     CallLogContext::of(call_id)
         .op(&op())
         .caller(&orders_app())
-        .trace(&TraceContext {
+        .attempt_trace(&TraceContext {
             traceparent: TRACEPARENT.to_owned(),
             ..TraceContext::default()
         })
@@ -200,6 +200,7 @@ fn a_line_in_call_context_carries_every_field_of_the_call() {
             "msg",
             "op",
             "outcome",
+            "span_id",
             "target",
             "tenant",
             "trace_id",
@@ -213,6 +214,7 @@ fn a_line_in_call_context_carries_every_field_of_the_call() {
     assert_eq!(line["client_id"], "orders-app");
     assert_eq!(line["tenant"], "acme");
     assert_eq!(line["trace_id"], "0af7651916cd43dd8448eb211c80319c");
+    assert_eq!(line["span_id"], "b7ad6b7169203331");
     assert_eq!(line["outcome"], "OK");
 }
 
