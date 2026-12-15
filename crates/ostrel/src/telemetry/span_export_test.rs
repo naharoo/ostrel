@@ -7,11 +7,11 @@ use opentelemetry::{Array, Key, KeyValue, StringValue, Value};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::trace::{SpanData, SpanExporter};
-use ostrel_backend::types::SpanId;
 use ostrel_auth::cel::{AttributeValue, Attributes};
+use ostrel_backend::types::SpanId;
 use ostrel_core::spans::{
     ClientName, FinishedSpan, SpanAttribute, SpanEvent, SpanEventKind, SpanKind, SpanLink,
-    SpanStatus, TenantName, UserValue,
+    SpanStatus, TenantName,
 };
 use ostrel_core::trace_context::TraceId;
 
@@ -149,11 +149,15 @@ fn every_attribute_is_named_and_typed_as_the_spec_lists_it() {
     let data = span_data(&span);
     let text = |key: &str| attribute_of(&data, key);
     assert_eq!(text("rpc.system"), Some(Value::from("ostrel")));
+    let op: ostrel_proto::identifiers::OpId = OP.parse().unwrap();
     assert_eq!(
         text("rpc.service"),
-        Some(Value::from("acme.orders.v1.Orders"))
+        Some(Value::from(op.service().to_owned()))
     );
-    assert_eq!(text("rpc.method"), Some(Value::from("Create")));
+    assert_eq!(
+        text("rpc.method"),
+        Some(Value::from(op.method().to_owned()))
+    );
     assert_eq!(text("ostrel.op"), Some(Value::from(OP)));
     assert_eq!(
         text("ostrel.call_id"),
@@ -181,7 +185,9 @@ fn every_attribute_is_named_and_typed_as_the_spec_lists_it() {
 #[test]
 fn a_users_attribute_is_named_after_the_user_and_keeps_its_type() {
     let mut span = finished("ostrel.admit", 0x01);
-    let listed: Vec<String> = ["team", "roles", "staff", "level"].map(str::to_owned).into();
+    let listed: Vec<String> = ["team", "roles", "staff", "level"]
+        .map(str::to_owned)
+        .into();
     let mut attributes = Attributes::default();
     for (name, value) in [
         ("team", AttributeValue::String("blue".to_owned())),

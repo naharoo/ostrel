@@ -13,8 +13,8 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 
 use super::pending::{InFlight, PendingEnds};
 use super::{
-    FinishedSpan, SpanAttribute, SpanDetail, SpanEvent, SpanEventKind, SpanKind, SpanSink,
-    TraceIdentity, fixed_attributes, span_name, status_of,
+    ClientName, FinishedSpan, SpanAttribute, SpanDetail, SpanEvent, SpanEventKind, SpanKind,
+    SpanSink, TenantName, TraceIdentity, fixed_attributes, span_name, status_of,
 };
 use crate::call_log::cut_text;
 use crate::node_clock::BackendTimeOutOfRange;
@@ -217,10 +217,12 @@ fn shared_attributes(
         ),
         SpanAttribute::Outcome(outcome.code()),
         SpanAttribute::Executed(outcome.executed()),
-        SpanAttribute::ClientId(record.init.client_id.clone()),
+        SpanAttribute::ClientId(ClientName::new(record.init.client_id.clone())),
     ];
     if detail.include_tenant {
-        attributes.push(SpanAttribute::Tenant(record.init.tenant.clone()));
+        attributes.push(SpanAttribute::Tenant(TenantName::new(
+            record.init.tenant.clone(),
+        )));
     }
     attributes
 }

@@ -92,7 +92,7 @@ pub fn span_data(span: &FinishedSpan) -> SpanData {
         name: Cow::Owned(span.name.clone()),
         start_time: system_time(span.start),
         end_time: system_time(span.end),
-        attributes: span.attributes.iter().map(attribute).collect(),
+        attributes: span.attributes.iter().flat_map(attribute).collect(),
         dropped_attributes_count: 0,
         events,
         links,
@@ -126,12 +126,22 @@ fn system_time(at: Ts) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_micros(at.unix_micros().unsigned_abs())
 }
 
-fn attribute(attribute: &SpanAttribute) -> KeyValue {
+fn attribute(attribute: &SpanAttribute) -> Vec<KeyValue> {
+    let named = single_attribute(attribute);
+    if let SpanAttribute::Op(op) = attribute {
+        return vec![
+            KeyValue::new("rpc.service", op.service().to_owned()),
+            KeyValue::new("rpc.method", op.method().to_owned()),
+            named,
+        ];
+    }
+    vec![named]
+}
+
+fn single_attribute(attribute: &SpanAttribute) -> KeyValue {
     match attribute {
-        SpanAttribute::RpcSystem => KeyValue::new("rpc.system", "ostrel"),
-        SpanAttribute::RpcService(service) => KeyValue::new("rpc.service", service.clone()),
-        SpanAttribute::RpcMethod(method) => KeyValue::new("rpc.method", method.clone()),
         SpanAttribute::Op(op) => KeyValue::new("ostrel.op", op.to_string()),
+        SpanAttribute::RpcSystem => KeyValue::new("rpc.system", "ostrel"),
         SpanAttribute::CallId(call_id) => KeyValue::new("ostrel.call_id", call_id.to_string()),
         SpanAttribute::Attempt(attempt) => KeyValue::new("ostrel.attempt", i64::from(*attempt)),
         SpanAttribute::Group(group) => KeyValue::new("ostrel.group", group.to_string()),
@@ -142,11 +152,13 @@ fn attribute(attribute: &SpanAttribute) -> KeyValue {
         SpanAttribute::Executed(executed) => {
             KeyValue::new("ostrel.executed", executed.as_str_name())
         }
-        SpanAttribute::ClientId(client) => KeyValue::new("ostrel.client_id", client.clone()),
-        SpanAttribute::Tenant(tenant) => KeyValue::new("ostrel.tenant", tenant.clone()),
-        SpanAttribute::User { name, value } => KeyValue::new(
-            Key::new(format!("ostrel.user.{name}")),
-            match value {
+        SpanAttribute::ClientId(client) => {
+            KeyValue::new("ostrel.client_id", client.as_str().to_owned())
+        }
+        SpanAttribute::Tenant(tenant) => KeyValue::new("ostrel.tenant", tenant.as_str().to_owned()),
+        SpanAttribute::User(user) => KeyValue::new(
+            Key::new(format!("ostrel.user.{}", user.name())),
+            match user.value() {
                 UserValue::Text(text) => Value::from(text.clone()),
                 UserValue::Texts(texts) => Value::Array(Array::String(
                     texts.iter().cloned().map(StringValue::from).collect(),

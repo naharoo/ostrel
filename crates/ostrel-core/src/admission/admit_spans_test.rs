@@ -86,11 +86,9 @@ async fn an_admitted_call_has_a_server_span_under_the_callers_span_and_the_call_
     assert!(span.attributes.contains(&SpanAttribute::ExchangePattern(
         ExchangePattern::RequestResponse
     )));
-    assert!(
-        span.attributes.iter().any(
-            |attribute| matches!(attribute, SpanAttribute::ClientId(id) if id.as_str() == "orders-app")
-        )
-    );
+    assert!(span.attributes.iter().any(
+        |attribute| matches!(attribute, SpanAttribute::ClientId(id) if id.as_str() == "orders-app")
+    ));
     assert!(
         span.attributes
             .iter()

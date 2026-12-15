@@ -8,8 +8,8 @@ use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode, TraceContext};
 
 use super::{
-    FinishedSpan, SampleRatio, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanSink,
-    TraceIdentity, fixed_attributes, span_name, status_of,
+    ClientName, FinishedSpan, SampleRatio, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanSink,
+    TenantName, TraceIdentity, fixed_attributes, span_name, status_of,
 };
 use crate::admission::caller::Caller;
 use crate::span_id_draw::SpanIdDraw;
@@ -75,9 +75,13 @@ impl AdmitSpans {
             attributes.push(SpanAttribute::Executed(outcome.executed()));
         }
         if let Some(caller) = end.caller {
-            attributes.push(SpanAttribute::ClientId(caller.client.id.clone()));
+            attributes.push(SpanAttribute::ClientId(ClientName::new(
+                caller.client.id.clone(),
+            )));
             if self.detail.include_tenant {
-                attributes.push(SpanAttribute::Tenant(caller.tenant.clone()));
+                attributes.push(SpanAttribute::Tenant(TenantName::new(
+                    caller.tenant.clone(),
+                )));
             }
             attributes.extend(self.detail.user_attributes.iter().filter_map(|listed| {
                 SpanAttribute::user(listed, &caller.user, &self.detail.user_attributes)

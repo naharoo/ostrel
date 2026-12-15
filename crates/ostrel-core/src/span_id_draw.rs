@@ -34,7 +34,7 @@ impl SpanIdDraw<'_> {
     }
 
     /// The id of a trace a node starts, drawn as a span id is.
-    pub fn draw_trace_id(&self) -> TraceId {
+    pub(crate) fn draw_trace_id(&self) -> TraceId {
         TraceId::from_halves(self.number(), self.number().get())
     }
 

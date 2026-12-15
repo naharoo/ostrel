@@ -136,6 +136,8 @@ pub struct AdmissionRequest {
 struct AdmitTrail {
     resolved: Option<OpLabels>,
     opening: Option<StreamOpening>,
+    /// The caller, once the admission identified it: a refusal after that still says whose request it was.
+    caller: Option<Caller>,
     /// The call span of the call an attached request joined, from the record the attach read.
     link: Option<SpanLink>,
 }
@@ -333,7 +335,7 @@ impl<'a> AdmissionPipeline<'a> {
                                 .map(|labels| (&labels.op, labels.exchange_pattern)),
                             call_id: None,
                             outcome: Some(&outcome),
-                            caller: None,
+                            caller: trail.caller.as_ref(),
                             link: None,
                         },
                     );
@@ -523,6 +525,7 @@ impl<'a> AdmissionPipeline<'a> {
             .map_err(|_out_of_range| Rejection::DeadlineUnrepresentable)?;
         let now = system_time(self.clock.local_wall_now());
         let caller = self.identify(request, now).await?;
+        trail.caller = Some(caller.clone());
         let op = resolve_op(self.latest, &request.op, &request.listener)?;
         trail.resolved = Some(OpLabels::of(&op));
         check_listener_support(&op, &request.listener)?;

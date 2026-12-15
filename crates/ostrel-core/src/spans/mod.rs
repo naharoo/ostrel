@@ -81,13 +81,59 @@ pub struct SpanLink {
     pub span_id: SpanId,
 }
 
-/// The attributes a span may carry, which are the ones the spec lists. Every text is a value the node already
-/// holds as an identifier or a name; a user's attribute is only made by [`SpanAttribute::user`].
+/// The name of a Client, as the node authenticated it or the record of a call stored it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientName(String);
+
+impl ClientName {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The tenant of a call, as the node resolved it or the record of a call stored it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenantName(String);
+
+impl TenantName {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// An attribute of a call's user as a span shows it: only [`SpanAttribute::user`] makes one, from a name the
+/// node lists and a value the user has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserAttribute {
+    name: String,
+    value: UserValue,
+}
+
+impl UserAttribute {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn value(&self) -> &UserValue {
+        &self.value
+    }
+}
+
+/// The attributes a span may carry, which are the ones the spec lists. Each takes the typed value it is made
+/// from, so a payload or a free text cannot be passed in its place: the only free texts are a user's attribute,
+/// which is cut, and the reason of a cancel, which its type bounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpanAttribute {
     RpcSystem,
-    RpcService(String),
-    RpcMethod(String),
+    /// `rpc.service`, `rpc.method` and `ostrel.op`, which are all the parts of the op.
     Op(OpId),
     CallId(CallId),
     Attempt(u32),
@@ -95,9 +141,9 @@ pub enum SpanAttribute {
     ExchangePattern(ExchangePattern),
     Outcome(OutcomeCode),
     Executed(Executed),
-    ClientId(String),
-    Tenant(String),
-    User { name: String, value: UserValue },
+    ClientId(ClientName),
+    Tenant(TenantName),
+    User(UserAttribute),
 }
 
 /// The value of an attribute of a call's user, as a span shows it: texts are cut as a log line cuts them.
@@ -110,19 +156,14 @@ pub enum UserValue {
 }
 
 impl SpanAttribute {
-    /// The attributes every span of `op` carries: `rpc.system`, `rpc.service`, `rpc.method` and `ostrel.op`.
-    fn of_op(op: &OpId) -> [Self; 4] {
-        [
-            Self::RpcSystem,
-            Self::RpcService(op.service().to_owned()),
-            Self::RpcMethod(op.method().to_owned()),
-            Self::Op(op.clone()),
-        ]
+    /// The attributes every span of `op` carries: `rpc.system` and the parts of the op.
+    fn of_op(op: &OpId) -> [Self; 2] {
+        [Self::RpcSystem, Self::Op(op.clone())]
     }
 
     /// The attribute `ostrel.user.<name>` of `user`, if the node lists the name and the user has it. The config
     /// refuses a listed name that is never shown, so no list holds one.
-    pub(crate) fn user(name: &str, user: &Attributes, listed: &[String]) -> Option<Self> {
+    pub fn user(name: &str, user: &Attributes, listed: &[String]) -> Option<Self> {
         if !listed.iter().any(|listed| listed == name) {
             return None;
         }
@@ -136,10 +177,10 @@ impl SpanAttribute {
             AttributeValue::Bool(flag) => UserValue::Bool(*flag),
             AttributeValue::Int(number) => UserValue::Int(*number),
         };
-        Some(Self::User {
+        Some(Self::User(UserAttribute {
             name: name.to_owned(),
             value,
-        })
+        }))
     }
 }
 
