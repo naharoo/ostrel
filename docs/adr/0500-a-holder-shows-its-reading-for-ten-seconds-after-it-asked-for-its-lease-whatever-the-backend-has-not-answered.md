@@ -1,6 +1,6 @@
 # 0500. A holder shows its reading for ten seconds after it asked for its lease, whatever the Backend has not answered
 
-- Status: Accepted. Amends [0492](0492-a-node-samples-every-five-seconds-on-a-lease-of-fifteen-and-a-holder-that-cannot-read-removes-its-series.md)
+- Status: Accepted. Amends [0492](0492-a-node-samples-every-five-seconds-on-a-lease-of-fifteen-and-a-holder-that-cannot-read-removes-its-series.md). Amended by [0507](0507-the-samplers-deadline-is-a-wait-of-its-own-that-runs-through-every-wait-and-a-turn-the-backend-does-not-answer-by-the-deadline-of-its-ask-is-dropped.md)
 - Date: 2026-12-15
 
 ## Context
