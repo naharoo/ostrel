@@ -177,3 +177,71 @@ async fn an_answer_with_an_unexpected_status_prints_its_json_with_del_and_c1_esc
         Err("the control plane answered 302: {\"x\":\"\\u007f\\u009b\"}".to_owned())
     );
 }
+
+#[tokio::test]
+async fn a_list_whose_cursor_is_the_one_it_just_followed_stops_with_an_error() {
+    let control = ScriptedControl::start(vec![
+        Answer::json(200, "{\"items\":[{\"a\":1}],\"next\":\"c1\"}"),
+        Answer::json(200, "{\"items\":[{\"a\":2}],\"next\":\"c1\"}"),
+        Answer::json(200, "{\"items\":[{\"a\":3}]}"),
+    ])
+    .await;
+
+    let items = listed(&control, &[], None).await;
+
+    assert_eq!(
+        items,
+        Err(
+            "the control plane gave the cursor `c1` again: stopping instead of reading the same page again"
+                .to_owned()
+        )
+    );
+    assert_eq!(control.seen().len(), 2);
+}
+
+#[tokio::test]
+async fn a_list_that_goes_on_after_the_bound_of_pages_stops_with_an_error() {
+    let control = ScriptedControl::start(
+        (0..=PAGES_BOUND)
+            .map(|page| {
+                Answer::json(
+                    200,
+                    &format!("{{\"items\":[{{\"a\":{page}}}],\"next\":\"c{page}\"}}"),
+                )
+            })
+            .collect(),
+    )
+    .await;
+
+    let items = listed(&control, &[], None).await;
+
+    assert_eq!(
+        items,
+        Err("the list went on after 10000 pages: stopping instead of reading on".to_owned())
+    );
+    assert_eq!(control.seen().len(), PAGES_BOUND);
+}
+
+#[tokio::test]
+async fn a_list_of_exactly_the_bound_of_pages_is_read_whole() {
+    let control = ScriptedControl::start(
+        (1..=PAGES_BOUND)
+            .map(|page| {
+                let next = if page == PAGES_BOUND {
+                    String::new()
+                } else {
+                    format!(",\"next\":\"c{page}\"")
+                };
+                Answer::json(200, &format!("{{\"items\":[{{\"a\":{page}}}]{next}}}"))
+            })
+            .collect(),
+    )
+    .await;
+
+    let items = listed(&control, &[], None).await;
+
+    assert_eq!(items.map(|items| items.as_array().map(Vec::len)), Ok(Some(PAGES_BOUND)));
+    assert_eq!(control.seen().len(), PAGES_BOUND);
+}
+
+const PAGES_BOUND: usize = 10_000;

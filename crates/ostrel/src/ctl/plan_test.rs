@@ -331,3 +331,39 @@ fn login_and_logout_have_no_request_to_plan() {
         );
     }
 }
+
+#[test]
+fn a_name_of_one_dot_or_two_is_refused_before_any_request_wherever_a_path_takes_it() {
+    for name in [".", ".."] {
+        for arguments in [
+            vec!["ctl", "ops", "get", name],
+            vec!["ctl", "registrations", "deregister", name],
+            vec!["ctl", "calls", "get", name],
+            vec!["ctl", "calls", "cancel", name, "--reason", "why"],
+            vec!["ctl", "contracts", "get", name],
+            vec!["ctl", "contracts", "revisions", name],
+            vec!["ctl", "contracts", "diff", name, "3", "2"],
+            vec!["ctl", "contracts", "delete", name],
+        ] {
+            assert_eq!(
+                try_planned(&arguments).err(),
+                Some(format!(
+                    "`{name}` is not accepted as a name: a path resolves it as a dot segment, so the request would go to another route"
+                )),
+                "{arguments:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_name_that_only_contains_dots_is_still_a_name() {
+    assert_eq!(
+        one(&["ctl", "contracts", "get", "..."]).1,
+        "/api/v1/contracts/..."
+    );
+    assert_eq!(
+        one(&["ctl", "contracts", "get", "a.."]).1,
+        "/api/v1/contracts/a.."
+    );
+}
