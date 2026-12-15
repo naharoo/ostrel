@@ -19,6 +19,7 @@ struct FaultPlan {
     hold: Option<Arc<Hold>>,
     subscription_hold: Option<Arc<Hold>>,
     audit_hold: Option<Arc<Hold>>,
+    record_read_hold: Option<Arc<Hold>>,
 }
 
 /// A gate in front of every call that reaches a [`FaultyBackend`](super::FaultyBackend): a call waits at it
@@ -151,6 +152,18 @@ impl Faults {
         let hold = Arc::new(Hold::closed());
         self.plan().audit_hold = Some(Arc::clone(&hold));
         hold
+    }
+
+    /// Closes a gate in front of every later `call`, which alone waits there until the returned [`Hold`] is
+    /// released; every other call passes.
+    pub fn hold_record_reads(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().record_read_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    pub(crate) fn record_read_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().record_read_hold.clone()
     }
 
     pub(crate) fn audit_hold(&self) -> Option<Arc<Hold>> {

@@ -218,6 +218,9 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     }
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
+        if let Some(hold) = self.faults.record_read_hold() {
+            hold.pass().await;
+        }
         self.deliver(|| self.inner.call(id)).await
     }
 

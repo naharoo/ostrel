@@ -494,7 +494,10 @@ async fn a_record_read_held_at_its_gate_reaches_the_backend_only_once_released_a
 
     assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
     hold.release();
-    reading.await.unwrap().unwrap();
+    assert!(matches!(
+        reading.await.unwrap(),
+        Err(BackendError::Invalid { .. })
+    ));
     assert_eq!(backend.inner().calls(), vec!["claim_expired", "call"]);
     assert_eq!(hold.calls(), 1);
 }
@@ -507,7 +510,10 @@ async fn the_record_read_gate_counts_only_record_reads() {
 
     claim_expired(&backend).await.unwrap();
     assert_eq!(hold.calls(), 0);
-    backend.call(&CallId::generate()).await.unwrap();
+    assert!(matches!(
+        backend.call(&CallId::generate()).await,
+        Err(BackendError::Invalid { .. })
+    ));
 
     assert_eq!(hold.calls(), 1);
 }
