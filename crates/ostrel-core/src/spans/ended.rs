@@ -38,8 +38,8 @@ impl EndedSpans {
         }
     }
 
-    /// Room to describe the end `moved` made, which there is none of for a replay and for a move that ended no
-    /// attempt and not the call. While the limit of descriptions in flight is reached the end is lost: the sink
+    /// Room to describe the end `moved` made, which there is none of for a replay, for a move that ended no
+    /// attempt and not the call, and for a call whose trace is not sampled, which no span is exported for. While the limit of descriptions in flight is reached the end is lost: the sink
     /// counts it and there is no room.
     pub fn start(&self, moved: &Moved) -> Option<InFlight> {
         if !ends_something(moved) {
@@ -77,6 +77,7 @@ impl EndedSpans {
 
 fn ends_something(moved: &Moved) -> bool {
     moved.made == Made::New
+        && moved.call.sampled
         && (moved.call.completed_it() || moved.attempts.iter().any(AttemptMove::ended_it))
 }
 

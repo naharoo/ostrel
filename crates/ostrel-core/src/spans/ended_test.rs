@@ -47,7 +47,7 @@ fn moved_by(
     Moved {
         made,
         call: CallMove {
-            sampled: false,
+            sampled: true,
             op: op(CREATE),
             exchange_pattern: ExchangePattern::RequestResponse,
             admitted_at: Ts::UNIX_EPOCH,
@@ -464,4 +464,28 @@ async fn a_move_that_ends_nothing_and_a_replay_take_no_room_and_lose_nothing() {
 
     assert_eq!(spans.lost(), 0);
     assert!(ended.start(&first).is_some(), "no room was taken");
+}
+
+#[tokio::test]
+async fn an_end_of_a_call_whose_trace_is_not_sampled_takes_no_room_and_loses_nothing() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let spans = RecordingSpans::default();
+    let ended = EndedSpans::new(
+        Arc::new(spans.clone()),
+        SpanDetail::default(),
+        PendingEnds::new(1),
+    );
+    let sampled = finish_ok(&fixture).await;
+    let unsampled = Moved {
+        call: CallMove {
+            sampled: false,
+            ..sampled.call.clone()
+        },
+        ..sampled.clone()
+    };
+
+    assert!(ended.start(&unsampled).is_none());
+
+    assert_eq!(spans.lost(), 0, "an unsampled end is not a lost one");
+    assert!(ended.start(&sampled).is_some(), "no room was taken");
 }
