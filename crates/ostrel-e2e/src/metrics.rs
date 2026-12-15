@@ -16,6 +16,15 @@ impl Sample {
     }
 }
 
+/// The type each `# TYPE` line of `text` declares, by metric name.
+pub fn types(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("# TYPE "))
+        .filter_map(|declared| declared.split_once(' '))
+        .map(|(name, kind)| (name.to_owned(), kind.trim().to_owned()))
+        .collect()
+}
+
 /// Every sample in `text`, comments left out.
 pub fn parse(text: &str) -> Vec<Sample> {
     text.lines().filter_map(sample).collect()

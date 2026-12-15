@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use opentelemetry::trace::{FutureExt as _, TraceContextExt as _};
-use ostrel_backend::types::SweepKind;
+use ostrel_backend::types::{ExpiryKind, SweepKind};
 use ostrel_e2e::cluster::{CliRun, Cluster, ClusterError, ClusterOptions};
 use ostrel_e2e::config_options::{
     ADMIN_SUBJECT, ConfigOptions, ControlPrincipal, ControlRole, TOKENS_OUT_OF_REACH_OF_THE_CLOCK,
@@ -20,6 +20,7 @@ use ostrel_e2e::warehouse::Behaviour;
 use ostrel_sdk::OutcomeCode;
 use ostrel_testkit::collector::Collector;
 use ostrel_testkit::example_contract;
+use ostrel_testkit::forms_contract::Bookings;
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -821,5 +822,223 @@ async fn a_call_whose_trace_is_not_sampled_exports_nothing_from_any_node_or_sdk_
     ];
     wanted.sort();
     assert_eq!(named, wanted, "{spans:#?}");
+    Ok(())
+}
+
+// ---- the metrics: clause 2
+
+const WAREHOUSE: &str = "warehouse";
+const FEEDERS: &str = "feeders";
+
+/// The loop of the sampler on each node sleeps on its wait at a later generation than before a move of the
+/// clock by its interval, so that each node has asked for the lease and, if it holds it, read and shown the
+/// counts after everything the test did before the move.
+pub(crate) async fn until_every_node_sampled_after_moving_by_its_interval(
+    cluster: &Cluster,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let label = ostrel_core::armed_waits::CLUSTER_SAMPLER_LABEL;
+    let mut asleep = Vec::new();
+    for node in 0..cluster.nodes.len() {
+        asleep.push(cluster.until_asleep(node, label).await?);
+    }
+    cluster.advance_clock(Duration::from_secs(5)).await?;
+    for (node, generation) in asleep.into_iter().enumerate() {
+        cluster.until_asleep_after(node, label, generation).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn scraped(cluster: &Cluster) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut scrapes = Vec::new();
+    for node in &cluster.nodes {
+        scrapes.push(node.metrics().await?);
+    }
+    Ok(scrapes)
+}
+
+/// A refused credential on each surface a node counts one on.
+async fn credentials_refused_on_every_surface(
+    cluster: &Cluster,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let garbage = ostrel_e2e::raw_client::RawClient::with_token(
+        &cluster.node(0).data_endpoint(),
+        "not-a-token",
+    )?;
+    let refused = garbage
+        .get_call(ostrel_proto::ostrel::gateway::v1::GetCallRequest {
+            call_id: ostrel_proto::identifiers::CallId::generate().to_string(),
+            ..Default::default()
+        })
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+
+    let token = reqwest::Client::new()
+        .post(format!("{}/oauth2/token", cluster.node(0).data_endpoint()))
+        .form(&[("grant_type", "client_credentials")])
+        .basic_auth(ostrel_e2e::node_config::CLIENT_ID, Some("wrong-secret"))
+        .send()
+        .await?;
+    assert_eq!(token.status().as_u16(), 401);
+
+    let web = crate::http_support::web_url(cluster)?;
+    let over_http = crate::http_support::Request::post(&format!("{web}/v1/ops/{}", Bookings::BOOK))
+        .bearer("not-a-token")
+        .body(crate::http_support::JSON, b"{}".to_vec())
+        .send()
+        .await?;
+    assert_eq!(over_http.status, 401, "{over_http:?}");
+
+    let control = cluster
+        .push_with(0, Some("not-a-token"), BILLING_PACKAGE, DESCRIPTOR_SET, false)
+        .await?;
+    assert_eq!(control.status, 401, "{:?}", control.body);
+    Ok(())
+}
+
+/// A read of a call that Redis does not answer within the command timeout, which the node counts as a Backend
+/// error of its method; the answer is let through again once the node has counted it.
+async fn a_backend_error_counted(cluster: &Cluster) -> Result<(), Box<dyn std::error::Error>> {
+    let relays: Vec<_> = cluster
+        .nodes
+        .iter()
+        .take(1)
+        .filter_map(|node| node.redis_relay())
+        .collect();
+    assert_eq!(relays.len(), 1);
+    for relay in &relays {
+        relay.hold().await;
+    }
+    let raw = cluster.raw_client(0).await?;
+    let counted = async {
+        until("a node counting the Backend error", GRACE * 2, || async {
+            let text = cluster.node(0).metrics().await.ok()?;
+            text.contains("ostrel_backend_errors_total{").then_some(())
+        })
+        .await?;
+        for relay in &relays {
+            relay.release();
+        }
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    let (read, counted) = tokio::join!(
+        raw.get_call(ostrel_proto::ostrel::gateway::v1::GetCallRequest {
+            call_id: ostrel_proto::identifiers::CallId::generate().to_string(),
+            ..Default::default()
+        }),
+        counted
+    );
+    counted?;
+    assert!(read.is_err(), "{read:?}");
+    Ok(())
+}
+
+/// A call to a deprecated op, which no one serves: counted when it is admitted.
+async fn a_deprecated_op_called(client: &ostrel_sdk::Client) -> Result<(), Box<dyn std::error::Error>> {
+    use prost::Message as _;
+    let request = example_contract::pb::CancelOrderRequest {
+        order_id: "deprecated".to_owned(),
+    };
+    let call = ostrel_sdk::Call::of(
+        example_contract::Orders::CANCEL.parse()?,
+        request.encode_to_vec(),
+    )
+    .request_type("acme.orders.v1.CancelOrderRequest".to_owned())
+    .timeout(ostrel_sdk::CallTimeout::try_from(LONG_CALL)?);
+    bounded("the deprecated call ending", GRACE, client.call(call)).await?;
+    Ok(())
+}
+
+/// A stream of each direction: items down from a request stream, items up to a client stream.
+async fn streams_both_ways(client: &ostrel_sdk::Client) -> Result<(), Box<dyn std::error::Error>> {
+    use ostrel_sdk::Stream as _;
+    let feed = example_contract::FeedClient::new(client);
+    let mut events = feed
+        .watch(example_contract::pb::CancelOrderRequest {
+            order_id: "2".to_owned(),
+        })
+        .await?;
+    let mut seen = 0;
+    while let Some(item) = bounded(
+        "the next item",
+        GRACE,
+        std::future::poll_fn(|cx| std::pin::Pin::new(&mut events).poll_next(cx)),
+    )
+    .await?
+    {
+        item?;
+        seen += 1;
+    }
+    assert_eq!(seen, 2);
+    let (mut tx, response) = feed.sync().open().await?;
+    for number in 0..2 {
+        tx.send(example_contract::pb::OrderEvent {
+            order_id: "order".to_owned(),
+            status: number.to_string(),
+        })
+        .await?;
+    }
+    tx.close()?;
+    assert_eq!(bounded("the response", GRACE, response).await??.events, 2);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with_its_type_and_exactly_its_labels_by_a_cluster_of_three_nodes_after_a_workload_that_touches_all()
+-> Test {
+    use crate::exact_counters::run_the_known_workload;
+    use crate::quotas::{MOVE, SLOW_RATE, quotas_section, rate_quota};
+
+    let mut options = retrying(3, retry_policy());
+    options.extra.sections = vec![quotas_section(&rate_quota(
+        "move-rate", MOVE, SLOW_RATE, 2, "exact",
+    ))];
+    options.extra.redis_relay = true;
+    options.extra.redis_command_timeout = Some(GRACE);
+    let cluster =
+        crate::http_support::cluster_of_forms_on(&crate::http_support::Web::of_clients(), options)
+            .await?;
+    let mut responder = cluster.responder(0, WAREHOUSE, 8)?;
+    let (first, second) = (cluster.client(0).await?, cluster.client(1).await?);
+    responder.until_ready(GRACE).await?;
+    run_the_known_workload(&cluster, &mut responder, &first, &second).await?;
+    let feeder = cluster.feed_responder(2, FEEDERS, 1)?;
+    feeder.until_ready(GRACE).await?;
+    streams_both_ways(&second).await?;
+    a_deprecated_op_called(&first).await?;
+    credentials_refused_on_every_surface(&cluster).await?;
+    cluster.until_reapers_passed(ExpiryKind::AttemptLease).await?;
+    cluster.until_sweeps_passed(SweepKind::Nodes).await?;
+    a_backend_error_counted(&cluster).await?;
+
+    // One stream is held by the feeders' only credit and one waits behind it, so that the queue and the calls in
+    // flight of the cluster are not empty when the nodes sample. Only the feeder serves the ops of the feed, so
+    // no registration a killed responder left behind can take either call.
+    let feed = example_contract::FeedClient::new(&first);
+    let _holding = feed.watch(example_contract::pb::CancelOrderRequest {
+        order_id: "forever".to_owned(),
+    }).await?;
+    feeder
+        .event("the held stream starting", "started forever", GRACE)
+        .await?;
+    let _queued = feed.watch(example_contract::pb::CancelOrderRequest {
+        order_id: "forever".to_owned(),
+    }).await?;
+    // The queued stream is dispatched after its caller was told it is accepted, so the first sample after the
+    // change may not see it: the clock is moved by the sampler's interval until a sample does.
+    let scrapes = until("the queue depth sampled", GRACE * 3, || async {
+        until_every_node_sampled_after_moving_by_its_interval(&cluster)
+            .await
+            .ok()?;
+        let scrapes = scraped(&cluster).await.ok()?;
+        let missing = crate::spec_metrics::what_the_scrapes_get_wrong(&scrapes)
+            .iter()
+            .any(|wrong| wrong.starts_with("ostrel_queue_depth"));
+        (!missing).then_some(scrapes)
+    })
+    .await?;
+    assert_eq!(
+        crate::spec_metrics::what_the_scrapes_get_wrong(&scrapes),
+        Vec::<String>::new()
+    );
     Ok(())
 }

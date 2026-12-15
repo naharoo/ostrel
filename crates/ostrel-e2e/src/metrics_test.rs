@@ -68,3 +68,13 @@ fn a_line_that_is_not_a_sample_is_left_out() {
     assert_eq!(parse("not a sample"), Vec::<Sample>::new());
     assert_eq!(parse("series{unterminated=\"x} 1"), Vec::<Sample>::new());
 }
+
+#[test]
+fn a_type_line_declares_the_type_of_its_metric_and_a_sample_line_declares_none() {
+    let declared = types(TEXT);
+
+    assert_eq!(
+        declared,
+        BTreeMap::from([("ostrel_calls_total".to_owned(), "counter".to_owned())])
+    );
+}
