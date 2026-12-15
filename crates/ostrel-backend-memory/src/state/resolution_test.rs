@@ -752,6 +752,7 @@ fn a_lost_attempt_reports_the_attempt_and_call_it_ended() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                sampled: false,
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:
@@ -811,6 +812,7 @@ fn a_wait_expiry_completes_the_waiting_call_no_responders_executed_no_and_remove
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                sampled: false,
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:

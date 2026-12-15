@@ -33,6 +33,7 @@ fn dispatching_enqueues_the_invocation_swaps_the_watchdog_for_a_queue_entry_and_
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                sampled: false,
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:
@@ -144,6 +145,7 @@ fn dispatching_a_waiting_call_queues_it_and_removes_its_wait_entry() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                sampled: false,
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:

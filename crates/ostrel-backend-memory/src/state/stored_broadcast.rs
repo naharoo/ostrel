@@ -620,6 +620,7 @@ impl Dispatched {
     fn call_move(&self, left: CallState, entered: CallState, outcome: Option<Outcome>) -> CallMove {
         CallMove {
             led_to: LedTo::Nothing,
+            sampled: false,
             op: self.op.clone(),
             exchange_pattern: self.exchange_pattern,
             admitted_at: self.admitted_at,

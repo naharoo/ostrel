@@ -38,6 +38,7 @@ fn moved() -> Moved {
     Moved {
         made: Made::New,
         call: CallMove {
+            sampled: false,
             op: OP.parse().expect("an op id"),
             exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
             admitted_at: ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000)

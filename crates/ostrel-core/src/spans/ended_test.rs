@@ -47,6 +47,7 @@ fn moved_by(
     Moved {
         made,
         call: CallMove {
+            sampled: false,
             op: op(CREATE),
             exchange_pattern: ExchangePattern::RequestResponse,
             admitted_at: Ts::UNIX_EPOCH,

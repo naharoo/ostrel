@@ -197,6 +197,7 @@ fn call_ended() -> Moved {
     Moved {
         made: Made::New,
         call: CallMove {
+            sampled: false,
             op,
             exchange_pattern: ExchangePattern::RequestResponse,
             admitted_at: Ts::UNIX_EPOCH,

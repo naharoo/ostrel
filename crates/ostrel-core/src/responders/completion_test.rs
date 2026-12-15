@@ -1246,6 +1246,7 @@ fn accepted_final(fixture: &Fixture) -> CompleteReply {
         moved: ostrel_backend::types::Moved {
             made: ostrel_backend::types::Made::New,
             call: ostrel_backend::types::CallMove {
+                sampled: false,
                 led_to: ostrel_backend::types::LedTo::Nothing,
                 op: CREATE.parse().expect("the test op id is valid"),
                 exchange_pattern: ExchangePattern::RequestResponse,

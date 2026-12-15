@@ -193,6 +193,7 @@ fn every_completion_has_its_reply() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    sampled: false,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,

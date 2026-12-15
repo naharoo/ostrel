@@ -39,6 +39,9 @@ pub struct CallMove {
     pub outcome: Option<Outcome>,
     /// What the end of an attempt led to, which a Broadcast branch's call state does not show.
     pub led_to: LedTo,
+    /// Whether the call's trace is sampled: the sampled flag of the trace flags its admission carried. A trace
+    /// that carried none a node can read is not sampled.
+    pub sampled: bool,
 }
 
 impl CallMove {

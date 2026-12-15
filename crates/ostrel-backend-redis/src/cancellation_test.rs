@@ -171,6 +171,7 @@ fn moved(
     Moved {
         made,
         call: CallMove {
+            sampled: false,
             led_to: LedTo::Nothing,
             op: create(),
             exchange_pattern: ExchangePattern::RequestResponse,
@@ -279,6 +280,7 @@ fn a_finished_call_returns_its_outcome_naming_the_call() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    sampled: false,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,

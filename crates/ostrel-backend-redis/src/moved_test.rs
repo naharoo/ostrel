@@ -215,6 +215,7 @@ fn a_move_that_ended_a_call_and_its_attempt_names_both_outcomes() {
         Moved {
             made: Made::New,
             call: CallMove {
+                sampled: false,
                 led_to: LedTo::Nothing,
                 op: op(),
                 exchange_pattern: ExchangePattern::RequestStream,

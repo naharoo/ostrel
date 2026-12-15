@@ -12,6 +12,7 @@ fn waited(made: Made, left: CallState, entered: CallState) -> Transition {
     Transition::Applied(Moved {
         made,
         call: CallMove {
+            sampled: false,
             led_to: LedTo::Nothing,
             op: create(),
             exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,

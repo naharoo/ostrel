@@ -160,6 +160,7 @@ pub(super) fn call_of_moved(
     outcome: Option<Outcome>,
 ) -> CallMove {
     CallMove {
+        sampled: false,
         led_to: LedTo::Nothing,
         op,
         exchange_pattern: ExchangePattern::RequestResponse,

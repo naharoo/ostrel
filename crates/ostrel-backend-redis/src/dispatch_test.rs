@@ -404,6 +404,7 @@ fn a_dispatch_is_applied_or_stale() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                sampled: false,
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern: ExchangePattern::RequestResponse,

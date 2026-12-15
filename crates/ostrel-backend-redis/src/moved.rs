@@ -35,6 +35,7 @@ pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
     Ok(Moved {
         made,
         call: CallMove {
+            sampled: false,
             led_to,
             op,
             exchange_pattern,
