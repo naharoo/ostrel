@@ -1875,3 +1875,39 @@ async fn a_failure_has_no_payload_to_write() {
     assert_eq!(logs.lines_with(RESPONSE_LINE), Vec::<String>::new());
     assert_eq!(logs.lines_with(ERROR_LINE), Vec::<String>::new());
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_result_the_backend_refused_is_not_written() {
+    for scripted in [
+        CompleteReply::NotExecuted,
+        CompleteReply::Answer(Box::new(Completion::Gone)),
+    ] {
+        let (logs, _guard) = crate::test_support::logging();
+        let fixture = fixture_of(logging_payloads(true)).await;
+        fixture.backend.script_completes(vec![scripted]);
+
+        let refused = complete(
+            &fixture,
+            ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+        )
+        .await;
+
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(logs.lines_with(RESPONSE_LINE), Vec::<String>::new());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_result_sent_again_after_it_was_recorded_is_written_once() {
+    let (logs, _guard) = crate::test_support::logging();
+    let fixture = fixture_of(logging_payloads(true)).await;
+    let response = ReportedResult::Response(encoded(ORDER, "id", "o-1"));
+    complete(&fixture, response.clone())
+        .await
+        .expect("the result is recorded");
+
+    let again = complete(&fixture, response).await;
+
+    assert_eq!(again, Ok(()), "the Backend accepts an exact replay");
+    assert_eq!(logs.lines_with(RESPONSE_LINE).len(), 1);
+}
