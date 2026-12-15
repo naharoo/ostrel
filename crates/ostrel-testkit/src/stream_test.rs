@@ -41,22 +41,32 @@ struct Scripted {
     gate: Arc<Semaphore>,
     /// Why the call of `watch` was stopped, once it was.
     stopped: watch::Sender<Option<Cancelled>>,
+    /// Set once the handler of `forever` runs, which a test waits on before it cancels.
+    started: watch::Sender<bool>,
+    /// Set once `sync` runs, which holds its call and so the Responder's credit until the gate opens.
+    syncing: watch::Sender<bool>,
 }
 
 impl Scripted {
     fn new() -> (Arc<Self>, Watched) {
         let (sent, sent_rx) = watch::channel(0);
         let (stopped, stopped_rx) = watch::channel(None);
+        let (started, started_rx) = watch::channel(false);
+        let (syncing, syncing_rx) = watch::channel(false);
         let gate = Arc::new(Semaphore::new(0));
         (
             Arc::new(Self {
                 sent,
                 gate: Arc::clone(&gate),
                 stopped,
+                started,
+                syncing,
             }),
             Watched {
                 sent: sent_rx,
                 stopped: stopped_rx,
+                started: started_rx,
+                syncing: syncing_rx,
                 gate,
             },
         )
@@ -66,6 +76,8 @@ impl Scripted {
 struct Watched {
     sent: watch::Receiver<usize>,
     stopped: watch::Receiver<Option<Cancelled>>,
+    started: watch::Receiver<bool>,
+    syncing: watch::Receiver<bool>,
     gate: Arc<Semaphore>,
 }
 
@@ -93,6 +105,7 @@ impl FeedHandler for Handler {
         out: Sender<pb::OrderEvent>,
     ) -> Result<(), HandlerError<FeedWatchError>> {
         if request.order_id == "forever" {
+            self.0.started.send_replace(true);
             let why = ctx.cancelled().await;
             self.0.stopped.send_replace(Some(why));
             return Err(ctx.cancelled_error());
@@ -110,6 +123,7 @@ impl FeedHandler for Handler {
         _ctx: Ctx,
         mut items: Incoming<pb::OrderEvent>,
     ) -> Result<pb::Digest, HandlerError<FeedSyncError>> {
+        self.0.syncing.send_replace(true);
         self.0
             .gate
             .acquire()
@@ -141,33 +155,53 @@ impl FeedHandler for Handler {
 struct Rig {
     node: Node,
     client: Client,
-    responder: Responder,
+    script: Arc<Scripted>,
+    responder: Option<Responder>,
     watched: Watched,
 }
 
-async fn rig() -> Result<Rig, Box<dyn Error>> {
+/// A node with the feed contract pushed and no Responder serving it yet.
+async fn unserved_rig() -> Result<Rig, Box<dyn Error>> {
     let node = Node::start().await?;
     node.push(PACKAGE, DESCRIPTOR_SET).await?;
     let client = node.client().await?;
     let (script, watched) = Scripted::new();
-    let responder = Responder::start(
-        client
-            .serve(Handler(script).handlers())
-            .group("feeds")
-            .capacity(4),
-    )
-    .await?;
     Ok(Rig {
         node,
         client,
-        responder,
+        script,
+        responder: None,
         watched,
     })
 }
 
+async fn rig() -> Result<Rig, Box<dyn Error>> {
+    let mut rig = unserved_rig().await?;
+    rig.serve().await?;
+    Ok(rig)
+}
+
 impl Rig {
+    async fn serve(&mut self) -> TestResult {
+        self.serve_with_capacity(4).await
+    }
+
+    async fn serve_with_capacity(&mut self, capacity: u32) -> TestResult {
+        let responder = Responder::start(
+            self.client
+                .serve(Handler(Arc::clone(&self.script)).handlers())
+                .group("feeds")
+                .capacity(capacity),
+        )
+        .await?;
+        self.responder = Some(responder);
+        Ok(())
+    }
+
     async fn finish(self) -> TestResult {
-        self.responder.stop().await?;
+        if let Some(responder) = self.responder {
+            responder.stop().await?;
+        }
         self.node.shutdown().await?;
         Ok(())
     }
@@ -288,6 +322,12 @@ async fn cancelling_a_stream_stops_the_handler_with_the_reason_and_ends_the_stre
     let mut events = FeedClient::new(&rig.client)
         .watch(watch_of("forever"))
         .await?;
+    within(
+        "the handler starting",
+        PATIENCE,
+        rig.watched.started.wait_for(|started| *started),
+    )
+    .await??;
 
     let answered = events.cancel("enough").await;
     assert!(answered.is_ok(), "{answered:?}");
@@ -309,6 +349,49 @@ async fn cancelling_a_stream_stops_the_handler_with_the_reason_and_ends_the_stre
         Some(Cancelled::Requested {
             reason: "enough".to_owned()
         })
+    );
+    rig.finish().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_cancelled_before_any_responder_claims_it_ends_cancelled_and_its_handler_never_runs()
+-> TestResult {
+    let mut rig = unserved_rig().await?;
+    rig.serve_with_capacity(1).await?;
+    let (mut tx, response) = FeedClient::new(&rig.client).sync().open().await?;
+    within(
+        "the only credit being taken",
+        PATIENCE,
+        rig.watched.syncing.wait_for(|syncing| *syncing),
+    )
+    .await??;
+    let mut events = FeedClient::new(&rig.client)
+        .watch(watch_of("forever"))
+        .await?;
+
+    let answered = events.cancel("enough").await;
+    assert!(answered.is_ok(), "{answered:?}");
+    let ended = next(&mut events).await?.expect("the end of the call");
+    let Err(CallError::Ostrel(failure)) = ended else {
+        panic!("the stream ends with the outcome of a cancel, got {ended:?}");
+    };
+    assert_eq!(failure.code(), OutcomeCode::Cancelled);
+
+    // The credit comes back and a later call completes through the Responder: it could have claimed the
+    // cancelled call by now, and its handler never ran.
+    rig.watched.gate.add_permits(1);
+    tx.close()?;
+    let digest = within("the response", PATIENCE, response).await??;
+    assert_eq!(digest.events, 0);
+    let mut later = FeedClient::new(&rig.client).watch(watch_of("1")).await?;
+    let mut statuses = Vec::new();
+    while let Some(item) = next(&mut later).await? {
+        statuses.push(item?.status);
+    }
+    assert_eq!(statuses, ["0"]);
+    assert!(
+        !*rig.watched.started.borrow(),
+        "the handler of a call cancelled before its claim must never run"
     );
     rig.finish().await
 }
