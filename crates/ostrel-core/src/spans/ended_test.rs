@@ -286,6 +286,35 @@ async fn a_call_whose_end_the_node_cannot_date_has_its_attempt_span_and_no_call_
 }
 
 #[tokio::test]
+async fn a_call_of_no_tenant_has_no_tenant_attribute_even_where_the_config_includes_it() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let moved = finish_ok(&fixture).await;
+    let mut record = fixture.record().await;
+    record.init.tenant = String::new();
+
+    let spans = ended_spans(
+        fixture.call_id,
+        &record,
+        &moved,
+        Some(fixture.clock.now()),
+        &SpanDetail {
+            include_tenant: true,
+            user_attributes: Vec::new(),
+        },
+    );
+
+    assert!(!spans.is_empty());
+    for span in &spans {
+        assert!(
+            span.attributes
+                .iter()
+                .all(|attribute| !matches!(attribute, SpanAttribute::Tenant(_))),
+            "{span:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_tenant_is_on_a_span_only_where_the_config_includes_it_and_the_deadline_has_its_event()
 {
     let fixture = CallFixture::running(CallSettings::default()).await;

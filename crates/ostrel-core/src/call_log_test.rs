@@ -186,14 +186,14 @@ fn a_full_context_records_every_field_it_knows() {
 }
 
 #[test]
-fn a_call_of_no_tenant_records_the_empty_tenant_rather_than_none() {
+fn a_call_of_no_tenant_records_no_tenant_field() {
     let seen = seen_span(|| {
         CallLogContext::of(call_id())
             .caller(&caller("orders-app", ""))
             .span()
     });
 
-    assert_eq!(seen.values.get("tenant").map(String::as_str), Some(""));
+    assert_eq!(seen.values.get("tenant"), None);
 }
 
 #[test]
