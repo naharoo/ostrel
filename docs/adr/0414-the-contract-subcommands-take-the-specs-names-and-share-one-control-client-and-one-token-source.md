@@ -1,6 +1,6 @@
 # 0414. The contract subcommands take the spec's names and share one control client and one token source
 
-- Status: Accepted. Amends [0082](0082-the-binary-and-what-a-node-does-to-start-and-to-stop.md) where it names `--control` and `OSTREL_CONTROL_TOKEN`
+- Status: Accepted. Amends [0082](0082-the-binary-and-what-a-node-does-to-start-and-to-stop.md) where it names `--control` and `OSTREL_CONTROL_TOKEN`. Amended by [0429](0429-a-list-stops-at-a-repeated-cursor-and-at-a-bound-of-pages-a-dot-name-is-refused-and-the-flags-stay-global.md)
 - Date: 2026-12-15
 
 ## Context
