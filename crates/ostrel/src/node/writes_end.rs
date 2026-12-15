@@ -8,7 +8,11 @@ use tokio::time::{Instant, sleep_until};
 /// Waits for the writes of the control port, `idle` completing when none runs, for at most half of the time that
 /// is left before `ends_by`, and then gives the audit log the rest to append what it holds: a write the Backend
 /// never answers cannot take the time its earlier records need.
-pub(super) async fn finish_writes(idle: impl Future<Output = ()>, audit: &AuditLog, ends_by: Instant) {
+pub(super) async fn finish_writes(
+    idle: impl Future<Output = ()>,
+    audit: &AuditLog,
+    ends_by: Instant,
+) {
     let now = Instant::now();
     let writes_end = now + ends_by.saturating_duration_since(now) / 2;
     tokio::select! {

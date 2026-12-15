@@ -39,6 +39,20 @@ pub(crate) enum CtlError {
         "two requests running cancelled no call and the control plane says more remain: stopping instead of asking again"
     )]
     NoProgress,
+    #[error(
+        "the control plane gave the cursor `{}` again: stopping instead of reading the same page again",
+        terminal::safe(cursor)
+    )]
+    RepeatedCursor { cursor: String },
+    #[error(
+        "the list went on after {} pages: stopping instead of reading on",
+        super::api::PAGES_BOUND
+    )]
+    TooManyPages,
+    #[error(
+        "`{name}` is not accepted as a name: a path resolves it as a dot segment, so the request would go to another route"
+    )]
+    DotSegment { name: String },
     #[error("the control plane answered {status}: {}", terminal::safe(body))]
     Unexpected { status: u16, body: String },
     #[error(
@@ -101,6 +115,9 @@ impl CtlError {
             | Self::Client(_)
             | Self::Problem { .. }
             | Self::Unexpected { .. }
+            | Self::RepeatedCursor { .. }
+            | Self::TooManyPages
+            | Self::DotSegment { .. }
             | Self::NoItems { .. } => Exit::Failed,
         }
     }

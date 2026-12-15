@@ -79,7 +79,11 @@ async fn a_write_that_never_ends_leaves_the_audit_log_the_second_half_of_the_tim
         )
         .await
         .expect("the Backend lists its audit records");
-    assert_eq!(stored.items.len(), 1, "the record queued before the write was held is stored");
+    assert_eq!(
+        stored.items.len(),
+        1,
+        "the record queued before the write was held is stored"
+    );
 }
 
 #[tokio::test(start_paused = true)]

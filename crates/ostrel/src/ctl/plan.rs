@@ -120,6 +120,17 @@ pub(crate) fn segment(name: &str) -> String {
         .collect()
 }
 
+/// A name as one segment of a path, refused where it is `.` or `..`, which the URL parser resolves as a dot
+/// segment even when percent-encoded.
+fn named(name: &str) -> Result<String, CtlError> {
+    if name == "." || name == ".." {
+        return Err(CtlError::DotSegment {
+            name: name.to_owned(),
+        });
+    }
+    Ok(segment(name))
+}
+
 fn single(
     method: Method,
     path: String,
@@ -180,17 +191,17 @@ pub(crate) fn plan(command: &CtlCommand, now_unix_us: i64) -> Result<Plan, CtlEr
             Vec::new(),
             Layout::Document,
         ),
-        CtlCommand::Contracts { command } => contracts(command),
+        CtlCommand::Contracts { command } => contracts(command)?,
         CtlCommand::Ops { command } => match command {
             OpsCommand::List(list) => listing("/api/v1/ops", list.limit, Layout::Rows(OPS)),
             OpsCommand::Get { op } => single(
                 Method::Get,
-                format!("/api/v1/ops/{}", segment(op)),
+                format!("/api/v1/ops/{}", named(op)?),
                 Vec::new(),
                 Layout::Detail,
             ),
         },
-        CtlCommand::Registrations { command } => registrations(command),
+        CtlCommand::Registrations { command } => registrations(command)?,
         CtlCommand::Calls { command } => calls(command)?,
         CtlCommand::Dedup {
             command: DedupCommand::Get { op, scope, key },
@@ -210,8 +221,8 @@ pub(crate) fn plan(command: &CtlCommand, now_unix_us: i64) -> Result<Plan, CtlEr
     })
 }
 
-fn registrations(command: &RegistrationsCommand) -> Plan {
-    match command {
+fn registrations(command: &RegistrationsCommand) -> Result<Plan, CtlError> {
+    Ok(match command {
         RegistrationsCommand::List { op, group, list } => filtered(
             "/api/v1/registrations",
             vec![("op", op.clone()), ("group", group.clone())],
@@ -220,15 +231,15 @@ fn registrations(command: &RegistrationsCommand) -> Plan {
         ),
         RegistrationsCommand::Deregister { reg_id } => single(
             Method::Delete,
-            format!("/api/v1/registrations/{}", segment(reg_id)),
+            format!("/api/v1/registrations/{}", named(reg_id)?),
             Vec::new(),
             Layout::Detail,
         ),
-    }
+    })
 }
 
 fn calls(command: &CallsCommand) -> Result<Plan, CtlError> {
-    let call = |id: &str| format!("/api/v1/calls/{}", segment(id));
+    let call = |id: &str| named(id).map(|id| format!("/api/v1/calls/{id}"));
     Ok(match command {
         CallsCommand::List {
             op,
@@ -246,12 +257,12 @@ fn calls(command: &CallsCommand) -> Result<Plan, CtlError> {
             Layout::Rows(CALLS),
         ),
         CallsCommand::Get { call_id } => {
-            single(Method::Get, call(call_id), Vec::new(), Layout::Detail)
+            single(Method::Get, call(call_id)?, Vec::new(), Layout::Detail)
         }
         CallsCommand::Cancel { call_id, reason } => Plan {
             fetch: Fetch::One {
                 method: Method::Post,
-                path: format!("{}:cancel", call(call_id)),
+                path: format!("{}:cancel", call(call_id)?),
                 query: Vec::new(),
                 body: Some(serde_json::json!({ "reason": reason })),
             },
@@ -310,17 +321,17 @@ fn audit(since: Option<std::time::Duration>, list: &ListArgs, now_unix_us: i64) 
     )
 }
 
-fn contracts(command: &ContractsCommand) -> Plan {
-    let contract = |package: &str| format!("/api/v1/contracts/{}", segment(package));
-    match command {
+fn contracts(command: &ContractsCommand) -> Result<Plan, CtlError> {
+    let contract = |package: &str| named(package).map(|name| format!("/api/v1/contracts/{name}"));
+    Ok(match command {
         ContractsCommand::List(list) => {
             listing("/api/v1/contracts", list.limit, Layout::Rows(CONTRACTS))
         }
         ContractsCommand::Get { package } => {
-            single(Method::Get, contract(package), Vec::new(), Layout::Detail)
+            single(Method::Get, contract(package)?, Vec::new(), Layout::Detail)
         }
         ContractsCommand::Revisions { package, list } => listing(
-            &format!("{}/revisions", contract(package)),
+            &format!("{}/revisions", contract(package)?),
             list.limit,
             Layout::Rows(REVISIONS),
         ),
@@ -330,17 +341,17 @@ fn contracts(command: &ContractsCommand) -> Plan {
             against,
         } => single(
             Method::Get,
-            format!("{}/revisions/{revision}/diff", contract(package)),
+            format!("{}/revisions/{revision}/diff", contract(package)?),
             vec![("against", against.to_string())],
             Layout::Detail,
         ),
         ContractsCommand::Delete { package } => single(
             Method::Delete,
-            contract(package),
+            contract(package)?,
             Vec::new(),
             Layout::Detail,
         ),
-    }
+    })
 }
 
 #[cfg(test)]

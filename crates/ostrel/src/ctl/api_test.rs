@@ -240,7 +240,10 @@ async fn a_list_of_exactly_the_bound_of_pages_is_read_whole() {
 
     let items = listed(&control, &[], None).await;
 
-    assert_eq!(items.map(|items| items.as_array().map(Vec::len)), Ok(Some(PAGES_BOUND)));
+    assert_eq!(
+        items.map(|items| items.as_array().map(Vec::len)),
+        Ok(Some(PAGES_BOUND))
+    );
     assert_eq!(control.seen().len(), PAGES_BOUND);
 }
 

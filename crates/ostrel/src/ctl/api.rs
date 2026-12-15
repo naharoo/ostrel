@@ -9,6 +9,9 @@ use crate::terminal;
 /// The largest page the Admin API gives, which a list that follows its cursors asks for.
 const LARGEST_PAGE: u16 = 500;
 
+/// How many pages a list that follows its cursors reads before it gives up.
+pub(crate) const PAGES_BOUND: usize = 10_000;
+
 pub(crate) struct Api<'a> {
     client: &'a ControlClient,
 }
@@ -60,7 +63,7 @@ impl<'a> Api<'a> {
         let size = limit.unwrap_or(LARGEST_PAGE).to_string();
         let mut items = Vec::new();
         let mut cursor: Option<String> = None;
-        loop {
+        for _page in 0..PAGES_BOUND {
             let mut asked = query.to_vec();
             asked.push(("limit", &size));
             if let Some(cursor) = &cursor {
@@ -74,15 +77,22 @@ impl<'a> Api<'a> {
                 });
             };
             items.extend(page.iter().cloned());
-            cursor = reply
+            let next = reply
                 .body
                 .get("next")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            if limit.is_some() || cursor.is_none() {
+            if limit.is_some() || next.is_none() {
                 return Ok(Value::Array(items));
             }
+            if next == cursor {
+                return Err(CtlError::RepeatedCursor {
+                    cursor: next.unwrap_or_default(),
+                });
+            }
+            cursor = next;
         }
+        Err(CtlError::TooManyPages)
     }
 }
 
