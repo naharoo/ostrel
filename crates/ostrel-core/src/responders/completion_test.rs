@@ -1749,3 +1749,133 @@ mod arming {
         assert_eq!(queue.armed_so_far(), Vec::new());
     }
 }
+
+const CALLERS_TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+const RESPONSE_LINE: &str = "the response payload of a call";
+const ERROR_LINE: &str = "the declared error payload of a call";
+
+fn logging_payloads(log_payloads: bool) -> NewCall {
+    let mut call = new_call(1, 1024);
+    call.record
+        .policy
+        .as_mut()
+        .expect("the test call has a policy")
+        .log_payloads = log_payloads;
+    call.record.trace = Some(ostrel_proto::ostrel::gateway::v1::TraceContext {
+        traceparent: CALLERS_TRACEPARENT.to_owned(),
+        ..Default::default()
+    });
+    call
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_response_of_an_op_that_logs_payloads_is_written_as_json_in_the_context_of_its_attempt() {
+    let (logs, _guard) = crate::test_support::logging();
+    let fixture = fixture_of(logging_payloads(true)).await;
+
+    complete(
+        &fixture,
+        ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+    )
+    .await
+    .expect("the result is recorded");
+
+    let lines = logs.lines_with(RESPONSE_LINE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    for expected in [
+        "DEBUG".to_owned(),
+        format!("call_id={}", fixture.call_id),
+        format!("op={CREATE}"),
+        "attempt=1".to_owned(),
+        "trace_id=4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
+        "span_id=0000000000000001".to_owned(),
+        r#"payload={"id":"o-1"}"#.to_owned(),
+    ] {
+        assert!(
+            lines[0].contains(&expected),
+            "{expected} is not in {}",
+            lines[0]
+        );
+    }
+    assert_eq!(logs.lines_with(ERROR_LINE), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_declared_error_payload_is_a_response_payload_line_of_its_own() {
+    let (logs, _guard) = crate::test_support::logging();
+    let fixture = fixture_of(logging_payloads(true)).await;
+
+    complete(
+        &fixture,
+        ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload: encoded(OUT_OF_STOCK, "sku", "A-1"),
+            retryable: false,
+            message: "no stock left".to_owned(),
+        },
+    )
+    .await
+    .expect("the result is recorded");
+
+    let lines = logs.lines_with(ERROR_LINE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains(r#"payload={"sku":"A-1"}"#),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(logs.lines_with(RESPONSE_LINE), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_payload_that_does_not_decode_is_written_as_its_size_and_not_as_its_bytes() {
+    let (logs, _guard) = crate::test_support::logging();
+    let fixture = fixture_of(logging_payloads(true)).await;
+
+    complete(&fixture, ReportedResult::Response(vec![0xff, 0xff, 0xff]))
+        .await
+        .expect("the result is recorded");
+
+    let lines = logs.lines_with(RESPONSE_LINE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("payload=[a payload of 3 bytes that does not decode]"),
+        "{}",
+        lines[0]
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_op_without_the_flag_writes_no_payload_line_of_a_result() {
+    let (logs, _guard) = crate::test_support::logging();
+    let fixture = fixture_of(logging_payloads(false)).await;
+
+    complete(
+        &fixture,
+        ReportedResult::Response(encoded(ORDER, "id", "o-1")),
+    )
+    .await
+    .expect("the result is recorded");
+
+    assert_eq!(logs.lines_with(RESPONSE_LINE), Vec::<String>::new());
+    assert_eq!(logs.lines_with(ERROR_LINE), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failure_has_no_payload_to_write() {
+    let (logs, _guard) = crate::test_support::logging();
+    let fixture = fixture_of(logging_payloads(true)).await;
+
+    complete(
+        &fixture,
+        ReportedResult::Failure {
+            detail: "handler crashed".to_owned(),
+            detail_code: String::new(),
+        },
+    )
+    .await
+    .expect("the result is recorded");
+
+    assert_eq!(logs.lines_with(RESPONSE_LINE), Vec::<String>::new());
+    assert_eq!(logs.lines_with(ERROR_LINE), Vec::<String>::new());
+}
