@@ -107,7 +107,11 @@ impl NodeSpans {
     pub fn detail(&self, include_tenant: bool, listed: &[String]) -> SpanDetail {
         SpanDetail {
             include_tenant,
-            user_attributes: listed.to_vec(),
+            user_attributes: if self.export.is_some() {
+                listed.to_vec()
+            } else {
+                Vec::new()
+            },
         }
     }
 

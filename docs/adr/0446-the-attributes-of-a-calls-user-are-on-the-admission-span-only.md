@@ -1,6 +1,6 @@
 # 0446. The attributes of a call's user are on the admission span only
 
-- Status: Accepted. Amended by [0459](0459-a-never-logged-name-in-trace-user-attributes-is-refused-at-config-check-as-in-log-user-attributes.md)
+- Status: Accepted. Amended by [0459](0459-a-never-logged-name-in-trace-user-attributes-is-refused-at-config-check-as-in-log-user-attributes.md), [0473](0473-the-attributes-of-a-calls-user-that-the-spans-show-are-stored-on-the-call-at-admission-and-payload-encryption-must-cover-them.md)
 - Date: 2026-12-15
 
 ## Context
