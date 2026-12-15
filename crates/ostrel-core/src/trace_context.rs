@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use ostrel_backend::types::SpanId;
+
 /// The id of the trace a call belongs to: 16 bytes that are not all zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TraceId([u8; 16]);
@@ -28,9 +30,40 @@ const VERSION_ZERO: &str = "00";
 /// The version no `traceparent` may carry.
 const VERSION_FF: &str = "ff";
 
+/// The fields of a valid `traceparent`: the trace, the span of the caller and the trace flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceParent {
+    pub trace_id: TraceId,
+    pub parent_id: SpanId,
+    pub flags: u8,
+}
+
+/// The flag that says the caller's trace is sampled.
+pub const SAMPLED: u8 = 0x01;
+
 impl TraceId {
     /// The trace id of a `traceparent` header value, as the W3C trace context validates it.
     pub fn from_traceparent(traceparent: &str) -> Result<Self, TraceParentError> {
+        TraceParent::parse(traceparent).map(|parsed| parsed.trace_id)
+    }
+
+    /// The trace whose 16 bytes are `high` then `low`, which are not both zero.
+    pub fn from_halves(high: std::num::NonZeroU64, low: u64) -> Self {
+        let mut bytes = [0_u8; 16];
+        bytes[..8].copy_from_slice(&high.get().to_be_bytes());
+        bytes[8..].copy_from_slice(&low.to_be_bytes());
+        Self(bytes)
+    }
+}
+
+impl TraceParent {
+    /// A `traceparent` of version 00 that names `span_id` as the parent in `trace_id`.
+    pub fn format(trace_id: TraceId, span_id: SpanId, flags: u8) -> String {
+        format!("{VERSION_ZERO}-{trace_id}-{span_id}-{flags:02x}")
+    }
+
+    /// The fields of a `traceparent` header value, as the W3C trace context validates it.
+    pub fn parse(traceparent: &str) -> Result<Self, TraceParentError> {
         let fields: Vec<&str> = traceparent.split('-').collect();
         let [version, trace_id, parent_id, flags, appended @ ..] = fields.as_slice() else {
             return Err(TraceParentError::Shape);
@@ -42,11 +75,18 @@ impl TraceId {
             return Err(TraceParentError::Shape);
         }
         let trace_id = non_zero_id::<16>(trace_id).ok_or(TraceParentError::TraceId)?;
-        non_zero_id::<8>(parent_id).ok_or(TraceParentError::ParentId)?;
+        let parent_id = non_zero_id::<8>(parent_id)
+            .and_then(|bytes| SpanId::try_from(bytes).ok())
+            .ok_or(TraceParentError::ParentId)?;
         if !lowercase_hex(flags, 2) {
             return Err(TraceParentError::Flags);
         }
-        Ok(Self(trace_id))
+        let flags = u8::from_str_radix(flags, 16).map_err(|_not_hex| TraceParentError::Flags)?;
+        Ok(Self {
+            trace_id: TraceId(trace_id),
+            parent_id,
+            flags,
+        })
     }
 }
 

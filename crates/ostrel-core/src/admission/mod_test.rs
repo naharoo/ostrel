@@ -47,17 +47,17 @@ fn spent_since(fixture: &Fixture, started: Ts) -> Duration {
     Duration::from_micros(u64::try_from(spent).unwrap())
 }
 
-struct Fixture {
-    backend: FakeBackend,
+pub(super) struct Fixture {
+    pub(super) backend: FakeBackend,
     local: Arc<crate::test_support::AutoClock>,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
     cel: CelCompiler,
-    request: AdmissionRequest,
+    pub(super) request: AdmissionRequest,
     user_auth: Arc<ostrel_auth::user_auth::UserAuth>,
 }
 
-async fn fixture() -> Fixture {
+pub(super) async fn fixture() -> Fixture {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
@@ -90,7 +90,7 @@ async fn fixture() -> Fixture {
     }
 }
 
-fn start() -> Ts {
+pub(super) fn start() -> Ts {
     Ts::try_from(LOCAL_START_MICROS).unwrap()
 }
 
@@ -98,7 +98,7 @@ fn valid_payload() -> Vec<u8> {
     create_order_payload(2)
 }
 
-fn pipeline(fixture: &Fixture) -> AdmissionPipeline<'_> {
+pub(super) fn pipeline(fixture: &Fixture) -> AdmissionPipeline<'_> {
     AdmissionPipeline::new(
         &fixture.backend,
         &fixture.latest,
@@ -2087,7 +2087,7 @@ async fn original_call(fixture: &Fixture) -> CallId {
     first.call_id
 }
 
-fn script_admission(fixture: &Fixture, admission: Admission) {
+pub(super) fn script_admission(fixture: &Fixture, admission: Admission) {
     fixture
         .backend
         .script_admits([crate::test_backend::AdmitReply::Answer(admission)]);
@@ -2745,7 +2745,7 @@ async fn another_request_under_the_same_key_is_an_idempotency_conflict_naming_th
 }
 
 /// A request for the op `SharedOpen`, whose keys are the cluster's, from `client_id` with the key `stamp-1`.
-async fn shared_request(client_id: &str) -> (Fixture, AdmissionRequest) {
+pub(super) async fn shared_request(client_id: &str) -> (Fixture, AdmissionRequest) {
     let mut fixture = keyed_fixture("SharedOpen", stamped()).await;
     header_key(&mut fixture, "stamp-1");
     let request = AdmissionRequest {

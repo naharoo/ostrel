@@ -68,15 +68,18 @@ use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, Waiters};
 use crate::json_transcoding::json_to_protobuf;
 use crate::metrics::{DedupResult, Metrics};
-use crate::node_clock::{NodeClock, instant_after, system_time};
+use crate::node_clock::{BackendTimeOutOfRange, NodeClock, instant_after, system_time};
 use crate::policy_snapshot::policy_snapshot;
 use crate::quotas::applied::{AppliedQuota, exact_checks, resolve_quotas};
 use crate::quotas::definition::applicable_quotas;
 use crate::quotas::local::{LocalAdmitError, LocalQuotas};
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
+use crate::spans::admit::{self, AdmitEnd, AdmitTrace};
+use crate::spans::{AdmitSpans, SpanLink};
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
 use crate::supported_semantics::check_supported_semantics;
+use crate::trace_context::TraceParent;
 
 /// The user token of a call whose effective Op Policy forwards it: the one the caller presented, none for a call
 /// with no user.
@@ -178,6 +181,7 @@ pub struct AdmissionPipeline<'a> {
     backoff: BackoffDraw<'a>,
     span_ids: SpanIdDraw<'a>,
     retries: RetryTimers,
+    spans: Option<AdmitSpans>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -212,6 +216,7 @@ impl<'a> AdmissionPipeline<'a> {
             backoff: BackoffDraw::UNIFORM,
             span_ids: SpanIdDraw::RANDOM,
             retries: RetryTimers::disconnected(),
+            spans: None,
         }
     }
 
@@ -220,6 +225,14 @@ impl<'a> AdmissionPipeline<'a> {
     #[must_use]
     pub fn measured_by(mut self, metrics: Arc<Metrics>) -> Self {
         self.metrics = Some(metrics);
+        self
+    }
+
+    /// Each admission this pipeline answers is described as an `ostrel.admit` span handed to `spans`, and a call
+    /// whose caller named no trace is stored in one the admission starts.
+    #[must_use]
+    pub fn describing_admissions_by(mut self, spans: AdmitSpans) -> Self {
+        self.spans = Some(spans);
         self
     }
 
@@ -276,6 +289,12 @@ impl<'a> AdmissionPipeline<'a> {
         request: AdmissionRequest,
     ) -> Result<(Caller, AdmittedCall), AdmissionError> {
         let started = self.clock.local_now();
+        let mut request = request;
+        let traced = self.spans.as_ref().map(|spans| {
+            let (trace, stored) = admit::begin(&request.trace, &self.span_ids);
+            request.trace = stored;
+            (spans, trace, self.clock.backend_now())
+        });
         let mut resolved = None;
         let mut opening = None;
         let answered = Box::pin(self.admit_call(&request, &mut resolved, &mut opening)).await;
@@ -283,10 +302,46 @@ impl<'a> AdmissionPipeline<'a> {
         let (caller, admitted) = match answered {
             Ok(identified) => identified,
             Err(refusal) => {
+                if let Some((spans, trace, began)) = &traced {
+                    let outcome = refusal.outcome();
+                    self.admission_described(
+                        spans,
+                        trace,
+                        *began,
+                        &AdmitEnd {
+                            op: resolved
+                                .as_ref()
+                                .map(|labels| (&labels.op, labels.exchange_pattern)),
+                            call_id: None,
+                            outcome: Some(&outcome),
+                            caller: None,
+                            link: None,
+                        },
+                    );
+                }
                 self.refusal_observed(&request, resolved, &refusal, took);
                 return Err(refusal);
             }
         };
+        if let Some((spans, trace, began)) = &traced {
+            let link = if admitted.attached {
+                self.joined_call_link(admitted.call_id).await
+            } else {
+                None
+            };
+            self.admission_described(
+                spans,
+                trace,
+                *began,
+                &AdmitEnd {
+                    op: Some((&admitted.op, admitted.exchange_pattern)),
+                    call_id: Some(admitted.call_id),
+                    outcome: None,
+                    caller: Some(&caller),
+                    link,
+                },
+            );
+        }
         if let Some(metrics) = &self.metrics {
             metrics.admission_observed(&admitted.op, took);
             if admitted.deprecated {
@@ -305,6 +360,32 @@ impl<'a> AdmissionPipeline<'a> {
             self.dispatch(&admitted).await;
         }
         Ok((caller, admitted))
+    }
+
+    /// Hands the span of an admission that answered now.
+    fn admission_described(
+        &self,
+        spans: &AdmitSpans,
+        trace: &AdmitTrace,
+        began: Result<Ts, BackendTimeOutOfRange>,
+        end: &AdmitEnd<'_>,
+    ) {
+        match (began, self.clock.backend_now()) {
+            (Ok(start), Ok(finished)) => spans.finished(trace, end, start, finished),
+            (Err(error), _) | (_, Err(error)) => {
+                tracing::warn!(%error, "an admission is not described: Backend time is out of range");
+            }
+        }
+    }
+
+    /// The link an attached request makes to the call it joined: that call's span, in that call's trace.
+    async fn joined_call_link(&self, call_id: CallId) -> Option<SpanLink> {
+        let record = self.backend.call(&call_id).await.ok().flatten()?;
+        let parent = TraceParent::parse(&record.init.trace.as_ref()?.traceparent).ok()?;
+        Some(SpanLink {
+            trace_id: parent.trace_id,
+            span_id: record.span_id,
+        })
     }
 
     /// Observes the admission `refusal` ended and, where the call may not exist, counts it under the outcome
@@ -994,3 +1075,7 @@ fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "admit_spans_test.rs"]
+mod admit_spans_test;

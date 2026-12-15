@@ -5,6 +5,8 @@ use std::num::NonZeroU64;
 
 use ostrel_backend::types::{ReportId, SpanId};
 
+use crate::trace_context::TraceId;
+
 /// Which span ids a node gives: a draw answering a number below the bound it is given. A number at or above the
 /// bound wraps, so no draw leaves the ids, and an id is the number plus one, so none is zero.
 #[derive(Clone, Copy)]
@@ -29,6 +31,11 @@ impl SpanIdDraw<'_> {
     /// An id for a progress report, drawn as a span id is.
     pub fn draw_report_id(&self) -> ReportId {
         ReportId::from_nonzero(self.number())
+    }
+
+    /// The id of a trace a node starts, drawn as a span id is.
+    pub fn draw_trace_id(&self) -> TraceId {
+        TraceId::from_halves(self.number(), self.number().get())
     }
 
     fn number(&self) -> NonZeroU64 {

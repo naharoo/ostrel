@@ -1,0 +1,250 @@
+//! The call span and the attempt spans a transition ended, read from the move the Backend answered it with and
+//! the record of the call.
+//!
+//! The move says what this transition made and which attempts and call it ended; the record says what the spans
+//! need, which no move names: the span ids drawn at admission and dispatch, the caller's trace context, the
+//! times the attempts were claimed and ended. A replay made nothing and describes nothing.
+
+use std::sync::Arc;
+
+use ostrel_backend::Backend;
+use ostrel_backend::types::{AttemptMove, AttemptPhase, CallRecord, CallState, Made, Moved};
+use ostrel_proto::identifiers::{CallId, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
+
+use super::{
+    FinishedSpan, SpanAttribute, SpanDetail, SpanEvent, SpanEventKind, SpanKind, SpanSink,
+    TraceIdentity, fixed_attributes, span_name, status_of,
+};
+use crate::call_log::cut_text;
+use crate::node_clock::BackendTimeOutOfRange;
+use crate::trace_context::TraceParent;
+
+/// The spans of the ends a node made: it reads the record of a call whose end a transition made and hands the
+/// spans of that end to its sink.
+#[derive(Clone)]
+pub struct EndedSpans {
+    sink: Arc<dyn SpanSink>,
+    detail: SpanDetail,
+}
+
+impl EndedSpans {
+    pub fn new(sink: Arc<dyn SpanSink>, detail: SpanDetail) -> Self {
+        Self { sink, detail }
+    }
+
+    /// Hands the sink the spans `moved` ended, which are none for a replay, for a move that ended no attempt and
+    /// not the call, and for a call whose record cannot be read: a span never fails the transition it describes.
+    /// `finished_at` is this node's estimate of Backend time as it read the answer.
+    pub async fn after(
+        &self,
+        backend: &dyn Backend,
+        call_id: &CallId,
+        moved: &Moved,
+        finished_at: Result<Ts, BackendTimeOutOfRange>,
+    ) {
+        if !ends_something(moved) {
+            return;
+        }
+        let record = match backend.call(call_id).await {
+            Ok(Some(record)) => record,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, %call_id, "the record of a call that ended could not be read; its spans are not described");
+                return;
+            }
+        };
+        let finished_at = match finished_at {
+            Ok(at) => Some(at),
+            Err(error) => {
+                tracing::warn!(%error, %call_id, "the end of a call is not described: Backend time is out of range");
+                None
+            }
+        };
+        for span in ended_spans(*call_id, &record, moved, finished_at, &self.detail) {
+            self.sink.finished(span);
+        }
+    }
+}
+
+fn ends_something(moved: &Moved) -> bool {
+    moved.made == Made::New && (call_ended(moved) || moved.attempts.iter().any(attempt_ended))
+}
+
+fn call_ended(moved: &Moved) -> bool {
+    moved.call.entered == CallState::Completed && moved.call.left != CallState::Completed
+}
+
+fn attempt_ended(attempt: &AttemptMove) -> bool {
+    attempt.entered == AttemptPhase::Ended && attempt.left != AttemptPhase::Ended
+}
+
+/// The spans `moved` ended: the attempts first, then the call.
+pub(crate) fn ended_spans(
+    call_id: CallId,
+    record: &CallRecord,
+    moved: &Moved,
+    finished_at: Option<Ts>,
+    detail: &SpanDetail,
+) -> Vec<FinishedSpan> {
+    if moved.made != Made::New {
+        return Vec::new();
+    }
+    let Some(trace) = record.init.trace.as_ref().and_then(|trace| {
+        TraceParent::parse(&trace.traceparent)
+            .ok()
+            .map(|parent| (trace, parent))
+    }) else {
+        return Vec::new();
+    };
+    let (context, parent) = trace;
+    let identity = TraceIdentity {
+        trace_id: parent.trace_id,
+        flags: parent.flags,
+        state: context.tracestate.clone(),
+    };
+    let mut spans: Vec<FinishedSpan> = moved
+        .attempts
+        .iter()
+        .filter(|attempt| attempt_ended(attempt))
+        .filter_map(|attempt| attempt_span(record, attempt, &identity, finished_at, detail))
+        .collect();
+    if call_ended(moved)
+        && let Some(end) = finished_at
+    {
+        spans.push(call_span(
+            &CallSpanOf {
+                call_id,
+                op: &moved.call.op,
+                record,
+            },
+            &identity,
+            parent.parent_id,
+            end,
+            detail,
+        ));
+    }
+    spans
+}
+
+fn attempt_span(
+    record: &CallRecord,
+    moved: &AttemptMove,
+    identity: &TraceIdentity,
+    finished_at: Option<Ts>,
+    detail: &SpanDetail,
+) -> Option<FinishedSpan> {
+    let attempt = record
+        .branches
+        .iter()
+        .find(|branch| branch.branch == moved.attempt.branch)?
+        .attempts
+        .iter()
+        .find(|attempt| attempt.attempt == moved.attempt.attempt)?;
+    let outcome = attempt.outcome.as_ref().or(moved.outcome.as_ref())?;
+    let end = attempt.ended_at.or(finished_at)?;
+    let mut attributes = fixed_attributes(&moved.op);
+    attributes.push(SpanAttribute::CallId(moved.attempt.call_id));
+    attributes.push(SpanAttribute::Attempt(moved.attempt.attempt.get()));
+    attributes.push(SpanAttribute::Group(moved.group.clone()));
+    attributes.extend(shared_attributes(record, outcome, detail));
+    Some(FinishedSpan {
+        trace_id: identity.trace_id,
+        span_id: attempt.span_id,
+        parent_span_id: Some(record.span_id),
+        trace_flags: identity.flags,
+        trace_state: identity.state.clone(),
+        name: span_name("ostrel.attempt", &moved.op),
+        kind: SpanKind::Producer,
+        start: attempt.claimed_at,
+        end,
+        attributes,
+        events: Vec::new(),
+        links: Vec::new(),
+        status: status_of(outcome.code()),
+    })
+}
+
+struct CallSpanOf<'a> {
+    call_id: CallId,
+    op: &'a OpId,
+    record: &'a CallRecord,
+}
+
+fn call_span(
+    of: &CallSpanOf<'_>,
+    identity: &TraceIdentity,
+    caller_span: ostrel_backend::types::SpanId,
+    end: Ts,
+    detail: &SpanDetail,
+) -> FinishedSpan {
+    let CallSpanOf {
+        call_id,
+        op,
+        record,
+    } = of;
+    let outcome = record.outcome.clone().unwrap_or_default();
+    let mut attributes = fixed_attributes(op);
+    attributes.push(SpanAttribute::CallId(*call_id));
+    attributes.extend(shared_attributes(record, &outcome, detail));
+    FinishedSpan {
+        trace_id: identity.trace_id,
+        span_id: record.span_id,
+        parent_span_id: Some(caller_span),
+        trace_flags: identity.flags,
+        trace_state: identity.state.clone(),
+        name: span_name("ostrel.call", op),
+        kind: SpanKind::Internal,
+        start: record.admitted_at,
+        end,
+        attributes,
+        events: call_events(record, &outcome),
+        links: Vec::new(),
+        status: status_of(outcome.code()),
+    }
+}
+
+/// The attributes a call span and an attempt span share: what the call was and how it ended.
+fn shared_attributes(
+    record: &CallRecord,
+    outcome: &Outcome,
+    detail: &SpanDetail,
+) -> Vec<SpanAttribute> {
+    let mut attributes = vec![
+        SpanAttribute::ExchangePattern(
+            ExchangePattern::try_from(record.init.exchange_pattern).unwrap_or_default(),
+        ),
+        SpanAttribute::Outcome(outcome.code()),
+        SpanAttribute::Executed(outcome.executed()),
+        SpanAttribute::ClientId(record.init.client_id.clone()),
+    ];
+    if detail.include_tenant {
+        attributes.push(SpanAttribute::Tenant(record.init.tenant.clone()));
+    }
+    attributes
+}
+
+/// The events of the call span the record holds what to say for: the cancel and the deadline. A retry and a
+/// redelivery are counted by the record but not dated, and carry no delay, so they name no event.
+fn call_events(record: &CallRecord, outcome: &Outcome) -> Vec<SpanEvent> {
+    let mut events = Vec::new();
+    if let Some(cancel) = &record.cancel {
+        events.push(SpanEvent {
+            at: cancel.requested_at,
+            kind: SpanEventKind::CancelRequested {
+                reason: cut_text(&cancel.reason),
+            },
+        });
+    }
+    if outcome.code() == OutcomeCode::DeadlineExceeded {
+        events.push(SpanEvent {
+            at: record.deadline,
+            kind: SpanEventKind::DeadlineReached,
+        });
+    }
+    events
+}
+
+#[cfg(test)]
+#[path = "ended_test.rs"]
+mod ended_test;

@@ -1,0 +1,231 @@
+//! The spans of a node, described as plain data when they finish.
+//!
+//! A span is handed to the [`SpanSink`] once, at its end, by the node that made the transition that ended it.
+//! Nothing here exports anything or depends on a telemetry library: the exporter is a sink the composition root
+//! fills. A span can only carry the attributes [`SpanAttribute`] names, so a payload, a token or an attribute
+//! nobody listed cannot be put in one.
+
+pub mod admit;
+pub mod ended;
+
+use std::time::Duration;
+
+use ostrel_auth::cel::{AttributeValue, Attributes};
+use ostrel_backend::types::SpanId;
+use ostrel_proto::identifiers::{CallId, GroupName, OpId, Ts};
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+
+use crate::call_log::{CUT_MARK, MAX_LOGGED_LIST_ENTRIES, cut_text, is_never_logged};
+use crate::trace_context::TraceId;
+
+pub use admit::AdmitSpans;
+pub use ended::EndedSpans;
+
+/// Who receives the spans a node finishes. A sink answers at once and cannot fail: whatever it does with a span,
+/// it never delays the call the span describes, and a span it cannot take is its own to drop.
+pub trait SpanSink: Send + Sync {
+    fn finished(&self, span: FinishedSpan);
+}
+
+/// A sink that drops every span, for a node that exports none.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DroppedSpans;
+
+impl SpanSink for DroppedSpans {
+    fn finished(&self, _span: FinishedSpan) {}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanKind {
+    Server,
+    Internal,
+    Producer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanStatus {
+    Unset,
+    /// The call or attempt did not end `OK`; the outcome attribute says how.
+    Error,
+}
+
+/// What a span's events are, the four §28.1 names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpanEventKind {
+    CancelRequested { reason: String },
+    DeadlineReached,
+    RetryScheduled { delay: Duration },
+    Redelivered,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpanEvent {
+    pub at: Ts,
+    pub kind: SpanEventKind,
+}
+
+/// A link to the span of another call, which an attached duplicate or a re-attach makes to the call it joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpanLink {
+    pub trace_id: TraceId,
+    pub span_id: SpanId,
+}
+
+/// The attributes a span may carry, which are the ones the spec lists. Every text is a value the node already
+/// holds as an identifier or a name; a user's attribute is only made by [`SpanAttribute::user`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpanAttribute {
+    RpcSystem,
+    RpcService(String),
+    RpcMethod(String),
+    Op(OpId),
+    CallId(CallId),
+    Attempt(u32),
+    Group(GroupName),
+    ExchangePattern(ExchangePattern),
+    Outcome(OutcomeCode),
+    Executed(Executed),
+    ClientId(String),
+    Tenant(String),
+    User { name: String, value: UserValue },
+}
+
+/// The value of an attribute of a call's user, as a span shows it: texts are cut as a log line cuts them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserValue {
+    Text(String),
+    Texts(Vec<String>),
+    Bool(bool),
+    Int(i64),
+}
+
+impl SpanAttribute {
+    /// The attributes every span of `op` carries: `rpc.system`, `rpc.service`, `rpc.method` and `ostrel.op`.
+    fn of_op(op: &OpId) -> [Self; 4] {
+        [
+            Self::RpcSystem,
+            Self::RpcService(op.service().to_owned()),
+            Self::RpcMethod(op.method().to_owned()),
+            Self::Op(op.clone()),
+        ]
+    }
+
+    /// The attribute `ostrel.user.<name>` of `user`, if the node lists the name, the user has it and the name is
+    /// not one whose value is never shown.
+    pub fn user(name: &str, user: &Attributes, listed: &[String]) -> Option<Self> {
+        if !listed.iter().any(|listed| listed == name) || is_never_logged(name) {
+            return None;
+        }
+        let value = match user.get(name)? {
+            AttributeValue::String(text) => UserValue::Text(cut_text(text)),
+            AttributeValue::StringList(texts) => UserValue::Texts(cut_entries(texts)),
+            AttributeValue::Bool(flag) => UserValue::Bool(*flag),
+            AttributeValue::Int(number) => UserValue::Int(*number),
+        };
+        Some(Self::User {
+            name: name.to_owned(),
+            value,
+        })
+    }
+}
+
+fn cut_entries(texts: &[String]) -> Vec<String> {
+    let mut shown: Vec<String> = texts
+        .iter()
+        .take(MAX_LOGGED_LIST_ENTRIES)
+        .map(|text| cut_text(text))
+        .collect();
+    if texts.len() > MAX_LOGGED_LIST_ENTRIES {
+        shown.push(CUT_MARK.to_owned());
+    }
+    shown
+}
+
+/// What a node's config says a span shows beyond the fixed attributes.
+#[derive(Debug, Clone, Default)]
+pub struct SpanDetail {
+    /// `logs.include_tenant`.
+    pub include_tenant: bool,
+    /// `observability.trace_user_attributes`.
+    pub user_attributes: Vec<String>,
+}
+
+/// A span at its end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FinishedSpan {
+    pub trace_id: TraceId,
+    pub span_id: SpanId,
+    /// The span this one is a child of; none for the root of a trace.
+    pub parent_span_id: Option<SpanId>,
+    /// The caller's trace flags, which include whether its trace is sampled.
+    pub trace_flags: u8,
+    /// The caller's `tracestate`, unchanged.
+    pub trace_state: String,
+    pub name: String,
+    pub kind: SpanKind,
+    /// Backend time.
+    pub start: Ts,
+    /// Backend time.
+    pub end: Ts,
+    pub attributes: Vec<SpanAttribute>,
+    pub events: Vec<SpanEvent>,
+    pub links: Vec<SpanLink>,
+    pub status: SpanStatus,
+}
+
+/// The identity a span of a call has: the trace it is in, the caller's flags and `tracestate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TraceIdentity {
+    pub trace_id: TraceId,
+    pub flags: u8,
+    pub state: String,
+}
+
+pub(crate) fn span_name(what: &str, op: &OpId) -> String {
+    format!("{what} {op}")
+}
+
+pub(crate) fn fixed_attributes(op: &OpId) -> Vec<SpanAttribute> {
+    SpanAttribute::of_op(op).into()
+}
+
+pub(crate) fn status_of(outcome: OutcomeCode) -> SpanStatus {
+    if outcome == OutcomeCode::Ok {
+        SpanStatus::Unset
+    } else {
+        SpanStatus::Error
+    }
+}
+
+#[cfg(test)]
+pub(crate) use test_sink::RecordingSpans;
+
+#[cfg(test)]
+mod test_sink {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use super::{FinishedSpan, SpanSink};
+
+    /// The spans a test's node handed to its sink, in the order it handed them.
+    #[derive(Debug, Clone, Default)]
+    pub(crate) struct RecordingSpans(Arc<Mutex<Vec<FinishedSpan>>>);
+
+    impl RecordingSpans {
+        pub(crate) fn taken(&self) -> Vec<FinishedSpan> {
+            std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        }
+    }
+
+    impl SpanSink for RecordingSpans {
+        fn finished(&self, span: FinishedSpan) {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(span);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "spans_test.rs"]
+mod spans_test;
