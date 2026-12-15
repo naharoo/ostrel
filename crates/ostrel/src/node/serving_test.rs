@@ -11,6 +11,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{Notify, oneshot};
 
 use ostrel_backend::SystemClock;
+use ostrel_core::open_count::OpenCount;
 
 use super::*;
 use crate::test_support::logging;
@@ -2468,4 +2469,196 @@ fn a_listener_of_either_kind_that_sets_tls_reloads_it() {
 
         assert!(transport.tls.is_some_and(|tls| tls.reloads()), "{kind:?}");
     }
+}
+
+fn counted_by(transport: Transport, count: &OpenCount) -> Transport {
+    transport.counted(count.clone())
+}
+
+#[tokio::test]
+async fn a_connection_a_port_serves_is_counted_in_its_gauge_while_it_is_open_and_not_after_the_client_closes_it()
+ {
+    let count = OpenCount::default();
+    let node = Serving::start(
+        counted_by(Transport::from(CONTROL_AND_OPS_STREAM_LIMIT), &count),
+        &SystemClock,
+    )
+    .await;
+    let mut first = TcpStream::connect(node.address).await.expect("connects");
+    let mut second = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut first).await.starts_with("HTTP/1.1 200"));
+    assert!(requested(&mut second).await.starts_with("HTTP/1.1 200"));
+
+    assert_eq!(count.current(), 2);
+
+    drop(first);
+    until_open(&node.connections, 1).await;
+    assert_eq!(count.current(), 1);
+    drop(second);
+    node.connections.none_open().await;
+    assert_eq!(count.current(), 0);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn the_count_of_a_port_holds_its_own_connections_and_no_other_ports() {
+    let counted = OpenCount::default();
+    let counting = Serving::start(
+        counted_by(Transport::from(CONTROL_AND_OPS_STREAM_LIMIT), &counted),
+        &SystemClock,
+    )
+    .await;
+    let other = Serving::start(Transport::from(CONTROL_AND_OPS_STREAM_LIMIT), &SystemClock).await;
+    let mut elsewhere = TcpStream::connect(other.address).await.expect("connects");
+    assert!(requested(&mut elsewhere).await.starts_with("HTTP/1.1 200"));
+    let mut here = TcpStream::connect(counting.address)
+        .await
+        .expect("connects");
+    assert!(requested(&mut here).await.starts_with("HTTP/1.1 200"));
+
+    assert_eq!(counted.current(), 1);
+
+    drop((elsewhere, here));
+    counting.finish().await;
+    other.finish().await;
+}
+
+#[tokio::test]
+async fn a_connection_past_the_limit_is_never_counted_and_the_one_that_holds_the_place_is() {
+    let count = OpenCount::default();
+    let node = Serving::start(counted_by(limited_to(1), &count), &SystemClock).await;
+    let mut held = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut held).await.starts_with("HTTP/1.1 200"));
+
+    is_refused(node.address).await;
+
+    assert_eq!(count.current(), 1);
+    drop(held);
+    node.connections.none_open().await;
+    assert_eq!(count.current(), 0);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_connection_whose_tls_handshake_fails_is_counted_from_its_accept_and_not_after() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (secured, _cert_pem) = transport_with_tls(dir.path(), "ostrel.test");
+    let count = OpenCount::default();
+    let node = Serving::start(
+        counted_by(
+            Transport {
+                max_connections: Some(1),
+                ..secured
+            },
+            &count,
+        ),
+        &SystemClock,
+    )
+    .await;
+    let mut client = TcpStream::connect(node.address).await.expect("connects");
+    // The port serves its backlog in order, so a second connection refused for want of a place says the first
+    // one was accepted, and that its handshake has not ended.
+    is_refused(node.address).await;
+    assert_eq!(count.current(), 1);
+
+    client
+        .write_all(b"GET /peer HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the bytes are sent");
+
+    let _ended = ends_without_an_answer(&mut client).await;
+    node.connections.none_open().await;
+    assert_eq!(count.current(), 0);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn a_connection_whose_handler_panics_is_counted_out() {
+    let (listener, address) = on_loopback().await;
+    let connections = Connections::new();
+    let count = OpenCount::default();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let serving = tokio::spawn(serving(
+        listener,
+        connections.clone(),
+        &SystemClock,
+        peer_router().route("/panics", get(panicking)),
+        counted_by(Transport::from(CONTROL_AND_OPS_STREAM_LIMIT), &count),
+        async move {
+            let _asked = stopped.await;
+        },
+    ));
+    let mut client = bounded_connect(address).await;
+    assert!(requested(&mut client).await.starts_with("HTTP/1.1 200"));
+    assert_eq!(count.current(), 1);
+    client
+        .write_all(b"GET /panics HTTP/1.1\r\nHost: node\r\n\r\n")
+        .await
+        .expect("the request is sent");
+    let _ended = ends_without_an_answer(&mut client).await;
+
+    connections.none_open().await;
+
+    assert_eq!(count.current(), 0);
+    let _asked = stop.send(());
+    ends(serving).await;
+}
+
+#[tokio::test]
+async fn a_connection_the_node_cuts_is_counted_out() {
+    let count = OpenCount::default();
+    let node = Serving::start(
+        counted_by(Transport::from(CONTROL_AND_OPS_STREAM_LIMIT), &count),
+        &SystemClock,
+    )
+    .await;
+    let mut client = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut client).await.starts_with("HTTP/1.1 200"));
+    assert_eq!(count.current(), 1);
+
+    assert_eq!(node.connections.cut(), 1);
+
+    let _ended = ends_without_an_answer(&mut client).await;
+    node.connections.none_open().await;
+    assert_eq!(count.current(), 0);
+    node.finish().await;
+}
+
+#[tokio::test]
+async fn an_idle_connection_closed_by_the_stop_is_counted_out() {
+    let count = OpenCount::default();
+    let node = Serving::start(
+        counted_by(Transport::from(CONTROL_AND_OPS_STREAM_LIMIT), &count),
+        &SystemClock,
+    )
+    .await;
+    let mut client = TcpStream::connect(node.address).await.expect("connects");
+    assert!(requested(&mut client).await.starts_with("HTTP/1.1 200"));
+    assert_eq!(count.current(), 1);
+    let connections = node.connections.clone();
+
+    let _asked = node.stop.send(());
+
+    let _ended = ends_without_an_answer(&mut client).await;
+    ends(node.task).await;
+    assert_eq!(connections.open(), 0);
+    assert_eq!(count.current(), 0);
+}
+
+#[tokio::test]
+async fn a_connection_that_sends_no_request_in_time_is_counted_out_with_its_place() {
+    let clock = manual();
+    let count = OpenCount::default();
+    let (transport, _) = bounded(None);
+    let node = Serving::start(counted_by(transport, &count), clock).await;
+    let mut silent = TcpStream::connect(node.address).await.expect("connects");
+    until_a_keepalive_waits(clock, 1).await;
+    is_refused(node.address).await;
+    assert_eq!(count.current(), 1);
+
+    frees_the_place_at(clock, &node, Duration::from_secs(30)).await;
+
+    assert_eq!(count.current(), 0);
+    drop(silent.shutdown().await);
+    node.finish().await;
 }

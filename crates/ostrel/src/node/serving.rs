@@ -18,6 +18,7 @@ use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::GracefulShutdown;
 use ostrel_backend::{Clock, wait_on};
 use ostrel_config::HostPort;
+use ostrel_core::open_count::OpenCount;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tower::Service as _;
@@ -338,6 +339,8 @@ pub(super) struct Transport {
     http1_idle_bound: Option<Duration>,
     /// Absent: the port sends no PING.
     keepalive: Option<Keepalive>,
+    /// Absent: the open connections of the port are not counted in a metric.
+    open_count: Option<OpenCount>,
 }
 
 /// The HTTP/2 PING of a port: one after `interval` of silence, and a peer that has not answered `timeout`
@@ -367,6 +370,15 @@ impl Transport {
                 interval: listener.keepalive.interval.as_duration(),
                 timeout: listener.keepalive.timeout.as_duration(),
             }),
+            open_count: None,
+        }
+    }
+
+    /// The same transport, whose connections `count` counts for as long as each holds a place of the port.
+    pub(super) fn counted(self, count: OpenCount) -> Self {
+        Self {
+            open_count: Some(count),
+            ..self
         }
     }
 }
@@ -382,6 +394,7 @@ impl From<u32> for Transport {
             first_request_bound: None,
             http1_idle_bound: None,
             keepalive: None,
+            open_count: None,
         }
     }
 }
