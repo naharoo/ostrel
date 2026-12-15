@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 
-use ostrel_core::call_log::CallLogContext;
 use ostrel_core::responders::{
     AttemptState, RegisterError, RegisterRefused, Registered, RegistrationError,
     RegistrationRequest, Reopened, ResultAck, Unauthenticated,
@@ -10,6 +9,7 @@ use ostrel_core::responders::{
 use ostrel_core::stop_notices::StopInbox;
 use ostrel_core::stream_reader::StreamItem;
 use ostrel_core::stream_writer::WriteRefused;
+use ostrel_core::trace_context::attempt_context;
 use ostrel_proto::identifiers::{AttemptRef, CallId, RegId};
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::Outcome;
@@ -471,7 +471,8 @@ async fn answer_frame(
         }) => match flight.park_stream_item(attempt.clone(), seq, payload) {
             Ok(None) => Step::Go(session),
             Ok(Some(outcome)) => {
-                end_stream_violating(service, &attempt, outcome).await;
+                let span = flight.log_context(&attempt).span();
+                end_stream_violating(service, span, &attempt, outcome).await;
                 Step::Go(session)
             }
             Err(violation) => {
@@ -499,10 +500,12 @@ async fn answer_frame(
 
 /// Ends the call of a stream whose Responder sent an item that broke its policy. The Session and its other
 /// attempts go on, and the attempt is told to stop like any other.
-async fn end_stream_violating(service: &GatewayService, attempt: &AttemptRef, outcome: Outcome) {
-    let span = CallLogContext::of(attempt.call_id)
-        .attempt(attempt.attempt)
-        .span();
+async fn end_stream_violating(
+    service: &GatewayService,
+    span: tracing::Span,
+    attempt: &AttemptRef,
+    outcome: Outcome,
+) {
     span.in_scope(|| tracing::info!(detail = %outcome.detail, "a responder sent an item that broke the policy of its stream"));
     if let Err(error) = (service.calls.end_stream_violating)(attempt.call_id, outcome).await {
         span.in_scope(|| tracing::warn!(%error, "the stream could not be ended; its deadline or idle timeout ends it"));
@@ -660,9 +663,12 @@ async fn book_done(
         Done::Report(attempt, recorded) => {
             (service.responders.book_result)(session, &attempt, &recorded);
             let ack = match recorded {
-                Ok(()) => ResultAck::ACCEPTED,
-                Err(refused) => CallLogContext::of(attempt.call_id)
-                    .attempt(attempt.attempt)
+                Ok(()) => {
+                    flight.forget_sent(&attempt);
+                    ResultAck::ACCEPTED
+                }
+                Err(refused) => flight
+                    .log_context(&attempt)
                     .span()
                     .in_scope(|| {
                         tracing::info!(reason = %refused, "a result a responder reported was not recorded");
@@ -679,8 +685,8 @@ async fn book_done(
         }
         Done::StreamGrant(attempt, _grants, granted) => {
             if let Err(failed) = granted {
-                CallLogContext::of(attempt.call_id)
-                    .attempt(attempt.attempt)
+                flight
+                    .log_context(&attempt)
                     .span()
                     .in_scope(|| tracing::warn!(reason = %failed, "credits a responder granted could not be granted; the next credits carry them"));
             }
@@ -736,9 +742,7 @@ async fn booked_write(
     let Err(refused) = written else {
         return Booked::Go;
     };
-    let span = CallLogContext::of(attempt.call_id)
-        .attempt(attempt.attempt)
-        .span();
+    let span = flight.log_context(attempt).span();
     if let WriteRefused::Backend(_) = refused {
         span.in_scope(
             || tracing::warn!(reason = %refused, "a stream frame of a responder could not be stored; its stream is interrupted"),
@@ -973,6 +977,12 @@ async fn deliver(
             .await;
         if written.is_err() {
             return Booked::Over;
+        }
+        if sent {
+            flight.keep_sent(
+                claimed.attempt_ref.clone(),
+                attempt_context(&claimed.trace, claimed.attempt_span_id),
+            );
         }
         if sent && let Some(start) = start {
             flight.open_stream(claimed.attempt_ref.clone(), claimed.exchange_pattern, start);

@@ -14,7 +14,7 @@ use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, STREAM_POLL_INT
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{AttemptRef, CallId, OpId, RegId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, TraceContext};
 use tokio::task::{JoinError, JoinSet};
 use tracing::Instrument as _;
 
@@ -221,9 +221,32 @@ pub(crate) struct Flight {
     /// Stops of attempts the Session did not hold, each with the registrations whose claims were in flight when it
     /// arrived: the attempt can only come from one of those.
     kept_stops: Vec<(AttemptRef, BTreeSet<RegId>)>,
+    /// The trace context each invocation the Session sent carried, until its result is read: the lines about the
+    /// attempt are logged under it.
+    sent: HashMap<AttemptRef, TraceContext>,
 }
 
 impl Flight {
+    /// Keeps the trace context of the invocation sent for `attempt`.
+    pub(crate) fn keep_sent(&mut self, attempt: AttemptRef, trace: TraceContext) {
+        let _earlier = self.sent.insert(attempt, trace);
+    }
+
+    /// Forgets the trace context of `attempt`, whose result was read.
+    pub(crate) fn forget_sent(&mut self, attempt: &AttemptRef) {
+        let _sent = self.sent.remove(attempt);
+    }
+
+    /// What the lines about `attempt` carry: its call and number, and the trace and span of the invocation sent for
+    /// it where the Session sent one.
+    pub(crate) fn log_context(&self, attempt: &AttemptRef) -> CallLogContext {
+        let context = CallLogContext::of(attempt.call_id).attempt(attempt.attempt);
+        match self.sent.get(attempt) {
+            Some(trace) => context.attempt_trace(trace),
+            None => context,
+        }
+    }
+
     /// Whether the Session may read another frame: the steps of results, claims and heartbeats that are in flight
     /// and wait are below their bound, and no stream has as many frames waiting as it may.
     pub(crate) fn has_room(&self) -> bool {
@@ -794,9 +817,7 @@ impl Flight {
     ) {
         let record = Arc::clone(&service.responders.record_result);
         let session_id = session.instance.session_id.clone();
-        let span = CallLogContext::of(attempt.call_id)
-            .attempt(attempt.attempt)
-            .span();
+        let span = self.log_context(&attempt).span();
         self.recording.push(attempt.clone());
         self.steps.spawn(
             async move {
