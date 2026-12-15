@@ -70,6 +70,22 @@ bench *args:
     cargo build --release --locked --package ostrel-e2e --bin ostrel-e2e-responder
     cargo run --release --locked --package ostrel-bench -- {{args}}
 
+# The binary a release ships, built the way the release builds it (the one package, no workspace, so that no
+# test-only feature of another member is unified in), and asserted to report `test-clock` and `profiling` off.
+# The argument is what cargo is told to build; `just release-check --workspace` is the build the check must refuse.
+release-check *build="-p ostrel":
+    #!/usr/bin/env sh
+    set -eu
+    cargo build --release --locked {{build}}
+    reported=$("${CARGO_TARGET_DIR:-target}/release/ostrel" version)
+    echo "$reported"
+    for feature in test_clock profiling; do
+        case "$reported" in
+            *"\"$feature\":false"*) ;;
+            *) echo "release-check: the binary does not report $feature off" >&2; exit 1 ;;
+        esac
+    done
+
 # Dependencies a crate declares and never uses; installs the pinned tool when the machine lacks it
 machete:
     command -v cargo-machete >/dev/null || cargo binstall -y cargo-machete@0.10.1 || cargo install cargo-machete --locked --version 0.10.1
