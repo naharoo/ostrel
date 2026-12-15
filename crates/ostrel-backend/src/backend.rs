@@ -82,8 +82,10 @@ pub trait Backend: Send + Sync + 'static {
     /// for a node that does not hold it.
     async fn release_sampler(&self, node: &NodeId) -> Result<()>;
     /// The counts of the cluster that the sampled gauges report, read in one step so that they describe one
-    /// instant. An expired record is absent, as for every read. Its cost is the cost of the adapter's own
-    /// bookkeeping, never a walk of every call that exists: an adapter keeps what it needs to answer.
+    /// instant. An expired record is absent, as for every read. An adapter that keeps calls outside the process
+    /// answers from bookkeeping it keeps for the purpose, and never walks every call that exists per read; one
+    /// that keeps them in the process may walk what it stores. A read may repair that bookkeeping, so it is not
+    /// a read of a replica.
     async fn cluster_counts(&self) -> Result<ClusterCounts>;
 
     /// Idempotent by `r.reg_id`; registering again re-binds the registration to its new Session and node. A live

@@ -1,6 +1,6 @@
 # 0495. The four sampled gauges live in a registry of their own with no node label, and a node that does not hold the lease exposes none of them
 
-- Status: Accepted
+- Status: Accepted. Amended by [0502](0502-the-cost-of-the-redis-read-is-one-hash-read-per-registration-and-op-it-writes-and-the-node-label-is-the-codes-choice.md)
 - Date: 2026-12-15
 
 ## Context
