@@ -32,7 +32,7 @@
 - Audit log ([§19](19-backend-abstraction.md), [§28.4](28-observability.md)): newest appended first with a position cursor (ADR 0355); what an append refuses and deletes, and that it is not idempotent by id (ADRs 0372, 0370); a listing examines a bounded number of entries per call and may return a short page (ADRs 0371, 0396); one audit log writes the log line and the Backend record (ADR 0357); the Backend append goes through a bounded queue and never delays the request, and the log is finished on every exit of a node (ADRs 0373, 0395); an unverified `control.denied` is stored once per peer address per interval (ADR 0374); an `Authorization` header with no bearer token is audited as `control.denied` (ADR 0360); `node.started` carries the config hash (ADR 0380).
 - The canonical rendering of the effective config and its hash ([§7.4](07-configuration.md)): JSON with sorted keys, a secret as the reference that names it, an inline client-secret hash as a digest of it, and a URL field that is not a secret refusing credentials (ADRs 0380, 0381, 0393, 0394).
 - The shapes, queries and rules of the Admin API's reads and writes beyond the table of [§29.1](29-control-plane.md): [§29.1.1](29-control-plane.md) whole (ADRs 0363 to 0392, 0397 to 0399).
-- What `ostrel ctl` and `ostrel contract` take, print and leave with: [§29.4.1](29-control-plane.md) whole (ADRs 0414, 0415).
+- What `ostrel ctl` and `ostrel contract` take, print and leave with: [§29.4.1](29-control-plane.md) whole (ADRs 0414, 0415), and how it logs in, what it caches and what it never prints ([§25.4](25-auth.md), the `GET /login` row of [§29.1.1](29-control-plane.md), ADRs 0416 to 0421).
 
 ## 33.2 Resolved open items
 

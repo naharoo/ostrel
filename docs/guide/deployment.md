@@ -161,3 +161,22 @@ ostrel ctl calls cancel c_… --reason "a stuck call"
 person. A command that fails prints why on the error stream and leaves with 1. It leaves with 3 when it
 cannot tell whether a write was applied (the control plane answered that it may have been): read the state
 before you repeat it. `ostrel contract check` and `ostrel contract push` take the same `--server`.
+
+### Logging in
+
+Where the cluster configures `auth.control.cli`, a person logs in instead of holding a token:
+
+```sh
+ostrel ctl --server https://ostrel.example:7790 login
+ostrel ctl --server https://ostrel.example:7790 whoami
+ostrel ctl --server https://ostrel.example:7790 logout
+```
+
+`login` prints a verification URL and a code on the error stream: open the URL on any device, enter the code,
+and the command finishes. It needs an identity provider that offers the device authorization grant; one that
+does not is operated with `OSTREL_TOKEN`. The login is kept in `$XDG_CONFIG_HOME/ostrel/credentials.json`
+(`~/.config/ostrel/credentials.json` without it), a file only you can read: `ostrel` refuses a file others can
+read until you run `chmod 600` on it. One file holds the logins to every cluster you use. `OSTREL_TOKEN`, when
+set, is used instead of the login, which is how a CI job runs. An expired login is refreshed on its own when
+the provider gave a refresh token; otherwise run `login` again. `logout` forgets the login on this machine; it
+does not revoke the token at the provider.
