@@ -382,6 +382,8 @@ mod nodes_read {
             node_id: NodeId::generate(),
             version: version.to_owned(),
             started_at: Ts::try_from(1_800_000_000_000_000).unwrap(),
+            counts: None,
+            lease_ends_at: None,
         }
     }
 

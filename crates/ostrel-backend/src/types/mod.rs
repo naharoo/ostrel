@@ -49,7 +49,7 @@ pub use membership::{
     GroupInfo, LeaseState, RegFilter, RegRenewal, Registration, RegistrationInfo,
 };
 pub use moved::{AttemptMove, AttemptPhase, CallMove, LedTo, Made, Moved};
-pub use nodes::NodeInfo;
+pub use nodes::{NodeCounts, NodeInfo};
 pub use notifications::{Channel, Event, EventStream, INBOX_CAPACITY, QueueGroup};
 pub use opaque_id::{ClaimContinuation, ClaimId, Cursor, ExpiryId, OpaqueIdError, SessionId};
 pub use ostrel_proto::ostrel::internal::v1::{AuditEvent, StoredResult, WrappedDek, audit_event};

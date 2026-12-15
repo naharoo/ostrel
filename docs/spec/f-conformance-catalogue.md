@@ -213,3 +213,4 @@ F401 a reselection moves the count of its invocation, whole, to the queue it lan
 F402 a retry and a redelivery keep the call in flight; a redelivery queues the next attempt at once, a retry when it is dispatched (ADR 0501)
 F403 a Broadcast whose Collect Policy is satisfied by one branch ends, and the queue of the branch nobody claimed is emptied (ADR 0501)
 F404 a move names the 32-digit trace id of its call when the call's trace is sampled and none when it is not, for a result, a cancel, a lost attempt and a Broadcast branch's result, and the same request sent again says the same (ADR 0503)
+F405 a heartbeat publishes the counts of its node (connections and Sessions, each a count of zero or none at all) and `nodes()` answers them with the end of the node's lease; a renewal replaces them and moves the end, and one that carries none leaves none (ADR 0505)

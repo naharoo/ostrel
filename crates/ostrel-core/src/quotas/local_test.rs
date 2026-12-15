@@ -852,6 +852,8 @@ async fn join(backend: &FakeBackend) -> NodeId {
                 node_id,
                 version: "test".to_owned(),
                 started_at: backend_clock().now(),
+                counts: None,
+                lease_ends_at: None,
             },
             Duration::from_hours(1),
         )

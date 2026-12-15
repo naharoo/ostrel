@@ -67,6 +67,8 @@ pub(crate) fn live_nodes(reply: Value) -> Result<Vec<NodeInfo>> {
                 node_id: row.parse()?,
                 version: row.text()?,
                 started_at: row.ts()?,
+                counts: None,
+                lease_ends_at: None,
             };
             row.finish()?;
             Ok(node)

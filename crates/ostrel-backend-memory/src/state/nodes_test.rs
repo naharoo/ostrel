@@ -11,6 +11,8 @@ fn node(version: &str) -> NodeInfo {
         node_id: NodeId::generate(),
         version: version.to_owned(),
         started_at: ts(1),
+        counts: None,
+        lease_ends_at: None,
     }
 }
 

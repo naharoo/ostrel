@@ -16,6 +16,8 @@ fn node(id: &str, version: &str, started_at: i64) -> NodeInfo {
         node_id: id.parse().unwrap(),
         version: version.to_owned(),
         started_at: Ts::try_from(started_at).unwrap(),
+        counts: None,
+        lease_ends_at: None,
     }
 }
 

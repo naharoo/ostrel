@@ -101,6 +101,8 @@ pub(crate) fn node(version: &str) -> NodeInfo {
         node_id: NodeId::generate(),
         version: version.to_owned(),
         started_at: conformance_start(),
+        counts: None,
+        lease_ends_at: None,
     }
 }
 

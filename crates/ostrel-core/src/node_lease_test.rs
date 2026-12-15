@@ -27,6 +27,8 @@ fn fixture() -> Fixture {
         node_id: NodeId::generate(),
         version: "0.1.0".to_owned(),
         started_at: clock.now(),
+        counts: None,
+        lease_ends_at: None,
     };
     Fixture {
         backend: FakeBackend::new(Arc::clone(&clock)),

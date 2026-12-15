@@ -199,6 +199,8 @@ async fn a_claimed_node_lease_reappears_once_its_claim_ends() {
         node_id: NodeId::generate(),
         version: "1.0.0".to_owned(),
         started_at: ts(1_000),
+        counts: None,
+        lease_ends_at: None,
     };
     backend
         .node_heartbeat(&node, Duration::from_micros(10))

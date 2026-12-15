@@ -330,6 +330,8 @@ async fn with_a_due_node_lease() -> MemoryBackend {
         node_id: NodeId::generate(),
         version: "1.0.0".to_owned(),
         started_at: Ts::try_from(1_700_000_000_000_000_i64).expect("a time"),
+        counts: None,
+        lease_ends_at: None,
     };
     backend
         .node_heartbeat(&node, LEASE)
@@ -757,6 +759,8 @@ fn node_info() -> NodeInfo {
         node_id: NodeId::generate(),
         version: "1.0.0".to_owned(),
         started_at: Ts::try_from(1_700_000_000_000_000_i64).expect("a time"),
+        counts: None,
+        lease_ends_at: None,
     }
 }
 

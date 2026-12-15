@@ -122,6 +122,8 @@ fn node_info() -> NodeInfo {
         node_id: NodeId::generate(),
         version: "0.1.0".to_owned(),
         started_at: Ts::UNIX_EPOCH,
+        counts: None,
+        lease_ends_at: None,
     }
 }
 

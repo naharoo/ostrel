@@ -926,6 +926,8 @@ async fn the_node_lease_reaper_gives_up_the_lease_of_a_node_that_stopped_heartbe
         node_id: NodeId::generate(),
         version: "0.1.0".to_owned(),
         started_at: node.fixture.clock.now(),
+        counts: None,
+        lease_ends_at: None,
     };
     NodeLease::new(&node.fixture.backend, &*node.local, dead.clone())
         .renew()
@@ -958,6 +960,8 @@ async fn the_loss_of_a_node_is_logged_under_a_field_the_node_id_of_the_log_line_
         node_id: NodeId::generate(),
         version: "0.1.0".to_owned(),
         started_at: node.fixture.clock.now(),
+        counts: None,
+        lease_ends_at: None,
     };
     NodeLease::new(&node.fixture.backend, &*node.local, dead.clone())
         .renew()

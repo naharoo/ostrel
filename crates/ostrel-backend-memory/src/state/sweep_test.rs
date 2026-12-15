@@ -94,6 +94,8 @@ fn sweeping_nodes_removes_the_dead_ones() {
             node_id: NodeId::generate(),
             version: "1.0.0".to_owned(),
             started_at: ts(0),
+            counts: None,
+            lease_ends_at: None,
         },
         ts(10),
     );

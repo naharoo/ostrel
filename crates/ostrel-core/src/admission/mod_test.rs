@@ -3393,6 +3393,8 @@ async fn a_local_share_the_node_cannot_enforce_ends_the_call_policy_invalid_and_
                     node_id: ostrel_proto::identifiers::NodeId::generate(),
                     version: "test".to_owned(),
                     started_at: fixture.clock.backend_now().unwrap(),
+                    counts: None,
+                    lease_ends_at: None,
                 },
                 Duration::from_hours(1),
             )

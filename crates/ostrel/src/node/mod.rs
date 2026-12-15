@@ -289,6 +289,8 @@ async fn starting(
             node_id,
             version: version::BINARY_VERSION.to_owned(),
             started_at: clock.local_now(),
+            counts: None,
+            lease_ends_at: None,
         },
     )));
     taken.lease(lease);

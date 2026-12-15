@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::NodeId;
 
-use super::samples::{group, node, op, registration, session, subjects};
+use super::samples::{group, later, node, op, registration, session, subjects};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
-use crate::types::{ClaimId, ExpiryKind, ExpirySubject, NodeInfo, Registration};
+use crate::types::{ClaimId, ExpiryKind, ExpirySubject, NodeCounts, NodeInfo, Registration};
 use crate::{Backend, BackendError};
 
 const NODE_TTL: Duration = Duration::from_secs(15);
@@ -70,6 +70,79 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
         ),
         vec![(ExpiryKind::NodeLease, ExpirySubject::Node(second.node_id))],
         "the expired node's NodeLease entry is due; the renewed node's is not"
+    );
+    Ok(())
+}
+
+/// What `nodes()` answers of `node` whose lease ends at `ends_at`, the counts being those of `node`.
+fn listed(node: &NodeInfo, ends_at: ostrel_proto::identifiers::Ts) -> NodeInfo {
+    NodeInfo {
+        lease_ends_at: Some(ends_at),
+        ..node.clone()
+    }
+}
+
+pub async fn f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers_them_with_the_end_of_the_lease<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let began = backend.now().await?;
+    let counted = NodeInfo {
+        counts: Some(NodeCounts {
+            connections: 3,
+            sessions: 2,
+        }),
+        ..node("1.0.0")
+    };
+    let uncounted = node("1.0.0");
+    backend.node_heartbeat(&counted, NODE_TTL).await?;
+    backend.node_heartbeat(&uncounted, NODE_TTL).await?;
+
+    assert_eq!(
+        backend.nodes().await?,
+        by_node_id(vec![
+            listed(&counted, later(began, NODE_TTL)),
+            listed(&uncounted, later(began, NODE_TTL)),
+        ]),
+        "a node answers the counts it published, or none when it published none, and its lease's end"
+    );
+
+    fixture.clock().advance(Duration::from_secs(10))?;
+    let renewed_at = backend.now().await?;
+    let renewed = NodeInfo {
+        counts: Some(NodeCounts {
+            connections: 7,
+            sessions: 0,
+        }),
+        ..counted.clone()
+    };
+    backend.node_heartbeat(&renewed, NODE_TTL).await?;
+
+    assert_eq!(
+        backend.nodes().await?,
+        by_node_id(vec![
+            listed(&renewed, later(renewed_at, NODE_TTL)),
+            listed(&uncounted, later(began, NODE_TTL)),
+        ]),
+        "a renewal replaces the counts and moves the end of the lease; a count of zero is a count"
+    );
+
+    let silent = NodeInfo {
+        counts: None,
+        ..counted
+    };
+    backend.node_heartbeat(&silent, NODE_TTL).await?;
+
+    assert_eq!(
+        backend.nodes().await?,
+        by_node_id(vec![
+            listed(&silent, later(renewed_at, NODE_TTL)),
+            listed(&uncounted, later(began, NODE_TTL)),
+        ]),
+        "a renewal that carries no counts leaves none, never the counts of the renewal before"
     );
     Ok(())
 }

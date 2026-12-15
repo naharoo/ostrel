@@ -277,6 +277,8 @@ impl Samples {
             node_id: self.node_id,
             version: "0.0.0".to_owned(),
             started_at: self.at,
+            counts: None,
+            lease_ends_at: None,
         }
     }
 

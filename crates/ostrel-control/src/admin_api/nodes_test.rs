@@ -19,6 +19,8 @@ fn node() -> NodeInfo {
         node_id: NODE.parse().unwrap(),
         version: "1.4.2".to_owned(),
         started_at: Ts::try_from(1_800_000_000_000_000).unwrap(),
+        counts: None,
+        lease_ends_at: None,
     }
 }
 

@@ -314,6 +314,7 @@ pub use nodes::{
     f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires,
     f108_node_leave_removes_the_node_and_makes_its_node_lease_due_now,
     f109_leases_a_backend_cannot_represent_are_rejected,
+    f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers_them_with_the_end_of_the_lease,
 };
 pub use notifications::{
     f64_every_documented_event_is_published,
@@ -755,6 +756,7 @@ macro_rules! run_conformance {
             f401_a_reselection_moves_the_count_of_its_invocation_to_the_queue_it_lands_in,
             f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the_next_attempt,
             f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties_the_queues_of_its_other_branches,
+            f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers_them_with_the_end_of_the_lease,
             f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_another,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
             f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
