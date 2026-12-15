@@ -30,7 +30,8 @@ local keys = {
   nodes = function() return key('nodes') end,
   node = function(node_id) return key('node:' .. node_id) end,
   sampler = function() return key('sampler') end,
-  count_in_flight = function() return key('count:in_flight') end,
+  calls_by_op = function() return key('calls:by_op') end,
+  reconcile_in_flight = function() return key('reconcile:in_flight') end,
   index_queues = function() return key('index:queues') end,
   index_member_ops = function() return key('index:member_ops') end,
   reg = function(reg_id) return key('reg:' .. reg_id) end,
@@ -261,13 +262,9 @@ local function has_expired(expires_at, now)
   return expires_at ~= false and expires_at ~= nil and tonumber(expires_at) <= now
 end
 
--- Deletes every key and index entry of a call, which must have expired.
--- Adds `by` to the number of calls of `op` in flight, which the counts of the cluster read; a count that is not
--- above zero is deleted, so a call an older node admitted never leaves one below it.
-local function count_in_flight(op, by)
-  if redis.call('HINCRBY', keys.count_in_flight(), op, by) <= 0 then
-    redis.call('HDEL', keys.count_in_flight(), op)
-  end
+-- The member of the index of the calls in flight that stands for call `call_id` of `op`.
+local function in_flight_member(op, call_id)
+  return op .. MEMBER_SEPARATOR .. call_id
 end
 
 -- Indexes the queue of `op` and `group`, so that the counts of the cluster find it.
@@ -275,6 +272,7 @@ local function index_queue(op, group)
   redis.call('SADD', keys.index_queues(), op .. MEMBER_SEPARATOR .. group)
 end
 
+-- Deletes every key and index entry of a call, which must have expired.
 local function purge_call(call_id)
   redis.call('DEL', keys.call(call_id), keys.result(call_id))
   redis.call('ZREM', keys.calls(), call_id)
@@ -799,9 +797,8 @@ local function finish_call(call, outcome, completes_record, now, payload, result
   retain_streams(call, now)
   reconcile_parties(call.id)
   redis.call('ZREM', keys.calls_waiting(call.op), call.id)
-  if redis.call('ZREM', keys.calls_active(), call.id) == 1 then
-    count_in_flight(call.op, -1)
-  end
+  redis.call('ZREM', keys.calls_active(), call.id)
+  redis.call('ZREM', keys.calls_by_op(), in_flight_member(call.op, call.id))
   redis.call('ZADD', keys.calls_done(), now, call.id)
   publish_call_changed(call.id, 'COMPLETED')
 end

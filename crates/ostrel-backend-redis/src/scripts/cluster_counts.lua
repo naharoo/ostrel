@@ -1,9 +1,60 @@
 local now = backend_now()
 
+-- How many members of each index of the calls in flight one read checks against the other.
+local RECONCILE_BATCH = 100
+
+local reconcile = keys.reconcile_in_flight()
+
+-- Drops the members of the index that no call in `calls:active` stands behind, a batch after the member the last
+-- read ended on, and wraps to the start once the end of the index has been reached.
+local function drop_stale_members()
+  local after = redis.call('HGET', reconcile, 'stale_after')
+  local from = after and ('(' .. after) or '-'
+  local batch = redis.call('ZRANGEBYLEX', keys.calls_by_op(), from, '+', 'LIMIT', 0, RECONCILE_BATCH)
+  for _, member in ipairs(batch) do
+    local separator = string.find(member, MEMBER_SEPARATOR, 1, true)
+    if not redis.call('ZSCORE', keys.calls_active(), string.sub(member, separator + 1)) then
+      redis.call('ZREM', keys.calls_by_op(), member)
+    end
+  end
+  if #batch < RECONCILE_BATCH then
+    redis.call('HDEL', reconcile, 'stale_after')
+  else
+    redis.call('HSET', reconcile, 'stale_after', batch[#batch])
+  end
+end
+
+-- Indexes the active calls the index lacks, a batch after the cursor the last read ended on.
+local function add_missing_members()
+  local cursor = redis.call('HGET', reconcile, 'missing_cursor') or '0'
+  local scanned = redis.call('ZSCAN', keys.calls_active(), cursor, 'COUNT', RECONCILE_BATCH)
+  local members = scanned[2]
+  for i = 1, #members, 2 do
+    local call_id = members[i]
+    local op = redis.call('HGET', keys.call(call_id), 'op')
+    if op then
+      redis.call('ZADD', keys.calls_by_op(), 'NX', 0, in_flight_member(op, call_id))
+    end
+  end
+  if scanned[1] == '0' then
+    redis.call('HDEL', reconcile, 'missing_cursor')
+  else
+    redis.call('HSET', reconcile, 'missing_cursor', scanned[1])
+  end
+end
+
+drop_stale_members()
+add_missing_members()
+
+-- The calls in flight by op: the members of the index are grouped by their op, which is their prefix.
 local in_flight = {}
-local counted = redis.call('HGETALL', keys.count_in_flight())
-for i = 1, #counted, 2 do
-  table.insert(in_flight, {counted[i], tonumber(counted[i + 1])})
+local member = redis.call('ZRANGEBYLEX', keys.calls_by_op(), '-', '+', 'LIMIT', 0, 1)[1]
+while member do
+  local op = string.sub(member, 1, string.find(member, MEMBER_SEPARATOR, 1, true) - 1)
+  local prefix = op .. MEMBER_SEPARATOR
+  local past = op .. '\32'
+  table.insert(in_flight, {op, redis.call('ZLEXCOUNT', keys.calls_by_op(), '[' .. prefix, '(' .. past)})
+  member = redis.call('ZRANGEBYLEX', keys.calls_by_op(), '[' .. past, '+', 'LIMIT', 0, 1)[1]
 end
 
 local queues = {}

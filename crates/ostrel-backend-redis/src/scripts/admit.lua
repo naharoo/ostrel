@@ -102,9 +102,8 @@ if dedup ~= '' then
 end
 redis.call('ZADD', keys.expiry('Dispatch'), dispatch_due, call_id)
 redis.call('ZADD', keys.expiry('CallDeadline'), deadline, call_id)
-if redis.call('ZADD', keys.calls_active(), 'NX', now, call_id) == 1 then
-  count_in_flight(op, 1)
-end
+redis.call('ZADD', keys.calls_active(), 'NX', now, call_id)
+redis.call('ZADD', keys.calls_by_op(), 'NX', 0, in_flight_member(op, call_id))
 redis.call('ZADD', keys.calls(), 0, call_id)
 consume_rates(rates)
 take_slots(quotas, call_id, now)
