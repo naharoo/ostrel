@@ -348,19 +348,19 @@ fn diff_failure(error: &DiffError) -> ReadError {
 }
 
 /// What a write the Backend failed is reported as: a Backend that did not answer, and did not execute the write,
-/// as unavailable; one that may have executed it as unconfirmed; and anything else as a failure whose cause stays
-/// in the node.
+/// as unavailable; one that may have executed it, or whose own failure may follow an applied write, as unconfirmed;
+/// and a conflict or an invalid write as a failure whose cause stays in the node.
 fn write_failure(error: &BackendError, what: &str) -> WriteError {
     match error {
         BackendError::NotExecuted { .. } => {
             WriteError::Unavailable("the Backend did not answer".to_owned())
         }
-        BackendError::Ambiguous { .. } => WriteError::Unconfirmed(format!(
-            "the Backend did not confirm {what}: it may have been applied, so check before repeating it"
-        )),
-        BackendError::Invalid { .. }
-        | BackendError::Conflict { .. }
-        | BackendError::Internal { .. } => {
+        BackendError::Ambiguous { .. } | BackendError::Internal { .. } => {
+            WriteError::Unconfirmed(format!(
+                "the Backend did not confirm {what}: it may have been applied, so check before repeating it"
+            ))
+        }
+        BackendError::Invalid { .. } | BackendError::Conflict { .. } => {
             WriteError::Internal(format!("{what} could not be made"))
         }
     }

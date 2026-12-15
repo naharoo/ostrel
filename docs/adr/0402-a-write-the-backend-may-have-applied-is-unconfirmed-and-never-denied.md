@@ -1,6 +1,6 @@
 # 0402. A write the Backend may have applied is unconfirmed and never denied
 
-- Status: Accepted
+- Status: Accepted. Amended by [0426](0426-a-backend-failure-of-its-own-on-a-write-is-unconfirmed.md)
 - Date: 2026-12-15
 
 ## Context
