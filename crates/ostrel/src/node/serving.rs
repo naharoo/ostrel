@@ -198,6 +198,23 @@ pub(super) struct Tracked<Io> {
 }
 
 impl<Io> Tracked<Io> {
+    /// Takes a place of the port, if it has a limit and one is free, and counts the connection in the port's
+    /// gauge; answers false, counting nothing, for a connection the port is too full to hold.
+    fn given_a_place(
+        &mut self,
+        places: Option<&Arc<Semaphore>>,
+        count: Option<&OpenCount>,
+    ) -> bool {
+        if let Some(places) = places {
+            let Ok(place) = Arc::clone(places).try_acquire_owned() else {
+                return false;
+            };
+            self.slot = Some(place);
+        }
+        self.counted = count.map(OpenCount::enter);
+        true
+    }
+
     fn is_cut(&mut self, cx: &mut Context<'_>) -> bool {
         if !self.cut_seen && self.cut.as_mut().poll(cx).is_ready() {
             self.cut_seen = true;
@@ -488,14 +505,10 @@ pub(super) async fn serving(
                 continue;
             }
         };
-        if let Some(places) = &places {
-            let Ok(place) = Arc::clone(places).try_acquire_owned() else {
-                refusals.refused(peer);
-                continue;
-            };
-            io.slot = Some(place);
+        if !io.given_a_place(places.as_ref(), transport.open_count.as_ref()) {
+            refusals.refused(peer);
+            continue;
         }
-        io.counted = transport.open_count.as_ref().map(OpenCount::enter);
         let first_request = Arc::new(Notify::new());
         let service = service_fn({
             let router = router.clone();

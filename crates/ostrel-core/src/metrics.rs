@@ -220,6 +220,40 @@ fn admission_counters(
     (dedup, throttled)
 }
 
+/// The gauges that describe this node's registry and build: the invalid ops, which the node updates, and the
+/// build info.
+fn registry_gauges(registry: &mut Registry, build: &BuildInfo<'_>) -> Gauge {
+    let invalid_ops = Gauge::default();
+    registry.register(
+        "ostrel_registry_invalid_ops",
+        "Ops of the latest revisions that are invalid",
+        invalid_ops.clone(),
+    );
+    registry.register(
+        "ostrel_build_info",
+        "The version and protocol of this node, always 1",
+        build_info_gauge(build),
+    );
+    invalid_ops
+}
+
+/// The gauges of what is open on this node: connections by listener, and Responder Sessions.
+fn open_gauges(registry: &mut Registry) -> (Family<ListenerLabels, Gauge>, Gauge) {
+    let connections = Family::<ListenerLabels, Gauge>::default();
+    registry.register(
+        "ostrel_connections",
+        "Connections open on a Listener of this node, or on its control port",
+        connections.clone(),
+    );
+    let sessions = Gauge::default();
+    registry.register(
+        "ostrel_sessions",
+        "Responder Sessions open on this node",
+        sessions.clone(),
+    );
+    (connections, sessions)
+}
+
 /// The counters of what the end of an attempt led to: a redelivery and a retry.
 fn led_to_counters(
     registry: &mut Registry,
@@ -297,9 +331,8 @@ impl Metrics {
         let reaper_claims = Family::default();
         let reaper_passes = Family::default();
         let sweeper_passes = Family::default();
-        let registry_invalid_ops = Gauge::default();
-        let connections = Family::<ListenerLabels, Gauge>::default();
-        let sessions = Gauge::default();
+        let registry_invalid_ops = registry_gauges(&mut registry, build);
+        let (connections, sessions) = open_gauges(&mut registry);
 
         registry.register(
             "ostrel_calls",
@@ -341,26 +374,6 @@ impl Metrics {
             "ostrel_sweeper_passes",
             "Passes of the sweepers of this node that the Backend answered",
             sweeper_passes.clone(),
-        );
-        registry.register(
-            "ostrel_registry_invalid_ops",
-            "Ops of the latest revisions that are invalid",
-            registry_invalid_ops.clone(),
-        );
-        registry.register(
-            "ostrel_connections",
-            "Connections open on a Listener of this node, or on its control port",
-            connections.clone(),
-        );
-        registry.register(
-            "ostrel_sessions",
-            "Responder Sessions open on this node",
-            sessions.clone(),
-        );
-        registry.register(
-            "ostrel_build_info",
-            "The version and protocol of this node, always 1",
-            build_info_gauge(build),
         );
         Self {
             registry,
