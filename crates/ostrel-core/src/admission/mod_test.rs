@@ -99,12 +99,22 @@ fn valid_payload() -> Vec<u8> {
 }
 
 pub(super) fn pipeline(fixture: &Fixture) -> AdmissionPipeline<'_> {
+    pipeline_authenticating_by(
+        fixture,
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
+            .with_user_auth(Arc::clone(&fixture.user_auth)),
+    )
+}
+
+pub(super) fn pipeline_authenticating_by<'a>(
+    fixture: &'a Fixture,
+    auth: &CallerAuth,
+) -> AdmissionPipeline<'a> {
     AdmissionPipeline::new(
         &fixture.backend,
         &fixture.latest,
         &fixture.clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
-            .with_user_auth(Arc::clone(&fixture.user_auth)),
+        auth,
         &fixture.cel,
         &config().metadata,
         &housekeeping(),

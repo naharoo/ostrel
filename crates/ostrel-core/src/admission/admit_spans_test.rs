@@ -582,3 +582,64 @@ async fn a_node_that_describes_no_admission_stores_no_attribute_of_the_user() {
 
     assert_eq!(stored_user_attributes(&fixture), None);
 }
+
+#[tokio::test]
+async fn a_call_of_no_tenant_has_no_tenant_attribute_on_its_admission_span_and_one_with_a_tenant_has_it()
+ {
+    for (expression, tenant) in [("''", None), ("'acme'", Some("acme"))] {
+        let fixture = fixture().await;
+        let tenancy = ostrel_config::TenancyConfig {
+            tenant: ostrel_config::CelExpression::new(expression),
+        };
+        let auth = CallerAuth::new(
+            crate::test_support::client_auth(),
+            ostrel_auth::tenancy::TenantExpression::compile(
+                &crate::test_support::cel_compiler(),
+                &tenancy,
+            )
+            .expect("the tenancy compiles"),
+            crate::test_support::authz_defaults(),
+        );
+        let spans = RecordingSpans::default();
+
+        describing_by(
+            &fixture,
+            &auth,
+            &spans,
+            SpanDetail {
+                include_tenant: true,
+                user_attributes: Vec::new(),
+            },
+        )
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+        let seen: Vec<_> = spans.taken()[0]
+            .attributes
+            .iter()
+            .filter_map(|attribute| match attribute {
+                SpanAttribute::Tenant(tenant) => Some(tenant.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            tenant.map(str::to_owned).into_iter().collect::<Vec<_>>(),
+            "{expression}"
+        );
+    }
+}
+
+fn describing_by<'a>(
+    fixture: &'a Fixture,
+    auth: &CallerAuth,
+    spans: &RecordingSpans,
+    detail: SpanDetail,
+) -> AdmissionPipeline<'a> {
+    describing(
+        super::mod_test::pipeline_authenticating_by(fixture, auth),
+        spans,
+        detail,
+    )
+}
