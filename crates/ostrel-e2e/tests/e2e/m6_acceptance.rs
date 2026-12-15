@@ -30,8 +30,8 @@ use crate::otlp_trace::{
 };
 use crate::support::{
     BILLING_PACKAGE, LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with,
-    create_call, failed, issue_call, on_a_manual_clock, options, retry_policy, retrying, until_backing_off,
-    until_the_retry_timers_sleep,
+    create_call, failed, issue_call, on_a_manual_clock, options, retry_policy, retrying,
+    until_backing_off, until_the_retry_timers_sleep,
 };
 use crate::user_support::{user_auth_lines, user_token};
 use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
@@ -889,7 +889,13 @@ async fn credentials_refused_on_every_surface(
     assert_eq!(over_http.status, 401, "{over_http:?}");
 
     let control = cluster
-        .push_with(0, Some("not-a-token"), BILLING_PACKAGE, DESCRIPTOR_SET, false)
+        .push_with(
+            0,
+            Some("not-a-token"),
+            BILLING_PACKAGE,
+            DESCRIPTOR_SET,
+            false,
+        )
         .await?;
     assert_eq!(control.status, 401, "{:?}", control.body);
     Ok(())
@@ -933,7 +939,9 @@ async fn a_backend_error_counted(cluster: &Cluster) -> Result<(), Box<dyn std::e
 }
 
 /// A call to a deprecated op, which no one serves: counted when it is admitted.
-async fn a_deprecated_op_called(client: &ostrel_sdk::Client) -> Result<(), Box<dyn std::error::Error>> {
+async fn a_deprecated_op_called(
+    client: &ostrel_sdk::Client,
+) -> Result<(), Box<dyn std::error::Error>> {
     use prost::Message as _;
     let request = example_contract::pb::CancelOrderRequest {
         order_id: "deprecated".to_owned(),
@@ -990,7 +998,11 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
 
     let mut options = retrying(3, retry_policy());
     options.extra.sections = vec![quotas_section(&rate_quota(
-        "move-rate", MOVE, SLOW_RATE, 2, "exact",
+        "move-rate",
+        MOVE,
+        SLOW_RATE,
+        2,
+        "exact",
     ))];
     options.extra.redis_relay = true;
     options.extra.redis_command_timeout = Some(GRACE);
@@ -1006,22 +1018,28 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
     streams_both_ways(&second).await?;
     a_deprecated_op_called(&first).await?;
     credentials_refused_on_every_surface(&cluster).await?;
-    cluster.until_reapers_passed(ExpiryKind::AttemptLease).await?;
+    cluster
+        .until_reapers_passed(ExpiryKind::AttemptLease)
+        .await?;
     cluster.until_sweeps_passed(SweepKind::Nodes).await?;
 
     // One stream is held by the feeders' only credit and one waits behind it, so that the queue and the calls in
     // flight of the cluster are not empty when the nodes sample. Only the feeder serves the ops of the feed, so
     // no registration a killed responder left behind can take either call.
     let feed = example_contract::FeedClient::new(&first);
-    let _holding = feed.watch(example_contract::pb::CancelOrderRequest {
-        order_id: "forever".to_owned(),
-    }).await?;
+    let _holding = feed
+        .watch(example_contract::pb::CancelOrderRequest {
+            order_id: "forever".to_owned(),
+        })
+        .await?;
     feeder
         .event("the held stream starting", "started forever", GRACE)
         .await?;
-    let _queued = feed.watch(example_contract::pb::CancelOrderRequest {
-        order_id: "forever".to_owned(),
-    }).await?;
+    let _queued = feed
+        .watch(example_contract::pb::CancelOrderRequest {
+            order_id: "forever".to_owned(),
+        })
+        .await?;
     // The queued stream is dispatched after its caller was told it is accepted, so the first sample after the
     // change may not see it: the clock is moved by the sampler's interval until a sample does.
     let scrapes = until("the queue depth sampled", GRACE * 3, || async {
@@ -1060,7 +1078,10 @@ const SAMPLED: [&str; 4] = [
 /// What the cluster holds, by gauge and series (`op=…,group=…`).
 type Counts = BTreeMap<(String, String), f64>;
 
-fn counted(wanted: &[(&str, &[(&str, &str)], f64)]) -> Counts {
+/// A gauge, the labels of a series of it and its value.
+type Wanted<'a> = (&'a str, &'a [(&'a str, &'a str)], f64);
+
+fn counted(wanted: &[Wanted<'_>]) -> Counts {
     wanted
         .iter()
         .map(|(name, labels, value)| {
@@ -1077,7 +1098,10 @@ fn counted(wanted: &[(&str, &[(&str, &str)], f64)]) -> Counts {
 /// The four gauges summed over the scrapes, so that a node that exposes them while another does counts twice.
 fn summed_counts(scrapes: &[String]) -> Counts {
     let mut counts = Counts::new();
-    for sample in scrapes.iter().flat_map(|text| ostrel_e2e::metrics::parse(text)) {
+    for sample in scrapes
+        .iter()
+        .flat_map(|text| ostrel_e2e::metrics::parse(text))
+    {
         if !SAMPLED.contains(&sample.name.as_str()) {
             continue;
         }
@@ -1162,10 +1186,10 @@ async fn until_the_gauges_equal(
             return Ok(scrapes);
         }
     }
-    Err(format!(
-        "after {MOVES_TO_AGREE} moves the gauges read {last:?}, not the known {wanted:?}"
+    Err(
+        format!("after {MOVES_TO_AGREE} moves the gauges read {last:?}, not the known {wanted:?}")
+            .into(),
     )
-    .into())
 }
 
 fn sessions_of(text: &str) -> f64 {
@@ -1177,42 +1201,55 @@ fn sessions_of(text: &str) -> f64 {
 /// the list is read until it agrees with a scrape taken right after it.
 async fn until_every_node_is_alive_in_the_node_list_with_its_counts(
     cluster: &Cluster,
-    live: &[usize],
-    sessions: &[f64; 3],
+    sessions: &BTreeMap<usize, f64>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    until("the node list showing every node alive with its counts", GRACE, || async {
-        let listed = cluster.admin_get(live[0], "/nodes").await.ok()?;
-        let items = listed.body.get("items")?.as_array()?.clone();
-        let scrapes = scraped_of(cluster, live).await.ok()?;
-        for (index, node) in live.iter().enumerate() {
-            let id = ostrel_e2e::node_records::node_id_of(&scrapes[index])?;
-            let item = items.iter().find(|item| item["nodeId"] == id.as_str())?;
-            let connections: f64 = ostrel_e2e::metrics::sum(
-                &ostrel_e2e::metrics::parse(&scrapes[index]),
-                "ostrel_connections",
-                &[],
-            );
-            let alive = item["health"] == "alive";
-            let counted = item["sessions"].as_f64()? == sessions[*node]
-                && item["connections"].as_f64()? == connections;
-            if !(alive && counted) {
-                return None;
+    let live: Vec<usize> = sessions.keys().copied().collect();
+    until(
+        "the node list showing every node alive with its counts",
+        GRACE,
+        || async {
+            let listed = cluster.admin_get(*live.first()?, "/nodes").await.ok()?;
+            let items = listed.body.get("items")?.as_array()?.clone();
+            let scrapes = scraped_of(cluster, &live).await.ok()?;
+            for (text, wanted) in scrapes.iter().zip(sessions.values()) {
+                let id = ostrel_e2e::node_records::node_id_of(text)?;
+                let item = items.iter().find(|item| item["nodeId"] == id.as_str())?;
+                let connections = ostrel_e2e::metrics::sum(
+                    &ostrel_e2e::metrics::parse(text),
+                    "ostrel_connections",
+                    &[],
+                );
+                let counted = same(item["sessions"].as_f64()?, *wanted)
+                    && same(item["connections"].as_f64()?, connections);
+                if item["health"] != "alive" || !counted {
+                    return None;
+                }
             }
-        }
-        Some(())
-    })
+            Some(())
+        },
+    )
     .await?;
     Ok(())
 }
 
+fn same(left: f64, right: f64) -> bool {
+    (left - right).abs() < f64::EPSILON
+}
+
 #[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in the order it happens: its steps share the cluster, the Sessions and the held calls"
+)]
 async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equal_its_counts_through_a_change_a_drain_and_a_crash_of_the_holder_and_each_node_counts_its_sessions()
 -> Test {
     use crate::session::{
-        Answer, billing_registration, frame, grant_credits, heartbeat_acked, next_frame, open, orders_registration,
-        order_result_frame, register, result_frame,
+        Answer, billing_registration, frame, grant_credits, heartbeat_acked, next_frame, open,
+        order_result_frame, orders_registration, register, result_frame,
     };
-    use ostrel_proto::ostrel::gateway::v1::{Deregister, session_client_frame, session_server_frame};
+    use ostrel_proto::ostrel::gateway::v1::{
+        Deregister, session_client_frame, session_server_frame,
+    };
 
     let mut cluster = cluster_with(on_a_manual_clock(3)).await?;
     let callers = [
@@ -1233,11 +1270,17 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
     until_sampled_after_moving_by_the_interval(&cluster, &all).await?;
     let holders = exposing(&scraped_of(&cluster, &all).await?);
     assert_eq!(holders.len(), 1, "exactly one node holds the sampler lease");
-    let holder = holders[0];
+    let [holder] = holders.as_slice() else {
+        return Err("no single holder".into());
+    };
+    let holder = *holder;
 
     // The Sessions of the workload sit on the nodes that are not the holder, which is drained later.
     let others: Vec<usize> = all.iter().copied().filter(|node| *node != holder).collect();
-    let (x, y) = (others[0], others[1]);
+    let [x, y] = others.as_slice() else {
+        return Err("the holder is one of three nodes".into());
+    };
+    let (x, y) = (*x, *y);
     let raw_x = cluster.raw_client(x).await?;
     let raw_y = cluster.raw_client(y).await?;
     let mut creating = open(&raw_x).await?;
@@ -1258,13 +1301,21 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
     // Four calls of `Create`: the two the Session has credits for are claimed and held, two wait. One `Issue`
     // is claimed and held, with two credits left.
     let mut calls = Vec::new();
-    for number in 0..4 {
-        calls.push(accepted(&callers[number % 3], create_call(&format!("known-{number}"), LONGEST_CALL)?).await?);
+    for (number, caller) in callers.iter().cycle().take(4).enumerate() {
+        calls.push(
+            accepted(
+                caller,
+                create_call(&format!("known-{number}"), LONGEST_CALL)?,
+            )
+            .await?,
+        );
     }
-    calls.push(accepted(&callers[2], issue_call("known-invoice", LONGEST_CALL)?).await?);
+    let last_caller = callers.last().ok_or("no caller")?;
+    calls.push(accepted(last_caller, issue_call("known-invoice", LONGEST_CALL)?).await?);
     let mut held = Vec::new();
     for _ in 0..2 {
-        let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut creating).await? else {
+        let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut creating).await?
+        else {
             return Err("the Session was handed no invocation".into());
         };
         held.push(invocation.r#ref.ok_or("an invocation without an attempt")?);
@@ -1280,35 +1331,60 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
     let known = counted(&[
         ("ostrel_calls_in_flight", &[("op", create)], 4.0),
         ("ostrel_calls_in_flight", &[("op", issue)], 1.0),
-        ("ostrel_queue_depth", &[("group", "g1"), ("op", create)], 2.0),
-        ("ostrel_registrations", &[("group", "g1"), ("op", create)], 1.0),
-        ("ostrel_registrations", &[("group", "g2"), ("op", issue)], 1.0),
-        ("ostrel_registrations", &[("group", "probe"), ("op", track)], 1.0),
-        ("ostrel_responder_free_credits", &[("group", "g1"), ("op", create)], 4.0),
-        ("ostrel_responder_free_credits", &[("group", "g2"), ("op", issue)], 4.0),
-        ("ostrel_responder_free_credits", &[("group", "probe"), ("op", track)], 1.0),
+        (
+            "ostrel_queue_depth",
+            &[("group", "g1"), ("op", create)],
+            2.0,
+        ),
+        (
+            "ostrel_registrations",
+            &[("group", "g1"), ("op", create)],
+            1.0,
+        ),
+        (
+            "ostrel_registrations",
+            &[("group", "g2"), ("op", issue)],
+            1.0,
+        ),
+        (
+            "ostrel_registrations",
+            &[("group", "probe"), ("op", track)],
+            1.0,
+        ),
+        (
+            "ostrel_responder_free_credits",
+            &[("group", "g1"), ("op", create)],
+            4.0,
+        ),
+        (
+            "ostrel_responder_free_credits",
+            &[("group", "g2"), ("op", issue)],
+            4.0,
+        ),
+        (
+            "ostrel_responder_free_credits",
+            &[("group", "probe"), ("op", track)],
+            1.0,
+        ),
     ]);
     let scrapes = until_the_gauges_equal(&cluster, &all, &known).await?;
-    let mut sessions = [0.0; 3];
-    sessions[0] += 1.0;
-    sessions[x] += 1.0;
-    sessions[y] += 1.0;
-    for (node, text) in scrapes.iter().enumerate() {
-        assert_eq!(sessions_of(text), sessions[node], "the Sessions of node {node}");
+    let mut sessions: BTreeMap<usize, f64> = all.iter().map(|node| (*node, 0.0)).collect();
+    for node in [0, x, y] {
+        *sessions.entry(node).or_default() += 1.0;
     }
-    for (node, text) in scrapes.iter().enumerate() {
+    for (text, wanted) in scrapes.iter().zip(sessions.values()) {
+        assert!(same(sessions_of(text), *wanted), "the Sessions of a node");
         let internal = ostrel_e2e::metrics::sum(
             &ostrel_e2e::metrics::parse(text),
             "ostrel_connections",
             &[("listener", "internal")],
         );
-        assert_eq!(
-            internal,
-            sessions[node] + 1.0,
-            "the connections of node {node}: one caller and one per Session"
+        assert!(
+            same(internal, wanted + 1.0),
+            "the connections of a node: one caller and one per Session"
         );
     }
-    until_every_node_is_alive_in_the_node_list_with_its_counts(&cluster, &all, &sessions).await?;
+    until_every_node_is_alive_in_the_node_list_with_its_counts(&cluster, &sessions).await?;
 
     // Complete the held calls, end a Session, deregister the other and end the probe.
     for attempt in &held {
@@ -1333,35 +1409,71 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
     drop(raw_y);
     drop(probe);
     drop(probe_raw);
-    let mut sessions = [0.0; 3];
-    sessions[x] = 1.0;
+    let sessions: BTreeMap<usize, f64> = all
+        .iter()
+        .map(|node| (*node, if *node == x { 1.0 } else { 0.0 }))
+        .collect();
     until("the ended Sessions no longer counted", GRACE, || async {
         let scrapes = scraped_of(&cluster, &all).await.ok()?;
-        let counted: Vec<f64> = scrapes.iter().map(|text| sessions_of(text)).collect();
-        (counted == sessions).then_some(())
+        scrapes
+            .iter()
+            .zip(sessions.values())
+            .all(|(text, wanted)| same(sessions_of(text), *wanted))
+            .then_some(())
     })
     .await?;
     let changed = counted(&[
         ("ostrel_calls_in_flight", &[("op", create)], 2.0),
-        ("ostrel_queue_depth", &[("group", "g1"), ("op", create)], 2.0),
-        ("ostrel_registrations", &[("group", "g1"), ("op", create)], 1.0),
-        ("ostrel_responder_free_credits", &[("group", "g1"), ("op", create)], 0.0),
+        (
+            "ostrel_queue_depth",
+            &[("group", "g1"), ("op", create)],
+            2.0,
+        ),
+        (
+            "ostrel_registrations",
+            &[("group", "g1"), ("op", create)],
+            1.0,
+        ),
+        (
+            "ostrel_responder_free_credits",
+            &[("group", "g1"), ("op", create)],
+            0.0,
+        ),
     ]);
     until_the_gauges_equal(&cluster, &all, &changed).await?;
-    until_every_node_is_alive_in_the_node_list_with_its_counts(&cluster, &all, &sessions).await?;
+    until_every_node_is_alive_in_the_node_list_with_its_counts(&cluster, &sessions).await?;
 
     // The holder is drained: it holds no Session, so the counts stay and another node exposes them.
-    cluster.nodes[holder].terminate()?;
+    let draining = cluster
+        .nodes
+        .get_mut(holder)
+        .ok_or("the holder is a node")?;
+    draining.terminate()?;
     let drain_timeout = cluster.timing().drain_timeout;
-    cluster.nodes[holder].exited_within(drain_timeout + GRACE).await?;
-    let (a, b) = (others[0], others[1]);
+    cluster
+        .nodes
+        .get_mut(holder)
+        .ok_or("the holder is a node")?
+        .exited_within(drain_timeout + GRACE)
+        .await?;
     let after_the_drain = until_the_gauges_equal(&cluster, &others, &changed).await?;
-    let second = others[exposing(&after_the_drain)[0]];
-    assert!(second == a || second == b);
+    let exposed = exposing(&after_the_drain);
+    let [exposed] = exposed.as_slice() else {
+        return Err("one node exposes the gauges".into());
+    };
+    let (second, survivor) = match others.as_slice() {
+        [first, other] if exposed == &0 => (*first, *other),
+        [first, other] => (*other, *first),
+        _ => return Err("two nodes remain".into()),
+    };
 
     // The new holder crashes: another node shows nothing while its lease lasts and takes it over after.
-    let survivor = if second == a { b } else { a };
-    cluster.nodes[second].kill().await?;
+    cluster
+        .nodes
+        .get_mut(second)
+        .ok_or("the holder is a node")?
+        .kill()
+        .await?;
     until_sampled_after_moving_by_the_interval(&cluster, &[survivor]).await?;
     let during_the_lease = scraped_of(&cluster, &[survivor]).await?;
     assert_eq!(exposing(&during_the_lease), Vec::<usize>::new());

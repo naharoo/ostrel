@@ -220,9 +220,7 @@ pub(crate) async fn run_the_known_workload(
     let session = cluster.session_serving(Orders::CREATE, GROUP).await?;
     let mut standby = cluster.responder(0, GROUP, 1)?;
     standby.until_ready(GRACE).await?;
-    let killed = cluster
-        .kill_responder(responder, None, &session)
-        .await?;
+    let killed = cluster.kill_responder(responder, None, &session).await?;
     let call = redelivered.call_id().to_string();
     cluster
         .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])

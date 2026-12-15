@@ -583,13 +583,17 @@ async fn a_scrape_that_asks_for_openmetrics_shows_the_trace_id_of_a_sampled_call
         }
         Some(texts)
     };
-    let texts = until("the duration of the call carrying its trace id", GRACE, || async {
-        let texts = scraped().await?;
-        texts
-            .iter()
-            .any(|text| exemplar_of_the_duration(text))
-            .then_some(texts)
-    })
+    let texts = until(
+        "the duration of the call carrying its trace id",
+        GRACE,
+        || async {
+            let texts = scraped().await?;
+            texts
+                .iter()
+                .any(|text| exemplar_of_the_duration(text))
+                .then_some(texts)
+        },
+    )
     .await?;
 
     for text in &texts {
@@ -599,7 +603,10 @@ async fn a_scrape_that_asks_for_openmetrics_shows_the_trace_id_of_a_sampled_call
         .iter()
         .filter(|text| exemplar_of_the_duration(text))
         .count();
-    assert_eq!(with_the_exemplar, 1, "the node that ended the call shows it");
+    assert_eq!(
+        with_the_exemplar, 1,
+        "the node that ended the call shows it"
+    );
     Ok(())
 }
 
