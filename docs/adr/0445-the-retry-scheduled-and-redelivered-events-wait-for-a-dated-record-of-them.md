@@ -1,6 +1,6 @@
 # 0445. The retry_scheduled and redelivered events wait for a dated record of them
 
-- Status: Accepted
+- Status: Accepted. Amended by [0468](0468-the-record-says-whether-the-end-of-an-attempt-led-to-a-redelivery.md)
 - Date: 2026-12-15
 
 ## Context

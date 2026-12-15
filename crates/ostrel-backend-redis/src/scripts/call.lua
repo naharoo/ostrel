@@ -22,7 +22,7 @@ local function attempt_row(number, attempt)
   local stopping = optional(attempt.stopping, function(mark) return {mark.reason, tonumber(mark.since)} end)
   local ended_at = optional(attempt.ended_at, function(at) return {tonumber(at)} end)
   return {number, attempt.group, attempt.reg_id, attempt.session, attempt.node, labels, tonumber(attempt.claimed_at),
-    tonumber(attempt.lease_expires_at), stopping, outcome_row(attempt.outcome), ended_at, attempt.client, attempt.span}
+    tonumber(attempt.lease_expires_at), stopping, outcome_row(attempt.outcome), ended_at, attempt.client, attempt.span, attempt.redelivered and 1 or 0}
 end
 
 -- The row of the branch `name`: its state, current attempt, retries, redeliveries, outcome, attempts, pending outcome

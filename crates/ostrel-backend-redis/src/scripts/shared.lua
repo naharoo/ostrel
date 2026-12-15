@@ -963,6 +963,8 @@ local function end_attempt_and_call(call, attempts, attempt, ended, source, won,
   if upon.kind == 'retry' then
     back_off(call, upon.at, attempt.record.outcome)
   elseif upon.kind == 'redeliver' then
+    attempt.record.redelivered = true
+    save_attempt(call, attempt)
     redeliver(call, attempt.record.group, digits(upon.at), now, upon.span)
   else
     end_call_by(call, attempts, source, now)

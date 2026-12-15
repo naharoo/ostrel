@@ -239,8 +239,17 @@ fn dispatched_attempt(mut row: Fields) -> Result<DispatchedAttempt> {
     Ok(DispatchedAttempt { attempt, span_id })
 }
 
+/// Reads `1` or `0`, naming `what` when it is another number.
+fn flag(row: &mut Fields, what: &'static str) -> Result<bool> {
+    match row.int()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(row.unexpected(what, &Value::Int(other))),
+    }
+}
+
 /// Reads `attempt, group, reg_id, session, node, [label, value, …], claimed_at, lease_expires_at, [stopping],
-/// [outcome], [ended_at], client, span id`.
+/// [outcome], [ended_at], client, span id, redelivered`.
 fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let attempt = row.attempt_number()?;
     let group = row.parse()?;
@@ -261,9 +270,10 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let ended_at = optional_ts(row.nested()?)?;
     let client_id = row.text()?;
     let span_id = row.span_id()?;
+    let redelivered = flag(&mut row, "whether the attempt led to a redelivery")?;
     row.finish()?;
     Ok(AttemptRecord {
-        redelivered: false,
+        redelivered,
         attempt,
         group,
         reg_id,

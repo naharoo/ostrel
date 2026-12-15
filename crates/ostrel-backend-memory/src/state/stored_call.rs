@@ -1068,6 +1068,13 @@ impl StoredCall {
                     now,
                     &mut effects,
                 );
+                if let Some(attempt) = self
+                    .attempts
+                    .iter_mut()
+                    .find(|attempt| attempt.record.attempt == ended.attempt)
+                {
+                    attempt.record.redelivered = true;
+                }
             }
             Next::Final | Next::Stop { .. } | Next::StopAndRetryAt(_) => {
                 if self.has_live_attempt() {

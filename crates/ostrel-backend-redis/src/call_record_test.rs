@@ -79,6 +79,7 @@ fn attempt_row_with(stopping: Value, outcome: Value, ended_at: Value) -> Value {
         ended_at,
         text("client-a"),
         text(ATTEMPT_SPAN),
+        Value::Int(0),
     ])
 }
 
@@ -1100,7 +1101,9 @@ fn a_span_id_that_is_not_one_is_unexpected_on_a_call_and_on_an_attempt() {
         unreachable!("an attempt row is an array");
     };
     attempt.pop();
+    attempt.pop();
     attempt.push(text("zz"));
+    attempt.push(Value::Int(0));
     let error = stored_call(call_reply(
         &record,
         "RUNNING",
@@ -1109,6 +1112,39 @@ fn a_span_id_that_is_not_one_is_unexpected_on_a_call_and_on_an_attempt() {
     ))
     .unwrap_err();
     assert_unexpected(&error, "a span id", found);
+}
+
+fn redelivered_by(flag: Value) -> Result<Option<CallRecord>, BackendError> {
+    let Value::Array(mut attempt) = attempt_row() else {
+        unreachable!("an attempt row is an array");
+    };
+    attempt.pop();
+    attempt.push(flag);
+    stored_call(call_reply(
+        &sample_call().record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), vec![Value::Array(attempt)]),
+    ))
+}
+
+#[test]
+fn reads_whether_the_end_of_an_attempt_led_to_a_redelivery() {
+    for (flag, expected) in [(0, false), (1, true)] {
+        let record = redelivered_by(Value::Int(flag)).unwrap().unwrap();
+
+        assert_eq!(
+            record.branches[0].attempts[0].redelivered, expected,
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn another_number_for_redelivered_is_unexpected() {
+    let error = redelivered_by(Value::Int(2)).unwrap_err();
+
+    assert_unexpected(&error, "whether the attempt led to a redelivery", "int(2)");
 }
 
 #[test]
