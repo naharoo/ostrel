@@ -1901,3 +1901,31 @@ async fn a_cancel_of_a_call_nobody_claimed_describes_the_call_with_the_reason_cu
     assert!(long.starts_with(reason.trim_end_matches(ostrel_core::call_log::CUT_MARK)));
     assert!(reason.ends_with(ostrel_core::call_log::CUT_MARK));
 }
+
+#[tokio::test]
+async fn a_record_that_cannot_be_read_after_the_answer_describes_nothing_and_the_failed_read_is_counted()
+ {
+    let world = world().await;
+    let attempt = running(&world).await;
+    let hold = world.faulty.faults().hold_record_reads();
+    let completion = world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    reached(&hold, 1).await;
+    world.faulty.faults().make_unavailable(1);
+
+    hold.release();
+    let described = world.described().await;
+
+    assert!(matches!(
+        completion,
+        Completion::Accepted { is_final: true, .. }
+    ));
+    assert_eq!(described, Vec::new());
+    assert_eq!(
+        world.total("ostrel_backend_errors_total", &[("method", "call")]),
+        Some(1.0)
+    );
+}
