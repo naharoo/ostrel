@@ -962,6 +962,7 @@ async fn a_broadcast_answered(
     cluster: &Cluster,
     client: &ostrel_sdk::Client,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use futures_core::Stream as _;
     let announcers = cluster.notices_responder(1, "announcers", 2)?;
     announcers.until_ready(GRACE).await?;
     let mut branches = example_contract::NoticesClient::new(client)
@@ -970,7 +971,6 @@ async fn a_broadcast_answered(
         .branches()
         .await
         .map_err(|failure| format!("{failure:?}"))?;
-    use futures_core::Stream as _;
     let mut answered = 0;
     while let Some(branch) = bounded(
         "a branch of the Broadcast",

@@ -763,13 +763,12 @@ pub async fn f406_a_claim_uses_the_credits_of_its_registration_and_a_renewal_set
     let fixture = ConformanceFixture::new(factory).await?;
     let backend = fixture.backend();
     let create = create();
-    let calls: Vec<_> = (0..6)
-        .map(|_| new_call(&create, conformance_start()))
-        .collect();
-    for call in &calls {
-        queue(backend, call).await?;
+    let first_call = new_call(&create, conformance_start());
+    queue(backend, &first_call).await?;
+    for _ in 0..5 {
+        queue(backend, &new_call(&create, conformance_start())).await?;
     }
-    let responder = register_responder(backend, "responder-session", &calls[0]).await?;
+    let responder = register_responder(backend, "responder-session", &first_call).await?;
     let free = || async { Ok::<_, ConformanceError>(counts(backend).await?.free_credits) };
     let credits = |free: u64| per_group(&[(&create, GROUP, free)]);
     let advertised_to_dispatch = || async {

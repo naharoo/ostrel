@@ -5221,6 +5221,14 @@ async fn every_refusal_of_a_user_token_is_unauthenticated_and_writes_nothing() {
     }
 }
 
+/// One refusal of a user token: what the token is, what changes the node, and the reason it is counted under.
+type CountedUserTokenCase = (
+    &'static str,
+    String,
+    Box<dyn Fn(&mut Fixture)>,
+    AuthFailureReason,
+);
+
 fn auth_failures_counted(metrics: &Metrics) -> Vec<(AuthSurface, AuthFailureReason, u64)> {
     let failures = metrics.auth_failures();
     let mut counted = Vec::new();
@@ -5241,7 +5249,7 @@ async fn a_user_token_the_admission_refuses_is_counted_once_under_the_surface_of
     let an_hour_ago = Ts::try_from(LOCAL_START_MICROS - 3_600_000_000).unwrap();
     let genuine = access_token("billing-app", system_time(start()));
     let forged = format!("{}.{}", genuine.rsplit_once('.').unwrap().0, "A".repeat(86));
-    let cases: Vec<(&str, String, Box<dyn Fn(&mut Fixture)>, AuthFailureReason)> = vec![
+    let cases: Vec<CountedUserTokenCase> = vec![
         (
             "an expired token",
             access_token("billing-app", system_time(an_hour_ago)),
