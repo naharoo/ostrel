@@ -3,8 +3,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ostrel_config::{
-    ClientAuthConfig, ClientEntry, ClientSecretHash as ConfiguredHash, OPERATOR_BY_PREFIX, ParseError,
-    SecretResolutionError, SecretSource, parse_client_registry,
+    ClientAuthConfig, ClientEntry, ClientSecretHash as ConfiguredHash, OPERATOR_BY_PREFIX,
+    ParseError, SecretResolutionError, SecretSource, parse_client_registry,
 };
 
 use super::registry_files::RegistryFilesError;

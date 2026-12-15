@@ -95,10 +95,7 @@ fn a_string_with_del_a_c1_control_or_a_unicode_line_separator_is_quoted_with_esc
         document(&json!({"k": "a\u{7f}b\u{9b}c\u{85}d\u{2028}e\u{2029}f\u{1b}"})),
         "k: \"a\\u007fb\\u009bc\\u0085d\\u2028e\\u2029f\\u001b\"\n"
     );
-    assert_eq!(
-        document(&json!({"k\u{7f}": 1})),
-        "\"k\\u007f\": 1\n"
-    );
+    assert_eq!(document(&json!({"k\u{7f}": 1})), "\"k\\u007f\": 1\n");
 }
 
 #[test]

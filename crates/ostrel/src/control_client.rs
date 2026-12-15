@@ -78,7 +78,10 @@ pub enum ClientError {
     Redirected { status: u16, host: String },
     #[error("the control plane at `{url}` cannot be reached")]
     Unreachable { url: String },
-    #[error("the control plane answered {status} without JSON: {}", terminal::bounded(body))]
+    #[error(
+        "the control plane answered {status} without JSON: {}",
+        terminal::bounded(body)
+    )]
     NotJson { status: u16, body: String },
 }
 

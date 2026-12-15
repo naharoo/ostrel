@@ -126,7 +126,10 @@ fn a_text_cell_never_carries_a_control_character_or_a_line_break() {
 
     assert_eq!(
         rows(&columns, &items),
-        format!("TENANT{}  N\n{HOSTILE_SHOWN}  1\n", " ".repeat(HOSTILE_SHOWN.len() - 6))
+        format!(
+            "TENANT{}  N\n{HOSTILE_SHOWN}  1\n",
+            " ".repeat(HOSTILE_SHOWN.len() - 6)
+        )
     );
 }
 
@@ -156,7 +159,10 @@ fn a_nested_value_shown_as_json_escapes_del_and_c1() {
 fn a_detail_escapes_the_names_and_the_values() {
     let value = json!({HOSTILE: HOSTILE});
 
-    assert_eq!(detail(&value), format!("{HOSTILE_SHOWN}  {HOSTILE_SHOWN}\n"));
+    assert_eq!(
+        detail(&value),
+        format!("{HOSTILE_SHOWN}  {HOSTILE_SHOWN}\n")
+    );
 }
 
 #[test]

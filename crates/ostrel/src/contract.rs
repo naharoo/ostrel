@@ -22,8 +22,8 @@ use prost_types::FileDescriptorSet;
 use serde_json::{Value, json};
 
 use crate::config_check::{self, ConfigProblems, Secrets};
-use crate::terminal;
 use crate::control_client::{ClientError, ControlClient, Method, server_from};
+use crate::terminal;
 use crate::token::{SERVER_VAR, TOKEN_VAR};
 
 /// Which of the two contract endpoints a run addresses.
@@ -97,9 +97,7 @@ impl From<ClientError> for ContractRefused {
             unreached @ (ClientError::BadServer { .. }
             | ClientError::Insecure { .. }
             | ClientError::Redirected { .. }
-            | ClientError::Unreachable { .. }) => {
-                Self::Client(unreached)
-            }
+            | ClientError::Unreachable { .. }) => Self::Client(unreached),
         }
     }
 }

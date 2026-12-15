@@ -1081,7 +1081,8 @@ async fn what_the_issuer_says_in_a_refusal_never_carries_a_control_character() {
 }
 
 #[tokio::test]
-async fn a_token_endpoint_that_is_plain_http_to_another_machine_is_refused_before_the_device_is_asked() {
+async fn a_token_endpoint_that_is_plain_http_to_another_machine_is_refused_before_the_device_is_asked()
+ {
     let issuer = ScriptedControl::start_with(|url| {
         vec![Answer::json(
             200,
@@ -1126,11 +1127,8 @@ async fn a_control_plane_that_is_plain_http_to_another_machine_is_refused_before
 #[tokio::test]
 async fn an_issuer_that_redirects_is_an_error_naming_the_host_and_nothing_is_sent_there() {
     let elsewhere = ScriptedControl::start(vec![Answer::json(200, "{}")]).await;
-    let issuer = ScriptedControl::start(vec![Answer::redirect(
-        302,
-        &format!("{}/x", elsewhere.url),
-    )])
-    .await;
+    let issuer =
+        ScriptedControl::start(vec![Answer::redirect(302, &format!("{}/x", elsewhere.url))]).await;
     let control = control_naming(&issuer.url).await;
     let home = tempfile::tempdir().unwrap();
 

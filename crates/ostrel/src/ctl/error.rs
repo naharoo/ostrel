@@ -41,7 +41,10 @@ pub(crate) enum CtlError {
     NoProgress,
     #[error("the control plane answered {status}: {}", terminal::safe(body))]
     Unexpected { status: u16, body: String },
-    #[error("the control plane answered {status} without `items`: {}", terminal::safe(body))]
+    #[error(
+        "the control plane answered {status} without `items`: {}",
+        terminal::safe(body)
+    )]
     NoItems { status: u16, body: String },
 }
 

@@ -78,7 +78,10 @@ pub(crate) enum LoginError {
         terminal::safe(url)
     )]
     TooLarge { url: String },
-    #[error("the issuer at `{}` answered {status} without JSON", terminal::safe(url))]
+    #[error(
+        "the issuer at `{}` answered {status} without JSON",
+        terminal::safe(url)
+    )]
     NotJson { url: String, status: u16 },
     #[error(
         "the issuer `{}` offers no device authorization grant: use `OSTREL_TOKEN` (a login through a browser on this machine is not supported)",

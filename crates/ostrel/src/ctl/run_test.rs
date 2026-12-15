@@ -1415,7 +1415,13 @@ tokenSource  environment
 #[tokio::test]
 async fn a_server_on_plain_http_to_another_machine_is_refused_before_any_request() {
     let ran = ctl(
-        &["--server", "http://ostrel.prod:7790", "ctl", "nodes", "list"],
+        &[
+            "--server",
+            "http://ostrel.prod:7790",
+            "ctl",
+            "nodes",
+            "list",
+        ],
         &environment(None),
     )
     .await;

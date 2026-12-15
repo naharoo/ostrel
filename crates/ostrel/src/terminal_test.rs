@@ -24,14 +24,20 @@ fn a_bounded_text_is_cut_after_the_limit_and_says_so() {
     let shown = bounded(&long);
     assert_eq!(
         shown,
-        format!("{}… (cut after {BODY_LIMIT} characters)", "a".repeat(BODY_LIMIT))
+        format!(
+            "{}… (cut after {BODY_LIMIT} characters)",
+            "a".repeat(BODY_LIMIT)
+        )
     );
     assert_eq!(bounded(&"a".repeat(BODY_LIMIT)), "a".repeat(BODY_LIMIT));
 }
 
 #[test]
 fn a_bounded_text_is_escaped_too() {
-    assert_eq!(bounded("<html>\u{1b}[2J\u{9b}</html>"), "<html>\\x1b[2J\\x9b</html>");
+    assert_eq!(
+        bounded("<html>\u{1b}[2J\u{9b}</html>"),
+        "<html>\\x1b[2J\\x9b</html>"
+    );
 }
 
 #[test]
