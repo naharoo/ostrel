@@ -13,7 +13,7 @@ use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::metrics::BuildInfo;
 use ostrel_core::spans::{EndedSpans, FinishedSpan, PendingEnds, SpanDetail, SpanKind, SpanSink};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, GroupName, RegId};
-use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch};
 use prost::Message;
@@ -1711,4 +1711,193 @@ async fn a_cancel_racing_a_result_describes_one_call_span_whichever_lands_first(
             "cancels_first: {cancels_first}"
         );
     }
+}
+
+fn of_kind(spans: &[FinishedSpan], kind: SpanKind) -> Vec<&FinishedSpan> {
+    spans.iter().filter(|span| span.kind == kind).collect()
+}
+
+fn outcome_of(span: &FinishedSpan) -> Option<OutcomeCode> {
+    span.attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            ostrel_core::spans::SpanAttribute::Outcome(code) => Some(*code),
+            _ => None,
+        })
+}
+
+#[tokio::test]
+async fn a_deadline_that_ends_a_call_nobody_claimed_describes_the_call_with_the_deadline_event() {
+    let world = world().await;
+    let call_id = admitted(&world).await;
+    world.advance(CALL_TIMEOUT + Duration::from_secs(1));
+
+    world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::Deadline,
+            target: ResolveTarget::Call(call_id),
+            next: Next::Final,
+        })
+        .await
+        .expect("the resolution is answered");
+
+    let described = world.described().await;
+    assert_eq!(described.len(), 1, "{described:?}");
+    assert_eq!(described[0].kind, SpanKind::Internal);
+    assert_eq!(
+        outcome_of(&described[0]),
+        Some(OutcomeCode::DeadlineExceeded)
+    );
+    assert_eq!(
+        described[0]
+            .events
+            .iter()
+            .map(|event| event.kind.clone())
+            .collect::<Vec<_>>(),
+        vec![ostrel_core::spans::SpanEventKind::DeadlineReached]
+    );
+}
+
+#[tokio::test]
+async fn a_lost_lease_that_redelivers_describes_the_attempt_that_ended_and_not_the_call() {
+    let world = world().await;
+    let attempt = running(&world).await;
+    world.advance(Duration::from_secs(31));
+
+    world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::AttemptLost,
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::Redeliver {
+                span_id: span_of(0x31),
+                queue_expires_at: later(world.backend_time(), Duration::from_secs(5)),
+            },
+        })
+        .await
+        .expect("the resolution is answered");
+
+    let described = world.described().await;
+    assert_eq!(described.len(), 1, "{described:?}");
+    assert_eq!(described[0].kind, SpanKind::Producer);
+    assert_eq!(outcome_of(&described[0]), Some(OutcomeCode::ResponderLost));
+}
+
+#[tokio::test]
+async fn a_stop_grace_that_expired_describes_the_stopping_attempt_and_the_call_it_ended() {
+    let world = world().await;
+    let registration = registration(&world);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let mut call = new_call(world.backend_time());
+    call.record.stop_grace_ms = 5_000;
+    let call_id = call.call_id;
+    world
+        .metered
+        .admit(call)
+        .await
+        .expect("the call is admitted");
+    dispatched_to(&world, &call_id, &group(), AttemptNumber::FIRST, 0x11).await;
+    let attempt = claimed_next(&world, &registration, "claim-1").await;
+    world
+        .metered
+        .cancel(CallSelector::CallId(call_id), cancel_request())
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(
+        world.described().await,
+        Vec::new(),
+        "the attempt only stops"
+    );
+    world.advance(Duration::from_secs(6));
+
+    world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::StopGraceExpired,
+            target: ResolveTarget::Attempt(attempt),
+            next: Next::Final,
+        })
+        .await
+        .expect("the resolution is answered");
+
+    let described = world.described().await;
+    assert_eq!(
+        (
+            of_kind(&described, SpanKind::Producer).len(),
+            of_kind(&described, SpanKind::Internal).len()
+        ),
+        (1, 1),
+        "{described:?}"
+    );
+    assert_eq!(described[0].span_id, span_of(0x11));
+}
+
+#[tokio::test]
+async fn an_invocation_nobody_claimed_describes_the_call_and_no_attempt() {
+    let world = world().await;
+    let call_id = admitted(&world).await;
+    world.advance(Duration::from_secs(31));
+
+    let transition = world
+        .metered
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: Outcome {
+                    code: OutcomeCode::NoResponders.into(),
+                    ..Outcome::default()
+                },
+            },
+            target: ResolveTarget::Unclaimed {
+                call_id,
+                attempt: AttemptNumber::FIRST,
+            },
+            next: Next::Final,
+        })
+        .await
+        .expect("the resolution is answered");
+
+    let described = world.described().await;
+    assert_eq!(described.len(), 1, "{described:?} after {transition:?}");
+    assert_eq!(described[0].kind, SpanKind::Internal);
+    assert_eq!(outcome_of(&described[0]), Some(OutcomeCode::NoResponders));
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_call_nobody_claimed_describes_the_call_with_the_reason_cut_to_its_bound() {
+    let world = world().await;
+    let call_id = admitted(&world).await;
+    let long = "r".repeat(ostrel_backend::types::CancelReason::MAX_CHARACTERS);
+
+    world
+        .metered
+        .cancel(
+            CallSelector::CallId(call_id),
+            CancelRequest {
+                reason: long.clone(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await
+        .expect("the cancel is answered");
+
+    let described = world.described().await;
+    assert_eq!(described.len(), 1, "{described:?}");
+    let [event] = described[0].events.as_slice() else {
+        panic!("{:?}", described[0].events);
+    };
+    let ostrel_core::spans::SpanEventKind::CancelRequested { reason } = &event.kind else {
+        panic!("{event:?}");
+    };
+    assert_eq!(
+        reason.chars().count(),
+        ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS + 1,
+        "cut to the length a log line shows, with its mark"
+    );
+    assert!(long.starts_with(reason.trim_end_matches(ostrel_core::call_log::CUT_MARK)));
+    assert!(reason.ends_with(ostrel_core::call_log::CUT_MARK));
 }
