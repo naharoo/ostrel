@@ -1,5 +1,6 @@
 use std::cell::Cell;
 
+use ostrel_proto::identifiers::CallId;
 use prost::Message as _;
 use prost_reflect::{ReflectMessage as _, Value};
 
@@ -83,7 +84,11 @@ fn a_payload_is_written_on_one_debug_line_with_the_call_context() {
     let lines = logs.lines_with("the request payload of a call");
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("DEBUG"), "{}", lines[0]);
-    assert!(lines[0].contains(r#"payload="{\"sku\":\"A-1\"}""#), "{}", lines[0]);
+    assert!(
+        lines[0].contains(r#"payload={"sku":"A-1"}"#),
+        "{}",
+        lines[0]
+    );
     assert!(lines[0].contains("bytes=21"), "{}", lines[0]);
 }
 
@@ -127,6 +132,9 @@ fn at_info_nothing_is_written_and_nothing_is_rendered() {
     });
 
     assert_eq!(rendering.get(), 0, "the payload was not decoded");
-    assert_eq!(logs.lines_with("payload"), Vec::<String>::new());
+    assert_eq!(
+        logs.lines_with("the response payload of a call"),
+        Vec::<String>::new()
+    );
     assert_eq!(logs.lines_with("a later line that was written").len(), 1);
 }

@@ -1,0 +1,117 @@
+use super::mod_test::{Fixture, pipeline};
+use super::*;
+use crate::test_support::logging;
+
+const PAYLOAD_CONTRACT: &str = r#"
+message Reservation { string reservation_id = 1; string sku = 2; }
+message Stamped { string sku = 1; }
+service Keyed {
+  rpc Quiet(Reservation) returns (Stamped);
+  rpc Loud(Reservation) returns (Stamped) { option (ostrel.op) = { log_payloads: true }; }
+}
+"#;
+
+const CALLERS_TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+const REQUEST_LINE: &str = "the request payload of a call";
+
+async fn fixture_of(op: &str) -> Fixture {
+    let mut fixture = super::mod_test::keyed_fixture_of(
+        PAYLOAD_CONTRACT,
+        op,
+        prost::Message::encode_to_vec(&super::mod_test::reservation_message("r-1")),
+    )
+    .await;
+    fixture.request.trace = TraceContext {
+        traceparent: CALLERS_TRACEPARENT.to_owned(),
+        ..TraceContext::default()
+    };
+    fixture
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_op_that_logs_payloads_writes_its_request_as_json_in_the_context_of_its_call() {
+    let (logs, _guard) = logging();
+    let fixture = fixture_of("Loud").await;
+
+    let admitted = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let call_span = fixture
+        .backend
+        .call(&admitted.call_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .span_id;
+    let lines = logs.lines_with(REQUEST_LINE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    for expected in [
+        "DEBUG".to_owned(),
+        format!("call_id={}", admitted.call_id),
+        "op=acme.orders.v1.Keyed/Loud".to_owned(),
+        "client_id=orders-app".to_owned(),
+        "trace_id=4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
+        format!("span_id={call_span}"),
+        r#"payload={"reservationId":"r-1","sku":"A-1"}"#.to_owned(),
+    ] {
+        assert!(line.contains(&expected), "{expected} is not in {line}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_op_without_the_flag_writes_no_payload_line() {
+    let (logs, _guard) = logging();
+    let fixture = fixture_of("Quiet").await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(logs.lines_with(REQUEST_LINE), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_call_the_admission_refused_has_no_payload_line() {
+    let (logs, _guard) = logging();
+    let mut fixture = fixture_of("Loud").await;
+    fixture.request.payload = Some(vec![0xff, 0xff, 0xff]);
+
+    let refused = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+    assert!(refused.is_err());
+    assert_eq!(logs.lines_with(REQUEST_LINE), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn no_token_and_no_metadata_value_is_in_any_line_of_a_call_that_logs_payloads() {
+    let (logs, _guard) = logging();
+    let mut fixture = fixture_of("Loud").await;
+    fixture
+        .request
+        .metadata
+        .insert("x-planted".to_owned(), "PLANTED-METADATA-VALUE".to_owned());
+    let token = fixture
+        .request
+        .client_token
+        .clone()
+        .expect("a client token");
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let everything = logs.lines_with("");
+    assert!(
+        everything.iter().any(|line| line.contains(REQUEST_LINE)),
+        "the payload line was written: {everything:?}"
+    );
+    for line in &everything {
+        assert!(!line.contains(&token), "{line}");
+        assert!(!line.contains("PLANTED-METADATA-VALUE"), "{line}");
+    }
+}

@@ -1746,7 +1746,7 @@ async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
     keyed_fixture_of(KEYED_CONTRACT, name, payload).await
 }
 
-async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixture {
+pub(super) async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixture {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(contract, 1));
     let latest = synced_revisions(&backend).await;
@@ -1779,7 +1779,7 @@ async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixtu
     }
 }
 
-fn reservation_message(id: &str) -> DynamicMessage {
+pub(super) fn reservation_message(id: &str) -> DynamicMessage {
     let mut request = keyed_message("Reservation");
     request.set_field_by_name("reservation_id", Value::String(id.to_owned()));
     request.set_field_by_name("sku", Value::String("A-1".to_owned()));

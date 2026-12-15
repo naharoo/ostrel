@@ -1102,3 +1102,7 @@ mod mod_test;
 #[cfg(test)]
 #[path = "admit_spans_test.rs"]
 mod admit_spans_test;
+
+#[cfg(test)]
+#[path = "request_payload_log_test.rs"]
+mod request_payload_log_test;
