@@ -958,6 +958,34 @@ async fn a_result_the_node_did_not_record_is_logged_in_the_context_of_its_attemp
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_result_the_node_did_not_record_is_logged_in_the_trace_and_span_of_the_invocation_sent_for_its_attempt()
+ {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    node.will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = registered_session(&node).await;
+    session.send(grant(1)).await;
+    session.next_frame().await;
+
+    session
+        .send(session_frame_of_result(&attempt, b"the response".to_vec()))
+        .await;
+    session.next_frame().await;
+
+    let line = logs
+        .line_with("a result a responder reported was not recorded")
+        .expect("the refusal is logged");
+    for field in [
+        "trace_id=0af7651916cd43dd8448eb211c80319c",
+        "span_id=0000000000000001",
+    ] {
+        assert!(line.contains(field), "{field} is not in {line}");
+    }
+}
+
 fn stop_notice(attempt: &AttemptRef, reason: &str) -> ostrel_core::stop_notices::StopNotice {
     ostrel_core::stop_notices::StopNotice {
         attempt: attempt.clone(),
