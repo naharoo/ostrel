@@ -44,6 +44,13 @@ async fn until(reached: impl Fn() -> bool) {
     panic!("the condition was never reached");
 }
 
+/// Waits for the kinds to end after the stop, which they do at once or never.
+async fn ended(running: impl std::future::Future<Output = ()>) {
+    tokio::time::timeout(Duration::from_secs(10), running)
+        .await
+        .expect("the kinds ended once they were stopped");
+}
+
 #[tokio::test(start_paused = true)]
 async fn every_kind_runs_on_a_task_of_its_own() {
     let switch = Switch::new();
@@ -71,7 +78,7 @@ async fn every_kind_runs_on_a_task_of_its_own() {
         () = until(|| seen.lock().unwrap().len() == 3) => {}
     }
     switch.flip();
-    running.await;
+    ended(running).await;
 
     let mut ids = seen.lock().unwrap().clone();
     ids.sort();
@@ -109,7 +116,7 @@ async fn a_kind_that_panics_is_started_again_and_no_other_kind_is_touched() {
         () = until(|| panicking.load(Ordering::SeqCst) == 2) => {}
     }
     switch.flip();
-    running.await;
+    ended(running).await;
 
     assert_eq!(
         (
@@ -156,7 +163,7 @@ async fn a_kind_that_keeps_panicking_is_given_up_and_the_node_is_not_ready_while
         () = tokio::task::yield_now() => {}
     }
     switch.flip();
-    running.await;
+    ended(running).await;
 
     assert_eq!(
         doomed.load(Ordering::SeqCst),
@@ -203,7 +210,7 @@ async fn restarts_older_than_the_window_do_not_count_against_a_kind() {
         () = started_again.notified() => {}
     }
     switch.flip();
-    running.await;
+    ended(running).await;
 
     assert_eq!(starts.load(Ordering::SeqCst), RESTARTS_WITHIN_WINDOW + 2);
     assert_eq!(readiness.failing(), Vec::new());
@@ -236,7 +243,7 @@ async fn a_kind_that_panics_once_the_node_is_stopping_is_not_started_again() {
 
     switch.flip();
     release.notify_one();
-    running.await;
+    ended(running).await;
 
     assert_eq!(starts.load(Ordering::SeqCst), 1);
     assert_eq!(
