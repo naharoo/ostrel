@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ostrel_backend::conformance::{FaultyBackend, PassOf};
 use ostrel_backend::types::{ExpiryKind, NodeInfo, SweepKind};
-use ostrel_backend::{Backend, Clock, ManualClock};
+use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{BackendKind, ClusterConfig, ConfigDuration, SecretSource};
 use ostrel_core::cluster_sampler::ClusterSampler;
@@ -177,7 +177,7 @@ impl World {
 
     /// Runs the node's housekeeping and `scenario` together until `scenario` ends, the loops being driven on
     /// the thread of the test and every task they start on the workers of the runtime.
-    async fn running<T>(&self, scenario: impl std::future::Future<Output = T>) -> T {
+    async fn running<T>(&self, scenario: impl Future<Output = T>) -> T {
         let sampler =
             ClusterSampler::new(self.metered, self.synced.local(), self.id, &self.metrics);
         let loops = housekeeping_loops(Loops {

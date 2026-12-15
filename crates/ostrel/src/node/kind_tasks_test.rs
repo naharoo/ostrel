@@ -45,7 +45,7 @@ async fn until(reached: impl Fn() -> bool) {
 }
 
 /// Waits for the kinds to end after the stop, which they do at once or never.
-async fn ended(running: impl std::future::Future<Output = ()>) {
+async fn ended(running: impl Future<Output = ()>) {
     tokio::time::timeout(Duration::from_secs(10), running)
         .await
         .expect("the kinds ended once they were stopped");
@@ -195,9 +195,10 @@ async fn restarts_older_than_the_window_do_not_count_against_a_kind() {
                 started_again.notify_one();
             }
             async move {
-                if start <= RESTARTS_WITHIN_WINDOW {
-                    panic!("the first starts fail at once");
-                }
+                assert!(
+                    start > RESTARTS_WITHIN_WINDOW,
+                    "the first starts fail at once"
+                );
                 if start == RESTARTS_WITHIN_WINDOW + 1 {
                     tokio::time::sleep(RESTART_WINDOW + Duration::from_secs(1)).await;
                     panic!("the sixth start fails a window later");

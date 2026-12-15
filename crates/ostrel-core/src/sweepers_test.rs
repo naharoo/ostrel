@@ -414,9 +414,12 @@ fn swept_kinds(backend: &FakeBackend) -> Vec<SweepKind> {
     backend
         .take_calls()
         .iter()
-        .filter_map(|call| match call {
-            FakeCall::Sweep { kind, .. } => Some(*kind),
-            _ => None,
+        .filter_map(|call| {
+            if let FakeCall::Sweep { kind, .. } = call {
+                Some(*kind)
+            } else {
+                None
+            }
         })
         .collect()
 }
