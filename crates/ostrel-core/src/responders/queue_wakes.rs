@@ -245,9 +245,13 @@ impl QueueWakes {
                 finished.await;
             }
         };
-        match tokio::time::timeout(QueueWatch::OPEN_BOUND, opening).await {
-            Ok(result) => result,
-            Err(_elapsed) => Err("the Backend did not subscribe it in time".to_owned()),
+        let bound: Sleep<'_> = match instant_after(self.clock.now(), QueueWatch::OPEN_BOUND) {
+            Some(at) => self.clock.sleep_until(at),
+            None => Box::pin(std::future::pending()),
+        };
+        tokio::select! {
+            result = opening => result,
+            () = bound => Err("the Backend did not subscribe it in time".to_owned()),
         }
     }
 

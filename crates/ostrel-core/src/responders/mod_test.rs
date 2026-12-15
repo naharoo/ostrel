@@ -4681,13 +4681,23 @@ mod queue_wakes {
     #[tokio::test(start_paused = true)]
     async fn a_registration_is_accepted_while_the_backend_holds_its_subscription_and_waits_for_its_poll()
      {
-        let fixture = notifying_fixture().await;
+        let local = local_clock();
+        let fixture = fixture_reading(backend_clock(), Arc::<ManualClock>::clone(&local)).await;
+        fixture.backend.notifying();
         let _bounded = Watchdog::watch("a registration that waits for its subscription");
         let gate = fixture.backend.hold_next_subscribe();
         let mut held = SessionRegistrations::default();
 
-        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
-        let entered = tokio::time::timeout(REGISTER_BOUND, gate.entered()).await;
+        let ((), entered) = tokio::join!(
+            register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]),
+            async {
+                let entered = tokio::time::timeout(REGISTER_BOUND, gate.entered()).await;
+                local
+                    .advance(crate::responders::queue_watch::QueueWatch::OPEN_BOUND)
+                    .expect("test time stays in range");
+                entered
+            }
+        );
 
         assert!(entered.is_ok(), "the registration tried to subscribe");
         assert!(held.holds(&reg(FIRST)));
@@ -4800,10 +4810,22 @@ mod queue_wakes {
 
     #[tokio::test(start_paused = true)]
     async fn a_registration_whose_subscription_timed_out_is_subscribed_again_by_the_next_reopen() {
-        let fixture = notifying_fixture().await;
+        let local = local_clock();
+        let fixture = fixture_reading(backend_clock(), Arc::<ManualClock>::clone(&local)).await;
+        fixture.backend.notifying();
         let gate = fixture.backend.hold_next_subscribe();
         let mut held = SessionRegistrations::default();
-        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        tokio::join!(
+            register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]),
+            async {
+                tokio::time::timeout(REGISTER_BOUND, gate.entered())
+                    .await
+                    .expect("the registration tried to subscribe");
+                local
+                    .advance(crate::responders::queue_watch::QueueWatch::OPEN_BOUND)
+                    .expect("test time stays in range");
+            }
+        );
         held.grant_more(&reg(FIRST), 1)
             .expect("the Session holds it");
         drop(gate);
