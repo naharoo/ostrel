@@ -1,6 +1,6 @@
 # 0406. An operator's cancel names the control subject with a prefix a Client id may not have
 
-- Status: Accepted
+- Status: Accepted. Amended by [0422](0422-the-operator-prefix-is-refused-wherever-a-registered-client-is-built.md)
 - Date: 2026-12-15
 
 ## Context
