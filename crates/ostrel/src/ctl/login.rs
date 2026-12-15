@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::error::CtlError;
 use crate::credentials::{Credential, CredentialError, CredentialStore, RefreshToken};
 use crate::io::Io;
+use crate::terminal;
 use crate::token::{EnvironmentToken, Token};
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -59,18 +60,20 @@ impl std::fmt::Debug for DeviceCode {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LoginError {
     #[error(
-        "the endpoint `{url}` is not https and not on this machine: refusing to log in over a connection others can read"
+        "the endpoint `{}` is not https and not on this machine: refusing to log in over a connection others can read",
+        terminal::safe(url)
     )]
     Insecure { url: String },
-    #[error("the issuer at `{url}` cannot be reached")]
+    #[error("the issuer at `{}` cannot be reached", terminal::safe(url))]
     Unreachable { url: String },
-    #[error("the issuer at `{url}` answered {status} without JSON")]
+    #[error("the issuer at `{}` answered {status} without JSON", terminal::safe(url))]
     NotJson { url: String, status: u16 },
     #[error(
-        "the issuer `{issuer}` offers no device authorization grant: use `OSTREL_TOKEN` (a login through a browser on this machine is not supported)"
+        "the issuer `{}` offers no device authorization grant: use `OSTREL_TOKEN` (a login through a browser on this machine is not supported)",
+        terminal::safe(issuer)
     )]
     NoDeviceGrant { issuer: String },
-    #[error("the issuer `{issuer}` names no token endpoint")]
+    #[error("the issuer `{}` names no token endpoint", terminal::safe(issuer))]
     NoTokenEndpoint { issuer: String },
     #[error("the issuer's {answer} answer has no `{field}`")]
     Missing {
@@ -86,16 +89,20 @@ pub(crate) enum LoginError {
     Denied,
     #[error("the device code expired before the login was approved: run `ostrel ctl login` again")]
     Expired,
-    #[error("the issuer refused the login: {error}")]
+    #[error("the issuer refused the login: {}", terminal::safe(error))]
     Refused { error: String },
-    #[error("the login to `{server}` could not be refreshed ({error}): run `ostrel ctl login`")]
+    #[error(
+        "the login to `{server}` could not be refreshed ({}): run `ostrel ctl login`",
+        terminal::safe(error)
+    )]
     RefreshFailed { server: String, error: String },
 }
 
 fn reason(error: &str, description: Option<&str>) -> String {
+    let error = terminal::safe(error);
     description.map_or_else(
-        || error.to_owned(),
-        |description| format!("{error} ({description})"),
+        || error.clone(),
+        |description| format!("{error} ({})", terminal::safe(description)),
     )
 }
 
@@ -362,10 +369,11 @@ pub(crate) async fn login(
 fn announce(io: &mut Io<'_>, device: &DeviceAuthorization) {
     let mut lines = format!(
         "To log in, open {} and enter the code {}\n",
-        device.verification_uri, device.user_code
+        terminal::safe(&device.verification_uri),
+        terminal::safe(&device.user_code)
     );
     if let Some(complete) = &device.verification_uri_complete {
-        lines = format!("{lines}Or open {complete}\n");
+        lines = format!("{lines}Or open {}\n", terminal::safe(complete));
     }
     if io.err.write_all(lines.as_bytes()).is_err() {
         tracing::warn!("the instructions of the login could not be written to the error stream");

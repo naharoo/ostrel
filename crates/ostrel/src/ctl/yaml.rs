@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use crate::terminal;
+
 /// `value` as a YAML document of block collections.
 pub(crate) fn document(value: &Value) -> String {
     let mut out = String::new();
@@ -42,7 +44,7 @@ fn string(text: &str) -> String {
     if starts_plain && rest_plain && !reserved {
         text.to_owned()
     } else {
-        Value::String(text.to_owned()).to_string()
+        terminal::escape_json_extras(&Value::String(text.to_owned()).to_string())
     }
 }
 

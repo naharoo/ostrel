@@ -18,6 +18,7 @@ pub mod secret_hash;
 pub mod secrets;
 pub mod signals;
 pub mod telemetry;
+mod terminal;
 pub mod token;
 pub mod version;
 

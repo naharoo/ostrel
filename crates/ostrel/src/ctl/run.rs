@@ -14,6 +14,7 @@ use crate::control_client::{ControlClient, Method, server_from};
 use crate::credentials::CredentialStore;
 use crate::io::Io;
 use crate::run::Exit;
+use crate::terminal;
 use crate::token::TokenChain;
 
 /// What a command answered: the text for the output stream, and a note for the error stream.
@@ -167,7 +168,7 @@ async fn bulk(
         let (Some(cancelled), Some(more)) = (cancelled, more) else {
             return Err(CtlError::Unexpected {
                 status: 200,
-                body: answered.to_string(),
+                body: terminal::json_text(&answered, false),
             });
         };
         total = total.saturating_add(cancelled);

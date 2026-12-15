@@ -6,6 +6,7 @@ use super::login::LoginError;
 use crate::control_client::ClientError;
 use crate::credentials::CredentialError;
 use crate::run::Exit;
+use crate::terminal;
 use crate::token::{SERVER_VAR, TOKEN_VAR};
 
 /// The problem type of a write the Backend may have applied.
@@ -38,17 +39,17 @@ pub(crate) enum CtlError {
         "the control plane cancelled no call and says more remain: stopping instead of asking again"
     )]
     NoProgress,
-    #[error("the control plane answered {status}: {body}")]
+    #[error("the control plane answered {status}: {}", terminal::safe(body))]
     Unexpected { status: u16, body: String },
-    #[error("the control plane answered {status} without `items`: {body}")]
+    #[error("the control plane answered {status} without `items`: {}", terminal::safe(body))]
     NoItems { status: u16, body: String },
 }
 
 fn problem_text(status: u16, title: &str, detail: Option<&str>, kind: Option<&str>) -> String {
-    let mut text = format!("{title} ({status})");
+    let mut text = format!("{} ({status})", terminal::safe(title));
     if let Some(detail) = detail {
         text.push_str(": ");
-        text.push_str(detail);
+        text.push_str(&terminal::safe(detail));
     }
     if status == 401 {
         text.push_str("\nlog in or set `");
@@ -74,7 +75,7 @@ impl CtlError {
             },
             None => Self::Unexpected {
                 status,
-                body: body.to_string(),
+                body: terminal::json_text(body, false),
             },
         }
     }

@@ -115,7 +115,7 @@ fn what_is_written_parses_back_to_the_value_it_was_written_from() {
 
     for value in values {
         let written = document(&value);
-        let parsed: serde_json::Value =
+        let parsed: Value =
             serde_saphyr::from_str(&written).unwrap_or_else(|error| panic!("{error}: {written}"));
         assert_eq!(parsed, value, "{written}");
     }

@@ -22,6 +22,7 @@ use prost_types::FileDescriptorSet;
 use serde_json::{Value, json};
 
 use crate::config_check::{self, ConfigProblems, Secrets};
+use crate::terminal;
 use crate::control_client::{ClientError, ControlClient, Method, server_from};
 use crate::token::{SERVER_VAR, TOKEN_VAR};
 
@@ -74,7 +75,7 @@ pub enum ContractRefused {
     Reported(Problems),
     #[error(transparent)]
     Client(ClientError),
-    #[error("the control plane answered {status}: {body}")]
+    #[error("the control plane answered {status}: {}", terminal::safe(body))]
     Unexpected { status: u16, body: String },
     #[error("a contract push needs a bearer token in the `{TOKEN_VAR}` environment variable")]
     NoToken,
@@ -219,13 +220,13 @@ fn accepted(status: u16, answered: &Value) -> Result<ContractAcceptance, Contrac
         .filter(|hash| !hash.is_empty());
     if let (Some(true), true, Some(hash)) = (ok, (200..300).contains(&status), hash) {
         return Ok(ContractAcceptance {
-            content_hash: hash.to_owned(),
+            content_hash: terminal::safe(hash),
             revision: answered.get("revision").and_then(Value::as_u64),
             diff_summary: answered
                 .get("diff_summary")
                 .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
+                .map(terminal::safe)
+                .unwrap_or_default(),
             warnings: warnings_of(answered),
         });
     }
@@ -239,7 +240,7 @@ fn accepted(status: u16, answered: &Value) -> Result<ContractAcceptance, Contrac
     if problems.is_empty() {
         return Err(ContractRefused::Unexpected {
             status,
-            body: answered.to_string(),
+            body: terminal::json_text(answered, false),
         });
     }
     Err(ContractRefused::Reported(Problems(problems)))
@@ -262,8 +263,8 @@ fn problem(reported: &Value) -> String {
         reported
             .get(name)
             .and_then(Value::as_str)
+            .map(terminal::safe)
             .unwrap_or_default()
-            .to_owned()
     };
     format!("{}: {}: {}", field("path"), field("code"), field("message"))
 }

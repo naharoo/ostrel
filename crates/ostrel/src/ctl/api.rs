@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use super::error::CtlError;
 use crate::control_client::{ControlClient, Method, Reply};
+use crate::terminal;
 
 /// The largest page the Admin API gives, which a list that follows its cursors asks for.
 const LARGEST_PAGE: u16 = 500;
@@ -30,7 +31,7 @@ impl<'a> Api<'a> {
             400.. => Err(CtlError::from_answer(reply.status, &reply.body)),
             _ => Err(CtlError::Unexpected {
                 status: reply.status,
-                body: reply.body.to_string(),
+                body: terminal::json_text(&reply.body, false),
             }),
         }
     }
@@ -69,7 +70,7 @@ impl<'a> Api<'a> {
             let Some(page) = reply.body.get("items").and_then(Value::as_array) else {
                 return Err(CtlError::NoItems {
                     status: reply.status,
-                    body: reply.body.to_string(),
+                    body: terminal::json_text(&reply.body, false),
                 });
             };
             items.extend(page.iter().cloned());

@@ -207,8 +207,8 @@ async fn the_text_of_an_answer_that_is_not_json_reaches_the_error_escaped_and_bo
         refused.to_string(),
         format!(
             "the control plane answered 502 without JSON: <html>\\x1b[2J\\x9b\\x0a\\x7f{}… (cut after {} characters)",
-            "z".repeat(crate::terminal::BODY_LIMIT - 11),
-            crate::terminal::BODY_LIMIT
+            "z".repeat(terminal::BODY_LIMIT - 13),
+            terminal::BODY_LIMIT
         )
     );
 }

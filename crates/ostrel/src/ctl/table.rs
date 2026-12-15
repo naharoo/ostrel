@@ -4,6 +4,7 @@ use ostrel_config::{ConfigDuration, format_duration};
 use serde_json::Value;
 
 use super::time::rfc3339;
+use crate::terminal;
 
 /// How a column shows what it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +77,7 @@ pub(crate) fn rows(columns: &[Column], items: &[Value]) -> String {
 /// One line per member of an object, a time or a duration written as such by the name it has.
 pub(crate) fn detail(value: &Value) -> String {
     let Value::Object(members) = value else {
-        return format!("{value}\n");
+        return format!("{}\n", terminal::json_text(value, false));
     };
     let lines: Vec<Vec<String>> = members
         .iter()
@@ -88,7 +89,7 @@ pub(crate) fn detail(value: &Value) -> String {
             } else {
                 Cell::Text
             };
-            vec![name.clone(), cell_text(cell, Some(member))]
+            vec![terminal::safe(name), cell_text(cell, Some(member))]
         })
         .collect();
     aligned(&lines)
@@ -146,9 +147,9 @@ fn cell_text(cell: Cell, value: Option<&Value>) -> String {
 
 fn plain(value: &Value) -> String {
     match value {
-        Value::String(text) => text.clone(),
+        Value::String(text) => terminal::safe(text),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Object(_) => {
-            value.to_string()
+            terminal::json_text(value, false)
         }
     }
 }

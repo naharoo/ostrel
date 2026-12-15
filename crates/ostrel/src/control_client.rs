@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use crate::terminal;
 use crate::token::{SERVER_VAR, Token};
 
 /// The control plane a command reaches: the `--server` flag, or else what `OSTREL_CONTROL_URL` holds.
@@ -37,7 +38,7 @@ pub enum ClientError {
     BadServer { server: String },
     #[error("the control plane at `{url}` cannot be reached")]
     Unreachable { url: String },
-    #[error("the control plane answered {status} without JSON: {body}")]
+    #[error("the control plane answered {status} without JSON: {}", terminal::bounded(body))]
     NotJson { status: u16, body: String },
 }
 
