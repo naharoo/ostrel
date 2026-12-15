@@ -80,7 +80,8 @@ async fn the_descriptions_in_flight_are_counted_up_to_the_limit_and_given_back_b
 }
 
 #[tokio::test]
-async fn abandoning_counts_the_descriptions_that_have_not_handed_their_spans_over_and_each_only_once() {
+async fn abandoning_counts_the_descriptions_that_have_not_handed_their_spans_over_and_each_only_once()
+ {
     let pending = PendingEnds::new(3);
     let _held = pending.reserve().expect("room");
     let _also_held = pending.reserve().expect("room");
