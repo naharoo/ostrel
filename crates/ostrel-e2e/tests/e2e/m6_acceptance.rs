@@ -901,40 +901,44 @@ async fn credentials_refused_on_every_surface(
     Ok(())
 }
 
-/// A read of a call that Redis does not answer within the command timeout, which the node counts as a Backend
-/// error of its method; the answer is let through again once the node has counted it.
+/// A read of a call that fails because Redis cannot be reached: the relay of node 0 closes the connections it
+/// has and accepts none that goes anywhere, and goes back to its Redis once the read has failed. The node counts
+/// the Backend error of the method it read with. No wait here is the command timeout of the node, which the
+/// scenario leaves out of reach of its own waits.
 async fn a_backend_error_counted(cluster: &Cluster) -> Result<(), Box<dyn std::error::Error>> {
-    let relays: Vec<_> = cluster
-        .nodes
-        .iter()
-        .take(1)
-        .filter_map(|node| node.redis_relay())
-        .collect();
-    assert_eq!(relays.len(), 1);
-    for relay in &relays {
-        relay.hold().await;
-    }
+    let relay = cluster
+        .node(0)
+        .redis_relay()
+        .ok_or("node 0 has no relay of its Redis")?;
+    let backends = relay.backends();
+    assert!(!backends.is_empty(), "the relay goes to a Redis");
     let raw = cluster.raw_client(0).await?;
-    let counted = async {
-        until("a node counting the Backend error", GRACE * 2, || async {
-            let text = cluster.node(0).metrics().await.ok()?;
-            text.contains("ostrel_backend_errors_total{").then_some(())
-        })
-        .await?;
-        for relay in &relays {
-            relay.release();
-        }
-        Ok::<(), Box<dyn std::error::Error>>(())
-    };
-    let (read, counted) = tokio::join!(
+
+    relay.point_at(Vec::new());
+    relay.cut_connections();
+    let read = bounded(
+        "the read of a call failing while Redis cannot be reached",
+        GRACE,
         raw.get_call(ostrel_proto::ostrel::gateway::v1::GetCallRequest {
             call_id: ostrel_proto::identifiers::CallId::generate().to_string(),
             ..Default::default()
         }),
-        counted
-    );
-    counted?;
+    )
+    .await;
+    relay.point_at(backends);
+
+    let read = read?;
     assert!(read.is_err(), "{read:?}");
+    bounded("a node counting the Backend error", GRACE, async {
+        loop {
+            let text = cluster.node(0).metrics().await?;
+            if text.contains("ostrel_backend_errors_total{") {
+                return Ok::<(), Box<dyn std::error::Error>>(());
+            }
+            tokio::time::sleep(ostrel_e2e::wait::POLL_INTERVAL).await;
+        }
+    })
+    .await??;
     Ok(())
 }
 
@@ -1043,7 +1047,6 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
         "exact",
     ))];
     options.extra.redis_relay = true;
-    options.extra.redis_command_timeout = Some(GRACE);
     let cluster =
         crate::http_support::cluster_of_forms_on(&crate::http_support::Web::of_clients(), options)
             .await?;
@@ -1082,19 +1085,20 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
     a_backend_error_counted(&cluster).await?;
     // The queued stream is dispatched after its caller was told it is accepted, so the first sample after the
     // change may not see it: the clock is moved by the sampler's interval until a sample does.
-    let scrapes = until("the queue depth sampled", GRACE * 3, || async {
-        if let Err(error) = until_every_node_sampled_after_moving_by_its_interval(&cluster).await {
-            eprintln!("the nodes were not all sampled after a move: {error}");
-            return None;
+    let scrapes = bounded("the queue depth sampled", GRACE * 3, async {
+        loop {
+            until_every_node_sampled_after_moving_by_its_interval(&cluster).await?;
+            let scrapes = scraped(&cluster).await?;
+            let wrongs = crate::spec_metrics::what_the_scrapes_get_wrong(&scrapes);
+            let missing = wrongs
+                .iter()
+                .any(|wrong| wrong.starts_with("ostrel_queue_depth"));
+            if !missing {
+                return Ok::<_, Box<dyn std::error::Error>>(scrapes);
+            }
         }
-        let scrapes = scraped(&cluster).await.ok()?;
-        let wrongs = crate::spec_metrics::what_the_scrapes_get_wrong(&scrapes);
-        let missing = wrongs
-            .iter()
-            .any(|wrong| wrong.starts_with("ostrel_queue_depth"));
-        (!missing).then_some(scrapes)
     })
-    .await?;
+    .await??;
     let mut scrapes = scrapes;
     scrapes.push(cluster.node(0).metrics().await?);
     assert_eq!(
