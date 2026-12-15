@@ -888,7 +888,12 @@ async fn a_line_of_the_events_of_a_call(trace: Option<ostrel_core::call_log::Log
     let rig = rig(&Node::default(), calls, unreadable());
 
     let response = rig
-        .call(Method::GET, &format!("/v1/calls/{call_id}/events"), &[], b"")
+        .call(
+            Method::GET,
+            &format!("/v1/calls/{call_id}/events"),
+            &[],
+            b"",
+        )
         .await;
     axum::body::to_bytes(response.into_body(), usize::MAX)
         .await

@@ -19,11 +19,11 @@ use ostrel_config::{
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
-use ostrel_core::call_log::LogTrace;
 use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, CancelAnswer, Polled,
     Waiting,
 };
+use ostrel_core::call_log::LogTrace;
 use ostrel_core::cancellation::{
     CallMove, CallRole, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
 };

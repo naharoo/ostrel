@@ -1353,7 +1353,8 @@ fn the_call_is_in_a_trace(fixture: &mut Fixture) {
 }
 
 #[tokio::test]
-async fn a_waiter_that_cannot_read_the_membership_writes_its_line_in_the_trace_and_span_of_its_call() {
+async fn a_waiter_that_cannot_read_the_membership_writes_its_line_in_the_trace_and_span_of_its_call()
+ {
     let (logs, _guard) = logging();
     let (mut fixture, _) = patient().await;
     the_call_is_in_a_trace(&mut fixture);
