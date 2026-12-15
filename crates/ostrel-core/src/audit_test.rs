@@ -69,6 +69,7 @@ fn entry() -> AuditEntry {
         details: vec![("summary", "compatible with revision 2".to_owned())],
         outcome: AuditOutcome::Accepted,
         trace_id: "4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
+        span_id: "00f067aa0ba902b7".to_owned(),
         storage: AuditStorage::Always,
     }
 }
@@ -119,7 +120,7 @@ async fn a_record_is_one_log_line_with_every_part_in_plain_text_and_the_same_eve
         vec![format!(
             " INFO ostrel::audit: id={} ts={AT} surface=admin_api subject=ann client_id=ostrel-cli \
              ip=10.0.0.1 action=contract.pushed target=acme.orders.v1 outcome=accepted \
-             trace_id=4bf92f3577b34da6a3ce929d0e0e4736 details=summary=compatible with revision 2",
+             trace_id=4bf92f3577b34da6a3ce929d0e0e4736 span_id=00f067aa0ba902b7 details=summary=compatible with revision 2",
             event.id
         )]
     );
