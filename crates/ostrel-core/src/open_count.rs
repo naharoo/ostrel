@@ -15,6 +15,7 @@ impl OpenCount {
 
     /// Counts one more open, until the returned guard is dropped.
     pub fn enter(&self) -> Open {
+        let _before = self.gauge.inc();
         Open {
             gauge: self.gauge.clone(),
         }
@@ -30,6 +31,12 @@ impl OpenCount {
 #[derive(Debug)]
 pub struct Open {
     gauge: Gauge,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let _before = self.gauge.dec();
+    }
 }
 
 #[cfg(test)]
