@@ -12,8 +12,8 @@ use ostrel_backend::types::{
     DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, Moved,
     NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_core::metrics::Metrics;
@@ -263,6 +263,16 @@ impl Backend for MeteredBackend {
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
         self.measured("nodes", self.inner.nodes()).await
+    }
+
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        self.measured("acquire_sampler", self.inner.acquire_sampler(node, ttl))
+            .await
+    }
+
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.measured("release_sampler", self.inner.release_sampler(node))
+            .await
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {

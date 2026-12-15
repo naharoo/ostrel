@@ -40,8 +40,8 @@ use ostrel_backend::types::{
     ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo,
     Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
     ReportId, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef,
-    StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
+    RevisionWrite, SamplerLease, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem,
+    StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -4216,6 +4216,18 @@ impl Backend for FakeBackend {
             .filter(|stored| stored.expires_at > now)
             .map(|stored| stored.info.clone())
             .collect())
+    }
+
+    async fn acquire_sampler(&self, _node: &NodeId, _ttl: Duration) -> Result<SamplerLease> {
+        Err(BackendError::Invalid {
+            detail: "the fake Backend does not implement acquire_sampler".to_owned(),
+        })
+    }
+
+    async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
+        Err(BackendError::Invalid {
+            detail: "the fake Backend does not implement release_sampler".to_owned(),
+        })
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {

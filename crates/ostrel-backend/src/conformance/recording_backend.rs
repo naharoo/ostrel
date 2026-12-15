@@ -22,8 +22,8 @@ use crate::types::{
     DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo,
     Invocation, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
     RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Clock, ManualClock, Result};
 
@@ -175,6 +175,14 @@ impl Backend for RecordingBackend {
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
         self.refuse("nodes")
+    }
+
+    async fn acquire_sampler(&self, _node: &NodeId, _ttl: Duration) -> Result<SamplerLease> {
+        self.refuse("acquire_sampler")
+    }
+
+    async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
+        self.refuse("release_sampler")
     }
 
     async fn register(&self, _r: Registration) -> Result<RegId> {

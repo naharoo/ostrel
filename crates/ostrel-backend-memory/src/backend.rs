@@ -10,8 +10,8 @@ use ostrel_backend::types::{
     DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
     NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
     RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WrappedDek,
+    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_proto::identifiers::{
@@ -173,6 +173,14 @@ impl Backend for MemoryBackend {
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
         let (state, now) = self.lock_at_now()?;
         Ok(state.nodes.live(now))
+    }
+
+    async fn acquire_sampler(&self, _node: &NodeId, _ttl: Duration) -> Result<SamplerLease> {
+        not_implemented("acquire_sampler")
+    }
+
+    async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
+        not_implemented("release_sampler")
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {

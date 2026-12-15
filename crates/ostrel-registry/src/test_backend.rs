@@ -19,8 +19,8 @@ use ostrel_backend::types::{
     ContractChanges, DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind,
     GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
     RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
@@ -554,6 +554,14 @@ impl Backend for FakeBackend {
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
         refused("nodes")
+    }
+
+    async fn acquire_sampler(&self, _node: &NodeId, _ttl: Duration) -> Result<SamplerLease> {
+        refused("acquire_sampler")
+    }
+
+    async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
+        refused("release_sampler")
     }
 
     async fn register(&self, _r: Registration) -> Result<RegId> {

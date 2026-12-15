@@ -56,6 +56,7 @@ mod resolution;
 mod results;
 mod retrying;
 mod revision_retention;
+mod sampler_lease;
 mod samples;
 mod scenarios;
 mod scheduled_retries;
@@ -362,6 +363,14 @@ pub use revision_retention::{
     f379_the_revisions_of_two_contracts_are_swept_independently,
     f380_a_revision_sweep_deletes_the_oldest_up_to_its_batch_and_a_second_finds_nothing_more,
     f381_a_revision_sweep_leaves_the_contracts_sequence_and_the_revision_numbers_as_they_were,
+};
+pub use sampler_lease::{
+    f388_the_sampler_lease_is_granted_when_free_and_never_taken_from_a_live_holder,
+    f389_a_holder_that_acquires_again_renews_its_lease_from_now_for_the_ttl_it_names,
+    f390_a_sampler_lease_passes_on_exactly_when_its_ttl_has_passed,
+    f391_a_release_passes_the_lease_on_at_once_and_a_release_by_a_non_holder_changes_nothing,
+    f392_nodes_racing_for_the_sampler_lease_get_exactly_one_holder,
+    f393_a_sampler_ttl_the_backend_cannot_represent_is_invalid_and_changes_nothing,
 };
 pub use scheduled_retries::f384_the_record_dates_each_retry_a_branch_scheduled_and_when_it_is_due;
 pub use superseded_branch::f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded;
@@ -715,6 +724,12 @@ macro_rules! run_conformance {
             f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded,
             f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed,
             f387_the_record_keeps_the_user_attributes_the_spans_show_as_they_were_admitted,
+            f388_the_sampler_lease_is_granted_when_free_and_never_taken_from_a_live_holder,
+            f389_a_holder_that_acquires_again_renews_its_lease_from_now_for_the_ttl_it_names,
+            f390_a_sampler_lease_passes_on_exactly_when_its_ttl_has_passed,
+            f391_a_release_passes_the_lease_on_at_once_and_a_release_by_a_non_holder_changes_nothing,
+            f392_nodes_racing_for_the_sampler_lease_get_exactly_one_holder,
+            f393_a_sampler_ttl_the_backend_cannot_represent_is_invalid_and_changes_nothing,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
             f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
             f24_an_expired_dedup_record_is_treated_absent,

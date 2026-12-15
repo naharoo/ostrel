@@ -72,6 +72,11 @@ async fn call_node_and_membership_methods(backend: &dyn Backend, s: &Samples) ->
         ),
         outcome("node_leave", backend.node_leave(&s.node_id).await),
         outcome("nodes", backend.nodes().await),
+        outcome(
+            "acquire_sampler",
+            backend.acquire_sampler(&s.node_id, s.ttl).await,
+        ),
+        outcome("release_sampler", backend.release_sampler(&s.node_id).await),
         outcome("register", backend.register(s.registration()).await),
         outcome("renew", backend.renew(&s.session_id, &[s.renewal()]).await),
         outcome("deregister", backend.deregister(&s.reg_id).await),

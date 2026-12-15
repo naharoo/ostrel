@@ -18,6 +18,7 @@ mod quota;
 mod report_id;
 mod retention;
 mod sampled;
+mod sampler;
 mod span_id;
 mod streams;
 
@@ -56,5 +57,6 @@ pub use quota::{QuotaTerms, QuotaTermsError, RateDecision, RateTerms, quota_key_
 pub use report_id::ReportId;
 pub use retention::Retention;
 pub use sampled::is_sampled;
+pub use sampler::SamplerLease;
 pub use span_id::{SpanId, SpanIdError};
 pub use streams::{AppendResult, StreamDirection, StreamItem, StreamRef, StreamState};
