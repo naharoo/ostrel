@@ -135,21 +135,31 @@ impl NodeSpans {
         self.flush(DRAIN_FLUSH_SLICE.min(left)).await
     }
 
-    /// Describes the ends still being described and then exports what is queued, for at most `slice` in all.
+    /// Describes the ends still being described, for at most half of `slice`, and then exports what is queued with
+    /// what is left of it, whatever the descriptions did; a description still running then is lost and counted.
     pub(crate) async fn flush(&self, slice: Duration) -> Flushed {
         let Some(export) = &self.export else {
             return Flushed::Done;
         };
-        let ends_by = Instant::now() + slice;
-        if tokio::time::timeout_at(ends_by, self.pending.idle())
+        let started = Instant::now();
+        let ends_by = started + slice;
+        let reads_end_by = started + slice / 2;
+        let reads_abandoned = tokio::time::timeout_at(reads_end_by, self.pending.idle())
             .await
-            .is_err()
-        {
-            return Flushed::TimedOut;
+            .is_err();
+        if reads_abandoned {
+            for _held in 0..self.pending.in_flight() {
+                self.sink.lost();
+            }
         }
-        export
+        let exported = export
             .flush(ends_by.saturating_duration_since(Instant::now()))
-            .await
+            .await;
+        if reads_abandoned && exported == Flushed::Done {
+            Flushed::TimedOut
+        } else {
+            exported
+        }
     }
 }
 
