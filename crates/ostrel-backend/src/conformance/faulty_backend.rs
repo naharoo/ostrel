@@ -69,13 +69,10 @@ impl<B: Backend> FaultyBackend<B> {
 
     /// Where a pass of `pass` begins: it panics, stops its thread or waits at a gate, as the faults say.
     async fn begin_pass(&self, pass: PassOf) {
-        #[expect(
-            clippy::panic,
-            reason = "a pass that panics is the fault a test asks for"
-        )]
-        if self.faults.take_panic(pass) {
-            panic!("a pass of {pass:?} panicked (injected fault)");
-        }
+        assert!(
+            !self.faults.take_panic(pass),
+            "a pass of {pass:?} panicked (injected fault)"
+        );
         if let Some(block) = self.faults.blocking(pass) {
             block.enter();
         }

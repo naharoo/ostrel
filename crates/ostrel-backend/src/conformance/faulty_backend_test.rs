@@ -650,7 +650,7 @@ async fn a_hold_set_on_one_reaper_kind_holds_that_claim_only_until_released() {
     let hold = backend
         .faults()
         .hold_pass_of(PassOf::Reaper(ExpiryKind::Queue));
-    let held = tokio::spawn({
+    let delayed = tokio::spawn({
         let backend = Arc::clone(&backend);
         async move {
             backend
@@ -676,9 +676,9 @@ async fn a_hold_set_on_one_reaper_kind_holds_that_claim_only_until_released() {
 
     assert_eq!(other.expect("the other kind passed").len(), 1);
     assert_eq!(hold.calls(), 1);
-    assert!(!held.is_finished());
+    assert!(!delayed.is_finished());
     hold.release();
-    assert_eq!(held.await.expect("joined").expect("answered").len(), 1);
+    assert_eq!(delayed.await.expect("joined").expect("answered").len(), 1);
 }
 
 #[tokio::test]
@@ -687,7 +687,7 @@ async fn a_hold_set_on_one_sweeper_kind_holds_that_sweep_only_until_released() {
     let hold = backend
         .faults()
         .hold_pass_of(PassOf::Sweeper(SweepKind::Calls));
-    let held = tokio::spawn({
+    let delayed = tokio::spawn({
         let backend = Arc::clone(&backend);
         async move { backend.sweep(SweepKind::Calls, 10).await }
     });
@@ -699,10 +699,11 @@ async fn a_hold_set_on_one_sweeper_kind_holds_that_sweep_only_until_released() {
         other.map_err(|error| error.to_string()),
         Err(NOT_SCRIPTED.to_owned())
     );
-    assert!(!held.is_finished());
+    assert!(!delayed.is_finished());
     hold.release();
     assert_eq!(
-        held.await
+        delayed
+            .await
             .expect("joined")
             .map_err(|error| error.to_string()),
         Err(NOT_SCRIPTED.to_owned())

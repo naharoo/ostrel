@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -145,7 +146,9 @@ fn is_read(sources: &[String], read_as: &str) -> bool {
             let ends_word = bytes
                 .get(at + field.len())
                 .is_none_or(|byte| !is_word_char(*byte));
-            let before = source[..at].trim_end();
+            let Some(before) = source.get(..at).map(str::trim_end) else {
+                return false;
+            };
             let Some(before) = before.strip_suffix('.') else {
                 return false;
             };
@@ -183,9 +186,9 @@ fn no_listed_section_has_a_reader() {
 fn children_of(path: &[&str]) -> Vec<String> {
     let mut yaml = String::new();
     for (depth, key) in path.iter().enumerate() {
-        yaml.push_str(&format!("{}{key}:\n", "  ".repeat(depth)));
+        writeln!(yaml, "{}{key}:", "  ".repeat(depth)).expect("a string takes text");
     }
-    yaml.push_str(&format!("{}unknown_probe: 1\n", "  ".repeat(path.len())));
+    writeln!(yaml, "{}unknown_probe: 1", "  ".repeat(path.len())).expect("a string takes text");
     let Err(error) = ClusterConfig::from_yaml(&yaml) else {
         return Vec::new();
     };
@@ -236,7 +239,10 @@ fn is_read_anywhere(sources: &[String], field: &str) -> bool {
                 .as_bytes()
                 .get(at + field.len())
                 .is_none_or(|byte| !is_word_char(*byte));
-            ends_word && source[..at].trim_end().ends_with('.')
+            ends_word
+                && source
+                    .get(..at)
+                    .is_some_and(|before| before.trim_end().ends_with('.'))
         })
     })
 }
