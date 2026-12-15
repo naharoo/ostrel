@@ -16,6 +16,7 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_server_frame,
 };
 use ostrel_testkit::billing_contract::{Invoices, pb as billing};
+use ostrel_testkit::collector::Collector;
 use prost::Message as _;
 use serde_json::Value;
 
@@ -127,6 +128,83 @@ async fn the_trace_a_caller_names_reaches_the_responder_and_the_log_lines_of_the
         assert_eq!(line["op"], Invoices::ISSUE, "{line}");
         assert_eq!(line["client_id"], "e2e-client", "{line}");
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_parent_a_responder_is_given_is_the_span_id_of_the_attempt_span_the_node_exports()
+-> Test {
+    let collector = Collector::grpc().await?;
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            sections: vec![format!(
+                "observability:\n  otlp:\n    endpoint: {}\n    protocol: grpc\n    sample_ratio: 1.0\n",
+                collector.endpoint()
+            )],
+            ..Extra::default()
+        },
+        ..options(2)
+    })
+    .await?;
+    let mut session = open(&cluster.raw_client(1).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, billing_registration("parent", "raw")).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    let raw = cluster.raw_client(0).await?;
+    let mut served = raw.invoke();
+    served.send(traced_header("o-parent")).await?;
+    accepted_call_id(&mut served).await?;
+    session
+        .send(frame(session_client_frame::Frame::Grant(
+            GrantInvocations {
+                reg_id: registered.reg_id,
+                n: 1,
+            },
+        )))
+        .await?;
+    let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut session).await?
+    else {
+        return Err("the session was given no invocation".into());
+    };
+    session
+        .send(result_frame(
+            invocation.r#ref.as_ref().ok_or("no attempt")?,
+            "INV",
+        ))
+        .await?;
+    final_of(&mut served).await?;
+
+    let given = invocation
+        .trace
+        .ok_or("the invocation carries no trace")?
+        .traceparent;
+    let given_parent = given.split('-').nth(2).ok_or("no parent id")?.to_owned();
+    let exported = until(
+        "the node exported the attempt span",
+        LONGEST_CALL,
+        || async {
+            collector
+                .received()
+                .iter()
+                .flat_map(|received| &received.spans)
+                .find(|span| span.name.starts_with("ostrel.attempt"))
+                .map(|span| {
+                    span.span_id
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>()
+                })
+        },
+    )
+    .await?;
+
+    assert_eq!(given_parent, exported, "{given}");
+    assert_ne!(
+        given_parent, CALLER_SPAN,
+        "the caller's own span is not the parent"
+    );
     Ok(())
 }
 

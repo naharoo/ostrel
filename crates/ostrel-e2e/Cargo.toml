@@ -18,7 +18,7 @@ ostrel-backend-redis = { path = "../ostrel-backend-redis", features = ["test-clo
 ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-sdk = { path = "../ostrel-sdk" }
-ostrel-testkit = { path = "../ostrel-testkit" }
+ostrel-testkit = { path = "../ostrel-testkit", features = ["collector"] }
 prost = { workspace = true }
 prost-reflect = { workspace = true }
 prost-types = { workspace = true }
