@@ -287,6 +287,10 @@ fn shared_attributes(
             record.init.tenant.clone(),
         )));
     }
+    attributes.extend(super::shown_user_attributes(
+        record.init.trace_user_attributes.as_ref(),
+        &detail.user_attributes,
+    ));
     attributes
 }
 

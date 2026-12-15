@@ -54,6 +54,14 @@ impl AdmitSpans {
         }
     }
 
+    /// The attributes of `user` this node's spans show, cut, as the record of the admitted call keeps them.
+    pub(crate) fn stored_user_attributes(
+        &self,
+        user: &ostrel_auth::cel::Attributes,
+    ) -> Option<ostrel_proto::ostrel::internal::v1::TraceUserAttributes> {
+        super::stored_user_attributes(user, &self.detail.user_attributes)
+    }
+
     pub(crate) fn sampling(&self) -> SampleRatio {
         self.sampling
     }

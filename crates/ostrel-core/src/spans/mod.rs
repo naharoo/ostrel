@@ -16,6 +16,9 @@ use ostrel_auth::cel::{AttributeValue, Attributes};
 use ostrel_backend::types::SpanId;
 use ostrel_proto::identifiers::{CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::{
+    TraceUserAttribute, TraceUserAttributes, trace_user_attribute as stored_value,
+};
 
 use crate::call_log::{CUT_MARK, cut_list, cut_text};
 use crate::trace_context::TraceId;
@@ -125,6 +128,65 @@ impl UserAttribute {
     pub fn value(&self) -> &UserValue {
         &self.value
     }
+
+    /// The attribute as the record of a call keeps it, already cut.
+    fn stored(&self) -> TraceUserAttribute {
+        let value = match &self.value {
+            UserValue::Text(text) => stored_value::Value::Text(text.clone()),
+            UserValue::Texts(items) => stored_value::Value::Texts(stored_value::Texts {
+                items: items.clone(),
+            }),
+            UserValue::Bool(flag) => stored_value::Value::Flag(*flag),
+            UserValue::Int(number) => stored_value::Value::Number(*number),
+        };
+        TraceUserAttribute {
+            name: self.name.clone(),
+            value: Some(value),
+        }
+    }
+
+    /// The attribute a record kept, if it kept a value for it.
+    fn from_stored(stored: &TraceUserAttribute) -> Option<Self> {
+        let value = match stored.value.as_ref()? {
+            stored_value::Value::Text(text) => UserValue::Text(text.clone()),
+            stored_value::Value::Texts(texts) => UserValue::Texts(texts.items.clone()),
+            stored_value::Value::Flag(flag) => UserValue::Bool(*flag),
+            stored_value::Value::Number(number) => UserValue::Int(*number),
+        };
+        Some(Self {
+            name: stored.name.clone(),
+            value,
+        })
+    }
+}
+
+/// The attributes of a call's user a node lists, cut, as the record of a call keeps them: none for a user that has
+/// none of them. A record that keeps nothing keeps no message.
+pub(crate) fn stored_user_attributes(
+    user: &Attributes,
+    listed: &[String],
+) -> Option<TraceUserAttributes> {
+    let entries: Vec<TraceUserAttribute> = listed
+        .iter()
+        .filter_map(|name| match SpanAttribute::user(name, user, listed)? {
+            SpanAttribute::User(attribute) => Some(attribute.stored()),
+            _ => None,
+        })
+        .collect();
+    (!entries.is_empty()).then_some(TraceUserAttributes { entries })
+}
+
+/// The attributes of a call's user a record kept that `listed` still names, in the order the record kept them.
+pub(crate) fn shown_user_attributes(
+    kept: Option<&TraceUserAttributes>,
+    listed: &[String],
+) -> Vec<SpanAttribute> {
+    kept.into_iter()
+        .flat_map(|attributes| &attributes.entries)
+        .filter(|entry| listed.iter().any(|name| name == &entry.name))
+        .filter_map(UserAttribute::from_stored)
+        .map(SpanAttribute::User)
+        .collect()
 }
 
 /// The attributes a span may carry, which are the ones the spec lists. Each takes the typed value it is made
