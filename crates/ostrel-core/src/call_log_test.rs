@@ -11,6 +11,17 @@ use ostrel_auth::cel::Attributes as UserAttributes;
 use super::*;
 use crate::test_support::caller;
 
+fn span(number: u64) -> SpanId {
+    SpanId::from_nonzero(std::num::NonZeroU64::new(number).expect("a span number"))
+}
+
+fn logged_trace(call_span: u64) -> LogTrace {
+    LogTrace {
+        trace_id: TraceId::from_traceparent(TRACEPARENT).expect("a trace id"),
+        call_span: span(call_span),
+    }
+}
+
 const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
 
 /// What a layer saw of one span: the name and fields it was declared with, and the values recorded on it.
@@ -119,6 +130,7 @@ fn a_call_span_declares_exactly_the_fields_a_log_line_may_carry() {
             "group",
             "op",
             "outcome",
+            "span_id",
             "tenant",
             "trace_id",
             "user_attributes",
@@ -376,4 +388,80 @@ fn a_list_shows_its_first_entries_each_cut_and_a_mark_where_it_left_entries_out(
             "a".repeat(ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS)
         )]
     );
+}
+
+#[test]
+fn a_line_of_the_call_itself_carries_the_call_span() {
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .in_call_trace(&logged_trace(0xa1))
+            .span()
+    });
+
+    assert_eq!(
+        seen.values.get("trace_id").map(String::as_str),
+        Some("0af7651916cd43dd8448eb211c80319c")
+    );
+    assert_eq!(
+        seen.values.get("span_id").map(String::as_str),
+        Some("00000000000000a1")
+    );
+}
+
+#[test]
+fn a_line_of_an_attempt_carries_the_attempt_span_and_not_the_call_span() {
+    let attempt = AttemptNumber::try_from(1).expect("an attempt number");
+
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .in_call_trace(&logged_trace(0xa1))
+            .attempt(attempt)
+            .attempt_span(span(0xb2))
+            .span()
+    });
+
+    assert_eq!(
+        seen.values.get("span_id").map(String::as_str),
+        Some("00000000000000b2")
+    );
+}
+
+#[test]
+fn an_attempt_span_without_a_trace_leaves_the_span_id_out() {
+    let seen = seen_span(|| CallLogContext::of(call_id()).attempt_span(span(0xb2)).span());
+
+    assert_eq!(seen.values.get("span_id"), None);
+    assert_eq!(seen.values.get("trace_id"), None);
+}
+
+#[test]
+fn the_trace_of_an_invocation_gives_the_trace_and_the_attempt_span() {
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .attempt_trace(&trace(
+                "00-0af7651916cd43dd8448eb211c80319c-00000000000000c3-01",
+            ))
+            .span()
+    });
+
+    assert_eq!(
+        seen.values.get("trace_id").map(String::as_str),
+        Some("0af7651916cd43dd8448eb211c80319c")
+    );
+    assert_eq!(
+        seen.values.get("span_id").map(String::as_str),
+        Some("00000000000000c3")
+    );
+}
+
+#[test]
+fn the_trace_of_an_invocation_that_is_not_valid_gives_neither() {
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .attempt_trace(&trace("garbage"))
+            .span()
+    });
+
+    assert_eq!(seen.values.get("trace_id"), None);
+    assert_eq!(seen.values.get("span_id"), None);
 }
