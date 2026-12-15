@@ -240,6 +240,7 @@ fn call_ended() -> Moved {
         made: Made::New,
         call: CallMove {
             sampled: true,
+            trace_id: Some(String::from("0af7651916cd43dd8448eb211c80319c")),
             op,
             exchange_pattern: ExchangePattern::RequestResponse,
             admitted_at: Ts::UNIX_EPOCH,

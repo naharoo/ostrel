@@ -635,6 +635,7 @@ impl Dispatched {
         CallMove {
             led_to: LedTo::Nothing,
             sampled: is_sampled(self.base.init.trace.as_ref()),
+            trace_id: None,
             op: self.op.clone(),
             exchange_pattern: self.exchange_pattern,
             admitted_at: self.admitted_at,

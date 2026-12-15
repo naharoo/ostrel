@@ -674,6 +674,7 @@ fn cancel_moved(state: CallState, outcome: Option<Outcome>) -> Moved {
         made: Made::Replay,
         call: CallMove {
             sampled: false,
+            trace_id: None,
             led_to: LedTo::Nothing,
             op: "acme.orders.v1.Orders/Create"
                 .parse()

@@ -43,6 +43,7 @@ mod meta;
 mod move_identity;
 mod move_led_to;
 mod move_sampled;
+mod move_trace;
 mod moves;
 mod nodes;
 mod notifications;
@@ -301,6 +302,7 @@ pub use move_led_to::{
     f251_a_move_of_a_broadcast_branch_says_what_the_end_of_its_attempt_led_to,
 };
 pub use move_sampled::f382_a_move_says_whether_the_trace_of_its_call_is_sampled;
+pub use move_trace::f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_another;
 pub use moves::{
     f132_admit_says_whether_it_made_the_call_or_replayed_its_admission,
     f133_dispatch_reports_the_call_moving_from_admitted_to_queued,
@@ -753,6 +755,7 @@ macro_rules! run_conformance {
             f401_a_reselection_moves_the_count_of_its_invocation_to_the_queue_it_lands_in,
             f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the_next_attempt,
             f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties_the_queues_of_its_other_branches,
+            f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_another,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
             f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
             f24_an_expired_dedup_record_is_treated_absent,

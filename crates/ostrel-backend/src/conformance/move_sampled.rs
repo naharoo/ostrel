@@ -22,16 +22,16 @@ use crate::Backend;
 use crate::types::{CollectRule, Moved, NewCall, Next};
 
 const ADMITTED_AFTER: Duration = Duration::from_secs(7);
-const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+pub(super) const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
 const CALLER_SPAN: &str = "b7ad6b7169203331";
 
-fn traceparent(flags: &str) -> String {
+pub(super) fn traceparent(flags: &str) -> String {
     format!("00-{TRACE}-{CALLER_SPAN}-{flags}")
 }
 
 /// Admits a call whose trace context carries `traceparent` and, for a unicast call, has a responder claim its
 /// first attempt; for a Broadcast call, to the groups `eu` and `us`, has each claim its branch's attempt.
-async fn admitted_with<B: Backend>(
+pub(super) async fn admitted_with<B: Backend>(
     fixture: &ConformanceFixture<B>,
     traceparent: &str,
     broadcast: bool,

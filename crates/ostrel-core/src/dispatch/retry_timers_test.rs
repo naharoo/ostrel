@@ -69,6 +69,7 @@ fn moved(made: Made) -> Moved {
         made,
         call: CallMove {
             sampled: false,
+            trace_id: None,
             op: create(),
             exchange_pattern: ExchangePattern::RequestResponse,
             admitted_at: Ts::UNIX_EPOCH,

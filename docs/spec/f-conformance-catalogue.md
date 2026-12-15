@@ -212,3 +212,4 @@ F400 a Broadcast is one call in flight and one invocation in the queue of each b
 F401 a reselection moves the count of its invocation, whole, to the queue it lands in and ends nothing ([ADR 0501](../adr/0501-the-conformance-of-the-counts-reaches-reselection-retry-redelivery-credits-and-a-collect-policy.md))
 F402 a retry and a redelivery keep the call in flight; a redelivery queues the next attempt at once, a retry when it is dispatched (ADR 0501)
 F403 a Broadcast whose Collect Policy is satisfied by one branch ends, and the queue of the branch nobody claimed is emptied (ADR 0501)
+F404 a move names the 32-digit trace id of its call when the call's trace is sampled and none when it is not, for a result, a cancel, a lost attempt and a Broadcast branch's result, and the same request sent again says the same

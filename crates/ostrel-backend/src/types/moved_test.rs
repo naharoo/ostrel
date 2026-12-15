@@ -21,6 +21,7 @@ fn attempt_moving(left: AttemptPhase, entered: AttemptPhase) -> AttemptMove {
 fn call_moving(left: CallState, entered: CallState) -> CallMove {
     CallMove {
         sampled: false,
+        trace_id: None,
         op: "acme.orders.v1.Orders/Create".parse::<OpId>().unwrap(),
         exchange_pattern: ExchangePattern::RequestResponse,
         admitted_at: Ts::UNIX_EPOCH,

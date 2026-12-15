@@ -195,6 +195,7 @@ fn every_completion_has_its_reply() {
                 made: Made::New,
                 call: CallMove {
                     sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,

@@ -37,6 +37,7 @@ pub(crate) fn moved(reply: &mut Fields, call_id: CallId) -> Result<Moved> {
         made,
         call: CallMove {
             sampled,
+            trace_id: None,
             led_to,
             op,
             exchange_pattern,

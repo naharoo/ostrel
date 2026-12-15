@@ -4888,6 +4888,7 @@ fn moved(left: CallState, entered: CallState, outcome: Option<Outcome>) -> Moved
         made: Made::New,
         call: CallMove {
             sampled: false,
+            trace_id: None,
             led_to: LedTo::Nothing,
             op: "acme.fake.v1.Fake/Do"
                 .parse()

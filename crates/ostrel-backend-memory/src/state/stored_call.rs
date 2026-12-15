@@ -531,6 +531,7 @@ impl StoredCall {
         CallMove {
             led_to: LedTo::Nothing,
             sampled: is_sampled(self.admitted.record.trace.as_ref()),
+            trace_id: None,
             op: self.admitted.op.clone(),
             exchange_pattern: self.snapshot.exchange_pattern,
             admitted_at: self.record.admitted_at,

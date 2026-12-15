@@ -400,6 +400,7 @@ fn an_exact_replay_returns_the_original_completion_and_changes_nothing() {
                     made: Made::Replay,
                     call: CallMove {
                         sampled: false,
+                        trace_id: None,
                         led_to: LedTo::Nothing,
                         op: create(),
                         exchange_pattern: ExchangePattern::RequestResponse,
@@ -1674,6 +1675,7 @@ fn an_ok_reports_the_call_and_attempt_it_ended() {
                 made: Made::New,
                 call: CallMove {
                     sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
@@ -1711,6 +1713,7 @@ fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a
                 made: Made::New,
                 call: CallMove {
                     sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
@@ -1738,6 +1741,7 @@ fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a
                 made: Made::Replay,
                 call: CallMove {
                     sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
@@ -1777,6 +1781,7 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
                 made: Made::New,
                 call: CallMove {
                     sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
@@ -1798,6 +1803,7 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
                 made: Made::Replay,
                 call: CallMove {
                     sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,

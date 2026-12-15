@@ -42,6 +42,8 @@ pub struct CallMove {
     /// Whether the call's trace is sampled: the sampled flag of the trace flags its admission carried. A trace
     /// that carried none a node can read is not sampled.
     pub sampled: bool,
+    /// The 32 hex digits of the call's trace id, present exactly when `sampled` is true.
+    pub trace_id: Option<String>,
 }
 
 impl CallMove {

@@ -48,6 +48,7 @@ fn moved_by(
         made,
         call: CallMove {
             sampled: true,
+            trace_id: Some(String::from("0af7651916cd43dd8448eb211c80319c")),
             op: op(CREATE),
             exchange_pattern: ExchangePattern::RequestResponse,
             admitted_at: Ts::UNIX_EPOCH,
@@ -508,6 +509,7 @@ async fn an_end_of_a_call_whose_trace_is_not_sampled_takes_no_room_and_loses_not
     let unsampled = Moved {
         call: CallMove {
             sampled: false,
+            trace_id: None,
             ..sampled.call.clone()
         },
         ..sampled.clone()

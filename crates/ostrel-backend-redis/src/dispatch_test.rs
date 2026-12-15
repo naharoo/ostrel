@@ -406,6 +406,7 @@ fn a_dispatch_is_applied_or_stale() {
             made: Made::New,
             call: CallMove {
                 sampled: false,
+                trace_id: None,
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern: ExchangePattern::RequestResponse,

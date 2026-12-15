@@ -32,6 +32,7 @@ fn group(name: &str) -> GroupName {
 fn call_move(left: CallState, entered: CallState, ended: Option<Outcome>) -> CallMove {
     CallMove {
         sampled: false,
+        trace_id: None,
         led_to: LedTo::Nothing,
         op: op(),
         exchange_pattern: ExchangePattern::RequestStream,
@@ -439,6 +440,7 @@ fn leading_to(led_to: LedTo, made: Made) -> Moved {
         made,
         call: CallMove {
             sampled: false,
+            trace_id: None,
             led_to,
             ..call_move(CallState::Running, CallState::Running, None)
         },
