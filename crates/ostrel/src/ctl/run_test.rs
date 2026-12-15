@@ -63,7 +63,7 @@ async fn ctl(arguments: &[&str], env: &dyn Fn(&str) -> Option<OsString>) -> Ran 
     }
 }
 
-const NODES: &str = "{\"items\":[{\"nodeId\":\"n1\",\"startedAtUnixUs\":0,\"version\":\"0.1.0\"},{\"nodeId\":\"node-two\",\"startedAtUnixUs\":1700000000000000,\"version\":\"0.1.0\"}]}";
+const NODES: &str = "{\"items\":[{\"connections\":3,\"health\":\"alive\",\"nodeId\":\"n1\",\"sessions\":0,\"startedAtUnixUs\":0,\"version\":\"0.1.0\"},{\"nodeId\":\"node-two\",\"startedAtUnixUs\":1700000000000000,\"version\":\"0.1.0\"}]}";
 
 #[tokio::test]
 async fn nodes_list_asks_the_nodes_route_and_prints_a_table() {
@@ -80,9 +80,9 @@ async fn nodes_list_asks_the_nodes_route_and_prints_a_table() {
     assert_eq!(
         ran.out,
         "\
-NODE      VERSION  STARTED
-n1        0.1.0    1970-01-01T00:00:00Z
-node-two  0.1.0    2023-11-14T22:13:20Z
+NODE      VERSION  STARTED               HEALTH  CONNECTIONS  SESSIONS
+n1        0.1.0    1970-01-01T00:00:00Z  alive   3            0
+node-two  0.1.0    2023-11-14T22:13:20Z  -       -            -
 "
     );
     let seen = control.seen();
@@ -127,7 +127,10 @@ async fn nodes_list_as_json_is_the_items_of_the_answer_as_one_array() {
         "\
 [
   {
+    \"connections\": 3,
+    \"health\": \"alive\",
     \"nodeId\": \"n1\",
+    \"sessions\": 0,
     \"startedAtUnixUs\": 0,
     \"version\": \"0.1.0\"
   },
@@ -163,7 +166,10 @@ async fn nodes_list_as_yaml_is_the_same_document_in_yaml() {
     assert_eq!(
         ran.out,
         "\
-- nodeId: n1
+- connections: 3
+  health: alive
+  nodeId: n1
+  sessions: 0
   startedAtUnixUs: 0
   version: \"0.1.0\"
 - nodeId: node-two
@@ -193,7 +199,10 @@ async fn nodes_list_with_a_limit_asks_one_page_of_that_size() {
     .await;
 
     assert_eq!(ran.exit, Exit::Ok);
-    assert_eq!(ran.out, "NODE  VERSION  STARTED\n");
+    assert_eq!(
+        ran.out,
+        "NODE  VERSION  STARTED  HEALTH  CONNECTIONS  SESSIONS\n"
+    );
     assert_eq!(control.seen()[0].query.as_deref(), Some("limit=2"));
 }
 
