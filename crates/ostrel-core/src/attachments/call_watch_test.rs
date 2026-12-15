@@ -137,6 +137,61 @@ async fn a_subscription_that_never_answers_leaves_a_watch_that_polls_instead_of_
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_subscription_held_longer_than_the_bound_in_real_time_is_waited_for_while_the_nodes_clock_stands_still()
+ {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let clock = local_clock();
+    let gate = backend.hold_next_subscribe();
+    let opening = CallWatch::open(&backend, &*clock, call_id);
+    let mut opening = std::pin::pin!(opening);
+    tokio::select! {
+        biased;
+        _ = &mut opening => panic!("the watch opened while its subscription was held"),
+        () = gate.entered() => {}
+    }
+
+    let waited = tokio::time::timeout(CallWatch::OPEN_BOUND * 4, &mut opening).await;
+    assert!(
+        waited.is_err(),
+        "the bound is a time of the node's clock, which stood still"
+    );
+    gate.release();
+
+    let watch = tokio::time::timeout(BOUND, opening)
+        .await
+        .expect("the open ended once the Backend subscribed");
+    assert!(watch.is_subscribed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_the_backend_has_not_made_when_the_nodes_clock_reaches_the_bound_is_given_up()
+ {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let clock = local_clock();
+    let gate = backend.hold_next_subscribe();
+    let opening = CallWatch::open(&backend, &*clock, call_id);
+    let mut opening = std::pin::pin!(opening);
+    tokio::select! {
+        biased;
+        _ = &mut opening => panic!("the watch opened while its subscription was held"),
+        () = gate.entered() => {}
+    }
+
+    clock
+        .advance(CallWatch::OPEN_BOUND)
+        .expect("test time stays in range");
+
+    let mut watch = tokio::time::timeout(BOUND, opening)
+        .await
+        .expect("the open ended once the clock reached the bound");
+    assert!(!watch.is_subscribed());
+    assert!(is_pending(&mut watch).await, "an unwatched call only polls");
+    gate.release();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_subscription_answered_just_inside_the_bound_is_a_watch_that_resolves() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
