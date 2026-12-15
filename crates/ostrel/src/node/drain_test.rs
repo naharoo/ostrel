@@ -2,6 +2,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use opentelemetry_sdk::error::OTelSdkResult;
@@ -84,6 +85,9 @@ struct Node {
     spans: NodeSpans,
     /// Completes when the writes of the control port the drain waits for have ended.
     writes_idle: Pin<Box<dyn Future<Output = ()>>>,
+    /// Runs once the drain has answered and its housekeeping loops are still held, which is where a loop the
+    /// drain gave up on would show that it goes on.
+    after_the_drain: Option<Pin<Box<dyn Future<Output = ()>>>>,
 }
 
 impl Node {
@@ -139,7 +143,14 @@ impl Node {
             latest,
             spans: no_spans(),
             writes_idle: Box::pin(std::future::ready(())),
+            after_the_drain: None,
         }
+    }
+
+    /// A node that runs `check` after its drain has answered, with its housekeeping loops not yet dropped.
+    fn checked_after_the_drain(mut self, check: impl Future<Output = ()> + 'static) -> Self {
+        self.after_the_drain = Some(Box::pin(check));
+        self
     }
 
     /// A node whose control port still runs a write that ends when `writes_idle` completes.
@@ -240,6 +251,9 @@ impl Node {
             }) => steps,
             () = watching => unreachable!("the watch ends with the test"),
         };
+        if let Some(check) = self.after_the_drain {
+            check.await;
+        }
         Drained {
             steps,
             absent_at,
@@ -1335,13 +1349,6 @@ async fn the_warning_about_the_spans_a_flush_lost_gives_their_number() {
     assert!(said[0].contains("lost=3"), "{}", said[0]);
 }
 
-/// How many tasks of the runtime are alive, which a task stopped or aborted leaves.
-fn alive_tasks() -> usize {
-    tokio::runtime::Handle::current()
-        .metrics()
-        .num_alive_tasks()
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_reaper_pass_in_flight_when_housekeeping_is_told_to_stop_is_waited_for_until_it_ends() {
     let node = Node::new()
@@ -1389,15 +1396,32 @@ async fn a_reaper_pass_in_flight_when_housekeeping_is_told_to_stop_is_waited_for
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_reaper_pass_that_outlasts_the_drain_timeout_is_abandoned_with_its_task() {
-    let alive_before = alive_tasks();
+async fn a_reaper_pass_that_outlasts_the_drain_timeout_makes_no_backend_call_once_the_drain_has_ended()
+ {
     let node = Node::new()
         .await
         .with_a_connection_that_closes_after(Duration::from_secs(10));
-    let hold = node
-        .backend
+    let backend = node.backend;
+    let pass = backend
         .faults()
         .hold_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+    let calls_after_release = Arc::new(AtomicUsize::new(usize::MAX));
+    let node = node.checked_after_the_drain({
+        let pass = Arc::clone(&pass);
+        let calls_after_release = Arc::clone(&calls_after_release);
+        async move {
+            let calls = backend.faults().hold_calls();
+            pass.release();
+            for _ in 0..1_000 {
+                if calls.calls() > 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            calls_after_release.store(calls.calls(), Ordering::SeqCst);
+            calls.release();
+        }
+    });
 
     let drained = node.drained(Duration::from_secs(30)).await;
 
@@ -1407,18 +1431,13 @@ async fn a_reaper_pass_that_outlasts_the_drain_timeout_is_abandoned_with_its_tas
         drained.steps
     );
     assert_eq!(
-        hold.calls(),
+        pass.calls(),
         1,
         "the pass was in flight when it was abandoned"
     );
-    for _ in 0..1_000 {
-        if alive_tasks() <= alive_before {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!(
-        "{} tasks are alive, {alive_before} were before the node started: the abandoned pass kept its task",
-        alive_tasks()
+    assert_eq!(
+        calls_after_release.load(Ordering::SeqCst),
+        0,
+        "the abandoned pass went on to call the Backend after the drain had given the node's lease up"
     );
 }
