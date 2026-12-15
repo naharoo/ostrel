@@ -60,6 +60,7 @@ mod lease_survivors;
 mod listener_exposure;
 mod listener_hardening;
 mod lost_stop_notice;
+mod m6_acceptance;
 mod observability;
 mod op_quotas;
 mod operations;

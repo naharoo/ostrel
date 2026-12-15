@@ -151,6 +151,36 @@ impl Contract {
         })
     }
 
+    /// The `ostrel.service_defaults` options of `service`; all fields unset when it sets none.
+    pub fn service_defaults(&self, service: &str) -> Result<OpOptions, ContractError> {
+        let mut set = self.reflected()?;
+        service_defaults_of(service_of(&mut set, service)?, service)
+    }
+
+    /// The contract whose `service` carries the default options `change` makes of its own, every rpc keeping
+    /// its own.
+    pub fn with_service_defaults(
+        self,
+        service: &str,
+        change: impl FnOnce(&mut OpOptions),
+    ) -> Result<Self, ContractError> {
+        self.changed(|set| {
+            let declared = service_of(set, service)?;
+            let mut options = service_defaults_of(declared, service)?;
+            change(&mut options);
+            let mut written = DynamicMessage::new(reflection().op_options.clone());
+            written
+                .transcode_from(&options)
+                .map_err(|source| options_error(service, "", source))?;
+            declared
+                .get_field_by_name_mut("options")
+                .and_then(Value::as_message_mut)
+                .ok_or_else(|| ContractError::NoService(service.to_owned()))?
+                .set_extension(&reflection().service_defaults, Value::Message(written));
+            Ok(())
+        })
+    }
+
     fn reflected(&self) -> Result<DynamicMessage, ContractError> {
         DynamicMessage::decode(
             reflection().file_descriptor_set.clone(),
@@ -195,11 +225,31 @@ fn op_options_of(
         .map_err(|source| options_error(service, method, source))
 }
 
+fn service_defaults_of(
+    service: &mut DynamicMessage,
+    name: &str,
+) -> Result<OpOptions, ContractError> {
+    service
+        .get_field_by_name_mut("options")
+        .and_then(Value::as_message_mut)
+        .and_then(|options| {
+            options
+                .get_extension(&reflection().service_defaults)
+                .as_message()
+                .cloned()
+        })
+        .map(|declared| declared.transcode_to())
+        .transpose()
+        .map(Option::unwrap_or_default)
+        .map_err(|source| options_error(name, "", source))
+}
+
 /// The descriptors of `google.protobuf.FileDescriptorSet` and of `ostrel/options.proto` as Ostrel compiled them.
 struct Reflection {
     file_descriptor_set: MessageDescriptor,
     op_options: MessageDescriptor,
     op: ExtensionDescriptor,
+    service_defaults: ExtensionDescriptor,
 }
 
 static REFLECTION: LazyLock<Reflection> = LazyLock::new(reflection_of_ostrel_options);
@@ -224,6 +274,9 @@ fn reflection_of_ostrel_options() -> Reflection {
             .expect("Ostrel's descriptor set includes ostrel/options.proto"),
         op: pool
             .get_extension_by_name("ostrel.op")
+            .expect("Ostrel's descriptor set includes ostrel/options.proto"),
+        service_defaults: pool
+            .get_extension_by_name("ostrel.service_defaults")
             .expect("Ostrel's descriptor set includes ostrel/options.proto"),
     }
 }
