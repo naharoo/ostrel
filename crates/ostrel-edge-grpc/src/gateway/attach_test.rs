@@ -903,7 +903,7 @@ async fn what_an_attach_logs_carries_the_trace_and_span_of_the_call_it_waits_on(
     let call_id = CallId::generate();
     let node = FakeNode::new();
     node.will_attach_in(
-        ostrel_core::call_log::LogTrace {
+        LogTrace {
             trace_id: ostrel_core::trace_context::TraceId::from_traceparent(
                 "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
             )
