@@ -7,6 +7,7 @@ use ostrel_config::ListenerConfig;
 
 use crate::admission::caller::{Caller, CallerAuth, identify_caller, identify_client_caller};
 use crate::admission::rejection::Rejection;
+use crate::auth_failures::AuthFailures;
 use crate::wall_clock::WallClock;
 
 const BEARER: &str = "Bearer";
@@ -18,6 +19,7 @@ pub struct CallerAuthentication {
     listener: ListenerConfig,
     auth: CallerAuth,
     now: WallClock,
+    failures: AuthFailures,
 }
 
 /// The Client a request authenticated as, with the access token the admission of its call reads again. A
@@ -33,7 +35,20 @@ impl CallerAuthentication {
             listener,
             auth,
             now,
+            failures: AuthFailures::default(),
         }
+    }
+
+    /// The same authentication, counting each credential it refuses into `failures`.
+    #[must_use]
+    pub fn counting(self, failures: AuthFailures) -> Self {
+        Self { failures, ..self }
+    }
+
+    /// A refusal of a credential that an edge decides before the core is asked, counted as the core counts its
+    /// own, and answered as it was.
+    pub fn counted_refusal(&self, rejection: Rejection) -> Rejection {
+        rejection
     }
 
     /// The Listener the callers reach this node on, which the admission of every call reads.

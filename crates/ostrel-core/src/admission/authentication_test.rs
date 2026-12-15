@@ -6,6 +6,7 @@ use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::RejectReason;
 
 use super::*;
+use crate::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use crate::test_support::{
     LOCAL_START_MICROS, access_token, authz_defaults, client_auth, listener, system_time,
     tenant_expression, user_auth,
@@ -292,4 +293,185 @@ fn the_listener_and_the_instant_are_the_ones_it_was_built_with() {
 
     assert_eq!(authentication.listener().name, "internal");
     assert_eq!(authentication.now(), now());
+}
+
+/// Every surface and reason that has counted at least one refusal, with how many.
+fn counted(failures: &AuthFailures) -> Vec<(AuthSurface, AuthFailureReason, u64)> {
+    let mut found = Vec::new();
+    for surface in AuthSurface::ALL {
+        for reason in AuthFailureReason::ALL {
+            let total = failures.total(surface, reason);
+            if total > 0 {
+                found.push((surface, reason, total));
+            }
+        }
+    }
+    found
+}
+
+fn counting(listener_name: &str) -> (CallerAuthentication, AuthFailures) {
+    let failures = AuthFailures::default();
+    (
+        authentication_on(listener_name).counting(failures.clone()),
+        failures,
+    )
+}
+
+#[test]
+fn a_request_with_no_token_is_counted_once_as_missing_on_the_surface_of_its_listener() {
+    let (authentication, failures) = counting("internal");
+
+    drop(authentication.authenticate(None));
+
+    assert_eq!(
+        counted(&failures),
+        vec![(AuthSurface::Grpc, AuthFailureReason::Missing, 1)]
+    );
+}
+
+#[test]
+fn a_listener_of_the_http_kind_counts_on_the_http_surface() {
+    let mut http = listener("internal");
+    http.kind = ostrel_config::ListenerKind::Http;
+    let failures = AuthFailures::default();
+    let authentication =
+        CallerAuthentication::new(http, caller_auth(), Arc::new(now)).counting(failures.clone());
+
+    drop(authentication.authenticate(None));
+
+    assert_eq!(
+        counted(&failures),
+        vec![(AuthSurface::Http, AuthFailureReason::Missing, 1)]
+    );
+}
+
+#[test]
+fn each_refusal_of_a_header_is_counted_under_its_own_reason() {
+    let (authentication, failures) = counting("internal");
+
+    drop(authentication.authenticate(Some("Basic bGVnYWN5LWJhdGNoOnMzY3IzdA==")));
+    drop(authentication.authenticate(Some("Bearer not.a.token")));
+    drop(authentication.authenticate(Some("Bearer not.a.token")));
+
+    assert_eq!(
+        counted(&failures),
+        vec![(AuthSurface::Grpc, AuthFailureReason::Malformed, 3),]
+    );
+}
+
+#[test]
+fn an_expired_token_is_counted_as_expired() {
+    let token = access_token(CLIENT, now());
+    let failures = AuthFailures::default();
+    let an_hour_later = CallerAuthentication::new(
+        listener("internal"),
+        caller_auth(),
+        Arc::new(|| now() + Duration::from_hours(1)),
+    )
+    .counting(failures.clone());
+
+    drop(an_hour_later.authenticate(Some(&format!("Bearer {token}"))));
+
+    assert_eq!(
+        counted(&failures),
+        vec![(AuthSurface::Grpc, AuthFailureReason::Expired, 1)]
+    );
+}
+
+#[test]
+fn a_token_that_authenticates_counts_nothing() {
+    let (authentication, failures) = counting("internal");
+
+    let authenticated = authentication.authenticate(Some(&bearer()));
+
+    assert!(authenticated.is_ok());
+    assert_eq!(counted(&failures), Vec::new());
+}
+
+#[test]
+fn a_request_that_needs_no_client_token_and_has_none_counts_nothing_until_a_session_asks_for_it() {
+    let (authentication, failures) = counting("anonymous");
+
+    assert!(authentication.authenticate(None).is_ok());
+    assert_eq!(counted(&failures), Vec::new());
+
+    drop(authentication.authenticate_session(None));
+    assert_eq!(
+        counted(&failures),
+        vec![(AuthSurface::Grpc, AuthFailureReason::Missing, 1)]
+    );
+}
+
+#[tokio::test]
+async fn a_user_the_node_cannot_verify_is_counted_once_and_a_user_it_verifies_counts_nothing() {
+    let (authentication, failures) = counting("internal");
+    let authenticated = authentication
+        .authenticate(Some(&bearer()))
+        .expect("a valid token authenticates");
+
+    drop(authentication.party(&authenticated, "not-a-jwt").await);
+    assert_eq!(
+        counted(&failures),
+        vec![(AuthSurface::Grpc, AuthFailureReason::Malformed, 1)]
+    );
+
+    drop(
+        authentication
+            .party(&authenticated, &access_token(CLIENT, now()))
+            .await,
+    );
+    assert_eq!(
+        counted(&failures),
+        vec![(AuthSurface::Grpc, AuthFailureReason::Malformed, 1)]
+    );
+}
+
+#[tokio::test]
+async fn a_deferred_request_that_names_no_user_is_counted_as_missing() {
+    let (authentication, failures) = counting("anonymous");
+    let authenticated = authentication.authenticate(None).expect("deferred");
+
+    drop(authentication.party(&authenticated, "").await);
+
+    assert_eq!(
+        counted(&failures),
+        vec![(AuthSurface::Grpc, AuthFailureReason::Missing, 1)]
+    );
+}
+
+#[tokio::test]
+async fn a_user_the_listener_does_not_accept_is_counted_as_not_accepted() {
+    let mut not_accepting = listener("internal");
+    not_accepting.accept_user_auth = false;
+    let failures = AuthFailures::default();
+    let authentication = CallerAuthentication::new(not_accepting, caller_auth(), Arc::new(now))
+        .counting(failures.clone());
+    let authenticated = authentication
+        .authenticate(Some(&bearer()))
+        .expect("a valid token authenticates");
+
+    drop(authentication.party(&authenticated, "not-a-jwt").await);
+
+    assert_eq!(
+        counted(&failures),
+        vec![(AuthSurface::Grpc, AuthFailureReason::NotAccepted, 1)]
+    );
+}
+
+#[test]
+fn a_refusal_an_edge_decides_is_counted_where_the_core_counts_its_own() {
+    let (authentication, failures) = counting("internal");
+
+    let answered = authentication.counted_refusal(Rejection::AuthorizationNotText);
+
+    assert_eq!(answered, Rejection::AuthorizationNotText);
+    assert_eq!(
+        counted(&failures),
+        vec![(AuthSurface::Grpc, AuthFailureReason::Malformed, 1)]
+    );
+    assert_eq!(
+        authentication.counted_refusal(Rejection::UnknownOp),
+        Rejection::UnknownOp
+    );
+    assert_eq!(counted(&failures).len(), 1);
 }

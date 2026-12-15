@@ -29,6 +29,8 @@ pub enum AuthSurface {
 }
 
 impl AuthSurface {
+    pub const ALL: [Self; 4] = [Self::Grpc, Self::Http, Self::Token, Self::Control];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Grpc => "grpc",
@@ -65,6 +67,15 @@ pub enum AuthFailureReason {
 }
 
 impl AuthFailureReason {
+    pub const ALL: [Self; 6] = [
+        Self::Missing,
+        Self::Malformed,
+        Self::Expired,
+        Self::Invalid,
+        Self::UnknownIssuer,
+        Self::NotAccepted,
+    ];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Missing => "missing",
@@ -236,6 +247,16 @@ impl AuthFailures {
                 reason: reason.label(),
             })
             .inc();
+    }
+
+    /// How many credentials `surface` refused for `reason` since this node started.
+    pub fn total(&self, surface: AuthSurface, reason: AuthFailureReason) -> u64 {
+        self.counted
+            .get(&AuthFailureLabels {
+                surface: surface.label(),
+                reason: reason.label(),
+            })
+            .map_or(0, |counter| counter.get())
     }
 
     /// Counts a refusal of a call's credentials by `surface`, and answers it as it was. A refusal that is no
