@@ -1,6 +1,6 @@
 # 0077. Core reapers, sweepers, the node lease and the housekeeping loops
 
-- Status: Accepted
+- Status: Accepted. Amended by [0511](0511-each-reaper-kind-and-each-sweeper-family-runs-on-a-task-of-its-own-because-the-jitter-draw-is-sync.md)
 - Date: 2026-12-04
 
 ## Context
