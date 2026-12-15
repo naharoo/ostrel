@@ -34,6 +34,7 @@ struct World {
     node: NodeId,
     spans: Arc<Described>,
     pending: PendingEnds,
+    clock: &'static NodeClock,
 }
 
 /// The spans the node described, in the order it described them, and how many it lost.
@@ -110,6 +111,7 @@ async fn built_world(ahead: Duration, room: Option<usize>) -> World {
             measured
         },
         pending,
+        clock: synced,
         spans,
         faulty,
         backend_clock,
@@ -1372,4 +1374,341 @@ async fn an_end_that_finds_the_limit_of_descriptions_reached_is_not_described_an
         Some(1.0),
         "the end that was lost read nothing"
     );
+}
+
+fn span_of(byte: u8) -> ostrel_backend::types::SpanId {
+    ostrel_backend::types::SpanId::try_from([byte; 8]).expect("a span id")
+}
+
+/// The call span id `new_call` stores.
+fn call_span() -> ostrel_backend::types::SpanId {
+    span_of(1)
+}
+
+/// Dispatches `call_id` to `group` as attempt `attempt`, whose span is `span`.
+async fn dispatched_to(
+    world: &World,
+    call_id: &CallId,
+    group: &GroupName,
+    attempt: AttemptNumber,
+    span: u8,
+) {
+    world
+        .metered
+        .dispatch(
+            call_id,
+            DispatchSpec {
+                target: Target::Group {
+                    span_id: span_of(span),
+                    branch: Branch::Unicast,
+                    group: group.clone(),
+                },
+                attempt,
+                queue_expires_at: later(world.backend_time(), Duration::from_secs(30)),
+                avoid_session: None,
+                collect: None,
+            },
+        )
+        .await
+        .expect("the call is dispatched");
+}
+
+/// The invocation the registration claims next.
+async fn claimed_next(world: &World, registration: &Registration, claim: &str) -> AttemptRef {
+    world
+        .metered
+        .claim_invocations(ClaimRequest {
+            claim_id: ClaimId::try_from(claim).expect("a claim id"),
+            reg_id: registration.reg_id,
+            session_id: registration.session_id.clone(),
+            node_id: registration.node_id,
+            max: 1,
+            lease_ttl: Duration::from_secs(30),
+            continuation: None,
+        })
+        .await
+        .expect("the invocation is claimed")
+        .invocations
+        .into_iter()
+        .next()
+        .expect("one invocation is claimed")
+        .attempt_ref
+}
+
+fn attempt_number(span: &FinishedSpan) -> Option<u32> {
+    span.attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            ostrel_core::spans::SpanAttribute::Attempt(number) => Some(*number),
+            _ => None,
+        })
+}
+
+fn group_of(span: &FinishedSpan) -> Option<String> {
+    span.attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            ostrel_core::spans::SpanAttribute::Group(group) => Some(group.to_string()),
+            _ => None,
+        })
+}
+
+#[tokio::test]
+async fn a_broadcast_has_an_attempt_span_per_branch_under_the_one_call_span_that_ends_after_the_last()
+ {
+    let world = world().await;
+    let eu = GroupName::try_from("eu").expect("a group name");
+    let us = GroupName::try_from("us").expect("a group name");
+    let call = new_call_of(
+        world.backend_time(),
+        ExchangePattern::StreamRequest,
+        Dispatch::Broadcast,
+    );
+    let call_id = call.call_id;
+    world
+        .metered
+        .admit(call)
+        .await
+        .expect("the call is admitted");
+    world
+        .metered
+        .dispatch(
+            &call_id,
+            DispatchSpec {
+                target: Target::Broadcast {
+                    branches: [(&eu, 0x21), (&us, 0x22)]
+                        .into_iter()
+                        .map(|(group, span)| ostrel_backend::types::BranchTarget {
+                            group: group.clone(),
+                            span_id: span_of(span),
+                        })
+                        .collect(),
+                },
+                attempt: AttemptNumber::FIRST,
+                queue_expires_at: later(world.backend_time(), Duration::from_secs(30)),
+                avoid_session: None,
+                collect: Some(CollectRule::All),
+            },
+        )
+        .await
+        .expect("the Broadcast is dispatched");
+    let eu_attempt = claimed_in(&world, eu, "eu-session").await;
+    let us_attempt = claimed_in(&world, us, "us-session").await;
+
+    world
+        .metered
+        .complete(&eu_attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let first = world.described().await;
+    world
+        .metered
+        .complete(&us_attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let second = world.described().await;
+
+    assert_eq!(first.len(), 1, "the first branch alone: no call span yet");
+    assert_eq!(second.len(), 2, "the last branch and the call");
+    assert_eq!(
+        (first[0].span_id, group_of(&first[0])),
+        (span_of(0x21), Some("eu".to_owned()))
+    );
+    assert_eq!(
+        (second[0].span_id, group_of(&second[0])),
+        (span_of(0x22), Some("us".to_owned()))
+    );
+    for attempt in [&first[0], &second[0]] {
+        assert_eq!(attempt.parent_span_id, Some(call_span()), "{attempt:?}");
+        assert_eq!(attempt.kind, SpanKind::Producer);
+    }
+    assert_eq!(second[1].kind, SpanKind::Internal);
+    assert_eq!(second[1].span_id, call_span());
+}
+
+#[tokio::test]
+async fn a_retry_is_a_sibling_attempt_span_with_its_own_stored_span_id_under_the_one_call_span() {
+    let world = world().await;
+    let registration = registration(&world);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let call_id = admitted(&world).await;
+    dispatched_to(&world, &call_id, &group(), AttemptNumber::FIRST, 0x11).await;
+    let first = claimed_next(&world, &registration, "claim-1").await;
+    let retry_at = later(world.backend_time(), Duration::from_secs(5));
+    world
+        .metered
+        .complete(&first, retryable_error(), Next::RetryAt(retry_at))
+        .await
+        .expect("the result is answered");
+    let ended_first = world.described().await;
+    world.advance(Duration::from_secs(6));
+    let second_number = AttemptNumber::try_from(2).expect("a second attempt");
+    dispatched_to(&world, &call_id, &group(), second_number, 0x12).await;
+    let second = claimed_next(&world, &registration, "claim-2").await;
+    world
+        .metered
+        .complete(&second, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let ended_second = world.described().await;
+
+    assert_eq!(ended_first.len(), 1, "no call span while the call retries");
+    assert_eq!(ended_second.len(), 2);
+    let (retried, retry, call) = (&ended_first[0], &ended_second[0], &ended_second[1]);
+    assert_eq!(
+        (retried.span_id, attempt_number(retried)),
+        (span_of(0x11), Some(1))
+    );
+    assert_eq!(
+        (retry.span_id, attempt_number(retry)),
+        (span_of(0x12), Some(2))
+    );
+    assert_eq!(retried.parent_span_id, Some(call_span()));
+    assert_eq!(retry.parent_span_id, Some(call_span()));
+    assert_eq!(call.span_id, call_span());
+}
+
+#[tokio::test]
+async fn a_redelivery_is_a_sibling_attempt_span_with_the_span_id_the_backend_stored_for_it() {
+    let world = world().await;
+    let registration = registration(&world);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let call_id = admitted(&world).await;
+    dispatched_to(&world, &call_id, &group(), AttemptNumber::FIRST, 0x11).await;
+    let first = claimed_next(&world, &registration, "claim-1").await;
+    world
+        .metered
+        .complete(
+            &first,
+            retryable_error(),
+            Next::Redeliver {
+                span_id: span_of(0x13),
+                queue_expires_at: later(world.backend_time(), Duration::from_secs(5)),
+            },
+        )
+        .await
+        .expect("the result is answered");
+    let ended_first = world.described().await;
+    let redelivered = claimed_next(&world, &registration, "claim-2").await;
+    world
+        .metered
+        .complete(&redelivered, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let ended_second = world.described().await;
+
+    assert_eq!(ended_first.len(), 1);
+    assert_eq!(ended_second.len(), 2);
+    assert_eq!(ended_first[0].span_id, span_of(0x11));
+    assert_eq!(
+        ended_second[0].span_id,
+        span_of(0x13),
+        "the attempt the redelivery made"
+    );
+    assert_ne!(
+        attempt_number(&ended_first[0]),
+        attempt_number(&ended_second[0])
+    );
+    assert_eq!(ended_second[0].parent_span_id, Some(call_span()));
+}
+
+/// A second node over the Backend of `world`: its own sink and its own limit.
+fn second_node(world: &World) -> (MeteredBackend, Arc<Described>, PendingEnds) {
+    let spans = Arc::new(Described::default());
+    let pending = PendingEnds::new(ROOM);
+    let node = MeteredBackend::new(world.faulty, world.clock, Arc::clone(&world.metrics))
+        .describing_ends_by(EndedSpans::new(
+            Arc::clone(&spans) as Arc<dyn SpanSink>,
+            SpanDetail::default(),
+            pending.clone(),
+        ));
+    (node, spans, pending)
+}
+
+fn call_spans_of(spans: &[FinishedSpan]) -> usize {
+    spans
+        .iter()
+        .filter(|span| span.kind == SpanKind::Internal)
+        .count()
+}
+
+#[tokio::test]
+async fn two_nodes_racing_to_end_a_call_describe_one_call_span_whichever_lands_first() {
+    for completes_first in [true, false] {
+        let world = world().await;
+        let (other, others_spans, others_pending) = second_node(&world);
+        let attempt = running(&world).await;
+        world.advance(CALL_TIMEOUT + Duration::from_secs(1));
+        let complete = || world.metered.complete(&attempt, ok_result(), Next::Final);
+        let deadline = || {
+            other.resolve(Resolve {
+                reason: ResolveReason::Deadline,
+                target: ResolveTarget::Call(attempt.call_id),
+                next: Next::Final,
+            })
+        };
+
+        if completes_first {
+            complete().await.expect("the node answers");
+            deadline().await.expect("the other node answers");
+        } else {
+            deadline().await.expect("the other node answers");
+            complete().await.expect("the node answers");
+        }
+
+        others_pending.idle().await;
+        let ours = world.described().await;
+        let theirs = std::mem::take(
+            &mut *others_spans
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        assert_eq!(
+            call_spans_of(&ours) + call_spans_of(&theirs),
+            1,
+            "completes_first: {completes_first}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_racing_a_result_describes_one_call_span_whichever_lands_first() {
+    for cancels_first in [true, false] {
+        let world = world().await;
+        let (other, others_spans, others_pending) = second_node(&world);
+        let attempt = running(&world).await;
+        let cancel = || other.cancel(CallSelector::CallId(attempt.call_id), cancel_request());
+        let complete = || world.metered.complete(&attempt, ok_result(), Next::Final);
+
+        if cancels_first {
+            cancel().await.expect("the cancel is answered");
+            complete().await.expect("the result is answered");
+        } else {
+            complete().await.expect("the result is answered");
+            cancel().await.expect("the cancel is answered");
+        }
+
+        others_pending.idle().await;
+        let ours = world.described().await;
+        let theirs = std::mem::take(
+            &mut *others_spans
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        assert_eq!(
+            call_spans_of(&ours) + call_spans_of(&theirs),
+            1,
+            "cancels_first: {cancels_first}"
+        );
+    }
 }
