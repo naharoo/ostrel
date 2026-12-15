@@ -2460,6 +2460,15 @@ impl Logs {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
+    /// Every line of the log that carries `message`, in the order written.
+    pub(crate) fn lines_with(&self, message: &str) -> Vec<String> {
+        self.text()
+            .lines()
+            .filter(|line| line.contains(message))
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The line of the log that carries `message`.
     pub(crate) fn line_with(&self, message: &str) -> Option<String> {
         self.text()

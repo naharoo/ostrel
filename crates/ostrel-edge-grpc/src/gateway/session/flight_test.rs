@@ -101,3 +101,63 @@ async fn a_report_waits_for_the_earlier_report_of_its_attempt_and_the_others_go_
         "the waiting report begins once the first of its attempt ended"
     );
 }
+
+fn sent_trace(span: u64) -> ostrel_proto::ostrel::gateway::v1::TraceContext {
+    ostrel_proto::ostrel::gateway::v1::TraceContext {
+        traceparent: format!("00-0af7651916cd43dd8448eb211c80319c-{span:016x}-01"),
+        ..Default::default()
+    }
+}
+
+/// The line the log context of `attempt` writes.
+fn line_of(
+    flight: &Flight,
+    attempt: &ostrel_proto::identifiers::AttemptRef,
+    logs: &crate::gateway::test_support::Logs,
+    message: &str,
+) -> String {
+    flight
+        .log_context(attempt)
+        .span()
+        .in_scope(|| tracing::info!("{message}"));
+    logs.line_with(message).expect("the line is written")
+}
+
+#[test]
+fn a_flight_keeps_the_traces_of_no_more_attempts_than_its_bound_and_drops_the_oldest_first() {
+    let (logs, _logger) = crate::gateway::test_support::capturing_logs();
+    let mut flight = Flight::default();
+    let attempts: Vec<_> = (0..=SENT_TRACES_KEPT)
+        .map(|_| attempt_of(CallId::generate()))
+        .collect();
+    for (span, attempt) in (1_u64..).zip(&attempts) {
+        flight.keep_sent(attempt.clone(), sent_trace(span));
+    }
+
+    let oldest = line_of(&flight, &attempts[0], &logs, "the oldest attempt");
+    let next = line_of(&flight, &attempts[1], &logs, "the next attempt");
+    let newest = line_of(&flight, &attempts[SENT_TRACES_KEPT], &logs, "the newest attempt");
+
+    assert!(!oldest.contains("trace_id"), "{oldest}");
+    assert!(next.contains("span_id=0000000000000002"), "{next}");
+    assert!(
+        newest.contains(&format!("span_id={:016x}", SENT_TRACES_KEPT + 1)),
+        "{newest}"
+    );
+}
+
+#[test]
+fn a_flight_that_sent_the_same_attempt_again_keeps_its_place_and_the_newer_trace() {
+    let (logs, _logger) = crate::gateway::test_support::capturing_logs();
+    let mut flight = Flight::default();
+    let attempt = attempt_of(CallId::generate());
+    flight.keep_sent(attempt.clone(), sent_trace(1));
+    flight.keep_sent(attempt.clone(), sent_trace(2));
+
+    let line = line_of(&flight, &attempt, &logs, "the attempt again");
+
+    assert!(line.contains("span_id=0000000000000002"), "{line}");
+    flight.forget_sent(&attempt);
+    let gone = line_of(&flight, &attempt, &logs, "the attempt forgotten");
+    assert!(!gone.contains("trace_id"), "{gone}");
+}

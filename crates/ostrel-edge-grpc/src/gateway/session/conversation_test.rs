@@ -986,6 +986,168 @@ async fn a_result_the_node_did_not_record_is_logged_in_the_trace_and_span_of_the
     }
 }
 
+const REFUSED_RESULT: &str = "a result a responder reported was not recorded";
+
+/// A Session that was sent the invocation of `attempt`.
+async fn a_session_sent(node: &FakeNode, attempt: &AttemptRef) -> ResponderSession {
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = registered_session(node).await;
+    session.send(grant(1)).await;
+    session.next_frame().await;
+    session
+}
+
+/// Reports a result of `attempt` that the node refuses, and returns the line the refusal was logged on.
+async fn the_refusal_of_a_result(
+    session: &mut ResponderSession,
+    logs: &crate::gateway::test_support::Logs,
+    attempt: &AttemptRef,
+) -> String {
+    session
+        .send(session_frame_of_result(attempt, b"the response".to_vec()))
+        .await;
+    session.next_frame().await;
+    logs.lines_with(REFUSED_RESULT)
+        .pop()
+        .expect("the refusal is logged")
+}
+
+const SENT_TRACE: &str = "trace_id=0af7651916cd43dd8448eb211c80319c";
+
+#[tokio::test(start_paused = true)]
+async fn a_session_forgets_the_trace_of_an_attempt_whose_result_was_recorded() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_complete(Ok(()))
+        .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    session
+        .send(session_frame_of_result(&attempt, b"the response".to_vec()))
+        .await;
+    session.next_frame().await;
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(!line.contains("trace_id"), "{line}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_forgets_the_trace_of_an_attempt_whose_result_was_refused_for_good() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_complete(Err(ResultRefused::AlreadyCompleted))
+        .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    let first = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+    assert!(first.contains(SENT_TRACE), "{first}");
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(!line.contains("trace_id"), "{line}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_keeps_the_trace_of_an_attempt_whose_result_the_responder_is_asked_to_deliver_again()
+ {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_complete(Err(ResultRefused::SchemaUnavailable {
+        call_id: attempt.call_id,
+    }))
+    .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(line.contains(SENT_TRACE), "{line}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_forgets_the_trace_of_an_attempt_a_heartbeat_answered_gone() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_renew(Ok(vec![(
+        reg_id(),
+        LeaseState::Ok {
+            expires_at: deadline(),
+        },
+    )]))
+    .will_rebind(Ok(vec![(attempt.clone(), AttemptState::Gone)]))
+    .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: vec![AttemptHeartbeat {
+                r#ref: Some(wire_attempt(&attempt)),
+                progress: None,
+            }],
+        })))
+        .await;
+    session.next_frame().await;
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(!line.contains("trace_id"), "{line}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_keeps_the_trace_of_an_attempt_a_heartbeat_answered_cancel_requested() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_renew(Ok(vec![(
+        reg_id(),
+        LeaseState::Ok {
+            expires_at: deadline(),
+        },
+    )]))
+    .will_rebind(Ok(vec![(
+        attempt.clone(),
+        AttemptState::CancelRequested {
+            reason: "CANCEL".to_owned(),
+        },
+    )]))
+    .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: vec![AttemptHeartbeat {
+                r#ref: Some(wire_attempt(&attempt)),
+                progress: None,
+            }],
+        })))
+        .await;
+    session.next_frame().await;
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(
+        line.contains(SENT_TRACE),
+        "a stopping attempt still reports its result: {line}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_forgets_the_trace_of_an_attempt_a_stop_found_gone() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_stop(Ok(Some((attempt.clone(), AttemptState::Gone))))
+        .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+    session.next_frame().await;
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(!line.contains("trace_id"), "{line}");
+}
+
 fn stop_notice(attempt: &AttemptRef, reason: &str) -> ostrel_core::stop_notices::StopNotice {
     ostrel_core::stop_notices::StopNotice {
         attempt: attempt.clone(),

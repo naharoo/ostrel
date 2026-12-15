@@ -42,6 +42,10 @@ pub(crate) const STREAM_FRAMES_PARKED: usize = 32;
 /// 32 frames of a quarter of a MiB; chosen, not measured.
 pub(crate) const PARKED_BYTES_PER_SESSION: usize = 8 * 1024 * 1024;
 
+/// The most attempts whose trace a Session keeps for its log lines at once: past it the oldest is dropped, and
+/// its later lines carry no trace.
+pub(crate) const SENT_TRACES_KEPT: usize = 1024;
+
 /// Which claims the Session may begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Claims {
