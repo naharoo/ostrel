@@ -519,6 +519,9 @@ async fn the_record_read_gate_counts_only_record_reads() {
     assert_eq!(hold.calls(), 1);
 }
 
+/// What the recording Backend answers a sweep it was not scripted for, which is what reaching it looks like.
+const NOT_SCRIPTED: &str = "backend rejected the request as invalid: sweep is not scripted";
+
 #[tokio::test]
 async fn a_panic_set_on_a_reaper_kind_panics_its_claim_and_no_other_kind() {
     let backend = Arc::new(faulty());
@@ -557,7 +560,10 @@ async fn a_panic_set_on_a_sweeper_kind_panics_its_sweep_and_no_other_kind() {
     let other = sweep(SweepKind::Nodes).await;
     let panicked = sweep(SweepKind::Calls).await;
 
-    assert!(other.expect("the other kind ran").is_ok());
+    assert_eq!(
+        other.expect("the other kind ran").map_err(|error| error.to_string()),
+        Err(NOT_SCRIPTED.to_owned())
+    );
     assert!(panicked.expect_err("the sweep panicked").is_panic());
 }
 
@@ -615,10 +621,13 @@ async fn a_block_set_on_a_sweeper_kind_holds_that_sweep_only() {
 
     let other = backend.sweep(SweepKind::Nodes, 10).await;
 
-    assert!(other.is_ok());
+    assert_eq!(other.map_err(|error| error.to_string()), Err(NOT_SCRIPTED.to_owned()));
     assert!(!blocked.is_finished());
     block.release();
-    assert!(blocked.await.expect("joined").is_ok());
+    assert_eq!(
+        blocked.await.expect("joined").map_err(|error| error.to_string()),
+        Err(NOT_SCRIPTED.to_owned())
+    );
 }
 
 #[tokio::test]
@@ -672,8 +681,11 @@ async fn a_hold_set_on_one_sweeper_kind_holds_that_sweep_only_until_released() {
 
     let other = backend.sweep(SweepKind::Nodes, 10).await;
 
-    assert!(other.is_ok());
+    assert_eq!(other.map_err(|error| error.to_string()), Err(NOT_SCRIPTED.to_owned()));
     assert!(!held.is_finished());
     hold.release();
-    assert!(held.await.expect("joined").is_ok());
+    assert_eq!(
+        held.await.expect("joined").map_err(|error| error.to_string()),
+        Err(NOT_SCRIPTED.to_owned())
+    );
 }

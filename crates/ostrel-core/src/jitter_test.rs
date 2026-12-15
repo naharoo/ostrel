@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::num::NonZeroU64;
 use std::task::Poll;
 use std::time::Duration;
@@ -75,12 +76,10 @@ fn every_wait_the_uniform_jitter_draws_stays_within_a_fifth_of_the_interval() {
 
 #[test]
 fn every_wait_is_drawn_afresh_so_two_loops_drift_apart() {
-    let drawn = Cell::new(0_u64);
+    let drawn = AtomicU64::new(0);
     let counting = IntervalJitter {
         below: &|_bound| {
-            let next = drawn.get();
-            drawn.set(next + 1);
-            next
+            drawn.fetch_add(1, Ordering::SeqCst)
         },
     };
 
@@ -94,15 +93,15 @@ fn every_wait_is_drawn_afresh_so_two_loops_drift_apart() {
             SHORTEST + Duration::from_micros(2),
         ]
     );
-    assert_eq!(drawn.get(), 3, "one draw per wait");
+    assert_eq!(drawn.load(Ordering::SeqCst), 3, "one draw per wait");
 }
 
 #[test]
 fn the_jitter_of_an_interval_is_drawn_over_every_microsecond_it_holds() {
-    let bounds = Cell::new(None);
+    let bounds = Mutex::new(None);
     let recording = IntervalJitter {
         below: &|bound| {
-            bounds.set(Some(bound));
+            *bounds.lock().unwrap() = Some(bound);
             0
         },
     };
@@ -110,7 +109,7 @@ fn the_jitter_of_an_interval_is_drawn_over_every_microsecond_it_holds() {
     let _wait = jittered(INTERVAL, &recording);
 
     assert_eq!(
-        bounds.get(),
+        *bounds.lock().unwrap(),
         NonZeroU64::new(4_000_001),
         "two fifths of ten seconds in microseconds, and the wait at the interval itself"
     );

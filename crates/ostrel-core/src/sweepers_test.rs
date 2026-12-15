@@ -449,7 +449,7 @@ async fn the_sweeper_of_one_family_that_fails_is_reported_and_waits_for_its_next
     let clock = local_clock();
 
     let pass = sweepers(&fixture.backend, &clock, shortest())
-        .pass_of(SweepKind::Calls)
+        .sweep(SweepKind::Calls)
         .await;
 
     assert_eq!(
@@ -464,7 +464,7 @@ async fn a_pass_of_one_family_answers_how_many_records_it_deleted() {
     let clock = local_clock();
 
     let pass = sweepers(&fixture.backend, &clock, shortest())
-        .pass_of(SweepKind::Calls)
+        .sweep(SweepKind::Calls)
         .await;
 
     assert_eq!(pass.expect("the sweep answers"), 1);

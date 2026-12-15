@@ -9,7 +9,7 @@
 use std::fmt::Display;
 use std::future::Future;
 
-use ostrel_backend::types::ExpiryKind;
+use ostrel_backend::types::{ExpiryKind, SweepKind};
 
 #[cfg(feature = "test-clock")]
 pub use announcing::{Armed, Instance, Slot, Waits};
@@ -82,8 +82,25 @@ impl Display for ReaperLabel {
     }
 }
 
-/// The label of the loop that sweeps the records the core loop leaves behind.
+/// The label of the loop that sweeps every record family the core loop leaves behind.
 pub const SWEEPER_LABEL: &str = "sweeper";
+
+/// The label of the loop that sweeps one record family.
+pub fn sweeper_label(kind: SweepKind) -> impl Display {
+    SweeperLabel(kind)
+}
+
+struct SweeperLabel(SweepKind);
+
+impl Display for SweeperLabel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "sweeper:{}",
+            crate::metrics::sweep_kind_label(self.0)
+        )
+    }
+}
 
 /// The label of the loop that renews the lease of the node.
 pub const NODE_LEASE_HEARTBEAT_LABEL: &str = "node-lease-heartbeat";

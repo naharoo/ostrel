@@ -10,7 +10,7 @@ use ostrel_proto::identifiers::{
 };
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
-use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery};
+use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery, PassOf};
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
@@ -64,6 +64,23 @@ impl<B: Backend> FaultyBackend<B> {
                 let _lost_reply = call().await;
                 call().await
             }
+        }
+    }
+
+    /// Where a pass of `pass` begins: it panics, stops its thread or waits at a gate, as the faults say.
+    async fn begin_pass(&self, pass: PassOf) {
+        #[expect(
+            clippy::panic,
+            reason = "a pass that panics is the fault a test asks for"
+        )]
+        if self.faults.take_panic(pass) {
+            panic!("a pass of {pass:?} panicked (injected fault)");
+        }
+        if let Some(block) = self.faults.blocking(pass) {
+            block.enter();
+        }
+        if let Some(hold) = self.faults.pass_hold(pass) {
+            hold.pass().await;
         }
     }
 
@@ -289,6 +306,7 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
+        self.begin_pass(PassOf::Reaper(kind)).await;
         self.deliver_claim(|| {
             self.inner
                 .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
@@ -312,6 +330,7 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        self.begin_pass(PassOf::Sweeper(kind)).await;
         self.deliver(|| self.inner.sweep(kind, batch)).await
     }
 
