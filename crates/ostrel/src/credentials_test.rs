@@ -620,10 +620,8 @@ mod directory {
     #[test]
     fn a_directory_that_belongs_to_another_user_is_refused_and_leaves_nothing_in_it() {
         let base = tempfile::tempdir().unwrap();
-        let store = existing_directory(base.path(), 0o700);
+        let store = existing_directory(base.path(), 0o700).with_directory_owner(|_| 12_345);
         let directory = store.path().parent().unwrap().to_owned();
-        std::os::unix::fs::chown(&directory, Some(12_345), None)
-            .expect("the tests run as root, as they do in the container, so that a directory can be given away");
 
         let refusal = store.put(SERVER, &credential("a", 1, None)).unwrap_err();
 

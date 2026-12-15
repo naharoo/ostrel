@@ -45,8 +45,8 @@ mod private {
         (mode & 0o077 != 0).then_some(mode)
     }
 
-    pub(super) fn same_owner(one: &std::fs::Metadata, other: &std::fs::Metadata) -> bool {
-        one.uid() == other.uid()
+    pub(super) fn owner(metadata: &std::fs::Metadata) -> u32 {
+        metadata.uid()
     }
 }
 
@@ -69,8 +69,8 @@ mod private {
         None
     }
 
-    pub(super) fn same_owner(_one: &std::fs::Metadata, _other: &std::fs::Metadata) -> bool {
-        true
+    pub(super) fn owner(_metadata: &std::fs::Metadata) -> u32 {
+        0
     }
 }
 
@@ -222,11 +222,22 @@ impl From<Stored> for Credential {
 #[derive(Debug, Clone)]
 pub struct CredentialStore {
     path: PathBuf,
+    directory_owner: fn(&std::fs::Metadata) -> u32,
 }
 
 impl CredentialStore {
     pub fn at(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            directory_owner: private::owner,
+        }
+    }
+
+    /// Reads the owner of the directory through `owner`, so that a test can name a foreign one.
+    #[cfg(test)]
+    pub fn with_directory_owner(mut self, owner: fn(&std::fs::Metadata) -> u32) -> Self {
+        self.directory_owner = owner;
+        self
     }
 
     /// The file under `XDG_CONFIG_HOME`, or else under `.config` of the home directory.
@@ -375,7 +386,7 @@ impl CredentialStore {
             file.sync_all()?;
             let ours = file.metadata()?;
             let directory_metadata = std::fs::metadata(directory)?;
-            Ok(private::same_owner(&ours, &directory_metadata))
+            Ok(private::owner(&ours) == (self.directory_owner)(&directory_metadata))
         });
         match written {
             Ok(true) => Ok(staged),
