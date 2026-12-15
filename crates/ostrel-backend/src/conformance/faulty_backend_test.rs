@@ -553,6 +553,43 @@ async fn a_panic_set_on_a_reaper_kind_panics_its_claim_and_no_other_kind() {
 }
 
 #[tokio::test]
+async fn a_panic_set_after_the_claim_of_a_reaper_kind_leaves_the_entries_claimed() {
+    let backend = Arc::new(faulty());
+    backend.faults().panic_after_claim_of(ExpiryKind::Queue, 1);
+    let claim = |kind| {
+        let backend = Arc::clone(&backend);
+        tokio::spawn(async move {
+            backend
+                .claim_expired(ClaimId::generate(), kind, 1, Duration::from_secs(30))
+                .await
+        })
+    };
+
+    let other = claim(ExpiryKind::Dispatch).await;
+    let panicked = claim(ExpiryKind::Queue).await;
+    let hidden = claim(ExpiryKind::Queue).await;
+
+    assert_eq!(
+        other.expect("the other kind ran").expect("answered").len(),
+        1
+    );
+    assert!(panicked.expect_err("the claim panicked").is_panic());
+    assert_eq!(
+        hidden
+            .expect("the panic was spent")
+            .expect("answered")
+            .len(),
+        1
+    );
+    assert_eq!(
+        backend.inner().calls(),
+        vec!["claim_expired"; 3],
+        "the claim that panicked reached the Backend first, which a panic at the start of the pass never does"
+    );
+    assert_eq!(backend.faults().claims_to_panic_of(ExpiryKind::Queue), 0);
+}
+
+#[tokio::test]
 async fn a_panic_set_on_a_sweeper_kind_panics_its_sweep_and_no_other_kind() {
     let backend = Arc::new(faulty());
     backend

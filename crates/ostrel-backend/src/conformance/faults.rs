@@ -26,6 +26,7 @@ struct FaultPlan {
     pass_holds: BTreeMap<PassOf, Arc<Hold>>,
     pass_blocks: BTreeMap<PassOf, Arc<Block>>,
     pass_panics: BTreeMap<PassOf, u32>,
+    claim_panics: BTreeMap<ExpiryKind, u32>,
 }
 
 /// One pass of a node's housekeeping as the Backend sees it: the claim of a reaper kind or the sweep of a family.
@@ -264,6 +265,24 @@ impl Faults {
     /// The next `passes` passes of `pass` panic as they begin, which replaces the remaining count of `pass`.
     pub fn panic_pass_of(&self, pass: PassOf, passes: u32) {
         let _replaced = self.plan().pass_panics.insert(pass, passes);
+    }
+
+    /// The next `claims` claims of `kind` that take entries panic once the Backend has made them, so that the
+    /// entries are held and the claimer never read the answer, which replaces the remaining count of `kind`.
+    pub fn panic_after_claim_of(&self, kind: ExpiryKind, claims: u32) {
+        let _replaced = self.plan().claim_panics.insert(kind, claims);
+    }
+
+    /// How many claims of `kind` are still to panic after they were made.
+    pub fn claims_to_panic_of(&self, kind: ExpiryKind) -> u32 {
+        self.plan().claim_panics.get(&kind).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn take_panic_after_claim(&self, kind: ExpiryKind) -> bool {
+        self.plan()
+            .claim_panics
+            .get_mut(&kind)
+            .is_some_and(take_one)
     }
 
     pub(crate) fn pass_hold(&self, pass: PassOf) -> Option<Arc<Hold>> {

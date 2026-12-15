@@ -304,11 +304,18 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
         self.begin_pass(PassOf::Reaper(kind)).await;
-        self.deliver_claim(|| {
-            self.inner
-                .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
-        })
-        .await
+        let claimed = self
+            .deliver_claim(|| {
+                self.inner
+                    .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
+            })
+            .await;
+        let took_entries = claimed.as_ref().is_ok_and(|due| !due.is_empty());
+        assert!(
+            !(took_entries && self.faults.take_panic_after_claim(kind)),
+            "a claim of {kind:?} panicked after it took entries (injected fault)"
+        );
+        claimed
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {

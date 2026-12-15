@@ -29,6 +29,9 @@ use crate::dev::settings::DevSettings;
 
 const SECOND: Duration = Duration::from_secs(1);
 
+/// More seconds than the claim ttl and a reaper interval take together.
+const CLAIM_TTL_STEPS: u32 = 300;
+
 fn start() -> Ts {
     Ts::try_from(1_800_000_000_000_000).expect("an instant")
 }
@@ -367,4 +370,70 @@ async fn a_reaper_kind_that_panics_again_and_again_is_given_up_and_the_node_says
         .await;
 
     assert_eq!(world.reaper_passes(kind), 0.0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reaper_pass_that_panics_holding_a_claim_leaves_its_entries_to_come_due_after_the_claim_ttl()
+ {
+    let world = World::new().await;
+    let ghost = NodeId::generate();
+    let ghost_lease = NodeLease::new(
+        world.faulty,
+        world.synced.local(),
+        NodeInfo {
+            node_id: ghost,
+            version: "0.1.0".to_owned(),
+            started_at: start(),
+            counts: None,
+            lease_ends_at: None,
+        },
+    );
+    ghost_lease
+        .renew()
+        .await
+        .expect("the ghost's lease is taken");
+    world
+        .faulty
+        .faults()
+        .panic_after_claim_of(ExpiryKind::NodeLease, 1);
+
+    let (panicked_at, handled_at) = world
+        .running(async {
+            world
+                .moving_until(|world| {
+                    world
+                        .faulty
+                        .faults()
+                        .claims_to_panic_of(ExpiryKind::NodeLease)
+                        == 0
+                })
+                .await;
+            let panicked_at = world.clock.now();
+            assert_eq!(
+                world.backend_calls("ack_expired"),
+                0.0,
+                "nothing was acknowledged by the claim that panicked"
+            );
+            for _ in 0..CLAIM_TTL_STEPS {
+                if world.backend_calls("ack_expired") > 0.0 {
+                    break;
+                }
+                world.clock.advance(SECOND).expect("the clock advances");
+                for _ in 0..100 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            (panicked_at, world.clock.now())
+        })
+        .await;
+
+    assert_eq!(world.readiness.failing(), Vec::new());
+    let held_for = Duration::from_micros(
+        u64::try_from(handled_at.unix_micros() - panicked_at.unix_micros())
+            .expect("time moved forward"),
+    );
+    assert!(
+        held_for >= ostrel_core::reapers::CLAIM_TTL,
+        "the entry of the lost node came due again {held_for:?} after the claim that panicked, before the claim ttl"
+    );
 }
