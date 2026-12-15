@@ -11,12 +11,12 @@ use crate::Result;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
-    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
+    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 #[cfg(doc)]
 use crate::types::{Made, Moved};
@@ -81,6 +81,10 @@ pub trait Backend: Send + Sync + 'static {
     /// Gives up the sampler lease if `node` holds it, so that the next request takes it at once. Changes nothing
     /// for a node that does not hold it.
     async fn release_sampler(&self, node: &NodeId) -> Result<()>;
+    /// The counts of the cluster that the sampled gauges report, read in one step so that they describe one
+    /// instant. An expired record is absent, as for every read. Its cost is the cost of the adapter's own
+    /// bookkeeping, never a walk of every call that exists: an adapter keeps what it needs to answer.
+    async fn cluster_counts(&self) -> Result<ClusterCounts>;
 
     /// Idempotent by `r.reg_id`; registering again re-binds the registration to its new Session and node. A live
     /// registration belongs to `r.client_id`: another client naming its `reg_id` is a [`crate::BackendError::Conflict`],

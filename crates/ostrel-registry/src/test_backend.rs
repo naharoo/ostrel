@@ -15,12 +15,12 @@ use futures_core::Stream;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChange,
-    ContractChanges, DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind,
-    GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
-    RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
-    SweepKind, Transition, WrappedDek,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChange, ContractChanges, DedupRecord, DispatchSpec, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta,
+    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem,
+    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
@@ -562,6 +562,10 @@ impl Backend for FakeBackend {
 
     async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
         refused("release_sampler")
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        refused("cluster_counts")
     }
 
     async fn register(&self, _r: Registration) -> Result<RegId> {

@@ -34,14 +34,15 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, CollectRule, Completion,
-    ContractChange, ContractChanges, Cursor, DecidedOutcome, DedupRecord, DedupRecordState,
-    DedupTerms, DispatchSpec, DispatchedAttempt, Event, EventStream, Expired, ExpiryId, ExpiryKind,
-    ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo,
-    Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    ReportId, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, SamplerLease, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem,
-    StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
+    Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, ClusterCounts, CollectRule,
+    Completion, ContractChange, ContractChanges, Cursor, DecidedOutcome, DedupRecord,
+    DedupRecordState, DedupTerms, DispatchSpec, DispatchedAttempt, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved,
+    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
+    StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
+    WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -4227,6 +4228,12 @@ impl Backend for FakeBackend {
     async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
         Err(BackendError::Invalid {
             detail: "the fake Backend does not implement release_sampler".to_owned(),
+        })
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        Err(BackendError::Invalid {
+            detail: "the fake Backend does not implement cluster_counts".to_owned(),
         })
     }
 

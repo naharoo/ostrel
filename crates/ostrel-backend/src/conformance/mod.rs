@@ -17,6 +17,7 @@ mod cancellation;
 mod claim;
 mod claim_bound;
 mod claim_passed_over;
+mod cluster_counts;
 mod completion;
 mod continuations;
 mod contracts;
@@ -176,6 +177,15 @@ pub use claim_passed_over::{
     f328_a_claim_that_finds_nothing_for_anyone_says_it_passed_over_nothing,
     f329_a_claim_that_took_one_invocation_and_passed_over_another_says_both,
     f330_a_claim_sent_again_answers_what_the_first_answered_it_passed_over,
+};
+pub use cluster_counts::{
+    f394_the_counts_of_a_backend_that_holds_nothing_are_empty,
+    f395_a_call_is_in_flight_from_its_admission_until_every_way_it_can_end,
+    f396_a_call_whose_attempt_runs_stays_in_flight_until_its_result_or_the_loss_of_its_lease,
+    f397_a_queue_holds_an_invocation_from_its_dispatch_until_a_claim_a_cancel_the_deadline_or_its_queue_expiry,
+    f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
+    f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
+    f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_queue_of_each_branch,
 };
 pub use completion::{
     f34_the_first_result_of_an_attempt_wins, f36_a_result_after_the_final_one_is_already_completed,
@@ -730,6 +740,13 @@ macro_rules! run_conformance {
             f391_a_release_passes_the_lease_on_at_once_and_a_release_by_a_non_holder_changes_nothing,
             f392_nodes_racing_for_the_sampler_lease_get_exactly_one_holder,
             f393_a_sampler_ttl_the_backend_cannot_represent_is_invalid_and_changes_nothing,
+            f394_the_counts_of_a_backend_that_holds_nothing_are_empty,
+            f395_a_call_is_in_flight_from_its_admission_until_every_way_it_can_end,
+            f396_a_call_whose_attempt_runs_stays_in_flight_until_its_result_or_the_loss_of_its_lease,
+            f397_a_queue_holds_an_invocation_from_its_dispatch_until_a_claim_a_cancel_the_deadline_or_its_queue_expiry,
+            f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
+            f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
+            f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_queue_of_each_branch,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
             f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
             f24_an_expired_dedup_record_is_treated_absent,

@@ -235,6 +235,7 @@ async fn a_call_of_any_backend_method_the_interference_holds_never_answers() {
         .acquire_sampler(&NodeId::generate(), Duration::from_secs(5)));
     assert_held!("release_sampler", |backend| backend
         .release_sampler(&NodeId::generate()));
+    assert_held!("cluster_counts", |backend| backend.cluster_counts());
     assert_held!("contracts", |backend| backend.contracts(Seq::ZERO));
     assert_held!("call", |backend| backend.call(&call_id));
     assert_held!("result", |backend| backend.result(&call_id));

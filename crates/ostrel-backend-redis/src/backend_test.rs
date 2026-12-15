@@ -416,7 +416,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 2);
+    assert_eq!(called.len() - implemented.len(), 3);
 }
 
 const ORDERS: &str = "acme.orders.v1";

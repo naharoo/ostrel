@@ -75,7 +75,7 @@ use crate::{Backend, BackendError};
 const SECOND: Duration = Duration::from_secs(1);
 const COLLECT_SATISFIED: &str = "COLLECT_SATISFIED";
 
-fn alerts() -> OpId {
+pub(super) fn alerts() -> OpId {
     op("acme.alerts.v1.Alerts/Raise")
 }
 

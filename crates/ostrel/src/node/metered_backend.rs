@@ -8,10 +8,10 @@ use std::time::Duration;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, Moved,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
+    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
+    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
     RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
     SweepKind, Transition, WrappedDek,
 };
@@ -272,6 +272,11 @@ impl Backend for MeteredBackend {
 
     async fn release_sampler(&self, node: &NodeId) -> Result<()> {
         self.measured("release_sampler", self.inner.release_sampler(node))
+            .await
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        self.measured("cluster_counts", self.inner.cluster_counts())
             .await
     }
 

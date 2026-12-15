@@ -14,12 +14,12 @@ use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDeli
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease,
-    Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition,
-    WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
+    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Result};
 
@@ -167,6 +167,10 @@ impl<B: Backend> Backend for FaultyBackend<B> {
 
     async fn release_sampler(&self, node: &NodeId) -> Result<()> {
         self.deliver(|| self.inner.release_sampler(node)).await
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        self.deliver(|| self.inner.cluster_counts()).await
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {

@@ -369,7 +369,7 @@ async fn every_method_is_forwarded_and_timed_under_its_own_name() {
 
     let called = call_every_method(&world.metered).await;
 
-    assert_eq!(called.len(), 47, "the port has 47 async methods");
+    assert_eq!(called.len(), 48, "the port has 48 async methods");
     for call in &called {
         assert_eq!(
             world.total(

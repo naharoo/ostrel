@@ -77,7 +77,7 @@ impl fmt::Display for Channel {
 
 /// The queue of an op that an invocation waits in: one group's queue, or the unassigned queue any allowed
 /// group's registrations may claim from. Its text form is the group name, or `*` for the unassigned queue.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum QueueGroup {
     Group(GroupName),
     Unassigned,
