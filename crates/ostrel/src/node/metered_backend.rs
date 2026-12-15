@@ -70,6 +70,11 @@ impl MeteredBackend {
         }
     }
 
+    #[cfg(test)]
+    fn describes_ends(&self) -> bool {
+        self.spans.is_some()
+    }
+
     /// Runs `call`, which is a call of the Backend method `method`, and records how long it took and why it
     /// failed, if it did.
     async fn measured<T>(

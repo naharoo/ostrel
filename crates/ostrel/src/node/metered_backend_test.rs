@@ -1657,7 +1657,10 @@ async fn backend_calls_to_end_a_call_through(spans: &NodeSpans) -> usize {
 #[tokio::test]
 async fn a_node_with_no_exporter_reads_no_record_through_the_wiring_the_node_uses() {
     let spans = NodeSpans::none();
-    assert_eq!(backend_calls_to_end_a_call_through(&spans).await, 1);
+    let world = world_without_spans().await;
+    let node = MeteredBackend::new(world.faulty, world.clock, Arc::clone(&world.metrics))
+        .describing_ends_of(&spans, SpanDetail::default());
+    assert!(!node.describes_ends());
 }
 
 #[tokio::test]
