@@ -1598,7 +1598,11 @@ async fn plant_stale_index_members(redis: &TestRedis, how_many: usize) {
     let mut connection = redis.admin().await;
     for number in 0..how_many {
         let _: () = connection
-            .zadd("test:calls:by_op", format!("{CREATE}\u{1f}ghost-{number:04}"), 0)
+            .zadd(
+                "test:calls:by_op",
+                format!("{CREATE}\u{1f}ghost-{number:04}"),
+                0,
+            )
             .await
             .unwrap();
     }
@@ -1699,7 +1703,10 @@ async fn an_active_call_the_index_lacks_is_found_by_the_reads_within_a_bounded_n
     }
 
     let first = in_flight_of_create(&backend).await;
-    assert!(first < planted as u64, "one read finds a batch, not all: {first}");
+    assert!(
+        first < planted as u64,
+        "one read finds a batch, not all: {first}"
+    );
     let mut reads = 1;
     let mut last = first;
     while last < planted as u64 && reads < 40 {

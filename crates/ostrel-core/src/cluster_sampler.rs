@@ -84,14 +84,21 @@ impl<'a> ClusterSampler<'a> {
     /// Never completes: the turn does.
     async fn hide_at_the_deadline(&self) {
         loop {
-            let deadline = *self.shown_until.lock().unwrap_or_else(PoisonError::into_inner);
+            let deadline = *self
+                .shown_until
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             let Some(deadline) = deadline else { break };
             let remaining = deadline.saturating_sub(self.clock.monotonic_now());
             if remaining.is_zero() {
                 self.hide();
                 break;
             }
-            announced(&CLUSTER_SAMPLER_DEADLINE_LABEL, wait_on(self.clock, remaining)).await;
+            announced(
+                &CLUSTER_SAMPLER_DEADLINE_LABEL,
+                wait_on(self.clock, remaining),
+            )
+            .await;
         }
         std::future::pending::<()>().await;
     }
@@ -105,7 +112,10 @@ impl<'a> ClusterSampler<'a> {
                 let deadline = asked + SHOWN_FOR;
                 if self.clock.monotonic_now() < deadline {
                     self.metrics.show_cluster_counts(&counts);
-                    *self.shown_until.lock().unwrap_or_else(PoisonError::into_inner) = Some(deadline);
+                    *self
+                        .shown_until
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(deadline);
                 } else {
                     self.hide();
                 }
@@ -118,7 +128,10 @@ impl<'a> ClusterSampler<'a> {
     }
 
     fn hide(&self) {
-        *self.shown_until.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .shown_until
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         self.metrics.hide_cluster_counts();
     }
 
