@@ -1345,6 +1345,112 @@ async fn a_node_counts_the_credentials_its_control_port_and_token_endpoint_refus
     Ok(())
 }
 
+/// What the metrics of a node with the listener config `yaml` show before and after `refuse` sent a call without a
+/// credential to the port of its one data Listener.
+async fn scraped_around_a_call_without_a_credential<Refusing, Refused>(
+    name: &str,
+    yaml: &str,
+    refuse: Refusing,
+) -> Result<(String, String), Box<dyn Error>>
+where
+    Refusing: FnOnce(u16) -> Refused,
+    Refused: std::future::Future<Output = Result<(), Box<dyn Error>>>,
+{
+    let path = config_file(name, yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let scraping = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let ops = format!("http://127.0.0.1:{}/metrics", ports.ops);
+        let before = answered(&ops).await?.1;
+        refuse(ports.data).await?;
+        let after = answered(&ops).await?.1;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((before, after))
+    };
+    let (served, scraped) = tokio::join!(Box::pin(serving), scraping);
+    served?;
+    scraped
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grpc_listener_counts_a_call_credential_it_refuses_under_the_grpc_surface() -> Ok {
+    use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
+    use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+
+    let (before, after) = scraped_around_a_call_without_a_credential(
+        "serving-grpc-call-credential",
+        &config(),
+        |port| async move {
+            let channel =
+                tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{port}"))?
+                    .connect()
+                    .await?;
+            let refused = GatewayClient::new(channel)
+                .get_call(GetCallRequest::default())
+                .await
+                .err()
+                .ok_or("a call without a credential was served")?;
+            assert_eq!(refused.code(), tonic::Code::Unauthenticated, "{refused:?}");
+            Ok(())
+        },
+    )
+    .await?;
+
+    assert_eq!(
+        failures_counted(&before, "grpc", "missing"),
+        None,
+        "{before}"
+    );
+    assert_eq!(
+        failures_counted(&after, "grpc", "missing").as_deref(),
+        Some("1"),
+        "{after}"
+    );
+    assert_eq!(failures_counted(&after, "http", "missing"), None, "{after}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_http_listener_counts_a_call_credential_it_refuses_under_the_http_surface() -> Ok {
+    let yaml = config().replacen("    kind: grpc\n", "    kind: http\n", 1);
+
+    let (before, after) = scraped_around_a_call_without_a_credential(
+        "serving-http-call-credential",
+        &yaml,
+        |port| async move {
+            let status = status_of(
+                &format!("127.0.0.1:{port}"),
+                "POST /v1/ops/acme.orders.v1.Orders/Create HTTP/1.1\r\nHost: node\r\n\
+                 Connection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+            )
+            .await?;
+            assert!(status.contains("401"), "{status}");
+            Ok(())
+        },
+    )
+    .await?;
+
+    assert_eq!(
+        failures_counted(&before, "http", "missing"),
+        None,
+        "{before}"
+    );
+    assert_eq!(
+        failures_counted(&after, "http", "missing").as_deref(),
+        Some("1"),
+        "{after}"
+    );
+    assert_eq!(failures_counted(&after, "grpc", "missing"), None, "{after}");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_control_and_ops_ports_advertise_one_hundred_concurrent_streams_whatever_a_data_listener_is_given()
 -> Ok {
