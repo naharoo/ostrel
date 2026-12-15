@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt as _;
 
+use ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS;
+
 use super::*;
 
 #[derive(Clone, Default)]

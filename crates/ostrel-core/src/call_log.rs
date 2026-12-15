@@ -39,6 +39,26 @@ pub use ostrel_config::is_never_logged;
 
 pub const REDACTED: &str = "[redacted]";
 
+/// What a line or a span shows where it left out the rest of a value.
+pub const CUT_MARK: &str = "…";
+
+/// The most entries of a list attribute of a user that a line or a span shows.
+pub const MAX_LOGGED_LIST_ENTRIES: usize = 16;
+
+/// A text of a user as a line or a span shows it: cut to the length of a value a token chose, with a mark where
+/// something was left out.
+pub fn cut_text(text: &str) -> String {
+    let mut characters = text.chars();
+    let mut shown: String = characters
+        .by_ref()
+        .take(ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS)
+        .collect();
+    if characters.next().is_some() {
+        shown.push_str(CUT_MARK);
+    }
+    shown
+}
+
 /// What a node knows of a call where it works on it. Everything but the call id is optional, because a
 /// node works on a call from places that know no more than the id of what they were handed.
 #[derive(Debug, Clone)]
