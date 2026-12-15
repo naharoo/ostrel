@@ -34,6 +34,7 @@ pub use cel_expression::CelExpression;
 pub use cidr::{Cidr, CidrError};
 pub use duration::{ConfigDuration, DurationError, format_duration, parse_duration};
 pub use host_port::{HostPort, HostPortError};
+pub use inert::{INERT_SECTIONS, InertSection, inert_sections_set};
 pub use key_prefix::{KeyPrefix, KeyPrefixError};
 pub use load::{LoadError, load_cluster_config};
 pub use never_logged::is_never_logged;

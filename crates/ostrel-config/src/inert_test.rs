@@ -200,36 +200,113 @@ fn schema_paths(prefix: &[&str], depth: usize, found: &mut Vec<Vec<String>>) {
     }
 }
 
-/// The Rust field a key of the file is read as, where the two differ.
+/// The Rust field a key of the file is read as, where the two differ: a secret is written as `<key>_env` or
+/// `<key>_file` and held as `<key>`.
 fn field_of(key: &str) -> &str {
     match key {
         "static" => "static_keys",
-        other => other,
+        other => other
+            .strip_suffix("_env")
+            .or_else(|| other.strip_suffix("_file"))
+            .unwrap_or(other),
     }
 }
 
-#[test]
-fn every_key_nothing_reads_is_in_the_list_of_inert_sections() {
-    let sources = sources_that_read_config();
+/// Whether some source reads a field of that name through any receiver. This is looser than [`is_read`], which
+/// names the parent: a section that nothing reads under any receiver is certainly unread, and one that shares its
+/// name with a field that is read elsewhere is not seen, which is what the strict check on the listed sections
+/// makes up for once they are listed.
+fn is_read_anywhere(sources: &[String], field: &str) -> bool {
+    sources.iter().any(|source| {
+        source.match_indices(field).any(|(at, _)| {
+            let ends_word = source
+                .as_bytes()
+                .get(at + field.len())
+                .is_none_or(|byte| !is_word_char(*byte));
+            ends_word && source[..at].trim_end().ends_with('.')
+        })
+    })
+}
+
+/// Keys that code reads through a name or a receiver the search by `parent.field` does not see: destructured,
+/// handed on whole to the crate that reads them, or held under another variable. Each is checked to be read under
+/// its field name by some receiver, so an entry cannot stand for a key nothing reads at all.
+const READ_UNDER_OTHER_NAMES: [&str; 26] = [
+    "backend.redis.key_prefix",
+    "defaults.op_policy.dispatch",
+    "defaults.op_policy.delivery",
+    "defaults.op_policy.timeout",
+    "defaults.op_policy.attempt_timeout",
+    "defaults.op_policy.wait_for_responder",
+    "defaults.op_policy.retry",
+    "defaults.op_policy.max_redeliveries",
+    "defaults.op_policy.expose",
+    "defaults.op_policy.collect",
+    "defaults.op_policy.stream",
+    "defaults.op_policy.progress_interval",
+    "defaults.op_policy.max_request_bytes",
+    "defaults.op_policy.max_response_bytes",
+    "defaults.op_policy.group_max_in_flight",
+    "defaults.op_policy.result_retention",
+    "defaults.op_policy.encrypt_payloads",
+    "defaults.op_policy.inspectable",
+    "defaults.op_policy.log_payloads",
+    "defaults.op_policy.json_unknown_fields",
+    "defaults.op_policy.forward_token",
+    "metadata.max_entries",
+    "metadata.max_total_bytes",
+    "auth.client.issuer",
+    "auth.client.token_endpoint",
+    "auth.client.audience",
+];
+
+/// The keys of the schema, down to the third level, that no code reads as `parent.field` and no listed
+/// section covers.
+fn unread_and_unlisted(sources: &[String]) -> Vec<String> {
     let mut paths = Vec::new();
     schema_paths(&[], 3, &mut paths);
     let listed: Vec<&str> = INERT_SECTIONS.iter().map(|section| section.path).collect();
-
-    let unread: Vec<String> = paths
+    paths
         .iter()
         .filter(|path| path.len() >= 2)
         .map(|path| path.join("."))
         .filter(|path| {
             let keys: Vec<&str> = path.split('.').collect();
-            let covered = (1..=keys.len()).any(|end| listed.contains(&keys[..end].join(".").as_str()));
+            let covered =
+                (1..=keys.len()).any(|end| listed.contains(&keys[..end].join(".").as_str()));
             let (parent, last) = (keys[keys.len() - 2], keys[keys.len() - 1]);
-            !covered && !is_read(&sources, &format!("{parent}.{}", field_of(last)))
+            !covered && !is_read(sources, &format!("{parent}.{}", field_of(last)))
         })
+        .collect()
+}
+
+#[test]
+fn every_key_nothing_reads_is_in_the_list_of_inert_sections() {
+    let sources = sources_that_read_config();
+
+    let unexplained: Vec<String> = unread_and_unlisted(&sources)
+        .into_iter()
+        .filter(|path| !READ_UNDER_OTHER_NAMES.contains(&path.as_str()))
         .collect();
 
     assert_eq!(
-        unread,
+        unexplained,
         Vec::<String>::new(),
         "the schema accepts these and no code reads them: list them as inert sections or read them"
     );
+}
+
+#[test]
+fn every_key_read_under_another_name_is_read_under_its_own() {
+    let sources = sources_that_read_config();
+
+    let unread: Vec<&str> = READ_UNDER_OTHER_NAMES
+        .into_iter()
+        .filter(|path| {
+            let last = path.rsplit('.').next().expect("a path has a last key");
+            !is_read_anywhere(&sources, field_of(last))
+        })
+        .collect();
+
+    assert_eq!(unread, Vec::<&str>::new());
 }
