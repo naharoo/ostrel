@@ -1239,10 +1239,19 @@ tokenSource  environment
     }
 
     #[tokio::test]
-    async fn an_expired_login_says_to_log_in_again_and_asks_nothing() {
+    async fn an_expired_login_without_a_refresh_token_says_to_log_in_again_and_asks_nothing() {
         let home = tempfile::tempdir().unwrap();
         let control = ScriptedControl::start(vec![]).await;
-        login(home.path(), &control.url, EARLIER);
+        store_in(home.path())
+            .put(
+                &control.url,
+                &Credential {
+                    access: Token::new(CACHED.to_owned()),
+                    expires_at_unix: EARLIER,
+                    refresh: None,
+                },
+            )
+            .unwrap();
 
         let ran = ctl(
             &["--server", &control.url, "ctl", "whoami"],

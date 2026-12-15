@@ -60,6 +60,16 @@ pub(crate) struct ScriptedControl {
 
 impl ScriptedControl {
     pub(crate) async fn start(answers: Vec<Answer>) -> Self {
+        Self::start_with(|_url| answers).await
+    }
+
+    /// Starts a port whose answers name the port's own URL, which is known only once it is bound.
+    pub(crate) async fn start_with(answers: impl FnOnce(&str) -> Vec<Answer>) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port is bound");
+        let url = format!("http://{}", listener.local_addr().expect("a bound address"));
+        let answers = answers(&url);
         let script: Shared = Arc::new(Mutex::new(Script {
             answers: answers.into_iter().rev().collect(),
             seen: Vec::new(),
@@ -67,10 +77,6 @@ impl ScriptedControl {
         let app = axum::Router::new()
             .fallback(record)
             .with_state(Arc::clone(&script));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a port is bound");
-        let url = format!("http://{}", listener.local_addr().expect("a bound address"));
         tokio::spawn(async move { axum::serve(listener, app).await });
         Self { url, script }
     }
