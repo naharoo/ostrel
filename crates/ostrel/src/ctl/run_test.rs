@@ -1141,7 +1141,8 @@ mod session {
                 server,
                 &Credential {
                     access: Token::new(CACHED.to_owned()),
-                    expires_at_unix,
+                    expires_at_unix: Some(expires_at_unix),
+                    issuer: "https://idp.example".to_owned(),
                     refresh: Some(crate::credentials::RefreshToken::new(REFRESH.to_owned())),
                 },
             )
@@ -1284,7 +1285,8 @@ tokenSource  environment
                 &control.url,
                 &Credential {
                     access: Token::new(CACHED.to_owned()),
-                    expires_at_unix: EARLIER,
+                    expires_at_unix: Some(EARLIER),
+                    issuer: "https://idp.example".to_owned(),
                     refresh: None,
                 },
             )

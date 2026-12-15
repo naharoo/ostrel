@@ -93,7 +93,8 @@ mod cached {
                 SERVER,
                 &Credential {
                     access: Token::new(access.to_owned()),
-                    expires_at_unix: EXPIRES,
+                    expires_at_unix: Some(EXPIRES),
+                    issuer: "https://idp.example".to_owned(),
                     refresh: None,
                 },
             )
@@ -112,6 +113,27 @@ mod cached {
         put(directory.path(), "cached-token");
 
         let token = cached(directory.path(), EXPIRES - 1).unwrap();
+
+        assert_eq!(token.as_ref().map(Token::bearer), Some("cached-token"));
+    }
+
+    #[test]
+    fn a_login_that_names_no_expiry_is_never_expired() {
+        let directory = tempfile::tempdir().unwrap();
+        CredentialStore::in_environment(&cache_in(directory.path()))
+            .unwrap()
+            .put(
+                SERVER,
+                &Credential {
+                    access: Token::new("cached-token".to_owned()),
+                    expires_at_unix: None,
+                    issuer: "https://idp.example".to_owned(),
+                    refresh: None,
+                },
+            )
+            .unwrap();
+
+        let token = cached(directory.path(), i64::MAX).unwrap();
 
         assert_eq!(token.as_ref().map(Token::bearer), Some("cached-token"));
     }

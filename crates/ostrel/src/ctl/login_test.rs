@@ -228,8 +228,9 @@ async fn a_login_asks_the_device_grant_and_caches_what_it_is_given() {
         ]
     );
     let login = rig.store().find(&rig.control.url).unwrap().unwrap();
+    assert_eq!(login.issuer, rig.issuer.url);
     assert_eq!(login.access.bearer(), ACCESS);
-    assert_eq!(login.expires_at_unix, NOW_UNIX + 3600);
+    assert_eq!(login.expires_at_unix, Some(NOW_UNIX + 3600));
     assert_eq!(
         login.refresh.as_ref().map(RefreshToken::secret),
         Some(REFRESH)
@@ -724,7 +725,8 @@ async fn a_file_others_can_read_is_not_written_over_by_a_login() {
             "http://other.example",
             &Credential {
                 access: Token::new("a".to_owned()),
-                expires_at_unix: 1,
+                expires_at_unix: Some(1),
+                issuer: "https://idp.example".to_owned(),
                 refresh: None,
             },
         )
@@ -784,7 +786,7 @@ async fn logins_to_two_control_planes_live_side_by_side() {
     assert_eq!(
         (
             second.access.bearer(),
-            second.expires_at_unix,
+            second.expires_at_unix.unwrap(),
             second.refresh
         ),
         ("second-access", NOW_UNIX + 60, None)
@@ -845,7 +847,7 @@ mod refresh {
 
     /// A rig whose control plane answers the discovery and then the `me` route, and whose cache holds a
     /// login to it that expires at `expires_at`.
-    async fn cached(rest: Vec<Answer>, expires_at: i64, refresh: Option<&str>) -> Rig {
+    pub(super) async fn cached(rest: Vec<Answer>, expires_at: i64, refresh: Option<&str>) -> Rig {
         cached_answering(
             |url| Answer::json(200, &discovery(url)),
             rest,
@@ -888,7 +890,8 @@ mod refresh {
                 &rig.control.url,
                 &Credential {
                     access: Token::new("stale-access-token".to_owned()),
-                    expires_at_unix: expires_at,
+                    expires_at_unix: Some(expires_at),
+                    issuer: rig.issuer.url.clone(),
                     refresh: refresh.map(|text| RefreshToken::new(text.to_owned())),
                 },
             )
@@ -941,7 +944,7 @@ mod refresh {
             ("/api/v1/me", Some("Bearer issued-access-token"))
         );
         let login = rig.store().find(&rig.control.url).unwrap().unwrap();
-        assert_eq!(login.expires_at_unix, NOW_UNIX + 3600);
+        assert_eq!(login.expires_at_unix, Some(NOW_UNIX + 3600));
         assert_eq!(
             login.refresh.as_ref().map(RefreshToken::secret),
             Some(REFRESH)
@@ -1416,5 +1419,155 @@ mod configuration {
         );
         assert_eq!(rig.issuer.seen().len(), 1);
         assert_eq!(rig.tokens_requested(), 0);
+    }
+}
+
+mod lifetime_and_issuer {
+    use super::refresh::cached;
+    use super::*;
+
+    const EXPIRED: i64 = NOW_UNIX - 60;
+    const STALE_REFRESH: &str = "stale-refresh-token";
+    const UNAUTHORIZED: &str =
+        "{\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"the token is expired\"}";
+
+    fn held(rig: &Rig, expires_at: Option<i64>, issuer: &str) -> Credential {
+        let credential = Credential {
+            access: Token::new("stale-access-token".to_owned()),
+            expires_at_unix: expires_at,
+            issuer: issuer.to_owned(),
+            refresh: Some(RefreshToken::new(STALE_REFRESH.to_owned())),
+        };
+        rig.store().put(&rig.control.url, &credential).unwrap();
+        credential
+    }
+
+    async fn whoami(rig: &Rig) -> Ran {
+        ctl(
+            &["--server", &rig.control.url, "ctl", "whoami"],
+            &environment(rig.home.path(), None),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_refresh_goes_nowhere_when_the_server_no_longer_names_the_issuer_of_the_login() {
+        let rig = cached(
+            vec![Answer::json(200, &tokens(3600))],
+            EXPIRED,
+            Some(STALE_REFRESH),
+        )
+        .await;
+        let before = held(&rig, Some(EXPIRED), "https://old-idp.example");
+        let file = std::fs::read(rig.store().path()).unwrap();
+
+        let ran = whoami(&rig).await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(ran.out, "");
+        assert_eq!(
+            ran.err,
+            format!(
+                "the login to `{}` was issued by `https://old-idp.example`, which the server no longer names (it names `{}`): run `ostrel ctl login`\n",
+                rig.control.url, rig.issuer.url
+            )
+        );
+        assert_eq!(rig.issuer.seen().len(), 0);
+        assert_eq!(rig.control.seen().len(), 1);
+        assert_eq!(std::fs::read(rig.store().path()).unwrap(), file);
+        assert_eq!(rig.store().find(&rig.control.url).unwrap(), Some(before));
+    }
+
+    #[tokio::test]
+    async fn a_token_answer_without_an_expiry_is_accepted_and_the_login_never_expires() {
+        let rig = rig(vec![
+            Answer::json(200, &device(Some(5), 600)),
+            Answer::json(
+                200,
+                &format!("{{\"access_token\":\"{ACCESS}\",\"refresh_token\":\"{REFRESH}\"}}"),
+            ),
+        ])
+        .await;
+
+        let ran = rig.login().await;
+
+        assert_eq!(ran.exit, Exit::Ok, "{}", ran.err);
+        assert_eq!(ran.out, format!("logged in to {}\n", rig.control.url));
+        let login = rig.store().find(&rig.control.url).unwrap().unwrap();
+        assert_eq!(login.expires_at_unix, None);
+        assert_eq!(login.access.bearer(), ACCESS);
+        assert_eq!(
+            login.refresh.as_ref().map(RefreshToken::secret),
+            Some(REFRESH)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_that_names_no_expiry_is_presented_and_never_refreshed_ahead_of_use() {
+        let rig = cached(
+            vec![Answer::json(200, &tokens(3600))],
+            EXPIRED,
+            Some(STALE_REFRESH),
+        )
+        .await;
+        held(&rig, None, &rig.issuer.url);
+
+        whoami(&rig).await;
+
+        assert_eq!(rig.issuer.seen().len(), 0);
+        let control_seen = rig.control.seen();
+        assert_eq!(
+            (
+                control_seen[0].path.as_str(),
+                control_seen[0].authorization.as_deref()
+            ),
+            ("/api/v1/me", Some("Bearer stale-access-token"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_answer_without_an_expiry_stores_the_rotated_refresh_token() {
+        let rig = cached(
+            vec![Answer::json(
+                200,
+                "{\"access_token\":\"new-access\",\"refresh_token\":\"rotated-refresh\"}",
+            )],
+            EXPIRED,
+            Some(STALE_REFRESH),
+        )
+        .await;
+
+        let ran = whoami(&rig).await;
+
+        assert_eq!(ran.err, "");
+        let login = rig.store().find(&rig.control.url).unwrap().unwrap();
+        assert_eq!(login.access.bearer(), "new-access");
+        assert_eq!(login.expires_at_unix, None);
+        assert_eq!(
+            login.refresh.as_ref().map(RefreshToken::secret),
+            Some("rotated-refresh")
+        );
+        assert_eq!(login.issuer, rig.issuer.url);
+    }
+
+    #[tokio::test]
+    async fn a_401_to_a_login_that_names_no_expiry_says_to_log_in() {
+        let control = ScriptedControl::start(vec![Answer::json(401, UNAUTHORIZED)]).await;
+        let issuer = ScriptedControl::start(vec![]).await;
+        let rig = Rig {
+            issuer,
+            control,
+            home: tempfile::tempdir().unwrap(),
+        };
+        held(&rig, None, &rig.issuer.url);
+
+        let ran = whoami(&rig).await;
+
+        assert_eq!(ran.exit, Exit::Failed);
+        assert_eq!(
+            ran.err,
+            "Unauthorized (401): the token is expired\nlog in or set `OSTREL_TOKEN` to a token the control plane accepts\n"
+        );
+        assert_eq!(rig.issuer.seen().len(), 0);
     }
 }

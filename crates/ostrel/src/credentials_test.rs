@@ -7,11 +7,13 @@ use serde_json::json;
 
 const SERVER: &str = "https://ostrel.acme.com";
 const OTHER: &str = "http://127.0.0.1:7600";
+const ISSUER: &str = "https://idp.acme.com";
 
 fn credential(access: &str, expires: i64, refresh: Option<&str>) -> Credential {
     Credential {
         access: Token::new(access.to_owned()),
-        expires_at_unix: expires,
+        expires_at_unix: Some(expires),
+        issuer: ISSUER.to_owned(),
         refresh: refresh.map(|text| RefreshToken::new(text.to_owned())),
     }
 }
@@ -114,6 +116,7 @@ fn a_credential_is_written_as_the_document_the_format_names() {
         json!({"servers": {SERVER: {
             "accessToken": "access-1",
             "expiresAtUnix": 1_800_000_000,
+            "issuer": ISSUER,
             "refreshToken": "refresh-1",
         }}})
     );
@@ -128,7 +131,7 @@ fn a_credential_without_a_refresh_token_writes_none() {
 
     assert_eq!(
         read_json(store.path()),
-        json!({"servers": {SERVER: {"accessToken": "access-1", "expiresAtUnix": 5}}})
+        json!({"servers": {SERVER: {"accessToken": "access-1", "expiresAtUnix": 5, "issuer": ISSUER}}})
     );
 }
 
@@ -174,7 +177,7 @@ fn two_servers_live_in_one_file_and_are_found_apart() {
     assert_eq!(
         (
             first.access.bearer(),
-            first.expires_at_unix,
+            first.expires_at_unix.unwrap(),
             first.refresh.as_ref().map(RefreshToken::secret)
         ),
         ("one", 10, Some("r1"))
@@ -182,7 +185,7 @@ fn two_servers_live_in_one_file_and_are_found_apart() {
     assert_eq!(
         (
             second.access.bearer(),
-            second.expires_at_unix,
+            second.expires_at_unix.unwrap(),
             second.refresh.map(|r| r.secret().to_owned())
         ),
         ("two", 20, None)
@@ -203,8 +206,8 @@ fn a_second_login_to_a_server_replaces_its_entry_and_leaves_the_other() {
     assert_eq!(
         read_json(store.path()),
         json!({"servers": {
-            SERVER: {"accessToken": "new", "expiresAtUnix": 30},
-            OTHER: {"accessToken": "kept", "expiresAtUnix": 20},
+            SERVER: {"accessToken": "new", "expiresAtUnix": 30, "issuer": ISSUER},
+            OTHER: {"accessToken": "kept", "expiresAtUnix": 20, "issuer": ISSUER},
         }})
     );
 }
@@ -370,6 +373,42 @@ fn an_expired_login_says_to_log_in_again() {
 }
 
 #[test]
+fn a_login_that_names_no_expiry_is_written_without_one_and_read_back_without_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    let mut held = credential("access-1", 0, Some("refresh-1"));
+    held.expires_at_unix = None;
+
+    store.put(SERVER, &held).unwrap();
+
+    assert_eq!(
+        read_json(store.path()),
+        json!({"servers": {SERVER: {"accessToken": "access-1", "refreshToken": "refresh-1", "issuer": ISSUER}}})
+    );
+    assert_eq!(store.find(SERVER).unwrap(), Some(held));
+}
+
+#[test]
+fn a_file_whose_login_names_no_issuer_is_refused_as_malformed() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = store_in(directory.path());
+    store.put(SERVER, &credential("a", 1, None)).unwrap();
+    std::fs::write(
+        store.path(),
+        "{\"servers\": {\"s\": {\"accessToken\": \"planted-secret\", \"expiresAtUnix\": 1}}}",
+    )
+    .unwrap();
+
+    let refusal = store.find("s").unwrap_err();
+
+    assert!(
+        matches!(refusal, CredentialError::Malformed { .. }),
+        "{refusal}"
+    );
+    assert!(!refusal.to_string().contains("planted-secret"));
+}
+
+#[test]
 fn one_server_is_one_entry_however_it_is_written() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(directory.path());
@@ -379,7 +418,7 @@ fn one_server_is_one_entry_however_it_is_written() {
 
     assert_eq!(
         read_json(store.path()),
-        json!({"servers": {"https://ostrel.acme.com": {"accessToken": "one", "expiresAtUnix": 10}}})
+        json!({"servers": {"https://ostrel.acme.com": {"accessToken": "one", "expiresAtUnix": 10, "issuer": ISSUER}}})
     );
     for written in [
         "https://ostrel.acme.com",
@@ -389,7 +428,7 @@ fn one_server_is_one_entry_however_it_is_written() {
     ] {
         let found = store.find(written).unwrap();
         assert_eq!(
-            found.map(|login| login.expires_at_unix),
+            found.and_then(|login| login.expires_at_unix),
             Some(10),
             "{written}"
         );
@@ -426,7 +465,7 @@ fn a_server_is_one_entry_with_or_without_its_trailing_slash() {
 
     assert_eq!(
         read_json(store.path()),
-        json!({"servers": {"https://ostrel.acme.com": {"accessToken": "one", "expiresAtUnix": 10}}})
+        json!({"servers": {"https://ostrel.acme.com": {"accessToken": "one", "expiresAtUnix": 10, "issuer": ISSUER}}})
     );
     assert!(store.find("https://ostrel.acme.com").unwrap().is_some());
     store.forget("https://ostrel.acme.com//").unwrap();
