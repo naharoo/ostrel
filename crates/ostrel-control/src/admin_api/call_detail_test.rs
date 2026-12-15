@@ -40,6 +40,7 @@ const BRANCH_PAYLOAD: &[u8] = b"branch-payload-planted";
 const TRACESTATE: &str = "tracestate-planted";
 const BAGGAGE: &str = "baggage-planted";
 const SESSION: &str = "session-id-planted";
+const USER_ATTRIBUTE: &str = "user-attribute-planted";
 
 fn ts(micros: i64) -> Ts {
     Ts::try_from(micros).unwrap()
@@ -157,6 +158,16 @@ fn record() -> CallRecord {
             stop_grace_ms: 5_000,
             pinned_group: "billing".to_owned(),
             first_item_carried: false,
+            trace_user_attributes: Some(ostrel_proto::ostrel::internal::v1::TraceUserAttributes {
+                entries: vec![ostrel_proto::ostrel::internal::v1::TraceUserAttribute {
+                    name: "plan".to_owned(),
+                    value: Some(
+                        ostrel_proto::ostrel::internal::v1::trace_user_attribute::Value::Text(
+                            USER_ATTRIBUTE.to_owned(),
+                        ),
+                    ),
+                }],
+            }),
             ..CallRecordInit::default()
         },
         forwarded_token: Some(ForwardedToken::new(Bytes::from_static(USER_TOKEN))),
@@ -350,6 +361,7 @@ async fn no_token_payload_error_text_or_message_leaves_a_call_but_the_cancel_rea
         TRACESTATE,
         BAGGAGE,
         SESSION,
+        USER_ATTRIBUTE,
     ] {
         assert!(!body.contains(planted), "the answer carries `{planted}`");
     }

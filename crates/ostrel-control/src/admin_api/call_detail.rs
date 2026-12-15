@@ -372,6 +372,7 @@ impl From<CallRecord> for CallDetailBody {
             stop_grace_ms,
             pinned_group,
             first_item_carried: _,
+            trace_user_attributes: _,
         } = init;
         let traceparent = trace.map_or_else(String::new, |trace| {
             let TraceContext {

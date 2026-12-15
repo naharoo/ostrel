@@ -831,6 +831,7 @@ impl<'a> AdmissionPipeline<'a> {
                 .pinned_group()
                 .map_or_else(String::new, GroupName::to_string),
             first_item_carried: carries_first_item(op.exchange_pattern, request),
+            trace_user_attributes: None,
         };
         Ok(NewCall {
             call_id,

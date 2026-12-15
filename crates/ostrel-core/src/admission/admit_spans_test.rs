@@ -4,15 +4,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ostrel_backend::types::{Admission, DedupRecordState, Made};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode, TraceContext};
+use ostrel_proto::ostrel::internal::v1::{
+    TraceUserAttribute, TraceUserAttributes, trace_user_attribute,
+};
 
-use super::mod_test::{fixture, pipeline, script_admission, shared_request};
+use super::mod_test::{fixture, pipeline, script_admission, shared_request, start, user_fixture};
 use super::*;
 use crate::span_id_draw::SpanIdDraw;
 use crate::spans::{
     RecordingSpans, SampleRatio, SpanAttribute, SpanDetail, SpanKind, SpanLink, SpanStatus,
 };
 use crate::test_backend::FakeCall;
-use crate::test_support::CREATE;
+use crate::test_support::{CREATE, access_token, system_time};
 use crate::trace_context::{SAMPLED, TraceParent};
 
 const CALLERS_TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -382,4 +385,92 @@ async fn a_refusal_after_the_caller_was_identified_names_the_client_on_its_span(
             "{span:?}"
         );
     }
+}
+
+fn listing(names: &[&str]) -> SpanDetail {
+    SpanDetail {
+        include_tenant: false,
+        user_attributes: names.iter().map(|name| (*name).to_owned()).collect(),
+    }
+}
+
+fn stored_user_attributes(fixture: &super::mod_test::Fixture) -> Option<TraceUserAttributes> {
+    fixture
+        .backend
+        .admitted()
+        .remove(0)
+        .0
+        .record
+        .trace_user_attributes
+}
+
+fn text(name: &str, value: &str) -> TraceUserAttribute {
+    TraceUserAttribute {
+        name: name.to_owned(),
+        value: Some(trace_user_attribute::Value::Text(value.to_owned())),
+    }
+}
+
+#[tokio::test]
+async fn the_listed_attributes_of_the_user_are_stored_with_the_call_in_the_listed_order() {
+    let fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    let spans = RecordingSpans::default();
+
+    describing(
+        pipeline(&fixture),
+        &spans,
+        listing(&["issuer", "absent", "subject"]),
+    )
+    .admit(fixture.request.clone())
+    .await
+    .expect("the call is admitted");
+
+    assert_eq!(
+        stored_user_attributes(&fixture),
+        Some(TraceUserAttributes {
+            entries: vec![
+                text("issuer", "https://ostrel.internal.acme.com"),
+                text("subject", "orders-app"),
+            ],
+        }),
+        "only what is listed and the user has, as the span shows it"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_list_stores_no_attribute_of_the_user_at_all() {
+    let fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    let spans = RecordingSpans::default();
+
+    describing(pipeline(&fixture), &spans, listing(&[]))
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(stored_user_attributes(&fixture), None);
+}
+
+#[tokio::test]
+async fn a_list_that_names_nothing_the_user_has_stores_no_attribute_of_the_user() {
+    let fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+    let spans = RecordingSpans::default();
+
+    describing(pipeline(&fixture), &spans, listing(&["absent"]))
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(stored_user_attributes(&fixture), None);
+}
+
+#[tokio::test]
+async fn a_node_that_describes_no_admission_stores_no_attribute_of_the_user() {
+    let fixture = user_fixture(&access_token("orders-app", system_time(start()))).await;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(stored_user_attributes(&fixture), None);
 }

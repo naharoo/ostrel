@@ -64,20 +64,33 @@ const ROOM: usize = 64;
 
 /// A world whose backend is `ahead` ahead of the node's own clock when the node syncs with it.
 async fn world_ahead_by(ahead: Duration) -> World {
-    built_world(ahead, Some(ROOM)).await
+    built_world(ahead, Some(ROOM), SpanDetail::default()).await
+}
+
+/// A world whose node lists `names` as the attributes of a user its spans show.
+async fn world_listing(names: &[&str]) -> World {
+    built_world(
+        Duration::ZERO,
+        Some(ROOM),
+        SpanDetail {
+            include_tenant: false,
+            user_attributes: names.iter().map(|name| (*name).to_owned()).collect(),
+        },
+    )
+    .await
 }
 
 /// A world whose node describes at most `room` ends at once.
 async fn world_with_room_for(room: usize) -> World {
-    built_world(Duration::ZERO, Some(room)).await
+    built_world(Duration::ZERO, Some(room), SpanDetail::default()).await
 }
 
 /// A world whose node describes no span, as a node does that has no OTLP endpoint.
 async fn world_without_spans() -> World {
-    built_world(Duration::ZERO, None).await
+    built_world(Duration::ZERO, None, SpanDetail::default()).await
 }
 
-async fn built_world(ahead: Duration, room: Option<usize>) -> World {
+async fn built_world(ahead: Duration, room: Option<usize>, detail: SpanDetail) -> World {
     let start = conformance_start();
     let backend_clock = Arc::new(ManualClock::new(start));
     let node_clock = Arc::new(ManualClock::new(start));
@@ -106,7 +119,7 @@ async fn built_world(ahead: Duration, room: Option<usize>) -> World {
         metered: if room.is_some() {
             measured.describing_ends_by(EndedSpans::new(
                 Arc::clone(&spans) as Arc<dyn SpanSink>,
-                SpanDetail::default(),
+                detail,
                 pending.clone(),
             ))
         } else {
@@ -1816,6 +1829,114 @@ async fn a_cancel_of_a_call_whose_invocation_nobody_claimed_describes_the_attemp
     );
     assert_eq!(described.len(), 2, "{described:?}");
     assert_eq!(described[1].span_id, call_span());
+}
+
+fn user_attributes_of(span: &FinishedSpan) -> Vec<(String, ostrel_core::spans::UserValue)> {
+    span.attributes
+        .iter()
+        .filter_map(|attribute| {
+            if let ostrel_core::spans::SpanAttribute::User(user) = attribute {
+                Some((user.name().to_owned(), user.value().clone()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn stored_attribute(
+    name: &str,
+    value: ostrel_proto::ostrel::internal::v1::trace_user_attribute::Value,
+) -> ostrel_proto::ostrel::internal::v1::TraceUserAttribute {
+    ostrel_proto::ostrel::internal::v1::TraceUserAttribute {
+        name: name.to_owned(),
+        value: Some(value),
+    }
+}
+
+#[tokio::test]
+async fn the_call_and_attempt_spans_show_the_stored_attributes_of_the_user_that_the_node_still_lists()
+ {
+    use ostrel_core::spans::UserValue;
+    use ostrel_proto::ostrel::internal::v1::{TraceUserAttributes, trace_user_attribute::Value};
+    let world = world_listing(&["tags", "plan"]).await;
+    let registration = registration(&world);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let mut call = new_call(world.backend_time());
+    call.record.trace_user_attributes = Some(TraceUserAttributes {
+        entries: vec![
+            stored_attribute("plan", Value::Text("gold".to_owned())),
+            stored_attribute("region", Value::Text("eu".to_owned())),
+            stored_attribute(
+                "tags",
+                Value::Texts(
+                    ostrel_proto::ostrel::internal::v1::trace_user_attribute::Texts {
+                        items: vec!["a".to_owned(), "b".to_owned()],
+                    },
+                ),
+            ),
+        ],
+    });
+    let call_id = call.call_id;
+    world
+        .metered
+        .admit(call)
+        .await
+        .expect("the call is admitted");
+    dispatched_to(&world, &call_id, &group(), AttemptNumber::FIRST, 0x11).await;
+    let attempt = claimed_next(&world, &registration, "claim-1").await;
+
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let described = world.described().await;
+
+    let shown = vec![
+        ("plan".to_owned(), UserValue::Text("gold".to_owned())),
+        (
+            "tags".to_owned(),
+            UserValue::Texts(vec!["a".to_owned(), "b".to_owned()]),
+        ),
+    ];
+    assert_eq!(described.len(), 2, "{described:?}");
+    assert_eq!(
+        described.iter().map(user_attributes_of).collect::<Vec<_>>(),
+        vec![shown.clone(), shown],
+        "the attempt span and the call span, without the attribute the node no longer lists"
+    );
+}
+
+#[tokio::test]
+async fn a_call_that_stored_no_attribute_of_its_user_has_spans_that_show_none() {
+    let world = world_listing(&["plan"]).await;
+    let registration = registration(&world);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let call_id = admitted(&world).await;
+    dispatched_to(&world, &call_id, &group(), AttemptNumber::FIRST, 0x11).await;
+    let attempt = claimed_next(&world, &registration, "claim-1").await;
+
+    world
+        .metered
+        .complete(&attempt, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let described = world.described().await;
+
+    assert_eq!(described.len(), 2, "{described:?}");
+    assert_eq!(
+        described.iter().map(user_attributes_of).collect::<Vec<_>>(),
+        vec![Vec::new(), Vec::new()]
+    );
 }
 
 #[tokio::test]

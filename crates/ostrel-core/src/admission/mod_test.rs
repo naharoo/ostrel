@@ -5077,7 +5077,7 @@ fn judge_schema(
 
 // User tokens at admission.
 
-async fn user_fixture(user_token: &str) -> Fixture {
+pub(super) async fn user_fixture(user_token: &str) -> Fixture {
     let mut fixture = fixture().await;
     fixture.user_auth = crate::test_support::user_auth();
     fixture.request.user_token = Some(user_token.to_owned());
