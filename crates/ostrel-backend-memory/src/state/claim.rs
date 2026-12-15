@@ -85,6 +85,8 @@ impl State {
             }
             None => Claimed::default(),
         };
+        self.membership
+            .use_credits(&request.reg_id, claimed.invocations.len());
         self.claim_replays.remember(request, claimed.clone(), now);
         Ok(claimed)
     }

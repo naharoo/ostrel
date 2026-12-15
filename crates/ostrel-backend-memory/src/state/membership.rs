@@ -26,6 +26,8 @@ pub(crate) struct MembershipState {
 struct RegistrationLease {
     registration: Registration,
     advertised_credits: u32,
+    /// The invocations claimed for the registration since it last advertised, which its free credits are less.
+    claimed_since_advertised: u32,
     expires_at: Ts,
 }
 
@@ -113,7 +115,7 @@ impl MembershipState {
             .registrations
             .get(&r.reg_id)
             .filter(|lease| lease.is_live(now));
-        let advertised_credits = match live {
+        let (advertised_credits, claimed_since_advertised) = match live {
             Some(lease) if lease.registration.client_id != r.client_id => {
                 return Err(MembershipError::OtherOwner { reg_id: r.reg_id });
             }
@@ -122,14 +124,15 @@ impl MembershipState {
             {
                 return Err(MembershipError::Redefined { reg_id: r.reg_id });
             }
-            Some(lease) => lease.advertised_credits,
-            None => r.capacity,
+            Some(lease) => (lease.advertised_credits, lease.claimed_since_advertised),
+            None => (r.capacity, 0),
         };
         self.registrations.insert(
             r.reg_id,
             RegistrationLease {
                 registration: r,
                 advertised_credits,
+                claimed_since_advertised,
                 expires_at,
             },
         );
@@ -153,6 +156,7 @@ impl MembershipState {
                 Some(lease) => {
                     lease.expires_at = expires_at(now, lease.registration.lease_ttl)?;
                     lease.advertised_credits = renewal.advertised_credits;
+                    lease.claimed_since_advertised = 0;
                     LeaseState::Ok {
                         expires_at: lease.expires_at,
                     }
@@ -222,7 +226,15 @@ impl MembershipState {
         groups.into_values().collect()
     }
 
-    /// The live registrations that serve each op, and the credits they advertise, by op and group. A
+    /// Counts `invocations` claimed for the registration against the credits it advertised.
+    pub(crate) fn use_credits(&mut self, reg_id: &RegId, invocations: usize) {
+        if let Some(lease) = self.registrations.get_mut(reg_id) {
+            let used = u32::try_from(invocations).unwrap_or(u32::MAX);
+            lease.claimed_since_advertised = lease.claimed_since_advertised.saturating_add(used);
+        }
+    }
+
+    /// The live registrations that serve each op, and the credits they have left, by op and group. A
     /// registration of several ops counts for each; a group has an entry only while it has one.
     pub(crate) fn live_counts(&self, now: Ts) -> (PerGroup, PerGroup) {
         let mut registrations = BTreeMap::new();
@@ -235,7 +247,11 @@ impl MembershipState {
             for op in &lease.registration.ops {
                 let key = (op.clone(), lease.registration.group.clone());
                 *registrations.entry(key.clone()).or_insert(0) += 1;
-                *credits.entry(key).or_insert(0) += u64::from(lease.advertised_credits);
+                *credits.entry(key).or_insert(0) += u64::from(
+                    lease
+                        .advertised_credits
+                        .saturating_sub(lease.claimed_since_advertised),
+                );
             }
         }
         (registrations, credits)
