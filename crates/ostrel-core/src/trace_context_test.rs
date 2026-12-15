@@ -185,7 +185,7 @@ fn a_trace_id_shows_its_sixteen_bytes() {
     );
 }
 
-async fn record_with(traceparent: Option<&str>) -> ostrel_backend::types::CallRecord {
+async fn record_with(traceparent: Option<&str>) -> CallRecord {
     let mut record = CallFixture::admitted(CallSettings::default())
         .await
         .record()

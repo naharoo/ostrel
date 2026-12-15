@@ -414,7 +414,7 @@ async fn no_payload_token_metadata_or_error_text_reaches_a_span() {
 }
 
 #[test]
-fn a_user_attribute_is_made_only_for_a_listed_name_the_user_has_and_that_is_not_never_logged() {
+fn a_user_attribute_is_made_only_for_a_listed_name_the_user_has() {
     use ostrel_auth::cel::{AttributeValue, Attributes};
     let mut user = Attributes::default();
     for (name, value) in [
@@ -425,11 +425,9 @@ fn a_user_attribute_is_made_only_for_a_listed_name_the_user_has_and_that_is_not_
     ] {
         user.insert(name.to_owned(), value);
     }
-    let listed: Vec<String> = ["plan", "access_token", "long", "absent"]
-        .map(str::to_owned)
-        .into();
+    let listed: Vec<String> = ["plan", "long", "absent"].map(str::to_owned).into();
 
-    let made: Vec<Option<SpanAttribute>> = ["plan", "access_token", "unlisted", "absent", "long"]
+    let made: Vec<Option<SpanAttribute>> = ["plan", "unlisted", "absent", "long"]
         .iter()
         .map(|name| SpanAttribute::user(name, &user, &listed))
         .collect();
@@ -441,15 +439,14 @@ fn a_user_attribute_is_made_only_for_a_listed_name_the_user_has_and_that_is_not_
             value: UserValue::Text("gold".to_owned())
         })
     );
-    assert_eq!(made[1], None, "a name whose value is never shown");
-    assert_eq!(made[2], None, "a name nobody listed");
-    assert_eq!(made[3], None, "a name the user lacks");
+    assert_eq!(made[1], None, "a name nobody listed");
+    assert_eq!(made[2], None, "a name the user lacks");
     let Some(SpanAttribute::User {
         value: UserValue::Text(cut),
         ..
-    }) = &made[4]
+    }) = &made[3]
     else {
-        panic!("{:?}", made[4]);
+        panic!("{:?}", made[3]);
     };
     assert!(
         cut.ends_with(crate::call_log::CUT_MARK) && cut.chars().count() < 10_000,

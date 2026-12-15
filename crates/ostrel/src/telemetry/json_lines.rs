@@ -5,8 +5,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use ostrel_config::LogsConfig;
 use ostrel_core::call_log::{
-    CUT_MARK, FIELDS, MAX_LOGGED_LIST_ENTRIES, REDACTED, SPAN_NAME, TENANT, USER_ATTRIBUTES,
-    cut_text, is_never_logged,
+    CUT_MARK, FIELDS, REDACTED, SPAN_NAME, TENANT, USER_ATTRIBUTES, cut_list, cut_text,
+    is_never_logged,
 };
 use ostrel_proto::identifiers::NodeId;
 use serde_json::{Map, Value};
@@ -228,16 +228,7 @@ fn cut(value: Value) -> Value {
     match value {
         Value::String(text) => Value::String(cut_text(&text)),
         Value::Array(entries) => {
-            let left_out = entries.len() > MAX_LOGGED_LIST_ENTRIES;
-            let mut shown: Vec<Value> = entries
-                .into_iter()
-                .take(MAX_LOGGED_LIST_ENTRIES)
-                .map(cut)
-                .collect();
-            if left_out {
-                shown.push(Value::from(CUT_MARK));
-            }
-            Value::Array(shown)
+            Value::Array(cut_list(entries.into_iter(), cut, || Value::from(CUT_MARK)))
         }
         other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_)) => other,
     }

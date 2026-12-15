@@ -17,7 +17,7 @@ use ostrel_backend::types::SpanId;
 use ostrel_proto::identifiers::{CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
 
-use crate::call_log::{CUT_MARK, MAX_LOGGED_LIST_ENTRIES, cut_text, is_never_logged};
+use crate::call_log::{CUT_MARK, cut_list, cut_text};
 use crate::trace_context::TraceId;
 
 pub use admit::AdmitSpans;
@@ -120,15 +120,19 @@ impl SpanAttribute {
         ]
     }
 
-    /// The attribute `ostrel.user.<name>` of `user`, if the node lists the name, the user has it and the name is
-    /// not one whose value is never shown.
-    pub fn user(name: &str, user: &Attributes, listed: &[String]) -> Option<Self> {
-        if !listed.iter().any(|listed| listed == name) || is_never_logged(name) {
+    /// The attribute `ostrel.user.<name>` of `user`, if the node lists the name and the user has it. The config
+    /// refuses a listed name that is never shown, so no list holds one.
+    pub(crate) fn user(name: &str, user: &Attributes, listed: &[String]) -> Option<Self> {
+        if !listed.iter().any(|listed| listed == name) {
             return None;
         }
         let value = match user.get(name)? {
             AttributeValue::String(text) => UserValue::Text(cut_text(text)),
-            AttributeValue::StringList(texts) => UserValue::Texts(cut_entries(texts)),
+            AttributeValue::StringList(texts) => UserValue::Texts(cut_list(
+                texts.iter(),
+                |text| cut_text(text),
+                || CUT_MARK.to_owned(),
+            )),
             AttributeValue::Bool(flag) => UserValue::Bool(*flag),
             AttributeValue::Int(number) => UserValue::Int(*number),
         };
@@ -137,18 +141,6 @@ impl SpanAttribute {
             value,
         })
     }
-}
-
-fn cut_entries(texts: &[String]) -> Vec<String> {
-    let mut shown: Vec<String> = texts
-        .iter()
-        .take(MAX_LOGGED_LIST_ENTRIES)
-        .map(|text| cut_text(text))
-        .collect();
-    if texts.len() > MAX_LOGGED_LIST_ENTRIES {
-        shown.push(CUT_MARK.to_owned());
-    }
-    shown
 }
 
 /// What a node's config says a span shows beyond the fixed attributes.

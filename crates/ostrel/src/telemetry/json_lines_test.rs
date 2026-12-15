@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS;
+use ostrel_core::call_log::MAX_LOGGED_LIST_ENTRIES;
 
 use super::*;
 

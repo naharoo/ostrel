@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use ostrel_backend::types::{AttemptMove, AttemptPhase, CallRecord, CallState, Made, Moved};
+use ostrel_backend::types::{AttemptMove, CallRecord, Made, Moved};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 
@@ -76,15 +76,8 @@ impl EndedSpans {
 }
 
 fn ends_something(moved: &Moved) -> bool {
-    moved.made == Made::New && (call_ended(moved) || moved.attempts.iter().any(attempt_ended))
-}
-
-fn call_ended(moved: &Moved) -> bool {
-    moved.call.entered == CallState::Completed && moved.call.left != CallState::Completed
-}
-
-fn attempt_ended(attempt: &AttemptMove) -> bool {
-    attempt.entered == AttemptPhase::Ended && attempt.left != AttemptPhase::Ended
+    moved.made == Made::New
+        && (moved.call.completed_it() || moved.attempts.iter().any(AttemptMove::ended_it))
 }
 
 /// The spans `moved` ended: the attempts first, then the call.
@@ -114,10 +107,10 @@ pub(crate) fn ended_spans(
     let mut spans: Vec<FinishedSpan> = moved
         .attempts
         .iter()
-        .filter(|attempt| attempt_ended(attempt))
+        .filter(|attempt| attempt.ended_it())
         .filter_map(|attempt| attempt_span(record, attempt, &identity, finished_at, detail))
         .collect();
-    if call_ended(moved)
+    if moved.call.completed_it()
         && let Some(end) = finished_at
     {
         spans.push(call_span(

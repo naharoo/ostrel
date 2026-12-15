@@ -41,6 +41,13 @@ pub struct CallMove {
     pub led_to: LedTo,
 }
 
+impl CallMove {
+    /// Whether this move is what completed the call: it entered `Completed` from another state.
+    pub fn completed_it(&self) -> bool {
+        self.entered == CallState::Completed && self.left != CallState::Completed
+    }
+}
+
 /// What the end of an attempt led to: a transition leads to at most one of them. A replay names what the first
 /// answer named.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +77,13 @@ pub struct AttemptMove {
     pub entered: AttemptPhase,
     /// The attempt's own outcome, once it ended.
     pub outcome: Option<Outcome>,
+}
+
+impl AttemptMove {
+    /// Whether this move is what ended the attempt: it entered `Ended` from another phase.
+    pub fn ended_it(&self) -> bool {
+        self.entered == AttemptPhase::Ended && self.left != AttemptPhase::Ended
+    }
 }
 
 /// Where a claimed attempt is in its life.

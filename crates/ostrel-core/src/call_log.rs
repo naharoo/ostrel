@@ -59,6 +59,24 @@ pub fn cut_text(text: &str) -> String {
     shown
 }
 
+/// A list of a user as a line or a span shows it: its first [`MAX_LOGGED_LIST_ENTRIES`] entries, each as
+/// `cut_entry` shows it, and `mark()` after them where entries were left out.
+pub fn cut_list<T, U>(
+    entries: impl ExactSizeIterator<Item = T>,
+    cut_entry: impl FnMut(T) -> U,
+    mark: impl FnOnce() -> U,
+) -> Vec<U> {
+    let left_out = entries.len() > MAX_LOGGED_LIST_ENTRIES;
+    let mut shown: Vec<U> = entries
+        .take(MAX_LOGGED_LIST_ENTRIES)
+        .map(cut_entry)
+        .collect();
+    if left_out {
+        shown.push(mark());
+    }
+    shown
+}
+
 /// What a node knows of a call where it works on it. Everything but the call id is optional, because a
 /// node works on a call from places that know no more than the id of what they were handed.
 #[derive(Debug, Clone)]
