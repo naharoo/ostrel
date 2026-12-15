@@ -1,6 +1,6 @@
 # 0463. A drain ends the control port's writes, then the span reads, then flushes while the lease is given up, and the audit log is finished last
 
-- Status: Accepted. Amends [0448](0448-spans-are-exported-through-a-bounded-queue-that-drops-and-counts-and-a-drain-flushes-it-within-a-slice.md)
+- Status: Accepted. Amends [0448](0448-spans-are-exported-through-a-bounded-queue-that-drops-and-counts-and-a-drain-flushes-it-within-a-slice.md). Amended by [0478](0478-the-drain-waits-for-span-reads-for-half-its-slice-and-exports-with-the-rest.md)
 - Date: 2026-12-15
 
 ## Context
