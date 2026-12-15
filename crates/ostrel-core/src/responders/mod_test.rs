@@ -2471,6 +2471,38 @@ async fn a_report_whose_progress_call_was_not_executed_is_sent_again_with_its_id
 }
 
 #[tokio::test]
+async fn a_heartbeat_given_up_keeps_its_reports_to_go_again_and_tells_no_lease_gone() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    let report = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let silent = reporting(&running, None);
+    let begun = ResponderSessions::begin_heartbeat(
+        &running.fixture.instance,
+        &mut running.held,
+        std::slice::from_ref(&report),
+    );
+
+    let booked = ResponderSessions::finish_heartbeat(
+        &mut running.held,
+        &begun,
+        AskedHeartbeat::unanswered(),
+    );
+
+    assert!(
+        matches!(booked, Err(BackendError::Ambiguous { .. })),
+        "{booked:?}"
+    );
+    beat(&mut running, &[silent])
+        .await
+        .expect("the next pass is answered");
+    assert_eq!(
+        sent_ids(&running),
+        vec![Some(report_id(501))],
+        "the report of the given-up pass goes again with its id"
+    );
+}
+
+#[tokio::test]
 async fn a_newer_report_replaces_the_unanswered_older_one_which_is_never_sent_after_it() {
     let mut running = running().await;
     running.fixture.backend.take_calls();

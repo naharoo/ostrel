@@ -188,6 +188,20 @@ pub struct AskedHeartbeat {
     pub states: Result<Vec<(AttemptRef, AttemptState)>, BackendError>,
 }
 
+impl AskedHeartbeat {
+    /// What a heartbeat step that was given up before the Backend answered comes to: both parts are lost
+    /// answers, so the reports of the pass are kept to go again and no lease is told gone.
+    pub fn unanswered() -> Self {
+        let lost = || BackendError::Ambiguous {
+            source: "the heartbeat was given up before the Backend answered".into(),
+        };
+        Self {
+            leases: Err(lost()),
+            states: Err(lost()),
+        }
+    }
+}
+
 /// What a heartbeat answers its Responder once both parts were booked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Heartbeated {

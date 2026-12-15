@@ -205,7 +205,8 @@ pub(crate) struct StreamStart {
 }
 
 /// The steps of one Session and the work that waits for them: a claim per registration, a recording per attempt
-/// and one heartbeat at a time are in flight. A report or a heartbeat that must wait for a step ahead of it
+/// and one heartbeat at a time are in flight. A heartbeat step the Backend has not answered when the next
+/// heartbeat is due is given up, so one lost answer never stops the renewals of the Session. A report or a heartbeat that must wait for a step ahead of it
 /// (an earlier report or heartbeat that names one of its attempts) is kept in the order it was read, so the
 /// frames of one attempt are handled in the order they were sent.
 #[derive(Default)]
@@ -860,10 +861,19 @@ impl Flight {
     ) {
         let begun = (service.responders.begin_heartbeat)(session, attempts);
         let ask = Arc::clone(&service.responders.ask_heartbeat);
+        let given_up = begun.clone();
+        let deadline = service
+            .waits
+            .heartbeat_deadline
+            .for_instance(&session.instance.session_id)
+            .sleep(service.responders.terms.heartbeat_interval);
         self.heartbeating = Some(named);
         self.steps.spawn(async move {
-            let (begun, asked) = ask(begun).await;
-            Done::Heartbeat(begun, asked)
+            tokio::select! {
+                biased;
+                (begun, asked) = ask(begun) => Done::Heartbeat(begun, asked),
+                () = deadline => Done::Heartbeat(given_up, AskedHeartbeat::unanswered()),
+            }
         });
     }
 

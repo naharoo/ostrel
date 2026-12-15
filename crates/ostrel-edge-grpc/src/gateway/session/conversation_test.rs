@@ -3581,6 +3581,7 @@ async fn the_deadline_of_a_heartbeat_step_is_a_wait_of_the_session_that_asked_fo
         .send(heartbeat_naming(&attempt_of(CallId::generate())))
         .await;
     deadlines.asked_at_least(1).await;
+    a_heartbeat_ack(&session.next_frame().await);
 
     assert_eq!(
         deadlines.instances(),
@@ -3591,27 +3592,22 @@ async fn the_deadline_of_a_heartbeat_step_is_a_wait_of_the_session_that_asked_fo
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_heartbeat_the_backend_answered_in_time_is_acknowledged_and_its_deadline_passing_later_changes_nothing()
- {
+async fn a_heartbeat_the_backend_answers_as_its_deadline_comes_is_acknowledged_not_given_up() {
     let (node, deadlines) = node_with_heartbeat_deadlines();
-    let first = attempt_of(CallId::generate());
-    let second = attempt_of(CallId::generate());
-    node.will_rebind(Ok(vec![running(&first)]))
-        .will_rebind(Ok(vec![running(&second)]));
+    let attempt = attempt_of(CallId::generate());
+    node.will_rebind(Ok(vec![running(&attempt)]));
+    let heartbeats = node.will_hold_the_heartbeats();
     let mut session = registered_session(&node).await;
+    session.send(heartbeat_naming(&attempt)).await;
+    deadlines.asked_at_least(1).await;
 
-    session.send(heartbeat_naming(&first)).await;
-    assert_eq!(
-        the_attempts_a_heartbeat_ack_names(&session.next_frame().await),
-        vec![Some(wire_attempt(&first))]
-    );
+    heartbeats.open_one();
     deadlines.end(0);
-    session.send(heartbeat_naming(&second)).await;
 
     assert_eq!(
         the_attempts_a_heartbeat_ack_names(&session.next_frame().await),
-        vec![Some(wire_attempt(&second))],
-        "the deadline of the answered step wrote no second acknowledgement"
+        vec![Some(wire_attempt(&attempt))],
+        "an answer the step has in hand when the deadline comes is the answer of the step"
     );
 }
 
