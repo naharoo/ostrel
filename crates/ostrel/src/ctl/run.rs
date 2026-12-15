@@ -9,6 +9,7 @@ use super::error::CtlError;
 use super::login::{Sleeper, TokioSleeper, login, refresh_if_expired};
 use super::plan::{Fetch, plan};
 use super::render::render;
+use super::time::unix_seconds;
 use crate::cli::Cli;
 use crate::control_client::{ControlClient, Method, server_from};
 use crate::credentials::CredentialStore;
@@ -65,8 +66,6 @@ fn refuse(io: &mut Io<'_>, refusal: &dyn std::fmt::Display) -> Exit {
     Exit::Failed
 }
 
-const MICROS_PER_SECOND: i64 = 1_000_000;
-
 const MORE_REMAIN: &str = "more calls remain: run the command again, or give --all";
 
 async fn answer(
@@ -98,7 +97,7 @@ async fn answer(
     }
     let planned = plan(&args.command, clock.wall_now().unix_micros())?;
     refresh_if_expired(&server, cli.insecure_http, io, clock).await?;
-    let now_unix = clock.wall_now().unix_micros().div_euclid(MICROS_PER_SECOND);
+    let now_unix = unix_seconds(clock);
     let found = TokenChain::new(&io.secrets, &server, now_unix)
         .found()?
         .ok_or(CtlError::NoToken)?;

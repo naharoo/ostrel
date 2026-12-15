@@ -7,7 +7,8 @@ use ostrel_backend::Clock;
 use serde_json::Value;
 
 use super::error::CtlError;
-use crate::control_client::{is_secure, redirect_host};
+use crate::control_client::{ANSWER_LIMIT, BodyError, is_secure, read_bounded, redirect_host};
+use super::time::unix_seconds;
 use crate::credentials::{Credential, CredentialError, CredentialStore, RefreshToken};
 use crate::io::Io;
 use crate::terminal;
@@ -24,8 +25,6 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
 const SLOWER_BY: Duration = Duration::from_secs(5);
 const SHORTEST_INTERVAL: Duration = Duration::from_secs(1);
 const REQUEST_LIMIT: Duration = Duration::from_secs(30);
-const ANSWER_LIMIT: usize = 1 << 20;
-const MICROS_PER_SECOND: i64 = 1_000_000;
 
 /// What a login waits with between two polls: the runtime's timer, and a recorder in tests.
 #[async_trait::async_trait]
@@ -113,6 +112,12 @@ pub(crate) enum LoginError {
     NoDeviceGrant { issuer: String },
     #[error("the issuer `{}` names no token endpoint", terminal::safe(issuer))]
     NoTokenEndpoint { issuer: String },
+    #[error("the issuer issued a `{}` token: only Bearer tokens are accepted", terminal::safe(kind))]
+    NotBearer { kind: String },
+    #[error(
+        "the issuer asks for a wait of {interval} s between polls but its device code lives {lives} s: the login cannot be completed"
+    )]
+    IntervalTooLong { interval: u64, lives: u64 },
     #[error("the issuer's {answer} answer has no `{field}`")]
     Missing {
         answer: &'static str,
@@ -199,7 +204,7 @@ async fn read(pending: reqwest::RequestBuilder, url: &str) -> Result<Document, L
     let unreachable = |_cause: reqwest::Error| LoginError::Unreachable {
         url: url.to_owned(),
     };
-    let mut answered = pending.send().await.map_err(unreachable)?;
+    let answered = pending.send().await.map_err(unreachable)?;
     let status = answered.status().as_u16();
     if answered.status().is_redirection()
         && let Some(host) = redirect_host(url, answered.headers())
@@ -209,15 +214,14 @@ async fn read(pending: reqwest::RequestBuilder, url: &str) -> Result<Document, L
             host,
         });
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = answered.chunk().await.map_err(unreachable)? {
-        if bytes.len() + chunk.len() > ANSWER_LIMIT {
-            return Err(LoginError::TooLarge {
-                url: url.to_owned(),
-            });
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = read_bounded(answered).await.map_err(|failed| match failed {
+        BodyError::Unreachable => LoginError::Unreachable {
+            url: url.to_owned(),
+        },
+        BodyError::TooLarge => LoginError::TooLarge {
+            url: url.to_owned(),
+        },
+    })?;
     serde_json::from_slice(&bytes)
         .map(|body| Document { status, body })
         .map_err(|_not_json| LoginError::NotJson {
@@ -378,6 +382,10 @@ async fn exchange(
             _ => Polled::Refused(error),
         });
     }
+    let kind = text(&answered.body, TOKEN_ANSWER, "token_type")?;
+    if !kind.eq_ignore_ascii_case("Bearer") {
+        return Err(LoginError::NotBearer { kind });
+    }
     Ok(Polled::Issued(Issued {
         access: Token::new(text(&answered.body, TOKEN_ANSWER, "access_token")?),
         expires_in: answered.body.get("expires_in").and_then(Value::as_u64),
@@ -394,6 +402,12 @@ async fn await_approval(
     client_id: &str,
     device: &DeviceAuthorization,
 ) -> Result<Issued, LoginError> {
+    if device.interval > device.expires_in {
+        return Err(LoginError::IntervalTooLong {
+            interval: device.interval.as_secs(),
+            lives: device.expires_in.as_secs(),
+        });
+    }
     let mut interval = device.interval;
     let mut waited = Duration::ZERO;
     let form = [
@@ -402,15 +416,15 @@ async fn await_approval(
         ("client_id", client_id),
     ];
     loop {
-        if waited + interval > device.expires_in {
+        if waited.saturating_add(interval) > device.expires_in {
             return Err(LoginError::Expired);
         }
         sleeper.sleep(interval).await;
-        waited += interval;
+        waited = waited.saturating_add(interval);
         match exchange(http, token_endpoint, &form).await? {
             Polled::Issued(issued) => return Ok(issued),
             Polled::Pending => {}
-            Polled::SlowDown => interval += SLOWER_BY,
+            Polled::SlowDown => interval = interval.saturating_add(SLOWER_BY),
             Polled::Refused(error) => {
                 return Err(match error.as_str() {
                     "access_denied" => LoginError::Denied,
@@ -436,10 +450,6 @@ fn credential_of(
         issuer: issuer.to_owned(),
         refresh: issued.refresh.or(kept),
     }
-}
-
-fn now_unix(clock: &dyn Clock) -> i64 {
-    clock.wall_now().unix_micros().div_euclid(MICROS_PER_SECOND)
 }
 
 /// Logs in to `server`; the text for the output stream is what it answers.
@@ -498,7 +508,7 @@ pub(crate) async fn login(
         await_approval(&http, sleeper, token_endpoint, &provider.client_id, &device).await?;
     store.put(
         server,
-        &credential_of(issued, now_unix(clock), &provider.issuer, None),
+        &credential_of(issued, unix_seconds(clock), &provider.issuer, None),
     )?;
     Ok(format!("logged in to {server}\n"))
 }
@@ -537,11 +547,11 @@ pub(crate) async fn refresh_if_expired(
         Err(CredentialError::NoHome) => return Ok(()),
         Err(other) => return Err(other.into()),
     };
-    let now = now_unix(clock);
+    let now = unix_seconds(clock);
     let Some(login) = store.find(server)? else {
         return Ok(());
     };
-    let (true, Some(refresh)) = (login.expires_at_unix.is_some_and(|at| at <= now), login.refresh)
+    let (true, Some(refresh)) = (login.is_expired(now), login.refresh)
     else {
         return Ok(());
     };

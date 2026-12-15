@@ -97,6 +97,7 @@ impl From<ClientError> for ContractRefused {
             unreached @ (ClientError::BadServer { .. }
             | ClientError::Insecure { .. }
             | ClientError::Redirected { .. }
+            | ClientError::TooLarge { .. }
             | ClientError::Unreachable { .. }) => Self::Client(unreached),
         }
     }

@@ -16,6 +16,11 @@ pub(crate) fn rfc3339(unix_us: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{fraction}Z")
 }
 
+/// The second, counted from the Unix epoch, the clock shows.
+pub(crate) fn unix_seconds(clock: &dyn ostrel_backend::Clock) -> i64 {
+    clock.wall_now().unix_micros().div_euclid(1_000_000)
+}
+
 /// The proleptic Gregorian date `days` after 1970-01-01.
 fn civil_date(days: i64) -> (i64, i64, i64) {
     let shifted = days + 719_468;

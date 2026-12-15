@@ -41,7 +41,7 @@ pub trait TokenSource {
 }
 
 /// The token the process's environment holds under [`TOKEN_VAR`].
-pub struct EnvironmentToken<'a> {
+pub(crate) struct EnvironmentToken<'a> {
     secrets: &'a SecretSource<'a>,
 }
 
@@ -68,7 +68,7 @@ impl TokenSource for EnvironmentToken<'_> {
 }
 
 /// The token a login left in the credentials file for one control plane.
-pub struct CachedToken<'a> {
+pub(crate) struct CachedToken<'a> {
     secrets: &'a SecretSource<'a>,
     server: &'a str,
     now_unix: i64,
@@ -92,7 +92,7 @@ impl TokenSource for CachedToken<'_> {
             Err(other) => return Err(other),
         };
         match store.find(self.server)? {
-            Some(login) if login.expires_at_unix.is_some_and(|at| at <= self.now_unix) => {
+            Some(login) if login.is_expired(self.now_unix) => {
                 Err(CredentialError::Expired {
                     server: self.server.to_owned(),
                 })
@@ -105,7 +105,7 @@ impl TokenSource for CachedToken<'_> {
 
 /// Where a token was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Origin {
+pub(crate) enum Origin {
     Environment,
     Cache,
 }
@@ -121,14 +121,14 @@ impl Origin {
 
 /// A token and where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Found {
+pub(crate) struct Found {
     pub token: Token,
     pub origin: Origin,
 }
 
 /// The token a command presents: the environment's, else the cache's. The cache is not read when the
 /// environment has one.
-pub struct TokenChain<'a> {
+pub(crate) struct TokenChain<'a> {
     environment: EnvironmentToken<'a>,
     cache: CachedToken<'a>,
 }

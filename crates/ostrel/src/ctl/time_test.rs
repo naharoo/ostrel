@@ -37,3 +37,13 @@ fn a_time_before_the_epoch_counts_back() {
 fn the_last_second_of_the_year_9999_is_kept() {
     assert_eq!(rfc3339(253_402_300_799_000_000), "9999-12-31T23:59:59Z");
 }
+
+#[test]
+fn the_clock_is_read_as_whole_seconds_rounded_down() {
+    use ostrel_backend::ManualClock;
+    use ostrel_proto::identifiers::Ts;
+
+    let clock = ManualClock::new(Ts::try_from(1_700_000_000_999_999_i64).expect("a time"));
+
+    assert_eq!(unix_seconds(&clock), 1_700_000_000);
+}

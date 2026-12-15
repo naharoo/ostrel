@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +14,7 @@ use crate::token::Token;
 
 const CONFIG_HOME_VAR: &str = "XDG_CONFIG_HOME";
 const HOME_VAR: &str = "HOME";
+const FILE_LIMIT: u64 = 1 << 20;
 
 /// A refresh token. It prints as nothing, so that no error, log line or `Debug` of what holds it can leak it.
 #[derive(Clone, PartialEq, Eq)]
@@ -36,6 +37,10 @@ impl std::fmt::Debug for RefreshToken {
     }
 }
 
+/// How many seconds before the second it names a login counts as expired: a token with a second left is
+/// refused by the node it reaches.
+const EXPIRY_MARGIN_SECONDS: i64 = 30;
+
 /// What a login left for one control plane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credential {
@@ -46,6 +51,15 @@ pub struct Credential {
     /// The issuer that issued the login: a refresh token goes to it and to no other.
     pub issuer: String,
     pub refresh: Option<RefreshToken>,
+}
+
+impl Credential {
+    /// Whether the access token is no longer to be presented at `now_unix`; a login that names no expiry
+    /// never is.
+    pub fn is_expired(&self, now_unix: i64) -> bool {
+        self.expires_at_unix
+            .is_some_and(|at| at <= now_unix.saturating_add(EXPIRY_MARGIN_SECONDS))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -160,6 +174,7 @@ impl CredentialStore {
         Ok(Self::at(base.join("ostrel").join("credentials.json")))
     }
 
+    #[cfg(test)]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -235,7 +250,7 @@ impl CredentialStore {
                 mode,
             });
         }
-        serde_json::from_reader(std::io::BufReader::new(file)).map_err(|refused| {
+        serde_json::from_reader(std::io::BufReader::new(file.take(FILE_LIMIT))).map_err(|refused| {
             CredentialError::Malformed {
                 path: self.path.clone(),
                 line: refused.line(),

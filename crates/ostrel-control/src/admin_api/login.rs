@@ -7,9 +7,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::Serialize;
 
+use super::method_not_allowed;
 use super::response::{NOT_FOUND, ProblemResponse};
 
-pub const LOGIN_PATH: &str = "/api/v1/login";
+const LOGIN_PATH: &str = "/api/v1/login";
 
 /// The public OIDC client the CLI logs in with. A public client has no secret, so nothing else exists to
 /// leave.
@@ -24,7 +25,8 @@ pub struct LoginDiscovery {
 /// The discovery route: it asks for no token and is not audited, since it answers static configuration.
 /// A node that configures no CLI login answers a not-found problem.
 pub fn login_route(discovery: Option<LoginDiscovery>) -> Router {
-    Router::new().route(
+    Router::new()
+        .route(
         LOGIN_PATH,
         get(move || {
             let answer = match &discovery {
@@ -33,7 +35,8 @@ pub fn login_route(discovery: Option<LoginDiscovery>) -> Router {
             };
             std::future::ready(answer)
         }),
-    )
+        )
+        .method_not_allowed_fallback(method_not_allowed)
 }
 
 fn no_login() -> Response {

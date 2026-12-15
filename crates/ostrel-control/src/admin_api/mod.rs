@@ -52,7 +52,7 @@ use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport
 use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 
-pub use self::login::{LOGIN_PATH, LoginDiscovery, login_route};
+pub use self::login::{LoginDiscovery, login_route};
 pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
 pub use self::writes::{
     AdminWrites, BulkCancelled, BulkProgress, CancelAnswer, ContractDeletion, RemovedRegistration,
@@ -624,7 +624,7 @@ async fn not_found() -> Response {
     .into_response()
 }
 
-async fn method_not_allowed() -> Response {
+pub(super) async fn method_not_allowed() -> Response {
     ProblemResponse::new(
         response::METHOD_NOT_ALLOWED,
         "Method not allowed",

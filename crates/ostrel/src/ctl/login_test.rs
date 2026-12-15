@@ -757,7 +757,7 @@ async fn logins_to_two_control_planes_live_side_by_side() {
             Answer::json(200, &device(Some(5), 600)),
             Answer::json(
                 200,
-                "{\"access_token\":\"second-access\",\"expires_in\":60}",
+                "{\"token_type\":\"Bearer\",\"access_token\":\"second-access\",\"expires_in\":60}",
             ),
         ]
     })
@@ -818,7 +818,7 @@ async fn nothing_a_login_prints_holds_a_token_or_the_device_code() {
         Answer::json(200, &device(Some(5), 600)),
         Answer::json(
             200,
-            &format!("{{\"access_token\":\"{ACCESS}\",\"refresh_token\":\"{REFRESH}\"}}"),
+            &format!("{{\"token_type\":\"Bearer\",\"access_token\":\"{ACCESS}\",\"refresh_token\":\"{REFRESH}\"}}"),
         ),
     ])
     .await;
@@ -1012,7 +1012,7 @@ mod refresh {
         let rig = cached(
             vec![Answer::json(
                 200,
-                "{\"access_token\":\"new-access\",\"expires_in\":60}",
+                "{\"token_type\":\"Bearer\",\"access_token\":\"new-access\",\"expires_in\":60}",
             )],
             EXPIRED,
             Some(STALE_REFRESH),
@@ -1495,7 +1495,7 @@ mod lifetime_and_issuer {
             Answer::json(200, &device(Some(5), 600)),
             Answer::json(
                 200,
-                &format!("{{\"access_token\":\"{ACCESS}\",\"refresh_token\":\"{REFRESH}\"}}"),
+                &format!("{{\"token_type\":\"Bearer\",\"access_token\":\"{ACCESS}\",\"refresh_token\":\"{REFRESH}\"}}"),
             ),
         ])
         .await;
@@ -1541,7 +1541,7 @@ mod lifetime_and_issuer {
         let rig = cached(
             vec![Answer::json(
                 200,
-                "{\"access_token\":\"new-access\",\"refresh_token\":\"rotated-refresh\"}",
+                "{\"token_type\":\"Bearer\",\"access_token\":\"new-access\",\"refresh_token\":\"rotated-refresh\"}",
             )],
             EXPIRED,
             Some(STALE_REFRESH),

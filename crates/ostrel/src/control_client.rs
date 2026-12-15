@@ -45,6 +45,27 @@ pub(crate) fn redirect_host(asked: &str, headers: &reqwest::header::HeaderMap) -
     })
 }
 
+/// The most bytes of an answer, of a control plane or of an issuer, that is read.
+pub(crate) const ANSWER_LIMIT: usize = 1 << 20;
+
+/// Why the body of an answer was not read.
+pub(crate) enum BodyError {
+    Unreachable,
+    TooLarge,
+}
+
+/// The body of `answered`, read up to [`ANSWER_LIMIT`] bytes.
+pub(crate) async fn read_bounded(mut answered: reqwest::Response) -> Result<Vec<u8>, BodyError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = answered.chunk().await.map_err(|_cause| BodyError::Unreachable)? {
+        if bytes.len() + chunk.len() > ANSWER_LIMIT {
+            return Err(BodyError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 /// The verbs the Admin API is called with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -78,6 +99,8 @@ pub enum ClientError {
     Redirected { status: u16, host: String },
     #[error("the control plane at `{url}` cannot be reached")]
     Unreachable { url: String },
+    #[error("the control plane at `{url}` answered more than {ANSWER_LIMIT} bytes")]
+    TooLarge { url: String },
     #[error(
         "the control plane answered {status} without JSON: {}",
         terminal::bounded(body)
@@ -171,10 +194,16 @@ impl ControlClient {
         {
             return Err(ClientError::Redirected { status, host });
         }
-        let text = answered.text().await.map_err(unreachable)?;
-        serde_json::from_str(&text)
+        let bytes = read_bounded(answered).await.map_err(|failed| match failed {
+            BodyError::Unreachable => ClientError::Unreachable { url: url.clone() },
+            BodyError::TooLarge => ClientError::TooLarge { url: url.clone() },
+        })?;
+        serde_json::from_slice(&bytes)
             .map(|body| Reply { status, body })
-            .map_err(|_not_json| ClientError::NotJson { status, body: text })
+            .map_err(|_not_json| ClientError::NotJson {
+                status,
+                body: String::from_utf8_lossy(&bytes).into_owned(),
+            })
     }
 }
 
