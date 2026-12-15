@@ -401,3 +401,71 @@ async fn a_quotas_sweep_that_fails_does_not_keep_the_other_families_from_being_s
         SWEPT.to_vec().into_iter().take(5).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn sweepers_can_be_shared_between_the_tasks_of_a_runtime() {
+    fn shared<T: Send + Sync>() {}
+
+    shared::<Sweepers<'static>>();
+}
+
+/// The families the Backend was asked to sweep, in order.
+fn swept_kinds(backend: &FakeBackend) -> Vec<SweepKind> {
+    backend
+        .take_calls()
+        .iter()
+        .filter_map(|call| match call {
+            FakeCall::Sweep { kind, .. } => Some(*kind),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_sweeper_of_one_family_sweeps_that_family_and_no_other() {
+    let fixture = swept().await;
+    let clock = local_clock();
+    let sweepers = sweepers(&fixture.backend, &clock, shortest());
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&clock, "the sweeper of one family").await;
+        clock.advance(Duration::from_secs(24)).unwrap();
+        until_waiting_on(&clock, "the sweeper of one family after its pass").await;
+        stop.notify_one();
+    };
+
+    let ((), ()) = tokio::join!(
+        sweepers.run_kind_until(SweepKind::Quotas, stop.notified()),
+        scenario
+    );
+
+    assert_eq!(swept_kinds(&fixture.backend), vec![SweepKind::Quotas]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_sweeper_of_one_family_that_fails_is_reported_and_waits_for_its_next_pass() {
+    let fixture = swept().await;
+    fixture.backend.fail(FailingMethod::Sweep, 1);
+    let clock = local_clock();
+
+    let pass = sweepers(&fixture.backend, &clock, shortest())
+        .pass_of(SweepKind::Calls)
+        .await;
+
+    assert_eq!(
+        pass.map_err(|error| error.to_string()),
+        Err("backend operation not executed".to_owned())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_of_one_family_answers_how_many_records_it_deleted() {
+    let fixture = swept().await;
+    let clock = local_clock();
+
+    let pass = sweepers(&fixture.backend, &clock, shortest())
+        .pass_of(SweepKind::Calls)
+        .await;
+
+    assert_eq!(pass.expect("the sweep answers"), 1);
+}

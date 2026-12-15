@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::trace::{SpanData, SpanExporter};
-use ostrel_backend::conformance::FaultyBackend;
-use ostrel_backend::types::NodeInfo;
+use ostrel_backend::conformance::{FaultyBackend, PassOf};
+use ostrel_backend::types::{ExpiryKind, NodeInfo};
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{BackendKind, ClusterConfig, SecretSource};
@@ -157,6 +157,14 @@ impl Node {
     /// Holds a connection open that never closes by itself, which is what a drain waits on.
     fn with_a_connection_that_stays_open(mut self) -> Self {
         self.listeners.run("a connection", std::future::pending());
+        self
+    }
+
+    /// Holds a connection open for `lasting`, which is how long a drain waits for it.
+    fn with_a_connection_that_closes_after(mut self, lasting: Duration) -> Self {
+        self.listeners.run("a connection", async move {
+            tokio::time::sleep(lasting).await;
+        });
         self
     }
 
@@ -1325,4 +1333,82 @@ async fn the_warning_about_the_spans_a_flush_lost_gives_their_number() {
         .collect();
     assert_eq!(said.len(), 1, "{lines:?}");
     assert!(said[0].contains("lost=3"), "{}", said[0]);
+}
+
+/// How many tasks of the runtime are alive, which a task stopped or aborted leaves.
+fn alive_tasks() -> usize {
+    tokio::runtime::Handle::current().metrics().num_alive_tasks()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_pass_in_flight_when_housekeeping_is_told_to_stop_is_waited_for_until_it_ends() {
+    let node = Node::new()
+        .await
+        .with_a_connection_that_closes_after(Duration::from_secs(10));
+    let hold = node
+        .backend
+        .faults()
+        .hold_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+    let releasing = tokio::spawn({
+        let hold = Arc::clone(&hold);
+        async move {
+            hold.until_calls(1).await;
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            hold.release();
+        }
+    });
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    releasing.await.expect("the hold was released");
+    assert_eq!(hold.calls(), 1, "one pass was in flight when the drain began to stop it");
+    assert_eq!(
+        drained.steps,
+        vec![
+            DrainStep::MarkedNotReady,
+            DrainStep::StoppedAcceptingConnections,
+            DrainStep::MovedCallStreams,
+            DrainStep::WaitedForConnections { timed_out: false },
+            DrainStep::StoppedHousekeeping,
+            DrainStep::FlushedSpans { timed_out: false },
+            DrainStep::LeftTheCluster { given_up: true },
+        ]
+    );
+    assert!(
+        drained.took >= Duration::from_secs(15),
+        "the drain waited for the pass in flight, which the hold kept until the {:?} mark: {:?}",
+        Duration::from_secs(15),
+        drained.took
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_pass_that_outlasts_the_drain_timeout_is_abandoned_with_its_task() {
+    let alive_before = alive_tasks();
+    let node = Node::new()
+        .await
+        .with_a_connection_that_closes_after(Duration::from_secs(10));
+    let hold = node
+        .backend
+        .faults()
+        .hold_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert!(
+        drained.steps.contains(&DrainStep::AbandonedHousekeeping),
+        "{:?}",
+        drained.steps
+    );
+    assert_eq!(hold.calls(), 1, "the pass was in flight when it was abandoned");
+    for _ in 0..1_000 {
+        if alive_tasks() <= alive_before {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!(
+        "{} tasks are alive, {alive_before} were before the node started: the abandoned pass kept its task",
+        alive_tasks()
+    );
 }

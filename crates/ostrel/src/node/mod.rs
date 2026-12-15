@@ -8,6 +8,10 @@ pub mod draws;
 pub mod edge_waits;
 pub mod embedding;
 pub mod housekeeping;
+#[cfg(test)]
+#[path = "housekeeping_tasks_test.rs"]
+mod housekeeping_tasks_test;
+mod kind_tasks;
 mod http_edge;
 mod key_sets;
 pub mod metered_backend;

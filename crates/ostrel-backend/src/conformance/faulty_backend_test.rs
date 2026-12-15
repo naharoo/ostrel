@@ -6,8 +6,8 @@ use ostrel_proto::identifiers::{NodeId, RegId, Ts};
 
 use super::*;
 use crate::conformance::recording_backend::{RECORDING_CAPABILITIES, RecordingBackend};
-use crate::conformance::{Hold, call_every_method};
-use crate::types::{AuditEvent, ClaimId, ClaimRequest, ExpiryKind, SessionId};
+use crate::conformance::{Hold, PassOf, call_every_method};
+use crate::types::{AuditEvent, ClaimId, ClaimRequest, ExpiryKind, SessionId, SweepKind};
 use crate::{Clock, ManualClock};
 
 fn faulty() -> FaultyBackend<RecordingBackend> {
@@ -517,4 +517,163 @@ async fn the_record_read_gate_counts_only_record_reads() {
     ));
 
     assert_eq!(hold.calls(), 1);
+}
+
+#[tokio::test]
+async fn a_panic_set_on_a_reaper_kind_panics_its_claim_and_no_other_kind() {
+    let backend = Arc::new(faulty());
+    backend
+        .faults()
+        .panic_pass_of(PassOf::Reaper(ExpiryKind::Queue), 1);
+    let claim = |kind| {
+        let backend = Arc::clone(&backend);
+        tokio::spawn(async move {
+            backend
+                .claim_expired(ClaimId::generate(), kind, 1, Duration::from_secs(30))
+                .await
+        })
+    };
+
+    let other = claim(ExpiryKind::Dispatch).await;
+    let panicked = claim(ExpiryKind::Queue).await;
+    let after = claim(ExpiryKind::Queue).await;
+
+    assert_eq!(other.expect("the other kind ran").expect("answered").len(), 1);
+    assert!(panicked.expect_err("the claim panicked").is_panic());
+    assert_eq!(after.expect("the panic was spent").expect("answered").len(), 1);
+}
+
+#[tokio::test]
+async fn a_panic_set_on_a_sweeper_kind_panics_its_sweep_and_no_other_kind() {
+    let backend = Arc::new(faulty());
+    backend
+        .faults()
+        .panic_pass_of(PassOf::Sweeper(SweepKind::Calls), 1);
+    let sweep = |kind| {
+        let backend = Arc::clone(&backend);
+        tokio::spawn(async move { backend.sweep(kind, 10).await })
+    };
+
+    let other = sweep(SweepKind::Nodes).await;
+    let panicked = sweep(SweepKind::Calls).await;
+
+    assert!(other.expect("the other kind ran").is_ok());
+    assert!(panicked.expect_err("the sweep panicked").is_panic());
+}
+
+#[tokio::test]
+async fn a_block_set_on_one_reaper_kind_holds_that_claim_and_lets_the_others_through() {
+    let backend = Arc::new(faulty());
+    let block = backend
+        .faults()
+        .block_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+    let blocked = tokio::task::spawn_blocking({
+        let backend = Arc::clone(&backend);
+        let runtime = tokio::runtime::Handle::current();
+        move || {
+            runtime.block_on(backend.claim_expired(
+                ClaimId::generate(),
+                ExpiryKind::Queue,
+                1,
+                Duration::from_secs(30),
+            ))
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(20), block.until_entered(1))
+        .await
+        .expect("the claim entered the block");
+
+    let other = backend
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            1,
+            Duration::from_secs(30),
+        )
+        .await;
+
+    assert_eq!(other.expect("the other kind passed").len(), 1);
+    assert!(!blocked.is_finished());
+    block.release();
+    assert_eq!(blocked.await.expect("joined").expect("answered").len(), 1);
+}
+
+#[tokio::test]
+async fn a_block_set_on_a_sweeper_kind_holds_that_sweep_only() {
+    let backend = Arc::new(faulty());
+    let block = backend
+        .faults()
+        .block_pass_of(PassOf::Sweeper(SweepKind::Calls));
+    let blocked = tokio::task::spawn_blocking({
+        let backend = Arc::clone(&backend);
+        let runtime = tokio::runtime::Handle::current();
+        move || runtime.block_on(backend.sweep(SweepKind::Calls, 10))
+    });
+    tokio::time::timeout(Duration::from_secs(20), block.until_entered(1))
+        .await
+        .expect("the sweep entered the block");
+
+    let other = backend.sweep(SweepKind::Nodes, 10).await;
+
+    assert!(other.is_ok());
+    assert!(!blocked.is_finished());
+    block.release();
+    assert!(blocked.await.expect("joined").is_ok());
+}
+
+#[tokio::test]
+async fn a_hold_set_on_one_reaper_kind_holds_that_claim_only_until_released() {
+    let backend = Arc::new(faulty());
+    let hold = backend
+        .faults()
+        .hold_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+    let held = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move {
+            backend
+                .claim_expired(
+                    ClaimId::generate(),
+                    ExpiryKind::Queue,
+                    1,
+                    Duration::from_secs(30),
+                )
+                .await
+        }
+    });
+    arrived(&hold, 1).await;
+
+    let other = backend
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            1,
+            Duration::from_secs(30),
+        )
+        .await;
+
+    assert_eq!(other.expect("the other kind passed").len(), 1);
+    assert_eq!(hold.calls(), 1);
+    assert!(!held.is_finished());
+    hold.release();
+    assert_eq!(held.await.expect("joined").expect("answered").len(), 1);
+}
+
+#[tokio::test]
+async fn a_hold_set_on_one_sweeper_kind_holds_that_sweep_only_until_released() {
+    let backend = Arc::new(faulty());
+    let hold = backend
+        .faults()
+        .hold_pass_of(PassOf::Sweeper(SweepKind::Calls));
+    let held = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move { backend.sweep(SweepKind::Calls, 10).await }
+    });
+    arrived(&hold, 1).await;
+
+    let other = backend.sweep(SweepKind::Nodes, 10).await;
+
+    assert!(other.is_ok());
+    assert!(!held.is_finished());
+    hold.release();
+    assert!(held.await.expect("joined").is_ok());
 }

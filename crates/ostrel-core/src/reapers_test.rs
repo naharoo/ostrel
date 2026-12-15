@@ -2242,3 +2242,10 @@ async fn a_release_that_fails_when_the_reaper_stops_leaves_the_entries_to_the_ho
     assert_eq!(hidden, Vec::new(), "the failed release freed nothing");
     assert_eq!(after_the_hold.len(), 1, "the hold's end brings it back");
 }
+
+#[test]
+fn reapers_can_be_shared_between_the_tasks_of_a_runtime() {
+    fn shared<T: Send + Sync>() {}
+
+    shared::<Reapers<'static>>();
+}

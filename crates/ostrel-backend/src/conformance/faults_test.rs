@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::{ExpiryKind, SweepKind};
 
 fn deliveries(faults: &Faults, calls: usize) -> Vec<Delivery> {
     (0..calls).map(|_| faults.take_delivery()).collect()
@@ -162,4 +163,114 @@ fn an_injected_unavailability_says_it_was_injected() {
         InjectedFault::Unavailable.to_string(),
         "the backend is unavailable (injected fault)"
     );
+}
+
+#[test]
+fn a_pass_block_is_found_for_the_pass_it_was_set_on_and_no_other() {
+    let faults = Faults::default();
+
+    let block = faults.block_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+
+    assert!(
+        faults
+            .blocking(PassOf::Reaper(ExpiryKind::Queue))
+            .is_some_and(|found| Arc::ptr_eq(&found, &block))
+    );
+    assert!(faults.blocking(PassOf::Reaper(ExpiryKind::Dispatch)).is_none());
+    assert!(faults.blocking(PassOf::Sweeper(SweepKind::Calls)).is_none());
+}
+
+#[test]
+fn a_block_on_a_sweeper_is_not_a_block_on_the_reaper_of_the_same_name() {
+    let faults = Faults::default();
+    let _block = faults.block_pass_of(PassOf::Sweeper(SweepKind::Calls));
+
+    assert!(faults.blocking(PassOf::Reaper(ExpiryKind::CallDeadline)).is_none());
+    assert!(faults.blocking(PassOf::Sweeper(SweepKind::Calls)).is_some());
+}
+
+#[test]
+fn a_new_block_on_a_pass_replaces_the_one_set_before() {
+    let faults = Faults::default();
+    let replaced = faults.block_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+    let current = faults.block_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+
+    assert!(
+        faults
+            .blocking(PassOf::Reaper(ExpiryKind::Queue))
+            .is_some_and(|found| Arc::ptr_eq(&found, &current) && !Arc::ptr_eq(&found, &replaced))
+    );
+}
+
+#[tokio::test]
+async fn a_block_holds_the_thread_that_entered_it_until_released_and_counts_the_entry() {
+    let block = Arc::new(Block::closed());
+    let entering = tokio::task::spawn_blocking({
+        let block = Arc::clone(&block);
+        move || block.enter()
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(20), block.until_entered(1))
+        .await
+        .expect("the thread entered the block");
+
+    assert_eq!(block.entered(), 1);
+    assert!(!entering.is_finished(), "the thread is held inside the block");
+    block.release();
+    entering.await.expect("the thread left the block once released");
+}
+
+#[test]
+fn a_released_block_lets_every_later_entry_through() {
+    let block = Block::closed();
+    block.release();
+
+    block.enter();
+    block.enter();
+
+    assert_eq!(block.entered(), 2);
+}
+
+#[test]
+fn panic_pass_of_panics_exactly_the_next_n_passes_of_that_pass_only() {
+    let faults = Faults::default();
+
+    faults.panic_pass_of(PassOf::Reaper(ExpiryKind::Queue), 2);
+
+    let queue = PassOf::Reaper(ExpiryKind::Queue);
+    assert_eq!(
+        [
+            faults.take_panic(PassOf::Reaper(ExpiryKind::Dispatch)),
+            faults.take_panic(queue),
+            faults.take_panic(queue),
+            faults.take_panic(queue),
+        ],
+        [false, true, true, false]
+    );
+}
+
+#[test]
+fn panic_pass_of_replaces_the_remaining_count_of_its_pass() {
+    let faults = Faults::default();
+    faults.panic_pass_of(PassOf::Sweeper(SweepKind::Nodes), 5);
+
+    faults.panic_pass_of(PassOf::Sweeper(SweepKind::Nodes), 1);
+
+    let nodes = PassOf::Sweeper(SweepKind::Nodes);
+    assert_eq!([faults.take_panic(nodes), faults.take_panic(nodes)], [true, false]);
+}
+
+#[test]
+fn a_hold_on_a_pass_is_found_for_that_pass_and_no_other() {
+    let faults = Faults::default();
+
+    let hold = faults.hold_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+
+    assert!(
+        faults
+            .pass_hold(PassOf::Reaper(ExpiryKind::Queue))
+            .is_some_and(|found| Arc::ptr_eq(&found, &hold))
+    );
+    assert!(faults.pass_hold(PassOf::Reaper(ExpiryKind::Dispatch)).is_none());
+    assert!(faults.pass_hold(PassOf::Sweeper(SweepKind::Calls)).is_none());
 }
