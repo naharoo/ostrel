@@ -758,6 +758,50 @@ async fn an_invocation_of_a_call_this_node_cannot_read_is_not_delivered() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_credit_of_an_invocation_this_node_cannot_read_is_given_back_for_the_responder_never_heard_of_it()
+ {
+    let node = FakeNode::new();
+    let unreadable = Invocation {
+        metadata: b"not an encoded message".to_vec().into(),
+        ..claimed(attempt_of(CallId::generate()))
+    };
+    node.will_claim(Ok(vec![unreadable]));
+    let mut session = registered_session(&node).await;
+
+    session.send(grant(2)).await;
+    until_the_session_waits().await;
+    renewed(&mut session).await;
+
+    assert_eq!(
+        node.asked().advertised,
+        vec![vec![(reg_id(), 2)]],
+        "the claim spent a credit that no result will ever return"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_credit_of_a_streaming_call_whose_streams_the_node_cannot_read_is_given_back() {
+    let node = FakeNode::new();
+    let unreadable = CallId::generate();
+    node.will_claim(Ok(vec![streaming_claim(
+        unreadable,
+        ExchangePattern::RequestStream,
+    )]));
+    node.will_not_read_the_streams_of(unreadable);
+    let mut session = session_listing(&node, &["streams"]).await;
+
+    session.send(grant(2)).await;
+    until_the_session_waits().await;
+    renewed(&mut session).await;
+
+    assert_eq!(
+        node.asked().advertised,
+        vec![vec![(reg_id(), 2)]],
+        "the claim spent a credit that no result will ever return"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_session_whose_responder_stopped_reading_is_over() {
     let node = FakeNode::new();
     node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));

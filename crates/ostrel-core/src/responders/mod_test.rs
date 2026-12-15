@@ -6314,6 +6314,59 @@ async fn a_claim_for_a_registration_the_session_does_not_hold_is_refused_as_unkn
 }
 
 #[tokio::test]
+async fn a_result_refused_as_final_frees_its_attempt_in_the_session_as_the_responder_forgets_it() {
+    let call_id = CallId::generate();
+    let refusals = [
+        (
+            "a Backend refusal that repeating cannot change",
+            ResultRefused::Backend(BackendError::Invalid {
+                detail: "the result is malformed".to_owned(),
+            }),
+        ),
+        (
+            "a Backend failure that is no one's to repeat",
+            ResultRefused::Backend(BackendError::Internal {
+                source: "a script failed".into(),
+            }),
+        ),
+        (
+            "a record no node can complete",
+            ResultRefused::Unreadable(UnreadableRecord::NoPolicySnapshot { call_id }),
+        ),
+    ];
+    for (case, refusal) in refusals {
+        let mut running = running().await;
+        assert_eq!(
+            refusal.ack(),
+            ResultAck::FINAL,
+            "{case}: the responder forgets the attempt"
+        );
+
+        ResponderSessions::book_result(&mut running.held, &running.attempt, &Err(refusal));
+
+        assert!(
+            !running.held.holds_attempt(&running.attempt),
+            "{case}: the attempt is not the Session's any more"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_result_the_node_could_not_check_leaves_its_attempt_running_in_the_session() {
+    let mut running = running().await;
+    let recorded = Err(ResultRefused::SchemaUnavailable {
+        call_id: running.call_id,
+    });
+
+    ResponderSessions::book_result(&mut running.held, &running.attempt, &recorded);
+
+    assert!(
+        running.held.holds_attempt(&running.attempt),
+        "a result to be delivered again is still the Session's attempt"
+    );
+}
+
+#[tokio::test]
 async fn a_result_the_backend_could_not_record_leaves_its_attempt_running_in_the_session() {
     let mut running = running().await;
     let recorded = Err(ResultRefused::Backend(BackendError::Ambiguous {
