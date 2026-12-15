@@ -1,4 +1,6 @@
-use super::mod_test::{Fixture, keyed_fixture_of, pipeline, reservation_message};
+use super::mod_test::{
+    Fixture, header_key, keyed_fixture_of, pipeline, reservation_message, script_attach_to_running,
+};
 use super::*;
 use crate::test_support::logging;
 
@@ -8,6 +10,9 @@ message Stamped { string sku = 1; }
 service Keyed {
   rpc Quiet(Reservation) returns (Stamped);
   rpc Loud(Reservation) returns (Stamped) { option (ostrel.op) = { log_payloads: true }; }
+  rpc LoudKeyed(Reservation) returns (Stamped) {
+    option (ostrel.op) = { log_payloads: true idempotency: { key_header: true } };
+  }
 }
 ";
 
@@ -59,6 +64,30 @@ async fn an_op_that_logs_payloads_writes_its_request_as_json_in_the_context_of_i
     ] {
         assert!(line.contains(&expected), "{expected} is not in {line}");
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_call_that_joins_the_call_of_its_key_writes_no_second_request_line() {
+    let (logs, _guard) = logging();
+    let mut fixture = fixture_of("LoudKeyed").await;
+    header_key(&mut fixture, "k-1");
+
+    let first = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the first call is admitted");
+    script_attach_to_running(&fixture, first.call_id);
+    let second = pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the duplicate is admitted");
+
+    assert_eq!(
+        second.call_id, first.call_id,
+        "the duplicate joined the call"
+    );
+    let lines = logs.lines_with(REQUEST_LINE);
+    assert_eq!(lines.len(), 1, "only the call that was created: {lines:?}");
 }
 
 #[tokio::test(flavor = "current_thread")]

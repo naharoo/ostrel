@@ -1796,7 +1796,7 @@ fn stamped() -> Vec<u8> {
     prost::Message::encode_to_vec(&request)
 }
 
-fn header_key(fixture: &mut Fixture, key: &str) {
+pub(super) fn header_key(fixture: &mut Fixture, key: &str) {
     fixture.request.options.idempotency_key = Some(key.to_owned());
 }
 
@@ -2252,7 +2252,7 @@ async fn call_and_a_push(
 }
 
 /// The Backend answers the next admission by attaching it to the call `original` while it runs.
-fn script_attach_to_running(fixture: &Fixture, original: CallId) {
+pub(super) fn script_attach_to_running(fixture: &Fixture, original: CallId) {
     script_admission(
         fixture,
         Admission::Attached {
