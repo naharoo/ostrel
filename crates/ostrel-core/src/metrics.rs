@@ -5,8 +5,10 @@
 //! call, a caller or a user.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::Hash;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
@@ -320,6 +322,7 @@ pub struct Metrics {
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
     connections: Family<ListenerLabels, Gauge>,
+    listener_gauges: Mutex<BTreeMap<String, Gauge>>,
     sessions: Gauge,
     auth_failures: AuthFailures,
     cluster: ClusterSeries,
@@ -425,6 +428,7 @@ impl Metrics {
             auth_failures,
             cluster: ClusterSeries::new(group_label),
             exemplars: false,
+            listener_gauges: Mutex::default(),
         }
     }
 
@@ -609,9 +613,24 @@ impl Metrics {
 
     /// The count of the connections open on `listener`, which shows as a series at zero from now on.
     pub fn connections_on(&self, listener: &str) -> OpenCount {
-        OpenCount::of(self.connections.get_or_create_owned(&ListenerLabels {
+        let gauge = self.connections.get_or_create_owned(&ListenerLabels {
             listener: listener.to_owned(),
-        }))
+        });
+        self.listener_gauges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(listener.to_owned(), gauge.clone());
+        OpenCount::of(gauge)
+    }
+
+    /// The connections open on every Listener and the control port of this node, in all.
+    pub fn open_connections(&self) -> u64 {
+        self.listener_gauges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|gauge| u64::try_from(gauge.get()).unwrap_or_default())
+            .sum()
     }
 
     /// The handle every surface that refuses a credential counts its refusals through.

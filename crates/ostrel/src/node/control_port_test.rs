@@ -365,6 +365,7 @@ mod nodes_read {
     use std::num::NonZeroU32;
 
     use ostrel_backend::conformance::FaultyBackend;
+    use ostrel_backend::types::NodeInfo;
     use ostrel_core::audit::Cursor;
     use ostrel_proto::identifiers::{NodeId, Ts};
 
@@ -400,15 +401,28 @@ mod nodes_read {
         nodes.sort_by_key(|node| node.node_id.to_string());
 
         let first = nodes_read(backend)(page(None, 2)).await.unwrap();
-        let cursor = first.next.clone().unwrap();
+        let cursor = first.nodes.next.clone().unwrap();
         let second = nodes_read(backend)(page(Some(cursor.as_str()), 2))
             .await
             .unwrap();
 
-        assert_eq!(first.items, nodes[..2].to_vec());
+        let leased = |nodes: &[NodeInfo]| {
+            nodes
+                .iter()
+                .map(|node| NodeInfo {
+                    lease_ends_at: Some(Ts::try_from(first.at.unix_micros() + 30_000_000).unwrap()),
+                    ..node.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(first.nodes.items, leased(&nodes[..2]));
         assert_eq!(cursor.as_str(), nodes[1].node_id.to_string());
-        assert_eq!(second.items, nodes[2..].to_vec());
-        assert_eq!(second.next, None);
+        assert_eq!(second.nodes.items, leased(&nodes[2..]));
+        assert_eq!(second.nodes.next, None);
+        assert_eq!(
+            second.at, first.at,
+            "the manual clock of the Backend stands still"
+        );
     }
 
     #[tokio::test]

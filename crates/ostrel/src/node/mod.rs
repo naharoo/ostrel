@@ -29,7 +29,7 @@ use std::sync::Arc;
 use axum::Router;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
-use ostrel_backend::types::NodeInfo;
+use ostrel_backend::types::{NodeCounts, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{
     BackendKind, CanonicalConfig, CanonicalConfigError, Cidr, ClientAuthConfig, ClusterConfig,
@@ -282,17 +282,27 @@ async fn starting(
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     taken.audit(Arc::clone(&audit));
     let write_tasks = WriteTasks::default();
-    let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
-        backend,
-        clock.local(),
-        NodeInfo {
-            node_id,
-            version: version::BINARY_VERSION.to_owned(),
-            started_at: clock.local_now(),
-            counts: None,
-            lease_ends_at: None,
-        },
-    )));
+    let published: &'static (dyn Fn() -> NodeCounts + Send + Sync) = Box::leak(Box::new({
+        let metrics = Arc::clone(&metrics);
+        move || NodeCounts {
+            connections: metrics.open_connections(),
+            sessions: u64::try_from(metrics.sessions().current()).unwrap_or_default(),
+        }
+    }));
+    let lease: &'static NodeLease<'static> = Box::leak(Box::new(
+        NodeLease::new(
+            backend,
+            clock.local(),
+            NodeInfo {
+                node_id,
+                version: version::BINARY_VERSION.to_owned(),
+                started_at: clock.local_now(),
+                counts: None,
+                lease_ends_at: None,
+            },
+        )
+        .with_counts(published),
+    ));
     taken.lease(lease);
     lease.renew().await?;
     housekeeping::probe_once(backend, &readiness).await?;

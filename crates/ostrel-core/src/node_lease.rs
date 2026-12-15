@@ -46,7 +46,11 @@ impl<'a> NodeLease<'a> {
     /// Renews the lease for another `LEASE_TTL`, which also moves the `NodeLease` expiry entry the Backend
     /// keeps for the node.
     pub async fn renew(&self) -> Result<(), BackendError> {
-        self.backend.node_heartbeat(&self.node, LEASE_TTL).await
+        let node = NodeInfo {
+            counts: self.counts.map(|counts| counts()),
+            ..self.node.clone()
+        };
+        self.backend.node_heartbeat(&node, LEASE_TTL).await
     }
 
     /// Gives the lease up, so the cluster never waits out the lease of a node that drained.

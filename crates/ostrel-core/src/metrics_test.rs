@@ -1248,3 +1248,21 @@ fn the_openmetrics_document_has_one_end_marker_and_the_cluster_gauges_before_it(
         assert!(at.is_some_and(|at| at < eof), "{name} in {document}");
     }
 }
+
+#[test]
+fn the_connections_of_every_listener_are_counted_in_all_and_a_dropped_one_is_counted_out() {
+    let metrics = metrics_of(node());
+    let public = metrics.connections_on("public");
+    let control = metrics.connections_on("control");
+    assert_eq!(metrics.open_connections(), 0);
+
+    let first = public.enter();
+    let second = public.enter();
+    let third = control.enter();
+    assert_eq!(metrics.open_connections(), 3);
+
+    drop((first, third));
+    assert_eq!(metrics.open_connections(), 1);
+    drop(second);
+    assert_eq!(metrics.open_connections(), 0);
+}
