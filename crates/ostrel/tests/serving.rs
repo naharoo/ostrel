@@ -239,7 +239,7 @@ async fn the_control_port_tells_anyone_the_issuer_and_the_client_the_cli_logs_in
     assert_eq!(status, 200);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&body)?,
-        serde_json::json!({"issuer": "https://login.acme.com", "clientId": "ostrel-cli"})
+        serde_json::json!({"issuer": "https://login.acme.com", "clientId": "ostrel-cli", "scopes": ["openid"]})
     );
     Ok(())
 }

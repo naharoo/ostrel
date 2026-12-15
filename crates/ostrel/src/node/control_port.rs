@@ -474,7 +474,8 @@ pub struct Recording {
     pub tasks: WriteTasks,
 }
 
-/// What the CLI is told to log in with: the URL of the issuer `auth.control.cli` names, and its client id.
+/// What the CLI is told to log in with: the URL of the issuer `auth.control.cli` names, its client id and the
+/// scopes it asks for.
 pub fn login_discovery(auth: &AuthConfig) -> Option<LoginDiscovery> {
     let control = auth.control.as_ref()?;
     let cli = control.cli.as_ref()?;
@@ -485,6 +486,7 @@ pub fn login_discovery(auth: &AuthConfig) -> Option<LoginDiscovery> {
     Some(LoginDiscovery {
         issuer: issuer.issuer.clone(),
         client_id: cli.client_id.clone(),
+        scopes: cli.scopes.clone(),
     })
 }
 

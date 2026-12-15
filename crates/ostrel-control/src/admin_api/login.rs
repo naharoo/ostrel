@@ -18,6 +18,7 @@ pub const LOGIN_PATH: &str = "/api/v1/login";
 pub struct LoginDiscovery {
     pub issuer: String,
     pub client_id: String,
+    pub scopes: Vec<String>,
 }
 
 /// The discovery route: it asks for no token and is not audited, since it answers static configuration.

@@ -15,7 +15,8 @@ use crate::token::{EnvironmentToken, Token};
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const REFRESH_GRANT: &str = "refresh_token";
-const SCOPE: &str = "openid";
+const DEFAULT_SCOPE: &str = "openid";
+const LOGIN_ANSWER: &str = "login discovery";
 const CONFIGURATION_ANSWER: &str = "configuration";
 const DEVICE_ANSWER: &str = "device authorization";
 const TOKEN_ANSWER: &str = "token";
@@ -157,6 +158,7 @@ fn secure(url: &str, allow_plain_http: bool) -> Result<(), LoginError> {
 struct Provider {
     issuer: String,
     client_id: String,
+    scope: String,
     device_endpoint: Option<String>,
     token_endpoint: Option<String>,
 }
@@ -229,16 +231,43 @@ async fn named_by(
     http: &reqwest::Client,
     server: &str,
     allow_plain_http: bool,
-) -> Result<(String, String), CtlError> {
+) -> Result<Named, CtlError> {
     secure(server, allow_plain_http)?;
     let login_url = format!("{}/api/v1/login", server.trim_end_matches('/'));
     let login = read(http.get(&login_url), &login_url).await?;
     if login.status >= 400 {
         return Err(CtlError::from_answer(login.status, &login.body));
     }
-    let issuer = text(&login.body, "login discovery", "issuer")?;
-    let client_id = text(&login.body, "login discovery", "clientId")?;
-    Ok((issuer, client_id))
+    let issuer = text(&login.body, LOGIN_ANSWER, "issuer")?;
+    let client_id = text(&login.body, LOGIN_ANSWER, "clientId")?;
+    let scope = match login.body.get("scopes") {
+        None => DEFAULT_SCOPE.to_owned(),
+        Some(listed) => listed
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .map(Value::as_str)
+                    .collect::<Option<Vec<_>>>()
+                    .map(|scopes| scopes.join(" "))
+            })
+            .ok_or(LoginError::Missing {
+                answer: LOGIN_ANSWER,
+                field: "scopes",
+            })?,
+    };
+    Ok(Named {
+        issuer,
+        client_id,
+        scope,
+    })
+}
+
+/// What the control plane names for a login.
+struct Named {
+    issuer: String,
+    client_id: String,
+    scope: String,
 }
 
 /// What the issuer says about itself: its endpoints.
@@ -246,6 +275,7 @@ async fn configure(
     http: &reqwest::Client,
     issuer: String,
     client_id: String,
+    scope: String,
     allow_plain_http: bool,
 ) -> Result<Provider, CtlError> {
     secure(&issuer, allow_plain_http)?;
@@ -272,6 +302,7 @@ async fn configure(
     Ok(Provider {
         issuer,
         client_id,
+        scope,
         device_endpoint: optional_text(&configuration.body, "device_authorization_endpoint"),
         token_endpoint: optional_text(&configuration.body, "token_endpoint"),
     })
@@ -290,10 +321,11 @@ async fn authorize_device(
     http: &reqwest::Client,
     endpoint: &str,
     client_id: &str,
+    scope: &str,
 ) -> Result<DeviceAuthorization, LoginError> {
     let answered = read(
         http.post(endpoint)
-            .form(&[("client_id", client_id), ("scope", SCOPE)]),
+            .form(&[("client_id", client_id), ("scope", scope)]),
         endpoint,
     )
     .await?;
@@ -421,8 +453,15 @@ pub(crate) async fn login(
     let store = CredentialStore::in_environment(io.secrets.env_var)?;
     store.find(server)?;
     let http = client();
-    let (issuer, client_id) = named_by(&http, server, allow_plain_http).await?;
-    let provider = configure(&http, issuer, client_id, allow_plain_http).await?;
+    let named = named_by(&http, server, allow_plain_http).await?;
+    let provider = configure(
+        &http,
+        named.issuer,
+        named.client_id,
+        named.scope,
+        allow_plain_http,
+    )
+    .await?;
     let device_endpoint =
         provider
             .device_endpoint
@@ -447,7 +486,13 @@ pub(crate) async fn login(
             terminal::safe(&provider.issuer)
         ),
     );
-    let device = authorize_device(&http, device_endpoint, &provider.client_id).await?;
+    let device = authorize_device(
+        &http,
+        device_endpoint,
+        &provider.client_id,
+        &provider.scope,
+    )
+    .await?;
     announce(io, &device);
     let issued =
         await_approval(&http, sleeper, token_endpoint, &provider.client_id, &device).await?;
@@ -501,16 +546,23 @@ pub(crate) async fn refresh_if_expired(
         return Ok(());
     };
     let http = client();
-    let (issuer, client_id) = named_by(&http, server, allow_plain_http).await?;
-    if issuer != login.issuer {
+    let named = named_by(&http, server, allow_plain_http).await?;
+    if named.issuer != login.issuer {
         return Err(LoginError::IssuerChanged {
             server: server.to_owned(),
             issued_by: login.issuer,
-            named: issuer,
+            named: named.issuer,
         }
         .into());
     }
-    let provider = configure(&http, issuer, client_id, allow_plain_http).await?;
+    let provider = configure(
+        &http,
+        named.issuer,
+        named.client_id,
+        named.scope,
+        allow_plain_http,
+    )
+    .await?;
     let token_endpoint =
         provider
             .token_endpoint

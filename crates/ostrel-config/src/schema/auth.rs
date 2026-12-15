@@ -231,6 +231,13 @@ pub struct ControlCliLogin {
     /// Name of a Control auth issuer.
     pub issuer: String,
     pub client_id: String,
+    /// The scopes the device authorization asks for.
+    #[serde(default = "default_cli_scopes")]
+    pub scopes: Vec<String>,
+}
+
+fn default_cli_scopes() -> Vec<String> {
+    vec!["openid".to_owned()]
 }
 
 impl<'de> Deserialize<'de> for ControlUiLogin {
