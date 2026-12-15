@@ -374,7 +374,9 @@ fn a_server_is_one_entry_with_or_without_its_trailing_slash() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(directory.path());
 
-    store.put("https://ostrel.acme.com/", &credential("one", 10, None)).unwrap();
+    store
+        .put("https://ostrel.acme.com/", &credential("one", 10, None))
+        .unwrap();
 
     assert_eq!(
         read_json(store.path()),

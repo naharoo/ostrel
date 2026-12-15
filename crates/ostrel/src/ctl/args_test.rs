@@ -411,5 +411,8 @@ fn the_three_session_commands_take_no_arguments() {
 fn a_session_command_refuses_an_argument() {
     let refusal = parsed(&["ctl", "login", "extra"]).unwrap_err();
 
-    assert!(refusal.starts_with("error: unexpected argument 'extra' found"), "{refusal}");
+    assert!(
+        refusal.starts_with("error: unexpected argument 'extra' found"),
+        "{refusal}"
+    );
 }

@@ -1075,7 +1075,8 @@ mod session {
     use crate::credentials::{Credential, CredentialStore};
     use crate::token::Token;
 
-    const ME: &str = "{\"role\":\"operator\",\"roles\":[\"viewer\",\"operator\"],\"subject\":\"alice\"}";
+    const ME: &str =
+        "{\"role\":\"operator\",\"roles\":[\"viewer\",\"operator\"],\"subject\":\"alice\"}";
     const CACHED: &str = "cached-access-token";
     const REFRESH: &str = "cached-refresh-token";
 
@@ -1156,7 +1157,14 @@ tokenSource  environment
         login(home.path(), &control.url, LATER);
 
         let ran = ctl(
-            &["--server", &control.url, "ctl", "--output", "json", "whoami"],
+            &[
+                "--server",
+                &control.url,
+                "ctl",
+                "--output",
+                "json",
+                "whoami",
+            ],
             &with_home(home.path(), None),
         )
         .await;
@@ -1189,13 +1197,24 @@ tokenSource  environment
         login(home.path(), &control.url, LATER);
 
         let ran = ctl(
-            &["--server", &control.url, "ctl", "--output", "yaml", "whoami"],
+            &[
+                "--server",
+                &control.url,
+                "ctl",
+                "--output",
+                "yaml",
+                "whoami",
+            ],
             &with_home(home.path(), Some("env-token")),
         )
         .await;
 
         assert_eq!(ran.exit, Exit::Ok);
-        assert!(ran.out.ends_with("tokenSource: environment\n"), "{}", ran.out);
+        assert!(
+            ran.out.ends_with("tokenSource: environment\n"),
+            "{}",
+            ran.out
+        );
         assert_eq!(
             control.seen()[0].authorization.as_deref(),
             Some("Bearer env-token")
@@ -1256,7 +1275,10 @@ tokenSource  environment
         )
         .await;
 
-        assert_eq!((ran.exit, ran.out.as_str(), ran.err.as_str()), (Exit::Ok, "", ""));
+        assert_eq!(
+            (ran.exit, ran.out.as_str(), ran.err.as_str()),
+            (Exit::Ok, "", "")
+        );
         assert!(store.find(&control.url).unwrap().is_none());
         assert!(store.find("http://elsewhere.example").unwrap().is_some());
         assert_eq!(control.seen().len(), 0);
@@ -1289,7 +1311,10 @@ tokenSource  environment
         )
         .await;
 
-        assert_eq!((ran.exit, ran.out.as_str(), ran.err.as_str()), (Exit::Ok, "", ""));
+        assert_eq!(
+            (ran.exit, ran.out.as_str(), ran.err.as_str()),
+            (Exit::Ok, "", "")
+        );
         assert!(!store_in(home.path()).path().exists());
     }
 
@@ -1308,7 +1333,11 @@ tokenSource  environment
 
     #[tokio::test]
     async fn logout_with_no_home_says_where_the_file_would_be() {
-        let ran = ctl(&["--server", "http://127.0.0.1:1", "ctl", "logout"], &|_| None).await;
+        let ran = ctl(
+            &["--server", "http://127.0.0.1:1", "ctl", "logout"],
+            &|_| None,
+        )
+        .await;
 
         assert_eq!(ran.exit, Exit::Failed);
         assert_eq!(
@@ -1334,7 +1363,9 @@ tokenSource  environment
         assert_eq!(ran.exit, Exit::Failed);
         assert_eq!(
             ran.err,
-            format!("the credentials file `{path}` is accessible to others (mode 0644): run `chmod 600 {path}`\n")
+            format!(
+                "the credentials file `{path}` is accessible to others (mode 0644): run `chmod 600 {path}`\n"
+            )
         );
         assert!(store.path().exists());
     }
@@ -1349,7 +1380,14 @@ tokenSource  environment
         for token in [Some("env-token-secret"), None] {
             for output in ["table", "json", "yaml"] {
                 let ran = ctl(
-                    &["--server", &control.url, "ctl", "--output", output, "whoami"],
+                    &[
+                        "--server",
+                        &control.url,
+                        "ctl",
+                        "--output",
+                        output,
+                        "whoami",
+                    ],
                     &with_home(home.path(), token),
                 )
                 .await;

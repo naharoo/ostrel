@@ -4,15 +4,16 @@ use ostrel_backend::Clock;
 use serde_json::Value;
 
 use super::api::Api;
-use super::args::CtlArgs;
+use super::args::{CtlArgs, CtlCommand};
 use super::error::CtlError;
 use super::plan::{Fetch, plan};
 use super::render::render;
 use crate::cli::Cli;
 use crate::control_client::{ControlClient, Method, server_from};
+use crate::credentials::CredentialStore;
 use crate::io::Io;
 use crate::run::Exit;
-use crate::token::{TokenChain, TokenSource as _};
+use crate::token::TokenChain;
 
 /// What a command answered: the text for the output stream, and a note for the error stream.
 struct Answered {
@@ -61,17 +62,22 @@ async fn answer(
     io: &Io<'_>,
     clock: &dyn Clock,
 ) -> Result<Answered, CtlError> {
-    let planned = plan(&args.command, clock.wall_now().unix_micros())?;
     let server =
         server_from(cli.server.as_deref(), io.secrets.env_var).ok_or(CtlError::NoServer)?;
+    match args.command {
+        CtlCommand::Logout => return logout(&server, io),
+        CtlCommand::Login => return Err(CtlError::LoginUnavailable),
+        _ => {}
+    }
+    let planned = plan(&args.command, clock.wall_now().unix_micros())?;
     let now_unix = clock.wall_now().unix_micros().div_euclid(MICROS_PER_SECOND);
-    let token = TokenChain::new(&io.secrets, &server, now_unix)
-        .token()?
+    let found = TokenChain::new(&io.secrets, &server, now_unix)
+        .found()?
         .ok_or(CtlError::NoToken)?;
-    let client = ControlClient::new(&server, token)?;
+    let client = ControlClient::new(&server, found.token)?;
     let api = Api::new(&client);
     let mut note = None;
-    let value = match &planned.fetch {
+    let mut value = match &planned.fetch {
         Fetch::List { path, query, limit } => api.list(path, &borrowed(query), *limit).await?,
         Fetch::One {
             method,
@@ -88,9 +94,26 @@ async fn answer(
             value
         }
     };
+    if args.command == CtlCommand::Whoami
+        && let Some(members) = value.as_object_mut()
+    {
+        members.insert(
+            "tokenSource".to_owned(),
+            Value::String(found.origin.name().to_owned()),
+        );
+    }
     Ok(Answered {
         out: render(args.output, &planned.layout, &value),
         note,
+    })
+}
+
+/// Forgets the login to `server`; there is nothing to print.
+fn logout(server: &str, io: &Io<'_>) -> Result<Answered, CtlError> {
+    CredentialStore::in_environment(io.secrets.env_var)?.forget(server)?;
+    Ok(Answered {
+        out: String::new(),
+        note: None,
     })
 }
 

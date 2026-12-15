@@ -74,6 +74,11 @@ pub enum CredentialError {
     Expired { server: String },
 }
 
+/// A control plane is one entry whether or not its URL ends in a slash.
+fn entry_name(server: &str) -> &str {
+    server.trim_end_matches('/')
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Document {
     servers: BTreeMap<String, Stored>,
@@ -156,7 +161,7 @@ impl CredentialStore {
         let mut document = self.load()?;
         document
             .servers
-            .insert(server.to_owned(), Stored::from(credential));
+            .insert(entry_name(server).to_owned(), Stored::from(credential));
         self.store(&document)
     }
 
@@ -168,7 +173,7 @@ impl CredentialStore {
     /// The file cannot be read or is refused as by [`Self::find`], or cannot be written or removed.
     pub fn forget(&self, server: &str) -> Result<(), CredentialError> {
         let mut document = self.load()?;
-        if document.servers.remove(server).is_none() {
+        if document.servers.remove(entry_name(server)).is_none() {
             return Ok(());
         }
         if document.servers.is_empty() {

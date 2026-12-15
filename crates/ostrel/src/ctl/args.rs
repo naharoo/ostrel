@@ -31,6 +31,12 @@ pub struct ListArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum CtlCommand {
+    /// Log in to the control plane with the device authorization grant.
+    Login,
+    /// Forget the login to the control plane.
+    Logout,
+    /// Who the token presented to the control plane is.
+    Whoami,
     /// The nodes of the cluster.
     Nodes {
         #[command(subcommand)]

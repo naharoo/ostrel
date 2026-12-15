@@ -162,6 +162,13 @@ fn filtered(
 
 pub(crate) fn plan(command: &CtlCommand, now_unix_us: i64) -> Result<Plan, CtlError> {
     Ok(match command {
+        CtlCommand::Login | CtlCommand::Logout => return Err(CtlError::NothingToAsk),
+        CtlCommand::Whoami => single(
+            Method::Get,
+            "/api/v1/me".to_owned(),
+            Vec::new(),
+            Layout::Detail,
+        ),
         CtlCommand::Nodes {
             command: NodesCommand::List(list),
         } => listing("/api/v1/nodes", list.limit, Layout::Rows(NODES)),

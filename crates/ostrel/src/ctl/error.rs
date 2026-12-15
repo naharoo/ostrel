@@ -27,6 +27,10 @@ pub(crate) enum CtlError {
         detail: Option<String>,
         kind: Option<String>,
     },
+    #[error("`ostrel ctl login` is not built yet")]
+    LoginUnavailable,
+    #[error("`login` and `logout` ask the control plane for nothing")]
+    NothingToAsk,
     #[error("cancel-bulk needs at least one filter: --op, --client-id, --tenant or --state")]
     NoFilter,
     #[error(
@@ -84,6 +88,8 @@ impl CtlError {
             } if kind == UNCONFIRMED => Exit::Unconfirmed,
             Self::NoServer
             | Self::NoToken
+            | Self::LoginUnavailable
+            | Self::NothingToAsk
             | Self::NoFilter
             | Self::NoProgress
             | Self::Credentials(_)

@@ -305,3 +305,29 @@ fn the_audit_since_is_the_duration_before_now_and_never_before_the_epoch() {
         ("/api/v1/audit".to_owned(), vec![pair("since", "0")])
     );
 }
+
+#[test]
+fn whoami_asks_the_me_route_and_prints_one_object() {
+    let planned = planned(&["ctl", "whoami"]);
+
+    assert_eq!(
+        planned.fetch,
+        Fetch::One {
+            method: Method::Get,
+            path: "/api/v1/me".to_owned(),
+            query: Vec::new(),
+            body: None,
+        }
+    );
+    assert!(matches!(planned.layout, Layout::Detail));
+}
+
+#[test]
+fn login_and_logout_have_no_request_to_plan() {
+    for name in ["login", "logout"] {
+        assert_eq!(
+            try_planned(&["ctl", name]).err(),
+            Some("`login` and `logout` ask the control plane for nothing".to_owned())
+        );
+    }
+}
