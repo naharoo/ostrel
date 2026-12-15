@@ -5,9 +5,9 @@ use prost::Message as _;
 use prost_reflect::{ReflectMessage as _, Value};
 
 use super::*;
-use crate::test_support::{keyed_message, logging, with_logger};
+use crate::test_support::{Logs, keyed_message, logging, with_logger};
 
-fn reservation() -> (prost_reflect::MessageDescriptor, Vec<u8>) {
+fn reservation() -> (MessageDescriptor, Vec<u8>) {
     let mut message = keyed_message("Reservation");
     message.set_field_by_name("reservation_id", Value::String("r-1".to_owned()));
     message.set_field_by_name("sku", Value::String("A-1".to_owned()));
@@ -111,11 +111,11 @@ fn each_kind_of_payload_has_its_own_message() {
 
 #[test]
 fn at_info_nothing_is_written_and_nothing_is_rendered() {
-    let logs = crate::test_support::Logs::default();
+    let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(logs.clone())
         .with_ansi(false)
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(Level::INFO)
         .finish();
     let rendering = Cell::new(0);
 

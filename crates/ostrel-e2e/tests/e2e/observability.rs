@@ -212,15 +212,17 @@ async fn the_parent_a_responder_is_given_is_the_span_id_of_the_attempt_span_the_
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+fn hex_of(span_id: &[u8]) -> Option<String> {
+    Some(format!(
+        "{:016x}",
+        u64::from_be_bytes(span_id.try_into().ok()?)
+    ))
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_spans_the_collector_received()
--> Test {
-    let collector = Collector::grpc().await?;
-    let cluster = cluster_of_forms_on(
+async fn cluster_logging_payloads(
+    collector: &Collector,
+) -> Result<Cluster, Box<dyn std::error::Error>> {
+    cluster_of_forms_on(
         &Web::of_clients(),
         ClusterOptions {
             extra: Extra {
@@ -237,7 +239,14 @@ async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_s
             ..options(1)
         },
     )
-    .await?;
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_spans_the_collector_received()
+-> Test {
+    let collector = Collector::grpc().await?;
+    let cluster = cluster_logging_payloads(&collector).await?;
     let mut responder = HoldingResponder::serving(&cluster, &SERVED_OPS, 1).await?;
     let url = web_url(&cluster)?;
     let token = client_token(&cluster).await?;
@@ -283,7 +292,7 @@ async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_s
             let attempt = spans
                 .iter()
                 .find(|span| span.name.starts_with("ostrel.attempt"))?;
-            Some((hex(&call.span_id), hex(&attempt.span_id)))
+            Some((hex_of(&call.span_id)?, hex_of(&attempt.span_id)?))
         },
     )
     .await?;
@@ -291,7 +300,7 @@ async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_s
     let of = |message: &str| -> Vec<&Value> {
         lines
             .iter()
-            .filter(|line| line["call_id"] == call_id.to_string() && line["msg"] == message)
+            .filter(|line| line["call_id"] == call_id && line["msg"] == message)
             .collect()
     };
     let request = of("the request payload of a call");

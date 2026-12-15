@@ -1,24 +1,24 @@
-use super::mod_test::{Fixture, pipeline};
+use super::mod_test::{Fixture, keyed_fixture_of, pipeline, reservation_message};
 use super::*;
 use crate::test_support::logging;
 
-const PAYLOAD_CONTRACT: &str = r#"
+const PAYLOAD_CONTRACT: &str = r"
 message Reservation { string reservation_id = 1; string sku = 2; }
 message Stamped { string sku = 1; }
 service Keyed {
   rpc Quiet(Reservation) returns (Stamped);
   rpc Loud(Reservation) returns (Stamped) { option (ostrel.op) = { log_payloads: true }; }
 }
-"#;
+";
 
 const CALLERS_TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 const REQUEST_LINE: &str = "the request payload of a call";
 
 async fn fixture_of(op: &str) -> Fixture {
-    let mut fixture = super::mod_test::keyed_fixture_of(
+    let mut fixture = keyed_fixture_of(
         PAYLOAD_CONTRACT,
         op,
-        prost::Message::encode_to_vec(&super::mod_test::reservation_message("r-1")),
+        prost::Message::encode_to_vec(&reservation_message("r-1")),
     )
     .await;
     fixture.request.trace = TraceContext {

@@ -107,8 +107,7 @@ pub(super) fn record_call_cancelled(
         actor,
         target,
         details,
-        trace_id,
-        span_id,
+        (trace_id, span_id),
     );
 }
 
@@ -307,7 +306,7 @@ fn record_named(
     target: &str,
     details: Vec<(&'static str, String)>,
 ) {
-    record_in_trace(log, action, outcome, actor, target, details, "", "");
+    record_in_trace(log, action, outcome, actor, target, details, ("", ""));
 }
 
 fn record_in_trace(
@@ -317,8 +316,7 @@ fn record_in_trace(
     actor: &Actor,
     target: &str,
     details: Vec<(&'static str, String)>,
-    trace_id: &str,
-    span_id: &str,
+    (trace_id, span_id): (&str, &str),
 ) {
     log.record(AuditEntry {
         action,

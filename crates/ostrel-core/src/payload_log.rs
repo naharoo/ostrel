@@ -65,7 +65,11 @@ fn cut(text: &str) -> String {
         .rev()
         .find(|&at| text.is_char_boundary(at))
         .unwrap_or(0);
-    format!("{}… [cut: {} bytes in all]", &text[..end], text.len())
+    format!(
+        "{}… [cut: {} bytes in all]",
+        text.get(..end).unwrap_or_default(),
+        text.len()
+    )
 }
 
 #[cfg(test)]

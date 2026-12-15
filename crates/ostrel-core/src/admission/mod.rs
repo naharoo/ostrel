@@ -554,12 +554,7 @@ impl<'a> AdmissionPipeline<'a> {
             .map_err(Rejection::QuotaDefinition)?;
         let quotas = resolve_quotas(&quotas, &context, self.cel)?;
         let group_limits = group_limits_of(&snapshot)?;
-        trail.opening = StreamOpening::of(
-            op.exchange_pattern,
-            &policy.stream,
-            &request.options,
-            request.payload.as_deref(),
-        );
+        trail.opening = opening_of(&op, &policy.stream, request);
         let call_id = CallId::generate();
         let plan = plan_of(call_id, &snapshot)?;
         let mut new_call = self.new_call(
@@ -590,10 +585,9 @@ impl<'a> AdmissionPipeline<'a> {
             Err(failure) => return Err(refused_admission(failure, call_id)),
         };
         self.dedup_observed(&op.id, answer, claim.is_some());
-        let new_call_span = new_call.span_id;
         let waits_on = self.joined(answer, call_id, &op).await?;
         if snapshot.log_payloads && !matches!(waits_on, WaitsOn::Joined(_)) {
-            log_request_payload(&op, &caller, request, call_id, new_call_span);
+            log_request_payload(&op, &caller, request, call_id, new_call.span_id);
         }
         let admitted = AdmittedCall {
             call_id: waits_on.call_id(),
@@ -613,7 +607,7 @@ impl<'a> AdmissionPipeline<'a> {
             exchange_pattern: op.exchange_pattern,
             up_window: trail.opening.as_ref().and_then(StreamOpening::up_window),
             up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
-            log_trace: log_trace_of(&request.trace, new_call_span),
+            log_trace: log_trace_of(&request.trace, new_call.span_id),
         };
         let admitted = self
             .told_of_the_joined_call(admitted, waits_on, &op, &mut trail.link)
@@ -1088,6 +1082,20 @@ fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
         AdmitFailure::Ambiguous => AdmissionError::BackendAmbiguous { call_id },
         AdmitFailure::Contradicted(_) => AdmissionError::BackendContradicted { call_id },
     }
+}
+
+/// What the call opens its streams with, from the header's payload as the first item where the pattern has one.
+fn opening_of(
+    op: &ResolvedOp,
+    stream: &EffectiveStream,
+    request: &AdmissionRequest,
+) -> Option<StreamOpening> {
+    StreamOpening::of(
+        op.exchange_pattern,
+        stream,
+        &request.options,
+        request.payload.as_deref(),
+    )
 }
 
 /// The request of a call this admission created, as an op that logs payloads has it written.
