@@ -88,7 +88,7 @@ async fn an_admitted_call_has_a_server_span_under_the_callers_span_and_the_call_
     )));
     assert!(
         span.attributes.iter().any(
-            |attribute| matches!(attribute, SpanAttribute::ClientId(id) if id == "orders-app")
+            |attribute| matches!(attribute, SpanAttribute::ClientId(id) if id.as_str() == "orders-app")
         )
     );
     assert!(
@@ -355,6 +355,33 @@ async fn a_caller_that_named_a_trace_decides_whether_it_is_sampled_whatever_the_
             ),
             (expected, expected),
             "flags {flags}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_after_the_caller_was_identified_names_the_client_on_its_span() {
+    let mut fixture = fixture().await;
+    fixture.request.trace = traced();
+    let spans = RecordingSpans::default();
+    let mut unknown = fixture.request.clone();
+    unknown.op = "acme.nobody.v1.Minted/Name".to_owned();
+    let mut invalid = fixture.request.clone();
+    invalid.payload = Some(vec![0xff, 0xff, 0xff]);
+
+    for request in [unknown, invalid] {
+        describing(pipeline(&fixture), &spans, SpanDetail::default())
+            .admit(request)
+            .await
+            .expect_err("the admission is refused");
+    }
+
+    for span in spans.taken() {
+        assert!(
+            span.attributes.iter().any(
+                |attribute| matches!(attribute, SpanAttribute::ClientId(id) if id.as_str() == "orders-app")
+            ),
+            "{span:?}"
         );
     }
 }

@@ -8,9 +8,10 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::trace::{SpanData, SpanExporter};
 use ostrel_backend::types::SpanId;
+use ostrel_auth::cel::{AttributeValue, Attributes};
 use ostrel_core::spans::{
-    FinishedSpan, SpanAttribute, SpanEvent, SpanEventKind, SpanKind, SpanLink, SpanStatus,
-    UserValue,
+    ClientName, FinishedSpan, SpanAttribute, SpanEvent, SpanEventKind, SpanKind, SpanLink,
+    SpanStatus, TenantName, UserValue,
 };
 use ostrel_core::trace_context::TraceId;
 
@@ -135,8 +136,6 @@ fn every_attribute_is_named_and_typed_as_the_spec_lists_it() {
     let mut span = finished("ostrel.attempt", 0x01);
     span.attributes = vec![
         SpanAttribute::RpcSystem,
-        SpanAttribute::RpcService("acme.orders.v1.Orders".to_owned()),
-        SpanAttribute::RpcMethod("Create".to_owned()),
         SpanAttribute::Op(OP.parse().unwrap()),
         SpanAttribute::CallId(call_id),
         SpanAttribute::Attempt(3),
@@ -144,8 +143,8 @@ fn every_attribute_is_named_and_typed_as_the_spec_lists_it() {
         SpanAttribute::ExchangePattern(ExchangePattern::RequestResponse),
         SpanAttribute::Outcome(OutcomeCode::DeadlineExceeded),
         SpanAttribute::Executed(Executed::Unknown),
-        SpanAttribute::ClientId("billing".to_owned()),
-        SpanAttribute::Tenant("acme".to_owned()),
+        SpanAttribute::ClientId(ClientName::new("billing")),
+        SpanAttribute::Tenant(TenantName::new("acme")),
     ];
     let data = span_data(&span);
     let text = |key: &str| attribute_of(&data, key);
@@ -182,19 +181,23 @@ fn every_attribute_is_named_and_typed_as_the_spec_lists_it() {
 #[test]
 fn a_users_attribute_is_named_after_the_user_and_keeps_its_type() {
     let mut span = finished("ostrel.admit", 0x01);
-    let user = |name: &str, value| SpanAttribute::User {
-        name: name.to_owned(),
-        value,
-    };
-    span.attributes = vec![
-        user("team", UserValue::Text("blue".to_owned())),
-        user(
+    let listed: Vec<String> = ["team", "roles", "staff", "level"].map(str::to_owned).into();
+    let mut attributes = Attributes::default();
+    for (name, value) in [
+        ("team", AttributeValue::String("blue".to_owned())),
+        (
             "roles",
-            UserValue::Texts(vec!["a".to_owned(), "b".to_owned()]),
+            AttributeValue::StringList(vec!["a".to_owned(), "b".to_owned()]),
         ),
-        user("staff", UserValue::Bool(true)),
-        user("level", UserValue::Int(-4)),
-    ];
+        ("staff", AttributeValue::Bool(true)),
+        ("level", AttributeValue::Int(-4)),
+    ] {
+        attributes.insert(name.to_owned(), value);
+    }
+    span.attributes = listed
+        .iter()
+        .filter_map(|name| SpanAttribute::user(name, &attributes, &listed))
+        .collect();
     let data = span_data(&span);
     assert_eq!(
         attribute_of(&data, "ostrel.user.team"),

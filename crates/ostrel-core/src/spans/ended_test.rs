@@ -13,7 +13,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use super::*;
 use crate::cancellation::{CancelReason, CancelResult};
 use crate::operator_cancel::OperatorCancels;
-use crate::spans::{PendingEnds, RecordingSpans, SpanStatus, UserValue};
+use crate::spans::{ClientName, PendingEnds, RecordingSpans, SpanStatus, TenantName, UserValue};
 use crate::test_support::{
     CALL_TRACE_ID, CALLING_CLIENT, CREATE, CallFixture, CallSettings, group, op,
 };
@@ -25,6 +25,14 @@ const ROOM: usize = 8;
 
 fn emitting(spans: &RecordingSpans, detail: SpanDetail) -> EndedSpans {
     EndedSpans::new(Arc::new(spans.clone()), detail, PendingEnds::new(ROOM))
+}
+
+/// The name and value of a user attribute.
+fn user_parts(attribute: &Option<SpanAttribute>) -> Option<(&str, &UserValue)> {
+    match attribute {
+        Some(SpanAttribute::User(user)) => Some((user.name(), user.value())),
+        _ => None,
+    }
 }
 
 fn trace_id() -> TraceId {
@@ -118,18 +126,16 @@ async fn a_call_that_ends_ok_has_an_attempt_span_under_its_call_span_under_the_c
     let attempt = &record.branches[0].attempts[0];
     let call_attributes = vec![
         SpanAttribute::RpcSystem,
-        SpanAttribute::RpcService("Orders".to_owned()),
-        SpanAttribute::RpcMethod("Create".to_owned()),
         SpanAttribute::Op(op(CREATE)),
         SpanAttribute::CallId(fixture.call_id),
         SpanAttribute::ExchangePattern(ExchangePattern::RequestResponse),
         SpanAttribute::Outcome(OutcomeCode::Ok),
         SpanAttribute::Executed(Executed::Yes),
-        SpanAttribute::ClientId(CALLING_CLIENT.to_owned()),
+        SpanAttribute::ClientId(ClientName::new(CALLING_CLIENT)),
     ];
     let mut attempt_attributes = call_attributes.clone();
     attempt_attributes.splice(
-        5..5,
+        3..3,
         [SpanAttribute::Attempt(1), SpanAttribute::Group(group())],
     );
     assert_eq!(
@@ -318,7 +324,7 @@ async fn the_tenant_is_on_a_span_only_where_the_config_includes_it_and_the_deadl
         },
     );
 
-    let tenant = SpanAttribute::Tenant("acme".to_owned());
+    let tenant = SpanAttribute::Tenant(TenantName::new("acme"));
     assert!(
         without
             .iter()
@@ -433,19 +439,12 @@ fn a_user_attribute_is_made_only_for_a_listed_name_the_user_has() {
         .collect();
 
     assert_eq!(
-        made[0],
-        Some(SpanAttribute::User {
-            name: "plan".to_owned(),
-            value: UserValue::Text("gold".to_owned())
-        })
+        user_parts(&made[0]),
+        Some(("plan", &UserValue::Text("gold".to_owned())))
     );
     assert_eq!(made[1], None, "a name nobody listed");
     assert_eq!(made[2], None, "a name the user lacks");
-    let Some(SpanAttribute::User {
-        value: UserValue::Text(cut),
-        ..
-    }) = &made[3]
-    else {
+    let Some((_name, UserValue::Text(cut))) = user_parts(&made[3]) else {
         panic!("{:?}", made[3]);
     };
     assert!(
