@@ -616,27 +616,6 @@ async fn a_device_authorization_without_a_device_code_is_refused_by_the_field() 
 }
 
 #[tokio::test]
-async fn a_token_answer_without_an_expiry_is_refused_by_the_field_and_without_the_token() {
-    let rig = rig(vec![
-        Answer::json(200, &device(Some(5), 600)),
-        Answer::json(200, &format!("{{\"access_token\":\"{ACCESS}\"}}")),
-    ])
-    .await;
-
-    let ran = rig.login().await;
-
-    assert_eq!(ran.exit, Exit::Failed);
-    assert!(
-        ran.err
-            .ends_with("the issuer's token answer has no `expires_in`\n"),
-        "{}",
-        ran.err
-    );
-    assert!(!ran.err.contains(ACCESS));
-    assert!(!rig.store().path().exists());
-}
-
-#[tokio::test]
 async fn an_answer_that_is_not_json_is_refused_without_quoting_it() {
     let issuer = ScriptedControl::start(vec![Answer {
         status: 200,

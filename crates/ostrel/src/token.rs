@@ -92,7 +92,7 @@ impl TokenSource for CachedToken<'_> {
             Err(other) => return Err(other),
         };
         match store.find(self.server)? {
-            Some(login) if login.expires_at_unix <= self.now_unix => {
+            Some(login) if login.expires_at_unix.is_some_and(|at| at <= self.now_unix) => {
                 Err(CredentialError::Expired {
                     server: self.server.to_owned(),
                 })

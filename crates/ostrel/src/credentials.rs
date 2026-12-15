@@ -40,8 +40,11 @@ impl std::fmt::Debug for RefreshToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credential {
     pub access: Token,
-    /// The second, counted from the Unix epoch, from which the access token is no longer valid.
-    pub expires_at_unix: i64,
+    /// The second, counted from the Unix epoch, from which the access token is no longer valid; none when the
+    /// issuer named no lifetime.
+    pub expires_at_unix: Option<i64>,
+    /// The issuer that issued the login: a refresh token goes to it and to no other.
+    pub issuer: String,
     pub refresh: Option<RefreshToken>,
 }
 
@@ -102,7 +105,9 @@ struct Document {
 #[serde(rename_all = "camelCase")]
 struct Stored {
     access_token: String,
-    expires_at_unix: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at_unix: Option<i64>,
+    issuer: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refresh_token: Option<String>,
 }
@@ -112,6 +117,7 @@ impl From<&Credential> for Stored {
         Self {
             access_token: credential.access.bearer().to_owned(),
             expires_at_unix: credential.expires_at_unix,
+            issuer: credential.issuer.clone(),
             refresh_token: credential.refresh.as_ref().map(|r| r.secret().to_owned()),
         }
     }
@@ -122,6 +128,7 @@ impl From<Stored> for Credential {
         Self {
             access: Token::new(stored.access_token),
             expires_at_unix: stored.expires_at_unix,
+            issuer: stored.issuer,
             refresh: stored.refresh_token.map(RefreshToken::new),
         }
     }

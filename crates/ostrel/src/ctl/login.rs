@@ -96,6 +96,16 @@ pub(crate) enum LoginError {
     )]
     ConfigurationRefused { url: String, status: u16 },
     #[error(
+        "the login to `{server}` was issued by `{}`, which the server no longer names (it names `{}`): run `ostrel ctl login`",
+        terminal::safe(issued_by),
+        terminal::safe(named)
+    )]
+    IssuerChanged {
+        server: String,
+        issued_by: String,
+        named: String,
+    },
+    #[error(
         "the issuer `{}` offers no device authorization grant: use `OSTREL_TOKEN` (a login through a browser on this machine is not supported)",
         terminal::safe(issuer)
     )]
@@ -214,11 +224,12 @@ async fn read(pending: reqwest::RequestBuilder, url: &str) -> Result<Document, L
         })
 }
 
-async fn discover(
+/// The issuer and the client id the control plane at `server` names.
+async fn named_by(
     http: &reqwest::Client,
     server: &str,
     allow_plain_http: bool,
-) -> Result<Provider, CtlError> {
+) -> Result<(String, String), CtlError> {
     secure(server, allow_plain_http)?;
     let login_url = format!("{}/api/v1/login", server.trim_end_matches('/'));
     let login = read(http.get(&login_url), &login_url).await?;
@@ -227,6 +238,16 @@ async fn discover(
     }
     let issuer = text(&login.body, "login discovery", "issuer")?;
     let client_id = text(&login.body, "login discovery", "clientId")?;
+    Ok((issuer, client_id))
+}
+
+/// What the issuer says about itself: its endpoints.
+async fn configure(
+    http: &reqwest::Client,
+    issuer: String,
+    client_id: String,
+    allow_plain_http: bool,
+) -> Result<Provider, CtlError> {
     secure(&issuer, allow_plain_http)?;
     let configuration_url = format!(
         "{}/.well-known/openid-configuration",
@@ -300,7 +321,7 @@ async fn authorize_device(
 /// What the issuer gave in exchange for a grant.
 struct Issued {
     access: Token,
-    expires_in: u64,
+    expires_in: Option<u64>,
     refresh: Option<RefreshToken>,
 }
 
@@ -328,7 +349,7 @@ async fn exchange(
     }
     Ok(Polled::Issued(Issued {
         access: Token::new(text(&answered.body, TOKEN_ANSWER, "access_token")?),
-        expires_in: seconds(&answered.body, TOKEN_ANSWER, "expires_in")?,
+        expires_in: answered.body.get("expires_in").and_then(Value::as_u64),
         refresh: optional_text(&answered.body, "refresh_token").map(RefreshToken::new),
     }))
 }
@@ -363,11 +384,18 @@ async fn await_approval(
     }
 }
 
-fn credential_of(issued: Issued, now_unix: i64, kept: Option<RefreshToken>) -> Credential {
-    let lifetime = i64::try_from(issued.expires_in).unwrap_or(i64::MAX);
+fn credential_of(
+    issued: Issued,
+    now_unix: i64,
+    issuer: &str,
+    kept: Option<RefreshToken>,
+) -> Credential {
     Credential {
         access: issued.access,
-        expires_at_unix: now_unix.saturating_add(lifetime),
+        expires_at_unix: issued
+            .expires_in
+            .map(|seconds| now_unix.saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))),
+        issuer: issuer.to_owned(),
         refresh: issued.refresh.or(kept),
     }
 }
@@ -387,7 +415,8 @@ pub(crate) async fn login(
     let store = CredentialStore::in_environment(io.secrets.env_var)?;
     store.find(server)?;
     let http = client();
-    let provider = discover(&http, server, allow_plain_http).await?;
+    let (issuer, client_id) = named_by(&http, server, allow_plain_http).await?;
+    let provider = configure(&http, issuer, client_id, allow_plain_http).await?;
     let device_endpoint =
         provider
             .device_endpoint
@@ -408,7 +437,10 @@ pub(crate) async fn login(
     announce(io, &device);
     let issued =
         await_approval(&http, sleeper, token_endpoint, &provider.client_id, &device).await?;
-    store.put(server, &credential_of(issued, now_unix(clock), None))?;
+    store.put(
+        server,
+        &credential_of(issued, now_unix(clock), &provider.issuer, None),
+    )?;
     Ok(format!("logged in to {server}\n"))
 }
 
@@ -446,11 +478,21 @@ pub(crate) async fn refresh_if_expired(
     let Some(login) = store.find(server)? else {
         return Ok(());
     };
-    let (true, Some(refresh)) = (login.expires_at_unix <= now, login.refresh) else {
+    let (true, Some(refresh)) = (login.expires_at_unix.is_some_and(|at| at <= now), login.refresh)
+    else {
         return Ok(());
     };
     let http = client();
-    let provider = discover(&http, server, allow_plain_http).await?;
+    let (issuer, client_id) = named_by(&http, server, allow_plain_http).await?;
+    if issuer != login.issuer {
+        return Err(LoginError::IssuerChanged {
+            server: server.to_owned(),
+            issued_by: login.issuer,
+            named: issuer,
+        }
+        .into());
+    }
+    let provider = configure(&http, issuer, client_id, allow_plain_http).await?;
     let token_endpoint =
         provider
             .token_endpoint
@@ -476,7 +518,10 @@ pub(crate) async fn refresh_if_expired(
         Err(LoginError::Refused { error }) => return Err(failed(error).into()),
         Err(other) => return Err(other.into()),
     };
-    store.put(server, &credential_of(issued, now, Some(refresh)))?;
+    store.put(
+        server,
+        &credential_of(issued, now, &provider.issuer, Some(refresh)),
+    )?;
     Ok(())
 }
 
