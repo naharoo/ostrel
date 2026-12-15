@@ -102,6 +102,15 @@ impl NodeSpans {
         self.sampling
     }
 
+    /// What the spans of this node show beyond the fixed attributes: the user attributes `listed` are kept with
+    /// a call and shown only by a node that exports.
+    pub fn detail(&self, include_tenant: bool, listed: &[String]) -> SpanDetail {
+        SpanDetail {
+            include_tenant,
+            user_attributes: listed.to_vec(),
+        }
+    }
+
     /// What describes the spans of the calls and attempts a transition ended, for a node that exports; a node
     /// that does not has none, so that it never reads the record of a call that ended.
     pub fn ended(&self, detail: SpanDetail) -> Option<EndedSpans> {

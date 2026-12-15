@@ -77,6 +77,47 @@ async fn a_node_with_no_endpoint_exports_nothing_describes_no_ended_call_and_sam
     assert_eq!(spans.flush(Duration::from_secs(1)).await, Flushed::Done);
 }
 
+fn listed() -> Vec<String> {
+    vec!["plan".to_owned(), "tags".to_owned()]
+}
+
+#[tokio::test]
+async fn a_node_with_no_endpoint_lists_no_user_attribute_so_no_call_keeps_one() {
+    let none = |_name: &str| None;
+    let spans = start(
+        &ObservabilityConfig::default(),
+        NodeId::generate(),
+        &secrets_of(&none, &no_file),
+    )
+    .expect("the node starts");
+
+    let detail = spans.detail(true, &listed());
+
+    assert_eq!(
+        (detail.include_tenant, detail.user_attributes),
+        (true, Vec::new())
+    );
+}
+
+#[tokio::test]
+async fn a_node_with_an_endpoint_lists_the_user_attributes_the_config_names() {
+    let collector = Collector::grpc().await.expect("a loopback port is free");
+    let none = |_name: &str| None;
+    let spans = start(
+        &configured(collector.endpoint(), 1.0, None),
+        NodeId::generate(),
+        &secrets_of(&none, &no_file),
+    )
+    .expect("the node starts");
+
+    let detail = spans.detail(false, &listed());
+
+    assert_eq!(
+        (detail.include_tenant, detail.user_attributes),
+        (false, listed())
+    );
+}
+
 #[tokio::test]
 async fn a_node_with_an_endpoint_describes_ended_calls_samples_at_the_ratio_and_exports() {
     let collector = Collector::grpc().await.expect("a loopback port is free");

@@ -264,10 +264,10 @@ async fn starting(
         secrets,
     )?);
     let span_sink: Arc<dyn SpanSink> = spans.sink();
-    let span_detail = SpanDetail {
-        include_tenant: config.observability.logs.include_tenant,
-        user_attributes: config.observability.trace_user_attributes.clone(),
-    };
+    let span_detail = spans.detail(
+        config.observability.logs.include_tenant,
+        &config.observability.trace_user_attributes,
+    );
     let sampling = spans.sampling();
     let measured = MeteredBackend::new(unmeasured, clock, Arc::clone(&metrics));
     let measured = measured.describing_ends_of(&spans, span_detail.clone());
