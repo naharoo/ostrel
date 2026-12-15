@@ -41,6 +41,7 @@ mod conversation;
 mod gateway;
 pub mod handle;
 pub mod outcome;
+mod propagation;
 pub mod responder;
 mod resubmission;
 mod rpc_code;
