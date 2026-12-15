@@ -182,7 +182,10 @@ async fn a_login_asks_the_device_grant_and_caches_what_it_is_given() {
     assert_eq!(ran.out, format!("logged in to {}\n", rig.control.url));
     assert_eq!(
         ran.err,
-        "To log in, open https://idp.example/activate and enter the code WDJB-MJHT\n"
+        format!(
+            "Logging in to {} through {}\nTo log in, open https://idp.example/activate and enter the code WDJB-MJHT\n",
+            rig.control.url, rig.issuer.url
+        )
     );
     assert_eq!(ran.slept, vec![FIVE]);
     let control_seen = rig.control.seen();
@@ -252,7 +255,10 @@ async fn a_complete_verification_uri_is_offered_too() {
 
     assert_eq!(
         ran.err,
-        "To log in, open https://idp.example/activate and enter the code WDJB-MJHT\nOr open https://idp.example/activate?user_code=WDJB-MJHT\n"
+        format!(
+            "Logging in to {} through {}\nTo log in, open https://idp.example/activate and enter the code WDJB-MJHT\nOr open https://idp.example/activate?user_code=WDJB-MJHT\n",
+            rig.control.url, rig.issuer.url
+        )
     );
 }
 
@@ -593,9 +599,11 @@ async fn a_device_authorization_the_issuer_refuses_is_refused_with_its_reason() 
     let ran = rig.login().await;
 
     assert_eq!(ran.exit, Exit::Failed);
-    assert_eq!(
-        ran.err,
-        "the issuer refused the device authorization: invalid_client (unknown client)\n"
+    assert!(
+        ran.err
+            .ends_with("the issuer refused the device authorization: invalid_client (unknown client)\n"),
+        "{}",
+        ran.err
     );
 }
 
@@ -609,9 +617,11 @@ async fn a_device_authorization_without_a_device_code_is_refused_by_the_field() 
 
     let ran = rig.login().await;
 
-    assert_eq!(
-        ran.err,
-        "the issuer's device authorization answer has no `device_code`\n"
+    assert!(
+        ran.err
+            .ends_with("the issuer's device authorization answer has no `device_code`\n"),
+        "{}",
+        ran.err
     );
 }
 
@@ -1112,9 +1122,12 @@ async fn the_instructions_of_a_login_never_carry_a_control_character_of_the_issu
     let ran = rig.login().await;
 
     assert_eq!(ran.exit, Exit::Ok);
-    assert_eq!(
-        ran.err,
-        "To log in, open https://idp.example/\\x1b]0;x\\x07 and enter the code AB\\x1b[2J\\x9bCD\\x0a\nOr open https://idp.example/\\x9b31m\\x7f\n"
+    assert!(
+        ran.err.ends_with(
+            "To log in, open https://idp.example/\\x1b]0;x\\x07 and enter the code AB\\x1b[2J\\x9bCD\\x0a\nOr open https://idp.example/\\x9b31m\\x7f\n"
+        ),
+        "{}",
+        ran.err
     );
 }
 
@@ -1234,8 +1247,8 @@ async fn an_answer_of_the_token_endpoint_larger_than_the_limit_is_refused() {
     assert_eq!(
         ran.err,
         format!(
-            "To log in, open https://idp.example/activate and enter the code WDJB-MJHT\nthe issuer at `{}/token` answered more than 1048576 bytes\n",
-            rig.issuer.url
+            "Logging in to {} through {}\nTo log in, open https://idp.example/activate and enter the code WDJB-MJHT\nthe issuer at `{}/token` answered more than 1048576 bytes\n",
+            rig.control.url, rig.issuer.url, rig.issuer.url
         )
     );
 }

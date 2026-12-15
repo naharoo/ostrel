@@ -439,6 +439,14 @@ pub(crate) async fn login(
             })?;
     secure(device_endpoint, allow_plain_http)?;
     secure(token_endpoint, allow_plain_http)?;
+    say(
+        io,
+        &format!(
+            "Logging in to {} through {}\n",
+            terminal::safe(server),
+            terminal::safe(&provider.issuer)
+        ),
+    );
     let device = authorize_device(&http, device_endpoint, &provider.client_id).await?;
     announce(io, &device);
     let issued =
@@ -459,6 +467,10 @@ fn announce(io: &mut Io<'_>, device: &DeviceAuthorization) {
     if let Some(complete) = &device.verification_uri_complete {
         lines = format!("{lines}Or open {}\n", terminal::safe(complete));
     }
+    say(io, &lines);
+}
+
+fn say(io: &mut Io<'_>, lines: &str) {
     if io.err.write_all(lines.as_bytes()).is_err() {
         tracing::warn!("the instructions of the login could not be written to the error stream");
     }
