@@ -1646,6 +1646,41 @@ async fn a_stale_member_among_calls_in_flight_is_dropped_and_the_real_calls_stay
 }
 
 #[tokio::test]
+async fn the_check_of_stale_members_resumes_after_the_batch_it_ended_on() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut connection = redis.admin().await;
+    for number in 0..(RECONCILE_BATCH + 20) {
+        let call_id = format!("real-{number:04}");
+        let _: () = connection
+            .zadd("test:calls:active", &call_id, 1)
+            .await
+            .unwrap();
+        let _: () = connection
+            .hset(format!("test:call:{call_id}"), "op", CREATE)
+            .await
+            .unwrap();
+        let _: () = connection
+            .zadd("test:calls:by_op", format!("{CREATE}\u{1f}{call_id}"), 0)
+            .await
+            .unwrap();
+    }
+    let _: () = connection
+        .zadd("test:calls:by_op", format!("{CREATE}\u{1f}zghost"), 0)
+        .await
+        .unwrap();
+
+    let first = in_flight_of_create(&backend).await;
+    let second = in_flight_of_create(&backend).await;
+
+    assert_eq!(
+        (first, second),
+        (121, 120),
+        "the batch of the first read holds only calls in flight; the ghost lies past it"
+    );
+}
+
+#[tokio::test]
 async fn an_active_call_the_index_lacks_is_found_by_the_reads_within_a_bounded_number_of_them() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
