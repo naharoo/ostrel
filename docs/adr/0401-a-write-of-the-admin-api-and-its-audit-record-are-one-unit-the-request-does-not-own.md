@@ -1,6 +1,6 @@
 # 0401. A write of the Admin API and its audit record are one unit the request does not own
 
-- Status: Accepted
+- Status: Accepted. Amended by [0427](0427-the-drain-waits-for-the-writes-for-half-of-its-time-left-and-gives-the-audit-flush-the-rest.md)
 - Date: 2026-12-15
 
 ## Context
