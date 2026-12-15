@@ -79,9 +79,9 @@ impl Node {
 fn shown_by_a_holder() -> Vec<String> {
     vec![
         "ostrel_calls_in_flight{op=\"acme.orders.v1.Orders/Create\"} 3".to_owned(),
-        "ostrel_queue_depth{op=\"acme.orders.v1.Orders/Create\",group=\"default\"} 2".to_owned(),
-        "ostrel_registrations{op=\"acme.orders.v1.Orders/Create\",group=\"default\"} 1".to_owned(),
-        "ostrel_responder_free_credits{op=\"acme.orders.v1.Orders/Create\",group=\"default\"} 4"
+        "ostrel_queue_depth{op=\"acme.orders.v1.Orders/Create\",group=\"eu\"} 2".to_owned(),
+        "ostrel_registrations{op=\"acme.orders.v1.Orders/Create\",group=\"eu\"} 1".to_owned(),
+        "ostrel_responder_free_credits{op=\"acme.orders.v1.Orders/Create\",group=\"eu\"} 4"
             .to_owned(),
     ]
 }

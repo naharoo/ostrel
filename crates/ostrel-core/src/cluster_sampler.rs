@@ -62,8 +62,41 @@ impl<'a> ClusterSampler<'a> {
     }
 
     /// One turn: asks for the lease and, if this node holds it, reads the counts and shows them.
+    ///
+    /// A node that does not hold the lease, and one that could not ask for it, shows none of the four gauges, so
+    /// the cluster never has two readings of one fact and never a stale one.
     pub async fn sample(&self) {
-        let _ = (self.backend, self.node, self.gauges);
+        match self
+            .backend
+            .acquire_sampler(&self.node, SAMPLER_LEASE_TTL)
+            .await
+        {
+            Ok(SamplerLease::Held) => self.read().await,
+            Ok(SamplerLease::HeldBy(_)) => self.gauges.hide(),
+            Err(error) => {
+                self.gauges.hide();
+                tracing::warn!(%error, node_id = %self.node, "the sampler lease could not be asked for");
+            }
+        }
+    }
+
+    /// Shows the counts the Backend answers. A holder that cannot read them gives the lease up, so that a node
+    /// whose path to the Backend works can take it, and shows nothing meanwhile.
+    async fn read(&self) {
+        match self.backend.cluster_counts().await {
+            Ok(counts) => self.gauges.show(&counts),
+            Err(error) => {
+                tracing::warn!(%error, node_id = %self.node, "the counts of the cluster could not be read");
+                self.give_up().await;
+            }
+        }
+    }
+
+    async fn give_up(&self) {
+        self.gauges.hide();
+        if let Err(error) = self.backend.release_sampler(&self.node).await {
+            tracing::warn!(%error, node_id = %self.node, "the sampler lease could not be given up; it ends with its ttl");
+        }
     }
 
     /// Samples at once and then every `SAMPLE_INTERVAL` until `stop` resolves, then gives the lease up.
@@ -72,10 +105,11 @@ impl<'a> ClusterSampler<'a> {
         loop {
             self.sample().await;
             tokio::select! {
-                () = &mut stop => return,
+                () = &mut stop => break,
                 () = announced(&CLUSTER_SAMPLER_LABEL, wait_on(self.clock, SAMPLE_INTERVAL)) => {}
             }
         }
+        self.give_up().await;
     }
 }
 
