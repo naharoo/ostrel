@@ -94,6 +94,9 @@ pub const CLUSTER_SAMPLER_LABEL: &str = "cluster-sampler";
 /// The label of the wait that hides what the sampler shows once its deadline passes.
 pub const CLUSTER_SAMPLER_DEADLINE_LABEL: &str = "cluster-sampler-deadline";
 
+/// The label of the wait that ends a sampler turn the Backend has not answered by the deadline of its ask.
+pub const CLUSTER_SAMPLER_TURN_LABEL: &str = "cluster-sampler-turn";
+
 /// The label of the loop that probes the Backend to keep the readiness of the node current.
 pub const BACKEND_PROBE_LABEL: &str = "backend-probe";
 

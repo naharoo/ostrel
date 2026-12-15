@@ -10,7 +10,7 @@ use ostrel_proto::identifiers::OpId;
 use super::*;
 use crate::metrics::BuildInfo;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::{backend_clock, group, local_clock, until_waiting_on};
+use crate::test_support::{backend_clock, group, local_clock};
 
 const CREATE: &str = "acme.orders.v1.Orders/Create";
 const A_MICROSECOND: Duration = Duration::from_micros(1);
@@ -261,14 +261,14 @@ async fn the_sampler_samples_at_once_and_then_each_interval_of_the_node_clock() 
             .count()
     };
     let scenario = async {
-        until_waiting_on(&node.local, "the sampler").await;
+        until_sleepers(&node.local, 2, "the sampler").await;
         let mut seen = vec![asked()];
         node.local
             .advance(SAMPLE_INTERVAL.saturating_sub(A_MICROSECOND))
             .expect("in range");
         seen.push(asked());
         node.local.advance(A_MICROSECOND).expect("in range");
-        until_waiting_on(&node.local, "the sampler after its second turn").await;
+        until_sleepers(&node.local, 2, "the sampler after its second turn").await;
         seen.push(asked());
         stop.notify_one();
         seen
@@ -290,7 +290,7 @@ async fn a_holder_that_is_stopped_takes_its_series_away_and_gives_the_lease_up_a
     let sampler = holder.sampler(&backend);
     let stop = tokio::sync::Notify::new();
     let scenario = async {
-        until_waiting_on(&holder.local, "the sampler").await;
+        until_sleepers(&holder.local, 2, "the sampler").await;
         assert_eq!(holder.exposed(), shown_by_a_holder());
         stop.notify_one();
     };
@@ -334,7 +334,7 @@ async fn a_holder_whose_ask_hangs_hides_before_its_lease_can_pass_and_before_the
 
     let scenario = async {
         gate.entered().await;
-        until_waiting_on(&holder.local, "the deadline of the holder's series").await;
+        until_sleepers(&holder.local, 2, "the deadline of the holder's series").await;
         assert_eq!(
             holder.exposed(),
             shown_by_a_holder(),
@@ -383,7 +383,7 @@ async fn a_holder_whose_read_hangs_hides_at_the_deadline_and_stays_hidden_when_i
 
     let scenario = async {
         gate.entered().await;
-        until_waiting_on(&holder.local, "the deadline of the holder's series").await;
+        until_sleepers(&holder.local, 2, "the deadline of the holder's series").await;
         local_time_passes(&holder, SHOWN_FOR.saturating_sub(SAMPLE_INTERVAL));
         until_hidden(&holder).await;
         local_time_passes(&holder, SAMPLE_INTERVAL);
@@ -412,7 +412,7 @@ async fn a_holder_whose_turn_ends_before_the_deadline_shows_the_new_reading_with
     let gate = backend.hold_next_acquire_sampler();
     let scenario = async {
         gate.entered().await;
-        until_waiting_on(&holder.local, "the deadline of the holder's series").await;
+        until_sleepers(&holder.local, 2, "the deadline of the holder's series").await;
         assert_eq!(
             holder.exposed(),
             shown_by_a_holder(),
@@ -464,7 +464,10 @@ async fn a_reading_a_slow_turn_showed_is_hidden_at_the_deadline_of_its_ask_while
             "the loop waiting for its next turn and the deadline of what is shown",
         )
         .await;
-        local_time_passes(&holder, Duration::from_secs(3).saturating_sub(A_MICROSECOND));
+        local_time_passes(
+            &holder,
+            Duration::from_secs(3).saturating_sub(A_MICROSECOND),
+        );
         assert_eq!(
             holder.exposed(),
             shown_by_a_holder(),

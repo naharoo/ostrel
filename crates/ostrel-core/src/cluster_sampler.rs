@@ -1,15 +1,18 @@
 //! The sampler: the one node at a time that reads the cluster's counts from the Backend and shows them as the
 //! four sampled gauges.
 
+use std::convert::Infallible;
 use std::future::Future;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::SamplerLease;
 use ostrel_backend::{Backend, Clock};
 use ostrel_proto::identifiers::NodeId;
+use tokio::sync::watch;
 
-use crate::armed_waits::{CLUSTER_SAMPLER_DEADLINE_LABEL, CLUSTER_SAMPLER_LABEL, announced};
+use crate::armed_waits::{
+    CLUSTER_SAMPLER_DEADLINE_LABEL, CLUSTER_SAMPLER_LABEL, CLUSTER_SAMPLER_TURN_LABEL, announced,
+};
 use crate::metrics::Metrics;
 use crate::node_clock::wait_on;
 
@@ -32,7 +35,7 @@ pub struct ClusterSampler<'a> {
     metrics: &'a Metrics,
     /// The reading of the node's monotonic clock after which what is shown is hidden: when the turn that showed it
     /// asked for the lease, plus `SHOWN_FOR`. Nothing is shown while it is `None`.
-    shown_until: Mutex<Option<Duration>>,
+    shown_until: watch::Sender<Option<Duration>>,
 }
 
 impl<'a> ClusterSampler<'a> {
@@ -48,7 +51,7 @@ impl<'a> ClusterSampler<'a> {
             clock,
             node,
             metrics,
-            shown_until: Mutex::new(None),
+            shown_until: watch::Sender::new(None),
         }
     }
 
@@ -58,10 +61,46 @@ impl<'a> ClusterSampler<'a> {
     /// What a holder shows is hidden at the latest `SHOWN_FOR` after the turn asked for its lease, whatever the
     /// Backend has not answered by then, so that no node shows while the lease may have passed to another.
     pub async fn sample(&self) {
+        tokio::select! {
+            () = self.turn_within_its_deadline() => {}
+            never = self.keep_the_deadline() => match never {},
+        }
+    }
+
+    /// Hides what is shown when its deadline passes, whenever that is, however long the turns or the waits
+    /// between them are; never completes. A reading shown before the loop of turns starts is hidden by it too.
+    pub async fn keep_the_deadline(&self) -> Infallible {
+        let mut shown_until = self.shown_until.subscribe();
+        loop {
+            let deadline = *shown_until.borrow_and_update();
+            let Some(deadline) = deadline else {
+                if shown_until.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+                continue;
+            };
+            let remaining = deadline.saturating_sub(self.clock.monotonic_now());
+            if remaining.is_zero() {
+                self.hide();
+                continue;
+            }
+            tokio::select! {
+                () = announced(&CLUSTER_SAMPLER_DEADLINE_LABEL, wait_on(self.clock, remaining)) => {}
+                _ = shown_until.changed() => {}
+            }
+        }
+    }
+
+    /// A turn the Backend has not answered by the deadline of its ask is dropped, which shows nothing it could
+    /// still read: the loop goes on to its next turn, whatever a call of the Backend never does.
+    async fn turn_within_its_deadline(&self) {
         let asked = self.clock.monotonic_now();
         tokio::select! {
             () = self.turn(asked) => {}
-            () = self.hide_at_the_deadline() => {}
+            () = announced(&CLUSTER_SAMPLER_TURN_LABEL, wait_on(self.clock, SHOWN_FOR)) => {
+                self.hide();
+                tracing::warn!(node_id = %self.node, "the Backend did not answer the sampler's turn in time; the next turn asks again");
+            }
         }
     }
 
@@ -80,29 +119,6 @@ impl<'a> ClusterSampler<'a> {
         }
     }
 
-    /// Hides what is shown once its deadline has passed, which is what ends a turn the Backend left hanging.
-    /// Never completes: the turn does.
-    async fn hide_at_the_deadline(&self) {
-        loop {
-            let deadline = *self
-                .shown_until
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let Some(deadline) = deadline else { break };
-            let remaining = deadline.saturating_sub(self.clock.monotonic_now());
-            if remaining.is_zero() {
-                self.hide();
-                break;
-            }
-            announced(
-                &CLUSTER_SAMPLER_DEADLINE_LABEL,
-                wait_on(self.clock, remaining),
-            )
-            .await;
-        }
-        std::future::pending::<()>().await;
-    }
-
     /// Shows the counts the Backend answers, unless the deadline of the turn's own ask has passed meanwhile. A
     /// holder that cannot read them gives the lease up, so that a node whose path to the Backend works can take
     /// it, and shows nothing meanwhile.
@@ -112,10 +128,7 @@ impl<'a> ClusterSampler<'a> {
                 let deadline = asked + SHOWN_FOR;
                 if self.clock.monotonic_now() < deadline {
                     self.metrics.show_cluster_counts(&counts);
-                    *self
-                        .shown_until
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner) = Some(deadline);
+                    self.shown_until.send_replace(Some(deadline));
                 } else {
                     self.hide();
                 }
@@ -128,10 +141,7 @@ impl<'a> ClusterSampler<'a> {
     }
 
     fn hide(&self) {
-        *self
-            .shown_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.shown_until.send_replace(None);
         self.metrics.hide_cluster_counts();
     }
 
@@ -142,20 +152,21 @@ impl<'a> ClusterSampler<'a> {
         }
     }
 
-    /// Hides what is shown when its deadline passes, whenever that is; never completes.
-    pub async fn keep_the_deadline(&self) -> std::convert::Infallible {
-        std::future::pending().await
-    }
-
-    /// Samples at once and then every `SAMPLE_INTERVAL` until `stop` resolves, then gives the lease up.
+    /// Samples at once and then every `SAMPLE_INTERVAL` until `stop` resolves, then gives the lease up. What is
+    /// shown is hidden at its deadline through the turns and the waits alike, and a turn that hangs ends neither
+    /// the loop nor the stop.
     pub async fn run_until(&self, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
-        loop {
-            self.sample().await;
-            tokio::select! {
-                () = &mut stop => break,
-                () = announced(&CLUSTER_SAMPLER_LABEL, wait_on(self.clock, SAMPLE_INTERVAL)) => {}
+        let turns = async {
+            loop {
+                self.turn_within_its_deadline().await;
+                announced(&CLUSTER_SAMPLER_LABEL, wait_on(self.clock, SAMPLE_INTERVAL)).await;
             }
+        };
+        tokio::select! {
+            () = &mut stop => {}
+            never = self.keep_the_deadline() => match never {},
+            () = turns => {}
         }
         self.give_up().await;
     }

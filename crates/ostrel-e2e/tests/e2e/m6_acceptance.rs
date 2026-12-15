@@ -1094,12 +1094,18 @@ async fn a_sampler_of_a_node_whose_relay_was_held_and_released_keeps_taking_turn
         for node in 0..3 {
             let started = std::time::Instant::now();
             let result = cluster.until_asleep_after(node, label, asleep[node]).await;
-            report.push(format!("held {held} node {node}: {result:?} after {:?}", started.elapsed()));
+            report.push(format!(
+                "held {held} node {node}: {result:?} after {:?}",
+                started.elapsed()
+            ));
         }
         for turn in 0..3 {
             let started = std::time::Instant::now();
             let result = until_every_node_sampled_after_moving_by_its_interval(&cluster).await;
-            report.push(format!("held {held} turn {turn}: {result:?} after {:?}", started.elapsed()));
+            report.push(format!(
+                "held {held} turn {turn}: {result:?} after {:?}",
+                started.elapsed()
+            ));
             if result.is_err() {
                 break;
             }
