@@ -9,11 +9,11 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
 use super::move_identity::responder_in;
 
+use super::broadcast::broadcast_to;
 use super::move_identity::{
     ATTEMPT_TIMEOUT, BILLING, Passing, accepted, admitted, applied, branch_attempt,
     broadcast_running, running,
 };
-use super::broadcast::broadcast_to;
 use super::retrying::{lost, number, of_unclaimed, queue_expired, timed_out};
 use super::samples::{ATTEMPT_LEASE_TTL, dispatch_to, group, later, unicast_attempt};
 use super::scenarios::{app_error, decided, ok_result, record_of};
@@ -304,9 +304,7 @@ async fn a_broadcast_that_backed_off_before_its_branches_existed_lists_that_retr
     )?;
     let retries_of = |name: &'static str| {
         let call_id = call.call_id;
-        async move {
-            scheduled_by(backend, &call_id, &branch_attempt(call_id, name)).await
-        }
+        async move { scheduled_by(backend, &call_id, &branch_attempt(call_id, name)).await }
     };
     assert_eq!(
         retries_of("eu").await?,

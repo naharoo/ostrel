@@ -317,7 +317,9 @@ async fn a_description_that_stays_held_costs_the_queued_spans_nothing_and_is_cou
     );
     assert_eq!(
         spans.export.as_ref().expect("the node exports").dropped(),
-        1, "the description still held is lost");
+        1,
+        "the description still held is lost"
+    );
 }
 
 #[tokio::test(start_paused = true)]

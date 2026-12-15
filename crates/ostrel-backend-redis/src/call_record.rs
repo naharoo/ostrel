@@ -284,11 +284,7 @@ fn unclaimed_end(mut fields: Fields) -> Result<Option<UnclaimedEnd>> {
         )
     };
     fields.finish()?;
-    Ok(Some(UnclaimedEnd {
-        at,
-        outcome,
-        group,
-    }))
+    Ok(Some(UnclaimedEnd { at, outcome, group }))
 }
 
 /// Reads `1` or `0`, naming `what` when it is another number.
