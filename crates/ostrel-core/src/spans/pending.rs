@@ -93,7 +93,8 @@ impl PendingEnds {
     }
 
     /// How many descriptions are in flight now.
-    pub fn in_flight(&self) -> usize {
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> usize {
         self.running.state().running
     }
 
