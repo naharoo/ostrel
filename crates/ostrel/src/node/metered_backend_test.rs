@@ -11,7 +11,9 @@ use ostrel_backend::types::{
 use ostrel_backend::{Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_core::metrics::BuildInfo;
-use ostrel_core::spans::{EndedSpans, FinishedSpan, PendingEnds, SpanDetail, SpanKind, SpanSink};
+use ostrel_core::spans::{
+    EndedSpans, FinishedSpan, PendingEnds, SpanDetail, SpanEvent, SpanEventKind, SpanKind, SpanSink,
+};
 use ostrel_proto::identifiers::{AttemptNumber, Branch, GroupName, RegId};
 use ostrel_proto::ostrel::gateway::v1::{AppError, ExchangePattern, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot};
@@ -1677,6 +1679,66 @@ async fn a_redelivery_is_a_sibling_attempt_span_with_the_span_id_the_backend_sto
         attempt_number(&ended_second[0])
     );
     assert_eq!(ended_second[0].parent_span_id, Some(call_span()));
+}
+
+#[tokio::test]
+async fn the_call_span_dates_a_redelivered_event_at_the_end_of_the_attempt_that_led_to_one() {
+    let world = world().await;
+    let registration = registration(&world);
+    world
+        .metered
+        .register(registration.clone())
+        .await
+        .expect("the registration is written");
+    let call_id = admitted(&world).await;
+    dispatched_to(&world, &call_id, &group(), AttemptNumber::FIRST, 0x11).await;
+    let first = claimed_next(&world, &registration, "claim-1").await;
+    world
+        .backend_clock
+        .advance(Duration::from_secs(1))
+        .expect("the clock advances");
+    world
+        .metered
+        .complete(
+            &first,
+            retryable_error(),
+            Next::Redeliver {
+                span_id: span_of(0x13),
+                queue_expires_at: later(world.backend_time(), Duration::from_secs(5)),
+            },
+        )
+        .await
+        .expect("the result is answered");
+    let ended_first = world.described().await;
+    let redelivered_at = ended_first[0].end;
+    let second = claimed_next(&world, &registration, "claim-2").await;
+    world
+        .backend_clock
+        .advance(Duration::from_secs(2))
+        .expect("the clock advances");
+    world
+        .metered
+        .complete(&second, ok_result(), Next::Final)
+        .await
+        .expect("the result is answered");
+    let ended_second = world.described().await;
+
+    let call_span = ended_second
+        .iter()
+        .find(|span| span.kind == SpanKind::Internal)
+        .expect("the call span");
+    assert_eq!(
+        call_span.events,
+        vec![SpanEvent {
+            at: redelivered_at,
+            kind: SpanEventKind::Redelivered,
+        }],
+        "one event, at the end of the first attempt"
+    );
+    assert!(
+        ended_first[0].events.is_empty(),
+        "the attempt span carries none"
+    );
 }
 
 /// An exporter that takes every batch.
