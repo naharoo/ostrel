@@ -446,7 +446,7 @@ async fn the_sweeper_of_one_family_sweeps_that_family_and_no_other() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_sweeper_of_one_family_that_fails_is_reported_and_waits_for_its_next_pass() {
+async fn a_sweep_of_one_family_the_backend_does_not_execute_answers_that_error() {
     let fixture = swept().await;
     fixture.backend.fail(FailingMethod::Sweep, 1);
     let clock = local_clock();
@@ -459,6 +459,33 @@ async fn the_sweeper_of_one_family_that_fails_is_reported_and_waits_for_its_next
         pass.map_err(|error| error.to_string()),
         Err("backend operation not executed".to_owned())
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_sweeper_of_one_family_whose_pass_fails_waits_for_its_next_pass_and_sweeps_again() {
+    let fixture = swept().await;
+    fixture.backend.fail(FailingMethod::Sweep, 1);
+    let clock = local_clock();
+    let sweepers = sweepers(&fixture.backend, &clock, shortest());
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&clock, "the sweeper of one family").await;
+        clock.advance(Duration::from_secs(24)).unwrap();
+        until_waiting_on(&clock, "the sweeper of one family after its failed pass").await;
+        let after_the_failed_pass = swept_kinds(&fixture.backend);
+        clock.advance(Duration::from_secs(24)).unwrap();
+        until_waiting_on(&clock, "the sweeper of one family after its next pass").await;
+        stop.notify_one();
+        after_the_failed_pass
+    };
+
+    let ((), after_the_failed_pass) = tokio::join!(
+        sweepers.run_kind_until(SweepKind::Calls, stop.notified()),
+        scenario
+    );
+
+    assert_eq!(after_the_failed_pass, vec![SweepKind::Calls]);
+    assert_eq!(swept_kinds(&fixture.backend), vec![SweepKind::Calls]);
 }
 
 #[tokio::test(start_paused = true)]
