@@ -4,9 +4,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +13,64 @@ use crate::token::Token;
 const CONFIG_HOME_VAR: &str = "XDG_CONFIG_HOME";
 const HOME_VAR: &str = "HOME";
 const FILE_LIMIT: u64 = 1 << 20;
+
+/// What the credentials file and its directory need of the platform: privacy from the first byte, and a way
+/// to see that others can enter. Where files have no owner and mode (anything but unix) nothing is private
+/// and nothing is seen to be exposed, so the file is only as private as the account's own directory.
+#[cfg(unix)]
+mod private {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+    use std::path::Path;
+
+    pub(super) fn create_directory(directory: &Path) -> std::io::Result<()> {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(directory)
+    }
+
+    pub(super) fn create_file(path: &Path) -> std::io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+    }
+
+    /// The mode of `metadata` when others can enter or read.
+    pub(super) fn exposed(metadata: &std::fs::Metadata) -> Option<u32> {
+        let mode = metadata.permissions().mode() & 0o777;
+        (mode & 0o077 != 0).then_some(mode)
+    }
+
+    pub(super) fn same_owner(one: &std::fs::Metadata, other: &std::fs::Metadata) -> bool {
+        one.uid() == other.uid()
+    }
+}
+
+#[cfg(not(unix))]
+mod private {
+    use std::path::Path;
+
+    pub(super) fn create_directory(directory: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(directory)
+    }
+
+    pub(super) fn create_file(path: &Path) -> std::io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+    }
+
+    pub(super) fn exposed(_metadata: &std::fs::Metadata) -> Option<u32> {
+        None
+    }
+
+    pub(super) fn same_owner(_one: &std::fs::Metadata, _other: &std::fs::Metadata) -> bool {
+        true
+    }
+}
 
 /// A refresh token. It prints as nothing, so that no error, log line or `Debug` of what holds it can leak it.
 #[derive(Clone, PartialEq, Eq)]
@@ -81,6 +137,17 @@ pub enum CredentialError {
         line: usize,
         column: usize,
     },
+    #[error(
+        "the credentials directory `{}` is accessible to others (mode {mode:04o}): run `chmod 700 {}`",
+        path.display(),
+        path.display()
+    )]
+    DirectoryTooWide { path: PathBuf, mode: u32 },
+    #[error(
+        "the credentials directory `{}` is not owned by you: refusing to keep logins in it",
+        path.display()
+    )]
+    DirectoryNotOwned { path: PathBuf },
     #[error("the credentials file `{}` cannot be {action}: {cause}", path.display())]
     Io {
         path: PathBuf,
@@ -169,6 +236,7 @@ impl CredentialStore {
         let named = |name: &str| env(name).filter(|value| !value.is_empty());
         let base = named(CONFIG_HOME_VAR)
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
             .or_else(|| named(HOME_VAR).map(|home| PathBuf::from(home).join(".config")))
             .ok_or(CredentialError::NoHome)?;
         Ok(Self::at(base.join("ostrel").join("credentials.json")))
@@ -231,6 +299,7 @@ impl CredentialStore {
     }
 
     fn load(&self) -> Result<Document, CredentialError> {
+        self.check_directory()?;
         let file = match std::fs::File::open(&self.path) {
             Ok(file) => file,
             Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
@@ -238,13 +307,8 @@ impl CredentialStore {
             }
             Err(cause) => return Err(self.io("read", cause)),
         };
-        let mode = file
-            .metadata()
-            .map_err(|cause| self.io("read", cause))?
-            .permissions()
-            .mode()
-            & 0o777;
-        if mode & 0o077 != 0 {
+        let metadata = file.metadata().map_err(|cause| self.io("read", cause))?;
+        if let Some(mode) = private::exposed(&metadata) {
             return Err(CredentialError::TooWide {
                 path: self.path.clone(),
                 mode,
@@ -268,6 +332,26 @@ impl CredentialStore {
         })
     }
 
+    fn directory(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new("."))
+    }
+
+    /// An existing directory that others can enter is refused, as the file is.
+    fn check_directory(&self) -> Result<(), CredentialError> {
+        let directory = self.directory();
+        match std::fs::metadata(directory) {
+            Ok(metadata) => match private::exposed(&metadata) {
+                Some(mode) => Err(CredentialError::DirectoryTooWide {
+                    path: directory.to_owned(),
+                    mode,
+                }),
+                None => Ok(()),
+            },
+            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(cause) => Err(self.io("read", cause)),
+        }
+    }
+
     fn discard(&self, staged: &Path) {
         if std::fs::remove_file(staged).is_err() {
             tracing::warn!("a half-written credentials file could not be removed");
@@ -276,30 +360,26 @@ impl CredentialStore {
 
     /// Writes `document` whole to a new file beside the credentials file, private from the first byte.
     fn stage(&self, document: &Document) -> Result<PathBuf, CredentialError> {
-        static WRITES: AtomicU64 = AtomicU64::new(0);
-        let directory = self.path.parent().unwrap_or(Path::new("."));
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(directory)
-            .map_err(|cause| self.io("written", cause))?;
-        let staged = directory.join(format!(
-            ".credentials.{}.{}.tmp",
-            std::process::id(),
-            WRITES.fetch_add(1, Ordering::Relaxed)
-        ));
-        let written = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&staged)
-            .and_then(|mut file| {
-                serde_json::to_writer(&mut file, document).map_err(std::io::Error::from)?;
-                file.flush()?;
-                file.sync_all()
-            });
+        let directory = self.directory();
+        private::create_directory(directory).map_err(|cause| self.io("written", cause))?;
+        self.check_directory()?;
+        let staged = directory.join(format!(".credentials.{}.tmp", uuid::Uuid::new_v4().simple()));
+        let written = private::create_file(&staged).and_then(|mut file| {
+            serde_json::to_writer(&mut file, document).map_err(std::io::Error::from)?;
+            file.flush()?;
+            file.sync_all()?;
+            let ours = file.metadata()?;
+            let directory_metadata = std::fs::metadata(directory)?;
+            Ok(private::same_owner(&ours, &directory_metadata))
+        });
         match written {
-            Ok(()) => Ok(staged),
+            Ok(true) => Ok(staged),
+            Ok(false) => {
+                self.discard(&staged);
+                Err(CredentialError::DirectoryNotOwned {
+                    path: directory.to_owned(),
+                })
+            }
             Err(cause) => {
                 self.discard(&staged);
                 Err(self.io("written", cause))

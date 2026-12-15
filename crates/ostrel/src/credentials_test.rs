@@ -437,6 +437,11 @@ fn a_write_that_cannot_replace_the_file_leaves_no_staged_file_behind() {
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(directory.path());
     std::fs::create_dir_all(store.path()).unwrap();
+    std::fs::set_permissions(
+        store.path().parent().unwrap(),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
 
     let refusal = store.store(&Document::default()).unwrap_err();
 
