@@ -231,15 +231,17 @@ async fn a_flush_waits_for_the_ends_still_being_described_before_it_exports() {
     let started = Instant::now();
 
     let (flushed, ()) = tokio::join!(
-        spans.flush_by(started + Duration::from_secs(60)),
+        async {
+            let flushed = spans.flush_by(started + Duration::from_secs(60)).await;
+            (flushed, started.elapsed())
+        },
         async {
             tokio::time::sleep(Duration::from_secs(2)).await;
             drop(describing);
         }
     );
 
-    assert_eq!(flushed, Flushed::Done);
-    assert_eq!(started.elapsed(), Duration::from_secs(2));
+    assert_eq!(flushed, (Flushed::Done, Duration::from_secs(2)));
 }
 
 #[tokio::test(start_paused = true)]

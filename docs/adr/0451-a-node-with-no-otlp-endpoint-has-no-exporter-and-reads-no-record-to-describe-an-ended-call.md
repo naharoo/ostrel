@@ -1,6 +1,6 @@
 # 0451. A node with no OTLP endpoint has no exporter and reads no record to describe an ended call
 
-- Status: Accepted
+- Status: Accepted. Amended by [0456](0456-the-read-that-describes-an-end-runs-in-a-bounded-unit-the-answer-does-not-wait-for.md)
 - Date: 2026-12-15
 
 ## Context
