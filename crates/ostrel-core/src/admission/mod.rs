@@ -25,7 +25,7 @@ use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
 pub use ostrel_backend::types::GroupLimits;
 use ostrel_backend::types::{
-    Admission, CallRecord, DedupRecordState, DedupSpec, ForwardedToken, NewCall, RevisionNumber,
+    Admission, DedupRecordState, DedupSpec, ForwardedToken, NewCall, RevisionNumber,
     StreamDirection,
 };
 use ostrel_config::{HousekeepingConfig, ListenerConfig, MetadataConfig, QuotaConfig};
@@ -75,11 +75,11 @@ use crate::quotas::definition::applicable_quotas;
 use crate::quotas::local::{LocalAdmitError, LocalQuotas};
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
+use crate::spans::admit::call_link_of;
 use crate::spans::admit::{self, AdmitEnd, AdmitTrace};
 use crate::spans::{AdmitSpans, SpanLink};
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
 use crate::supported_semantics::check_supported_semantics;
-use crate::trace_context::TraceParent;
 
 /// The user token of a call whose effective Op Policy forwards it: the one the caller presented, none for a call
 /// with no user.
@@ -140,15 +140,6 @@ struct AdmitTrail {
     caller: Option<Caller>,
     /// The call span of the call an attached request joined, from the record the attach read.
     link: Option<SpanLink>,
-}
-
-/// The link an attached request makes to the call it joined: that call's span, in that call's trace.
-fn call_link_of(record: &CallRecord) -> Option<SpanLink> {
-    let parent = TraceParent::parse(&record.init.trace.as_ref()?.traceparent).ok()?;
-    Some(SpanLink {
-        trace_id: parent.trace_id,
-        span_id: record.span_id,
-    })
 }
 
 /// A call the Backend admitted.

@@ -2364,7 +2364,11 @@ async fn the_answer_to_a_cancel_of_a_streaming_call_is_still_given() {
 }
 
 /// What a re-attach by call id handed the sink of a node that describes its spans.
-async fn attaching_described(node: &Node, party: &Caller, call_id: CallId) -> Vec<crate::spans::FinishedSpan> {
+async fn attaching_described(
+    node: &Node,
+    party: &Caller,
+    call_id: CallId,
+) -> Vec<crate::spans::FinishedSpan> {
     use crate::span_id_draw::SpanIdDraw;
     use crate::spans::{AdmitSpans, RecordingSpans, SampleRatio, SpanDetail};
 
@@ -2409,9 +2413,15 @@ async fn a_re_attach_has_an_admit_span_of_its_own_linked_to_the_call_span_of_the
         let span = &described[0];
         assert_eq!(span.name, format!("ostrel.admit {CREATE}"));
         assert_eq!(span.kind, crate::spans::SpanKind::Server);
-        assert_eq!(span.parent_span_id, None, "a re-attach sends no context: a root");
+        assert_eq!(
+            span.parent_span_id, None,
+            "a re-attach sends no context: a root"
+        );
         assert_ne!(span.span_id, record.span_id);
-        assert_ne!(span.trace_id.to_string(), crate::test_support::CALL_TRACE_ID);
+        assert_ne!(
+            span.trace_id.to_string(),
+            crate::test_support::CALL_TRACE_ID
+        );
         assert_eq!(
             span.links,
             vec![crate::spans::SpanLink {
@@ -2423,10 +2433,16 @@ async fn a_re_attach_has_an_admit_span_of_its_own_linked_to_the_call_span_of_the
                 span_id: record.span_id,
             }]
         );
-        assert!(span.attributes.contains(&crate::spans::SpanAttribute::CallId(node.call_id())));
-        assert!(span.attributes.contains(&crate::spans::SpanAttribute::ClientId(
-            crate::spans::ClientName::new(crate::test_support::CALLING_CLIENT)
-        )));
+        assert!(
+            span.attributes
+                .contains(&crate::spans::SpanAttribute::CallId(node.call_id()))
+        );
+        assert!(
+            span.attributes
+                .contains(&crate::spans::SpanAttribute::ClientId(
+                    crate::spans::ClientName::new(crate::test_support::CALLING_CLIENT)
+                ))
+        );
     }
 }
 
@@ -2435,6 +2451,14 @@ async fn a_re_attach_that_is_refused_or_finds_no_call_describes_no_span() {
     let node = Node::running().await;
     let stranger = caller("someone-else", "other");
 
-    assert_eq!(attaching_described(&node, &stranger, node.call_id()).await, Vec::new(), "a party the rule refuses");
-    assert_eq!(attaching_described(&node, &calling_client(), CallId::generate()).await, Vec::new(), "a call nobody holds");
+    assert_eq!(
+        attaching_described(&node, &stranger, node.call_id()).await,
+        Vec::new(),
+        "a party the rule refuses"
+    );
+    assert_eq!(
+        attaching_described(&node, &calling_client(), CallId::generate()).await,
+        Vec::new(),
+        "a call nobody holds"
+    );
 }

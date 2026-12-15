@@ -1,6 +1,6 @@
 # 0443. The call and attempt spans are described from the move of a transition and one read of the call's record
 
-- Status: Accepted. Amended by [0455](0455-one-instant-dates-the-end-a-transition-answered-for-the-metric-and-for-the-span.md), [0456](0456-the-read-that-describes-an-end-runs-in-a-bounded-unit-the-answer-does-not-wait-for.md), [0458](0458-an-attached-duplicates-admit-span-links-to-the-call-it-joined-from-the-record-the-attach-already-read.md)
+- Status: Accepted. Amended by [0455](0455-one-instant-dates-the-end-a-transition-answered-for-the-metric-and-for-the-span.md), [0456](0456-the-read-that-describes-an-end-runs-in-a-bounded-unit-the-answer-does-not-wait-for.md), [0458](0458-an-attached-duplicates-admit-span-links-to-the-call-it-joined-from-the-record-the-attach-already-read.md), [0461](0461-a-re-attach-by-call-id-has-its-own-admit-span-a-trace-of-its-own-linked-to-the-call-span-it-joined.md)
 - Date: 2026-12-15
 
 ## Context

@@ -450,12 +450,18 @@ async fn starting(
                 () = waiters_stop => {}
             }
         });
-        let attachments: &'static Attachments<'static> = Box::leak(Box::new(Attachments::new(
-            backend,
-            clock,
-            CallAuthz::new(latest, cel, authz_defaults),
-            &config.housekeeping,
-        )));
+        let attachments: &'static Attachments<'static> = Box::leak(Box::new(
+            Attachments::new(
+                backend,
+                clock,
+                CallAuthz::new(latest, cel, authz_defaults),
+                &config.housekeeping,
+            )
+            .describing_attaches_by(
+                AdmitSpans::new(Arc::clone(&span_sink), span_detail.clone(), sampling),
+                draws.span_ids,
+            ),
+        ));
         let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
             Cancellations::new(
                 backend,

@@ -35,6 +35,8 @@ use crate::admission::caller::Caller;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
 use crate::call_deadline::{DeadlineReached, reach_deadline};
 use crate::node_clock::{NodeClock, wait_on};
+use crate::span_id_draw::SpanIdDraw;
+use crate::spans::AdmitSpans;
 /// What a watch is built from, for a node whose events do not come from a Backend.
 pub use ostrel_backend::types::{
     CallState as BackendCallState, Event as BackendEvent, EventStream,
@@ -81,6 +83,7 @@ pub struct Attachments<'a> {
     clock: &'a NodeClock,
     authz: CallAuthz<'a>,
     poll_interval: Duration,
+    spans: Option<(AdmitSpans, SpanIdDraw<'a>)>,
 }
 
 impl<'a> Attachments<'a> {
@@ -95,7 +98,16 @@ impl<'a> Attachments<'a> {
             clock,
             authz,
             poll_interval: housekeeping.poll_interval.as_duration(),
+            spans: None,
         }
+    }
+
+    /// A re-attach by call id is described to `spans` as an admission of its own that links to the call it
+    /// joined, with the ids `span_ids` draws.
+    #[must_use]
+    pub fn describing_attaches_by(mut self, spans: AdmitSpans, span_ids: SpanIdDraw<'a>) -> Self {
+        self.spans = Some((spans, span_ids));
+        self
     }
 
     /// A watch of the call, to open before the first read of it: it resolves each time the Backend announces a
@@ -116,23 +128,35 @@ impl<'a> Attachments<'a> {
         expected_op: Option<&OpId>,
         listener: &ListenerConfig,
     ) -> Result<Attached, CallRefused> {
+        let began = self.spans.as_ref().map(|_spans| self.clock.backend_now());
         let record = self.record_for(party, call_id, listener).await?;
         if let Some(expected) = expected_op {
             lookup::ensure_op(call_id, &record, expected)?;
         }
-        match self.described(call_id, &record).await? {
-            (CallLookup::Finished { finished, .. }, _) => Ok(Attached::Finished(finished)),
+        let attached = match self.described(call_id, &record).await? {
+            (CallLookup::Finished { finished, .. }, _) => Attached::Finished(finished),
             (CallLookup::InProgress { progress, .. }, broadcast) => {
                 let now = self.backend_now(call_id)?;
                 let deadline = attachment_deadline(now, timeout, progress.timeout)
                     .map_err(|error| CallRefused::Deadline { call_id, error })?;
-                Ok(Attached::Waiting(if broadcast {
-                    Attachment::of_broadcast(call_id, deadline)
+                if broadcast {
+                    Attached::Waiting(Attachment::of_broadcast(call_id, deadline))
                 } else {
-                    Attachment::new(call_id, deadline)
-                }))
+                    Attached::Waiting(Attachment::new(call_id, deadline))
+                }
+            }
+        };
+        if let (Some((spans, draw)), Some(began)) = (&self.spans, began) {
+            match (began, self.clock.backend_now()) {
+                (Ok(start), Ok(finished)) => {
+                    spans.reattached(draw, party, &record, (start, finished));
+                }
+                (Err(error), _) | (_, Err(error)) => {
+                    tracing::warn!(%error, %call_id, "a re-attach is not described: Backend time is out of range");
+                }
             }
         }
+        Ok(attached)
     }
 
     /// The call as a status read finds it, with the result a finished one kept, for a party the attach rule

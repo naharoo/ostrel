@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ostrel_backend::types::SpanId;
+use ostrel_backend::types::{CallRecord, SpanId};
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode, TraceContext};
 
@@ -58,6 +58,34 @@ impl AdmitSpans {
         self.sampling
     }
 
+    /// Hands the sink the span of a re-attach of `party` to the call of `record`, which started at `start` and
+    /// answered at `finished`. A re-attach sends no trace context, so its span starts a trace of its own,
+    /// sampled at the node's ratio, and links to the call span of the call it joined.
+    pub(crate) fn reattached(
+        &self,
+        draw: &SpanIdDraw<'_>,
+        party: &Caller,
+        record: &CallRecord,
+        times: (Ts, Ts),
+    ) {
+        let (trace, _stored) = begin(&TraceContext::default(), draw, self.sampling);
+        let op = record.init.op_id.parse::<OpId>().ok();
+        let pattern = ExchangePattern::try_from(record.init.exchange_pattern).unwrap_or_default();
+        let call_id = record.init.call_id.parse::<CallId>().ok();
+        self.finished(
+            &trace,
+            &AdmitEnd {
+                op: op.as_ref().map(|op| (op, pattern)),
+                call_id,
+                outcome: None,
+                caller: Some(party),
+                link: call_link_of(record),
+            },
+            times.0,
+            times.1,
+        );
+    }
+
     /// Hands the sink the span of an admission that started at `start` and answered at `end`.
     pub(crate) fn finished(&self, trace: &AdmitTrace, end: &AdmitEnd<'_>, start: Ts, finished: Ts) {
         let mut attributes = Vec::new();
@@ -105,6 +133,15 @@ impl AdmitSpans {
             }),
         });
     }
+}
+
+/// The link an attached request makes to the call it joined: that call's span, in that call's trace.
+pub(crate) fn call_link_of(record: &CallRecord) -> Option<SpanLink> {
+    let parent = TraceParent::parse(&record.init.trace.as_ref()?.traceparent).ok()?;
+    Some(SpanLink {
+        trace_id: parent.trace_id,
+        span_id: record.span_id,
+    })
 }
 
 /// The place of an admission in a trace, and the trace context the call is stored with. A request whose
