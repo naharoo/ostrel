@@ -543,6 +543,7 @@ async fn a_flush_gives_up_at_its_slice_when_the_collector_never_answers() {
 
 #[tokio::test(start_paused = true)]
 async fn a_span_that_ends_after_the_flush_is_dropped_and_counted() {
+    let (logs, _logger) = crate::test_support::logging();
     let exporter = Scripted::default();
     let export = SpanExport::start(
         exporter.clone(),
@@ -553,6 +554,11 @@ async fn a_span_that_ends_after_the_flush_is_dropped_and_counted() {
     assert_eq!(export.flush(SLICE).await, Flushed::Done);
     sink.finished(finished("late", 0x01));
     assert_eq!(export.dropped(), 1);
+    assert_eq!(
+        lines_with(&logs, "the export task of this node stopped"),
+        Vec::<String>::new(),
+        "a queue closed by the flush is not a dead export task"
+    );
     assert_eq!(exporter.batches(), Vec::<Vec<String>>::new());
 }
 
@@ -713,6 +719,11 @@ async fn an_export_task_that_died_is_its_own_flush_outcome_and_is_said_once_as_a
     exporter.entered.notified().await;
     sink.finished(finished("after the death", 0x01));
     sink.finished(finished("and another", 0x01));
+    assert_eq!(
+        lines_with(&logs, "the export task of this node stopped").len(),
+        1,
+        "the sink says so when it finds the queue closed with no flush begun"
+    );
 
     assert_eq!(export.flush(SLICE).await, Flushed::Stopped);
 
