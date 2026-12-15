@@ -34,6 +34,11 @@ fn version_prints_one_json_line_and_exits_zero() -> Ok {
     assert_eq!(printed.lines().count(), 1, "{printed} is one line");
     let report: serde_json::Value = serde_json::from_str(printed.trim_end())?;
     assert_eq!(report["gateway_protocols"][0], "ostrel.gateway.v1");
+    assert_eq!(
+        report["features"]["profiling"],
+        serde_json::Value::Bool(cfg!(feature = "profiling"))
+    );
+    assert!(report["features"]["test_clock"].is_boolean(), "{report}");
     assert_eq!(String::from_utf8(ran.stderr)?, "");
     Ok(())
 }
