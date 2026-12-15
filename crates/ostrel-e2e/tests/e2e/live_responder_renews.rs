@@ -15,7 +15,7 @@ const CAPACITY: u32 = 2;
 async fn a_responder_that_served_a_call_and_stays_up_keeps_its_registration_with_all_its_credits_past_two_leases()
 -> Test {
     let cluster = cluster_with(retrying(1, retry_policy())).await?;
-    let mut responder = cluster.responder(0, GROUP, CAPACITY)?;
+    let responder = cluster.responder(0, GROUP, CAPACITY)?;
     let client = cluster.client(0).await?;
     responder.until_ready(GRACE).await?;
     let call = accepted(&client, create_call("served", LONGEST_CALL)?).await?;
