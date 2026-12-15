@@ -762,6 +762,10 @@ impl StoredCall {
     fn end_queued(&mut self, outcome: &Outcome, now: Ts) -> Option<QueuedInvocation> {
         let queued = self.take_queued()?;
         let current = self.branch.current_attempt;
+        let group = match &queued.group {
+            QueueGroup::Group(group) => Some(group.clone()),
+            QueueGroup::Unassigned => None,
+        };
         if let Some(dispatched) = self
             .branch
             .dispatched
@@ -771,7 +775,7 @@ impl StoredCall {
             dispatched.unclaimed_end = Some(UnclaimedEnd {
                 at: now,
                 outcome: outcome.clone(),
-                group: None,
+                group,
             });
         }
         Some(queued)
