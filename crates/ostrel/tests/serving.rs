@@ -1005,7 +1005,7 @@ async fn backend_holding_a_registration() -> Result<DecorateBackend, Box<dyn Err
             ops: vec!["acme.orders.v1.Orders/Create".parse()?],
             capacity: 4,
             labels: std::collections::BTreeMap::new(),
-            lease_ttl: std::time::Duration::from_secs(3_600),
+            lease_ttl: Duration::from_secs(3_600),
             sdk: None,
         })
         .await?;

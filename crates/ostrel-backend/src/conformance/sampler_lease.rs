@@ -180,9 +180,12 @@ pub async fn f392_nodes_racing_for_the_sampler_lease_get_exactly_one_holder<F: B
         1,
         "exactly one node holds the lease: {holders:?}"
     );
+    let holder = holders.first().copied().ok_or(ConformanceError::Setup {
+        what: "a node that holds the lease",
+    })?;
     assert_eq!(
         named,
-        vec![holders[0]; nodes.len() - 1],
+        vec![holder; nodes.len().saturating_sub(1)],
         "every other node is told who holds it"
     );
     Ok(())

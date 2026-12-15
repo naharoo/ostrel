@@ -7642,7 +7642,9 @@ async fn the_fake_grants_the_sampler_lease_as_the_port_specifies_it() {
         backend.acquire_sampler(&second, ttl).await.unwrap(),
         SamplerLease::HeldBy(first)
     );
-    clock.advance(ttl - Duration::from_micros(1)).unwrap();
+    clock
+        .advance(ttl.saturating_sub(Duration::from_micros(1)))
+        .unwrap();
     assert_eq!(
         backend.acquire_sampler(&second, ttl).await.unwrap(),
         SamplerLease::HeldBy(first),

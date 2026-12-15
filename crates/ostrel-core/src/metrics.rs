@@ -290,7 +290,6 @@ impl Metrics {
         let reaper_passes = Family::default();
         let sweeper_passes = Family::default();
         let registry_invalid_ops = Gauge::default();
-        let build_info = build_info_gauge(build);
 
         registry.register(
             "ostrel_calls",
@@ -341,7 +340,7 @@ impl Metrics {
         registry.register(
             "ostrel_build_info",
             "The version and protocol of this node, always 1",
-            build_info,
+            build_info_gauge(build),
         );
         Self {
             registry,

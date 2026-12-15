@@ -161,7 +161,7 @@ async fn a_standby_takes_over_exactly_when_the_lease_of_a_crashed_holder_has_pas
     crashed.sampler(&backend).sample().await;
 
     clock
-        .advance(SAMPLER_LEASE_TTL - A_MICROSECOND)
+        .advance(SAMPLER_LEASE_TTL.saturating_sub(A_MICROSECOND))
         .expect("in range");
     standby.sampler(&backend).sample().await;
     assert_eq!(
@@ -263,7 +263,7 @@ async fn the_sampler_samples_at_once_and_then_each_interval_of_the_node_clock() 
         until_waiting_on(&node.local, "the sampler").await;
         let mut seen = vec![asked()];
         node.local
-            .advance(SAMPLE_INTERVAL - A_MICROSECOND)
+            .advance(SAMPLE_INTERVAL.saturating_sub(A_MICROSECOND))
             .expect("in range");
         seen.push(asked());
         node.local.advance(A_MICROSECOND).expect("in range");

@@ -426,9 +426,10 @@ pub async fn f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_w
     backend.register(late.clone()).await?;
     let cap = u64::from(CAPACITY);
 
+    let ten_seconds = Duration::from_secs(10);
     fixture
         .clock()
-        .advance(LEASE_TTL - Duration::from_secs(10) - MICRO)?;
+        .advance(LEASE_TTL.saturating_sub(ten_seconds).saturating_sub(MICRO))?;
     let before = counts(backend).await?;
     assert_eq!(
         before.registrations,
