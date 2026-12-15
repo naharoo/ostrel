@@ -1849,15 +1849,27 @@ mod insecure_endpoints_and_logs {
     async fn no_log_line_holds_a_token_or_a_device_code() {
         let (logs, _guard) = logging();
         tracing::info!("canary");
-        let rig = rig(vec![
-            Answer::json(200, &device(Some(5), 600)),
-            Answer::json(200, &tokens(3600)),
-            Answer::json(
-                400,
-                &format!("{{\"error\":\"invalid_grant\",\"error_description\":\"{ACCESS} {REFRESH} {DEVICE}\"}}"),
-            ),
-        ])
+        let issuer = ScriptedControl::start_with(|url| {
+            vec![
+                Answer::json(200, &discovery(url)),
+                Answer::json(200, &device(Some(5), 600)),
+                Answer::json(200, &tokens(3600)),
+                Answer::json(200, &discovery(url)),
+                Answer::json(
+                    400,
+                    &format!(
+                        "{{\"error\":\"invalid_grant\",\"error_description\":\"{ACCESS} {REFRESH} {DEVICE}\"}}"
+                    ),
+                ),
+            ]
+        })
         .await;
+        let control = control_of(&issuer.url).await;
+        let rig = Rig {
+            issuer,
+            control,
+            home: tempfile::tempdir().unwrap(),
+        };
         let first = rig.login().await;
         rig.store()
             .put(
@@ -1879,6 +1891,7 @@ mod insecure_endpoints_and_logs {
 
         assert_eq!(first.exit, Exit::Ok);
         assert_eq!(refused.exit, Exit::Failed);
+        assert_eq!(rig.tokens_requested(), 2);
         let logged = logs.text();
         assert!(logged.contains("canary"), "{logged}");
         for secret in [ACCESS, REFRESH, DEVICE, STALE_REFRESH, "stale-access-token"] {
