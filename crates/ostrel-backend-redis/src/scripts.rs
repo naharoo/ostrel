@@ -24,6 +24,7 @@ pub(crate) enum ScriptName {
     Nodes,
     AcquireSampler,
     ReleaseSampler,
+    ClusterCounts,
     Register,
     Renew,
     Deregister,
@@ -64,7 +65,7 @@ pub(crate) enum ScriptName {
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 48] = [
+    pub(crate) const ALL: [Self; 49] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -77,6 +78,7 @@ impl ScriptName {
         Self::Nodes,
         Self::AcquireSampler,
         Self::ReleaseSampler,
+        Self::ClusterCounts,
         Self::Register,
         Self::Renew,
         Self::Deregister,
@@ -129,6 +131,7 @@ impl ScriptName {
             Self::Nodes => "nodes",
             Self::AcquireSampler => "acquire_sampler",
             Self::ReleaseSampler => "release_sampler",
+            Self::ClusterCounts => "cluster_counts",
             Self::Register => "register",
             Self::Renew => "renew",
             Self::Deregister => "deregister",
@@ -182,6 +185,7 @@ impl ScriptName {
             Self::Nodes => include_str!("scripts/nodes.lua"),
             Self::AcquireSampler => include_str!("scripts/acquire_sampler.lua"),
             Self::ReleaseSampler => include_str!("scripts/release_sampler.lua"),
+            Self::ClusterCounts => include_str!("scripts/cluster_counts.lua"),
             Self::Register => include_str!("scripts/register.lua"),
             Self::Renew => include_str!("scripts/renew.lua"),
             Self::Deregister => include_str!("scripts/deregister.lua"),

@@ -30,6 +30,9 @@ local keys = {
   nodes = function() return key('nodes') end,
   node = function(node_id) return key('node:' .. node_id) end,
   sampler = function() return key('sampler') end,
+  count_in_flight = function() return key('count:in_flight') end,
+  index_queues = function() return key('index:queues') end,
+  index_member_ops = function() return key('index:member_ops') end,
   reg = function(reg_id) return key('reg:' .. reg_id) end,
   regs = function() return key('regs') end,
   members = function(op) return key('members:' .. op) end,
@@ -141,7 +144,20 @@ end
 -- entries name: the sweep announces their membership change even when Redis expired the registration itself.
 local function index_registration(reg_id, group, ops, expires_at)
   redis.call('ZADD', keys.regs_expiry(), expires_at, reg_id)
+  for _, op in ipairs(ops) do
+    redis.call('SADD', keys.index_member_ops(), op)
+  end
   redis.call('HSET', keys.regs_membership(), reg_id, cjson.encode({group, ops}))
+end
+
+-- Removes a registration's entry from the members of `op`, and the op from the index of ops with members once none is
+-- left.
+local function remove_member(op, group, reg_id)
+  local members = keys.members(op)
+  redis.call('ZREM', members, registration_member(group, reg_id))
+  if redis.call('ZCARD', members) == 0 then
+    redis.call('SREM', keys.index_member_ops(), op)
+  end
 end
 
 local function unindex_registration(reg_id)
@@ -246,6 +262,19 @@ local function has_expired(expires_at, now)
 end
 
 -- Deletes every key and index entry of a call, which must have expired.
+-- Adds `by` to the number of calls of `op` in flight, which the counts of the cluster read; a count that is not
+-- above zero is deleted, so a call an older node admitted never leaves one below it.
+local function count_in_flight(op, by)
+  if redis.call('HINCRBY', keys.count_in_flight(), op, by) <= 0 then
+    redis.call('HDEL', keys.count_in_flight(), op)
+  end
+end
+
+-- Indexes the queue of `op` and `group`, so that the counts of the cluster find it.
+local function index_queue(op, group)
+  redis.call('SADD', keys.index_queues(), op .. MEMBER_SEPARATOR .. group)
+end
+
 local function purge_call(call_id)
   redis.call('DEL', keys.call(call_id), keys.result(call_id))
   redis.call('ZREM', keys.calls(), call_id)
@@ -770,7 +799,9 @@ local function finish_call(call, outcome, completes_record, now, payload, result
   retain_streams(call, now)
   reconcile_parties(call.id)
   redis.call('ZREM', keys.calls_waiting(call.op), call.id)
-  redis.call('ZREM', keys.calls_active(), call.id)
+  if redis.call('ZREM', keys.calls_active(), call.id) == 1 then
+    count_in_flight(call.op, -1)
+  end
   redis.call('ZADD', keys.calls_done(), now, call.id)
   publish_call_changed(call.id, 'COMPLETED')
 end
@@ -921,6 +952,7 @@ local function enqueue_invocation(call, group, attempt, queue_expires_at, now, a
     redis.call('HSET', keys.inv(inv_id), 'allowed_groups', allowed_groups)
   end
   redis.call('ZADD', keys.queue(call.op, group), now, inv_id)
+  index_queue(call.op, group)
   schedule_expiry('Queue', queue_expires_at, attempt_id(call.id, call.branch, attempt))
   set_branch_state(call, 'QUEUED')
   redis.call('HSET', call.key, branch_field(call.branch, 'current_attempt'), digits(attempt),

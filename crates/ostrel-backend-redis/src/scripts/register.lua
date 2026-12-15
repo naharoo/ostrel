@@ -32,7 +32,7 @@ if stored[1] then
     advertised_credits = stored[3]
   end
   for _, op in ipairs(cjson.decode(stored[2])) do
-    redis.call('ZREM', keys.members(op), registration_member(stored[1], reg_id))
+    remove_member(op, stored[1], reg_id)
   end
 end
 redis.call('HSET', reg, 'client', client, 'session', session, 'node', node_id, 'group', group, 'ops', ops_json,

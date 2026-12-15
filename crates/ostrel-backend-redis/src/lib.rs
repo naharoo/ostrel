@@ -16,6 +16,7 @@ mod container_name;
 mod container_name_test;
 mod continuation;
 mod contracts;
+mod counts;
 mod dedup;
 mod dispatch;
 mod error;

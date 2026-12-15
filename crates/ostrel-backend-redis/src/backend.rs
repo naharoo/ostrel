@@ -36,6 +36,7 @@ use crate::contracts::{
     contract_changes, delete_contract_args, put_outcome, put_revision_args, revision_history,
     stored_revision,
 };
+use crate::counts::cluster_counts;
 use crate::dedup::DedupLookup;
 use crate::dispatch::Dispatching;
 use crate::error::{ConnectError, RedisBackendError, command_failed};
@@ -279,7 +280,10 @@ impl Backend for RedisBackend {
     }
 
     async fn cluster_counts(&self) -> Result<ClusterCounts> {
-        not_implemented("cluster_counts")
+        let reply = self
+            .run(ScriptName::ClusterCounts, &ScriptArgs::new())
+            .await?;
+        cluster_counts(reply)
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {

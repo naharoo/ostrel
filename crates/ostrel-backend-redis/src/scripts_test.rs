@@ -57,6 +57,7 @@ fn every_script_has_a_distinct_name() {
             "nodes",
             "acquire_sampler",
             "release_sampler",
+            "cluster_counts",
             "register",
             "renew",
             "deregister",

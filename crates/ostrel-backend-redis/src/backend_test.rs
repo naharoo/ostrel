@@ -5,9 +5,9 @@ use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AppendResult, AttemptProgress, AttemptState, CallFilter, CallSelector,
-    CallState, CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, Made, NewCall,
-    Page, Paged, ResolveReason, ResolveTarget, StateFilter, StreamDirection, StreamItem, StreamRef,
-    Transition,
+    CallState, CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, ClusterCounts,
+    Made, NewCall, Page, Paged, ResolveReason, ResolveTarget, StateFilter, StreamDirection,
+    StreamItem, StreamRef, Transition,
 };
 use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
@@ -368,6 +368,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "nodes",
         "acquire_sampler",
         "release_sampler",
+        "cluster_counts",
         "register",
         "renew",
         "deregister",
@@ -416,7 +417,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 3);
+    assert_eq!(called.len() - implemented.len(), 2);
 }
 
 const ORDERS: &str = "acme.orders.v1";
@@ -1521,6 +1522,65 @@ async fn admitting_a_broadcast_call_stores_its_dispatch() {
         )
         .await,
         None
+    );
+}
+
+#[tokio::test]
+async fn the_counts_of_the_cluster_rest_on_a_counter_of_calls_in_flight_and_an_index_of_queues() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let in_flight = || async { text_hash(&redis, "test:count:in_flight").await };
+    let queues = || async {
+        let members: Vec<String> = redis
+            .admin()
+            .await
+            .smembers("test:index:queues")
+            .await
+            .unwrap();
+        members
+    };
+
+    backend.admit(call.clone()).await.unwrap();
+    backend.admit(call.clone()).await.unwrap();
+    assert_eq!(
+        in_flight().await,
+        BTreeMap::from([(CREATE.to_owned(), "1".to_owned())]),
+        "an admission counts its call once, however often it is sent"
+    );
+    assert_eq!(queues().await, Vec::<String>::new());
+
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    assert_eq!(queues().await, [format!("{CREATE}\u{1f}default")]);
+
+    backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "caller gave up".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        in_flight().await,
+        BTreeMap::new(),
+        "the end of the call removes its count, and no count is left at zero"
+    );
+    assert_eq!(
+        backend.cluster_counts().await.unwrap(),
+        ClusterCounts::default(),
+        "a queue the call left holds nothing, so the counts find none"
+    );
+    assert_eq!(
+        queues().await,
+        Vec::<String>::new(),
+        "and the read that found it empty drops it from the index"
     );
 }
 
