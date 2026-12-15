@@ -3,6 +3,7 @@
 use std::fmt;
 
 use ostrel_backend::types::SpanId;
+use ostrel_proto::ostrel::gateway::v1::TraceContext;
 
 /// The id of the trace a call belongs to: 16 bytes that are not all zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,6 +41,18 @@ pub struct TraceParent {
 
 /// The flag that says the caller's trace is sampled.
 pub const SAMPLED: u8 = 0x01;
+
+/// The context a Responder starts its handler span under: the call's trace with `attempt_span` as the parent,
+/// and the caller's flags, `tracestate` and `baggage` as they came. A context nobody can read is returned as it is.
+pub fn attempt_context(trace: &TraceContext, attempt_span: SpanId) -> TraceContext {
+    match TraceParent::parse(&trace.traceparent) {
+        Ok(parsed) => TraceContext {
+            traceparent: TraceParent::format(parsed.trace_id, attempt_span, parsed.flags),
+            ..trace.clone()
+        },
+        Err(_unusable) => trace.clone(),
+    }
+}
 
 impl TraceId {
     /// The trace id of a `traceparent` header value, as the W3C trace context validates it.
