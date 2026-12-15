@@ -339,3 +339,29 @@ fn an_attribute_keeps_its_type_in_the_span() {
         Some(r#"{"admin":true,"groups":["a","b"],"level":7}"#)
     );
 }
+
+#[test]
+fn a_list_shows_its_first_entries_each_cut_and_a_mark_where_it_left_entries_out() {
+    let short: Vec<String> = (0..MAX_LOGGED_LIST_ENTRIES).map(|n| n.to_string()).collect();
+    let long: Vec<String> = (0..=MAX_LOGGED_LIST_ENTRIES).map(|n| n.to_string()).collect();
+    let marked = |entries: &[String]| {
+        cut_list(entries.iter(), |entry| entry.to_uppercase(), || CUT_MARK.to_owned())
+    };
+
+    assert_eq!(marked(&short), short, "exactly at the limit nothing is left out");
+    let mut shown = short.clone();
+    shown.push(CUT_MARK.to_owned());
+    assert_eq!(marked(&long), shown, "one over the limit");
+    assert_eq!(marked(&[]), Vec::<String>::new());
+    assert_eq!(
+        cut_list(
+            ["a".repeat(ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS + 1)].iter(),
+            |entry| cut_text(entry),
+            || CUT_MARK.to_owned()
+        ),
+        vec![format!(
+            "{}{CUT_MARK}",
+            "a".repeat(ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS)
+        )]
+    );
+}
