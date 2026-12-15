@@ -1008,7 +1008,6 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
     credentials_refused_on_every_surface(&cluster).await?;
     cluster.until_reapers_passed(ExpiryKind::AttemptLease).await?;
     cluster.until_sweeps_passed(SweepKind::Nodes).await?;
-    a_backend_error_counted(&cluster).await?;
 
     // One stream is held by the feeders' only credit and one waits behind it, so that the queue and the calls in
     // flight of the cluster are not empty when the nodes sample. Only the feeder serves the ops of the feed, so
@@ -1026,9 +1025,10 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
     // The queued stream is dispatched after its caller was told it is accepted, so the first sample after the
     // change may not see it: the clock is moved by the sampler's interval until a sample does.
     let scrapes = until("the queue depth sampled", GRACE * 3, || async {
-        until_every_node_sampled_after_moving_by_its_interval(&cluster)
-            .await
-            .ok()?;
+        if let Err(error) = until_every_node_sampled_after_moving_by_its_interval(&cluster).await {
+            eprintln!("the nodes were not all sampled after a move: {error}");
+            return None;
+        }
         let scrapes = scraped(&cluster).await.ok()?;
         let missing = crate::spec_metrics::what_the_scrapes_get_wrong(&scrapes)
             .iter()
@@ -1036,6 +1036,10 @@ async fn every_metric_of_the_specification_but_the_key_providers_is_exposed_with
         (!missing).then_some(scrapes)
     })
     .await?;
+    // Last, because a node whose Redis went quiet is not one the scenario can wait on again.
+    a_backend_error_counted(&cluster).await?;
+    let mut scrapes = scrapes;
+    scrapes.push(cluster.node(0).metrics().await?);
     assert_eq!(
         crate::spec_metrics::what_the_scrapes_get_wrong(&scrapes),
         Vec::<String>::new()
