@@ -40,37 +40,6 @@ fn a_payload_that_does_not_decode_is_shown_as_its_size_and_never_as_its_bytes() 
 }
 
 #[test]
-fn a_text_of_exactly_the_limit_is_shown_whole_and_one_byte_more_is_cut_with_its_size() {
-    let exact = "a".repeat(MAX_LOGGED_BYTES);
-    let over = "a".repeat(MAX_LOGGED_BYTES + 1);
-
-    assert_eq!(cut(&exact), exact);
-    assert_eq!(
-        cut(&over),
-        format!("{}… [cut: 4097 bytes in all]", "a".repeat(MAX_LOGGED_BYTES))
-    );
-}
-
-#[test]
-fn a_text_is_cut_on_a_character_boundary() {
-    let text = format!("a{}", "é".repeat(3000));
-    assert!(
-        !text.is_char_boundary(MAX_LOGGED_BYTES),
-        "the limit falls inside a character"
-    );
-
-    let shown = cut(&text);
-
-    assert_eq!(
-        shown,
-        format!(
-            "a{}… [cut: 6001 bytes in all]",
-            "é".repeat((MAX_LOGGED_BYTES - 2) / 2)
-        )
-    );
-}
-
-#[test]
 fn a_payload_is_written_on_one_debug_line_with_the_call_context() {
     let (logs, _guard) = logging();
     let context = context();

@@ -192,8 +192,8 @@ async fn the_first_item_of_a_stream_a_caller_sends_is_no_request_and_is_logged_b
 #[tokio::test(flavor = "current_thread")]
 async fn a_request_over_the_wire_bound_is_logged_as_its_size_and_one_under_it_is_cut() {
     for (sku_len, expected) in [
-        (70_000, "[a payload of 70012 bytes, too large to show]".to_owned()),
-        (60_000, "… [cut: 60012 bytes of protobuf]".to_owned()),
+        (70_000, "[a payload of 70009 bytes, too large to show]".to_owned()),
+        (60_000, "… [cut: 60009 bytes of protobuf]".to_owned()),
     ] {
         let (logs, _guard) = logging();
         let mut message = reservation_message("r-1");

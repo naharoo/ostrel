@@ -70,7 +70,7 @@ use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, W
 use crate::json_transcoding::json_to_protobuf;
 use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{BackendTimeOutOfRange, NodeClock, instant_after, system_time};
-use crate::payload_log::{PayloadLine, log_payload, rendered};
+use crate::payload_log::{PayloadLine, log_payload, shown};
 use crate::policy_snapshot::policy_snapshot;
 use crate::quotas::applied::{AppliedQuota, exact_checks, resolve_quotas};
 use crate::quotas::definition::applicable_quotas;
@@ -587,7 +587,7 @@ impl<'a> AdmissionPipeline<'a> {
         self.dedup_observed(&op.id, answer, claim.is_some());
         let waits_on = self.joined(answer, call_id, &op).await?;
         if snapshot.log_payloads && !matches!(waits_on, WaitsOn::Joined(_)) {
-            log_request_payload(&op, &caller, request, call_id, new_call.span_id);
+            log_request_payload(&op, &caller, request, &payload, call_id, new_call.span_id);
         }
         let admitted = AdmittedCall {
             call_id: waits_on.call_id(),
@@ -1105,6 +1105,7 @@ fn log_request_payload(
     op: &ResolvedOp,
     caller: &Caller,
     request: &AdmissionRequest,
+    decoded: &DynamicMessage,
     call_id: CallId,
     call_span: SpanId,
 ) {
@@ -1123,7 +1124,7 @@ fn log_request_payload(
         None => context,
     };
     log_payload(&context, PayloadLine::Request, bytes.len(), || {
-        rendered(op.request_schema.message(), bytes)
+        shown(decoded, bytes.len()).text
     });
 }
 
