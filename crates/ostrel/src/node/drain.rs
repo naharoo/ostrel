@@ -24,6 +24,7 @@ use crate::telemetry::span_export::Flushed;
 /// One group of a node's tasks, with the switch that asks them all to stop.
 pub struct Switch {
     stop: watch::Sender<bool>,
+    kinds: Arc<watch::Sender<KindTasks>>,
     tasks: JoinSet<()>,
     /// Told when a task of the group ends while the node serves.
     watcher: Option<Arc<Readiness>>,
@@ -33,6 +34,7 @@ impl Switch {
     pub fn new() -> Self {
         Self {
             stop: watch::Sender::new(false),
+            kinds: Arc::new(watch::Sender::new(KindTasks::Absent)),
             tasks: JoinSet::new(),
             watcher: None,
         }
@@ -55,6 +57,7 @@ impl Switch {
     pub fn stopper(&self) -> Stopper {
         Stopper {
             flipped: self.stop.subscribe(),
+            kinds: Arc::clone(&self.kinds),
         }
     }
 
@@ -157,16 +160,51 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
+/// Where the tasks of the reaper and sweeper kinds stand when the drain gives up on them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KindTasks {
+    /// No kind runs on this switch.
+    Absent,
+    Running,
+    /// The drain gave up waiting for them: they are to be aborted now.
+    Abandoned,
+    /// They were aborted and have ended.
+    Gone,
+}
+
 /// One switch as the loops it stops watch it. A loop whose switch is gone is gone with it, so it stops too.
 #[derive(Clone)]
 pub struct Stopper {
     flipped: watch::Receiver<bool>,
+    kinds: Arc<watch::Sender<KindTasks>>,
 }
 
 impl Stopper {
     /// Whether the switch was flipped.
     pub fn is_flipped(&self) -> bool {
         *self.flipped.borrow()
+    }
+
+    /// Resolves once the drain has given up on the tasks of the kinds, which then abort themselves.
+    pub(super) fn abandoned(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut kinds = self.kinds.subscribe();
+        async move {
+            while matches!(*kinds.borrow_and_update(), KindTasks::Absent | KindTasks::Running) {
+                if kinds.changed().await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Says that the tasks of the kinds are running.
+    pub(super) fn kinds_are_running(&self) {
+        let _was = self.kinds.send_replace(KindTasks::Running);
+    }
+
+    /// Says that the tasks of the kinds were aborted and have ended.
+    pub(super) fn kinds_are_gone(&self) {
+        let _was = self.kinds.send_replace(KindTasks::Gone);
     }
 
     /// Resolves once the switch is flipped.
@@ -227,7 +265,9 @@ impl<'a, L: Future<Output = ()>> Housekeeping<'a, L> {
         }
     }
 
-    /// Flips the switch and waits for the loops to end, until `deadline`; answers whether they did.
+    /// Flips the switch and waits for the loops to end, until `deadline`; answers whether they did. Loops
+    /// that did not are abandoned: the tasks of the reaper and sweeper kinds are aborted and awaited, so
+    /// that no pass of theirs goes on after this answers.
     async fn stopped_by(&mut self, deadline: Instant) -> bool {
         self.switch.flip();
         if self.ended {
@@ -237,9 +277,38 @@ impl<'a, L: Future<Output = ()>> Housekeeping<'a, L> {
             .await
             .is_ok();
         self.ended = ended;
+        if !ended {
+            self.abort_the_kinds().await;
+        }
         ended
     }
+
+    async fn abort_the_kinds(&mut self) {
+        if *self.switch.kinds.borrow() == KindTasks::Absent {
+            return;
+        }
+        let mut gone = self.switch.kinds.subscribe();
+        let _was = self.switch.kinds.send_replace(KindTasks::Abandoned);
+        let mut aborted = std::pin::pin!(async {
+            while *gone.borrow_and_update() != KindTasks::Gone {
+                if gone.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+        let _ = tokio::time::timeout(KINDS_ABORT_GRACE, async {
+            tokio::select! {
+                () = &mut aborted => {}
+                () = self.loops.as_mut() => self.ended = true,
+            }
+        })
+        .await;
+    }
 }
+
+/// How long the drain waits for the tasks of the kinds to end once they are aborted, which they do at their
+/// next await.
+const KINDS_ABORT_GRACE: Duration = Duration::from_secs(1);
 
 /// One step of a drain, in the order a drain takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

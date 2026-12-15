@@ -55,7 +55,21 @@ pub(super) async fn run_kinds(kinds: Vec<KindLoop>, stop: Stopper, readiness: Ar
     for (index, kind) in kinds.iter().enumerate() {
         let _ = running.insert(tasks.spawn((kind.start)()).id(), index);
     }
-    while let Some(ended) = tasks.join_next_with_id().await {
+    stop.kinds_are_running();
+    let mut abandoned = std::pin::pin!(stop.abandoned());
+    loop {
+        let ended = tokio::select! {
+            ended = tasks.join_next_with_id() => ended,
+            () = &mut abandoned => {
+                tasks.abort_all();
+                while tasks.join_next().await.is_some() {}
+                stop.kinds_are_gone();
+                return;
+            }
+        };
+        let Some(ended) = ended else {
+            return;
+        };
         let (id, outcome) = match ended {
             Ok((id, ())) => (id, Ok(())),
             Err(error) => (error.id(), Err(error)),
