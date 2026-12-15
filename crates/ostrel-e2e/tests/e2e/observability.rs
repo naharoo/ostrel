@@ -251,31 +251,29 @@ async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_s
     let url = web_url(&cluster)?;
     let token = client_token(&cluster).await?;
 
-    let accepted = Request::post(&format!(
+    let posting = Request::post(&format!(
         "{url}/v1/ops/{}",
         ostrel_testkit::forms_contract::Bookings::HOLD
     ))
     .bearer(&token)
     .header("traceparent", &format!("00-{TRACE_ID}-{CALLER_SPAN}-01"))
-    .header("prefer", "respond-async")
     .body(JSON, booking_json("b-1").into_bytes())
-    .send()
-    .await?;
-    let invocation = responder.invocation().await?;
-    responder
-        .confirm(
-            invocation.r#ref.as_ref().ok_or("no attempt")?,
-            "b-1",
-            "told",
-        )
-        .await?;
-    let location = accepted.header("location").ok_or("no Location")?.to_owned();
-    let finished = Request::get(&format!("{url}{location}"))
-        .bearer(&token)
-        .header("prefer", "wait=60")
-        .send()
-        .await?;
-    let call_id = accepted.call_id()?;
+    .send();
+    let serving = async {
+        let invocation = responder.invocation().await?;
+        responder
+            .confirm(
+                invocation.r#ref.as_ref().ok_or("no attempt")?,
+                "b-1",
+                "told",
+            )
+            .await?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    let (finished, served) = tokio::join!(posting, serving);
+    let finished = finished?;
+    served?;
+    let call_id = finished.call_id()?;
 
     let exported = until(
         "the node exported the call and the attempt spans",
@@ -305,11 +303,13 @@ async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_s
     };
     let request = of("the request payload of a call");
     let response = of("the response payload of a call");
+    let edge = of("a call watch is open");
 
     assert_eq!(finished.status, 200, "{finished:?}");
     assert_eq!(request.len(), 1, "{request:?}");
     assert_eq!(response.len(), 1, "{response:?}");
-    for line in [request[0], response[0]] {
+    assert_eq!(edge.len(), 1, "{edge:?}");
+    for line in [request[0], response[0], edge[0]] {
         assert_eq!(line["level"], "DEBUG", "{line}");
         assert_eq!(line["trace_id"], TRACE_ID, "{line}");
         assert_eq!(
@@ -326,6 +326,10 @@ async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_s
     assert_eq!(
         response[0]["span_id"], exported.1,
         "the response is of the attempt span"
+    );
+    assert_eq!(
+        edge[0]["span_id"], exported.0,
+        "a line the HTTP edge's wait writes is of the call span"
     );
     assert!(
         request[0]["json"]
