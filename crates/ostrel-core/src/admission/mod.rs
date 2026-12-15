@@ -62,7 +62,7 @@ use crate::admission::stream_opening::{
     OpeningFailed, StreamOpening, Window, first_item_limit, request_reader,
 };
 use crate::admission::user_identity::{UserKey, user_identity};
-use crate::call_log::LogTrace;
+use crate::call_log::{CallLogContext, LogTrace};
 use crate::capabilities::{Party, StreamsCapability, require_streams};
 use crate::dispatch::DispatchPlan;
 use crate::dispatch::retry_timers::RetryTimers;
@@ -70,6 +70,7 @@ use crate::dispatch::{DispatchableCall, Dispatcher, GroupDraw, GroupSelection, W
 use crate::json_transcoding::json_to_protobuf;
 use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{BackendTimeOutOfRange, NodeClock, instant_after, system_time};
+use crate::payload_log::{PayloadLine, log_payload, rendered};
 use crate::policy_snapshot::policy_snapshot;
 use crate::quotas::applied::{AppliedQuota, exact_checks, resolve_quotas};
 use crate::quotas::definition::applicable_quotas;
@@ -591,6 +592,9 @@ impl<'a> AdmissionPipeline<'a> {
         self.dedup_observed(&op.id, answer, claim.is_some());
         let new_call_span = new_call.span_id;
         let waits_on = self.joined(answer, call_id, &op).await?;
+        if snapshot.log_payloads && !matches!(waits_on, WaitsOn::Joined(_)) {
+            log_request_payload(&op, &caller, request, call_id, new_call_span);
+        }
         let admitted = AdmittedCall {
             call_id: waits_on.call_id(),
             op: op.id.clone(),
@@ -1084,6 +1088,27 @@ fn refused_admission(failure: AdmitFailure, call_id: CallId) -> AdmissionError {
         AdmitFailure::Ambiguous => AdmissionError::BackendAmbiguous { call_id },
         AdmitFailure::Contradicted(_) => AdmissionError::BackendContradicted { call_id },
     }
+}
+
+/// The request of a call this admission created, as an op that logs payloads has it written.
+fn log_request_payload(
+    op: &ResolvedOp,
+    caller: &Caller,
+    request: &AdmissionRequest,
+    call_id: CallId,
+    call_span: SpanId,
+) {
+    let Some(bytes) = &request.payload else {
+        return;
+    };
+    let context = CallLogContext::of(call_id).op(&op.id).caller(caller);
+    let context = match log_trace_of(&request.trace, call_span) {
+        Some(trace) => context.in_call_trace(&trace),
+        None => context,
+    };
+    log_payload(&context, PayloadLine::Request, bytes.len(), || {
+        rendered(op.request_schema.message(), bytes)
+    });
 }
 
 /// The trace a call is stored in and the call's own span: none where the context the call is stored with is

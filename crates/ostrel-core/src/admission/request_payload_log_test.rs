@@ -52,7 +52,7 @@ async fn an_op_that_logs_payloads_writes_its_request_as_json_in_the_context_of_i
         "DEBUG".to_owned(),
         format!("call_id={}", admitted.call_id),
         "op=acme.orders.v1.Keyed/Loud".to_owned(),
-        "client_id=orders-app".to_owned(),
+        "client_id=\"orders-app\"".to_owned(),
         "trace_id=4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
         format!("span_id={call_span}"),
         r#"payload={"reservationId":"r-1","sku":"A-1"}"#.to_owned(),
@@ -90,10 +90,10 @@ async fn a_call_the_admission_refused_has_no_payload_line() {
 async fn no_token_and_no_metadata_value_is_in_any_line_of_a_call_that_logs_payloads() {
     let (logs, _guard) = logging();
     let mut fixture = fixture_of("Loud").await;
-    fixture
-        .request
-        .metadata
-        .insert("x-planted".to_owned(), "PLANTED-METADATA-VALUE".to_owned());
+    fixture.request.metadata.insert(
+        "x-acme-planted".to_owned(),
+        "PLANTED-METADATA-VALUE".to_owned(),
+    );
     let token = fixture
         .request
         .client_token
