@@ -60,6 +60,10 @@ impl TraceId {
         TraceParent::parse(traceparent).map(|parsed| parsed.trace_id)
     }
 
+    pub fn as_bytes(&self) -> &[u8; 16] {
+        &self.0
+    }
+
     /// The trace whose 16 bytes are `high` then `low`, which are not both zero.
     pub fn from_halves(high: std::num::NonZeroU64, low: u64) -> Self {
         let mut bytes = [0_u8; 16];

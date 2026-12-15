@@ -3,17 +3,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use opentelemetry::trace::{SpanKind as OtelKind, Status};
-use opentelemetry::{Array, KeyValue, StringValue, Value};
+use opentelemetry::{Array, Key, KeyValue, StringValue, Value};
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
 use opentelemetry_sdk::trace::{SpanData, SpanExporter};
 use ostrel_backend::types::SpanId;
 use ostrel_core::spans::{
-    FinishedSpan, SpanAttribute, SpanEvent, SpanEventKind, SpanKind, SpanLink, SpanSink,
-    SpanStatus, UserValue,
+    FinishedSpan, SpanAttribute, SpanEvent, SpanEventKind, SpanKind, SpanLink, SpanStatus,
+    UserValue,
 };
 use ostrel_core::trace_context::TraceId;
-use ostrel_proto::identifiers::{CallId, Ts};
+
+use crate::version;
+use ostrel_proto::identifiers::{CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Executed, OutcomeCode};
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::Instant;
@@ -273,8 +275,9 @@ fn the_four_events_are_named_dated_and_carry_what_the_spec_says() {
 
 #[test]
 fn a_link_names_the_trace_and_the_span_it_points_at() {
-    let other = TraceId::from_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
-        .unwrap();
+    let other =
+        TraceId::from_traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+            .unwrap();
     let mut span = finished("ostrel.admit", 0x01);
     span.links = vec![SpanLink {
         trace_id: other,
@@ -284,7 +287,10 @@ fn a_link_names_the_trace_and_the_span_it_points_at() {
     assert_eq!(data.links.len(), 1);
     let link = &data.links[0];
     assert_eq!(link.span_context.trace_id().to_bytes(), *other.as_bytes());
-    assert_eq!(link.span_context.span_id().to_bytes(), *span_id(9).as_bytes());
+    assert_eq!(
+        link.span_context.span_id().to_bytes(),
+        *span_id(9).as_bytes()
+    );
     assert!(link.span_context.is_remote());
 }
 
@@ -294,15 +300,15 @@ fn the_scope_is_ostrel_at_the_version_of_the_binary() {
     assert_eq!(data.instrumentation_scope.name(), "ostrel");
     assert_eq!(
         data.instrumentation_scope.version(),
-        Some(crate::version::BINARY_VERSION)
+        Some(version::BINARY_VERSION)
     );
 }
 
 #[test]
 fn the_resource_names_the_service_the_node_and_the_version() {
-    let node_id = ostrel_proto::identifiers::NodeId::generate();
+    let node_id = NodeId::generate();
     let resource = node_resource(node_id);
-    let value = |key: &str| resource.get(&opentelemetry::Key::new(key.to_owned()));
+    let value = |key: &str| resource.get(&Key::new(key.to_owned()));
     assert_eq!(value("service.name"), Some(Value::from("ostrel")));
     assert_eq!(
         value("service.instance.id"),
@@ -310,7 +316,7 @@ fn the_resource_names_the_service_the_node_and_the_version() {
     );
     assert_eq!(
         value("service.version"),
-        Some(Value::from(crate::version::BINARY_VERSION))
+        Some(Value::from(version::BINARY_VERSION))
     );
     assert_eq!(resource.len(), 3);
 }
@@ -369,10 +375,7 @@ impl SpanExporter for Scripted {
     }
 
     fn set_resource(&mut self, resource: &Resource) {
-        *self
-            .resource
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(resource.clone());
+        *self.resource.lock().unwrap_or_else(PoisonError::into_inner) = Some(resource.clone());
     }
 }
 
@@ -390,7 +393,11 @@ const SLICE: Duration = Duration::from_secs(60);
 #[tokio::test(start_paused = true)]
 async fn a_sampled_span_reaches_the_exporter_and_an_unsampled_one_does_not() {
     let exporter = Scripted::default();
-    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(8));
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(8),
+    );
     let sink = export.sink();
     sink.finished(finished("sampled", 0x01));
     sink.finished(finished("unsampled", 0x00));
@@ -410,7 +417,7 @@ async fn the_exporter_is_given_the_resource_before_any_span() {
     let resource = Resource::builder_empty()
         .with_attribute(KeyValue::new("service.name", "ostrel"))
         .build();
-    let export = SpanExport::start(exporter.clone(), resource.clone(), limits(8));
+    let export = SpanExport::start(exporter.clone(), &resource, limits(8));
     assert_eq!(export.flush(SLICE).await, Flushed::Done);
     let given = exporter.resource.lock().unwrap().clone();
     assert_eq!(given, Some(resource));
@@ -419,7 +426,11 @@ async fn the_exporter_is_given_the_resource_before_any_span() {
 #[tokio::test(start_paused = true)]
 async fn a_full_queue_drops_the_span_counts_it_and_never_blocks_the_sink() {
     let exporter = Scripted::held();
-    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(2));
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(2),
+    );
     let sink = export.sink();
     sink.finished(finished("first", 0x01));
     exporter.entered.notified().await;
@@ -445,7 +456,7 @@ async fn spans_are_exported_in_batches_no_larger_than_the_limit() {
     let exporter = Scripted::default();
     let export = SpanExport::start(
         exporter.clone(),
-        Resource::builder_empty().build(),
+        &Resource::builder_empty().build(),
         ExportLimits {
             batch: 2,
             ..limits(8)
@@ -467,7 +478,11 @@ async fn an_export_that_never_answers_is_given_up_after_its_bound_and_the_next_b
         hangs_first: true,
         ..Scripted::default()
     };
-    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(8));
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(8),
+    );
     let sink = export.sink();
     let started = Instant::now();
     sink.finished(finished("lost", 0x01));
@@ -485,7 +500,11 @@ async fn an_export_that_fails_does_not_stop_the_next_one() {
         fails_first: true,
         ..Scripted::default()
     };
-    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(8));
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(8),
+    );
     let sink = export.sink();
     sink.finished(finished("refused", 0x01));
     exporter.entered.notified().await;
@@ -497,7 +516,11 @@ async fn an_export_that_fails_does_not_stop_the_next_one() {
 #[tokio::test(start_paused = true)]
 async fn a_flush_gives_up_at_its_slice_when_the_collector_never_answers() {
     let exporter = Scripted::held();
-    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(8));
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(8),
+    );
     let sink = export.sink();
     sink.finished(finished("pending", 0x01));
     exporter.entered.notified().await;
@@ -510,7 +533,11 @@ async fn a_flush_gives_up_at_its_slice_when_the_collector_never_answers() {
 #[tokio::test(start_paused = true)]
 async fn a_span_that_ends_after_the_flush_is_dropped_and_counted() {
     let exporter = Scripted::default();
-    let export = SpanExport::start(exporter.clone(), Resource::builder_empty().build(), limits(8));
+    let export = SpanExport::start(
+        exporter.clone(),
+        &Resource::builder_empty().build(),
+        limits(8),
+    );
     let sink = export.sink();
     assert_eq!(export.flush(SLICE).await, Flushed::Done);
     sink.finished(finished("late", 0x01));
