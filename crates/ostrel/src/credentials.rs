@@ -235,6 +235,7 @@ impl CredentialStore {
 
     /// Reads the owner of the directory through `owner`, so that a test can name a foreign one.
     #[cfg(test)]
+    #[must_use]
     pub fn with_directory_owner(mut self, owner: fn(&std::fs::Metadata) -> u32) -> Self {
         self.directory_owner = owner;
         self
