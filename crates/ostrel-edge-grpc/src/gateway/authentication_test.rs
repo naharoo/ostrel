@@ -377,3 +377,57 @@ async fn a_listener_that_accepts_no_user_auth_refuses_a_request_that_names_a_use
 
     assert_eq!(refusal, Rejection::UserAuthNotAccepted);
 }
+
+fn counting() -> (
+    CallerAuthentication,
+    ostrel_core::auth_failures::AuthFailures,
+) {
+    let failures = ostrel_core::auth_failures::AuthFailures::default();
+    (
+        CallerAuthentication::new(listener(), caller_auth(), fixed_clock())
+            .counting(failures.clone()),
+        failures,
+    )
+}
+
+fn refused_by_grpc(
+    failures: &ostrel_core::auth_failures::AuthFailures,
+    reason: ostrel_core::auth_failures::AuthFailureReason,
+) -> u64 {
+    failures.total(ostrel_core::auth_failures::AuthSurface::Grpc, reason)
+}
+
+#[test]
+fn an_rpc_whose_authorization_is_not_text_is_counted_as_malformed() {
+    use ostrel_core::auth_failures::AuthFailureReason;
+    let (authentication, failures) = counting();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        HeaderValue::from_bytes(b"Bearer \xff\xfe").expect("a header value"),
+    );
+
+    drop(authentication.authenticate(&MetadataMap::from_headers(headers)));
+
+    assert_eq!(refused_by_grpc(&failures, AuthFailureReason::Malformed), 1);
+    assert_eq!(refused_by_grpc(&failures, AuthFailureReason::Missing), 0);
+}
+
+#[tokio::test]
+async fn an_rpc_with_no_token_a_session_with_none_and_a_valid_rpc_count_as_they_are_refused() {
+    use ostrel_core::auth_failures::AuthFailureReason;
+    let (authentication, failures) = counting();
+
+    drop(authentication.authenticate(&MetadataMap::new()));
+    drop(authentication.authenticate_session(&MetadataMap::new()));
+    assert!(authentication.authenticate(&bearer().await).is_ok());
+
+    assert_eq!(refused_by_grpc(&failures, AuthFailureReason::Missing), 2);
+    for reason in [
+        AuthFailureReason::Malformed,
+        AuthFailureReason::Expired,
+        AuthFailureReason::Invalid,
+    ] {
+        assert_eq!(refused_by_grpc(&failures, reason), 0, "{reason:?}");
+    }
+}

@@ -30,6 +30,14 @@ impl CallerAuthentication {
         }
     }
 
+    /// The same authentication, counting each credential it refuses into `failures`.
+    #[must_use]
+    pub fn counting(self, failures: ostrel_core::auth_failures::AuthFailures) -> Self {
+        Self {
+            identification: self.identification.counting(failures),
+        }
+    }
+
     /// The Listener the callers reach this node on, which the admission of every call reads.
     pub fn listener(&self) -> &ListenerConfig {
         self.identification.listener()
