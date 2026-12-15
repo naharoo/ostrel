@@ -5,6 +5,7 @@ use prost::Message as _;
 use prost_reflect::{ReflectMessage as _, Value};
 
 use super::*;
+use crate::json_transcoding::protobuf_to_json;
 use crate::test_support::{Logs, keyed_message, logging, with_logger};
 
 fn reservation() -> (MessageDescriptor, Vec<u8>) {
@@ -133,4 +134,105 @@ fn at_info_nothing_is_written_and_nothing_is_rendered() {
         Vec::<String>::new()
     );
     assert_eq!(logs.lines_with("a later line that was written").len(), 1);
+}
+
+fn numbered(count: usize) -> DynamicMessage {
+    let mut message = keyed_message("Tagged");
+    message.set_field_by_name(
+        "numbers",
+        Value::List(vec![Value::U32(1); count]),
+    );
+    message
+}
+
+fn reservation_of(sku: &str) -> DynamicMessage {
+    let mut message = keyed_message("Reservation");
+    message.set_field_by_name("sku", Value::String(sku.to_owned()));
+    message
+}
+
+#[test]
+fn a_payload_over_the_wire_bound_is_shown_as_its_size_and_is_not_decoded() {
+    let (descriptor, _bytes) = reservation();
+    let garbage = vec![0xff; MAX_RENDERED_WIRE_BYTES + 1];
+
+    assert_eq!(
+        rendered(&descriptor, &garbage),
+        "[a payload of 65537 bytes, too large to show]"
+    );
+}
+
+#[test]
+fn a_payload_of_exactly_the_wire_bound_is_decoded() {
+    let (descriptor, _bytes) = reservation();
+    let garbage = vec![0xff; MAX_RENDERED_WIRE_BYTES];
+
+    assert_eq!(
+        rendered(&descriptor, &garbage),
+        "[a payload of 65536 bytes that does not decode]"
+    );
+}
+
+#[test]
+fn a_message_over_the_wire_bound_is_shown_as_its_size_without_rendering_it() {
+    let message = numbered(10);
+
+    let shown = shown(&message, MAX_RENDERED_WIRE_BYTES + 1);
+
+    assert_eq!(shown.text, "[a payload of 65537 bytes, too large to show]");
+    assert_eq!(shown.offered, 0, "nothing was serialised");
+}
+
+#[test]
+fn a_text_of_exactly_the_limit_is_shown_whole_and_one_byte_more_is_cut_with_the_size_of_the_payload() {
+    let base = shown(&reservation_of(""), 0).text.len();
+    let exact = shown(&reservation_of(&"a".repeat(MAX_LOGGED_BYTES - base)), 5000);
+    let over = shown(&reservation_of(&"a".repeat(MAX_LOGGED_BYTES - base + 1)), 5001);
+
+    assert_eq!(exact.text.len(), MAX_LOGGED_BYTES);
+    assert!(exact.text.ends_with("\"}"), "{}", exact.text);
+    assert_eq!(over.text.len(), MAX_LOGGED_BYTES + "… [cut: 5001 bytes of protobuf]".len());
+    assert!(over.text.ends_with("… [cut: 5001 bytes of protobuf]"), "{}", over.text);
+}
+
+#[test]
+fn a_text_is_cut_on_a_character_boundary_and_says_how_large_the_payload_was() {
+    let base = shown(&reservation_of(""), 0).text.len();
+    let lead = if (MAX_LOGGED_BYTES - base) % 2 == 0 { "a" } else { "" };
+    let message = reservation_of(&format!("{lead}{}", "é".repeat(3000)));
+    let whole = String::from_utf8(protobuf_to_json(
+        &message.descriptor(),
+        &message.encode_to_vec(),
+    ).expect("renders")).expect("is text");
+    assert!(
+        !whole.is_char_boundary(MAX_LOGGED_BYTES),
+        "the limit falls inside a character"
+    );
+
+    let shown = shown(&message, 6010);
+
+    assert_eq!(
+        shown.text,
+        format!("{}… [cut: 6010 bytes of protobuf]", &whole[..MAX_LOGGED_BYTES - 1])
+    );
+}
+
+#[test]
+fn rendering_stops_at_the_cut_and_never_builds_the_whole_text() {
+    let message = numbered(60_000);
+    let wire = message.encode_to_vec().len();
+    assert!(wire <= MAX_RENDERED_WIRE_BYTES, "{wire}");
+
+    let shown = shown(&message, wire);
+
+    assert!(
+        shown.offered <= MAX_LOGGED_BYTES + 16,
+        "{} bytes were offered to the writer",
+        shown.offered
+    );
+    assert!(
+        shown.text.ends_with(&format!("… [cut: {wire} bytes of protobuf]")),
+        "{}",
+        &shown.text[shown.text.len() - 40..]
+    );
 }

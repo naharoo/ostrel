@@ -2,7 +2,7 @@
 //! `log_payloads`. The plaintext is taken where a caller of this module hands over the bytes: no decryption
 //! happens before it yet, and the one seam where it would is the argument `bytes` of [`rendered`].
 
-use prost_reflect::MessageDescriptor;
+use prost_reflect::{DynamicMessage, MessageDescriptor};
 use tracing::Level;
 
 use crate::call_log::CallLogContext;
@@ -10,6 +10,10 @@ use crate::json_transcoding::protobuf_to_json;
 
 /// The most bytes of a payload a line shows.
 pub(crate) const MAX_LOGGED_BYTES: usize = 4 * 1024;
+
+/// The most bytes of a payload on the wire that are decoded and rendered for a line: a larger one is shown as
+/// its size alone.
+pub(crate) const MAX_RENDERED_WIRE_BYTES: usize = 64 * 1024;
 
 /// What a payload line is about, which names its message.
 #[derive(Debug, Clone, Copy)]
@@ -52,6 +56,24 @@ pub(crate) fn rendered(message: &MessageDescriptor, bytes: &[u8]) -> String {
     match protobuf_to_json(message, bytes) {
         Ok(json) => cut(&String::from_utf8_lossy(&json)),
         Err(_undecodable) => format!("[a payload of {} bytes that does not decode]", bytes.len()),
+    }
+}
+
+/// What rendering a message showed, and how many bytes of JSON it took to get there.
+pub(crate) struct Shown {
+    pub(crate) text: String,
+    pub(crate) offered: usize,
+}
+
+pub(crate) fn shown(message: &DynamicMessage, wire_bytes: usize) -> Shown {
+    let _ = wire_bytes;
+    let mut writer = serde_json::Serializer::new(Vec::new());
+    let options = prost_reflect::SerializeOptions::new().skip_default_fields(false);
+    let _ = message.serialize_with_options(&mut writer, &options);
+    let json = writer.into_inner();
+    Shown {
+        offered: json.len(),
+        text: cut(&String::from_utf8_lossy(&json)),
     }
 }
 

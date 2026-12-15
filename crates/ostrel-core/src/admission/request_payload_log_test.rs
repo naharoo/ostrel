@@ -188,3 +188,31 @@ async fn the_first_item_of_a_stream_a_caller_sends_is_no_request_and_is_logged_b
         );
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_over_the_wire_bound_is_logged_as_its_size_and_one_under_it_is_cut() {
+    for (sku_len, expected) in [
+        (70_000, "[a payload of 70012 bytes, too large to show]".to_owned()),
+        (60_000, "… [cut: 60012 bytes of protobuf]".to_owned()),
+    ] {
+        let (logs, _guard) = logging();
+        let mut message = reservation_message("r-1");
+        message.set_field_by_name("sku", prost_reflect::Value::String("a".repeat(sku_len)));
+        let mut fixture = fixture_of("Loud").await;
+        fixture.request.payload = Some(prost::Message::encode_to_vec(&message));
+
+        pipeline(&fixture)
+            .admit(fixture.request.clone())
+            .await
+            .expect("the call is admitted");
+
+        let lines = logs.lines_with(REQUEST_LINE);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(&expected), "{expected} is not in {}", &lines[0][lines[0].len().saturating_sub(120)..]);
+        assert!(
+            lines[0].len() < 6 * 1024,
+            "the line is cut: {} bytes",
+            lines[0].len()
+        );
+    }
+}
