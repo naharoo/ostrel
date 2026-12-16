@@ -12,13 +12,14 @@ use ostrel_core::armed_waits::{
 };
 use ostrel_e2e::cluster::{Cluster, ClusterOptions};
 use ostrel_e2e::config_options::{ClientSpec, ConfigOptions, client_key_pair};
+use ostrel_e2e::config_options::{ControlPrincipal, ControlRole};
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::wait::{GRACE, bounded, until};
-use ostrel_e2e::warehouse::invoice_number;
+use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{
     AppError, CallHeader, InvokeClientFrame, InvokeServerFrame, OutcomeCode, SessionClientFrame,
     SessionItem, TraceContext, session_client_frame, session_server_frame,
@@ -28,6 +29,7 @@ use ostrel_sdk::{Client, ClientId, Config, Credentials, Endpoint, PrivateKey};
 use ostrel_testkit::forms_contract::{Bookings, pb};
 use ostrel_testkit::passport_contract::Passports;
 use prost::Message as _;
+use reqwest::Method;
 use serde_json::json;
 
 use crate::admission::header_frame;
@@ -38,8 +40,8 @@ use crate::stream_capability::{CHAT, WATCH, streaming_billing};
 use crate::stream_invocation::{invocation_of, item, serving, windowed};
 use crate::stream_items::Stream;
 use crate::support::{
-    BILLING_PACKAGE, LONG_CALL, Test, accepted_frame, cluster_with, final_of, invoice_of,
-    issue_call, on_a_manual_clock, options, with_tokens_out_of_reach_of_the_clock,
+    BILLING_PACKAGE, LONG_CALL, Test, accepted, accepted_frame, cluster_with, final_of, invoice_of,
+    issue_call, move_call, on_a_manual_clock, options, with_tokens_out_of_reach_of_the_clock,
 };
 use crate::user_support::{
     Users, cluster_of_users, header_for, pass_result, passports_registration, user_token, visit,
@@ -687,5 +689,146 @@ async fn a_client_authenticates_with_private_key_jwt_and_a_replayed_assertion_is
         "the SDK sent an assertion"
     );
     assert_eq!((status, answer), (401, json!({"error": "invalid_client"})));
+    Ok(())
+}
+
+const OPERATOR: &str = "e2e-operator";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payload_view_is_refused_for_an_op_not_inspectable_and_for_an_operator_and_audited_when_an_admin_sees_one()
+-> Test {
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                control_principals: vec![ControlPrincipal::new(OPERATOR, ControlRole::Operator)],
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        ..options(1)
+    })
+    .await?;
+    let inspectable =
+        ostrel_e2e::descriptors::Contract::of(ostrel_testkit::billing_contract::DESCRIPTOR_SET)?
+            .with_op_options("Invoices", "Issue", |options| {
+                options.inspectable = Some(true);
+            })?;
+    let pushed = cluster
+        .push_everywhere(0, BILLING_PACKAGE, &inspectable.descriptor_set)
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    let responder = cluster.responder(0, "warehouse", 4)?;
+    responder.until_ready(GRACE).await?;
+    let caller = cluster.client(0).await?;
+    cluster.until_serving(&caller).await?;
+    let order = "inspected-order";
+    let invoices = accepted(&caller, issue_call(order, LONG_CALL)?).await?;
+    let invoices_id = invoices.call_id().to_string();
+    let invoiced = invoices.result().await;
+    let moves = accepted(
+        &caller,
+        move_call(&Behaviour::Answer, "not-inspectable", LONG_CALL)?,
+    )
+    .await?;
+    let moves_id = moves.call_id().to_string();
+    let moved = moves.result().await;
+    let operator = cluster.issuer.token(OPERATOR)?;
+    let admin = cluster.admin_token()?;
+
+    let not_inspectable = cluster
+        .admin_request(
+            0,
+            Method::GET,
+            &format!("/calls/{moves_id}/payload?part=request"),
+            &admin,
+            None,
+        )
+        .await?;
+    let by_an_operator = cluster
+        .admin_request(
+            0,
+            Method::GET,
+            &format!("/calls/{invoices_id}/payload?part=request"),
+            &operator,
+            None,
+        )
+        .await?;
+    let shown = cluster
+        .admin_request(
+            0,
+            Method::GET,
+            &format!("/calls/{invoices_id}/payload?part=result"),
+            &admin,
+            None,
+        )
+        .await?;
+    let audited = cluster.admin_get(0, "/audit?action=payload.viewed").await?;
+
+    assert_eq!(invoice_of(invoiced)?, invoice_number(order));
+    assert!(
+        matches!(moved, ostrel_sdk::Completion::Response(_)),
+        "{moved:?}"
+    );
+    assert_eq!((not_inspectable.status, by_an_operator.status), (403, 403));
+    assert_eq!(
+        not_inspectable.body["title"],
+        json!("Forbidden"),
+        "{:?}",
+        not_inspectable.body
+    );
+    assert_eq!(
+        by_an_operator.body["title"],
+        json!("Forbidden"),
+        "{:?}",
+        by_an_operator.body
+    );
+    assert_eq!(
+        by_an_operator.body["detail"],
+        json!("inspecting a payload needs the admin role")
+    );
+    assert_eq!(shown.status, 200, "{:?}", shown.body);
+    assert_eq!(
+        shown.body,
+        json!({"callId": invoices_id, "part": "result", "payload": {"number": invoice_number(order)}})
+    );
+    let mut records: Vec<(String, String, String, Option<String>)> = audited.body["items"]
+        .as_array()
+        .ok_or("the audit lists no items")?
+        .iter()
+        .map(|record| {
+            (
+                record["target"].as_str().unwrap_or_default().to_owned(),
+                record["outcome"].as_str().unwrap_or_default().to_owned(),
+                record["details"]["part"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                record["actor"]["subject"].as_str().map(str::to_owned),
+            )
+        })
+        .collect();
+    records.sort();
+    let mut expected = vec![
+        (
+            moves_id,
+            "denied".to_owned(),
+            "request".to_owned(),
+            Some("e2e-admin".to_owned()),
+        ),
+        (
+            invoices_id.clone(),
+            "denied".to_owned(),
+            "request".to_owned(),
+            Some(OPERATOR.to_owned()),
+        ),
+        (
+            invoices_id,
+            "accepted".to_owned(),
+            "result".to_owned(),
+            Some("e2e-admin".to_owned()),
+        ),
+    ];
+    expected.sort();
+    assert_eq!(records, expected);
     Ok(())
 }
