@@ -86,6 +86,35 @@ release-check *build="-p ostrel":
         esac
     done
 
+# The two static binaries a release ships, in dist/, each named by its target, with SHA-256 sums in dist/SHA256SUMS.
+# Prerequisites: `zig` and `cargo-zigbuild` on the PATH (CI installs both; the targets come from rust-toolchain.toml).
+# Runs the release check against the binary of this machine's own architecture, which the other cannot be run as here.
+dist:
+    #!/usr/bin/env sh
+    set -eu
+    rm -rf dist
+    mkdir dist
+    for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+        cargo zigbuild --release --locked --package ostrel --target "$target"
+        cp "${CARGO_TARGET_DIR:-target}/$target/release/ostrel" "dist/ostrel-$target"
+    done
+    (cd dist && sha256sum ostrel-* > SHA256SUMS && cat SHA256SUMS)
+    for binary in dist/ostrel-*; do
+        file "$binary"
+        file "$binary" | grep -Eq 'statically linked|static-pie linked'
+        if file "$binary" | grep -q "$(uname -m | sed 's/arm64/ARM aarch64/;s/^aarch64$/ARM aarch64/;s/^x86_64$/x86-64/')"; then
+            "$binary" --version
+            "$binary" version | tee /dev/stderr | grep -q '"test_clock":false'
+            "$binary" version | grep -q '"profiling":false'
+        fi
+    done
+
+# The release image for this machine's architecture, built from dist/ (run `just dist` first) and tested as a
+# container: not root, no shell, ready on its ops port, drained to exit 0 by SIGTERM. Runs where Docker is: the
+# host of the build container locally (the binaries come from `just dist` in the container), the one runner in CI.
+image:
+    scripts/image.sh
+
 # Dependencies a crate declares and never uses; installs the pinned tool when the machine lacks it
 machete:
     command -v cargo-machete >/dev/null || cargo binstall -y cargo-machete@0.10.1 || cargo install cargo-machete --locked --version 0.10.1
