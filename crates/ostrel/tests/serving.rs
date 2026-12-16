@@ -1552,7 +1552,7 @@ async fn sent_to_a_plaintext_http2_client(address: &str) -> Result<Vec<u8>, Box<
             match client.read(&mut chunk).await {
                 Ok(0) => return Ok(()),
                 Ok(read) => received.extend_from_slice(chunk.get(..read).unwrap_or_default()),
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => return Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return Ok(()),
                 Err(error) => return Err(error),
             }
         }
