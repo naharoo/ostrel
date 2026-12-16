@@ -658,6 +658,37 @@ async fn every_rpc_shares_one_connection_until_the_sdk_gives_it_up_and_the_next_
     assert_eq!(connections.load(Ordering::SeqCst), 2);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_open_when_the_sdk_gives_the_connection_up_goes_on_over_the_connection_it_had() {
+    let (node, mut detaches) = FakeNode::new();
+    let (_received, upstream) = served(node).await;
+    let (connections, address) = counting_proxy(upstream).await;
+    let rpcs = connected(address).await;
+    let open = (rpcs.invoke)(
+        Call::of(OP.parse().expect("an op id"), b"the request".to_vec()).header(),
+        token(),
+        Following::Result,
+        Link::Shared,
+    )
+    .await
+    .expect("the node answers");
+
+    (rpcs.abandon)();
+    open.detach().await;
+
+    let told = tokio::time::timeout(NODE_PATIENCE, detaches.recv()).await;
+    assert_eq!(
+        told,
+        Ok(Some(())),
+        "the node was told over the old connection"
+    );
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        1,
+        "no rpc started after the abandon"
+    );
+}
+
 /// An attach the node answered, read as far as the node's acceptance of it.
 async fn attached(rpcs: &GatewayRpcs) -> Conversation {
     let mut conversation = crate::test_support::within_real_time(
