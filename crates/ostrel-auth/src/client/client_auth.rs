@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
@@ -6,6 +7,7 @@ use super::access_token::{
     AccessTokenError, AccessTokens, AuthenticatedClient, IssueError, IssuedAccessToken,
 };
 use super::federation::{Federation, FederationError};
+use super::jwks_cache::JwksCache;
 use super::private_key_jwt::{PrivateKeyJwt, PrivateKeyJwtError};
 use super::rate_limit::RateLimited;
 use super::registry::{ClientLookupError, ClientRegistry, ClientSummary, RegisteredClient};
@@ -75,6 +77,14 @@ impl ClientAuth {
             private_key_jwt: Some(private_key_jwt),
             ..self
         }
+    }
+
+    /// The key-set caches of the Clients with a `jwks_uri`, named by the Client, for a warm-up; none where the
+    /// method is not turned on.
+    pub fn private_key_jwt_warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
+        self.private_key_jwt
+            .as_ref()
+            .map_or_else(Vec::new, PrivateKeyJwt::warmup_targets)
     }
 
     /// The summary of every registered Client; an auth that admits anyone registers none.

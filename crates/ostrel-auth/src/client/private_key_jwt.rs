@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::federation::ClientAssertion;
 use super::jti_cache::{JtiCache, JtiRefusal};
 use super::jwks_cache::{FetchKeySet, JwksCache, JwksCacheError, JwksRefreshPolicy};
+use super::jwks_fetcher::JwksFetcherBuildError;
 use super::registry::{ClientLookupError, ClientRegistry, PrivateKeyJwtKeys, RegisteredClient};
 use crate::jwt::{
     ClaimError, ClaimRules, DEFAULT_ACCEPTED_ALGORITHMS, JwsError, KeySet, UnverifiedJws,
@@ -75,32 +76,33 @@ impl PrivateKeyJwtError {
 
 impl PrivateKeyJwt {
     /// Pairs every `private_key_jwt` Client of the registry with its keys: the inline set, or a cache fed by the
-    /// fetch function `fetch_for` makes for the Client's `jwks_uri`.
+    /// fetch function `fetch_for` makes for the Client's `jwks_uri`, or fails with what it failed with.
     pub fn new(
         token_endpoint: String,
         issuer: String,
         registry: &ClientRegistry,
-        fetch_for: impl Fn(&str) -> FetchKeySet,
+        mut fetch_for: impl FnMut(&str) -> Result<FetchKeySet, JwksFetcherBuildError>,
         refresh_policy: JwksRefreshPolicy,
-    ) -> Self {
+    ) -> Result<Self, JwksFetcherBuildError> {
         let keys = registry
             .private_key_clients()
             .map(|(client_id, keys)| {
                 let keys = match keys {
                     PrivateKeyJwtKeys::Inline(set) => ClientKeys::Inline(Arc::clone(set)),
-                    PrivateKeyJwtKeys::Uri(uri) => {
-                        ClientKeys::Remote(Arc::new(JwksCache::new(fetch_for(uri), refresh_policy)))
-                    }
+                    PrivateKeyJwtKeys::Uri(uri) => ClientKeys::Remote(Arc::new(JwksCache::new(
+                        fetch_for(uri)?,
+                        refresh_policy,
+                    ))),
                 };
-                (client_id.to_owned(), keys)
+                Ok((client_id.to_owned(), keys))
             })
-            .collect();
-        Self {
+            .collect::<Result<_, JwksFetcherBuildError>>()?;
+        Ok(Self {
             token_endpoint,
             issuer,
             keys,
             jtis: JtiCache::new(),
-        }
+        })
     }
 
     /// The key-set caches of the Clients with a `jwks_uri`, named by the Client, for a warm-up.

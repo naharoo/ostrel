@@ -177,6 +177,16 @@ impl ClientRegistry {
             .collect()
     }
 
+    /// The `jwks_uri` of every Client that registered one, in the order of the Client ids, for the composition root
+    /// to build the fetcher of each.
+    pub fn private_key_jwks_uris(&self) -> impl Iterator<Item = &str> {
+        self.private_key_clients()
+            .filter_map(|(_id, keys)| match keys {
+                PrivateKeyJwtKeys::Uri(uri) => Some(uri.as_str()),
+                PrivateKeyJwtKeys::Inline(_) => None,
+            })
+    }
+
     /// The keys of every Client that may authenticate with `private_key_jwt`, by Client id.
     pub(crate) fn private_key_clients(&self) -> impl Iterator<Item = (&str, &PrivateKeyJwtKeys)> {
         self.clients.values().filter_map(|client| {
