@@ -38,6 +38,7 @@ pub mod resp;
 pub mod responder_args;
 pub mod responder_process;
 pub mod retry_wait;
+pub mod sentinel;
 pub mod session_fence;
 pub mod session_frames;
 pub mod shared_clock;

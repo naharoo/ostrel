@@ -241,6 +241,14 @@ impl Redis {
             .ok_or_else(|| RedisUnavailable::Address(authority.to_owned()))
     }
 
+    /// The address other containers reach this server at, which is what Sentinels name for it.
+    pub async fn bridge_address(&self) -> Result<SocketAddr, RedisUnavailable> {
+        Ok(SocketAddr::new(
+            self.container.get_bridge_ip_address().await?,
+            PORT,
+        ))
+    }
+
     async fn command(&self, arguments: &[&str]) -> Result<(), RedisUnavailable> {
         let mut command = vec![self.server.cli()];
         command.extend_from_slice(arguments);

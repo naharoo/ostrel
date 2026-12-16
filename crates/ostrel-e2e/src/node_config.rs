@@ -119,11 +119,20 @@ pub struct Extra {
     pub redis_relay: bool,
     /// How many command connections each node opens to Redis; unset leaves the node's default.
     pub redis_pool_size: Option<u32>,
+    /// The Sentinels the nodes find their Redis primary through; unset leaves them on the one server they are given.
+    pub redis_sentinels: Option<RedisSentinels>,
     /// Whether the nodes honour the arm files of a scenario that drops their notifications or holds their Backend
     /// calls; only a scenario that arms one asks.
     pub interference: bool,
     /// The file the node writes its profile to when it ends, for a node built to profile; unset takes none.
     pub profile_output: Option<std::path::PathBuf>,
+}
+
+/// `backend.redis.sentinel`: the name Sentinels know the primary by, and where they are, each as `host:port`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedisSentinels {
+    pub master_name: String,
+    pub nodes: Vec<String>,
 }
 
 /// Long enough that no delay of a machine reaches it: no scenario has a node give up on a Backend command by the
@@ -235,7 +244,7 @@ housekeeping:
 }
 
 /// The keys of the `backend.redis` section a scenario sets, each ending its line: the command timeout always, the
-/// pool size where a scenario names one.
+/// pool size and the Sentinels where a scenario names them.
 fn redis_lines(extra: &Extra) -> String {
     let timeout = extra
         .redis_command_timeout
@@ -243,7 +252,20 @@ fn redis_lines(extra: &Extra) -> String {
     let pool = extra
         .redis_pool_size
         .map_or_else(String::new, |size| format!("    pool_size: {size}\n"));
-    format!("    command_timeout: {}\n{pool}", millis(timeout))
+    let sentinels = extra
+        .redis_sentinels
+        .as_ref()
+        .map_or_else(String::new, |sentinels| {
+            format!(
+                "    mode: sentinel\n    sentinel:\n      master_name: {}\n      nodes: [{}]\n",
+                sentinels.master_name,
+                sentinels.nodes.join(", ")
+            )
+        });
+    format!(
+        "    command_timeout: {}\n{pool}{sentinels}",
+        millis(timeout)
+    )
 }
 
 /// The keys of the data listener a scenario sets, each ending its line; none leaves the listener's defaults.

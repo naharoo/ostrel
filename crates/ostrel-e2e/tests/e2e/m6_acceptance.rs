@@ -34,7 +34,7 @@ use crate::otlp_trace::{
 use crate::support::{
     BILLING_PACKAGE, LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with,
     create_call, failed, invoice_of, issue_call, on_a_manual_clock, options, outcome_of,
-    retry_policy, retrying, triple, until_backing_off, until_the_retry_timers_sleep,
+    retry_policy, retrying, triple, until_backing_off, until_the_retry_timers_sleep, with_contracts,
 };
 use crate::user_support::{user_auth_lines, user_token};
 use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
@@ -1722,5 +1722,68 @@ async fn a_call_whose_writes_the_replica_never_got_is_unknown_to_get_call_and_at
     );
     responder.exactly(&format!("started {order}"), 1).await?;
     responder.release("held").await?;
+    Ok(())
+}
+
+// ---- clause 7: a Redis primary lost behind three Sentinels
+
+/// Two nodes on one command connection each, in `backend.redis.mode: sentinel`, over a primary and a replica that
+/// three Sentinels watch, with the replica in sync.
+async fn cluster_behind_sentinels() -> Result<Cluster, Box<dyn std::error::Error>> {
+    let mut options = options(2);
+    options.extra.redis_pool_size = Some(1);
+    with_contracts(Cluster::start_behind_sentinels(options).await?).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_writes_the_replica_acknowledged_completes_once_after_the_sentinels_promote_the_replica_and_the_nodes_find_it_by_themselves()
+-> Test {
+    let cluster = cluster_behind_sentinels().await?;
+    let replica = cluster.replica.as_ref().ok_or("a replica")?;
+    let sentinels = cluster.sentinels.as_ref().ok_or("Sentinels")?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("survives");
+    let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    handle.detach().await;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    cluster.redis.until_replicated(GRACE).await?;
+    assert_eq!(replica.call_record_keys().await?.len(), 1);
+
+    cluster.redis.kill().await?;
+    sentinels
+        .until_primary_is(replica.bridge_address().await?, GRACE * 3)
+        .await?;
+    until_every_node_reads_the_replica(&cluster, call_id).await?;
+    let running = read_call(&cluster, 0, call_id)
+        .await?
+        .map_err(|status| format!("the call was not read from the replica: {status:?}"))?;
+    assert_eq!(running.state(), WireState::Running);
+    responder.release("held").await?;
+
+    let invoice = attached_ending(&caller, call_id).await?;
+    assert_eq!(invoice_of(invoice)?, invoice_number(&order));
+    let read = read_call(&cluster, 0, call_id)
+        .await?
+        .map_err(|status| format!("the call was not read from the replica: {status:?}"))?;
+    assert_eq!(
+        triple(outcome_of(&read)?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    responder.exactly(&format!("started {order}"), 1).await?;
+
+    let after = Behaviour::Answer.order_id("after-the-failover");
+    let handle = accepted(&caller, issue_call(&after, LONG_CALL)?).await?;
+    let invoice = bounded(
+        "the call after the failover ending",
+        GRACE * 3,
+        handle.result(),
+    )
+    .await?;
+    assert_eq!(invoice_of(invoice)?, invoice_number(&after));
     Ok(())
 }

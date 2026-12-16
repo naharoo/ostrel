@@ -53,7 +53,11 @@ pub(crate) async fn cluster_serving_contracts(nodes: usize) -> Result<Cluster, B
 }
 
 pub(crate) async fn cluster_with(options: ClusterOptions) -> Result<Cluster, Box<dyn Error>> {
-    let cluster = Cluster::start(options).await?;
+    with_contracts(Cluster::start(options).await?).await
+}
+
+/// `cluster` with the orders and billing contracts pushed and served on every node.
+pub(crate) async fn with_contracts(cluster: Cluster) -> Result<Cluster, Box<dyn Error>> {
     for (package, descriptor_set) in [
         (example_contract::PACKAGE, example_contract::DESCRIPTOR_SET),
         (BILLING_PACKAGE, billing_contract::DESCRIPTOR_SET),
