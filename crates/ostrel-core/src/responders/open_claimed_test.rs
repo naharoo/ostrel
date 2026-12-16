@@ -106,7 +106,7 @@ fn resolved(fixture: &Fixture) -> Vec<Resolve> {
         .collect()
 }
 
-fn ended(call_id: CallId, detail: &str, detail_code: &str) -> Resolve {
+fn ended(attempt_ref: AttemptRef, detail: &str, detail_code: &str) -> Resolve {
     Resolve {
         reason: ResolveReason::Fail {
             outcome: Outcome {
@@ -116,7 +116,7 @@ fn ended(call_id: CallId, detail: &str, detail_code: &str) -> Resolve {
                 ..Outcome::default()
             },
         },
-        target: ResolveTarget::Call(call_id),
+        target: ResolveTarget::Attempt(attempt_ref),
         next: Next::Final,
     }
 }
@@ -213,7 +213,7 @@ async fn the_payload_of_a_streaming_call_is_left_as_claimed() {
 async fn a_payload_whose_key_cannot_be_had_ends_the_call_key_unavailable_through_resolve() {
     let fixture = fixture().await;
     let claimed = sealed_invocation(&seal_rig(), true).await;
-    let call_id = claimed.attempt_ref.call_id;
+    let attempt_ref = claimed.attempt_ref.clone();
     let strangers = seal_rig();
 
     let refused = with_sessions_sealing!(&fixture, Arc::clone(&strangers.seal), |sessions| {
@@ -225,7 +225,7 @@ async fn a_payload_whose_key_cannot_be_had_ends_the_call_key_unavailable_through
     assert_eq!(
         resolved(&fixture),
         [ended(
-            call_id,
+            attempt_ref,
             "the key for the call's payloads is unavailable",
             "KEY_UNAVAILABLE"
         )]
@@ -238,7 +238,7 @@ async fn a_payload_that_is_no_envelope_ends_the_call_payload_corrupt_through_res
     let rig = seal_rig();
     let mut claimed = sealed_invocation(&rig, true).await;
     claimed.payload = Bytes::from_static(REQUEST);
-    let call_id = claimed.attempt_ref.call_id;
+    let attempt_ref = claimed.attempt_ref.clone();
 
     let refused = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
         sessions.open_claimed(claimed).await
@@ -249,7 +249,7 @@ async fn a_payload_that_is_no_envelope_ends_the_call_payload_corrupt_through_res
     assert_eq!(
         resolved(&fixture),
         [ended(
-            call_id,
+            attempt_ref,
             "a payload of the call is not a valid envelope",
             "PAYLOAD_CORRUPT"
         )]
@@ -262,7 +262,7 @@ async fn an_envelope_sealed_for_another_call_is_corrupt_for_this_one() {
     let rig = seal_rig();
     let mut claimed = sealed_invocation(&rig, true).await;
     claimed.forward = sealed(&rig, &CallId::generate(), Purpose::Forward, FORWARD).await;
-    let call_id = claimed.attempt_ref.call_id;
+    let attempt_ref = claimed.attempt_ref.clone();
 
     let refused = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
         sessions.open_claimed(claimed).await
@@ -273,7 +273,7 @@ async fn an_envelope_sealed_for_another_call_is_corrupt_for_this_one() {
     assert_eq!(
         resolved(&fixture),
         [ended(
-            call_id,
+            attempt_ref,
             "a payload of the call is not a valid envelope",
             "PAYLOAD_CORRUPT"
         )]
@@ -335,7 +335,7 @@ async fn a_provider_that_stays_unavailable_is_asked_until_a_wait_would_leave_und
         let reading = reading_rig(&sealing);
         reading.provider.fail_next_unwraps(vec![unavailable(); 100]);
         let (fixture, _local, claimed) = due_in(Duration::from_millis(due_ms), &sealing).await;
-        let call_id = claimed.attempt_ref.call_id;
+        let attempt_ref = claimed.attempt_ref.clone();
 
         let refused = with_sessions_sealing!(&fixture, Arc::clone(&reading.seal), |sessions| {
             sessions.open_claimed(claimed).await
@@ -347,7 +347,7 @@ async fn a_provider_that_stays_unavailable_is_asked_until_a_wait_would_leave_und
         assert_eq!(
             resolved(&fixture),
             [ended(
-                call_id,
+                attempt_ref,
                 "the key for the call's payloads is unavailable",
                 "KEY_UNAVAILABLE"
             )],
@@ -364,7 +364,7 @@ async fn a_key_the_provider_refuses_is_not_asked_for_again() {
         reason: "key disabled".to_owned(),
     }]);
     let (fixture, _local, claimed) = due_in(Duration::from_secs(30), &sealing).await;
-    let call_id = claimed.attempt_ref.call_id;
+    let attempt_ref = claimed.attempt_ref.clone();
 
     let refused = with_sessions_sealing!(&fixture, Arc::clone(&reading.seal), |sessions| {
         sessions.open_claimed(claimed).await
@@ -376,7 +376,7 @@ async fn a_key_the_provider_refuses_is_not_asked_for_again() {
     assert_eq!(
         resolved(&fixture),
         [ended(
-            call_id,
+            attempt_ref,
             "the key for the call's payloads is unavailable",
             "KEY_UNAVAILABLE"
         )]
@@ -395,7 +395,7 @@ async fn metadata_sealed_for_another_purpose_is_corrupt_for_this_one() {
         METADATA,
     )
     .await;
-    let call_id = claimed.attempt_ref.call_id;
+    let attempt_ref = claimed.attempt_ref.clone();
 
     let refused = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
         sessions.open_claimed(claimed).await
@@ -406,7 +406,7 @@ async fn metadata_sealed_for_another_purpose_is_corrupt_for_this_one() {
     assert_eq!(
         resolved(&fixture),
         [ended(
-            call_id,
+            attempt_ref,
             "a payload of the call is not a valid envelope",
             "PAYLOAD_CORRUPT"
         )]
@@ -419,7 +419,7 @@ async fn metadata_that_is_no_envelope_ends_the_call_payload_corrupt_through_reso
     let rig = seal_rig();
     let mut claimed = sealed_invocation(&rig, true).await;
     claimed.metadata = Bytes::from_static(METADATA);
-    let call_id = claimed.attempt_ref.call_id;
+    let attempt_ref = claimed.attempt_ref.clone();
 
     let refused = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
         sessions.open_claimed(claimed).await
@@ -430,7 +430,7 @@ async fn metadata_that_is_no_envelope_ends_the_call_payload_corrupt_through_reso
     assert_eq!(
         resolved(&fixture),
         [ended(
-            call_id,
+            attempt_ref,
             "a payload of the call is not a valid envelope",
             "PAYLOAD_CORRUPT"
         )]
