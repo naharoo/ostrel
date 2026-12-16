@@ -82,6 +82,7 @@ use self::embedding::Port;
 use self::http_edge::{HttpParts, http_routes};
 use self::key_sets::warmed_key_sets;
 use self::metered_backend::MeteredBackend;
+use self::payload_seal::{PayloadSealUnavailable, payload_seal};
 use self::readiness::{Readiness, ReadinessCheck};
 use self::serving::{
     BindFailed, CONTROL_AND_OPS_STREAM_LIMIT, Connections, ListenFailed, Transport, serve_port,
@@ -117,6 +118,8 @@ pub enum StartupAbort {
     BackendUnreadable(#[from] BackendError),
     #[error("registry.ownership: {0}")]
     Ownership(#[from] OwnershipRuleError),
+    #[error("{0}")]
+    PayloadSeal(#[from] PayloadSealUnavailable),
     #[error("{0}")]
     Bind(#[from] BindFailed),
     #[error("{0}")]
@@ -287,6 +290,8 @@ async fn starting(
     let backend: &'static dyn Backend = Box::leak(Box::new(measured));
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     taken.audit(Arc::clone(&audit));
+    let _seal_for_the_use_cases_that_write_protected_fields =
+        payload_seal(&config, secrets, backend, clock, Arc::clone(&audit))?;
     let write_tasks = WriteTasks::default();
     let published: &'static (dyn Fn() -> NodeCounts + Send + Sync) = Box::leak(Box::new({
         let metrics = Arc::clone(&metrics);

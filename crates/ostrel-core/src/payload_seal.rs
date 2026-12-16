@@ -75,6 +75,14 @@ pub struct PayloadSeal {
     active: Option<Active>,
 }
 
+impl std::fmt::Debug for PayloadSeal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PayloadSeal")
+            .field("enabled", &self.is_enabled())
+            .finish()
+    }
+}
+
 impl PayloadSeal {
     pub const fn disabled() -> Self {
         Self { active: None }
