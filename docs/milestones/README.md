@@ -11,7 +11,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M4 — Users, tenancy and a hardened gRPC edge | [M4.md](M4.md) | Delivered |
 | M5 — The HTTP edge | [M5.md](M5.md) | Delivered |
 | M6 — Operations | [M6.md](M6.md) | Delivered |
-| M7 — Security and the UI | decomposed when M6 is accepted | Not started |
+| M7 — Security and the UI | [M7.md](M7.md) | Planned, awaiting approval |
 | M8 — Polyglot SDKs | decomposed when M7 is accepted | Not started |
 
 A milestone starts only after the previous milestone's acceptance criteria pass. M2-5 is not a milestone of §31: it is the step that closes what M1 and M2 deferred, and M3 waits for it. A milestone's plan is approved by the maintainer before its first work package starts.
