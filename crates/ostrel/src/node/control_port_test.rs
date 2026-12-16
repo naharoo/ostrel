@@ -59,6 +59,36 @@ fn endpoints() -> (ContractCheck, ContractPush) {
     })
 }
 
+/// The payload read of a node whose Backend holds no call and no contract.
+fn payload_of_an_empty_node() -> impl Fn((CallId, PayloadPart, Clearance)) -> ReadFuture<Result<Inspected, InspectionRefused>>
+{
+    let config = ClusterConfig::from_yaml(CONFIG).expect("the fixture's config parses");
+    let cel = CelCompiler::new(
+        CelLimits::new(4096, 100_000, Duration::from_hours(1)).expect("the limits hold"),
+    );
+    let rules = Arc::new(ContractRules::new(
+        ClusterPolicy::from_config(&config).expect("the default policy holds"),
+        cel,
+        config.listeners.clone(),
+        config.quotas.clone(),
+    ));
+    let backend: &'static dyn Backend = Box::leak(Box::new(MemoryBackend::new(manual_clock())));
+    let latest: &'static LatestRevisions = Box::leak(Box::new(LatestRevisions::new(rules)));
+    payload_read(backend, latest, Arc::new(PayloadSeal::disabled()))
+}
+
+#[tokio::test]
+async fn the_payload_read_hands_the_clearance_to_the_inspection_and_answers_its_refusal_as_an_answer() {
+    let read = payload_of_an_empty_node();
+    let call = CallId::generate();
+
+    let not_an_admin = read((call, PayloadPart::Request, Clearance::NotAdmin)).await;
+    let no_such_call = read((call, PayloadPart::Result, Clearance::Admin)).await;
+
+    assert!(matches!(not_an_admin, Ok(Err(InspectionRefused::NotAdmin))));
+    assert!(matches!(no_such_call, Ok(Err(InspectionRefused::NoSuchCall))));
+}
+
 fn admin() -> ControlPrincipal {
     ControlPrincipal {
         subject: "an-operator".to_owned(),
