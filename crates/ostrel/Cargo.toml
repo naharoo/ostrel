@@ -15,6 +15,7 @@ name = "ostrel"
 path = "src/main.rs"
 
 [features]
+aws-kms = ["ostrel-crypto/aws-kms"]
 profiling = ["dep:pprof"]
 
 [dependencies]

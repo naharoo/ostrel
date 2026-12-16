@@ -96,7 +96,7 @@ dist:
     rm -rf dist
     mkdir dist
     for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
-        cargo zigbuild --release --locked --package ostrel --target "$target"
+        cargo zigbuild --release --locked --package ostrel --features aws-kms --target "$target"
         cp "${CARGO_TARGET_DIR:-target}/$target/release/ostrel" "dist/ostrel-$target"
     done
     scripts/assert-allocator.sh dist/ostrel-*
