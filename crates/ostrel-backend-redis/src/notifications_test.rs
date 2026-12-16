@@ -26,7 +26,13 @@ async fn open_over(redis: &TestRedis, prefix: &str, connections: u32) -> Notific
 }
 
 async fn open_at(url: &str, prefix: &str, connections: u32) -> Notifications {
-    open_timing_out_after(url, prefix, connections, crate::test_support::COMMAND_TIMEOUT).await
+    open_timing_out_after(
+        url,
+        prefix,
+        connections,
+        crate::test_support::COMMAND_TIMEOUT,
+    )
+    .await
 }
 
 async fn open_timing_out_after(

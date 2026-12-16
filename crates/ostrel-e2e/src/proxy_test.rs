@@ -198,9 +198,11 @@ async fn swallowing_the_open_connections_leaves_the_ones_made_after_it_relayed()
 
     assert_eq!(exchange(&mut new, "fresh").await, "a:fresh");
     old.write_all(b"lost").await.expect("the relay takes bytes");
-    until("the message of the old connection swallowed", GRACE, || async {
-        (proxy.swallowed() == 1).then_some(())
-    })
+    until(
+        "the message of the old connection swallowed",
+        GRACE,
+        || async { (proxy.swallowed() == 1).then_some(()) },
+    )
     .await
     .expect("the relay reads the message and drops it");
     assert_eq!(exchange(&mut new, "again").await, "a:again");

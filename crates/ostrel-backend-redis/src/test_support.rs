@@ -111,7 +111,7 @@ pub(crate) fn refusing() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
 /// at another Redis go there, unmuted.
 pub(crate) struct MutableRelay {
     pub(crate) address: std::net::SocketAddr,
-    upstream: Arc<std::sync::Mutex<String>>,
+    upstream: Arc<Mutex<String>>,
     epoch: Arc<AtomicU64>,
     muted_through: Arc<AtomicU64>,
 }
@@ -121,7 +121,7 @@ impl MutableRelay {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let upstream = Arc::new(std::sync::Mutex::new(Self::host(redis)));
+        let upstream = Arc::new(Mutex::new(Self::host(redis)));
         let epoch = Arc::new(AtomicU64::new(1));
         let muted_through = Arc::new(AtomicU64::new(0));
         let (routes, epochs, mutes) = (
@@ -141,7 +141,7 @@ impl MutableRelay {
                     let mut replies = server.try_clone().unwrap();
                     let mut to_client = client.try_clone().unwrap();
                     std::thread::spawn(move || {
-                        let _until_either_side_closes = std::io::copy(&mut replies, &mut to_client);
+                        let _until_either_side_closes = io::copy(&mut replies, &mut to_client);
                     });
                     let mut chunk = [0_u8; 4096];
                     while let Ok(read) = client.read(&mut chunk) {
