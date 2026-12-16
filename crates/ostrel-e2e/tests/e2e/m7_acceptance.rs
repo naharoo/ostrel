@@ -21,11 +21,14 @@ use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{
-    AppError, CallHeader, Executed, InvokeClientFrame, InvokeServerFrame, OutcomeCode,
-    SessionClientFrame, SessionItem, TraceContext, session_client_frame, session_server_frame,
+    AppError, CallHeader, Executed, InvokeClientFrame, InvokeServerFrame, Item, OutcomeCode,
+    Register, Result as WireResult, SessionClientFrame, SessionItem, TraceContext,
+    invoke_client_frame, invoke_server_frame::Frame as InvokeFrame, result as wire_result,
+    session_client_frame, session_server_frame,
 };
 use ostrel_proto::ostrel::internal::v1::ForwardBlob;
 use ostrel_sdk::{Client, ClientId, Config, Credentials, Endpoint, PrivateKey};
+use ostrel_testkit::broadcast_contract::{self, Notices};
 use ostrel_testkit::fake_kms::{FakeKms, KmsOperation};
 use ostrel_testkit::forms_contract::{Bookings, pb};
 use ostrel_testkit::passport_contract::Passports;
@@ -37,6 +40,7 @@ use crate::admission::header_frame;
 use crate::http_support::{HoldingResponder, SERVED_OPS, Web, booking, cluster_of_forms_on};
 use crate::http_support::{JSON, Request, client_token, http_listener, web_url};
 use crate::kms_support;
+use crate::sealed_patterns::{self, Field};
 use crate::session::{
     Answer, Session, grant_credits, heartbeat_acked, next_frame, open, register, result_frame,
 };
@@ -44,9 +48,9 @@ use crate::stream_capability::{CHAT, WATCH, streaming_billing};
 use crate::stream_invocation::{invocation_of, item, serving, windowed};
 use crate::stream_items::Stream;
 use crate::support::{
-    BILLING_PACKAGE, LONG_CALL, Test, accepted, accepted_call_id, accepted_frame, cluster_with,
-    final_of, invoice_of, issue_call, move_call, on_a_manual_clock, options,
-    with_tokens_out_of_reach_of_the_clock,
+    BILLING_PACKAGE, LONG_CALL, Test, accepted, accepted_call_id, accepted_frame,
+    broadcast_final_of, cluster_with, final_of, invoice_of, issue_call, move_call,
+    on_a_manual_clock, options, with_tokens_out_of_reach_of_the_clock,
 };
 use crate::user_support::{
     Users, cluster_of_users, header_for, pass_result, passports_registration, user_token, visit,
@@ -55,11 +59,11 @@ use crate::user_support::{
 /// `{ "keys": [ one active key of thirty-two 0x07 bytes ] }`.
 const KEYS: &str = r#"{"keys":[{"id":"pk-1","status":"active","key":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="}]}"#;
 
-const SAMPLED_TRACE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+pub(crate) const SAMPLED_TRACE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 type Invoke = RawStream<InvokeClientFrame, InvokeServerFrame>;
 
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty()
         && haystack
             .windows(needle.len())
@@ -74,7 +78,7 @@ fn key_file(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(path)
 }
 
-fn crypto_section(keys: &std::path::Path) -> String {
+pub(crate) fn crypto_section(keys: &std::path::Path) -> String {
     format!(
         "crypto:\n  payload_encryption:\n    provider: static\n    static:\n      keys_file: {}\n",
         keys.display()
@@ -399,7 +403,7 @@ async fn a_result_a_declared_error_and_the_answers_a_duplicate_is_served_are_nev
     Ok(())
 }
 
-fn encrypted_window(options: &mut ostrel_proto::ostrel::OpOptions) {
+pub(crate) fn encrypted_window(options: &mut ostrel_proto::ostrel::OpOptions) {
     windowed(options);
     options.encrypt_payloads = Some(true);
 }
@@ -1307,5 +1311,558 @@ async fn a_master_key_is_rotated_by_two_rolling_restarts_with_calls_open_through
         assert_eq!(done.outcome.ok_or("no outcome")?.code(), OutcomeCode::Ok);
     }
     std::fs::remove_file(&keys)?;
+    Ok(())
+}
+
+const VOUCH_REQUEST: u8 = 1;
+const VOUCH_RESULT: u8 = 2;
+const VOUCH_NOTE: u8 = 3;
+const VOUCH_SUBJECT: u8 = 4;
+const BOOK_REQUEST: u8 = 5;
+const BOOK_ERROR: u8 = 6;
+const BOOK_NOTE: u8 = 7;
+const BOOK_SUBJECT: u8 = 8;
+const WATCH_REQUEST: u8 = 9;
+const WATCH_ITEMS: [u8; 2] = [10, 11];
+const WATCH_RESULT: u8 = 12;
+const WATCH_NOTE: u8 = 13;
+const CHAT_REQUEST: u8 = 14;
+const CHAT_UP: u8 = 15;
+const CHAT_DOWN: [u8; 2] = [16, 17];
+const CHAT_RESULT: u8 = 18;
+const CHAT_NOTE: u8 = 19;
+const CHAT_SUBJECT: u8 = 20;
+const NOTICE_REQUEST: u8 = 21;
+const NOTICE_RESULT: u8 = 22;
+const NOTICE_NOTE: u8 = 23;
+const NOTICE_SUBJECT: u8 = 24;
+
+fn marked(number: u8) -> String {
+    sealed_patterns::marker(number)
+}
+
+fn invoice_item(number: &str) -> Vec<u8> {
+    ostrel_testkit::billing_contract::pb::Invoice {
+        number: number.to_owned(),
+    }
+    .encode_to_vec()
+}
+
+fn item_frame(
+    attempt: &ostrel_proto::ostrel::gateway::v1::AttemptRef,
+    seq: u64,
+    number: &str,
+) -> SessionClientFrame {
+    SessionClientFrame {
+        frame: Some(session_client_frame::Frame::Item(SessionItem {
+            r#ref: Some(attempt.clone()),
+            seq,
+            payload: invoice_item(number),
+        })),
+    }
+}
+
+/// The next item the caller of a streaming call is sent, past the keepalives.
+async fn an_item_for_the_caller(
+    call: &mut Invoke,
+) -> Result<(u64, Vec<u8>), Box<dyn std::error::Error>> {
+    loop {
+        match call.next(GRACE).await?.and_then(|frame| frame.frame) {
+            Some(InvokeFrame::Keepalive(_)) => {}
+            Some(InvokeFrame::Item(item)) => return Ok((item.seq, item.payload)),
+            other => return Err(format!("the caller was sent {other:?}, not an item").into()),
+        }
+    }
+}
+
+/// What every call was handed and told, and what Redis held while all of them were in flight and once all were done.
+struct EveryPattern {
+    held: Vec<u8>,
+    ids: Vec<String>,
+    vouch_invocation: ostrel_proto::ostrel::gateway::v1::Invocation,
+    vouch_done: ostrel_proto::ostrel::gateway::v1::Final,
+    book_invocation: ostrel_proto::ostrel::gateway::v1::Invocation,
+    book_done: ostrel_proto::ostrel::gateway::v1::Final,
+    watch_invocation: ostrel_proto::ostrel::gateway::v1::Invocation,
+    chat_invocation: ostrel_proto::ostrel::gateway::v1::Invocation,
+    chat_up: (u64, Vec<u8>),
+    chat_down: [(u64, Vec<u8>); 2],
+    chat_done: ostrel_proto::ostrel::gateway::v1::Final,
+    notice_invocation: ostrel_proto::ostrel::gateway::v1::Invocation,
+    notice_done: ostrel_proto::ostrel::gateway::v1::Final,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario told in the order it happens: its calls share the cluster, the Sessions and the held streams"
+)]
+async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_request_result_declared_error_stream_item_metadata_forwarded_token()
+-> Test {
+    let keys = key_file("every-pattern")?;
+    let idp = Issuer::start().await?;
+    let (cluster, contract) = sealed_patterns::cluster_of_every_pattern(&keys, &idp).await?;
+    std::fs::remove_file(&keys)?;
+    let vouch_token = user_token(&idp, &marked(VOUCH_SUBJECT))?;
+    let book_token = user_token(&idp, &marked(BOOK_SUBJECT))?;
+    let chat_token = user_token(&idp, &marked(CHAT_SUBJECT))?;
+    let notice_token = user_token(&idp, &marked(NOTICE_SUBJECT))?;
+
+    let streaming = cluster.raw_client(0).await?;
+    let mut watch_session = serving(&streaming, &contract, WATCH).await?;
+    cluster.until_credits_advertised(WATCH, 1).await?;
+    let url = web_url(&cluster)?;
+    let client = client_token(&cluster).await?;
+    let reading = Request::post(&format!("{url}/v1/ops/{WATCH}"))
+        .bearer(&client)
+        .header("accept", "text/event-stream")
+        .header(sealed_patterns::METADATA_KEY, &marked(WATCH_NOTE))
+        .body(
+            JSON,
+            format!(r#"{{"orderId":"{}"}}"#, marked(WATCH_REQUEST)).into_bytes(),
+        )
+        .send_whatever_the_body_comes_to();
+
+    let driving = async {
+        let caller = cluster.raw_client(0).await?;
+
+        let mut passports = open(&cluster.raw_client(1).await?).await?;
+        let Answer::Registered(passports_registered) =
+            register(&mut passports, passports_registration("pass", "pass", 1)).await?
+        else {
+            return Err("the registration of Passports was refused".into());
+        };
+        let mut vouch = caller.invoke();
+        vouch
+            .send(header_frame(sealed_patterns::sealed(
+                header_for(Passports::VOUCH, &marked(VOUCH_REQUEST), &vouch_token),
+                &marked(VOUCH_NOTE),
+            )?))
+            .await?;
+        let vouch_id = accepted_call_id(&mut vouch).await?;
+
+        let mut forms = HoldingResponder::serving_on(&cluster, 2, &[Bookings::HOLD], 1).await?;
+        cluster.until_credits_advertised(Bookings::HOLD, 1).await?;
+        let mut book = caller.invoke();
+        book.send(header_frame(sealed_patterns::sealed(
+            CallHeader {
+                on_behalf_of: book_token.clone(),
+                ..call_header(
+                    Bookings::HOLD,
+                    booking(&marked(BOOK_REQUEST)).encode_to_vec(),
+                )
+            },
+            &marked(BOOK_NOTE),
+        )?))
+        .await?;
+        let book_id = accepted_call_id(&mut book).await?;
+        let book_invocation = forms.invocation().await?;
+
+        let watch_invocation = invocation_of(&mut watch_session).await?;
+        let watch_attempt = watch_invocation.r#ref.clone().ok_or("no attempt")?;
+        let watch_id = watch_attempt.call_id.clone();
+        cluster
+            .until_exactly_instances_live(0, &instance_label(CALL_WATCH_LABEL, &watch_id), 1)
+            .await?;
+        cluster
+            .until_exactly_instances_asleep(0, &instance_label(HTTP_POLL_LABEL, &watch_id), 2)
+            .await?;
+
+        let mut chat_session = serving(&streaming, &contract, CHAT).await?;
+        cluster.until_credits_advertised(CHAT, 1).await?;
+        let mut chat = caller.invoke_listing(crate::stream_capability::CALLER_WITH_STREAMS);
+        let mut chat_header = sealed_patterns::sealed(
+            CallHeader {
+                on_behalf_of: chat_token.clone(),
+                ..call_header(CHAT, item(&marked(CHAT_REQUEST)))
+            },
+            &marked(CHAT_NOTE),
+        )?;
+        chat_header.initial_credits = 4;
+        chat_header.initial_credit_bytes = 1024;
+        chat.send(crate::stream_invocation::header_frame(chat_header))
+            .await?;
+        let chat_id = accepted_call_id(&mut chat).await?;
+        let chat_invocation = invocation_of(&mut chat_session).await?;
+        let chat_attempt = chat_invocation.r#ref.clone().ok_or("no attempt")?;
+        cluster
+            .until_exactly_instances_live(0, &instance_label(CALL_WATCH_LABEL, &chat_id), 1)
+            .await?;
+        cluster
+            .until_exactly_instances_live(
+                0,
+                &instance_label(CALL_WATCH_LABEL, &format!("{chat_id}/responder")),
+                1,
+            )
+            .await?;
+        for reader in [chat_id.to_string(), format!("{chat_id}/responder")] {
+            cluster
+                .until_exactly_instances_asleep(0, &instance_label(STREAM_POLL_LABEL, &reader), 1)
+                .await?;
+        }
+
+        let mut notices = open(&cluster.raw_client(2).await?).await?;
+        let Answer::Registered(notices_registered) = register(
+            &mut notices,
+            Register {
+                reg_ref: "notices".to_owned(),
+                group: "east".to_owned(),
+                ops: vec![Notices::ANNOUNCE.to_owned()],
+                capacity: 1,
+                descriptor_set: broadcast_contract::DESCRIPTOR_SET.to_vec(),
+                descriptor_hash: broadcast_contract::CONTENT_HASH.to_owned(),
+                ..Register::default()
+            },
+        )
+        .await?
+        else {
+            return Err("the registration of Notices was refused".into());
+        };
+        grant_credits(&mut notices, &notices_registered.reg_id, 1).await?;
+        cluster
+            .until_credits_advertised(Notices::ANNOUNCE, 1)
+            .await?;
+        let mut notice = caller.invoke();
+        notice
+            .send(header_frame(sealed_patterns::sealed(
+                CallHeader {
+                    on_behalf_of: notice_token.clone(),
+                    type_name: "acme.broadcast.v1.Notice".to_owned(),
+                    ..call_header(
+                        Notices::ANNOUNCE,
+                        broadcast_contract::pb::Notice {
+                            notice_id: marked(NOTICE_REQUEST),
+                        }
+                        .encode_to_vec(),
+                    )
+                },
+                &marked(NOTICE_NOTE),
+            )?))
+            .await?;
+        let notice_id = accepted_call_id(&mut notice).await?;
+        let notice_invocation = invocation_of(&mut notices).await?;
+
+        let launch = cluster.node(0).launch_token().to_owned();
+        let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+        interventions.drop_notifications(&launch, "StreamActivity")?;
+        let mut dropped = 0;
+        for (index, number) in WATCH_ITEMS.into_iter().enumerate() {
+            let seq = u64::try_from(index)? + 1;
+            watch_session
+                .send(item_frame(&watch_attempt, seq, &marked(number)))
+                .await?;
+            dropped += 1;
+            until_dropped(&interventions, &launch, dropped).await?;
+        }
+        chat.send(InvokeClientFrame {
+            frame: Some(invoke_client_frame::Frame::Item(Item {
+                seq: 2,
+                payload: item(&marked(CHAT_UP)),
+            })),
+        })
+        .await?;
+        dropped += 1;
+        until_dropped(&interventions, &launch, dropped).await?;
+        for (index, number) in CHAT_DOWN.into_iter().enumerate() {
+            let seq = u64::try_from(index)? + 1;
+            chat_session
+                .send(SessionClientFrame {
+                    frame: Some(session_client_frame::Frame::Item(SessionItem {
+                        r#ref: Some(chat_attempt.clone()),
+                        seq,
+                        payload: item(&marked(number)),
+                    })),
+                })
+                .await?;
+            dropped += 1;
+            until_dropped(&interventions, &launch, dropped).await?;
+        }
+        let held = cluster.redis.keyspace_dump().await?;
+
+        grant_credits(&mut passports, &passports_registered.reg_id, 1).await?;
+        let vouch_invocation = invocation_of(&mut passports).await?;
+        passports
+            .send(pass_result(
+                vouch_invocation.r#ref.as_ref().ok_or("no attempt")?,
+                &marked(VOUCH_RESULT),
+            ))
+            .await?;
+        forms
+            .refuse_saying(
+                book_invocation.r#ref.as_ref().ok_or("no attempt")?,
+                &marked(BOOK_ERROR),
+                "plain-message",
+            )
+            .await?;
+        cluster
+            .advance_clock(crate::stream_items::STREAM_POLL)
+            .await?;
+        let session_server_frame::Frame::Item(up) = next_frame(&mut chat_session).await? else {
+            return Err("the Responder was sent no item".into());
+        };
+        let chat_up = (up.seq, up.payload);
+        let chat_down = [
+            an_item_for_the_caller(&mut chat).await?,
+            an_item_for_the_caller(&mut chat).await?,
+        ];
+        chat_session
+            .send(result_frame(&chat_attempt, &marked(CHAT_RESULT)))
+            .await?;
+        watch_session
+            .send(result_frame(&watch_attempt, &marked(WATCH_RESULT)))
+            .await?;
+        notices
+            .send(crate::session::frame(session_client_frame::Frame::Result(
+                WireResult {
+                    r#ref: notice_invocation.r#ref.clone(),
+                    result: Some(wire_result::Result::Payload(
+                        broadcast_contract::pb::Receipt {
+                            number: marked(NOTICE_RESULT),
+                        }
+                        .encode_to_vec(),
+                    )),
+                },
+            )))
+            .await?;
+
+        let vouch_done = final_of(&mut vouch).await?;
+        let book_done = final_of(&mut book).await?;
+        let chat_done = final_of(&mut chat).await?;
+        let notice_done = broadcast_final_of(&mut notice).await?;
+        Ok::<_, Box<dyn std::error::Error>>(EveryPattern {
+            held,
+            ids: vec![
+                vouch_id.to_string(),
+                book_id.to_string(),
+                chat_id.to_string(),
+                notice_id.to_string(),
+                watch_id,
+            ],
+            vouch_invocation,
+            vouch_done,
+            book_invocation,
+            book_done,
+            watch_invocation,
+            chat_invocation,
+            chat_up,
+            chat_down,
+            chat_done,
+            notice_invocation,
+            notice_done,
+        })
+    };
+    let (answer, observed) = bounded(
+        "the call of every pattern",
+        GRACE * 12,
+        Box::pin(async { tokio::try_join!(reading, driving) }),
+    )
+    .await??;
+    let body = String::from_utf8(answer.body.clone())?;
+    let kept = cluster.redis.keyspace_dump().await?;
+
+    for id in &observed.ids {
+        assert!(
+            contains(&observed.held, id.as_bytes()),
+            "the scan reads the record of the call {id}"
+        );
+    }
+    let fields = [
+        Field::new("the request of the unary call", &marked(VOUCH_REQUEST)),
+        Field::new("the result of the unary call", &marked(VOUCH_RESULT)),
+        Field::new("the metadata of the unary call", &marked(VOUCH_NOTE)),
+        Field::attribute(
+            "the user attribute of the unary call",
+            plain_subject_attribute(&marked(VOUCH_SUBJECT))?,
+        ),
+        Field::token("the forwarded token of the unary call", &vouch_token),
+        Field::new(
+            "the request of the declared-error call",
+            &marked(BOOK_REQUEST),
+        ),
+        Field::new("the declared error", &marked(BOOK_ERROR)),
+        Field::new(
+            "the metadata of the declared-error call",
+            &marked(BOOK_NOTE),
+        ),
+        Field::attribute(
+            "the user attribute of the declared-error call",
+            plain_subject_attribute(&marked(BOOK_SUBJECT))?,
+        ),
+        Field::token(
+            "the forwarded token of the declared-error call",
+            &book_token,
+        ),
+        Field::new("the request of the request stream", &marked(WATCH_REQUEST)),
+        Field::new(
+            "the first item of the request stream",
+            &marked(WATCH_ITEMS[0]),
+        ),
+        Field::new(
+            "the second item of the request stream",
+            &marked(WATCH_ITEMS[1]),
+        ),
+        Field::new("the result of the request stream", &marked(WATCH_RESULT)),
+        Field::new("the metadata of the request stream", &marked(WATCH_NOTE)),
+        Field::new("the request of the channel", &marked(CHAT_REQUEST)),
+        Field::new("the item of the channel to the Responder", &marked(CHAT_UP)),
+        Field::new(
+            "the first item of the channel to the caller",
+            &marked(CHAT_DOWN[0]),
+        ),
+        Field::new(
+            "the second item of the channel to the caller",
+            &marked(CHAT_DOWN[1]),
+        ),
+        Field::new("the result of the channel", &marked(CHAT_RESULT)),
+        Field::new("the metadata of the channel", &marked(CHAT_NOTE)),
+        Field::attribute(
+            "the user attribute of the channel",
+            plain_subject_attribute(&marked(CHAT_SUBJECT))?,
+        ),
+        Field::token("the forwarded token of the channel", &chat_token),
+        Field::new("the request of the Broadcast", &marked(NOTICE_REQUEST)),
+        Field::new("the result of the Broadcast", &marked(NOTICE_RESULT)),
+        Field::new("the metadata of the Broadcast", &marked(NOTICE_NOTE)),
+        Field::attribute(
+            "the user attribute of the Broadcast",
+            plain_subject_attribute(&marked(NOTICE_SUBJECT))?,
+        ),
+        Field::token("the forwarded token of the Broadcast", &notice_token),
+    ];
+    let mut readable = Vec::new();
+    for (when, dump) in [
+        ("while every call is in flight", &observed.held),
+        ("once every call is done", &kept),
+    ] {
+        for field in &fields {
+            readable.extend(
+                sealed_patterns::readable_of(dump, field)
+                    .into_iter()
+                    .map(|seen| format!("{when}: {seen}")),
+            );
+        }
+    }
+    assert_eq!(readable, Vec::<String>::new());
+
+    assert_eq!(
+        observed.vouch_invocation.payload,
+        Some(visit(&marked(VOUCH_REQUEST)))
+    );
+    assert_eq!(observed.vouch_invocation.forwarded_token, vouch_token);
+    assert_eq!(
+        observed.vouch_invocation.metadata,
+        [(sealed_patterns::METADATA_KEY.to_owned(), marked(VOUCH_NOTE))].into()
+    );
+    assert_eq!(
+        observed
+            .vouch_done
+            .outcome
+            .as_ref()
+            .ok_or("no outcome")?
+            .code(),
+        OutcomeCode::Ok
+    );
+    assert_eq!(
+        observed.vouch_done.payload,
+        crate::user_support::pass(&marked(VOUCH_RESULT))
+    );
+
+    assert_eq!(
+        observed.book_invocation.payload,
+        Some(booking(&marked(BOOK_REQUEST)).encode_to_vec())
+    );
+    assert_eq!(
+        observed.book_invocation.metadata,
+        [(sealed_patterns::METADATA_KEY.to_owned(), marked(BOOK_NOTE))].into()
+    );
+    let refused = observed.book_done.outcome.as_ref().ok_or("no outcome")?;
+    assert_eq!(refused.code(), OutcomeCode::AppError);
+    assert_eq!(
+        refused.app_error,
+        Some(AppError {
+            r#type: "acme.forms.v1.Refused".to_owned(),
+            payload: pb::Refused {
+                reason: marked(BOOK_ERROR),
+            }
+            .encode_to_vec(),
+            retryable: false,
+            message: "plain-message".to_owned(),
+        })
+    );
+
+    assert_eq!(
+        observed.watch_invocation.payload,
+        Some(item(&marked(WATCH_REQUEST)))
+    );
+    assert_eq!(
+        observed.watch_invocation.metadata,
+        [(sealed_patterns::METADATA_KEY.to_owned(), marked(WATCH_NOTE))].into()
+    );
+    assert_eq!(answer.status, 200, "{body}");
+    for (index, number) in WATCH_ITEMS.into_iter().enumerate() {
+        let event = format!(
+            "id: {}\nevent: item\ndata: {{\"number\":\"{}\"}}\n\n",
+            index + 1,
+            marked(number)
+        );
+        assert!(body.contains(&event), "{event:?} is not in {body}");
+    }
+    assert!(
+        body.contains("event: final\ndata: {\"outcome\":{\"attempts\":1,")
+            && body.contains("\"code\":\"OK\",\"detailCode\":\"\",\"executed\":\"YES\""),
+        "the request stream does not end OK in {body}"
+    );
+
+    assert_eq!(
+        observed.chat_invocation.payload,
+        Some(item(&marked(CHAT_REQUEST)))
+    );
+    assert_eq!(observed.chat_invocation.forwarded_token, "");
+    assert_eq!(
+        observed.chat_invocation.metadata,
+        [(sealed_patterns::METADATA_KEY.to_owned(), marked(CHAT_NOTE))].into()
+    );
+    assert_eq!(observed.chat_up, (2, item(&marked(CHAT_UP))));
+    assert_eq!(
+        observed.chat_down,
+        [
+            (1, item(&marked(CHAT_DOWN[0]))),
+            (2, item(&marked(CHAT_DOWN[1])))
+        ]
+    );
+    assert_eq!(
+        observed.chat_done.payload,
+        invoice_item(&marked(CHAT_RESULT))
+    );
+
+    assert_eq!(
+        observed.notice_invocation.payload,
+        Some(
+            broadcast_contract::pb::Notice {
+                notice_id: marked(NOTICE_REQUEST)
+            }
+            .encode_to_vec()
+        )
+    );
+    assert_eq!(
+        observed.notice_invocation.metadata,
+        [(
+            sealed_patterns::METADATA_KEY.to_owned(),
+            marked(NOTICE_NOTE)
+        )]
+        .into()
+    );
+    let [branch] = observed.notice_done.branches.as_slice() else {
+        return Err(format!(
+            "the Broadcast ended with {:?}",
+            observed.notice_done.branches
+        )
+        .into());
+    };
+    assert_eq!(
+        broadcast_contract::pb::Receipt::decode(branch.payload.as_slice())?.number,
+        marked(NOTICE_RESULT),
+        "the Broadcast delivers the result of its branch intact"
+    );
     Ok(())
 }

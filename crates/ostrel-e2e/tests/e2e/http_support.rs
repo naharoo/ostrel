@@ -111,7 +111,7 @@ pub(crate) fn http_listener(web: &Web<'_>) -> String {
 }
 
 /// A listener of the `private` label, which only an op of that label needs a listener for.
-const PRIVATE_LISTENER: &str =
+pub(crate) const PRIVATE_LISTENER: &str =
     "  - name: private\n    kind: grpc\n    bind: 127.0.0.1:0\n    expose: [private]";
 
 /// A cluster of one node with the forms contract pushed, whose listeners are `internal` (gRPC, client token
