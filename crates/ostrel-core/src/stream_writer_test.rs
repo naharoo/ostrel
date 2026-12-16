@@ -616,7 +616,8 @@ mod sealed_items {
     }
 
     #[tokio::test]
-    async fn another_plaintext_at_a_taken_seq_of_a_sealed_channel_is_out_of_order() {
+    async fn another_plaintext_of_the_same_length_at_a_taken_seq_of_a_sealed_channel_is_out_of_order()
+     {
         let (backend, call_id) = channel_call((4, 100)).await;
         let sealing = PlainSealing::sealing_by(seal_rig().seal).await;
         let writer = ChannelWriter::new(sealed_place(call_id), StreamDirection::Up);
@@ -624,7 +625,7 @@ mod sealed_items {
             .await
             .expect("item 1 is taken");
 
-        let written = send_sealed(&writer, &backend, &sealing, 1, "another marker").await;
+        let written = send_sealed(&writer, &backend, &sealing, 1, "THE ITEM MARKER").await;
 
         assert!(
             matches!(written, Err(WriteRefused::OutOfOrder)),
@@ -653,6 +654,24 @@ mod sealed_items {
         );
         let resent_second = send_sealed(&writer, &backend, &sealing, 2, PLAINTEXT).await;
         assert!(resent_second.is_ok(), "{resent_second:?}");
+    }
+
+    #[tokio::test]
+    async fn two_items_of_one_plaintext_are_sealed_apart_for_their_seqs() {
+        let (backend, call_id) = channel_call((4, 100)).await;
+        let sealing = PlainSealing::sealing_by(seal_rig().seal).await;
+        let writer = ChannelWriter::new(sealed_place(call_id), StreamDirection::Up);
+
+        send_sealed(&writer, &backend, &sealing, 1, PLAINTEXT)
+            .await
+            .expect("item 1 is taken");
+        send_sealed(&writer, &backend, &sealing, 2, PLAINTEXT)
+            .await
+            .expect("item 2 is taken");
+
+        let payloads = appended_payloads(&backend);
+        assert_eq!(payloads.len(), 2);
+        assert_ne!(payloads[0], payloads[1]);
     }
 
     #[tokio::test]

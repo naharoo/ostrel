@@ -1,7 +1,7 @@
 //! What a node writes into a stream channel for the client that sends on it: its items, its end marker, and the
 //! grant of the channel the client receives on.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use ostrel_backend::types::{AppendResult, StreamDirection, StreamItem, StreamRef};
@@ -40,7 +40,8 @@ pub struct ChannelWriter {
     last_item: Arc<Mutex<Option<SealedItem>>>,
 }
 
-/// An item as it was last sealed: what a resend of the same seq and plaintext is appended as.
+/// The item of the highest seq the writer sealed: what a resend of the same seq and plaintext is appended as. An
+/// item below it can only be refused, and leaves it be.
 #[derive(Debug)]
 struct SealedItem {
     seq: u64,
@@ -84,7 +85,8 @@ impl ChannelWriter {
     }
 
     /// Appends the item the client numbered `seq`, sealed as the op says and charged the bytes of `payload` as the
-    /// client sent it.
+    /// client sent it. An item sent again with the same seq and the same payload is appended as the bytes it was
+    /// first sealed as: sealing draws a fresh nonce, and the Backend only knows a duplicate by its bytes.
     pub async fn item(
         &self,
         backend: &dyn Backend,
@@ -93,9 +95,7 @@ impl ChannelWriter {
         payload: Bytes,
     ) -> Result<(), WriteRefused> {
         let charged = u64::try_from(payload.len()).unwrap_or(u64::MAX);
-        let payload = sealer
-            .seal_item(&self.place, self.stream.direction, seq, payload)
-            .await?;
+        let payload = self.sealed(sealer, seq, payload).await?;
         self.append(
             backend,
             StreamItem::Item {
@@ -105,6 +105,51 @@ impl ChannelWriter {
             },
         )
         .await
+    }
+
+    async fn sealed(
+        &self,
+        sealer: &StreamSealer<'_>,
+        seq: u64,
+        plaintext: Bytes,
+    ) -> Result<Bytes, SealFailure> {
+        if !self.place.encrypt_payloads {
+            return sealer
+                .seal_item(&self.place, self.stream.direction, seq, plaintext)
+                .await;
+        }
+        if let Some(envelope) = self.remembered(seq, &plaintext) {
+            return Ok(envelope);
+        }
+        let envelope = sealer
+            .seal_item(
+                &self.place,
+                self.stream.direction,
+                seq,
+                plaintext.clone(),
+            )
+            .await?;
+        let mut last = self
+            .last_item
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if last.as_ref().is_none_or(|sealed| sealed.seq <= seq) {
+            *last = Some(SealedItem {
+                seq,
+                plaintext,
+                envelope: envelope.clone(),
+            });
+        }
+        Ok(envelope)
+    }
+
+    fn remembered(&self, seq: u64, plaintext: &Bytes) -> Option<Bytes> {
+        self.last_item
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|sealed| sealed.seq == seq && sealed.plaintext == *plaintext)
+            .map(|sealed| sealed.envelope.clone())
     }
 
     /// Appends the end marker the client numbered `seq`, which needs no credit.

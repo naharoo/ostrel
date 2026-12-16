@@ -4254,22 +4254,28 @@ async fn the_items_of_one_attempt_are_written_through_one_writer_so_a_resend_fin
     session.send(stream_item(other, 1, "elsewhere")).await;
     node.until_writes(3).await;
 
-    let channels: Vec<ChannelWriter> = node
-        .asked()
-        .written
-        .iter()
-        .filter_map(|write| match write {
-            ChannelWrite::Item { channel, .. } => Some(channel.clone()),
-            ChannelWrite::End { .. } | ChannelWrite::Grant { .. } => None,
-        })
-        .collect();
-    assert_eq!(channels.len(), 3);
+    let written = node.asked().written.clone();
+    let channels_of = |wanted: &str| -> Vec<ChannelWriter> {
+        written
+            .iter()
+            .filter_map(|write| match write {
+                ChannelWrite::Item {
+                    channel, payload, ..
+                } if payload == wanted.as_bytes() => Some(channel.clone()),
+                ChannelWrite::Item { .. } | ChannelWrite::End { .. } | ChannelWrite::Grant { .. } => {
+                    None
+                }
+            })
+            .collect()
+    };
+    let (of_the_attempt, of_the_other) = (channels_of("first"), channels_of("elsewhere"));
+    assert_eq!((of_the_attempt.len(), of_the_other.len()), (2, 1));
     assert!(
-        channels[0].shares_item_memory(&channels[1]),
+        of_the_attempt[0].shares_item_memory(&of_the_attempt[1]),
         "the two writes of one attempt go through one writer"
     );
     assert!(
-        !channels[0].shares_item_memory(&channels[2]),
+        !of_the_attempt[0].shares_item_memory(&of_the_other[0]),
         "another attempt has a writer of its own"
     );
 }

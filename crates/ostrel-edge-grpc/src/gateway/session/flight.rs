@@ -92,7 +92,7 @@ enum Parked {
     StreamItem {
         attempt: AttemptRef,
         op: OpId,
-        place: ChannelPlace,
+        channel: ChannelWriter,
         seq: u64,
         payload: Vec<u8>,
     },
@@ -129,6 +129,8 @@ struct StreamOfAttempt {
     op: OpId,
     /// What the items of both channels are sealed and opened under.
     place: ChannelPlace,
+    /// Writes the items the Responder sends; it stays, so that an item sent again is appended as it was sealed.
+    items_down: ChannelWriter,
     /// Judges the items the Responder sends; none where the node was not told how to.
     judge: Option<ItemJudge>,
     /// The call was ended for what an item did: the frames the Responder still sends for it are dropped.
@@ -403,6 +405,7 @@ impl Flight {
                 reads_up,
                 up,
                 op,
+                items_down: ChannelWriter::down(place.clone()),
                 place,
                 judge,
                 violated: false,
@@ -440,11 +443,11 @@ impl Flight {
             return Ok(Some(judge.outcome(&violation)));
         }
         let op = stream.op.clone();
-        let place = stream.place.clone();
+        let channel = stream.items_down.clone();
         self.parked.push_back(Parked::StreamItem {
             attempt,
             op,
-            place,
+            channel,
             seq,
             payload,
         });
@@ -740,17 +743,17 @@ impl Flight {
                 Parked::StreamItem {
                     attempt,
                     op,
-                    place,
+                    channel,
                     seq,
                     payload,
                 } => {
                     if self.has_room_for_a_stream_step() && !held.contains(&attempt) {
-                        self.append_item(service, attempt.clone(), op, place, seq, payload);
+                        self.append_item(service, attempt.clone(), op, channel, seq, payload);
                     } else {
                         waiting.push_back(Parked::StreamItem {
                             attempt: attempt.clone(),
                             op,
-                            place,
+                            channel,
                             seq,
                             payload,
                         });
@@ -813,12 +816,11 @@ impl Flight {
         service: &GatewayService,
         attempt: AttemptRef,
         op: OpId,
-        place: ChannelPlace,
+        channel: ChannelWriter,
         seq: u64,
         payload: Vec<u8>,
     ) {
         let append = Arc::clone(&service.calls.append_item);
-        let channel = ChannelWriter::down(place);
         self.streaming.push(attempt.clone());
         self.steps.spawn(async move {
             let written = append(channel, seq, payload).await;
