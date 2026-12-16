@@ -129,3 +129,24 @@ fn only_a_scope_of_a_tenant_with_a_key_of_its_own_is_tenant_keyed() {
     )));
     assert!(!settings.is_tenant_keyed(&DekScope::cluster()));
 }
+
+#[test]
+fn a_credential_or_clock_error_is_asked_again_because_the_credentials_and_the_clock_heal() {
+    for code in [
+        "ExpiredTokenException",
+        "UnrecognizedClientException",
+        "InvalidSignatureException",
+        "AccessDeniedException",
+    ] {
+        assert_eq!(
+            outcome_of_code(code, Some(400)),
+            KmsOutcome::Unavailable,
+            "{code}"
+        );
+        assert_eq!(
+            outcome_of_code(code, Some(403)),
+            KmsOutcome::Unavailable,
+            "{code}"
+        );
+    }
+}
