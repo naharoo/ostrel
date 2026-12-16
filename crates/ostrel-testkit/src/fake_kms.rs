@@ -42,6 +42,7 @@ struct State {
     keys: HashMap<String, bool>,
     sealed: HashMap<Vec<u8>, Sealed>,
     throttle: u32,
+    hang_up: u32,
     requests: HashMap<(String, KmsOperation), u64>,
     made: u64,
 }
@@ -63,6 +64,17 @@ const fn refuse(kind: &'static str, message: &'static str) -> Refusal {
         status: 400,
         kind,
         message,
+    }
+}
+
+enum Failure {
+    Refused(Refusal),
+    HangUp,
+}
+
+impl From<Refusal> for Failure {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
     }
 }
 
@@ -122,6 +134,12 @@ impl FakeKms {
     /// The next `requests` requests, of either operation, are answered `ThrottlingException`.
     pub fn throttle_next(&self, requests: u32) {
         locked(&self.state).throttle = requests;
+    }
+
+    /// The next `requests` requests, of either operation, are read and their connection closed with no answer,
+    /// as a network that drops them does.
+    pub fn hang_up_next(&self, requests: u32) {
+        locked(&self.state).hang_up = requests;
     }
 
     /// The requests of `operation` the caller whose credential has access key id `caller` sent, served or
@@ -204,7 +222,8 @@ async fn serve(stream: TcpStream, state: Shared) {
     while let Some(request) = read_request(&mut reader).await {
         let (status, kind, body) = match answer(&state, &request) {
             Ok(body) => (200, None, body),
-            Err(refusal) => (
+            Err(Failure::HangUp) => return,
+            Err(Failure::Refused(refusal)) => (
                 refusal.status,
                 Some(refusal.kind),
                 json!({"__type": refusal.kind, "message": refusal.message}),
@@ -224,7 +243,7 @@ async fn serve(stream: TcpStream, state: Shared) {
     }
 }
 
-fn answer(state: &Shared, request: &Request) -> Result<Value, Refusal> {
+fn answer(state: &Shared, request: &Request) -> Result<Value, Failure> {
     let operation = KmsOperation::from_target(&request.target).ok_or_else(|| {
         refuse(
             "UnknownOperationException",
@@ -236,16 +255,20 @@ fn answer(state: &Shared, request: &Request) -> Result<Value, Refusal> {
         .requests
         .entry((request.caller.clone(), operation))
         .or_insert(0) += 1;
+    if state.hang_up > 0 {
+        state.hang_up -= 1;
+        return Err(Failure::HangUp);
+    }
     if state.throttle > 0 {
         state.throttle -= 1;
-        return Err(refuse("ThrottlingException", "the fake is throttling"));
+        return Err(refuse("ThrottlingException", "the fake is throttling").into());
     }
     let body: Value = serde_json::from_slice(&request.body)
         .map_err(|_malformed| refuse("ValidationException", "the body is not JSON"))?;
-    match operation {
-        KmsOperation::GenerateDataKey => generate_data_key(&mut state, &body),
-        KmsOperation::Decrypt => decrypt(&state, &body),
-    }
+    Ok(match operation {
+        KmsOperation::GenerateDataKey => generate_data_key(&mut state, &body)?,
+        KmsOperation::Decrypt => decrypt(&state, &body)?,
+    })
 }
 
 fn text<'a>(body: &'a Value, field: &str) -> Option<&'a str> {

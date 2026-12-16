@@ -1,5 +1,7 @@
 //! Payload envelope encryption and the key provider port with its providers.
 
+#[cfg(feature = "aws-kms")]
+mod aws_kms;
 mod dek;
 mod dek_cache;
 mod envelope;
@@ -10,6 +12,10 @@ mod provider;
 mod scope;
 mod static_provider;
 
+#[cfg(feature = "aws-kms")]
+pub use aws_kms::{
+    AwsKmsKeyProvider, AwsKmsSettings, KmsOperation, KmsOutcome, KmsRequest, KmsRequestSink,
+};
 pub use dek::{DekPlain, RandomUnavailable};
 pub use envelope::{
     Envelope, EnvelopeContext, EnvelopeError, ProviderId, Purpose, SealError, seal,
