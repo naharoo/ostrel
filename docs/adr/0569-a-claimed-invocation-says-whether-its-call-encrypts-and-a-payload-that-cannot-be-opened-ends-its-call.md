@@ -1,6 +1,6 @@
 # 0569. A claimed invocation says whether its call encrypts, and a payload that cannot be opened ends its call
 
-- Status: Accepted
+- Status: Accepted; amended by [0571](0571-a-claimed-invocation-whose-key-the-provider-could-not-give-is-opened-again-within-the-calls-time.md)
 - Date: 2026-12-16
 
 ## Context
