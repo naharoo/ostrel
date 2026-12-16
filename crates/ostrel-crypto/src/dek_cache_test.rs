@@ -137,3 +137,47 @@ fn an_expired_key_is_dropped_when_something_is_inserted() {
 
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn an_expired_key_is_dropped_when_another_id_is_read() {
+    let mut cache = cache(5);
+    let first = key(1);
+    let weak = Arc::downgrade(&first);
+    cache.insert("d_1".to_owned(), first, at(0));
+    cache.insert("d_2".to_owned(), key(2), at(5));
+
+    assert!(cache.get("d_2", at(10)).is_some());
+
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn an_eviction_pass_drops_the_keys_whose_ttl_has_passed_and_keeps_the_others() {
+    let mut cache = cache(5);
+    let old = key(1);
+    let weak = Arc::downgrade(&old);
+    cache.insert("d_1".to_owned(), old, at(0));
+    cache.insert("d_2".to_owned(), key(2), at(1));
+
+    cache.evict_expired(at(10));
+
+    assert!(weak.upgrade().is_none());
+    assert!(cache.get("d_2", at(10)).is_some(), "d_2 lives until 11");
+    cache.evict_expired(at(11));
+    assert!(cache.get("d_2", at(10)).is_none());
+}
+
+#[test]
+fn a_key_inserted_again_expires_by_its_new_insertion_and_not_by_the_old_one() {
+    let mut cache = cache(5);
+    cache.insert("d_1".to_owned(), key(1), at(0));
+    cache.insert("d_1".to_owned(), key(9), at(8));
+    cache.insert("d_2".to_owned(), key(2), at(9));
+
+    cache.evict_expired(at(10));
+
+    assert_eq!(
+        cache.get("d_1", at(10)).map(|k| *k.as_bytes()),
+        Some([9; 32])
+    );
+}

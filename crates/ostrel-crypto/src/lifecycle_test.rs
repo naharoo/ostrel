@@ -161,6 +161,8 @@ struct CountingProvider {
     refuse_new: AtomicBool,
     new_failure: Mutex<Option<ProviderError>>,
     unwrap_failure: Mutex<Option<ProviderError>>,
+    hold_new: Mutex<Option<(String, Arc<Gate>)>>,
+    hold_unwrap: Mutex<Option<(String, Arc<Gate>)>>,
     id: u8,
 }
 
@@ -176,8 +178,25 @@ impl CountingProvider {
             refuse_new: AtomicBool::new(false),
             new_failure: Mutex::new(None),
             unwrap_failure: Mutex::new(None),
+            hold_new: Mutex::new(None),
+            hold_unwrap: Mutex::new(None),
             id: ProviderId::Static.as_u8(),
         })
+    }
+
+    /// The provider does not answer `new_dek` of the scope of `op` until the gate is released.
+    fn hold_new_of(&self, op: &str) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        *self.hold_new.lock().expect("not poisoned") = Some((op.to_owned(), Arc::clone(&gate)));
+        gate
+    }
+
+    /// The provider does not answer `unwrap` of the DEK `dek_id` until the gate is released.
+    fn hold_unwrap_of(&self, dek_id: &str) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        *self.hold_unwrap.lock().expect("not poisoned") =
+            Some((dek_id.to_owned(), Arc::clone(&gate)));
+        gate
     }
 }
 
@@ -192,6 +211,13 @@ impl KeyProvider for CountingProvider {
             return Err(ProviderError::WrapFailed);
         }
         self.new_deks.fetch_add(1, Ordering::SeqCst);
+        let held = self.hold_new.lock().expect("not poisoned").clone();
+        if let Some((op, gate)) = held
+            && op == scope.op()
+        {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         if let Some(failure) = self.new_failure.lock().expect("not poisoned").clone() {
             return Err(failure);
         }
@@ -200,6 +226,13 @@ impl KeyProvider for CountingProvider {
 
     async fn unwrap(&self, w: &WrappedDek) -> Result<DekPlain, ProviderError> {
         self.unwraps.fetch_add(1, Ordering::SeqCst);
+        let held = self.hold_unwrap.lock().expect("not poisoned").clone();
+        if let Some((dek_id, gate)) = held
+            && dek_id == w.dek_id
+        {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         if let Some(failure) = self.unwrap_failure.lock().expect("not poisoned").clone() {
             return Err(failure);
         }
@@ -642,6 +675,92 @@ async fn another_node_reads_the_dek_from_the_store_unwraps_it_once_and_then_cach
 async fn polled_once<F: Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output> {
     std::future::poll_fn(|cx| std::task::Poll::Ready(std::pin::Pin::new(&mut *future).poll(cx)))
         .await
+}
+
+/// Polls `future` once and returns what it answered: it must not wait for anything another task holds.
+async fn ready_now<F: Future + Unpin>(future: &mut F) -> F::Output {
+    match polled_once(future).await {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("the future waits for something it should not wait for"),
+    }
+}
+
+impl DekManager {
+    fn scopes_held(&self) -> usize {
+        self.scopes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+}
+
+#[tokio::test]
+async fn a_scope_whose_provider_hangs_holds_back_no_other_scope_from_sealing() {
+    let h = standard();
+    let hit = sealing_id(&h.node, &scope("a/hit")).await;
+    let hanging = h.provider.hold_new_of("a/hangs");
+    let creating_scope = scope("a/hangs");
+    let mut creating = Box::pin(h.node.manager.sealing_key(&creating_scope));
+    assert!(polled_once(&mut creating).await.is_pending());
+    hanging.entered.notified().await;
+
+    let again_scope = scope("a/hit");
+
+    let mut again = Box::pin(h.node.manager.sealing_key(&again_scope));
+    let fresh_scope = scope("a/fresh");
+    let mut fresh = Box::pin(h.node.manager.sealing_key(&fresh_scope));
+    let again = ready_now(&mut again).await.expect("a hit");
+    let fresh = ready_now(&mut fresh).await.expect("a DEK of its own");
+
+    assert_eq!(again.dek_id, hit, "a cache hit of another scope");
+    assert_ne!(fresh.dek_id, hit, "a miss of another scope");
+    hanging.release.notify_one();
+    creating.await.expect("the hanging scope gets its DEK");
+}
+
+#[tokio::test]
+async fn a_dek_whose_unwrap_hangs_holds_back_the_opening_of_no_other_dek_and_no_sealing() {
+    let h = standard();
+    let slow = sealing_id(&h.node, &scope("a/slow")).await;
+    let quick = sealing_id(&h.node, &scope("a/quick")).await;
+    let other = h.other_node(policy_of(1_000, 100, &default_caps()));
+    let hanging = h.provider.hold_unwrap_of(&slow);
+    let mut opening_slow = Box::pin(other.manager.opening_key(&slow));
+    assert!(polled_once(&mut opening_slow).await.is_pending());
+    hanging.entered.notified().await;
+
+    let mut opening_quick = Box::pin(other.manager.opening_key(&quick));
+    let sealing_scope = scope("a/own");
+    let mut sealing = Box::pin(other.manager.sealing_key(&sealing_scope));
+    let opened = ready_now(&mut opening_quick).await.expect("opens");
+    ready_now(&mut sealing).await.expect("a DEK");
+
+    assert_eq!(
+        opened.as_bytes(),
+        h.node.manager.opening_key(&quick).await.expect("cached").as_bytes()
+    );
+    hanging.release.notify_one();
+    opening_slow.await.expect("the slow DEK opens");
+}
+
+#[tokio::test]
+async fn a_scope_that_is_sealed_with_while_its_dek_is_created_waits_for_that_dek_alone() {
+    let h = standard();
+    let hanging = h.provider.hold_new_of("a/hangs");
+    let first_scope = scope("a/hangs");
+    let mut first = Box::pin(h.node.manager.sealing_key(&first_scope));
+    assert!(polled_once(&mut first).await.is_pending());
+    hanging.entered.notified().await;
+    let second_scope = scope("a/hangs");
+    let mut second = Box::pin(h.node.manager.sealing_key(&second_scope));
+
+    assert!(polled_once(&mut second).await.is_pending());
+    hanging.release.notify_one();
+    let first = first.await.expect("a DEK");
+    let second = second.await.expect("the same DEK");
+
+    assert_eq!(first.dek_id, second.dek_id);
+    assert_eq!(h.provider.new_deks.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -1089,4 +1208,168 @@ async fn a_cached_dek_opens_until_the_cache_ttl_and_the_provider_decides_again_a
         matches!(&shredded, Err(DekError::Provider(failure)) if *failure == refusal()),
         "{shredded:?}"
     );
+}
+
+#[tokio::test]
+async fn a_scope_is_held_until_its_dek_reaches_the_age_and_dropped_at_the_next_pass_after() {
+    let h = standard();
+    for op in ["a/1", "a/2", "a/3"] {
+        sealing_id(&h.node, &scope(op)).await;
+    }
+
+    h.advance(MAX_AGE.saturating_sub(MILLI));
+    sealing_id(&h.node, &scope("a/4")).await;
+    assert_eq!(h.node.manager.scopes_held(), 4, "none is aged yet");
+    h.advance(MILLI);
+    sealing_id(&h.node, &scope("a/5")).await;
+
+    assert_eq!(
+        h.node.manager.scopes_held(),
+        2,
+        "the three aged scopes are gone, the one just under the age and the new one stay"
+    );
+}
+
+#[tokio::test]
+async fn a_scope_whose_dek_served_its_last_use_is_dropped_at_the_next_pass() {
+    let h = Harness::new(policy_of(1, 100, &default_caps()));
+    sealing_id(&h.node, &scope("a/1")).await;
+    assert_eq!(h.node.manager.scopes_held(), 1);
+
+    sealing_id(&h.node, &scope("a/2")).await;
+
+    assert_eq!(h.node.manager.scopes_held(), 1);
+}
+
+#[tokio::test]
+async fn a_scope_the_provider_could_not_make_a_dek_for_leaves_nothing_held() {
+    let h = standard();
+    h.provider.refuse_new.store(true, Ordering::SeqCst);
+    sealing_key_error(&h.node, &scope("a/1")).await;
+    h.provider.refuse_new.store(false, Ordering::SeqCst);
+
+    sealing_id(&h.node, &scope("a/2")).await;
+
+    assert_eq!(h.node.manager.scopes_held(), 1);
+}
+
+async fn sealing_key_error(node: &Node, scope: &DekScope) {
+    node.manager
+        .sealing_key(scope)
+        .await
+        .map(|_| ())
+        .expect_err("refused");
+}
+
+#[tokio::test]
+async fn the_scopes_held_are_no_more_than_the_cache_holds_and_the_oldest_dek_goes_first() {
+    let h = Harness::new(policy_of(1_000, 2, &default_caps()));
+    let first = sealing_id(&h.node, &scope("a/1")).await;
+    h.advance(MILLI);
+    sealing_id(&h.node, &scope("a/2")).await;
+    h.advance(MILLI);
+    let third = sealing_id(&h.node, &scope("a/3")).await;
+
+    assert_eq!(h.node.manager.scopes_held(), 2);
+    assert_eq!(sealing_id(&h.node, &scope("a/3")).await, third);
+    assert_ne!(
+        sealing_id(&h.node, &scope("a/1")).await,
+        first,
+        "the oldest was dropped, so its scope makes a DEK again"
+    );
+}
+
+#[tokio::test]
+async fn the_plain_dek_of_an_idle_scope_is_dropped_and_cleared_once_its_age_and_the_cache_ttl_passed() {
+    let h = standard();
+    let sealing = h
+        .node
+        .manager
+        .sealing_key(&scope("a/1"))
+        .await
+        .expect("a DEK");
+    let weak = Arc::downgrade(&sealing.key);
+    drop(sealing);
+    assert!(weak.upgrade().is_some(), "the node holds its current DEK");
+
+    h.advance(CACHE_TTL);
+    sealing_id(&h.node, &scope("a/2")).await;
+
+    assert!(
+        weak.upgrade().is_none(),
+        "no caller holds it and neither the scopes nor the cache do"
+    );
+}
+
+#[tokio::test]
+async fn a_first_opener_that_fails_leaves_the_waiting_one_to_ask_again_and_nothing_is_poisoned() {
+    let h = standard();
+    let sealing = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .expect("a DEK");
+    let other = h.other_node(policy_of(1_000, 100, &default_caps()));
+    let gate = h.store.hold_gets();
+    h.store.fail_next_get.store(true, Ordering::SeqCst);
+    let mut first = Box::pin(other.manager.opening_key(&sealing.dek_id));
+    let mut second = Box::pin(other.manager.opening_key(&sealing.dek_id));
+    assert!(polled_once(&mut first).await.is_pending());
+    assert!(polled_once(&mut second).await.is_pending());
+    assert_eq!(h.store.get_count(), 1, "the second waits for the first");
+
+    gate.release.notify_one();
+    gate.release.notify_one();
+    let failed = first.await.map(|_| ());
+    let opened = second.await.expect("the waiter asks again and is served");
+    let cached = other.manager.opening_key(&sealing.dek_id).await.expect("cached");
+
+    assert!(
+        matches!(failed, Err(DekError::Store(BackendError::Conflict { .. }))),
+        "{failed:?}"
+    );
+    assert_eq!(opened.as_bytes(), sealing.key.as_bytes());
+    assert_eq!(cached.as_bytes(), sealing.key.as_bytes());
+    assert_eq!(h.store.get_count(), 2, "one read each, none for the cache hit");
+    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn queued_openings_of_a_dek_the_provider_refuses_each_ask_it_once_and_the_refusal_poisons_nothing() {
+    let h = standard();
+    let sealing = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .expect("a DEK");
+    let other = h.other_node(policy_of(1_000, 100, &default_caps()));
+    *h.provider.unwrap_failure.lock().expect("not poisoned") = Some(refusal());
+    let gate = h.store.hold_gets();
+    let mut openings: Vec<_> = (0..3)
+        .map(|_| Box::pin(other.manager.opening_key(&sealing.dek_id)))
+        .collect();
+    for opening in &mut openings {
+        assert!(polled_once(opening).await.is_pending());
+    }
+
+    let mut failures = Vec::new();
+    for opening in openings {
+        gate.release.notify_one();
+        failures.push(opening.await.map(|_| ()));
+    }
+    *h.provider.unwrap_failure.lock().expect("not poisoned") = None;
+    gate.release.notify_one();
+    let later = other.manager.opening_key(&sealing.dek_id).await.expect("opens");
+
+    for failure in &failures {
+        assert!(
+            matches!(failure, Err(DekError::Provider(refused)) if *refused == refusal()),
+            "{failure:?}"
+        );
+    }
+    assert_eq!(failures.len(), 3);
+    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 4, "three refused and one served");
+    assert_eq!(later.as_bytes(), sealing.key.as_bytes());
 }
