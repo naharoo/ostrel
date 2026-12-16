@@ -999,6 +999,69 @@ async fn dropped_pub_sub_connections_are_reopened_and_subscribe_every_channel_ag
     );
 }
 
+/// How many `PING`s the server has run since its statistics were reset.
+async fn pings_run(redis: &TestRedis) -> u64 {
+    let stats: String = redis::cmd("INFO")
+        .arg("commandstats")
+        .query_async(&mut redis.admin().await)
+        .await
+        .unwrap();
+    stats
+        .lines()
+        .find_map(|line| line.strip_prefix("cmdstat_ping:calls="))
+        .and_then(|rest| rest.split(',').next())
+        .map_or(0, |calls| calls.parse().unwrap())
+}
+
+/// Waits, in real time, until the server has run `pings` `PING`s: the connection's own, since nothing else pings.
+async fn until_pings_run(redis: &TestRedis, pings: u64) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while pings_run(redis).await < pings {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the pub/sub connection pings the server");
+}
+
+/// A connection that answers is never found silent by its `PING`s, whatever the number of intervals it has lived:
+/// the `PING` is valid on a subscribed connection and its reply is read as what it is. The pool's command timeout is
+/// one no delay reaches and only the interval between the `PING`s is short, so that the reply of a healthy server
+/// is never given up on; the wait is for the server to have counted the `PING`s, not for a time.
+#[tokio::test]
+async fn a_healthy_pub_sub_connection_is_not_found_silent_by_its_pings_and_keeps_delivering() {
+    let redis = TestRedis::start().await;
+    redis::cmd("CONFIG")
+        .arg("RESETSTAT")
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+    let notifications = open(&redis, "test:").await;
+    let mut events = notifications
+        .subscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+    let connection = Arc::clone(&notifications.connections[0]);
+    let mut silent = std::pin::pin!(connection.until_silent(Duration::from_millis(20)));
+
+    tokio::select! {
+        biased;
+        () = &mut silent => panic!("a PING of a healthy subscribed connection failed"),
+        () = until_pings_run(&redis, 4) => {}
+    }
+
+    publish(
+        &redis,
+        "test:contracts",
+        r#"{"event":"ContractsChanged","seq":"1"}"#,
+    )
+    .await;
+    assert_eq!(
+        next_event(&mut events).await,
+        Event::ContractsChanged { seq: Seq::from(1) }
+    );
+}
+
 /// The peer goes silent without closing the connection, which no push announces, and the address then moves to
 /// another Redis: the connection must notice and subscribe again on the new one.
 #[tokio::test]
