@@ -108,6 +108,7 @@ service Orders {
   rpc Lookup(CreateOrder) returns (Order) { option (ostrel.op) = { expose: ["public"] }; }
   rpc Shared(CreateOrder) returns (Order) { option (ostrel.op) = { expose: ["internal", "public"] }; }
   rpc Legacy(CreateOrder) returns (Order) { option deprecated = true; }
+  rpc Encrypted(CreateOrder) returns (Order) { option (ostrel.op) = { encrypt_payloads: true }; }
   rpc Slow(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m" }; }
   rpc SlowPublic(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "2m", expose: ["public"] }; }
   rpc Garbled(CreateOrder) returns (Order) { option (ostrel.op) = { timeout: "soon" }; }

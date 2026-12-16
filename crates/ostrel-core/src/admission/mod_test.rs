@@ -328,6 +328,18 @@ async fn every_step_rejects_with_its_own_outcome_and_writes_nothing_before_admit
             Vec::new(),
         ),
         (
+            "an op that encrypts its payloads on a cluster with no key provider",
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.op = "acme.orders.v1.Orders/Encrypted".to_owned();
+            }),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::PolicyInvalid,
+                "the op is invalid under the current configuration",
+            ),
+            Vec::new(),
+        ),
+        (
             "an exchange pattern the listener cannot carry",
             Box::new(|fixture: &mut Fixture| {
                 fixture.request.op = "acme.orders.v1.Orders/Upload".to_owned();

@@ -35,6 +35,7 @@ fn every_rule_has_its_immutable_code_in_table_order() {
             "FORWARD_TOKEN_UNENCRYPTED",
             "QUOTA_KEY_ANONYMOUS",
             "QUOTA_NAME_CLUSTER",
+            "ENCRYPTION_WITHOUT_PROVIDER",
         ]
     );
 }
@@ -79,6 +80,6 @@ fn every_other_rule_is_an_error() {
             .into_iter()
             .filter(|rule| rule.severity() == Severity::Error)
             .count(),
-        22
+        23
     );
 }

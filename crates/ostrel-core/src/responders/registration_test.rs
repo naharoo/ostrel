@@ -462,7 +462,8 @@ async fn an_invalid_op_is_refused_as_policy_invalid() {
 }
 
 #[tokio::test]
-async fn an_op_that_encrypts_its_payloads_is_refused_by_name_as_not_supported_yet() {
+async fn an_op_that_encrypts_its_payloads_on_a_cluster_with_no_provider_is_refused_as_policy_invalid()
+ {
     let fixture = fixture().await;
     let held = SessionRegistrations::default();
 
@@ -472,16 +473,10 @@ async fn an_op_that_encrypts_its_payloads_is_refused_by_name_as_not_supported_ye
         &responder("orders-app"),
         &held,
     )
-    .expect_err("payload encryption is not served yet");
+    .expect_err("the op is invalid without a key provider");
 
-    assert_eq!(
-        refused,
-        RegisterRefused::NotYetSupported {
-            op: op(ENCRYPTED),
-            feature: UnsupportedFeature::PayloadEncryption,
-        }
-    );
-    assert_eq!(refused.reason(), RejectReason::Unsupported);
+    assert_eq!(refused, RegisterRefused::OpInvalid { op: op(ENCRYPTED) });
+    assert_eq!(refused.reason(), RejectReason::PolicyInvalid);
 }
 
 #[tokio::test]
