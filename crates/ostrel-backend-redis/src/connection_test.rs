@@ -155,7 +155,7 @@ async fn re_establishes_a_connection_redis_dropped() {
     };
     assert!(
         source
-            .downcast_ref::<redis::RedisError>()
+            .downcast_ref::<RedisError>()
             .unwrap()
             .is_connection_dropped(),
         "{source}"
@@ -176,7 +176,7 @@ async fn a_connection_that_cannot_be_re_established_did_not_execute_the_command(
     };
     assert!(
         source
-            .downcast_ref::<redis::RedisError>()
+            .downcast_ref::<RedisError>()
             .unwrap()
             .is_connection_refusal(),
         "{source}"
@@ -259,7 +259,7 @@ async fn a_push_connection_hands_published_messages_to_its_sender_outside_the_po
     assert_eq!(pooled.len(), 1, "the pool keeps its own connection");
 }
 
-async fn marker_through(pool: &CommandPool) -> Result<String, redis::RedisError> {
+async fn marker_through(pool: &CommandPool) -> Result<String, RedisError> {
     let mut connection = pool.connection().await.unwrap();
     connection.query(redis::cmd("GET").arg("marker")).await
 }
@@ -401,19 +401,26 @@ async fn connection_outcome(pool: &CommandPool) -> (Result<(), BackendError>, Du
     (connection, started.elapsed())
 }
 
+/// The paused clock ends a wait on its next millisecond, so a wait of the command timeout reads at most one more;
+/// the Sentinel's own bounds, which the command timeout must come before, are a response timeout of 500 ms and a
+/// connect timeout of 1 s.
+fn given_up_at_the_command_timeout(waited: Duration) {
+    assert!(
+        (SHORT..=SHORT + Duration::from_millis(1)).contains(&waited),
+        "the connect was given up after {waited:?}, not at the command timeout {SHORT:?}"
+    );
+}
+
 fn a_connect_that_timed_out(outcome: &(Result<(), BackendError>, Duration)) {
     let (result, waited) = outcome;
     let Err(BackendError::NotExecuted { source }) = result else {
         panic!("a connection that was never made did not execute the command, not {result:?}");
     };
     let timed_out = source
-        .downcast_ref::<redis::RedisError>()
-        .is_some_and(redis::RedisError::is_timeout);
+        .downcast_ref::<RedisError>()
+        .is_some_and(RedisError::is_timeout);
     assert!(timed_out, "{source}");
-    assert_eq!(
-        *waited, SHORT,
-        "the connect was given up at the command timeout"
-    );
+    given_up_at_the_command_timeout(*waited);
 }
 
 #[tokio::test]
@@ -473,6 +480,6 @@ async fn a_pub_sub_connection_opened_through_a_sentinel_that_never_answers_is_gi
 
     let error = opened.err().expect("the Sentinel never answers");
     assert!(error.is_timeout(), "{error}");
-    assert_eq!(waited, SHORT);
+    given_up_at_the_command_timeout(waited);
     sentinel.until_accepted(1).await;
 }

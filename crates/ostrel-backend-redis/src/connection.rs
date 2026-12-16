@@ -1,3 +1,5 @@
+use std::future::Future;
+use std::io;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5,7 +7,7 @@ use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use redis::aio::{AsyncPushSender, MultiplexedConnection};
-use redis::{AsyncConnectionConfig, Client, Cmd, FromRedisValue, RedisResult};
+use redis::{AsyncConnectionConfig, Client, Cmd, FromRedisValue, RedisError, RedisResult};
 use tokio::sync::Mutex;
 
 use crate::error::{ConnectError, connection_unavailable};
@@ -136,18 +138,22 @@ impl CommandPool {
         }
     }
 
-    /// The next connection in turn, re-established first if Redis dropped it.
+    /// The next connection in turn, re-established first if Redis dropped it. The whole of it, waiting for the slot
+    /// and a connect that resolves the primary through the Sentinels included, is bounded by the command timeout,
+    /// so a caller never waits longer for a connection than for the reply of a command.
     pub(crate) async fn connection(&self) -> Result<PooledConnection<'_>, BackendError> {
         let slot = self.next.fetch_add(1, Ordering::Relaxed) % self.slots.len();
+        within(self.timeout, self.in_slot(slot))
+            .await
+            .map_err(connection_unavailable)
+    }
+
+    async fn in_slot(&self, slot: usize) -> RedisResult<PooledConnection<'_>> {
         let mut held = self.slot(slot).lock().await;
         let connection = if let Some(connection) = held.connection.as_ref() {
             connection.clone()
         } else {
-            let connection = self
-                .connector
-                .connect()
-                .await
-                .map_err(connection_unavailable)?;
+            let connection = self.connector.connect().await?;
             held.generation += 1;
             held.connection.insert(connection).clone()
         };
@@ -189,13 +195,29 @@ impl PushConnector {
         sender: impl AsyncPushSender,
     ) -> RedisResult<MultiplexedConnection> {
         let config = self.connector.config().clone().set_push_sender(sender);
-        self.connector.connect_with(&config).await
+        within(self.timeout, self.connector.connect_with(&config)).await
     }
 
     /// How long a command on a connection this opens waits for its reply.
     pub(crate) fn command_timeout(&self) -> Duration {
         self.timeout
     }
+}
+
+/// `connecting`, given up as a timeout once `timeout` has passed. A connect that is given up is dropped, so it
+/// holds neither the lock of the Sentinel client nor a slot any longer.
+async fn within<T>(
+    timeout: Duration,
+    connecting: impl Future<Output = RedisResult<T>>,
+) -> RedisResult<T> {
+    tokio::time::timeout(timeout, connecting)
+        .await
+        .unwrap_or_else(|_elapsed| {
+            Err(RedisError::from(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "no connection was made within the command timeout",
+            )))
+        })
 }
 
 /// One of the pool's connections, lent for a few commands.
