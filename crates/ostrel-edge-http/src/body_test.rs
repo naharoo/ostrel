@@ -36,7 +36,10 @@ fn lost() -> std::io::Error {
 async fn a_body_is_read_whole_from_however_many_chunks_it_arrives_in() {
     let body = arriving(vec![Ok(b"ab"), Ok(b""), Ok(b"cd")]);
 
-    assert_eq!(read_body(body, 4, never()).await, Ok(Bytes::from_static(b"abcd")));
+    assert_eq!(
+        read_body(body, 4, never()).await,
+        Ok(Bytes::from_static(b"abcd"))
+    );
 }
 
 #[tokio::test]
@@ -114,7 +117,10 @@ async fn a_body_that_stalls_is_read_on_until_the_time_runs_out_and_not_before() 
     assert!(!read.is_finished());
     out_of_time.send(()).expect("the time is awaited");
 
-    assert_eq!(read.await.expect("the read ends"), Err(BodyRefusal::TooSlow));
+    assert_eq!(
+        read.await.expect("the read ends"),
+        Err(BodyRefusal::TooSlow)
+    );
 }
 
 #[tokio::test]

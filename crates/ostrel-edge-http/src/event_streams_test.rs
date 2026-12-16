@@ -52,7 +52,8 @@ fn a_party_gets_slots_up_to_the_cap_and_none_beyond_it() {
 #[test]
 fn a_cap_of_one_gives_one_slot_and_a_cap_of_none_gives_none() {
     let one = EventStreamSlots::new(1);
-    assert!(one.open(party("a")).is_some());
+    let only = one.open(party("a"));
+    assert!(only.is_some());
     assert!(one.open(party("a")).is_none());
 
     let none = EventStreamSlots::new(0);
@@ -105,7 +106,8 @@ fn a_refused_open_holds_nothing() {
     assert!(slots.open(party("a")).is_none());
     drop(held);
 
-    assert!(slots.open(party("a")).is_some());
+    let again = slots.open(party("a"));
+    assert!(again.is_some());
     assert_eq!(slots.parties_holding_slots(), 1);
 }
 

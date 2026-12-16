@@ -932,7 +932,10 @@ async fn a_party_that_holds_the_cap_of_event_streams_is_refused_the_next_before_
     assert_eq!(second.status(), StatusCode::OK);
     assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(header(&refused, "retry-after"), Some("1".to_owned()));
-    assert_eq!(header(&refused, "ostrel-outcome"), Some("THROTTLED".to_owned()));
+    assert_eq!(
+        header(&refused, "ostrel-outcome"),
+        Some("THROTTLED".to_owned())
+    );
     let problem = json_of(refused).await;
     assert_eq!(problem["outcome"]["code"], json!("THROTTLED"));
     assert_eq!(problem["outcome"]["executed"], json!("NO"));
@@ -1089,7 +1092,11 @@ async fn an_event_stream_and_a_followed_invoke_share_the_slots_of_a_user() {
     let node = Node::default()
         .with_event_streams_per_user(1)
         .programmed(Ok((calling_client(), admitted_call())));
-    let rig = rig(&node, going_on(call_id, &log), reading_telling(telling(false)));
+    let rig = rig(
+        &node,
+        going_on(call_id, &log),
+        reading_telling(telling(false)),
+    );
     let held = follow(&rig, call_id).await;
 
     let invoke = rig

@@ -141,6 +141,7 @@ impl HttpCalls {
             admitted,
             response_form,
             headers,
+            event_stream,
         } = call;
         let context = CallLogContext::of_admitted(&admitted)
             .caller(&caller)
@@ -148,7 +149,7 @@ impl HttpCalls {
         let mut response = async {
             match (response_form, Prefer::of(&headers).respond_async) {
                 (ResponseForm::EventStream, _) => {
-                    self.follow_accepted(caller, &admitted, context.span())
+                    self.follow_accepted(caller, &admitted, context.span(), event_stream)
                         .await
                 }
                 (form @ (ResponseForm::Json | ResponseForm::Protobuf), true) => accepted(

@@ -26,11 +26,11 @@ use tracing::{Instrument as _, Span};
 
 use crate::call_document::instant;
 use crate::call_resource::unknown_call;
-use crate::edge::refusal;
+use crate::edge::{EventStreamSlot, refusal};
 use crate::event_link::EventLink;
 use crate::http_calls::{HttpCalls, TellingOf};
 use crate::negotiation::accepts_event_stream;
-use crate::sse::{SseEvent, sse_channel};
+use crate::sse::{SseEvent, sse_channel_holding};
 use crate::status::{DEPRECATION, ProblemExtras, problem, set_call_id_header};
 
 /// What a followed call starts from.
@@ -56,6 +56,7 @@ impl HttpCalls {
         caller: Caller,
         call_id: &str,
         headers: &HeaderMap,
+        slot: Option<EventStreamSlot>,
     ) -> Response {
         if !accepts_event_stream(headers) {
             return refusal(
@@ -89,7 +90,7 @@ impl HttpCalls {
             None => context,
         }
         .span();
-        self.follow(caller, call_id, telling, start, None, span)
+        self.follow(caller, call_id, telling, start, None, span, slot)
     }
 
     /// An invoke that asked for an event stream, whose call was admitted: its `accepted` event, then what
@@ -99,6 +100,7 @@ impl HttpCalls {
         caller: Caller,
         admitted: &AdmittedCall,
         span: Span,
+        slot: Option<EventStreamSlot>,
     ) -> Response {
         let telling = self
             .read_telling(TellingOf::Op {
@@ -116,6 +118,7 @@ impl HttpCalls {
             },
             CallerStream::of(admitted),
             span,
+            slot,
         )
     }
 
@@ -129,8 +132,9 @@ impl HttpCalls {
         start: Start,
         stream: Option<CallerStream>,
         span: Span,
+        slot: Option<EventStreamSlot>,
     ) -> Response {
-        let (writer, body) = sse_channel();
+        let (writer, body) = sse_channel_holding(slot);
         let mut response = Response::new(body);
         let headers = response.headers_mut();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));

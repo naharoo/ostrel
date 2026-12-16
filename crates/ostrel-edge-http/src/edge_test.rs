@@ -686,7 +686,10 @@ async fn a_body_that_stalls_is_400_saying_it_did_not_arrive_in_time_on_every_rou
             json!("the request body did not arrive within the body read timeout of the listener"),
             "{path}"
         );
-        assert_eq!(document["outcome"]["rejectReason"], json!("INVALID_ARGUMENT"));
+        assert_eq!(
+            document["outcome"]["rejectReason"],
+            json!("INVALID_ARGUMENT")
+        );
     }
 
     let asked = node.asked();
