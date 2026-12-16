@@ -4,7 +4,7 @@ metadata:
   name: ostrel
   namespace: ostrel
 spec:
-  replicas: 3
+  # No `replicas`: the autoscaler of 60-disruption-and-scaling.yaml owns the count, and an apply that names one resets it.
   strategy:
     type: RollingUpdate
     rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
@@ -28,6 +28,7 @@ spec:
             # connections for a moment after it is not ready. Waiting here keeps the node serving until the Service
             # has withdrawn it, which spares callers a reconnect. It is not what keeps their calls: the SDK
             # attaches to an accepted call again on a new connection when the one it used is gone.
+            # The native `sleep` action needs Kubernetes 1.30 or later (beta and on by default from there).
             preStop:
               sleep: { seconds: 5 }
           ports:

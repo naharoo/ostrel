@@ -1,6 +1,6 @@
 # 0535. The example manifests differ from the sketch of the appendix in what the node as built reads and serves
 
-- Status: Accepted
+- Status: Accepted. Amended by [0557](0557-the-example-manifests-leave-the-replica-count-to-the-autoscaler-name-kubernetes-1-30-for-the-native-prestop-sleep-and-say-how-the-migrate-job-is-rolled.md)
 - Date: 2026-12-15
 
 ## Context

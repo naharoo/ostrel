@@ -148,7 +148,12 @@ for manifest in "$examples"/*.yaml; do
             k -n ostrel wait --for=condition=complete job/ostrel-migrate --timeout "${rollout_within}s" >/dev/null 2>&1 \
                 || { k -n ostrel logs job/ostrel-migrate >&2 || true; fail "the migrate job did not complete within ${rollout_within}s"; }
             ;;
-        40-*) wait_rollout ostrel ;;
+        40-*)
+            # The autoscaler of the examples reads the metrics API, which a kind cluster does not have, so it never raises a
+            # Deployment that names no count above one node.
+            k -n ostrel scale deployment/ostrel --replicas 3 >/dev/null
+            wait_rollout ostrel
+            ;;
     esac
 done
 
