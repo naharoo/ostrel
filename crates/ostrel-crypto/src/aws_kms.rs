@@ -78,6 +78,11 @@ pub struct AwsKmsSettings {
 }
 
 impl AwsKmsSettings {
+    /// Whether the tenant of `scope` has a KMS key of its own, which its operator can disable.
+    pub fn is_tenant_keyed(&self, scope: &DekScope) -> bool {
+        self.tenant_keys.contains_key(scope.tenant())
+    }
+
     fn key_for(&self, scope: &DekScope) -> &str {
         self.tenant_keys
             .get(scope.tenant())

@@ -23,7 +23,7 @@ pub use envelope::{
 pub use key_document::{KeyDocument, KeyDocumentError, MasterKey, MasterKeyStatus};
 pub use lifecycle::{
     BackendDeks, DekCreated, DekCreatedSink, DekError, DekManager, DekPolicy, DekPolicyError,
-    DekStore, SealingDek,
+    DekStore, RevalidatedScopes, SealingDek,
 };
 pub use master_key::{Fill, MasterKeyEntry, fill_from_system, generate_master_key_entry};
 pub use provider::{KeyProvider, ProviderError};

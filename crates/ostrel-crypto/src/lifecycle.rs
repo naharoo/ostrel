@@ -156,10 +156,15 @@ pub struct SealingDek {
     pub key: Arc<DekPlain>,
 }
 
+/// Whether a scope has a key of its own at the provider, so that a DEK of it is checked with the provider.
+pub type RevalidatedScopes = Arc<dyn Fn(&DekScope) -> bool + Send + Sync>;
+
 struct Current {
     dek_id: String,
     key: Arc<DekPlain>,
+    wrapped: WrappedDek,
     created_at: Ts,
+    checked_at: Ts,
     uses: u64,
 }
 
@@ -171,6 +176,7 @@ pub struct DekManager {
     clock: Arc<dyn Clock>,
     policy: DekPolicy,
     on_created: DekCreatedSink,
+    revalidated: Option<RevalidatedScopes>,
     current: Mutex<HashMap<DekScope, Current>>,
     cache: StdMutex<DekCache>,
 }
@@ -192,9 +198,18 @@ impl DekManager {
             clock,
             policy,
             on_created,
+            revalidated: None,
             current: Mutex::new(HashMap::new()),
             cache: StdMutex::new(DekCache::new(policy.cache_entries(), policy.cache_ttl())),
         })
+    }
+
+    /// A DEK of a scope `scopes` names is checked with the provider (unwrapped again) at most every cache ttl
+    /// that it is encrypted with, and retired when the provider refuses it: a key the provider no longer
+    /// serves stops sealing within the ttl, not at the DEK's age.
+    pub fn with_revalidation(mut self, scopes: RevalidatedScopes) -> Self {
+        self.revalidated = Some(scopes);
+        self
     }
 
     /// The DEK to encrypt one payload of `scope` with, counted as one use. A scope's first need, and the need
@@ -206,6 +221,16 @@ impl DekManager {
             && held.uses < self.policy.max_uses()
             && !self.is_aged(held.created_at, now)
         {
+            if self.is_check_due(scope, held.checked_at, now) {
+                match self.provider.unwrap(&held.wrapped).await {
+                    Ok(_checked) => held.checked_at = now,
+                    Err(failure) if failure.is_transient() => return Err(failure.into()),
+                    Err(failure) => {
+                        current.remove(scope);
+                        return Err(failure.into());
+                    }
+                }
+            }
             held.uses += 1;
             return Ok(self.sealing(held));
         }
@@ -246,6 +271,11 @@ impl DekManager {
         instant_after(created_at, self.policy.max_age()).is_some_and(|retire_at| now >= retire_at)
     }
 
+    fn is_check_due(&self, scope: &DekScope, checked_at: Ts, now: Ts) -> bool {
+        self.revalidated.as_ref().is_some_and(|keyed| keyed(scope))
+            && instant_after(checked_at, self.policy.cache_ttl()).is_some_and(|due| now >= due)
+    }
+
     fn sealing(&self, held: &Current) -> SealingDek {
         SealingDek {
             dek_id: held.dek_id.clone(),
@@ -261,7 +291,7 @@ impl DekManager {
         wrapped.created_at_unix_us = now.unix_micros();
         wrapped.expires_at_unix_us = expires_at.unix_micros();
         let dek_id = wrapped.dek_id.clone();
-        self.store.put_dek(wrapped).await?;
+        self.store.put_dek(wrapped.clone()).await?;
         let key = Arc::new(plain);
         self.cache().insert(dek_id.clone(), Arc::clone(&key), now);
         (self.on_created)(DekCreated {
@@ -271,7 +301,9 @@ impl DekManager {
         Ok(Current {
             dek_id,
             key,
+            wrapped,
             created_at: now,
+            checked_at: now,
             uses: 1,
         })
     }
