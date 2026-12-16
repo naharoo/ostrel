@@ -31,7 +31,8 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 fn key_file() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let path = std::env::temp_dir().join(format!("ostrel-m7-keys-{}.json", std::process::id()));
+    let path =
+        std::env::temp_dir().join(format!("ostrel-m7-keys-unary-{}.json", std::process::id()));
     std::fs::write(&path, KEYS)?;
     Ok(path)
 }
@@ -51,12 +52,12 @@ fn encrypting_extra(keys: &std::path::Path) -> Extra {
 }
 
 /// The encoding of the one user attribute the spans show, as a plaintext record would keep it.
-fn plain_subject_attribute(subject: &str) -> Vec<u8> {
+fn plain_subject_attribute(subject: &str) -> Result<Vec<u8>, std::num::TryFromIntError> {
     let mut encoded = b"subject".to_vec();
     encoded.push(0x12);
-    encoded.push(u8::try_from(subject.len()).expect("a short subject"));
+    encoded.push(u8::try_from(subject.len())?);
     encoded.extend_from_slice(subject.as_bytes());
-    encoded
+    Ok(encoded)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -70,6 +71,7 @@ async fn a_unary_call_is_delivered_intact_while_redis_holds_none_of_its_protecte
         ..Users::of(&idp)
     })
     .await?;
+    std::fs::remove_file(&keys)?;
     let mut session = open(&cluster.raw_client(0).await?).await?;
     let Answer::Registered(registered) =
         register(&mut session, passports_registration("pass", "pass", 1)).await?
@@ -140,7 +142,7 @@ async fn a_unary_call_is_delivered_intact_while_redis_holds_none_of_its_protecte
         "the forwarded token is not in the clear"
     );
     assert!(
-        !contains(&held, &plain_subject_attribute(subject)),
+        !contains(&held, &plain_subject_attribute(subject)?),
         "the user attributes are not in the clear"
     );
     assert_eq!(
