@@ -76,7 +76,7 @@ These three ports are the only abstraction seams. A crate the dependency rules k
 | [§27](spec/27-payload-encryption.md) Payload encryption | `ostrel-crypto`; applied by `ostrel-core` before data reaches the Backend |
 | [§28](spec/28-observability.md) Observability | `ostrel` (the JSON logger, the Metered Backend that measures every Backend call and the end of every attempt and call, the `/metrics` route); `ostrel-core` (the metrics and their one spelling, `measure_end`, the call context of a log line); the edge and the reapers log inside the call's span; OpenTelemetry lives in `ostrel` alone (the span exporter, its queue and the OTLP transports), which fills the span sink of `ostrel-core`, where a span is plain data with no telemetry dependency; `ostrel-sdk` takes the OpenTelemetry API crate only, to read the current context and start `ostrel.call` and `ostrel.handle` under the application's tracer provider |
 | [§29](spec/29-control-plane.md) Control plane | `ostrel-control`; `ostrel ctl` CLI in `ostrel` |
-| [§30](spec/30-sdks-codegen.md) SDKs & codegen | `ostrel-sdk`, `ostrel-codegen`, `sdks/*` (from M8) |
+| [§30](spec/30-sdks-codegen.md) SDKs & codegen | `ostrel-sdk`, `ostrel-codegen`, `sdks/*` (from M9) |
 | [Appendix E](spec/e-state-machines.md) state machines | `ostrel-core` (decisions); backends (atomic transitions) |
 | [Appendix F](spec/f-conformance-catalogue.md) conformance catalogue | `ostrel-backend` (`conformance` module) |
 

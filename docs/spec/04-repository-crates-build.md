@@ -30,7 +30,7 @@ ostrel/
 │   ├── ostrel-testkit/         # [SD] shared test utilities, chaos helpers, in-process node
 │   └── ostrel-e2e/             # end-to-end, multi-node, chaos and milestone acceptance tests (not published)
 ├── xtask/                      # repository tooling (`cargo xtask arch`: crate dependency rule check)
-├── sdks/                       # created when M8 starts
+├── sdks/                       # created when M9 starts
 │   ├── java/                   # Gradle project: ostrel-sdk (runtime), ostrel-testkit
 │   ├── ts/                     # npm workspace: @ostrel/sdk, @ostrel/testkit
 │   └── python/                 # pyproject: ostrel (runtime + testkit)
