@@ -24,3 +24,6 @@ pub mod version;
 
 #[cfg(test)]
 mod test_support;
+
+#[cfg(test)]
+mod deploy_examples_test;
