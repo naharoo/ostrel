@@ -100,9 +100,6 @@ async fn aws_kms(
         tenant_keys: section.tenant_keys.clone(),
     };
     let keyed = settings.clone();
-    // The SDK's TLS runs on aws-lc-rs, so rustls holds two providers and would refuse to pick one for code that
-    // asks for the process default; the node's own TLS names ring.
-    let _present_or_installed = rustls::crypto::ring::default_provider().install_default();
     let provider = AwsKmsKeyProvider::from_default_chain(
         section.region.clone(),
         settings,

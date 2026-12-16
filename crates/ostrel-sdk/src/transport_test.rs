@@ -11,8 +11,11 @@ use ostrel_proto::ostrel::gateway::v1::{
     SessionServerFrame, Welcome, cancel_request, invoke_server_frame, session_client_frame,
     session_server_frame,
 };
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use tokio::io::{DuplexStream, copy_bidirectional, duplex};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{Receiver, Sender, unbounded_channel};
+use tokio_rustls::TlsAcceptor;
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status, Streaming};
@@ -622,7 +625,7 @@ async fn counting_proxy(upstream: SocketAddr) -> (Arc<AtomicUsize>, SocketAddr) 
             counted.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
                 if let Ok(mut towards) = tokio::net::TcpStream::connect(upstream).await {
-                    drop(tokio::io::copy_bidirectional(&mut downstream, &mut towards).await);
+                    drop(copy_bidirectional(&mut downstream, &mut towards).await);
                 }
             });
         }
@@ -1720,18 +1723,64 @@ async fn served_over_tls(node: FakeNode, identity: &Identity) -> SocketAddr {
         .await
         .expect("the test's own port");
     let address = listener.local_addr().expect("the test's own address");
-    let tls = tonic::transport::ServerTlsConfig::new().identity(
-        tonic::transport::Identity::from_pem(&identity.cert_pem, &identity.key_pem),
-    );
+    let acceptor = tls_acceptor(identity);
+    let (decrypted, incoming) = unbounded_channel();
+    tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _peer)) = listener.accept().await else {
+                return;
+            };
+            let (acceptor, decrypted) = (acceptor.clone(), decrypted.clone());
+            tokio::spawn(async move {
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let (served, mut ours) = duplex(64 * 1024);
+                if decrypted.send(Ok::<_, io::Error>(served)).is_err() {
+                    return;
+                }
+                drop(copy_bidirectional(&mut tls, &mut ours).await);
+            });
+        }
+    });
     tokio::spawn(async move {
         let _served = Server::builder()
-            .tls_config(tls)
-            .expect("the test's own material")
             .add_service(GatewayServer::new(node))
-            .serve_with_incoming(TcpIncoming::from(listener))
+            .serve_with_incoming(Decrypted(incoming))
             .await;
     });
     address
+}
+
+/// The gateway of a test terminates TLS with the `ring` provider named explicitly and hands the server the
+/// decrypted bytes, since the server's own TLS builds its configuration from the process default provider.
+fn tls_acceptor(identity: &Identity) -> TlsAcceptor {
+    let chain: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(identity.cert_pem.as_bytes())
+            .collect::<Result<_, _>>()
+            .expect("the test's own certificate");
+    let key =
+        PrivateKeyDer::from_pem_slice(identity.key_pem.as_bytes()).expect("the test's own key");
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("protocol versions")
+    .with_no_client_auth()
+    .with_single_cert(chain, key)
+    .expect("the test's own material");
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    TlsAcceptor::from(Arc::new(config))
+}
+
+struct Decrypted(UnboundedReceiver<Result<DuplexStream, io::Error>>);
+
+impl Stream for Decrypted {
+    type Item = Result<DuplexStream, io::Error>;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0.poll_recv(context)
+    }
 }
 
 async fn status_read(rpcs: &GatewayRpcs) -> Result<CallStatus, Status> {
