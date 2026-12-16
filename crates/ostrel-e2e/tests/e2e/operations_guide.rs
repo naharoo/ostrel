@@ -24,7 +24,7 @@ fn effective_config_of_the_example() -> Result<serde_json::Value, Box<dyn std::e
 }
 
 #[test]
-fn the_guide_cites_the_metrics_of_the_specification_and_cites_some() -> Test {
+fn the_guide_cites_the_metrics_of_the_specification_and_cites_some() {
     let known: Vec<&str> = EXPECTED
         .iter()
         .map(|(name, _, _)| *name)
@@ -33,7 +33,6 @@ fn the_guide_cites_the_metrics_of_the_specification_and_cites_some() -> Test {
 
     assert_eq!(unknown_metrics(GUIDE, &known), Vec::<String>::new());
     assert!(metric_names(GUIDE).len() >= 10, "{:?}", metric_names(GUIDE));
-    Ok(())
 }
 
 #[test]

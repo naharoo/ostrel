@@ -165,8 +165,7 @@ backend:
   kind: redis
   redis:
     url_env: {REDIS_URL_VAR}
-    command_timeout: {redis_command_timeout}
-{redis_pool_line}listeners:
+{redis_lines}listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:{data}
@@ -212,15 +211,7 @@ housekeeping:
             claim = millis(claim_grace),
             sweep = millis(sweep_interval),
             keepalive = millis(invoke_keepalive_interval),
-            redis_command_timeout = millis(
-                self.extra
-                    .redis_command_timeout
-                    .unwrap_or(REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES)
-            ),
-            redis_pool_line = self
-                .extra
-                .redis_pool_size
-                .map_or_else(String::new, |size| format!("    pool_size: {size}\n")),
+            redis_lines = redis_lines(&self.extra),
             listener_lines = listener_lines(&self.extra),
             housekeeping_extra = housekeeping_extra(wait_recheck_interval, stop_grace),
             client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),
@@ -241,6 +232,18 @@ housekeeping:
         }
         yaml
     }
+}
+
+/// The keys of the `backend.redis` section a scenario sets, each ending its line: the command timeout always, the
+/// pool size where a scenario names one.
+fn redis_lines(extra: &Extra) -> String {
+    let timeout = extra
+        .redis_command_timeout
+        .unwrap_or(REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES);
+    let pool = extra
+        .redis_pool_size
+        .map_or_else(String::new, |size| format!("    pool_size: {size}\n"));
+    format!("    command_timeout: {}\n{pool}", millis(timeout))
 }
 
 /// The keys of the data listener a scenario sets, each ending its line; none leaves the listener's defaults.

@@ -124,23 +124,7 @@ impl Redis {
 
     /// A replica of this server, started in Docker and answering once its link to this server is up.
     pub async fn start_replica(&self, within: Duration) -> Result<Self, ReplicaFailure> {
-        let primary = self.container.get_bridge_ip_address().await?.to_string();
-        let (image, tag) = self.server.image();
-        let container = GenericImage::new(image, tag)
-            .with_exposed_port(PORT.tcp())
-            .with_wait_for(WaitFor::message_on_stdout(READY))
-            .with_container_name(crate::container_name::unique("redis-replica"))
-            .with_cmd([
-                match self.server {
-                    Server::Redis => "redis-server",
-                    Server::Valkey => "valkey-server",
-                },
-                "--replicaof",
-                primary.as_str(),
-                "6379",
-            ])
-            .start()
-            .await?;
+        let container = self.replica_container().await?;
         let host = container.get_host().await?;
         let port = container.get_host_port_ipv4(PORT).await?;
         let replica = Self {
@@ -154,6 +138,24 @@ impl Redis {
         })
         .await?;
         Ok(replica)
+    }
+
+    async fn replica_container(
+        &self,
+    ) -> Result<ContainerAsync<GenericImage>, testcontainers::TestcontainersError> {
+        let primary = self.container.get_bridge_ip_address().await?.to_string();
+        let (image, tag) = self.server.image();
+        let server = match self.server {
+            Server::Redis => "redis-server",
+            Server::Valkey => "valkey-server",
+        };
+        GenericImage::new(image, tag)
+            .with_exposed_port(PORT.tcp())
+            .with_wait_for(WaitFor::message_on_stdout(READY))
+            .with_container_name(crate::container_name::unique("redis-replica"))
+            .with_cmd([server, "--replicaof", primary.as_str(), "6379"])
+            .start()
+            .await
     }
 
     /// Answers once a write made now has reached the replica: a marker is written and `WAIT 1` sent on one
