@@ -28,6 +28,14 @@ same path (`CommandPool::connection` replaces a slot through the Sentinels), whi
 The addresses the Sentinels name are those a container has on the network the harness's containers share, so the scenarios run where
 the node processes can reach a container by that address: in the build container, as the existing replica already is.
 
+A killed server keeps its address. The first whole `m6_acceptance` runs failed in five of eight runs, in the Sentinel scenarios
+and in the replica scenario of ADR 0549 that ran beside them: the harness killed a primary by stopping its container, a stopped
+container gives its address up, and a container another test started took it; the replica of the killed primary reconnected to
+it, was resynced from it and lost its data (its log: `Reconnecting to MASTER`, `Full resync`, and the Sentinels' `+reboot
+master`), and the primary of the other test counted a replica that was not its own. `Redis::kill` now kills the server's process
+and leaves the container, which runs the server as a child of a shell that outlives it; it answers once the server refuses a
+`PING`. Three whole runs after it passed.
+
 ## Consequences
 
 Clause 7 is shown on a primary, a replica and Sentinels, with a mutation that fails it (the pool no longer replaces a connection

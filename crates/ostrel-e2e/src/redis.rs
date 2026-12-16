@@ -7,7 +7,7 @@ use std::time::Duration;
 use crate::node_records::{BranchRecord, branch_field, branch_record};
 use crate::registration_credits::{Registration, parse_number, registration_id, registration_key};
 use crate::replication;
-use crate::wait::{Stalled, until};
+use crate::wait::{GRACE, Stalled, until};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt as _};
@@ -61,6 +61,23 @@ impl Server {
         }
     }
 
+    fn binary(self) -> &'static str {
+        match self {
+            Self::Redis => "redis-server",
+            Self::Valkey => "valkey-server",
+        }
+    }
+
+    /// The command a container runs its server by: the server is a child of a shell that outlives it, so that
+    /// killing the server leaves the container, and the address it holds, where they are.
+    fn serving(self, arguments: &str) -> [String; 3] {
+        [
+            "sh".to_owned(),
+            "-c".to_owned(),
+            format!("{} {arguments}; exec sleep 86400", self.binary()),
+        ]
+    }
+
     fn cli(self) -> &'static str {
         match self {
             Self::Redis => "redis-cli",
@@ -104,6 +121,7 @@ impl Redis {
             .with_exposed_port(PORT.tcp())
             .with_wait_for(WaitFor::message_on_stdout(READY))
             .with_container_name(crate::container_name::unique("redis"))
+            .with_cmd(server.serving(""))
             .with_host_config_modifier(move |host| {
                 if let Some(Limits { cpus, memory_bytes }) = limits {
                     host.nano_cpus = Some(i64::from(cpus) * 1_000_000_000);
@@ -145,15 +163,11 @@ impl Redis {
     ) -> Result<ContainerAsync<GenericImage>, testcontainers::TestcontainersError> {
         let primary = self.container.get_bridge_ip_address().await?.to_string();
         let (image, tag) = self.server.image();
-        let server = match self.server {
-            Server::Redis => "redis-server",
-            Server::Valkey => "valkey-server",
-        };
         GenericImage::new(image, tag)
             .with_exposed_port(PORT.tcp())
             .with_wait_for(WaitFor::message_on_stdout(READY))
             .with_container_name(crate::container_name::unique("redis-replica"))
-            .with_cmd([server, "--replicaof", primary.as_str(), "6379"])
+            .with_cmd(self.server.serving(&format!("--replicaof {primary} 6379")))
             .start()
             .await
     }
@@ -233,9 +247,26 @@ impl Redis {
         Ok(())
     }
 
-    /// Kills the server's process at once, as a node that is gone.
-    pub async fn kill(&self) -> Result<(), RedisUnavailable> {
-        self.container.stop_with_timeout(Some(0)).await?;
+    /// Kills the server's process at once, as a node that is gone, and answers once it accepts no command. The
+    /// container stays, and holds its address: a stopped container gives the address up, and a container another
+    /// test starts then takes it while a replica, a Sentinel or a node of this one still points there.
+    pub async fn kill(&self) -> Result<(), ReplicaFailure> {
+        let binary = self.server.binary();
+        let mut killed = self
+            .container
+            .exec(ExecCommand::new(["pkill", "-9", binary]))
+            .await?;
+        killed.stdout_to_vec().await?;
+        until("the killed server refusing commands", GRACE, || async {
+            let mut pinged = self
+                .container
+                .exec(ExecCommand::new([self.server.cli(), "ping"]))
+                .await
+                .ok()?;
+            let stdout = pinged.stdout_to_vec().await.ok()?;
+            (!String::from_utf8_lossy(&stdout).contains("PONG")).then_some(())
+        })
+        .await?;
         Ok(())
     }
 
