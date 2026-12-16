@@ -1,6 +1,6 @@
 //! The one place the core envelopes the user data it hands to the Backend, and opens it again.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use ostrel_config::DekScope as Granularity;
@@ -85,6 +85,22 @@ pub(crate) const fn carries_request(exchange_pattern: ExchangePattern) -> bool {
         ExchangePattern::Unspecified
         | ExchangePattern::RequestResponse
         | ExchangePattern::RequestStream => true,
+    }
+}
+
+/// The seal of a node, which the composition root sets once the Backend it is built over exists, for the parts
+/// of the node that are built before it. Until it is set nothing can be opened.
+#[derive(Debug, Clone, Default)]
+pub struct LateSeal(Arc<OnceLock<Arc<PayloadSeal>>>);
+
+impl LateSeal {
+    /// Sets the seal. The first one set is the one kept.
+    pub fn set(&self, seal: Arc<PayloadSeal>) {
+        drop(self.0.set(seal));
+    }
+
+    pub fn get(&self) -> Option<Arc<PayloadSeal>> {
+        self.0.get().cloned()
     }
 }
 

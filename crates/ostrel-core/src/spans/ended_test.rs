@@ -2,10 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use ostrel_backend::types::CallRecord;
 use ostrel_backend::types::{
     AttemptMove, AttemptPhase, AttemptResult, CallMove, CallState, LedTo, Made, Moved, Next, SpanId,
 };
-use ostrel_backend::types::CallRecord;
 use ostrel_backend::{Backend as _, Clock as _};
 use ostrel_crypto::Purpose;
 use ostrel_proto::identifiers::CallId;
@@ -15,14 +15,13 @@ use ostrel_proto::ostrel::gateway::v1::{
 use ostrel_proto::ostrel::internal::v1::{
     TraceUserAttribute, TraceUserAttributes, trace_user_attribute,
 };
-use prost::Message as _;
 
 use super::*;
 use crate::cancellation::{CancelReason, CancelResult};
 use crate::operator_cancel::OperatorCancels;
 use crate::payload_seal::{LateSeal, Place};
-use crate::test_seal::{SealRig, seal_rig};
 use crate::spans::{ClientName, PendingEnds, RecordingSpans, SpanStatus, TenantName};
+use crate::test_seal::{SealRig, seal_rig};
 use crate::test_support::{
     CALL_TRACE_ID, CALLING_CLIENT, CREATE, CallFixture, CallSettings, group, op,
 };
@@ -673,7 +672,12 @@ async fn sealed_record(fixture: &CallFixture, rig: &SealRig) -> CallRecord {
     record
 }
 
-fn shown_on_the_call_span(record: &CallRecord, moved: &Moved, call_id: CallId, at: Ts) -> Vec<SpanAttribute> {
+fn shown_on_the_call_span(
+    record: &CallRecord,
+    moved: &Moved,
+    call_id: CallId,
+    at: Ts,
+) -> Vec<SpanAttribute> {
     let spans = ended_spans(call_id, record, moved, Some(at), &listing_the_subject());
     spans
         .iter()
@@ -695,10 +699,8 @@ async fn a_sealed_user_attribute_is_opened_for_the_span_that_shows_it() {
     let opened = ended.opened(record).await;
 
     let shown = shown_on_the_call_span(&opened, &moved, fixture.call_id, fixture.clock.now());
-    let expected = super::shown_user_attributes(
-        Some(&subject_attributes()),
-        &["subject".to_owned()],
-    );
+    let expected =
+        crate::spans::shown_user_attributes(Some(&subject_attributes()), &["subject".to_owned()]);
     assert_eq!(shown.len(), 2, "the call span and the attempt span show it");
     assert_eq!(shown[0], expected[0]);
 }

@@ -55,6 +55,7 @@ use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::drain::Drain;
 use ostrel_core::jitter::IntervalJitter;
 use ostrel_core::metrics::{BuildInfo, Metrics};
+use ostrel_core::payload_seal::LateSeal;
 
 /// The `listener` label of the connections of the control port, which is no data Listener and has no name.
 const CONTROL_LISTENER: &str = "control";
@@ -286,7 +287,11 @@ async fn starting(
     );
     let sampling = spans.sampling();
     let measured = MeteredBackend::new(unmeasured, clock, Arc::clone(&metrics));
-    let measured = measured.describing_ends_of(&spans, span_detail.clone());
+    let late_seal = LateSeal::default();
+    let measured = match spans.ended(span_detail.clone()) {
+        Some(ended) => measured.describing_ends_by(ended.opening_by(late_seal.clone())),
+        None => measured,
+    };
     let backend: &'static dyn Backend = Box::leak(Box::new(measured));
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     taken.audit(Arc::clone(&audit));
@@ -297,6 +302,7 @@ async fn starting(
         clock,
         Arc::clone(&audit),
     )?);
+    late_seal.set(Arc::clone(&seal));
     let write_tasks = WriteTasks::default();
     let published: &'static (dyn Fn() -> NodeCounts + Send + Sync) = Box::leak(Box::new({
         let metrics = Arc::clone(&metrics);

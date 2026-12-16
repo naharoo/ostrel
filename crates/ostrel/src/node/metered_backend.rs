@@ -105,6 +105,7 @@ impl MeteredBackend {
             let mut room = room;
             match measured_by(&metrics, "call", inner.call(&call_id)).await {
                 Ok(Some(record)) => {
+                    let record = spans.opened(record).await;
                     room.describing(|| spans.describe(&call_id, &record, &moved, answered_at));
                 }
                 Ok(None) => {}
