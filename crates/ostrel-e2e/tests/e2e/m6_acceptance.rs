@@ -34,7 +34,8 @@ use crate::otlp_trace::{
 use crate::support::{
     BILLING_PACKAGE, LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with,
     create_call, failed, invoice_of, issue_call, on_a_manual_clock, options, outcome_of,
-    retry_policy, retrying, triple, until_backing_off, until_the_retry_timers_sleep, with_contracts,
+    retry_policy, retrying, triple, until_backing_off, until_the_retry_timers_sleep,
+    with_contracts,
 };
 use crate::user_support::{user_auth_lines, user_token};
 use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
@@ -1785,5 +1786,61 @@ async fn a_call_whose_writes_the_replica_acknowledged_completes_once_after_the_s
     )
     .await?;
     assert_eq!(invoice_of(invoice)?, invoice_number(&after));
+    Ok(())
+}
+
+/// How many times the nodes refused a result a Responder reported and asked it to deliver again.
+fn results_refused(cluster: &Cluster) -> usize {
+    cluster
+        .nodes
+        .iter()
+        .flat_map(|node| node.logs.lines())
+        .filter(|line| line.contains("a result a responder reported was not recorded"))
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_a_responder_reports_while_the_primary_is_lost_is_delivered_again_and_recorded_once_after_the_sentinels_promote_the_replica()
+-> Test {
+    let mut options = options(2);
+    options.extra.redis_pool_size = Some(1);
+    options.timing.heartbeat_interval = Duration::from_secs(1);
+    let cluster = with_contracts(Cluster::start_behind_sentinels(options).await?).await?;
+    let replica = cluster.replica.as_ref().ok_or("a replica")?;
+    let sentinels = cluster.sentinels.as_ref().ok_or("Sentinels")?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("reported-in-the-outage");
+    let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    handle.detach().await;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    cluster.redis.until_replicated(GRACE).await?;
+
+    cluster.redis.kill().await?;
+    responder.release("held").await?;
+    until(
+        "a node refusing the result for a Backend it cannot reach",
+        GRACE,
+        || async { (results_refused(&cluster) > 0).then_some(()) },
+    )
+    .await?;
+    sentinels
+        .until_primary_is(replica.bridge_address().await?, GRACE * 3)
+        .await?;
+
+    let invoice = attached_ending(&caller, call_id).await?;
+    assert_eq!(invoice_of(invoice)?, invoice_number(&order));
+    let read = read_call(&cluster, 0, call_id).await?;
+    let read =
+        read.map_err(|status| format!("the call was not read from the replica: {status:?}"))?;
+    assert_eq!(
+        triple(outcome_of(&read)?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }

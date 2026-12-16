@@ -37,10 +37,10 @@ use crate::proxy::Proxy;
 use crate::raw_client::{RawClient, RawError};
 use crate::reaper_passes::{longest_reaper_wait, longest_sweeper_wait, passes_over, sweeps_over};
 use crate::redis::{Limits, Redis, RedisUnavailable, ReplicaFailure, Server};
-use crate::sentinel::{MASTER_NAME, Sentinels};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::{FollowedClock, ResponderArgs};
 use crate::responder_process::{Liveness, ResponderProcess};
+use crate::sentinel::{MASTER_NAME, Sentinels};
 use crate::session_fence::{Dead, Ended, LiveSession, Surviving, the_one_live_session};
 use crate::shared_clock::{
     CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError, FileClock,
