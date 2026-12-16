@@ -290,7 +290,7 @@ impl Settings {
     fn private_key(&self, environment: &Environment<'_>) -> Result<PrivateKey, ConfigError> {
         let key = match (self.private_key.clone(), self.private_key_file.clone()) {
             (Some(key), _) => key,
-            (None, Some(path)) => Self::key_in_file(environment, path)?,
+            (None, Some(path)) => Self::key_in_file(environment, &path)?,
             (None, None) => {
                 let text = environment.setting(PRIVATE_KEY)?;
                 let file = environment.setting(PRIVATE_KEY_FILE)?;
@@ -302,7 +302,7 @@ impl Settings {
                             error,
                         }
                     })?,
-                    (None, Some(path)) => Self::key_in_file(environment, PathBuf::from(path))?,
+                    (None, Some(path)) => Self::key_in_file(environment, Path::new(&path))?,
                     (None, None) => return Err(ConfigError::PrivateKeyMissing),
                 }
             }
@@ -317,13 +317,10 @@ impl Settings {
         })
     }
 
-    fn key_in_file(
-        environment: &Environment<'_>,
-        path: PathBuf,
-    ) -> Result<PrivateKey, ConfigError> {
-        let text = (environment.read_file)(&path).map_err(|error| {
+    fn key_in_file(environment: &Environment<'_>, path: &Path) -> Result<PrivateKey, ConfigError> {
+        let text = (environment.read_file)(path).map_err(|error| {
             ConfigError::PrivateKeyFileUnreadable {
-                path: path.clone(),
+                path: path.to_path_buf(),
                 kind: error.kind(),
             }
         })?;

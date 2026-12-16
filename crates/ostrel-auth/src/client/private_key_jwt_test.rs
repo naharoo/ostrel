@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::client::{
     ClientAuthMethod, ClientLookupError, JTI_CACHE_CAPACITY, JwksCacheError, JwksFetchError,
+    JwksFetcherBuildError,
 };
 use crate::jwt::{AlgorithmError, ClaimError, JwsError, KeySelectionError, SignatureError};
 use crate::test_support::{
@@ -454,13 +455,13 @@ fn a_fetcher_that_cannot_be_built_for_a_jwks_uri_stops_the_verifier_from_being_b
         TOKEN_ENDPOINT.to_owned(),
         ISSUER.to_owned(),
         &registry,
-        |_uri| Err(crate::client::JwksFetcherBuildError::InvalidCaCertificate),
+        |_uri| Err(JwksFetcherBuildError::InvalidCaCertificate),
         policy(),
     );
 
     assert!(matches!(
         built,
-        Err(crate::client::JwksFetcherBuildError::InvalidCaCertificate)
+        Err(JwksFetcherBuildError::InvalidCaCertificate)
     ));
 }
 

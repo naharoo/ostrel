@@ -951,5 +951,5 @@ async fn a_private_key_client_that_was_told_no_token_endpoint_cannot_sign_for_on
         .expect_err("there is no audience to sign for");
 
     assert_eq!(refused, TokenError::NoAudience);
-    assert!(endpoint.grants().is_empty());
+    assert_eq!(endpoint.grants(), Vec::<TokenForm>::new());
 }

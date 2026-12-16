@@ -54,9 +54,8 @@ pub enum PrivateKeyError {
 impl PrivateKey {
     /// The key a JWK holds: an Ed25519 (`OKP`), an ES256 (`EC`, `P-256`) or an RS256 (`RSA`) private key.
     pub fn from_jwk(text: &str) -> Result<Self, PrivateKeyError> {
-        let jwk = match serde_json::from_str(text) {
-            Ok(Value::Object(jwk)) => jwk,
-            Ok(_) | Err(_) => return Err(PrivateKeyError::NotJson),
+        let Ok(Value::Object(jwk)) = serde_json::from_str(text) else {
+            return Err(PrivateKeyError::NotJson);
         };
         let signer = match text_member(&jwk, "kty")? {
             "OKP" => ed25519(&jwk)?,
@@ -93,10 +92,12 @@ impl PrivateKey {
         now: SystemTime,
         jti: &str,
     ) -> String {
-        let mut header = json!({"alg": self.signer.algorithm()});
+        let mut header = Map::new();
+        header.insert("alg".to_owned(), json!(self.signer.algorithm()));
         if let Some(key_id) = &self.key_id {
-            header["kid"] = json!(key_id);
+            header.insert("kid".to_owned(), json!(key_id));
         }
+        let header = Value::Object(header);
         let expires_at = now
             .checked_add(LIFETIME)
             .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
