@@ -21,6 +21,7 @@ use crate::test_support::{AutoClock, auto_local_clock, backend_clock, op};
 const REQUEST: &[u8] = b"the request marker";
 const FORWARD: &[u8] = b"the forward marker";
 const TOKEN: &[u8] = b"the token marker";
+const METADATA: &[u8] = b"the metadata marker";
 const OP: &str = "acme.orders.v1.Orders/Create";
 
 fn place(call_id: &CallId, purpose: Purpose) -> Place<'static> {
@@ -61,7 +62,7 @@ fn claimed(call_id: CallId, pattern: ExchangePattern, encrypt_payloads: bool) ->
         deadline: now,
         idempotency_key: None,
         payload: Bytes::new(),
-        metadata: Bytes::from_static(b"the metadata is stage three's"),
+        metadata: Bytes::new(),
         forward: Bytes::new(),
         trace: TraceContext::default(),
         lease_expires_at: now,
@@ -79,9 +80,11 @@ async fn sealed_invocation(rig: &SealRig, encrypt_payloads: bool) -> Invocation 
     if encrypt_payloads {
         claimed.payload = sealed(rig, &call_id, Purpose::Request, REQUEST).await;
         claimed.forward = sealed(rig, &call_id, Purpose::Forward, FORWARD).await;
+        claimed.metadata = sealed(rig, &call_id, Purpose::Metadata, METADATA).await;
     } else {
         claimed.payload = Bytes::from_static(REQUEST);
         claimed.forward = Bytes::from_static(FORWARD);
+        claimed.metadata = Bytes::from_static(METADATA);
     }
     claimed.forwarded_token = Some(ForwardedToken::new(
         sealed(rig, &call_id, Purpose::Token, TOKEN).await,
@@ -123,7 +126,6 @@ async fn an_invocation_of_an_op_that_encrypts_is_opened_for_the_responder() {
     let fixture = fixture().await;
     let rig = seal_rig();
     let claimed = sealed_invocation(&rig, true).await;
-    let metadata = claimed.metadata.clone();
 
     let opened = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
         sessions.open_claimed(claimed).await
@@ -136,7 +138,7 @@ async fn an_invocation_of_an_op_that_encrypts_is_opened_for_the_responder() {
         opened.forwarded_token.expect("a token").expose().as_ref(),
         TOKEN
     );
-    assert_eq!(opened.metadata, metadata, "metadata is not sealed yet");
+    assert_eq!(opened.metadata.as_ref(), METADATA);
     assert_eq!(resolved(&fixture), Vec::new());
 }
 
@@ -157,6 +159,7 @@ async fn an_invocation_of_an_op_that_does_not_encrypt_has_only_its_token_opened(
         opened.forwarded_token.expect("a token").expose().as_ref(),
         TOKEN
     );
+    assert_eq!(opened.metadata.as_ref(), METADATA);
 }
 
 #[tokio::test]
@@ -187,6 +190,13 @@ async fn the_payload_of_a_streaming_call_is_left_as_claimed() {
         &claimed.attempt_ref.call_id,
         Purpose::Forward,
         FORWARD,
+    )
+    .await;
+    claimed.metadata = sealed(
+        &rig,
+        &claimed.attempt_ref.call_id,
+        Purpose::Metadata,
+        METADATA,
     )
     .await;
 
@@ -369,6 +379,54 @@ async fn a_key_the_provider_refuses_is_not_asked_for_again() {
             call_id,
             "the key for the call's payloads is unavailable",
             "KEY_UNAVAILABLE"
+        )]
+    );
+}
+
+#[tokio::test]
+async fn metadata_sealed_for_another_purpose_is_corrupt_for_this_one() {
+    let fixture = fixture().await;
+    let rig = seal_rig();
+    let mut claimed = sealed_invocation(&rig, true).await;
+    claimed.metadata = sealed(&rig, &claimed.attempt_ref.call_id, Purpose::Forward, METADATA).await;
+    let call_id = claimed.attempt_ref.call_id;
+
+    let refused = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
+        sessions.open_claimed(claimed).await
+    })
+    .expect_err("the metadata was sealed as a forward blob");
+
+    assert_eq!(refused, Undeliverable::Corrupt);
+    assert_eq!(
+        resolved(&fixture),
+        [ended(
+            call_id,
+            "a payload of the call is not a valid envelope",
+            "PAYLOAD_CORRUPT"
+        )]
+    );
+}
+
+#[tokio::test]
+async fn metadata_that_is_no_envelope_ends_the_call_payload_corrupt_through_resolve() {
+    let fixture = fixture().await;
+    let rig = seal_rig();
+    let mut claimed = sealed_invocation(&rig, true).await;
+    claimed.metadata = Bytes::from_static(METADATA);
+    let call_id = claimed.attempt_ref.call_id;
+
+    let refused = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
+        sessions.open_claimed(claimed).await
+    })
+    .expect_err("plain metadata is no envelope");
+
+    assert_eq!(refused, Undeliverable::Corrupt);
+    assert_eq!(
+        resolved(&fixture),
+        [ended(
+            call_id,
+            "a payload of the call is not a valid envelope",
+            "PAYLOAD_CORRUPT"
         )]
     );
 }

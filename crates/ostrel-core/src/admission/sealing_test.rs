@@ -8,7 +8,9 @@ use ostrel_backend::types::NewCall;
 use ostrel_crypto::{ProviderError, Purpose};
 use ostrel_proto::ostrel::gateway::v1::TraceContext;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
-use ostrel_proto::ostrel::internal::v1::{ForwardBlob, TraceUserAttribute, TraceUserAttributes};
+use ostrel_proto::ostrel::internal::v1::{
+    CallMetadata, ForwardBlob, TraceUserAttribute, TraceUserAttributes,
+};
 use prost::Message as _;
 
 use crate::admission::mod_test::{
@@ -354,4 +356,64 @@ async fn an_admission_that_is_tried_again_sends_the_one_call_it_sealed() {
     assert_eq!(sent.len(), 2, "two tries");
     assert_eq!(sent[0], sent[1], "the same sealed call, never sealed again");
     assert_eq!(rig.provider.asked(), 1);
+}
+
+pub(super) fn with_metadata(fixture: &mut Fixture) {
+    fixture
+        .request
+        .metadata
+        .insert("x-acme-region".to_owned(), "eu-west".to_owned());
+}
+
+#[tokio::test]
+async fn the_custom_metadata_of_an_op_that_encrypts_is_stored_as_an_envelope_that_opens_under_its_purpose() {
+    let mut fixture = sealed_fixture("SealedForwarding", stamped()).await;
+    with_metadata(&mut fixture);
+    let rig = seal_rig();
+
+    let call = admitted_under(&fixture, Some(&rig)).await;
+
+    assert!(
+        !contains(&call.record.metadata, b"eu-west"),
+        "the value is kept in the clear"
+    );
+    assert!(
+        !contains(&call.record.metadata, b"x-acme-region"),
+        "the key is kept in the clear"
+    );
+    let opened = rig
+        .seal
+        .open(
+            true,
+            &place(&call, Purpose::Metadata),
+            call.record.metadata.clone().into(),
+        )
+        .await
+        .expect("the metadata opens");
+    let metadata = CallMetadata::decode(opened).expect("call metadata");
+    assert_eq!(
+        metadata.entries.get("x-acme-region").map(String::as_str),
+        Some("eu-west")
+    );
+    let elsewhere = rig
+        .seal
+        .open(
+            true,
+            &place(&call, Purpose::Forward),
+            call.record.metadata.clone().into(),
+        )
+        .await
+        .expect_err("metadata is no forward blob");
+    assert!(matches!(elsewhere, SealFailure::Corrupt(_)), "{elsewhere:?}");
+}
+
+#[tokio::test]
+async fn the_custom_metadata_of_an_op_that_does_not_encrypt_stays_in_the_clear() {
+    let mut fixture = sealed_fixture("Forwarding", stamped()).await;
+    with_metadata(&mut fixture);
+    let rig = seal_rig();
+
+    let call = admitted_under(&fixture, Some(&rig)).await;
+
+    assert!(contains(&call.record.metadata, b"eu-west"));
 }
