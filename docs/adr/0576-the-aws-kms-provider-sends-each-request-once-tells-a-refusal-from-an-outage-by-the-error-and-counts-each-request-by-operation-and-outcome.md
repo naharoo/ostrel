@@ -1,6 +1,6 @@
 # 0576. The aws-kms provider sends each request once, tells a refusal from an outage by the error, and counts each request by operation and outcome
 
-- Status: Accepted
+- Status: Accepted. Amended by [0578](0578-a-scope-makes-its-dek-and-a-dek-is-opened-under-a-lock-of-their-own-idle-deks-are-dropped-and-a-credential-error-of-kms-is-asked-again.md)
 - Date: 2026-12-16
 
 ## Context
