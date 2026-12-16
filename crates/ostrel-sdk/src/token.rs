@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use crate::config::{ClientId, Credentials};
+use crate::config::{ClientId, Credentials, Endpoint};
 use crate::gateway::WallClock;
 use crate::time::{Moment, Time};
 
@@ -75,6 +75,16 @@ impl TokenForm {
         Self(fields)
     }
 
+    /// The grant of a client that presents an assertion it signed itself.
+    pub(crate) fn private_key_jwt(assertion: String, client_id: &ClientId) -> Self {
+        Self(vec![
+            (GRANT_TYPE, CLIENT_CREDENTIALS.to_owned()),
+            (CLIENT_ASSERTION_TYPE, JWT_BEARER.to_owned()),
+            (CLIENT_ASSERTION, assertion),
+            (CLIENT_ID, client_id.as_str().to_owned()),
+        ])
+    }
+
     /// The grant of a client that presents its own secret.
     pub(crate) fn client_secret(client_id: &ClientId, secret: &str) -> Self {
         Self(vec![
@@ -135,6 +145,8 @@ pub enum TokenError {
     AssertionNotText { path: PathBuf },
     #[error("the client assertion in `{}` is empty", path.display())]
     AssertionEmpty { path: PathBuf },
+    #[error("the client signs its assertions for a token endpoint, and was told none")]
+    NoAudience,
     #[error("the token endpoint cannot be reached: {detail}")]
     EndpointUnreachable { detail: String },
     #[error("the token endpoint refused the client's credentials: {detail}")]
@@ -155,6 +167,7 @@ impl TokenError {
             Self::AssertionUnreadable { .. }
             | Self::AssertionNotText { .. }
             | Self::AssertionEmpty { .. }
+            | Self::NoAudience
             | Self::Refused { .. }
             | Self::Malformed(_) => false,
         }
@@ -197,6 +210,7 @@ pub struct ClientTokens {
     credentials: Credentials,
     source: TokenSource,
     clock: RenewalClock,
+    token_endpoint: Option<Endpoint>,
     held: Mutex<Option<HeldToken>>,
 }
 
@@ -253,7 +267,17 @@ impl ClientTokens {
             credentials,
             source,
             clock,
+            token_endpoint: None,
             held: Mutex::new(None),
+        }
+    }
+
+    /// The tokens of a client that signs its own assertions, which name the token endpoint they are for.
+    #[must_use]
+    pub fn with_token_endpoint(self, token_endpoint: Endpoint) -> Self {
+        Self {
+            token_endpoint: Some(token_endpoint),
+            ..self
         }
     }
 
@@ -304,6 +328,12 @@ impl ClientTokens {
             }
             Credentials::ClientSecret { client_id, secret } => {
                 Ok(TokenForm::client_secret(client_id, secret.expose()))
+            }
+            Credentials::PrivateKeyJwt { client_id, key } => {
+                let token_endpoint = self.token_endpoint.as_ref().ok_or(TokenError::NoAudience)?;
+                let jti = uuid::Uuid::new_v4().to_string();
+                let assertion = key.assertion(client_id, token_endpoint, self.clock.now(), &jti);
+                Ok(TokenForm::private_key_jwt(assertion, client_id))
             }
         }
     }

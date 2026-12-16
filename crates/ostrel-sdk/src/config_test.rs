@@ -37,7 +37,7 @@ impl FakeEnvironment {
             self.contents
                 .get(path)
                 .cloned()
-                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         };
         settings.resolve(&Environment {
             var: &var,
@@ -489,7 +489,7 @@ fn a_key_file_that_cannot_be_read_is_reported_with_the_file_and_the_reason() {
         environment.resolve(&Settings::default()),
         Err(ConfigError::PrivateKeyFileUnreadable {
             path: PathBuf::from("/secrets/key.jwk"),
-            kind: std::io::ErrorKind::NotFound,
+            kind: io::ErrorKind::NotFound,
         })
     );
 }
@@ -602,6 +602,9 @@ fn every_setting_of_the_environment_loses_to_the_one_given_in_code() -> Result<(
         client_assertion_file: Some(PathBuf::from("/chosen/assertion")),
         client_id: Some(client_id("chosen-client")),
         client_secret: None,
+        private_key: None,
+        private_key_file: None,
+        key_id: None,
         certificate_authority: Some(PathBuf::from("/chosen/ca.pem")),
     };
 

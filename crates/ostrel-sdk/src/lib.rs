@@ -69,7 +69,7 @@ pub use crate::client::{
 };
 pub use crate::config::{
     AuthMethod, ClientId, ClientIdError, ClientSecret, ClientSecretError, Config, ConfigError,
-    Credentials, Endpoint, EndpointError, Settings, UnknownAuthMethod,
+    Credentials, Endpoint, EndpointError, PrivateKey, PrivateKeyError, Settings, UnknownAuthMethod,
 };
 pub use crate::conversation::{AcceptedCall, ProgressReport};
 pub use crate::gateway::RpcFailed;
