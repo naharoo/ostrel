@@ -1,6 +1,6 @@
 # 0550. A call survives a Redis failover when every write of it was replicated before the primary was lost, and the failover scenarios read it after the nodes reach the promoted replica
 
-- Status: Accepted
+- Status: Accepted. Amended by [0552](0552-a-nodes-connection-to-a-replaced-primary-fails-once-per-pool-slot-a-result-reported-into-a-failover-is-delivered-again-at-the-next-heartbeat-and-a-partys-window-is-the-outage.md)
 - Date: 2026-12-16
 
 ## Context

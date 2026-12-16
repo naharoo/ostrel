@@ -1,6 +1,6 @@
 # 0549. The failover scenarios re-point the node's Redis address and promote by REPLICAOF NO ONE, because the node follows Sentinel but a scenario cannot order Sentinel's own timers
 
-- Status: Accepted
+- Status: Accepted. Amended by [0551](0551-the-sentinel-failover-scenarios-run-three-real-sentinels-over-a-primary-and-a-replica-at-quorum-2-down-after-1000-ms-and-failover-timeout-3000-ms-wait-on-every-sentinel-naming-the-replica-and-leave-the-finding-of-it-to-the-nodes.md)
 - Date: 2026-12-16
 
 ## Context
