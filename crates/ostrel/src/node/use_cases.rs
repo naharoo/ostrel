@@ -334,6 +334,9 @@ pub fn responder_use_cases(
         }),
         types: declaring_types(sessions),
         streams: declaring_streams(sessions),
+        open: Arc::new(move |claimed| {
+            Box::pin(async move { sessions.open_claimed(claimed).await })
+        }),
         time_left: Arc::new(move |claimed| sessions.time_left(claimed)),
         reopen: reopening_queue_watches(sessions),
         draw_report_id: Arc::new(move || sessions.draw_report_id()),

@@ -968,6 +968,19 @@ async fn deliver(
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Booked {
     for claimed in claimed {
+        let opened = match (service.responders.open)(claimed.clone()).await {
+            Ok(opened) => opened,
+            Err(undeliverable) => {
+                tracing::warn!(
+                    reason = %undeliverable,
+                    call_id = %claimed.attempt_ref.call_id,
+                    "an invocation whose payloads this node cannot open was not delivered"
+                );
+                given_back(session, flight, reg_id, &claimed.attempt_ref);
+                continue;
+            }
+        };
+        let claimed = &opened;
         let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
         let stream = match (service.responders.streams)(claimed.clone()).await {
             Ok(stream) => stream,

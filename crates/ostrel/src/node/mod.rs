@@ -535,6 +535,7 @@ async fn starting(
             .backing_off_by(draws.backoff)
             .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers.clone())
+            .sealing_by(Arc::clone(&seal))
             .waking_waiting_calls(&config.housekeeping, wake_requests),
         ));
         let waking = ports.signal();

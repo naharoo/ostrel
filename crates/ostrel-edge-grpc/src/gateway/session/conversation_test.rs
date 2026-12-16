@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use ostrel_core::responders::{
     AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, ClaimContinuation,
-    ForwardedToken, Invocation, InvocationStream, LeaseState, ProgressReport, RegisterError, RegisterRefused,
-    RegistrationError, ReportId, ReportedResult, ResultRefused, RevisionNumber, Unauthenticated,
-    Undeliverable, UnknownRegistration,
+    ForwardedToken, Invocation, InvocationStream, LeaseState, ProgressReport, RegisterError,
+    RegisterRefused, RegistrationError, ReportId, ReportedResult, ResultRefused, RevisionNumber,
+    Unauthenticated, Undeliverable, UnknownRegistration,
 };
 use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,

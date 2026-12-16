@@ -64,9 +64,9 @@ use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
     AskForClaim, AskForProgress, AskToRenew, AuthenticateSession, BeginClaim, BeginHeartbeat,
     BookResult, DeclareInvocationStream, DeclareInvocationTypes, Deregister as DeregisterUseCase,
-    DrawReportId, FinishClaim, NameInstance, OpenInvocation, RecordResult, Register as RegisterUseCase,
-    RenewSessionToken, ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session,
-    StoppedAttempt, TimeLeftOfInvocation,
+    DrawReportId, FinishClaim, NameInstance, OpenInvocation, RecordResult,
+    Register as RegisterUseCase, RenewSessionToken, ReopenQueueWatch, ResponderUseCases,
+    Resume as ResumeUseCase, Session, StoppedAttempt, TimeLeftOfInvocation,
 };
 use crate::oauth::test_support::{NOW, at, client_auth};
 use ostrel_core::call_use_cases::{
