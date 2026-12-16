@@ -86,6 +86,32 @@ jobs:
       - run: just dist
       - run: just image
 
+  # Clause 6 of M6: deploy/examples/ on a kind cluster with the image built from this commit, a call through three
+  # nodes from outside, and every node restarted under a stream of calls. kubectl is the runner's own.
+  kind-acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild
+      - name: Install zig
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.15.2
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - name: Install kind
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kind" https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/kind" | sha256sum --check
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+      - run: just dist
+      - run: just image
+      - run: just kind-helpers
+      - run: just kind-acceptance
+
   coverage:
     runs-on: ubuntu-latest
     continue-on-error: true
