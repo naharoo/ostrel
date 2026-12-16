@@ -6,12 +6,18 @@
 
 use std::path::PathBuf;
 
+use ostrel_core::armed_waits::{
+    CALL_WATCH_LABEL, HTTP_POLL_LABEL, STREAM_POLL_LABEL, instance_label,
+};
+use ostrel_e2e::cluster::Cluster;
+use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::Extra;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
+use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_proto::ostrel::gateway::v1::{
-    AppError, CallHeader, InvokeClientFrame, InvokeServerFrame, OutcomeCode, TraceContext,
-    session_server_frame,
+    AppError, CallHeader, InvokeClientFrame, InvokeServerFrame, OutcomeCode, SessionClientFrame,
+    SessionItem, TraceContext, session_client_frame, session_server_frame,
 };
 use ostrel_proto::ostrel::internal::v1::ForwardBlob;
 use ostrel_testkit::forms_contract::{Bookings, pb};
@@ -20,8 +26,15 @@ use prost::Message as _;
 
 use crate::admission::header_frame;
 use crate::http_support::{HoldingResponder, SERVED_OPS, Web, booking, cluster_of_forms_on};
-use crate::session::{Answer, grant_credits, next_frame, open, register};
-use crate::support::{Test, accepted_frame, final_of, options};
+use crate::http_support::{JSON, Request, client_token, http_listener, web_url};
+use crate::session::{Answer, grant_credits, next_frame, open, register, result_frame};
+use crate::stream_capability::{CHAT, WATCH, streaming_billing};
+use crate::stream_invocation::{invocation_of, item, serving, windowed};
+use crate::stream_items::Stream;
+use crate::support::{
+    BILLING_PACKAGE, Test, accepted_frame, cluster_with, final_of, on_a_manual_clock, options,
+    with_tokens_out_of_reach_of_the_clock,
+};
 use crate::user_support::{
     Users, cluster_of_users, header_for, pass_result, passports_registration, user_token, visit,
 };
@@ -366,6 +379,224 @@ async fn a_result_a_declared_error_and_the_answers_a_duplicate_is_served_are_nev
         assert!(
             !contains(&kept, marker.as_bytes()),
             "{marker} is in the keyspace in the clear"
+        );
+    }
+    Ok(())
+}
+
+fn encrypted_window(options: &mut ostrel_proto::ostrel::OpOptions) {
+    windowed(options);
+    options.encrypt_payloads = Some(true);
+}
+
+/// A manual-clock cluster of one node that encrypts, serving the billing contract with its streaming ops, whose
+/// node drops the notifications of a stream: an item written is then read only by the poll, which waits for the
+/// clock, so it stays in Redis as long as the scenario holds the clock.
+async fn encrypting_cluster_of_streams(
+    keys: &std::path::Path,
+    with_http: bool,
+) -> Result<(Cluster, ostrel_e2e::descriptors::Contract), Box<dyn std::error::Error>> {
+    let mut options = on_a_manual_clock(1);
+    options.extra.sections = encrypting_extra(keys, false).sections[..1].to_vec();
+    options.extra.interference = true;
+    if with_http {
+        options.extra.more_listeners = vec![http_listener(&crate::http_support::Web::of_clients())];
+    }
+    let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
+    let contract = streaming_billing()?
+        .with_op_options("Invoices", "Watch", encrypted_window)?
+        .with_op_options("Invoices", "Chat", encrypted_window)?;
+    let pushed = cluster
+        .push_everywhere(0, BILLING_PACKAGE, &contract.descriptor_set)
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    Ok((cluster, contract))
+}
+
+/// Waits until the node of launch `launch` has dropped `count` notifications of a stream.
+async fn until_dropped(interventions: &Interventions, launch: &str, count: usize) -> Test {
+    until(
+        "the node dropping the stream notifications",
+        GRACE,
+        || async {
+            let said = interventions.acknowledged(launch).ok()?;
+            (said
+                .iter()
+                .filter(|line| line.as_str() == "dropped StreamActivity")
+                .count()
+                >= count)
+                .then_some(())
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+const UP_MARKERS: [&str; 2] = ["up-marker-first", "up-marker-second"];
+const DOWN_MARKERS: [&str; 2] = ["down-marker-one", "down-marker-two"];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_channel_over_grpc_delivers_every_item_both_ways_while_redis_holds_none_of_them_in_the_clear()
+-> Test {
+    let keys = key_file("channel-keyspace")?;
+    let (cluster, contract) = encrypting_cluster_of_streams(&keys, false).await?;
+    std::fs::remove_file(&keys)?;
+    let responder = cluster.raw_client(0).await?;
+    let mut session = serving(&responder, &contract, CHAT).await?;
+    let caller = cluster.raw_client(0).await?;
+    let mut call = caller.invoke_listing(crate::stream_capability::CALLER_WITH_STREAMS);
+    let mut header = call_header(CHAT, item(UP_MARKERS[0]));
+    header.initial_credits = 4;
+    header.initial_credit_bytes = 1024;
+    call.send(crate::stream_invocation::header_frame(header))
+        .await?;
+    let call_id = crate::support::accepted_call_id(&mut call).await?;
+    let invocation = invocation_of(&mut session).await?;
+    let attempt = invocation.r#ref.clone().ok_or("no attempt")?;
+    let mut stream = Stream {
+        cluster,
+        call,
+        session,
+        call_id,
+        attempt,
+        invocation,
+        caller_node: 0,
+        responder_node: 0,
+    };
+    stream.until_both_watch().await?;
+    let launch = stream
+        .cluster
+        .nodes
+        .first()
+        .ok_or("no node")?
+        .launch_token()
+        .to_owned();
+    for reader in [
+        stream.call_id.to_string(),
+        format!("{}/responder", stream.call_id),
+    ] {
+        stream
+            .cluster
+            .until_exactly_instances_asleep(0, &instance_label(STREAM_POLL_LABEL, &reader), 1)
+            .await?;
+    }
+    let interventions = Interventions::in_dir(stream.cluster.dir().to_path_buf());
+    interventions.drop_notifications(&launch, "StreamActivity")?;
+
+    stream.caller_item(2, UP_MARKERS[1]).await?;
+    until_dropped(&interventions, &launch, 1).await?;
+    stream.responder_item(1, DOWN_MARKERS[0]).await?;
+    until_dropped(&interventions, &launch, 2).await?;
+    stream.responder_item(2, DOWN_MARKERS[1]).await?;
+    until_dropped(&interventions, &launch, 3).await?;
+    let held = stream.cluster.redis.keyspace_dump().await?;
+
+    stream
+        .cluster
+        .advance_clock(crate::stream_items::STREAM_POLL)
+        .await?;
+    let up = stream.responder_reads_an_item().await?;
+    let down = (
+        stream.caller_reads_an_item().await?,
+        stream.caller_reads_an_item().await?,
+    );
+
+    assert!(
+        contains(&held, stream.call_id.to_string().as_bytes()),
+        "the scan reads the keys of the call"
+    );
+    assert_eq!(stream.invocation.payload, Some(item(UP_MARKERS[0])));
+    assert_eq!(up, (2, item(UP_MARKERS[1])));
+    assert_eq!(
+        down,
+        ((1, item(DOWN_MARKERS[0])), (2, item(DOWN_MARKERS[1])))
+    );
+    for marker in UP_MARKERS.into_iter().chain(DOWN_MARKERS) {
+        assert!(
+            !contains(&held, marker.as_bytes()),
+            "{marker} is in the keyspace in the clear while the stream is open"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_stream_over_http_delivers_every_item_as_an_event_while_redis_holds_none_of_them_in_the_clear()
+-> Test {
+    let keys = key_file("sse-keyspace")?;
+    let (cluster, contract) = encrypting_cluster_of_streams(&keys, true).await?;
+    std::fs::remove_file(&keys)?;
+    let responder = cluster.raw_client(0).await?;
+    let mut session = serving(&responder, &contract, WATCH).await?;
+    let url = web_url(&cluster)?;
+    let token = client_token(&cluster).await?;
+    let reading = Request::post(&format!("{url}/v1/ops/{WATCH}"))
+        .bearer(&token)
+        .header("accept", "text/event-stream")
+        .body(JSON, br#"{"orderId":"up-marker-request"}"#.to_vec())
+        .send_whatever_the_body_comes_to();
+    let driving = async {
+        let invocation = invocation_of(&mut session).await?;
+        let attempt = invocation.r#ref.ok_or("no attempt")?;
+        let call_id = attempt.call_id.clone();
+        cluster
+            .until_exactly_instances_live(0, &instance_label(CALL_WATCH_LABEL, &call_id), 1)
+            .await?;
+        cluster
+            .until_exactly_instances_asleep(0, &instance_label(HTTP_POLL_LABEL, &call_id), 2)
+            .await?;
+        let launch = cluster
+            .nodes
+            .first()
+            .ok_or("no node")?
+            .launch_token()
+            .to_owned();
+        let interventions = Interventions::in_dir(cluster.dir().to_path_buf());
+        interventions.drop_notifications(&launch, "StreamActivity")?;
+        for (index, marker) in DOWN_MARKERS.into_iter().enumerate() {
+            session
+                .send(SessionClientFrame {
+                    frame: Some(session_client_frame::Frame::Item(SessionItem {
+                        r#ref: Some(attempt.clone()),
+                        seq: u64::try_from(index)? + 1,
+                        payload: ostrel_testkit::billing_contract::pb::Invoice {
+                            number: marker.to_owned(),
+                        }
+                        .encode_to_vec(),
+                    })),
+                })
+                .await?;
+            until_dropped(&interventions, &launch, index + 1).await?;
+        }
+        let held = cluster.redis.keyspace_dump().await?;
+        cluster
+            .advance_clock(crate::stream_items::STREAM_POLL)
+            .await?;
+        session.send(result_frame(&attempt, "INV-END")).await?;
+        Ok::<_, Box<dyn std::error::Error>>((call_id, held))
+    };
+    let (answer, (call_id, held)) = bounded("the event stream", GRACE * 3, async {
+        tokio::try_join!(reading, driving)
+    })
+    .await??;
+
+    let body = String::from_utf8(answer.body.clone())?;
+    assert_eq!(answer.status, 200, "{body}");
+    assert!(
+        contains(&held, call_id.as_bytes()),
+        "the scan reads the keys of the call"
+    );
+    for (index, marker) in DOWN_MARKERS.into_iter().enumerate() {
+        let event = format!(
+            "id: {}\nevent: item\ndata: {{\"number\":\"{marker}\"}}\n\n",
+            index + 1
+        );
+        assert!(body.contains(&event), "{event:?} is not in {body}");
+    }
+    for marker in DOWN_MARKERS.into_iter().chain(["up-marker-request"]) {
+        assert!(
+            !contains(&held, marker.as_bytes()),
+            "{marker} is in the keyspace in the clear while the stream is open"
         );
     }
     Ok(())

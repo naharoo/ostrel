@@ -31,7 +31,7 @@ use crate::support::{
 };
 
 /// The advance of the clock that reaches a stream poll made just before it.
-const STREAM_POLL: Duration = Duration::from_millis(200);
+pub(crate) const STREAM_POLL: Duration = Duration::from_millis(200);
 
 pub(crate) type Call = RawStream<InvokeClientFrame, InvokeServerFrame>;
 
