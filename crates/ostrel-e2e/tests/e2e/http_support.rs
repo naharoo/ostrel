@@ -261,6 +261,16 @@ impl HoldingResponder {
 
     /// Ends `attempt` with the declared error `Refused` of `reason`.
     pub(crate) async fn refuse(&mut self, attempt: &AttemptRef, reason: &str) -> Test {
+        self.refuse_saying(attempt, reason, reason).await
+    }
+
+    /// Ends `attempt` with the declared error `Refused` of `reason`, whose message is `message`.
+    pub(crate) async fn refuse_saying(
+        &mut self,
+        attempt: &AttemptRef,
+        reason: &str,
+        message: &str,
+    ) -> Test {
         self.session
             .send(frame(session_client_frame::Frame::Result(WireResult {
                 r#ref: Some(attempt.clone()),
@@ -271,7 +281,7 @@ impl HoldingResponder {
                     }
                     .encode_to_vec(),
                     retryable: false,
-                    message: reason.to_owned(),
+                    message: message.to_owned(),
                 })),
             })))
             .await?;

@@ -22,6 +22,8 @@ pub enum RedisUnavailable {
     Docker(#[from] testcontainers::TestcontainersError),
     #[error("the server's address does not resolve: {0}")]
     Address(String),
+    #[error("the key {key} is of the type {kind}, which a scan of the keyspace does not read")]
+    UnreadableType { key: String, kind: String },
 }
 
 /// Where a replica that gave up its primary points: nothing listens there.
@@ -591,6 +593,42 @@ impl Redis {
             .container
             .exec(ExecCommand::new([self.server.cli(), "HGETALL", call]))
             .await?;
+        Ok(read.stdout_to_vec().await?)
+    }
+
+    /// Every key of the keyspace with everything it holds, read by its type (the string, the fields and values of a
+    /// hash, the members of a list, set or sorted set, the entries of a stream), as bytes. The plaintext of a
+    /// protected field must be in none of it. A `DUMP` is not read: its payload is RDB-compressed, which can hide
+    /// a marker that a typed read shows.
+    pub async fn keyspace_dump(&self) -> Result<Vec<u8>, RedisUnavailable> {
+        let mut dump = Vec::new();
+        for key in self.keys("*").await? {
+            dump.extend_from_slice(key.as_bytes());
+            let kind = self.cli_output(["TYPE", &key]).await?;
+            let kind = String::from_utf8_lossy(&kind).trim().to_owned();
+            let (command, trailing): (&str, &[&str]) = match kind.as_str() {
+                "string" => ("GET", &[]),
+                "hash" => ("HGETALL", &[]),
+                "list" => ("LRANGE", &["0", "-1"]),
+                "set" => ("SMEMBERS", &[]),
+                "zset" => ("ZRANGE", &["0", "-1", "WITHSCORES"]),
+                "stream" => ("XRANGE", &["-", "+"]),
+                _ => return Err(RedisUnavailable::UnreadableType { key, kind }),
+            };
+            let mut full = vec![command, key.as_str()];
+            full.extend_from_slice(trailing);
+            dump.extend(self.cli_output(full).await?);
+        }
+        Ok(dump)
+    }
+
+    async fn cli_output<'a>(
+        &self,
+        arguments: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Vec<u8>, RedisUnavailable> {
+        let mut command = vec![self.server.cli()];
+        command.extend(arguments);
+        let mut read = self.container.exec(ExecCommand::new(command)).await?;
         Ok(read.stdout_to_vec().await?)
     }
 
