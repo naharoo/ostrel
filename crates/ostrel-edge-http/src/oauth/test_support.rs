@@ -8,8 +8,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostrel_auth::cel::{CelCompiler, CelLimits};
 use ostrel_auth::client::{
-    AccessTokenSettings, AccessTokens, ClientAuth, ClientRegistry, Federation, JwksRefreshPolicy,
-    JTI_CACHE_CAPACITY, PrivateKeyJwt, SigningKeySet,
+    AccessTokenSettings, AccessTokens, ClientAuth, ClientRegistry, Federation, JTI_CACHE_CAPACITY,
+    JwksRefreshPolicy, PrivateKeyJwt, SigningKeySet,
 };
 use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,

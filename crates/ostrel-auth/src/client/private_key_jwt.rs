@@ -105,6 +105,15 @@ impl PrivateKeyJwt {
         })
     }
 
+    /// The same verifier remembering `capacity` live assertions at most, instead of [`JTI_CACHE_CAPACITY`](super::JTI_CACHE_CAPACITY).
+    #[must_use]
+    pub fn with_replay_capacity(self, capacity: usize) -> Self {
+        Self {
+            jtis: JtiCache::with_capacity(capacity),
+            ..self
+        }
+    }
+
     /// The key-set caches of the Clients with a `jwks_uri`, named by the Client, for a warm-up.
     pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
         self.keys

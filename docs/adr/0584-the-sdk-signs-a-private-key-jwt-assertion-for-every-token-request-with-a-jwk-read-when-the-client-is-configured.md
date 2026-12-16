@@ -19,4 +19,4 @@ A Client registered with `private_key_jwt` must sign its own assertions ([§25.2
 
 The SDKs of M8 copy this shape: one variable, one file, one key id, an assertion per grant. A rotated key is picked up by a restart: unlike a federation assertion, the key is read once. A key whose algorithm the node refuses is refused at the token endpoint as `invalid_client`, as any signature it cannot verify.
 
-The refusal of a new assertion by a full `jti` cache is not counted by `ostrel_auth_failures_total`: that counter's reasons are the closed set of refused credentials, a full cache is a limit of the node, and a throttled token request is not counted either. The row of `docs/DEFERRED.md` says what is left.
+The refusal of a new assertion by a full `jti` cache is counted by `ostrel_auth_failures_total` under the reason `assertion_cache_full`; a throttled token request is not counted, as it concerns no credential.

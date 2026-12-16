@@ -19,6 +19,7 @@ pub enum JtiRefusal {
 /// when full: evicting a live `jti` to make room would let the assertion it names be replayed.
 #[derive(Debug)]
 pub struct JtiCache {
+    capacity: usize,
     state: Mutex<State>,
 }
 
@@ -38,7 +39,13 @@ impl Default for JtiCache {
 
 impl JtiCache {
     pub fn new() -> Self {
+        Self::with_capacity(JTI_CACHE_CAPACITY)
+    }
+
+    /// A cache that holds `capacity` live assertions at most.
+    pub fn with_capacity(capacity: usize) -> Self {
         Self {
+            capacity,
             state: Mutex::default(),
         }
     }
@@ -58,7 +65,7 @@ impl JtiCache {
         if state.live.contains(&key) {
             return Err(JtiRefusal::Replayed);
         }
-        if state.live.len() >= JTI_CACHE_CAPACITY {
+        if state.live.len() >= self.capacity {
             return Err(JtiRefusal::Full);
         }
         state.by_expiry.insert((expires_at, key.clone()));

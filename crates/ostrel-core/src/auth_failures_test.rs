@@ -34,7 +34,10 @@ fn every_surface_and_reason_is_a_fixed_label() {
         (AuthFailureReason::UnknownIssuer, "unknown_issuer"),
         (AuthFailureReason::NotAccepted, "not_accepted"),
         (AuthFailureReason::KeysUnavailable, "keys_unavailable"),
-        (AuthFailureReason::AssertionCacheFull, "assertion_cache_full"),
+        (
+            AuthFailureReason::AssertionCacheFull,
+            "assertion_cache_full",
+        ),
     ];
     for (reason, label) in reasons {
         assert_eq!(reason.label(), label);

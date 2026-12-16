@@ -1,6 +1,6 @@
 # 0510. An issuer whose keys cannot be had is the reason keys_unavailable, and the reasons of a client assertion are matched exhaustively
 
-- Status: Accepted. Amends [0498](0498-a-refused-credential-is-counted-once-where-it-is-decided-under-a-surface-and-a-reason-from-closed-sets.md)
+- Status: Accepted. Amends [0498](0498-a-refused-credential-is-counted-once-where-it-is-decided-under-a-surface-and-a-reason-from-closed-sets.md). Amended by [0587](0587-an-assertion-refused-for-a-full-replay-cache-is-counted-under-the-reason-assertion-cache-full.md)
 - Date: 2026-12-15
 
 ## Context

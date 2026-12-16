@@ -70,10 +70,13 @@ pub enum AuthFailureReason {
     /// A token whose issuer's keys could not be had: the node could not judge it, so nothing is said of the
     /// credential itself.
     KeysUnavailable,
+    /// A private_key_jwt assertion that the node did not take because it holds as many live assertions as it
+    /// may: the node's limit, and nothing is said of the credential.
+    AssertionCacheFull,
 }
 
 impl AuthFailureReason {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Missing,
         Self::Malformed,
         Self::Expired,
@@ -81,6 +84,7 @@ impl AuthFailureReason {
         Self::UnknownIssuer,
         Self::NotAccepted,
         Self::KeysUnavailable,
+        Self::AssertionCacheFull,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -92,6 +96,7 @@ impl AuthFailureReason {
             Self::UnknownIssuer => "unknown_issuer",
             Self::NotAccepted => "not_accepted",
             Self::KeysUnavailable => "keys_unavailable",
+            Self::AssertionCacheFull => "assertion_cache_full",
         }
     }
 
@@ -147,7 +152,7 @@ impl AuthFailureReason {
         match refusal {
             TokenEndpointError::Client(error) => Some(Self::of_client_lookup(error)),
             TokenEndpointError::Federation(error) => Some(Self::of_federation(error)),
-            TokenEndpointError::PrivateKeyJwt(error) => Self::of_private_key_jwt(error),
+            TokenEndpointError::PrivateKeyJwt(error) => Some(Self::of_private_key_jwt(error)),
             TokenEndpointError::Issue(IssueError::ClientDisabled { .. }) => Some(Self::Invalid),
             TokenEndpointError::Request(request) => match request {
                 TokenRequestError::NoClientAuthentication => Some(Self::Missing),
@@ -232,9 +237,8 @@ impl AuthFailureReason {
         }
     }
 
-    /// A full replay cache is the node's limit, not a refused credential, so it gives no reason.
-    fn of_private_key_jwt(error: &PrivateKeyJwtError) -> Option<Self> {
-        Some(match error {
+    fn of_private_key_jwt(error: &PrivateKeyJwtError) -> Self {
+        match error {
             PrivateKeyJwtError::Jws(error) => Self::of_jws(error),
             PrivateKeyJwtError::Keys(error) => Self::of_keys(error),
             PrivateKeyJwtError::Claims(error) => Self::of_claims(error),
@@ -245,8 +249,8 @@ impl AuthFailureReason {
             | PrivateKeyJwtError::MissingJti
             | PrivateKeyJwtError::RequestedClientMismatch { .. }
             | PrivateKeyJwtError::Replayed => Self::Invalid,
-            PrivateKeyJwtError::ReplayCacheFull => return None,
-        })
+            PrivateKeyJwtError::ReplayCacheFull => Self::AssertionCacheFull,
+        }
     }
 
     fn of_client_lookup(error: &ClientLookupError) -> Self {
