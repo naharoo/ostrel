@@ -1,6 +1,6 @@
 # 0531. The binary reports the features it was built with and the release check reads them from the binary
 
-- Status: Accepted
+- Status: Accepted. Amended by [0545](0545-the-release-check-reads-the-host-build-and-the-x86-64-binary-and-the-switches-of-the-feature-report-are-a-list-each-test-reads.md)
 - Date: 2026-12-15
 
 ## Context

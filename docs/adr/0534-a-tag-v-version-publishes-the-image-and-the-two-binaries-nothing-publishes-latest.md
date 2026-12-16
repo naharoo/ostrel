@@ -1,6 +1,6 @@
 # 0534. A tag v<version> publishes the image and the two binaries; nothing publishes latest
 
-- Status: Accepted
+- Status: Accepted. Amended by [0541](0541-the-release-workflow-refuses-a-tag-that-is-not-on-master-an-image-that-fails-its-test-and-a-version-already-published-and-marks-a-pre-release-tag.md)
 - Date: 2026-12-15
 
 ## Context

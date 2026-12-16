@@ -1,6 +1,6 @@
 # 0532. The release binaries are static musl builds made by cargo-zigbuild, named by target
 
-- Status: Accepted
+- Status: Accepted. Amended by [0542](0542-cargo-zigbuild-is-pinned-to-0-25-0-and-zig-is-installed-from-its-hash-checked-wheel-by-one-script-outside-the-repository-for-local-runs.md), [0546](0546-the-musl-release-binary-allocates-with-mimalloc-because-musls-own-allocator-costs-it-half-or-more-of-its-throughput.md)
 - Date: 2026-12-15
 
 ## Context

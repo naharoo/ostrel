@@ -1,6 +1,6 @@
 # 0533. The image is distroless static by digest, runs as 65532, serves with no shell and carries OCI labels
 
-- Status: Accepted
+- Status: Accepted. Amended by [0543](0543-the-image-test-runs-every-container-on-a-read-only-root-filesystem-and-each-of-its-failure-branches-has-been-seen-to-fail.md)
 - Date: 2026-12-15
 
 ## Context
