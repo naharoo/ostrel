@@ -2551,6 +2551,7 @@ dependencies = [
  "ostrel-edge-http",
  "ostrel-proto",
  "ostrel-registry",
+ "ostrel-sdk",
  "ostrel-testkit",
  "pprof",
  "prost",

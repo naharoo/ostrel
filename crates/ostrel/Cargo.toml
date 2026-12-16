@@ -64,6 +64,7 @@ uuid = { workspace = true }
 mimalloc = { workspace = true }
 
 [dev-dependencies]
+ostrel-sdk = { path = "../ostrel-sdk" }
 rcgen = { workspace = true }
 serde-saphyr = { workspace = true }
 tempfile = { workspace = true }
