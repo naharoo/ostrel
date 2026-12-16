@@ -1616,26 +1616,39 @@ async fn read_call(
     }
 }
 
-/// Answers once each node reads from the promoted replica: a node's one connection to the dead primary fails the
+/// Answers once each node reads from the promoted replica: a node's one connection to the lost primary fails the
 /// first command that uses it, and every command after that goes to the replica. A node that is asked about a
-/// call before that answers `INTERNAL`, which says nothing of the call.
+/// call before that answers `INTERNAL`, which says nothing of the call; at most one such answer is passed over per
+/// node, since the nodes have one command connection each, and a node that needs more has not left the primary.
 async fn until_every_node_reads_the_replica(
     cluster: &Cluster,
     call_id: ostrel_proto::identifiers::CallId,
     within: Duration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for node in 0..cluster.nodes.len() {
+        let internal = std::sync::atomic::AtomicUsize::new(0);
         until(
             "a node reading from the promoted replica",
             within,
             || async {
                 let read = read_call(cluster, node, call_id).await.ok()?;
-                read.as_ref()
-                    .map_or_else(|status| status.code() != tonic::Code::Internal, |_| true)
-                    .then_some(())
+                let answered = read
+                    .as_ref()
+                    .map_or_else(|status| status.code() != tonic::Code::Internal, |_| true);
+                if !answered {
+                    internal.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                answered.then_some(())
             },
         )
         .await?;
+        let passed_over = internal.load(std::sync::atomic::Ordering::SeqCst);
+        if passed_over > 1 {
+            return Err(format!(
+                "node {node} answered INTERNAL {passed_over} times before it read the replica, one command connection allows 1"
+            )
+            .into());
+        }
     }
     Ok(())
 }
