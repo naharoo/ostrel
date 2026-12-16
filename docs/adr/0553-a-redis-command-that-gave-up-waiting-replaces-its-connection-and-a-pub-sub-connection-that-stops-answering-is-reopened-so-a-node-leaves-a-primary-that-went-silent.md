@@ -1,6 +1,6 @@
 # 0553. A Redis command that gave up waiting replaces its connection, and a pub/sub connection that stops answering is reopened, so a node leaves a primary that went silent
 
-- Status: Accepted. Amends [0549](0549-the-failover-scenarios-re-point-the-nodes-redis-address-and-promote-by-replicaof-no-one-because-the-node-follows-sentinel-but-a-scenario-cannot-order-sentinels-own-timers.md), [0550](0550-a-call-survives-a-redis-failover-when-every-write-of-it-was-replicated-before-the-primary-was-lost-and-the-failover-scenarios-read-it-after-the-nodes-reach-the-promoted-replica.md)
+- Status: Accepted. Amends [0549](0549-the-failover-scenarios-re-point-the-nodes-redis-address-and-promote-by-replicaof-no-one-because-the-node-follows-sentinel-but-a-scenario-cannot-order-sentinels-own-timers.md), [0550](0550-a-call-survives-a-redis-failover-when-every-write-of-it-was-replicated-before-the-primary-was-lost-and-the-failover-scenarios-read-it-after-the-nodes-reach-the-promoted-replica.md). Amended by [0559](0559-the-connect-of-a-pooled-or-pub-sub-connection-is-bounded-as-a-whole-by-the-command-timeout-sentinel-resolve-and-the-wait-for-a-slot-included-so-the-reconnect-storm-bound-of-a-sentinel-cluster-is-the-one-stated.md)
 - Date: 2026-12-16
 
 ## Context
