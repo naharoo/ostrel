@@ -636,11 +636,19 @@ async fn re_attach(
         on_behalf_of: String::new(),
         expected_op: String::new(),
     };
-    let attempt = time.timeout(
-        waits::REATTACH_ATTEMPT,
-        ATTEMPT_TIMEOUT,
-        gateway.attach(header, following),
-    );
+    let attempt = async {
+        match gateway.hold_token().await {
+            Err(failed) => Ok(Err(failed)),
+            Ok(()) => {
+                time.timeout(
+                    waits::REATTACH_ATTEMPT,
+                    ATTEMPT_TIMEOUT,
+                    gateway.attach(header, following),
+                )
+                .await
+            }
+        }
+    };
     match time.timeout(waits::REATTACH_DEADLINE, left, attempt).await {
         Err(_elapsed) => Err(Retry::Never(Interruption::DeadlinePassed)),
         Ok(Err(_unanswered)) => {

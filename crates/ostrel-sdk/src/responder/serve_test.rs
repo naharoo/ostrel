@@ -19,7 +19,8 @@ use crate::responder::test_support::{
     CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, ISSUE, REG, REG_BILLING, SESSION, TRACK,
     attempt, billing_handlers, captured, client_of, echoing, go_away, gone_state, handler,
     handlers, heartbeat_ack, invocation, issued, issuing_tokens, registered, registered_as,
-    result_ack, running, serving, settled, tokens_that_answer, tokens_that_answer_after, welcome, wire_attempt,
+    result_ack, running, serving, settled, tokens_that_answer, tokens_that_answer_after, welcome,
+    wire_attempt,
 };
 use crate::rpc_code::RpcCode;
 use crate::test_support::within_real_time;

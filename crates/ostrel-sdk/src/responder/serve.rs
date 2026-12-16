@@ -276,7 +276,12 @@ async fn drive(
         }
         let Opening { hello, resuming } = responder.opening();
         let opened = tokio::select! {
-            opened = time.timeout(waits::SESSION_OPEN, session_open_bound(unanswered), gateway.session(hello)) => opened,
+            opened = async {
+                if let Err(failed) = gateway.hold_token().await {
+                    return Ok(Err(failed));
+                }
+                time.timeout(waits::SESSION_OPEN, session_open_bound(unanswered), gateway.session(hello)).await
+            } => opened,
             () = shutdown.requested() => continue,
             () = time.sleep_until(waits::RECONNECT_DEADLINE, deadline.unwrap_or(Moment::START)), if deadline.is_some() => continue,
         };

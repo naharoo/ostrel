@@ -270,6 +270,16 @@ impl Gateway {
             .await
     }
 
+    /// Fetches the token if the client holds none that is current. An rpc whose opening is bounded takes it first,
+    /// so its bound is what the connection and the node take, and a slow token endpoint, which has its own bound,
+    /// is not mistaken for an unanswered node.
+    pub(crate) async fn hold_token(&self) -> Result<(), RpcFailed> {
+        self.token()
+            .await
+            .map(|_held| ())
+            .map_err(RpcFailed::NoToken)
+    }
+
     /// Gives up the connection the rpcs share, which an attempt that was never answered used.
     pub(crate) fn abandon_connection(&self) {
         (self.rpcs.abandon)();
