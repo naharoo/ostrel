@@ -580,4 +580,5 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0566](0566-the-details-the-spec-leaves-open-in-the-envelope-the-dek-lifecycle-and-put-dek.md) | The details the spec leaves open in the envelope, the DEK lifecycle and `put_dek` | Accepted |
 | [0567](0567-the-payload-seal-is-one-core-type-and-a-key-failure-says-whether-to-ask-again.md) | The payload seal is one core type, and a key failure says whether to ask again | Accepted |
 | [0568](0568-an-op-that-encrypts-its-payloads-is-invalid-where-the-cluster-has-no-key-provider.md) | An op that encrypts its payloads is invalid where the cluster has no key provider | Accepted |
+| [0569](0569-a-claimed-invocation-says-whether-its-call-encrypts-and-a-payload-that-cannot-be-opened-ends-its-call.md) | A claimed invocation says whether its call encrypts, and a payload that cannot be opened ends its call | Accepted |
 | [0700](0700-the-roadmap-gains-m8-same-node-locality-and-the-polyglot-sdks-become-m9.md) | The roadmap gains M8, same-node locality, and the polyglot SDKs become M9 | Accepted |
