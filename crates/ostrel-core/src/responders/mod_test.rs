@@ -108,7 +108,7 @@ fn caps() -> CapsConfig {
     }
 }
 
-fn sessions<'a>(
+pub(super) fn sessions<'a>(
     fixture: &'a Fixture,
     cel: &'a CelCompiler,
     defaults: &'a AuthzDefaultRules,
@@ -128,19 +128,17 @@ fn sessions<'a>(
     .waking_queues_by(Arc::clone(&fixture.wakes))
 }
 
-/// Runs `body` with the node's responder use cases, sealing the protected fields of its calls by `seal`.
-pub(super) async fn sessions_sealing<T, Fut>(
-    fixture: &Fixture,
-    seal: Arc<crate::payload_seal::PayloadSeal>,
-    body: impl FnOnce(ResponderSessions<'_>) -> Fut,
-) -> T
-where
-    Fut: std::future::Future<Output = T>,
-{
-    let cel = cel_compiler();
-    let defaults = authz_defaults();
-    body(sessions(fixture, &cel, &defaults).sealing_by(seal)).await
+/// Like `with_sessions!`, for a node that seals the protected fields of its calls by `seal`.
+macro_rules! with_sessions_sealing {
+    ($fixture:expr, $seal:expr, |$sessions:ident| $body:block) => {{
+        let cel = $crate::test_support::cel_compiler();
+        let defaults = $crate::test_support::authz_defaults();
+        let $sessions =
+            $crate::responders::mod_test::sessions($fixture, &cel, &defaults).sealing_by($seal);
+        $body
+    }};
 }
+pub(super) use with_sessions_sealing;
 
 /// Runs `body` with the node's responder use cases, which borrow the compiled rules.
 macro_rules! with_sessions {
@@ -198,6 +196,7 @@ fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
         op: CREATE.parse().expect("the test op id is valid"),
         revision: revision_number(1),
         attempt_span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+        encrypt_payloads: false,
         exchange_pattern: ExchangePattern::RequestResponse,
         deadline,
         idempotency_key: None,

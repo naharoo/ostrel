@@ -6,7 +6,7 @@ use ostrel_crypto::Purpose;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use prost::Message as _;
 
-use crate::payload_seal::{PayloadSeal, Place, SealFailure};
+use crate::payload_seal::{PayloadSeal, Place, SealFailure, carries_request};
 
 /// Envelopes the request, the forward blob, the forwarded token and the span user attributes of `call` for the
 /// op's stored policy, all or none: a failure leaves `call` as it was. A call that streams carries no request in
@@ -79,13 +79,3 @@ pub(super) async fn seal_call(
 #[cfg(test)]
 #[path = "sealing_test.rs"]
 mod sealing_test;
-
-/// Whether the record of a call of this exchange pattern holds the request, as against item 1 of a stream.
-pub(crate) const fn carries_request(exchange_pattern: ExchangePattern) -> bool {
-    match exchange_pattern {
-        ExchangePattern::StreamRequest | ExchangePattern::Channel => false,
-        ExchangePattern::Unspecified
-        | ExchangePattern::RequestResponse
-        | ExchangePattern::RequestStream => true,
-    }
-}

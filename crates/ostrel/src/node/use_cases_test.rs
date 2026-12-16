@@ -432,6 +432,7 @@ fn claimed_ending(deadline: Ts, attempt_deadline: Option<Ts>) -> Invocation {
             .expect("the test op id is valid"),
         revision: RevisionNumber::try_from(1).expect("a test revision number"),
         attempt_span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        encrypt_payloads: false,
         exchange_pattern: ExchangePattern::RequestResponse,
         deadline,
         idempotency_key: None,

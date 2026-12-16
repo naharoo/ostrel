@@ -8,6 +8,7 @@ use ostrel_crypto::{
     DekError, DekManager, DekScope, Envelope, EnvelopeContext, EnvelopeError, Purpose, SealError,
     seal,
 };
+use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 /// Where a payload belongs: the call, op, tenant and purpose its envelope is bound to, and the stream item's
 /// sequence (0 for anything else).
@@ -73,6 +74,17 @@ impl From<DekError> for SealFailure {
             transient: source.is_transient(),
             source,
         }
+    }
+}
+
+/// Whether the record of a call of this exchange pattern holds the request, as against item 1 of a stream, which
+/// the call keeps in its channel.
+pub(crate) const fn carries_request(exchange_pattern: ExchangePattern) -> bool {
+    match exchange_pattern {
+        ExchangePattern::StreamRequest | ExchangePattern::Channel => false,
+        ExchangePattern::Unspecified
+        | ExchangePattern::RequestResponse
+        | ExchangePattern::RequestStream => true,
     }
 }
 

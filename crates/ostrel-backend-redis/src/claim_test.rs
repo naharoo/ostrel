@@ -183,6 +183,7 @@ fn a_claimed_invocation_carries_its_call_and_the_claims_lease() {
             progress_interval: None,
             attempt_deadline: None,
             attempt_span_id: SPAN.parse().unwrap(),
+            encrypt_payloads: false,
         }]
     );
 }

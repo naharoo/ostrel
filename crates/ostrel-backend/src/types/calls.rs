@@ -289,6 +289,10 @@ pub struct Invocation {
     pub attempt_deadline: Option<Ts>,
     /// The id of the attempt's span, the one its dispatch carried.
     pub attempt_span_id: SpanId,
+    /// Whether the call's policy encrypts its payloads: what says that `payload`, `forward` and
+    /// `forwarded_token` are envelopes, which the token is whatever the policy says once a provider is
+    /// configured.
+    pub encrypt_payloads: bool,
 }
 
 /// What a responder reported for an attempt.

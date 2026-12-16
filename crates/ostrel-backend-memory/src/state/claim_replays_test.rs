@@ -25,6 +25,7 @@ fn invocation() -> Invocation {
         progress_interval: None,
         attempt_deadline: None,
         attempt_span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        encrypt_payloads: false,
     }
 }
 

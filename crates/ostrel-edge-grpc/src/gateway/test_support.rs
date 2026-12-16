@@ -482,6 +482,7 @@ pub(crate) fn invocation(attempt: AttemptRef) -> Invocation {
         progress_interval: None,
         attempt_deadline: None,
         attempt_span_id: SpanId::from_nonzero(NonZeroU64::MIN),
+        encrypt_payloads: false,
     }
 }
 

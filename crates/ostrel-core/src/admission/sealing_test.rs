@@ -258,9 +258,11 @@ fn admit_calls_sent(fixture: &Fixture) -> Vec<NewCall> {
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Admit(call) => Some(call),
-            _ => None,
+        .filter_map(|call| {
+            let FakeCall::Admit(call) = call else {
+                return None;
+            };
+            Some(call)
         })
         .collect()
 }

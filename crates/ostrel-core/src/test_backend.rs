@@ -3685,6 +3685,10 @@ fn start_attempt(
         progress_interval: progress_interval(record),
         attempt_deadline: attempt_timeout.and_then(|timeout| expires_at(claimed_at, timeout).ok()),
         attempt_span_id: span_id,
+        encrypt_payloads: record
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.encrypt_payloads),
     };
     let made = StoredAttempt {
         record: AttemptRecord {

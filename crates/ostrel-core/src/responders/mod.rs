@@ -11,6 +11,7 @@ pub mod detail;
 pub mod heartbeat;
 pub mod invocation_stream;
 pub mod invocation_types;
+mod open_claimed;
 pub mod queue_wakes;
 pub mod queue_watch;
 pub mod registration;
@@ -43,6 +44,7 @@ pub use self::credits::{
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_stream::{InvocationStream, StreamUnreadable};
 pub use self::invocation_types::InvocationTypes;
+pub use self::open_claimed::Undeliverable;
 pub use self::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket, HandFedWakes, QueueWakes};
 pub use self::queue_watch::{QueueWatch, Reopened};
 pub use self::registration::{
@@ -57,6 +59,7 @@ pub use self::settings::{Capacity, InstanceLabels, InstanceLabelsError};
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::dispatch::{Dispatcher, GroupDraw};
 use crate::node_clock::NodeClock;
+use crate::payload_seal::PayloadSeal;
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
 use crate::subscriptions::Subscriptions;
@@ -272,6 +275,7 @@ pub struct ResponderSessions<'a> {
     backoff: BackoffDraw<'a>,
     span_ids: SpanIdDraw<'a>,
     retries: RetryTimers,
+    seal: Arc<PayloadSeal>,
 }
 
 struct Waking {
@@ -311,7 +315,15 @@ impl<'a> ResponderSessions<'a> {
             backoff: BackoffDraw::UNIFORM,
             span_ids: SpanIdDraw::RANDOM,
             retries: RetryTimers::disconnected(),
+            seal: Arc::new(PayloadSeal::disabled()),
         }
+    }
+
+    /// The protected fields of the invocations this node claims are opened by `seal` before a responder is given
+    /// them.
+    #[must_use]
+    pub fn sealing_by(self, seal: Arc<PayloadSeal>) -> Self {
+        Self { seal, ..self }
     }
 
     /// Hands the retries the results of this node's responders schedule to `retries`, which a node's timers serve.
@@ -997,7 +1009,3 @@ impl<'a> ResponderSessions<'a> {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
-
-#[cfg(test)]
-#[path = "open_claimed_test.rs"]
-mod open_claimed_test;

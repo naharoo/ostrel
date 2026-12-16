@@ -1,0 +1,117 @@
+//! The invocation a node claimed, opened for the responder it is delivered to.
+
+use bytes::Bytes;
+use ostrel_backend::types::{ForwardedToken, Next, Resolve, ResolveReason, ResolveTarget};
+use ostrel_crypto::Purpose;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+
+use super::{Invocation, ResponderSessions};
+use crate::payload_seal::{Place, SealFailure, carries_request};
+
+const KEY_UNAVAILABLE: &str = "KEY_UNAVAILABLE";
+const PAYLOAD_CORRUPT: &str = "PAYLOAD_CORRUPT";
+
+/// Why a claimed invocation is not delivered: its call has been ended for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Undeliverable {
+    #[error("the key for the call's payloads is unavailable")]
+    KeyUnavailable,
+    #[error("a payload of the call is not a valid envelope")]
+    Corrupt,
+}
+
+impl Undeliverable {
+    const fn detail_code(self) -> &'static str {
+        match self {
+            Self::KeyUnavailable => KEY_UNAVAILABLE,
+            Self::Corrupt => PAYLOAD_CORRUPT,
+        }
+    }
+
+    fn of(failure: &SealFailure) -> Self {
+        match failure {
+            SealFailure::Corrupt(_) => Self::Corrupt,
+            SealFailure::KeyUnavailable { .. } | SealFailure::Cipher(_) => Self::KeyUnavailable,
+        }
+    }
+}
+
+impl ResponderSessions<'_> {
+    /// `claimed` with its request, forward blob and forwarded token opened, as the responder is given them. A
+    /// field that cannot be opened ends the call `INTERNAL`, with the detail code the failure names, and the
+    /// invocation is not delivered.
+    pub async fn open_claimed(&self, claimed: Invocation) -> Result<Invocation, Undeliverable> {
+        match self.opened(claimed.clone()).await {
+            Ok(opened) => Ok(opened),
+            Err(failure) => {
+                let undeliverable = Undeliverable::of(&failure);
+                let call_id = claimed.attempt_ref.call_id;
+                tracing::warn!(%failure, %call_id, "a claimed invocation is not delivered: its payloads cannot be opened");
+                self.end_call(&claimed, undeliverable).await;
+                Err(undeliverable)
+            }
+        }
+    }
+
+    async fn opened(&self, mut claimed: Invocation) -> Result<Invocation, SealFailure> {
+        let call_id = claimed.attempt_ref.call_id.to_string();
+        let op_id = claimed.op.to_string();
+        let place = |purpose| Place {
+            call_id: &call_id,
+            op_id: &op_id,
+            tenant: &claimed.tenant,
+            purpose,
+            seq: 0,
+        };
+        let encrypt = claimed.encrypt_payloads;
+        let payload = if carries_request(claimed.exchange_pattern) {
+            Some(
+                self.seal
+                    .open(encrypt, &place(Purpose::Request), claimed.payload.clone())
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let forward = self
+            .seal
+            .open(encrypt, &place(Purpose::Forward), claimed.forward.clone())
+            .await?;
+        let token = match &claimed.forwarded_token {
+            Some(token) => Some(
+                self.seal
+                    .open(encrypt, &place(Purpose::Token), token.expose().clone())
+                    .await?,
+            ),
+            None => None,
+        };
+        if let Some(payload) = payload {
+            claimed.payload = payload;
+        }
+        claimed.forward = forward;
+        claimed.forwarded_token = token.map(|token: Bytes| ForwardedToken::new(token));
+        Ok(claimed)
+    }
+
+    async fn end_call(&self, claimed: &Invocation, undeliverable: Undeliverable) {
+        let ended = Resolve {
+            reason: ResolveReason::Fail {
+                outcome: Outcome {
+                    code: OutcomeCode::Internal.into(),
+                    detail: undeliverable.to_string(),
+                    detail_code: undeliverable.detail_code().to_owned(),
+                    ..Outcome::default()
+                },
+            },
+            target: ResolveTarget::Call(claimed.attempt_ref.call_id),
+            next: Next::Final,
+        };
+        if let Err(error) = self.backend.resolve(ended).await {
+            tracing::warn!(%error, call_id = %claimed.attempt_ref.call_id, "a call whose payloads cannot be opened could not be ended; its attempt ends with its lease");
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "open_claimed_test.rs"]
+mod open_claimed_test;

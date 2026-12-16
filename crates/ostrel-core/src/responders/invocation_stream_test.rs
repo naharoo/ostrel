@@ -65,6 +65,7 @@ fn invocation_of(call_id: CallId, pattern: ExchangePattern) -> Invocation {
         op: op("acme.orders.v1.Orders/Create"),
         revision: ostrel_backend::types::RevisionNumber::try_from(1).expect("a revision number"),
         attempt_span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+        encrypt_payloads: false,
         exchange_pattern: pattern,
         deadline: now,
         idempotency_key: None,

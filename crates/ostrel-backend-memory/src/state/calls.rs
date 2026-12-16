@@ -680,6 +680,10 @@ fn invocation(
             .attempt_timeout
             .and_then(|timeout| due_after(attempt.claimed_at, timeout)),
         attempt_span_id: attempt.span_id,
+        encrypt_payloads: record
+            .policy
+            .as_ref()
+            .is_some_and(|policy| policy.encrypt_payloads),
     }
 }
 

@@ -2,6 +2,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use bytes::Bytes;
+use ostrel_backend::Clock as _;
 use ostrel_backend::types::{
     ForwardedToken, Next, Resolve, ResolveReason, ResolveTarget, RevisionNumber, SpanId,
 };
@@ -9,9 +10,9 @@ use ostrel_crypto::Purpose;
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode, TraceContext};
 
-use super::mod_test::{fixture, sessions_sealing};
 use super::*;
-use crate::payload_seal::Place;
+use crate::payload_seal::{PayloadSeal, Place};
+use crate::responders::mod_test::{Fixture, fixture, with_sessions_sealing};
 use crate::test_backend::FakeCall;
 use crate::test_seal::{SealRig, seal_rig};
 use crate::test_support::{backend_clock, op};
@@ -87,14 +88,16 @@ async fn sealed_invocation(rig: &SealRig, encrypt_payloads: bool) -> Invocation 
     claimed
 }
 
-fn resolved(fixture: &super::mod_test::Fixture) -> Vec<Resolve> {
+fn resolved(fixture: &Fixture) -> Vec<Resolve> {
     fixture
         .backend
         .take_calls()
         .into_iter()
-        .filter_map(|call| match call {
-            FakeCall::Resolve(resolve) => Some(resolve),
-            _ => None,
+        .filter_map(|call| {
+            let FakeCall::Resolve(resolve) = call else {
+                return None;
+            };
+            Some(resolve)
         })
         .collect()
 }
@@ -121,10 +124,9 @@ async fn an_invocation_of_an_op_that_encrypts_is_opened_for_the_responder() {
     let claimed = sealed_invocation(&rig, true).await;
     let metadata = claimed.metadata.clone();
 
-    let opened = sessions_sealing(&fixture, Arc::clone(&rig.seal), |sessions| async move {
+    let opened = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
         sessions.open_claimed(claimed).await
     })
-    .await
     .expect("the invocation opens");
 
     assert_eq!(opened.payload.as_ref(), REQUEST);
@@ -143,10 +145,9 @@ async fn an_invocation_of_an_op_that_does_not_encrypt_has_only_its_token_opened(
     let rig = seal_rig();
     let claimed = sealed_invocation(&rig, false).await;
 
-    let opened = sessions_sealing(&fixture, Arc::clone(&rig.seal), |sessions| async move {
+    let opened = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
         sessions.open_claimed(claimed).await
     })
-    .await
     .expect("the invocation opens");
 
     assert_eq!(opened.payload.as_ref(), REQUEST);
@@ -166,12 +167,9 @@ async fn without_a_provider_an_invocation_is_delivered_as_claimed() {
     claimed.forwarded_token = Some(ForwardedToken::new(Bytes::from_static(TOKEN)));
     let expected = claimed.clone();
 
-    let opened = sessions_sealing(
-        &fixture,
-        Arc::new(PayloadSeal::disabled()),
-        |sessions| async move { sessions.open_claimed(claimed).await },
-    )
-    .await
+    let opened = with_sessions_sealing!(&fixture, Arc::new(PayloadSeal::disabled()), |sessions| {
+        sessions.open_claimed(claimed).await
+    })
     .expect("nothing to open");
 
     assert_eq!(opened, expected);
@@ -191,10 +189,9 @@ async fn the_payload_of_a_streaming_call_is_left_as_claimed() {
     )
     .await;
 
-    let opened = sessions_sealing(&fixture, Arc::clone(&rig.seal), |sessions| async move {
+    let opened = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
         sessions.open_claimed(claimed).await
     })
-    .await
     .expect("the invocation opens");
 
     assert_eq!(opened.payload.as_ref(), b"a stream item");
@@ -208,12 +205,9 @@ async fn a_payload_whose_key_cannot_be_had_ends_the_call_key_unavailable_through
     let call_id = claimed.attempt_ref.call_id;
     let strangers = seal_rig();
 
-    let refused = sessions_sealing(
-        &fixture,
-        Arc::clone(&strangers.seal),
-        |sessions| async move { sessions.open_claimed(claimed).await },
-    )
-    .await
+    let refused = with_sessions_sealing!(&fixture, Arc::clone(&strangers.seal), |sessions| {
+        sessions.open_claimed(claimed).await
+    })
     .expect_err("the key is not held here");
 
     assert_eq!(refused, Undeliverable::KeyUnavailable);
@@ -235,10 +229,9 @@ async fn a_payload_that_is_no_envelope_ends_the_call_payload_corrupt_through_res
     claimed.payload = Bytes::from_static(REQUEST);
     let call_id = claimed.attempt_ref.call_id;
 
-    let refused = sessions_sealing(&fixture, Arc::clone(&rig.seal), |sessions| async move {
+    let refused = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
         sessions.open_claimed(claimed).await
     })
-    .await
     .expect_err("plain bytes are no envelope");
 
     assert_eq!(refused, Undeliverable::Corrupt);
@@ -260,10 +253,9 @@ async fn an_envelope_sealed_for_another_call_is_corrupt_for_this_one() {
     claimed.forward = sealed(&rig, &CallId::generate(), Purpose::Forward, FORWARD).await;
     let call_id = claimed.attempt_ref.call_id;
 
-    let refused = sessions_sealing(&fixture, Arc::clone(&rig.seal), |sessions| async move {
+    let refused = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
         sessions.open_claimed(claimed).await
     })
-    .await
     .expect_err("the forward blob belongs to another call");
 
     assert_eq!(refused, Undeliverable::Corrupt);

@@ -2192,6 +2192,7 @@ async fn the_fake_claims_a_queued_invocation_of_the_registrations_group() {
             progress_interval: None,
             attempt_deadline: None,
             attempt_span_id: ostrel_backend::types::SpanId::from_nonzero(std::num::NonZeroU64::MIN,),
+            encrypt_payloads: false,
         }]
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Running));

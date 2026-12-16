@@ -1074,7 +1074,7 @@ fn item_checks(stream: &EffectiveStream) -> ItemChecks {
 /// The request a call's record keeps: the payload of the header where it is the request, and nothing where it
 /// is item 1 of a channel, which the call keeps there.
 fn carried_request(exchange_pattern: ExchangePattern, request: &AdmissionRequest) -> Vec<u8> {
-    if sealing::carries_request(exchange_pattern) {
+    if crate::payload_seal::carries_request(exchange_pattern) {
         request.payload.clone().unwrap_or_default()
     } else {
         Vec::new()
