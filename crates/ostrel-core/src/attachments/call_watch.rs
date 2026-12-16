@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{Channel, Event, EventStream};
-use ostrel_backend::{Backend, Clock, Sleep, instant_after};
+use ostrel_backend::{Backend, Clock, wait_on};
 use ostrel_proto::identifiers::CallId;
 
 /// What woke a watch of a call.
@@ -33,14 +33,10 @@ impl CallWatch {
     /// Subscribes to the call's channel, for at most [`Self::OPEN_BOUND`] of `clock`. Open it before the first read
     /// of the call, so a change between the read and the subscription cannot be missed.
     pub async fn open(backend: &dyn Backend, clock: &dyn Clock, call_id: CallId) -> Self {
-        let bound: Sleep<'_> = match instant_after(clock.now(), Self::OPEN_BOUND) {
-            Some(at) => clock.sleep_until(at),
-            None => Box::pin(std::future::pending()),
-        };
         let channels = [Channel::Call(call_id)];
         let subscribed = tokio::select! {
             result = backend.subscribe(&channels) => Some(result),
-            () = bound => None,
+            () = wait_on(clock, Self::OPEN_BOUND) => None,
         };
         let events = match subscribed {
             Some(Ok(events)) => {
