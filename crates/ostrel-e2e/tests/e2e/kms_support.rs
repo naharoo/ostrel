@@ -67,12 +67,23 @@ pub(crate) async fn cluster_with_crypto(
     for key in KEYS {
         kms.create_key(key);
     }
+    cluster_serving_passports(nodes, idp, section, Some(kms.endpoint())).await
+}
+
+/// `nodes` nodes on a manual clock that encrypt every op's payloads under the `crypto` section `section`,
+/// reaching a key service at `kms_endpoint` if the section names one, serving Passports for the users of `idp`.
+pub(crate) async fn cluster_serving_passports(
+    nodes: usize,
+    idp: &Issuer,
+    section: String,
+    kms_endpoint: Option<String>,
+) -> Result<Cluster, Box<dyn Error>> {
     let mut options = with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(nodes));
     options.extra.options.encrypt_payloads = true;
     options.extra.sections = vec![section];
     options.extra.auth_lines = user_auth_lines(idp, &["subject"]);
     options.extra.listener_require_client_auth = Some(true);
-    options.extra.kms_endpoint = Some(kms.endpoint());
+    options.extra.kms_endpoint = kms_endpoint;
     let cluster = cluster_with(options).await?;
     let pushed = cluster
         .push_everywhere(

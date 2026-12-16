@@ -1156,3 +1156,156 @@ async fn kms_calls_per_node_are_one_generate_per_scope_per_rotation_and_one_decr
     }
     Ok(())
 }
+
+const MASTER_ONE: &str = "master-key-one";
+const MASTER_TWO: &str = "master-key-two";
+
+fn master_keys(entries: &[(&str, &str, u8)]) -> String {
+    use base64::Engine as _;
+    let keys: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|(id, status, byte)| {
+            json!({
+                "id": id,
+                "status": status,
+                "key": base64::engine::general_purpose::STANDARD.encode([*byte; 32]),
+            })
+        })
+        .collect();
+    json!({ "keys": keys }).to_string()
+}
+
+fn occurrences(haystack: &[u8], needle: &str) -> usize {
+    haystack
+        .windows(needle.len())
+        .filter(|window| *window == needle.as_bytes())
+        .count()
+}
+
+/// Restarts `node` as the operator of a rolling restart does: it drains, and a new one starts on the keys file
+/// as it is now.
+async fn restarted(cluster: &mut Cluster, node: usize) -> Test {
+    cluster.node(node).terminate()?;
+    cluster.replace_drained_node(node).await?;
+    Ok(())
+}
+
+async fn registered_on(
+    cluster: &Cluster,
+    node: usize,
+) -> Result<(Session, String), Box<dyn std::error::Error>> {
+    let mut session = open(&cluster.raw_client(node).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, passports_registration("pass", "pass", 8)).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    Ok((session, registered.reg_id))
+}
+
+/// The request payload and attempt of the next invocation of `session`, answered at once.
+async fn answered_invocation(session: &mut Session) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let session_server_frame::Frame::Invocation(invocation) = next_frame(session).await? else {
+        return Err("the session was given no invocation".into());
+    };
+    session
+        .send(pass_result(
+            invocation.r#ref.as_ref().ok_or("no attempt")?,
+            "answer",
+        ))
+        .await?;
+    Ok(invocation.payload.ok_or("no request payload")?)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_master_key_is_rotated_by_two_rolling_restarts_with_calls_open_throughout() -> Test {
+    let idp = Issuer::start().await?;
+    let keys = key_file("master-rotation")?;
+    let write_keys = |entries: &[(&str, &str, u8)]| std::fs::write(&keys, master_keys(entries));
+    write_keys(&[(MASTER_ONE, "active", 7)])?;
+    let section = crypto_section(&keys);
+    let mut cluster = kms_support::cluster_serving_passports(2, &idp, section, None).await?;
+    let (mut session, reg_id) = registered_on(&cluster, 0).await?;
+
+    let mut first = kms_support::vouch(
+        &cluster,
+        &idp,
+        0,
+        kms_support::ACME,
+        "call-sealed-under-one",
+    )
+    .await?;
+    write_keys(&[(MASTER_ONE, "active", 7), (MASTER_TWO, "decrypt_only", 8)])?;
+    restarted(&mut cluster, 1).await?;
+    grant_credits(&mut session, &reg_id, 1).await?;
+    let delivered = answered_invocation(&mut session).await?;
+    let first_done = final_of(&mut first.stream).await?;
+    assert_eq!(delivered, visit("call-sealed-under-one"));
+    assert_eq!(
+        first_done.outcome.ok_or("no outcome")?.code(),
+        OutcomeCode::Ok
+    );
+
+    drop(session);
+    restarted(&mut cluster, 0).await?;
+    let (mut session, reg_id) = registered_on(&cluster, 0).await?;
+    let mut second = kms_support::vouch(
+        &cluster,
+        &idp,
+        0,
+        kms_support::ACME,
+        "call-sealed-under-one-again",
+    )
+    .await?;
+    write_keys(&[(MASTER_TWO, "active", 8), (MASTER_ONE, "decrypt_only", 7)])?;
+    restarted(&mut cluster, 1).await?;
+
+    let before = cluster.redis.keyspace_dump().await?;
+    let mut third = kms_support::vouch(
+        &cluster,
+        &idp,
+        1,
+        kms_support::ACME,
+        "call-sealed-under-two",
+    )
+    .await?;
+    let after = cluster.redis.keyspace_dump().await?;
+    assert!(
+        occurrences(&before, MASTER_ONE) > 0,
+        "a stored data key names the master key that wrapped it"
+    );
+    assert_eq!(occurrences(&before, MASTER_TWO), 0);
+    assert!(
+        occurrences(&after, MASTER_TWO) > 0,
+        "a call accepted by the node with the new active key is sealed under a data key wrapped by it"
+    );
+    assert_eq!(
+        occurrences(&after, MASTER_ONE),
+        occurrences(&before, MASTER_ONE),
+        "the demoted key wraps no new data key"
+    );
+
+    grant_credits(&mut session, &reg_id, 2).await?;
+    let mut delivered = vec![
+        answered_invocation(&mut session).await?,
+        answered_invocation(&mut session).await?,
+    ];
+    delivered.sort();
+    let mut expected = vec![
+        visit("call-sealed-under-one-again"),
+        visit("call-sealed-under-two"),
+    ];
+    expected.sort();
+    assert_eq!(
+        delivered, expected,
+        "the node that still has the old key active opens the call sealed under the new one, as a decrypt_only key"
+    );
+    for done in [
+        final_of(&mut second.stream).await?,
+        final_of(&mut third.stream).await?,
+    ] {
+        assert_eq!(done.outcome.ok_or("no outcome")?.code(), OutcomeCode::Ok);
+    }
+    std::fs::remove_file(&keys)?;
+    Ok(())
+}
