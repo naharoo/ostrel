@@ -821,3 +821,49 @@ async fn a_dek_is_announced_once_when_it_is_created_after_it_is_stored() {
     assert_eq!(created[1].event.dek_id, after_rotation);
     assert!(created.iter().all(|entry| entry.already_stored));
 }
+
+#[test]
+fn a_dek_failure_is_transient_only_when_asking_again_can_help() {
+    let transient = [
+        DekError::Provider(ProviderError::Unavailable {
+            reason: "throttled".to_owned(),
+        }),
+        DekError::Store(BackendError::NotExecuted {
+            source: "no connection".into(),
+        }),
+        DekError::Store(BackendError::Ambiguous {
+            source: "timed out".into(),
+        }),
+    ];
+    for failure in transient {
+        assert!(failure.is_transient(), "{failure} is transient");
+    }
+    let permanent = [
+        DekError::Provider(ProviderError::Refused {
+            reason: "disabled".to_owned(),
+        }),
+        DekError::Provider(ProviderError::UnwrapFailed {
+            dek_id: "d_1".to_owned(),
+        }),
+        DekError::Store(BackendError::Conflict {
+            detail: "x".to_owned(),
+        }),
+        DekError::Store(BackendError::Invalid {
+            detail: "x".to_owned(),
+        }),
+        DekError::Store(BackendError::Internal {
+            source: "x".into(),
+        }),
+        DekError::UnknownProvider { id: 9 },
+        DekError::Unknown {
+            dek_id: "d_1".to_owned(),
+        },
+        DekError::MalformedDekId {
+            dek_id: "x".to_owned(),
+        },
+        DekError::TimeOutOfRange,
+    ];
+    for failure in permanent {
+        assert!(!failure.is_transient(), "{failure} is permanent");
+    }
+}
