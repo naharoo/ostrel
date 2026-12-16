@@ -4,6 +4,7 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -492,13 +493,16 @@ pub(super) async fn serving(
     let mut stop = std::pin::pin!(stop);
     let mut refusals = RefusalLog::new(clock);
     let reloading = transport.tls.clone().filter(Reloadable::reloads);
-    let mut reload_due = Box::pin(reload_cycle(clock, reloading.clone()));
+    let mut reload_due = Box::pin(reload_wait(clock, reloading.is_some()));
     loop {
         let (mut io, peer) = tokio::select! {
             accepted = listener.accept() => accepted,
             () = &mut stop => break,
             () = &mut reload_due => {
-                reload_due = Box::pin(reload_cycle(clock, reloading.clone()));
+                reload_due = Box::pin(reload_wait(clock, reloading.is_some()));
+                if let Some(tls) = &reloading {
+                    begin_look(tls.clone());
+                }
                 continue;
             }
         };
@@ -507,10 +511,13 @@ pub(super) async fn serving(
             continue;
         }
         let first_request = Arc::new(Notify::new());
+        let requested = Arc::new(AtomicBool::new(false));
         let service = service_fn({
             let router = router.clone();
             let first_request = Arc::clone(&first_request);
+            let requested = Arc::clone(&requested);
             move |request: Request<Incoming>| {
+                requested.store(true, Ordering::Release);
                 first_request.notify_one();
                 let mut router = router.clone();
                 async move {
@@ -521,7 +528,16 @@ pub(super) async fn serving(
             }
         });
         let watcher = draining.watcher();
-        let builder = builder.clone();
+        let mut builder = builder.clone();
+        if let (Some(_idle), Some(first)) =
+            (transport.http1_idle_bound, transport.first_request_bound)
+        {
+            let _http1 = builder.http1().timer(FirstRequestTimer {
+                timer: ClockTimer::new(clock),
+                first,
+                requested,
+            });
+        }
         let acceptor = transport.tls.as_ref().map(Reloadable::acceptor);
         let bound = transport.first_request_bound;
         drop(tokio::spawn(async move {
@@ -572,22 +588,23 @@ pub(super) async fn serving(
     draining.shutdown().await;
 }
 
-/// The wait for the next look at the TLS files of a port and the look itself, which never ends for a port that has
-/// none. The files are read on a blocking thread, and the next wait begins when the look ends, so a read that
-/// stalls holds up the next look and never an accept.
-async fn reload_cycle(clock: &dyn Clock, tls: Option<Reloadable>) {
-    let Some(tls) = tls else {
+/// The wait for the next look at the TLS files of a port, which never ends for a port that has none.
+async fn reload_wait(clock: &dyn Clock, reloads: bool) {
+    if reloads {
+        wait_on(clock, TLS_RELOAD_INTERVAL).await;
+    } else {
         std::future::pending::<()>().await;
-        return;
-    };
-    wait_on(clock, TLS_RELOAD_INTERVAL).await;
-    let logging = tracing::dispatcher::get_default(Clone::clone);
-    let looked = tokio::task::spawn_blocking(move || {
-        tracing::dispatcher::with_default(&logging, || tls.reload())
-    });
-    if let Err(error) = looked.await {
-        tracing::error!(%error, "the look at the TLS files of a port did not end");
     }
+}
+
+/// Begins a look at the TLS files of a port on a blocking thread, so that a read that stalls holds up the look and
+/// never an accept. The wait for the next look is made at once, and a look that is still going on is not begun
+/// again. The look says what it refused on the subscriber of the task that began it.
+fn begin_look(tls: Reloadable) {
+    let logging = tracing::dispatcher::get_default(Clone::clone);
+    drop(tokio::task::spawn_blocking(move || {
+        tracing::dispatcher::with_default(&logging, || tls.reload_unless_going_on())
+    }));
 }
 
 /// How the connections of a port speak HTTP: the streams HTTP/2 allows, the PING that ends a silent peer and
@@ -711,6 +728,39 @@ impl Timer for ClockTimer {
                 .clock
                 .monotonic_now()
                 .saturating_sub(self.origin_reading)
+    }
+}
+
+/// The timer of the HTTP/1.1 reads of one connection: until a request has reached the service, no wait is shorter
+/// than the bound of the first request, so the idle bound that hyper reads a header with is the gap between two
+/// requests and never the bound of a first request whose header is incomplete.
+struct FirstRequestTimer {
+    timer: ClockTimer,
+    first: Duration,
+    requested: Arc<AtomicBool>,
+}
+
+impl FirstRequestTimer {
+    fn waiting(&self, duration: Duration) -> Duration {
+        if self.requested.load(Ordering::Acquire) {
+            duration
+        } else {
+            duration.max(self.first)
+        }
+    }
+}
+
+impl Timer for FirstRequestTimer {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Sleep>> {
+        self.timer.sleep(self.waiting(duration))
+    }
+
+    fn sleep_until(&self, deadline: Instant) -> Pin<Box<dyn Sleep>> {
+        self.sleep(deadline.saturating_duration_since(self.now()))
+    }
+
+    fn now(&self) -> Instant {
+        self.timer.now()
     }
 }
 

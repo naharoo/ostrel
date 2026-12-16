@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use ostrel_config::{ListenerConfig, ListenerTls};
@@ -86,6 +87,10 @@ struct Swapped {
     acceptor: RwLock<TlsAcceptor>,
     /// Absent: the acceptor was not made from files, and nothing replaces it.
     source: Option<Source>,
+    /// How many looks at the files have ended.
+    looks: AtomicU64,
+    /// Whether a look at the files is going on.
+    looking: AtomicBool,
 }
 
 struct Source {
@@ -122,6 +127,8 @@ impl From<TlsAcceptor> for Reloadable {
             shared: Arc::new(Swapped {
                 acceptor: RwLock::new(acceptor),
                 source: None,
+                looks: AtomicU64::new(0),
+                looking: AtomicBool::new(false),
             }),
         }
     }
@@ -145,6 +152,8 @@ impl Reloadable {
                         refused: None,
                     }),
                 }),
+                looks: AtomicU64::new(0),
+                looking: AtomicBool::new(false),
             }),
         })
     }
@@ -167,6 +176,29 @@ impl Reloadable {
     /// the acceptor as it is and is said in the log once, so that a listener never drops to plaintext or to
     /// nothing for a renewal that went wrong.
     pub fn reload(&self) -> Reload {
+        let looked = self.look();
+        let _before = self.shared.looks.fetch_add(1, Ordering::AcqRel);
+        looked
+    }
+
+    /// As [`Reloadable::reload`], unless a look is going on already: that one is not looked over, and none is begun
+    /// behind a read that does not end.
+    pub fn reload_unless_going_on(&self) -> Option<Reload> {
+        if self.shared.looking.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let looked = self.look();
+        self.shared.looking.store(false, Ordering::Release);
+        let _before = self.shared.looks.fetch_add(1, Ordering::AcqRel);
+        Some(looked)
+    }
+
+    /// How many looks at the files have ended, whatever each came to.
+    pub fn looks(&self) -> u64 {
+        self.shared.looks.load(Ordering::Acquire)
+    }
+
+    fn look(&self) -> Reload {
         let Some(source) = &self.shared.source else {
             return Reload::Unchanged;
         };

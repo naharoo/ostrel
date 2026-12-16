@@ -217,7 +217,7 @@ async fn a_request_that_follows_one_in_flight_on_a_connection_when_the_stop_is_a
             get({
                 let reached = Arc::clone(&reached);
                 move || async move {
-                    let _before = reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _before = reached.fetch_add(1, Ordering::SeqCst);
                     "second"
                 }
             }),
@@ -280,7 +280,7 @@ async fn a_request_that_follows_one_in_flight_on_a_connection_when_the_stop_is_a
         .expect("serving ends once its connection is gone")
         .expect("serving does not panic");
     assert_eq!(
-        reached.load(std::sync::atomic::Ordering::SeqCst),
+        reached.load(Ordering::SeqCst),
         0,
         "the request of the window reached no handler"
     );
@@ -1492,7 +1492,7 @@ async fn a_port_that_cannot_accept_tries_again_when_the_clock_reaches_the_pause(
     let attempts = std::sync::atomic::AtomicUsize::new(0);
     let scenario = async {
         until_waiting_on(&clock).await;
-        let mut seen = vec![attempts.load(std::sync::atomic::Ordering::SeqCst)];
+        let mut seen = vec![attempts.load(Ordering::SeqCst)];
         clock
             .advance(
                 ACCEPT_RETRY
@@ -1500,7 +1500,7 @@ async fn a_port_that_cannot_accept_tries_again_when_the_clock_reaches_the_pause(
                     .expect("the interval is longer"),
             )
             .unwrap();
-        seen.push(attempts.load(std::sync::atomic::Ordering::SeqCst));
+        seen.push(attempts.load(Ordering::SeqCst));
         assert_eq!(clock.sleepers(), 1, "the port is still waiting, unwoken");
         clock.advance(a_microsecond).unwrap();
         seen
@@ -1508,7 +1508,7 @@ async fn a_port_that_cannot_accept_tries_again_when_the_clock_reaches_the_pause(
 
     let (accepted, seen) = tokio::join!(
         accepted_through_errors(&*clock, || {
-            let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst);
             async move {
                 if attempt == 0 {
                     Err(io::Error::other("out of file descriptors"))
@@ -1521,11 +1521,7 @@ async fn a_port_that_cannot_accept_tries_again_when_the_clock_reaches_the_pause(
     );
 
     assert_eq!(
-        (
-            accepted,
-            seen,
-            attempts.load(std::sync::atomic::Ordering::SeqCst)
-        ),
+        (accepted, seen, attempts.load(Ordering::SeqCst)),
         ("a connection", vec![1, 1], 2),
         "one attempt, none a microsecond short of the pause, the second at it"
     );
@@ -1537,7 +1533,7 @@ async fn an_error_of_one_connection_is_skipped_without_a_pause() {
     let attempts = std::sync::atomic::AtomicUsize::new(0);
 
     let accepted = accepted_through_errors(&*clock, || {
-        let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let attempt = attempts.fetch_add(1, Ordering::SeqCst);
         async move {
             match attempt {
                 0 => Err(io::ErrorKind::ConnectionReset.into()),
@@ -1549,11 +1545,7 @@ async fn an_error_of_one_connection_is_skipped_without_a_pause() {
     .await;
 
     assert_eq!(
-        (
-            accepted,
-            attempts.load(std::sync::atomic::Ordering::SeqCst),
-            clock.sleepers()
-        ),
+        (accepted, attempts.load(Ordering::SeqCst), clock.sleepers()),
         ("a connection", 3, 0)
     );
 }
@@ -2273,6 +2265,7 @@ async fn a_first_request_whose_header_is_incomplete_is_ended_at_the_first_reques
 const RELOAD: Duration = TLS_RELOAD_INTERVAL;
 
 struct Rotating {
+    reloadable: Reloadable,
     tls: ostrel_config::ListenerTls,
     node: Serving,
     clock: &'static ostrel_backend::ManualClock,
@@ -2290,7 +2283,7 @@ impl Rotating {
         let clock = manual();
         let node = Serving::start(
             Transport {
-                tls: Some(reloadable),
+                tls: Some(reloadable.clone()),
                 ..Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
             },
             clock,
@@ -2298,6 +2291,7 @@ impl Rotating {
         .await;
         until_waits(clock, 1).await;
         Self {
+            reloadable,
             tls,
             node,
             clock,
@@ -2318,7 +2312,9 @@ impl Rotating {
     /// Moves the clock to the next poll of the material, and returns once the poll has been made and the next
     /// one is waited for.
     async fn until_polled(&self) {
+        let looked = self.reloadable.looks();
         self.clock.advance(RELOAD).expect("the clock moves");
+        until_looks(&self.reloadable, looked + 1).await;
         until_waits(self.clock, 1).await;
     }
 
@@ -2423,19 +2419,19 @@ async fn a_handshake_not_begun_when_the_material_rotates_finishes_on_the_materia
     rotating.node.finish().await;
 }
 
-/// Returns once the node waits on its clock for its next look at the files besides the waits of its open
-/// connections, which it does only after the look it began ended, on a thread of its own: the yields do not bound it, the failure bound is real time.
-async fn until_the_look_ends(clock: &ostrel_backend::ManualClock, waits_of_connections: usize) {
+/// Returns once `looks` looks at the files have ended: a look runs on a thread of its own, so the yields do not
+/// bound it and the failure bound is real time.
+async fn until_looks(reloadable: &Reloadable, looks: u64) {
     tokio::time::timeout(PATIENCE, async {
-        while clock.sleepers() != waits_of_connections + 1 {
+        while reloadable.looks() < looks {
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap_or_else(|_elapsed| {
         panic!(
-            "the look at the files never ended: {} waits besides the {waits_of_connections} of connections",
-            clock.sleepers()
+            "the look at the files never ended: {} looks, not {looks}",
+            reloadable.looks()
         )
     });
 }
@@ -2499,11 +2495,11 @@ async fn a_look_at_the_files_that_is_held_open_stalls_no_accept_and_the_new_mate
         .expect("a connection accepted while the files are read is served the material it had");
     assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
 
-    let connections_waits = rotating.clock.sleepers();
+    let looked = rotating.reloadable.looks();
     rotating
         .end_the_look(held, issued.cert_pem.as_bytes())
         .await;
-    until_the_look_ends(rotating.clock, connections_waits).await;
+    until_looks(&rotating.reloadable, looked + 1).await;
     let next = rotating.handshake(&issued.cert_pem).await;
     assert!(next.is_ok(), "{:?}", next.err());
     drop((secured, next));
@@ -2522,9 +2518,9 @@ async fn a_look_at_the_files_that_is_held_open_and_ends_in_material_that_does_no
         .expect("a connection accepted while the files are read is served the material it had");
     assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
 
-    let connections_waits = rotating.clock.sleepers();
+    let looked = rotating.reloadable.looks();
     rotating.end_the_look(held, b"this is no certificate").await;
-    until_the_look_ends(rotating.clock, connections_waits).await;
+    until_looks(&rotating.reloadable, looked + 1).await;
     let mut again = rotating
         .handshake(&rotating.served)
         .await
