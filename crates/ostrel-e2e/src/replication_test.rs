@@ -2,7 +2,8 @@ use super::*;
 
 const REPLICA: &str = "# Replication\r\nrole:slave\r\nmaster_host:172.17.0.2\r\nmaster_port:6379\r\nmaster_link_status:up\r\nslave_repl_offset:42\r\n";
 const DETACHED: &str = "# Replication\r\nrole:slave\r\nmaster_host:127.0.0.1\r\nmaster_port:1\r\nmaster_link_status:down\r\n";
-const PRIMARY: &str = "# Replication\r\nrole:master\r\nconnected_slaves:1\r\nmaster_repl_offset:42\r\n";
+const PRIMARY: &str =
+    "# Replication\r\nrole:master\r\nconnected_slaves:1\r\nmaster_repl_offset:42\r\n";
 const ALONE: &str = "# Replication\r\nrole:master\r\nconnected_slaves:0\r\n";
 
 #[test]

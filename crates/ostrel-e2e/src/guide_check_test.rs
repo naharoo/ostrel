@@ -32,7 +32,8 @@ fn a_metric_the_node_does_not_have_is_unknown() {
 
 #[test]
 fn a_backticked_dotted_word_is_a_cited_key() {
-    let text = "Set `backend.redis.pool_size` and `node.drain_timeout`; `node.drain_timeout` again.";
+    let text =
+        "Set `backend.redis.pool_size` and `node.drain_timeout`; `node.drain_timeout` again.";
 
     assert_eq!(
         cited_keys(text),

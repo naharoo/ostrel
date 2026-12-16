@@ -179,9 +179,7 @@ impl Redis {
             .exec(ExecCommand::new(["sh", "-c", commands.as_str()]))
             .await?;
         let stdout = waited.stdout_to_vec().await?;
-        Ok(replication::acknowledged(&String::from_utf8_lossy(
-            &stdout,
-        )))
+        Ok(replication::acknowledged(&String::from_utf8_lossy(&stdout)))
     }
 
     /// Whether the key written by [`Redis::until_replicated`] is here.
@@ -191,7 +189,11 @@ impl Redis {
 
     /// Makes this replica give its primary up while it stays a replica: its link goes down and the primary has no
     /// replica left, and answers once both are so.
-    pub async fn until_cut_off(&self, primary: &Self, within: Duration) -> Result<(), ReplicaFailure> {
+    pub async fn until_cut_off(
+        &self,
+        primary: &Self,
+        within: Duration,
+    ) -> Result<(), ReplicaFailure> {
         let [host, port] = NOWHERE;
         self.command(&["REPLICAOF", host, port]).await?;
         until("the replica's link down", within, || async {

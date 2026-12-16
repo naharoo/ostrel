@@ -359,5 +359,8 @@ fn the_rendered_config_carries_the_redis_pool_size_the_extra_names_and_the_nodes
         .expect("the rendered config parses");
 
     assert_eq!(set.backend.redis.expect("redis is configured").pool_size, 1);
-    assert_eq!(none.backend.redis.expect("redis is configured").pool_size, 16);
+    assert_eq!(
+        none.backend.redis.expect("redis is configured").pool_size,
+        16
+    );
 }

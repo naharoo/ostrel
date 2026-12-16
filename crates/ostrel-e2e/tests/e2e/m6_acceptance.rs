@@ -1593,12 +1593,16 @@ async fn until_every_node_reads_the_replica(
     call_id: ostrel_proto::identifiers::CallId,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for node in 0..cluster.nodes.len() {
-        until("a node reading from the promoted replica", GRACE, || async {
-            let read = read_call(cluster, node, call_id).await.ok()?;
-            read.as_ref()
-                .map_or_else(|status| status.code() != tonic::Code::Internal, |_| true)
-                .then_some(())
-        })
+        until(
+            "a node reading from the promoted replica",
+            GRACE,
+            || async {
+                let read = read_call(cluster, node, call_id).await.ok()?;
+                read.as_ref()
+                    .map_or_else(|status| status.code() != tonic::Code::Internal, |_| true)
+                    .then_some(())
+            },
+        )
         .await?;
     }
     Ok(())
