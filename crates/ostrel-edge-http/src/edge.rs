@@ -155,20 +155,20 @@ impl HttpEdge {
             Ok(identity) => identity,
             Err(refused) => return refused,
         };
-        let party = EventStreamParty::of(
+        let holder = EventStreamParty::of(
             &identity.caller,
             identity.client_token.is_some(),
             peer_ip(&parts.extensions),
         );
         match route {
-            Route::Invoke { op } => self.invoke(op, identity, party, headers, body).await,
+            Route::Invoke { op } => self.invoke(op, identity, holder, headers, body).await,
             Route::CancelByKey { .. }
             | Route::Call { .. }
             | Route::CancelCall { .. }
             | Route::CallEvents { .. } => {
                 let event_stream =
                     if matches!(route, Route::CallEvents { .. }) && accepts_event_stream(headers) {
-                        match self.event_streams.open(party) {
+                        match self.event_streams.open(holder) {
                             Some(slot) => Some(slot),
                             None => return event_streams_full(),
                         }
@@ -263,7 +263,7 @@ impl HttpEdge {
         &self,
         op: String,
         identity: Identity,
-        party: EventStreamParty,
+        holder: EventStreamParty,
         headers: &HeaderMap,
         body: Body,
     ) -> Response {
@@ -295,7 +295,7 @@ impl HttpEdge {
             Err(refused) => return invalid(&refused),
         };
         let event_stream = if response_form == ResponseForm::EventStream {
-            match self.event_streams.open(party) {
+            match self.event_streams.open(holder) {
                 Some(slot) => Some(slot),
                 None => return event_streams_full(),
             }

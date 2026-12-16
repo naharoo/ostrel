@@ -43,6 +43,14 @@ enum Start {
     Going { attachment: Attachment },
 }
 
+/// What the response of a followed call holds for as long as it is open.
+struct Holds {
+    /// The stream of items a request-stream caller sends, which the followed call reads.
+    stream: Option<CallerStream>,
+    /// The event stream the party of the request holds open.
+    slot: Option<EventStreamSlot>,
+}
+
 /// The role a followed call's party converses in. Nothing a party sends over an event stream asks the node to
 /// cancel on its behalf, so no role is told apart: the cancel of a streaming caller that left is the node's own.
 const FOLLOWING: CallRole = CallRole::Attached;
@@ -90,7 +98,14 @@ impl HttpCalls {
             None => context,
         }
         .span();
-        self.follow(caller, call_id, telling, start, None, span, slot)
+        self.follow(
+            caller,
+            call_id,
+            telling,
+            start,
+            Holds { stream: None, slot },
+            span,
+        )
     }
 
     /// An invoke that asked for an event stream, whose call was admitted: its `accepted` event, then what
@@ -116,9 +131,11 @@ impl HttpCalls {
             Start::Going {
                 attachment: Attachment::of_caller(admitted),
             },
-            CallerStream::of(admitted),
+            Holds {
+                stream: CallerStream::of(admitted),
+                slot,
+            },
             span,
-            slot,
         )
     }
 
@@ -130,10 +147,10 @@ impl HttpCalls {
         call_id: CallId,
         telling: Option<CallTelling>,
         start: Start,
-        stream: Option<CallerStream>,
+        holds: Holds,
         span: Span,
-        slot: Option<EventStreamSlot>,
     ) -> Response {
+        let Holds { stream, slot } = holds;
         let (writer, body) = sse_channel_holding(slot);
         let mut response = Response::new(body);
         let headers = response.headers_mut();

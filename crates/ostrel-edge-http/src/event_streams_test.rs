@@ -28,8 +28,8 @@ fn caller(client: &str, user: &[(&str, &str)]) -> Caller {
     }
 }
 
-fn address(last: u8) -> Option<IpAddr> {
-    Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, last)))
+fn address(last: u8) -> IpAddr {
+    IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
 }
 
 fn party(name: &str) -> EventStreamParty {
@@ -143,7 +143,7 @@ fn a_user_is_told_by_its_issuer_and_its_subject() {
     let ann_elsewhere = caller("c", &[("issuer", "https://other"), ("subject", "ann")]);
     let bob = caller("c", &[("issuer", "https://idp"), ("subject", "bob")]);
 
-    let of = |caller: &Caller| EventStreamParty::of(caller, true, address(1));
+    let of = |caller: &Caller| EventStreamParty::of(caller, true, Some(address(1)));
 
     assert_eq!(of(&ann), of(&ann_again));
     assert_ne!(of(&ann), of(&ann_elsewhere));
@@ -174,8 +174,8 @@ fn a_user_with_no_issuer_is_still_a_user_and_a_subject_is_not_split_at_a_bar() {
         EventStreamParty::of(&issuer_a, true, None)
     );
     assert_eq!(
-        EventStreamParty::of(&no_issuer, true, address(1)),
-        EventStreamParty::of(&no_issuer, true, address(2))
+        EventStreamParty::of(&no_issuer, true, Some(address(1))),
+        EventStreamParty::of(&no_issuer, true, Some(address(2)))
     );
 }
 
@@ -185,12 +185,12 @@ fn a_client_with_no_user_is_told_by_its_id_whatever_the_address_it_comes_from() 
     let other = caller("partner", &[]);
 
     assert_eq!(
-        EventStreamParty::of(&client, true, address(1)),
-        EventStreamParty::of(&client, true, address(2))
+        EventStreamParty::of(&client, true, Some(address(1))),
+        EventStreamParty::of(&client, true, Some(address(2)))
     );
     assert_ne!(
-        EventStreamParty::of(&client, true, address(1)),
-        EventStreamParty::of(&other, true, address(1))
+        EventStreamParty::of(&client, true, Some(address(1))),
+        EventStreamParty::of(&other, true, Some(address(1)))
     );
 }
 
@@ -199,16 +199,20 @@ fn a_caller_that_sent_no_client_token_and_has_no_user_is_told_by_the_address_it_
     let tokenless = caller("anonymous-client", &[]);
 
     assert_eq!(
-        EventStreamParty::of(&tokenless, false, address(1)),
-        EventStreamParty::of(&caller("another-tokenless-client", &[]), false, address(1))
+        EventStreamParty::of(&tokenless, false, Some(address(1))),
+        EventStreamParty::of(
+            &caller("another-tokenless-client", &[]),
+            false,
+            Some(address(1))
+        )
     );
     assert_ne!(
-        EventStreamParty::of(&tokenless, false, address(1)),
-        EventStreamParty::of(&tokenless, false, address(2))
+        EventStreamParty::of(&tokenless, false, Some(address(1))),
+        EventStreamParty::of(&tokenless, false, Some(address(2)))
     );
     assert_ne!(
-        EventStreamParty::of(&tokenless, false, address(1)),
-        EventStreamParty::of(&tokenless, true, address(1))
+        EventStreamParty::of(&tokenless, false, Some(address(1))),
+        EventStreamParty::of(&tokenless, true, Some(address(1)))
     );
 }
 
@@ -222,7 +226,7 @@ fn a_caller_with_no_credentials_and_no_known_address_is_one_party_of_the_unknown
     );
     assert_ne!(
         EventStreamParty::of(&tokenless, false, None),
-        EventStreamParty::of(&tokenless, false, address(1))
+        EventStreamParty::of(&tokenless, false, Some(address(1)))
     );
 }
 
@@ -233,5 +237,5 @@ fn the_address_of_a_connection_is_read_from_the_extensions_of_its_request() {
 
     extensions.insert(ConnectInfo(SocketAddr::from(([10, 0, 0, 9], 40_000))));
 
-    assert_eq!(peer_ip(&extensions), address(9));
+    assert_eq!(peer_ip(&extensions), Some(address(9)));
 }
