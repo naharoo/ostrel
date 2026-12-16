@@ -17,6 +17,7 @@ mod kind_tasks;
 pub mod metered_backend;
 mod node_started;
 pub mod ops_port;
+mod payload_seal;
 pub mod readiness;
 pub mod serving;
 mod start;
