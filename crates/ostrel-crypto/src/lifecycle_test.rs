@@ -639,7 +639,7 @@ async fn another_node_reads_the_dek_from_the_store_unwraps_it_once_and_then_cach
 }
 
 /// Polls `future` once: it has then run as far as it can without an event another task or the test must cause.
-async fn polled_once<F: std::future::Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output> {
+async fn polled_once<F: Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output> {
     std::future::poll_fn(|cx| std::task::Poll::Ready(std::pin::Pin::new(&mut *future).poll(cx)))
         .await
 }
