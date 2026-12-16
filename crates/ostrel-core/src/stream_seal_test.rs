@@ -138,11 +138,11 @@ async fn an_item_opens_for_the_reader_of_its_channel_and_seq_and_for_no_other() 
     let rig = seal_rig();
     let call_id = CallId::generate();
     let (clock, _local, deadline) = node(Duration::from_secs(30)).await;
-    let sealer = StreamSealer::new(&rig.seal, &clock);
+    let node_sealer = StreamSealer::new(&rig.seal, &clock);
     let sealed = item_of(&rig, call_id, StreamDirection::Up, 2).await;
     let here = place(call_id, true, deadline);
 
-    let opened = sealer
+    let opened = node_sealer
         .open_item(&here, StreamDirection::Up, 2, sealed.clone())
         .await
         .expect("the item opens");
@@ -154,7 +154,7 @@ async fn an_item_opens_for_the_reader_of_its_channel_and_seq_and_for_no_other() 
         (&here, StreamDirection::Down, 2),
         (&elsewhere, StreamDirection::Up, 2),
     ] {
-        let refused = sealer
+        let refused = node_sealer
             .open_item(place, direction, seq, sealed.clone())
             .await;
         assert!(
@@ -162,7 +162,7 @@ async fn an_item_opens_for_the_reader_of_its_channel_and_seq_and_for_no_other() 
             "{direction:?} {seq}: {refused:?}"
         );
     }
-    let not_an_envelope = sealer
+    let not_an_envelope = node_sealer
         .open_item(&here, StreamDirection::Up, 2, Bytes::from_static(ITEM))
         .await;
     assert!(
