@@ -83,6 +83,8 @@ listeners:                           # REQUIRED, ≥1 data listener
       sse_keepalive_interval: duration           # [SD] 15s
       max_sync_wait: duration        # [SD] 60s; longer sync requests are auto-converted to async (§24.3)
       max_body_bytes: size           # [SD] = caps.max_request_bytes
+      max_event_streams_per_user: int  # [SD] 16; the event streams one user (else one client, else one connection address) may hold open on this listener of one node, the next is 429 `THROTTLED` (ADR 0590)
+      body_read_timeout: duration    # [SD] 1m; the longest a request body may take to arrive, whole, past which the request is 400 (ADR 0590)
       cors:                          # [SD] optional; absent = CORS disabled (§24.9)
         allowed_origins: [string]
         max_age: duration
