@@ -572,3 +572,91 @@ async fn a_call_whose_response_type_the_node_cannot_read_is_not_delivered() {
         "{read:?}"
     );
 }
+
+mod first_item_log {
+    use super::*;
+    use crate::test_support::logging;
+
+    const LINE: &str = "the first item of the response stream of a call";
+
+    /// An encoded `Order` whose id is `id`.
+    fn order(id: &str) -> Vec<u8> {
+        let mut encoded = vec![0x0a, u8::try_from(id.len()).expect("a short id")];
+        encoded.extend_from_slice(id.as_bytes());
+        encoded
+    }
+
+    async fn judge_of_call_logging(log_payloads: bool) -> (Invocation, ItemJudge) {
+        let backend = FakeBackend::new(backend_clock());
+        backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
+        let mut call = new_call(CallSettings::default(), backend_clock().now());
+        call.record.exchange_pattern = ExchangePattern::RequestStream.into();
+        let policy = call.record.policy.as_mut().expect("the call has a policy");
+        policy.stream = Some(stream_policy());
+        policy.log_payloads = log_payloads;
+        let call_id = call.call_id;
+        backend
+            .admit(call)
+            .await
+            .expect("the test call is admitted");
+        let claimed = invocation_of(call_id, ExchangePattern::RequestStream);
+        grant(&backend, &claimed, StreamDirection::Down, (4, 100)).await;
+        let judge = read_of(&backend, &claimed)
+            .await
+            .expect("the stream is read")
+            .and_then(|stream| stream.down_judge)
+            .expect("a request stream has a judge of its responses");
+        (claimed, judge)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_first_item_a_responder_sends_is_logged_from_its_plaintext_and_the_later_ones_are_not()
+     {
+        let (logs, _guard) = logging();
+        let (claimed, mut judge) = judge_of_call_logging(true).await;
+
+        judge.judge(&order("o-1")).expect("the first item passes");
+        judge.judge(&order("o-2")).expect("the second item passes");
+
+        let lines = logs.lines_with(LINE);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        for expected in [
+            "DEBUG".to_owned(),
+            format!("call_id={}", claimed.attempt_ref.call_id),
+            r#"json={"id":"o-1"}"#.to_owned(),
+            "bytes=5".to_owned(),
+        ] {
+            assert!(
+                lines[0].contains(&expected),
+                "{expected} is not in {}",
+                lines[0]
+            );
+        }
+        assert!(
+            logs.lines_with("o-2").is_empty(),
+            "no line shows a later item"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_op_that_does_not_log_payloads_writes_no_line_for_its_first_item() {
+        let (logs, _guard) = logging();
+        let (_claimed, mut judge) = judge_of_call_logging(false).await;
+
+        judge.judge(&order("o-1")).expect("the first item passes");
+
+        assert_eq!(logs.lines_with(LINE), Vec::<String>::new());
+        assert!(logs.lines_with("o-1").is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_item_the_judge_refuses_is_not_logged() {
+        let (logs, _guard) = logging();
+        let (_claimed, mut judge) = judge_of_call_logging(true).await;
+
+        let refused = judge.judge(&[0xff, 0xff]);
+
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(logs.lines_with(LINE), Vec::<String>::new());
+    }
+}

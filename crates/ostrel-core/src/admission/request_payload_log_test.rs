@@ -13,6 +13,7 @@ service Keyed {
   rpc LoudWatch(Reservation) returns (stream Stamped) { option (ostrel.op) = { log_payloads: true }; }
   rpc LoudUpload(stream Reservation) returns (Stamped) { option (ostrel.op) = { log_payloads: true }; }
   rpc LoudChat(stream Reservation) returns (stream Stamped) { option (ostrel.op) = { log_payloads: true }; }
+  rpc QuietChat(stream Reservation) returns (stream Stamped);
   rpc LoudKeyed(Reservation) returns (Stamped) {
     option (ostrel.op) = { log_payloads: true idempotency: { key_header: true } };
   }
@@ -21,6 +22,7 @@ service Keyed {
 
 const CALLERS_TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 const REQUEST_LINE: &str = "the request payload of a call";
+const FIRST_ITEM_LINE: &str = "the first item of the request stream of a call";
 
 async fn fixture_of(op: &str) -> Fixture {
     let mut fixture = keyed_fixture_of(
@@ -169,26 +171,55 @@ async fn the_request_of_an_op_that_streams_its_response_is_logged_like_a_unary_r
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn the_first_item_of_a_stream_a_caller_sends_is_no_request_and_is_logged_by_no_line() {
+async fn the_first_item_of_a_stream_a_caller_sends_is_logged_as_an_item_and_not_as_a_request() {
     for op in ["LoudUpload", "LoudChat"] {
         let (logs, _guard) = logging();
         let mut fixture = fixture_of(op).await;
         fixture.request.streams = StreamsCapability::Listed;
 
-        pipeline(&fixture)
+        let admitted = pipeline(&fixture)
             .admit(fixture.request.clone())
             .await
             .expect("the call is admitted");
 
         assert_eq!(logs.lines_with(REQUEST_LINE), Vec::<String>::new(), "{op}");
-        let everything = logs.lines_with("");
-        assert!(
-            everything
-                .iter()
-                .all(|line| !line.contains("reservationId")),
-            "{op}: no line shows the item: {everything:?}"
-        );
+        let lines = logs.lines_with(FIRST_ITEM_LINE);
+        assert_eq!(lines.len(), 1, "{op}: {lines:?}");
+        for expected in [
+            "DEBUG".to_owned(),
+            format!("call_id={}", admitted.call_id),
+            format!("op=acme.orders.v1.Keyed/{op}"),
+            "client_id=\"orders-app\"".to_owned(),
+            "trace_id=4bf92f3577b34da6a3ce929d0e0e4736".to_owned(),
+            r#"json={"reservationId":"r-1","sku":"A-1"}"#.to_owned(),
+        ] {
+            assert!(
+                lines[0].contains(&expected),
+                "{op}: {expected} is not in {}",
+                lines[0]
+            );
+        }
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn the_first_item_of_a_stream_of_an_op_without_the_flag_is_logged_by_no_line() {
+    let (logs, _guard) = logging();
+    let mut fixture = fixture_of("QuietChat").await;
+    fixture.request.streams = StreamsCapability::Listed;
+
+    pipeline(&fixture)
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    let everything = logs.lines_with("");
+    assert!(
+        everything
+            .iter()
+            .all(|line| !line.contains("reservationId") && !line.contains("first item")),
+        "no line shows the item: {everything:?}"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
