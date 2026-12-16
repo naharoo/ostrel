@@ -10,7 +10,7 @@ This directory is **transient**: it drives the implementation of the roadmap in 
 | M3 — Streaming (Rust only) | [M3.md](M3.md) | Delivered |
 | M4 — Users, tenancy and a hardened gRPC edge | [M4.md](M4.md) | Delivered |
 | M5 — The HTTP edge | [M5.md](M5.md) | Delivered |
-| M6 — Operations | [M6.md](M6.md) | Planned, awaiting approval |
+| M6 — Operations | [M6.md](M6.md) | Built on `wp/m6`, awaiting review |
 | M7 — Security and the UI | decomposed when M6 is accepted | Not started |
 | M8 — Polyglot SDKs | decomposed when M7 is accepted | Not started |
 

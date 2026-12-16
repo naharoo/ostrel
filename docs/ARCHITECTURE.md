@@ -33,6 +33,17 @@ The allowed crate-to-crate edges and the frameworks each layer may not use are d
 | Test support | `ostrel-testkit`, `ostrel-e2e` | Shared fixtures and an in-process node; end-to-end and acceptance tests. |
 | Tooling | `xtask` | Repository automation (`cargo xtask arch`). |
 
+## What lives outside the crates
+
+| Where | What |
+|---|---|
+| `Dockerfile`, `.dockerignore`, `scripts/` | The release image (distroless static, user 65532) built from the two static musl binaries of `just dist`, the checks on it (`image-test.sh`, `assert-allocator.sh`, `require-free-image-tag.sh`) and the script of `just kind-acceptance`. |
+| `.github/workflows/release.yml` | Publishes the image and the binaries when the maintainer pushes a tag `v<version>`; `ci.yml` builds the same without publishing (`release-build`) and runs the examples on `kind` (`kind-acceptance`). |
+| `deploy/examples/` | One manifest file for each kind of Kubernetes object a cluster of nodes needs, run by `kind-acceptance` and checked by the `ostrel` crate's `deploy_examples_test`. |
+| `examples/` | One demo for each milestone, run by `just demo`. |
+
+The sampler lease is the one cluster-wide singleton a node takes: the `Backend` grants it to one node at a time (`acquire_sampler`, `release_sampler`), and the holder alone reads `cluster_counts` and exposes the four sampled gauges.
+
 ## Ports: the only abstraction seams
 
 | Port | Defined in | Implementations |

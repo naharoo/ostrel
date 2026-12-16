@@ -12,7 +12,7 @@ How to use Ostrel: deploy it, connect to it, write contracts, and call and serve
 
 ## Five-minute tour
 
-Run a dev node — in-memory Backend, permissive auth, every listener on localhost, UI without login:
+Run a dev node — in-memory Backend, permissive auth, every listener on localhost, no login (this release has no UI):
 
 ```sh
 ostrel dev

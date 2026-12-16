@@ -2,7 +2,7 @@
 
 Ostrel is an RPC gateway written in Rust. Clients hold durable connections to it and act as **callers**, invoking operations by name, and **responders**, serving those operations in groups. Between them Ostrel enforces protobuf contracts, per-operation policy (timeouts from seconds to hours, delivery guarantees, retries, deduplication, quotas, stream flow control), authentication and CEL-based authorization, and emits traces, logs and metrics. Nodes are stateless; shared state lives in a pluggable Backend (in-memory or Redis).
 
-> Status: pre-release. The design is complete; implementation proceeds milestone by milestone. M1, the core loop, is delivered; [`docs/milestones/`](docs/milestones/README.md) has the roadmap's state and [`docs/DEFERRED.md`](docs/DEFERRED.md) what is left for later.
+> Status: pre-release. The design is complete; implementation proceeds milestone by milestone. Milestones M1 to M5 are delivered and M6, operations (traces, metrics, the audit log, the Admin API and `ostrel ctl`, the release image and the example manifests), is built and awaiting review; [`docs/milestones/`](docs/milestones/README.md) has the roadmap's state and [`docs/DEFERRED.md`](docs/DEFERRED.md) what is left for later.
 
 ## Documentation
 
