@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use ostrel_e2e::waiting_billing::waiting_for_a_responder;
 use ostrel_sdk::{
     Attachment, Call, CallTimeout, Client, Completion, Config, Credentials, Endpoint, Interruption,
 };
@@ -147,9 +148,10 @@ async fn control(args: &Args, path: &str, body: Option<Value>) -> Result<Value, 
 }
 
 async fn push(args: &Args) -> Result<(), Box<dyn Error>> {
+    let billing_descriptor_set = waiting_for_a_responder()?;
     for (package, descriptor_set) in [
         (example_contract::PACKAGE, example_contract::DESCRIPTOR_SET),
-        ("acme.billing.v1", billing_contract::DESCRIPTOR_SET),
+        ("acme.billing.v1", billing_descriptor_set.as_slice()),
     ] {
         let body = json!({
             "package": package,

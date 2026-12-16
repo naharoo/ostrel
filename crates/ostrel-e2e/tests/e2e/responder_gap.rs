@@ -12,8 +12,7 @@ use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::session_fence::has_ended;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_proto::ostrel::gateway::v1::{
-    CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
-    session_server_frame,
+    CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode, session_server_frame,
 };
 
 use crate::capacity::{

@@ -2,7 +2,7 @@
 
 use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
 
-use crate::descriptors::ContractError;
+use crate::descriptors::{Contract, ContractError};
 
 /// How long a call to `Invoices/Issue` waits for a Responder when none has a session: longer than the longest a
 /// Responder takes to open a session again after its node moved it.
@@ -15,7 +15,11 @@ const WAIT: &str = "30s";
 ///
 /// The contract the testkit carries cannot be revised.
 pub fn waiting_for_a_responder() -> Result<Vec<u8>, ContractError> {
-    Ok(DESCRIPTOR_SET.to_vec())
+    Contract::of(DESCRIPTOR_SET)?
+        .with_op_options("Invoices", "Issue", |options| {
+            options.wait_for_responder = Some(WAIT.to_owned());
+        })
+        .map(|revised| revised.descriptor_set)
 }
 
 #[cfg(test)]
