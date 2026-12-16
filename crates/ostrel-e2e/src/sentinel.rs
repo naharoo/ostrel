@@ -55,6 +55,11 @@ fn master_field<'a>(printed: &'a str, name: &str) -> Option<&'a str> {
     lines.next()
 }
 
+/// Whether what `SENTINEL FAILOVER` printed says the Sentinel began the failover.
+fn failover_began(printed: &str) -> bool {
+    printed.trim() == "OK"
+}
+
 /// Whether the Sentinel that printed `printed` for `SENTINEL master` knows a replica to promote and both other
 /// Sentinels, and sees the primary up.
 fn names_a_working_cluster(printed: &str) -> bool {
@@ -107,6 +112,20 @@ impl Sentinels {
     /// Where the Sentinels are, as `host:port`, for a node's config.
     pub fn nodes(&self) -> Vec<String> {
         self.addresses.iter().map(ToString::to_string).collect()
+    }
+
+    /// Has the Sentinels fail the primary over while it is up, as an operator's `SENTINEL FAILOVER` does, and answers
+    /// once the first Sentinel has begun.
+    pub async fn start_failover(&self) -> Result<(), ReplicaFailure> {
+        let printed = self.ask(0, &["sentinel", "failover", MASTER_NAME]).await?;
+        if failover_began(&printed) {
+            Ok(())
+        } else {
+            Err(RedisUnavailable::Address(format!(
+                "the Sentinel answered the failover {printed:?}"
+            ))
+            .into())
+        }
     }
 
     /// Answers once every Sentinel names `primary` as the primary.

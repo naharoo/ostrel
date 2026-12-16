@@ -1844,3 +1844,134 @@ async fn a_result_a_responder_reports_while_the_primary_is_lost_is_delivered_aga
     responder.exactly(&format!("started {order}"), 1).await?;
     Ok(())
 }
+
+// ---- clause 7: what a party is told while a node is still on connections to a primary Sentinel has replaced
+
+const POOL: u32 = 3;
+
+/// What a party asks a node for while the node still holds connections to the server a failover replaced.
+#[derive(Clone, Copy, Debug)]
+enum Probe {
+    /// A new call, which the node admits before it answers anything.
+    Invoke,
+    /// The stream of a call the node holds.
+    Attach,
+    /// The status of a call the node holds.
+    GetCall,
+}
+
+/// How a refusal of a call is told: nothing for a call that runs or ended well.
+fn refusal(answer: Result<ostrel_sdk::Attachment, ostrel_sdk::Failure>) -> Option<String> {
+    let failure = match answer {
+        Ok(ostrel_sdk::Attachment::Ended(ostrel_sdk::Completion::Failed(failure)))
+        | Err(failure) => failure,
+        Ok(_) => return None,
+    };
+    Some(format!(
+        "{:?} {:?} {}",
+        failure.code(),
+        failure.executed(),
+        failure.detail()
+    ))
+}
+
+/// How a probe of `node` was answered: nothing for an answer that is no refusal, and the answer of a refusal.
+async fn probed(
+    cluster: &Cluster,
+    clients: &[ostrel_sdk::Client],
+    node: usize,
+    call_id: ostrel_proto::identifiers::CallId,
+    probe: Probe,
+    number: usize,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let client = clients.get(node).ok_or("a client of the node")?;
+    Ok(match probe {
+        Probe::Invoke => {
+            let order = Behaviour::Answer.order_id(&format!("probe-{node}-{number}"));
+            refusal(client.start(issue_call(&order, LONG_CALL)?).await)
+        }
+        Probe::Attach => refusal(client.attach(call_id, None).await),
+        Probe::GetCall => read_call(cluster, node, call_id)
+            .await?
+            .err()
+            .map(|status| format!("{:?} {}", status.code(), status.message())),
+    })
+}
+
+/// A primary that three Sentinels fail over while it is up, so that each node's connections to it are closed by the
+/// failover and not by the loss of the server, and the party's `probe` of each node until `2 * POOL` of them were
+/// answered. Every node holds one connection per slot of its pool, a connection that failed is replaced by itself,
+/// and every command takes the next slot: so at most `POOL` commands of a node fail, and after the first `POOL` all
+/// slots are replaced. Returns how each probe of each node was refused, in order.
+async fn probes_after_a_failover(
+    probe: Probe,
+) -> Result<Vec<Vec<Option<String>>>, Box<dyn std::error::Error>> {
+    let mut options = options(2);
+    options.extra.redis_pool_size = Some(POOL);
+    let cluster = with_contracts(Cluster::start_behind_sentinels(options).await?).await?;
+    let replica = cluster.replica.as_ref().ok_or("a replica")?;
+    let sentinels = cluster.sentinels.as_ref().ok_or("Sentinels")?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let clients = [cluster.client(0).await?, cluster.client(1).await?];
+    responder.until_ready(GRACE).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("held-through-the-failover");
+    let handle = accepted(&clients[0], issue_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    handle.detach().await;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    cluster.redis.until_replicated(GRACE).await?;
+
+    sentinels.start_failover().await?;
+    sentinels
+        .until_primary_is(replica.bridge_address().await?, GRACE * 3)
+        .await?;
+    cluster.redis.until_a_replica(GRACE * 3).await?;
+
+    let mut answers = Vec::new();
+    for node in 0..cluster.nodes.len() {
+        let mut node_answers = Vec::new();
+        for number in 0..2 * POOL as usize {
+            node_answers.push(probed(&cluster, &clients, node, call_id, probe, number).await?);
+        }
+        answers.push(node_answers);
+    }
+    responder.release("held").await?;
+    Ok(answers)
+}
+
+async fn a_party_is_refused_at_most_once_per_connection_after_a_failover(probe: Probe) -> Test {
+    let answers = probes_after_a_failover(probe).await?;
+    for (node, node_answers) in answers.iter().enumerate() {
+        let (first, last) = node_answers.split_at(POOL as usize);
+        assert!(
+            first.iter().flatten().count() <= POOL as usize,
+            "node {node}: {node_answers:?}"
+        );
+        assert_eq!(
+            last.iter().flatten().collect::<Vec<_>>(),
+            Vec::<&String>::new(),
+            "node {node}: {node_answers:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_call_is_refused_on_each_connection_to_the_replaced_primary_at_most_once_and_after_that_admitted()
+-> Test {
+    a_party_is_refused_at_most_once_per_connection_after_a_failover(Probe::Invoke).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_attach_is_refused_on_each_connection_to_the_replaced_primary_at_most_once_and_after_that_answered()
+-> Test {
+    a_party_is_refused_at_most_once_per_connection_after_a_failover(Probe::Attach).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_a_call_is_refused_on_each_connection_to_the_replaced_primary_at_most_once_and_after_that_answered()
+-> Test {
+    a_party_is_refused_at_most_once_per_connection_after_a_failover(Probe::GetCall).await
+}

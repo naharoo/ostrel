@@ -222,6 +222,17 @@ impl Redis {
         Ok(())
     }
 
+    /// Answers once this server is a replica: a primary a Sentinel failed over has been reconfigured, with the
+    /// connections of its clients closed in the same step.
+    pub async fn until_a_replica(&self, within: Duration) -> Result<(), ReplicaFailure> {
+        until("the old primary a replica", within, || async {
+            let info = self.info("replication").await.ok()?;
+            (!replication::is_primary(&info)).then_some(())
+        })
+        .await?;
+        Ok(())
+    }
+
     /// Kills the server's process at once, as a node that is gone.
     pub async fn kill(&self) -> Result<(), RedisUnavailable> {
         self.container.stop_with_timeout(Some(0)).await?;

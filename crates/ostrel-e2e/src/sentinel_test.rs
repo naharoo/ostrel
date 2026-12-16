@@ -1,6 +1,8 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use super::{MASTER_NAME, config, master_field, names_a_working_cluster, primary_address};
+use super::{
+    MASTER_NAME, config, failover_began, master_field, names_a_working_cluster, primary_address,
+};
 
 fn address(last: u8, port: u16) -> SocketAddr {
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(172, 17, 0, last)), port)
@@ -77,4 +79,16 @@ fn the_config_of_a_sentinel_monitors_the_primary_with_a_quorum_of_two_and_the_sh
              sentinel parallel-syncs {MASTER_NAME} 1\n"
         )
     );
+}
+
+#[test]
+fn a_failover_began_when_the_sentinel_printed_ok_and_not_when_it_printed_an_error() {
+    assert!(failover_began("OK\n"));
+    for printed in [
+        "",
+        "NOGOODSLAVE No suitable replica to promote\n",
+        "INPROG Failover already in progress\n",
+    ] {
+        assert!(!failover_began(printed), "{printed:?}");
+    }
 }
