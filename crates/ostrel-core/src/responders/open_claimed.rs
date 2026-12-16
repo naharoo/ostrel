@@ -41,11 +41,23 @@ impl Undeliverable {
     }
 }
 
+/// Why a claimed invocation is not delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NotDelivered {
+    /// A payload of it cannot be opened: its call has been ended for it.
+    #[error(transparent)]
+    Ended(Undeliverable),
+    /// The attempt stopped being one the Backend lets run while its payloads were being opened; nothing was ended,
+    /// the Backend decides what becomes of the call.
+    #[error("the attempt is no longer live: the Backend may have given its call to another")]
+    AttemptGone,
+}
+
 impl ResponderSessions<'_> {
     /// `claimed` with its request, forward blob, custom metadata and forwarded token opened, as the responder is given them. A
     /// field that cannot be opened ends the call `INTERNAL`, with the detail code the failure names, and the
     /// invocation is not delivered.
-    pub async fn open_claimed(&self, claimed: Invocation) -> Result<Invocation, Undeliverable> {
+    pub async fn open_claimed(&self, claimed: Invocation) -> Result<Invocation, NotDelivered> {
         match self.opened_within_deadline(&claimed).await {
             Ok(opened) => Ok(opened),
             Err(failure) => {
@@ -53,7 +65,7 @@ impl ResponderSessions<'_> {
                 let call_id = claimed.attempt_ref.call_id;
                 tracing::warn!(%failure, %call_id, "a claimed invocation is not delivered: its payloads cannot be opened");
                 self.end_call(&claimed, undeliverable).await;
-                Err(undeliverable)
+                Err(NotDelivered::Ended(undeliverable))
             }
         }
     }

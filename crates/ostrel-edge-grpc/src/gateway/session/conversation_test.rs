@@ -5,7 +5,7 @@ use ostrel_core::responders::{
     AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, ClaimContinuation,
     ForwardedToken, Invocation, InvocationStream, LeaseState, ProgressReport, RegisterError,
     RegisterRefused, RegistrationError, ReportId, ReportedResult, ResultRefused, RevisionNumber,
-    Unauthenticated, Undeliverable, UnknownRegistration, place_of,
+    NotDelivered, Unauthenticated, Undeliverable, UnknownRegistration, place_of,
 };
 use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
@@ -4105,7 +4105,7 @@ async fn an_invocation_the_node_cannot_open_is_not_sent_and_the_next_invocation_
         claimed(attempt_of(unopenable)),
         claimed(attempt_of(openable)),
     ]));
-    node.will_open(unopenable, Err(Undeliverable::KeyUnavailable));
+    node.will_open(unopenable, Err(NotDelivered::Ended(Undeliverable::KeyUnavailable)));
     let mut session = session_listing(&node, &["resume"]).await;
 
     session.send(grant(2)).await;

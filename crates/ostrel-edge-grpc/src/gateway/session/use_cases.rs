@@ -12,7 +12,7 @@ use ostrel_core::responders::{
     InvocationTypes, LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest,
     Reopened, ReportId, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
     RevisionNumber, SessionId, SessionRegistrations, SessionTerms, SessionToken, StreamUnreadable,
-    Unauthenticated, Undeliverable,
+    NotDelivered, Unauthenticated,
 };
 use ostrel_proto::identifiers::{AttemptRef, OpId, RegId};
 
@@ -109,7 +109,7 @@ pub type DeclareInvocationStream = Arc<
 /// The claimed invocation as the responder is given it, its protected fields opened; an error for an invocation
 /// whose call the node has ended because they cannot be, which is not delivered.
 pub type OpenInvocation =
-    Arc<dyn Fn(Invocation) -> Answer<Result<Invocation, Undeliverable>> + Send + Sync>;
+    Arc<dyn Fn(Invocation) -> Answer<Result<Invocation, NotDelivered>> + Send + Sync>;
 /// What an attempt has left at the instant the node reads this, or nothing where the node cannot tell.
 pub type TimeLeftOfInvocation =
     Arc<dyn Fn(&Invocation) -> Option<std::time::Duration> + Send + Sync>;

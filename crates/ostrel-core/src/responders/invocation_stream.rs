@@ -49,6 +49,8 @@ pub enum StreamUnreadable {
         call_id: CallId,
         failure: crate::payload_seal::SealFailure,
     },
+    #[error("the attempt of the streaming call {call_id} is no longer live: the Backend may have given the call to another")]
+    AttemptGone { call_id: CallId },
     #[error("the {direction:?} channel of the streaming call {call_id} was never granted")]
     ChannelNotOpen {
         call_id: CallId,

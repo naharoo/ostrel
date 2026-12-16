@@ -36,7 +36,7 @@ use ostrel_core::responders::{
     InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
     RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions,
     ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    SpanId, StreamUnreadable, Unauthenticated, Undeliverable, UnknownRegistration,
+    SpanId, NotDelivered, StreamUnreadable, Unauthenticated, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -534,7 +534,7 @@ struct Programmed {
     streams: BTreeMap<CallId, Result<InvocationStream, StreamRefusal>>,
     /// What the node makes of the claimed invocation of a call; a call it was told nothing of is opened as it
     /// was claimed.
-    openings: BTreeMap<CallId, Result<Invocation, Undeliverable>>,
+    openings: BTreeMap<CallId, Result<Invocation, NotDelivered>>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -1315,7 +1315,7 @@ impl FakeNode {
     pub(crate) fn will_open(
         &self,
         call_id: CallId,
-        opened: Result<Invocation, Undeliverable>,
+        opened: Result<Invocation, NotDelivered>,
     ) -> &Self {
         self.programmed().openings.insert(call_id, opened);
         self

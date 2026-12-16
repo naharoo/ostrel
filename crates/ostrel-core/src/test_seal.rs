@@ -15,6 +15,7 @@ use ostrel_crypto::{
     StaticKeyProvider,
 };
 use serde_json::json;
+use tokio::sync::oneshot;
 
 use crate::payload_seal::PayloadSeal;
 
@@ -48,6 +49,7 @@ pub(crate) struct ScriptedProvider {
     inner: StaticKeyProvider,
     failures: Mutex<VecDeque<ProviderError>>,
     unwrap_failures: Mutex<VecDeque<ProviderError>>,
+    unwrap_holds: Mutex<VecDeque<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     asked: Mutex<u32>,
     unwrapped: Mutex<u32>,
 }
@@ -63,6 +65,18 @@ impl ScriptedProvider {
             .lock()
             .expect("not poisoned")
             .extend(failures);
+    }
+
+    /// Holds the next unwrap that no scripted failure answers: it signals on the returned `reached` and waits for
+    /// `release` before it answers.
+    pub(crate) fn hold_next_unwrap(&self) -> UnwrapHold {
+        let (reached_tx, reached) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        self.unwrap_holds
+            .lock()
+            .expect("not poisoned")
+            .push_back((reached_tx, release_rx));
+        UnwrapHold { reached, release }
     }
 
     /// How many DEKs the provider was asked for, failed or not.
@@ -100,8 +114,20 @@ impl KeyProvider for ScriptedProvider {
         {
             return Err(failure);
         }
+        let hold = self.unwrap_holds.lock().expect("not poisoned").pop_front();
+        if let Some((reached, release)) = hold {
+            let _signalled: Result<(), ()> = reached.send(());
+            let _released: Result<(), oneshot::error::RecvError> = release.await;
+        }
         self.inner.unwrap(wrapped).await
     }
+}
+
+/// The two ends of a held unwrap: `reached` fires when the provider is asked, and the unwrap answers once
+/// `release` is sent.
+pub(crate) struct UnwrapHold {
+    pub(crate) reached: oneshot::Receiver<()>,
+    pub(crate) release: oneshot::Sender<()>,
 }
 
 pub(crate) struct SealRig {
@@ -127,6 +153,7 @@ fn rig_over(store: Arc<MapStore>) -> SealRig {
         inner: StaticKeyProvider::from_document(&document.to_string()).expect("a document"),
         failures: Mutex::default(),
         unwrap_failures: Mutex::default(),
+        unwrap_holds: Mutex::default(),
         asked: Mutex::default(),
         unwrapped: Mutex::default(),
     });

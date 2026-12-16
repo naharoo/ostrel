@@ -3,17 +3,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use ostrel_backend::Clock as _;
 use ostrel_backend::types::{
     ForwardedToken, Next, Resolve, ResolveReason, ResolveTarget, RevisionNumber, SpanId,
 };
+use ostrel_backend::{Backend as _, Clock as _, ManualClock};
 use ostrel_crypto::{ProviderError, Purpose};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode, TraceContext};
 
 use super::*;
 use crate::payload_seal::{PayloadSeal, Place};
-use crate::responders::mod_test::{Fixture, fixture, fixture_reading, with_sessions_sealing};
+use crate::responders::mod_test::{
+    Fixture, Running, fixture, fixture_reading, running_on, with_sessions_sealing,
+};
 use crate::test_backend::FakeCall;
 use crate::test_seal::{SealRig, reading_rig, seal_rig};
 use crate::test_support::{AutoClock, auto_local_clock, backend_clock, op};
@@ -75,7 +77,14 @@ fn claimed(call_id: CallId, pattern: ExchangePattern, encrypt_payloads: bool) ->
 }
 
 async fn sealed_invocation(rig: &SealRig, encrypt_payloads: bool) -> Invocation {
-    let call_id = CallId::generate();
+    sealed_invocation_of(rig, CallId::generate(), encrypt_payloads).await
+}
+
+async fn sealed_invocation_of(
+    rig: &SealRig,
+    call_id: CallId,
+    encrypt_payloads: bool,
+) -> Invocation {
     let mut claimed = claimed(call_id, ExchangePattern::RequestResponse, encrypt_payloads);
     if encrypt_payloads {
         claimed.payload = sealed(rig, &call_id, Purpose::Request, REQUEST).await;
@@ -221,7 +230,7 @@ async fn a_payload_whose_key_cannot_be_had_ends_the_call_key_unavailable_through
     })
     .expect_err("the key is not held here");
 
-    assert_eq!(refused, Undeliverable::KeyUnavailable);
+    assert_eq!(refused, NotDelivered::Ended(Undeliverable::KeyUnavailable));
     assert_eq!(
         resolved(&fixture),
         [ended(
@@ -245,7 +254,7 @@ async fn a_payload_that_is_no_envelope_ends_the_call_payload_corrupt_through_res
     })
     .expect_err("plain bytes are no envelope");
 
-    assert_eq!(refused, Undeliverable::Corrupt);
+    assert_eq!(refused, NotDelivered::Ended(Undeliverable::Corrupt));
     assert_eq!(
         resolved(&fixture),
         [ended(
@@ -269,7 +278,7 @@ async fn an_envelope_sealed_for_another_call_is_corrupt_for_this_one() {
     })
     .expect_err("the forward blob belongs to another call");
 
-    assert_eq!(refused, Undeliverable::Corrupt);
+    assert_eq!(refused, NotDelivered::Ended(Undeliverable::Corrupt));
     assert_eq!(
         resolved(&fixture),
         [ended(
@@ -301,6 +310,37 @@ async fn due_in(due_in: Duration, rig: &SealRig) -> (Fixture, Arc<AutoClock>, In
     (fixture, local, claimed)
 }
 
+/// A node on paused time whose responder claimed the attempt of a call, and the invocation of that attempt of an
+/// op that encrypts, sealed by `rig`, with the Backend's clock.
+async fn live_claim(rig: &SealRig) -> (Running, Arc<ManualClock>, Invocation) {
+    let backend_time = backend_clock();
+    let fixture = fixture_reading(Arc::clone(&backend_time), auto_local_clock() as Arc<_>).await;
+    let running = running_on(fixture).await;
+    let mut claimed = sealed_invocation_of(rig, running.call_id, true).await;
+    claimed.attempt_ref = running.attempt.clone();
+    claimed.deadline =
+        Ts::try_from(backend_time.now().unix_micros() + 3_600_000_000).expect("a deadline");
+    running.fixture.backend.take_calls();
+    (running, backend_time, claimed)
+}
+
+fn lease_of(running: &Running) -> Ts {
+    running
+        .fixture
+        .backend
+        .attempt_of(&running.call_id)
+        .expect("the attempt is claimed")
+        .lease_expires_at
+}
+
+fn lease_lost(attempt: AttemptRef) -> Resolve {
+    Resolve {
+        reason: ResolveReason::AttemptLost,
+        target: ResolveTarget::Attempt(attempt),
+        next: Next::Final,
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_key_the_provider_could_not_give_at_first_is_asked_again_and_the_invocation_is_delivered()
 {
@@ -309,22 +349,138 @@ async fn a_key_the_provider_could_not_give_at_first_is_asked_again_and_the_invoc
     reading
         .provider
         .fail_next_unwraps([unavailable(), unavailable()]);
-    let (fixture, local, claimed) = due_in(Duration::from_secs(30), &sealing).await;
-    let started = local.now();
+    let (running, _backend_time, claimed) = live_claim(&sealing).await;
 
-    let opened = with_sessions_sealing!(&fixture, Arc::clone(&reading.seal), |sessions| {
+    let opened = with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
         sessions.open_claimed(claimed).await
     })
     .expect("the invocation opens at the third try");
 
     assert_eq!(opened.payload.as_ref(), REQUEST);
     assert_eq!(reading.provider.unwrapped(), 3);
+    assert_eq!(resolved(&running.fixture), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_asked_for_again_waits_the_backoff_floor_between_its_tries() {
+    let sealing = seal_rig();
+    let reading = reading_rig(&sealing);
+    reading
+        .provider
+        .fail_next_unwraps([unavailable(), unavailable()]);
+    let (fixture, local, claimed) = due_in(Duration::from_secs(30), &sealing).await;
+    let started = local.now();
+
+    with_sessions_sealing!(&fixture, Arc::clone(&reading.seal), |sessions| {
+        sessions.open_claimed(claimed).await
+    })
+    .expect("the invocation opens at the third try");
+
     assert_eq!(
         local.now().unix_micros() - started.unix_micros(),
         100_000,
         "two waits of the backoff floor"
     );
-    assert_eq!(resolved(&fixture), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_the_backend_gave_up_while_its_key_was_awaited_is_not_delivered_and_ends_nothing()
+ {
+    let sealing = seal_rig();
+    let reading = reading_rig(&sealing);
+    reading.provider.fail_next_unwraps([unavailable()]);
+    let hold = reading.provider.hold_next_unwrap();
+    let (running, backend_time, claimed) = live_claim(&sealing).await;
+    let attempt = running.attempt.clone();
+    let lease = lease_of(&running);
+
+    let refused = with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+        let opening = sessions.open_claimed(claimed);
+        let meanwhile = async {
+            hold.reached
+                .await
+                .expect("the provider is asked a second time");
+            backend_time.set(lease).expect("the clock moves forward");
+            running
+                .fixture
+                .backend
+                .resolve(lease_lost(attempt.clone()))
+                .await
+                .expect("the Backend gives the attempt up");
+            hold.release.send(()).expect("the opening still waits");
+        };
+        tokio::join!(opening, meanwhile).0
+    })
+    .expect_err("the attempt is gone");
+
+    assert_eq!(refused, NotDelivered::AttemptGone);
+    assert_eq!(reading.provider.unwrapped(), 2);
+    assert_eq!(resolved(&running.fixture), [lease_lost(attempt)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_whose_lease_ran_out_while_its_key_was_awaited_is_not_delivered_even_before_it_is_given_up()
+ {
+    let sealing = seal_rig();
+    let reading = reading_rig(&sealing);
+    reading.provider.fail_next_unwraps([unavailable()]);
+    let hold = reading.provider.hold_next_unwrap();
+    let (running, backend_time, claimed) = live_claim(&sealing).await;
+    let lease = lease_of(&running);
+
+    let refused = with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+        let opening = sessions.open_claimed(claimed);
+        let meanwhile = async {
+            hold.reached
+                .await
+                .expect("the provider is asked a second time");
+            backend_time.set(lease).expect("the clock moves forward");
+            hold.release.send(()).expect("the opening still waits");
+        };
+        tokio::join!(opening, meanwhile).0
+    })
+    .expect_err("the lease ran out");
+
+    assert_eq!(refused, NotDelivered::AttemptGone);
+    assert_eq!(resolved(&running.fixture), Vec::new());
+    assert_eq!(
+        running
+            .fixture
+            .backend
+            .attempt_of(&running.call_id)
+            .map(|attempt| attempt.ended_at),
+        Some(None),
+        "nothing ended the attempt"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_attempt_whose_lease_runs_out_a_microsecond_later_is_delivered_after_its_key_was_awaited()
+ {
+    let sealing = seal_rig();
+    let reading = reading_rig(&sealing);
+    reading.provider.fail_next_unwraps([unavailable()]);
+    let hold = reading.provider.hold_next_unwrap();
+    let (running, backend_time, claimed) = live_claim(&sealing).await;
+    let just_before = Ts::try_from(lease_of(&running).unix_micros() - 1).expect("an instant");
+
+    let opened = with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
+        let opening = sessions.open_claimed(claimed);
+        let meanwhile = async {
+            hold.reached
+                .await
+                .expect("the provider is asked a second time");
+            backend_time
+                .set(just_before)
+                .expect("the clock moves forward");
+            hold.release.send(()).expect("the opening still waits");
+        };
+        tokio::join!(opening, meanwhile).0
+    })
+    .expect("the attempt still has its lease");
+
+    assert_eq!(opened.payload.as_ref(), REQUEST);
+    assert_eq!(resolved(&running.fixture), Vec::new());
 }
 
 #[tokio::test(start_paused = true)]
@@ -342,7 +498,11 @@ async fn a_provider_that_stays_unavailable_is_asked_until_a_wait_would_leave_und
         })
         .expect_err("the key never comes");
 
-        assert_eq!(refused, Undeliverable::KeyUnavailable, "{due_ms} ms");
+        assert_eq!(
+            refused,
+            NotDelivered::Ended(Undeliverable::KeyUnavailable),
+            "{due_ms} ms"
+        );
         assert_eq!(reading.provider.unwrapped(), tries, "{due_ms} ms");
         assert_eq!(
             resolved(&fixture),
@@ -371,7 +531,7 @@ async fn a_key_the_provider_refuses_is_not_asked_for_again() {
     })
     .expect_err("the key is refused");
 
-    assert_eq!(refused, Undeliverable::KeyUnavailable);
+    assert_eq!(refused, NotDelivered::Ended(Undeliverable::KeyUnavailable));
     assert_eq!(reading.provider.unwrapped(), 1);
     assert_eq!(
         resolved(&fixture),
@@ -402,7 +562,7 @@ async fn metadata_sealed_for_another_purpose_is_corrupt_for_this_one() {
     })
     .expect_err("the metadata was sealed as a forward blob");
 
-    assert_eq!(refused, Undeliverable::Corrupt);
+    assert_eq!(refused, NotDelivered::Ended(Undeliverable::Corrupt));
     assert_eq!(
         resolved(&fixture),
         [ended(
@@ -426,7 +586,7 @@ async fn metadata_that_is_no_envelope_ends_the_call_payload_corrupt_through_reso
     })
     .expect_err("plain metadata is no envelope");
 
-    assert_eq!(refused, Undeliverable::Corrupt);
+    assert_eq!(refused, NotDelivered::Ended(Undeliverable::Corrupt));
     assert_eq!(
         resolved(&fixture),
         [ended(

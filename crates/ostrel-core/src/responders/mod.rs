@@ -46,7 +46,7 @@ pub use self::credits::{
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
 pub use self::invocation_stream::{InvocationStream, StreamUnreadable, place_of};
 pub use self::invocation_types::InvocationTypes;
-pub use self::open_claimed::{Undeliverable, end_undeliverable};
+pub use self::open_claimed::{NotDelivered, Undeliverable, end_undeliverable};
 pub use self::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket, HandFedWakes, QueueWakes};
 pub use self::queue_watch::{QueueWatch, Reopened};
 pub use self::registration::{
