@@ -22,6 +22,8 @@ use crate::token::TokenError;
 /// How long a Session that opened with a renewed token must stay open for the node to be taken to accept that
 /// token: a Session that ends `UNAUTHENTICATED` sooner, after a renewal, ends the responder.
 const RENEWED_TOKEN_HELD: Duration = Duration::from_secs(60);
+/// How long the first attempt to open a session, after one that was answered, may take.
+const FIRST_SESSION_OPEN_BOUND: Duration = Duration::from_secs(2);
 
 /// Why a responder stopped serving.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -264,6 +266,7 @@ async fn drive(
     shutdown: &mut Shutdown,
 ) -> Result<(), ServeError> {
     let mut failures = 0_u32;
+    let mut unanswered = 0_u32;
     let mut renewed = false;
     let time = gateway.time();
     loop {
@@ -273,7 +276,7 @@ async fn drive(
         }
         let Opening { hello, resuming } = responder.opening();
         let opened = tokio::select! {
-            opened = time.timeout(waits::SESSION_OPEN, ATTEMPT_TIMEOUT, gateway.session(hello)) => opened,
+            opened = time.timeout(waits::SESSION_OPEN, session_open_bound(unanswered), gateway.session(hello)) => opened,
             () = shutdown.requested() => continue,
             () = time.sleep_until(waits::RECONNECT_DEADLINE, deadline.unwrap_or(Moment::START)), if deadline.is_some() => continue,
         };
@@ -282,9 +285,11 @@ async fn drive(
                 "no node answered the session; the responder opens it again on a new connection"
             );
             gateway.abandon_connection();
+            unanswered = unanswered.saturating_add(1);
             backoff(gateway, &mut failures, shutdown).await;
             continue;
         };
+        unanswered = 0;
         let session_opened = time.now();
         let ended = match opened {
             Ok(stream) => responder.serve_session(stream, resuming, shutdown).await,
@@ -340,6 +345,17 @@ async fn drive(
             }
         }
     }
+}
+
+/// How long one attempt to open a session may take after `unanswered` attempts in a row that no node answered.
+///
+/// A connection nobody answers never recovers by waiting, and a responder without a session serves nothing, so
+/// the first attempt is given up early; each one after it waits twice as long, up to the bound of an attempt on
+/// a call, so that a link that is only slow is eventually given the time it needs.
+fn session_open_bound(unanswered: u32) -> Duration {
+    FIRST_SESSION_OPEN_BOUND
+        .saturating_mul(2_u32.saturating_pow(unanswered))
+        .min(ATTEMPT_TIMEOUT)
 }
 
 /// Whether a responder that shut down has no attempt left to wait for, so that nothing is gained by waiting
