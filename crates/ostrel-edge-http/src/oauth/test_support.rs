@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostrel_auth::cel::{CelCompiler, CelLimits};
 use ostrel_auth::client::{
     AccessTokenSettings, AccessTokens, ClientAuth, ClientRegistry, Federation, JwksRefreshPolicy,
-    PrivateKeyJwt, SigningKeySet,
+    JTI_CACHE_CAPACITY, PrivateKeyJwt, SigningKeySet,
 };
 use ostrel_config::{
     ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash, ClientSecretMethod,
@@ -116,6 +116,10 @@ pub(crate) fn expected_jwks() -> Value {
 }
 
 pub(crate) fn client_auth() -> ClientAuth {
+    client_auth_replaying(JTI_CACHE_CAPACITY)
+}
+
+pub(crate) fn client_auth_replaying(replay_capacity: usize) -> ClientAuth {
     let config = client_auth_config();
     let no_secrets = SecretSource {
         env_var: &|_| None,
@@ -157,5 +161,5 @@ pub(crate) fn client_auth() -> ClientAuth {
     )
     .unwrap();
     ClientAuth::new(registry, AccessTokens::new(settings, keys), federation)
-        .with_private_key_jwt(partners)
+        .with_private_key_jwt(partners.with_replay_capacity(replay_capacity))
 }

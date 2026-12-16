@@ -1115,6 +1115,30 @@ fn a_refused_credential_is_counted_by_surface_and_reason_on_the_node_that_refuse
 }
 
 #[test]
+fn an_assertion_refused_for_a_full_cache_is_exposed_under_its_own_reason() {
+    let node = node();
+    let metrics = metrics_of(node);
+
+    metrics
+        .auth_failures()
+        .refused(AuthSurface::Token, AuthFailureReason::AssertionCacheFull);
+
+    let read = exposed(&metrics.render());
+    let node_label = node.to_string();
+    assert_eq!(
+        read.value(
+            "ostrel_auth_failures_total",
+            &[
+                ("surface", "token"),
+                ("reason", "assertion_cache_full"),
+                ("node", &node_label),
+            ],
+        ),
+        Some(1.0)
+    );
+}
+
+#[test]
 fn a_node_that_refused_no_credential_exposes_no_failure_series() {
     let metrics = metrics_of(node());
 

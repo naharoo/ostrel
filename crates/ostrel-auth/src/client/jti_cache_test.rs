@@ -157,3 +157,28 @@ fn of_many_threads_presenting_one_jti_exactly_one_is_admitted() {
         15
     );
 }
+
+#[test]
+fn a_cache_of_a_given_capacity_admits_exactly_that_many_live_jtis() {
+    let cache = JtiCache::with_capacity(3);
+    assert_eq!(admit(&cache, "a", "j1", NOW + 60, NOW), Ok(()));
+    assert_eq!(admit(&cache, "a", "j2", NOW + 60, NOW), Ok(()));
+    assert_eq!(admit(&cache, "a", "j3", NOW + 60, NOW), Ok(()));
+    assert_eq!(
+        admit(&cache, "a", "j4", NOW + 60, NOW),
+        Err(JtiRefusal::Full)
+    );
+    assert_eq!(cache.live(at(NOW)), 3);
+}
+
+#[test]
+fn a_cache_one_under_its_capacity_still_admits_and_an_expired_jti_frees_its_slot() {
+    let cache = JtiCache::with_capacity(2);
+    assert_eq!(admit(&cache, "a", "j1", NOW + 10, NOW), Ok(()));
+    assert_eq!(admit(&cache, "a", "j2", NOW + 60, NOW), Ok(()));
+    assert_eq!(
+        admit(&cache, "a", "j3", NOW + 60, NOW),
+        Err(JtiRefusal::Full)
+    );
+    assert_eq!(admit(&cache, "a", "j3", NOW + 60, NOW + 10), Ok(()));
+}

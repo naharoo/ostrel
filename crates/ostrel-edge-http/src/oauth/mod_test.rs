@@ -20,8 +20,8 @@ use super::*;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 
 use crate::oauth::test_support::{
-    NOW, PARTNER, PARTNER_SEED, at, client_auth, client_auth_config, expected_jwks,
-    partner_assertion,
+    NOW, PARTNER, PARTNER_SEED, at, client_auth, client_auth_config, client_auth_replaying,
+    expected_jwks, partner_assertion,
 };
 
 const FORM: &str = "application/x-www-form-urlencoded";
@@ -53,7 +53,24 @@ impl Node {
         trusted_proxies: TrustedProxies,
         limit: impl FnOnce(OAuthRoutes) -> OAuthRoutes,
     ) -> Self {
-        let client_auth = Arc::new(client_auth());
+        Self::over(client_auth(), trusted_proxies, limit)
+    }
+
+    /// A node that remembers `capacity` live assertions of its private_key_jwt Clients and no more.
+    fn replaying(capacity: usize) -> Self {
+        Self::over(
+            client_auth_replaying(capacity),
+            TrustedProxies::default(),
+            |routes| routes,
+        )
+    }
+
+    fn over(
+        client_auth: ClientAuth,
+        trusted_proxies: TrustedProxies,
+        limit: impl FnOnce(OAuthRoutes) -> OAuthRoutes,
+    ) -> Self {
+        let client_auth = Arc::new(client_auth);
         let clock = Arc::new(Mutex::new(at(NOW)));
         let reading = Arc::clone(&clock);
         let failures = AuthFailures::default();
@@ -250,6 +267,25 @@ async fn a_replayed_private_key_jwt_assertion_is_an_undescribed_invalid_client()
     assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     assert_eq!(answer.body, json!({"error": "invalid_client"}));
     assert_eq!(node.refused(AuthFailureReason::Invalid), 1);
+}
+
+#[tokio::test]
+async fn an_assertion_refused_for_a_full_cache_is_counted_once_under_its_own_reason() {
+    let node = Node::replaying(2);
+    for (jti, from) in [("jti-1", 1), ("jti-2", 2)] {
+        let form = assertion_form(&partner_assertion(jti, PARTNER_SEED));
+        let answer = node.post_form(&form, source(from)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{jti}");
+    }
+    assert_eq!(node.refused(AuthFailureReason::AssertionCacheFull), 0);
+
+    let form = assertion_form(&partner_assertion("jti-3", PARTNER_SEED));
+    let answer = node.post_form(&form, source(3)).await;
+
+    assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(answer.body, json!({"error": "temporarily_unavailable"}));
+    assert_eq!(node.refused(AuthFailureReason::AssertionCacheFull), 1);
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 0);
 }
 
 #[tokio::test]
