@@ -1588,8 +1588,7 @@ async fn a_node_serves_tls_on_the_listener_that_names_it_and_plaintext_on_the_on
 
     let (secured, plain) = probed?;
     assert_eq!(
-        secured,
-        TLS_FATAL_ALERT,
+        secured, TLS_FATAL_ALERT,
         "the listener with TLS answers a plaintext client with a TLS alert and ends the connection"
     );
     assert_eq!(

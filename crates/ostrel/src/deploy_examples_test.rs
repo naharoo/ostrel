@@ -438,7 +438,10 @@ fn what_the_config_note_names_is_in_the_config() {
     let yaml = text(&config, "/data/ostrel.yaml");
 
     assert!(yaml.contains("id: example-admin"), "{yaml}");
-    assert!(yaml.contains("control.subject == 'example-admin'"), "{yaml}");
+    assert!(
+        yaml.contains("control.subject == 'example-admin'"),
+        "{yaml}"
+    );
     assert!(yaml.contains("default_call: \"true\""), "{yaml}");
     assert!(yaml.contains("default_serve: \"true\""), "{yaml}");
 }

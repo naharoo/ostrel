@@ -84,10 +84,7 @@ fn the_labels_an_expression_selects_and_groups_by_are_cited_once_each_and_sorted
     let expression = r#"sum by (op, group) (ostrel_queue_depth{group="*", op!="x"}) \
         / on(op) sum without (node) (ostrel_calls_total{outcome=~"OK|ERR"})"#;
 
-    assert_eq!(
-        cited_labels(expression),
-        ["group", "node", "op", "outcome"]
-    );
+    assert_eq!(cited_labels(expression), ["group", "node", "op", "outcome"]);
 }
 
 #[test]
