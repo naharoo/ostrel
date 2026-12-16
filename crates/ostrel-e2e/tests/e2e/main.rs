@@ -66,6 +66,7 @@ mod m6_acceptance;
 mod observability;
 mod op_quotas;
 mod operations;
+mod operations_guide;
 mod options;
 mod otlp_trace;
 mod party_wakes;

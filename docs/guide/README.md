@@ -6,6 +6,7 @@ How to use Ostrel: deploy it, connect to it, write contracts, and call and serve
 |---|---|
 | [Features](features.md) | The feature set, at a glance. |
 | [Deployment](deployment.md) | Deployment strategies: dev mode, a single node, a Kubernetes cluster on Redis. |
+| [Operating a cluster](operations.md) | Redis, a failover, upgrades and rolling restarts, what to alert on, key rotation, the release and what a node costs. |
 | [Connecting](connecting.md) | How Callers and Responders reach Ostrel: edges, authentication, the HTTP API. |
 | [Contracts, calling and serving](contracts.md) | Writing, checking and pushing a contract; code generation; the Caller and Responder sides in Rust. |
 
