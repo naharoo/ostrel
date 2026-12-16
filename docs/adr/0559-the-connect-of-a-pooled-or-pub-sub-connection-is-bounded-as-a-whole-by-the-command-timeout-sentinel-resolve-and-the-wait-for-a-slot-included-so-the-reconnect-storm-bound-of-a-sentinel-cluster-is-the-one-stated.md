@@ -13,7 +13,7 @@ The whole of `CommandPool::connection` is bounded by the command timeout: the wa
 
 The storm bound of 0553 is restated truthfully for both modes, with this decision: a slot is replaced at most once per command timeout; at most `pool_size` plus `pubsub_connections` connections open per command timeout; and each open, and every caller's wait for a connection, ends within one command timeout, behind Sentinel too. A caller that waits for a slot being replaced waits at most one command timeout in all, not one for the replacement ahead of it and one of its own. The lock of the Sentinel client is not held across a resolve for longer than that bound by any one holder, so a Sentinel that accepts and never answers costs each slot's reconnect one command timeout, in parallel with the others, not the sum of all.
 
-I did not resolve once per wave of reconnects: the primary a resolve names is read again for each connection by design, which is what makes a failover followed.
+A resolve once for a wave of reconnects is not done: the primary a resolve names is read again for each connection by design, which is what makes a failover followed.
 
 ## Consequences
 
