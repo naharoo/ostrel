@@ -76,12 +76,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-zigbuild
+          tool: just,cargo-zigbuild@0.25.0
       - name: Install zig
-        run: |
-          python3 -m venv "$RUNNER_TEMP/zig"
-          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.15.2
-          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
       - run: just release-check
       - run: just dist
       - run: just image
@@ -96,12 +93,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
         with:
-          tool: just,cargo-zigbuild
+          tool: just,cargo-zigbuild@0.25.0
       - name: Install zig
-        run: |
-          python3 -m venv "$RUNNER_TEMP/zig"
-          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.15.2
-          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
       - name: Install kind
         run: |
           curl -fsSLo "$RUNNER_TEMP/kind" https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
