@@ -58,3 +58,7 @@ pub fn client_auth(
         limits: Arc::new(limits),
     }))
 }
+
+#[cfg(test)]
+#[path = "auth_test.rs"]
+mod auth_test;
