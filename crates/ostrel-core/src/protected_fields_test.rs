@@ -53,13 +53,10 @@ fn every_purpose_of_an_envelope_belongs_to_a_field() {
 }
 
 #[test]
-fn the_fields_still_in_the_clear_are_stream_items_and_custom_metadata_alone() {
+fn the_field_still_in_the_clear_is_the_stream_item_alone() {
     assert_eq!(
         deferred(),
-        vec![
-            ("stream item", "the stage that seals stream items"),
-            ("custom metadata", "the stage that seals custom metadata"),
-        ]
+        vec![("stream item", "the stage that seals stream items")]
     );
 }
 

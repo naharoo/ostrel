@@ -72,9 +72,7 @@ pub(crate) const FIELDS: [Field; 10] = [
         name: "custom metadata",
         spec_term: Some("custom metadata"),
         purposes: &[Purpose::Metadata],
-        keeping: Keeping::Deferred {
-            until: "the stage that seals custom metadata",
-        },
+        keeping: Keeping::Sealed(Via::Admission),
     },
     Field {
         name: "forward blob",

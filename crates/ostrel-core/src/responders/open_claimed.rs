@@ -42,7 +42,7 @@ impl Undeliverable {
 }
 
 impl ResponderSessions<'_> {
-    /// `claimed` with its request, forward blob and forwarded token opened, as the responder is given them. A
+    /// `claimed` with its request, forward blob, custom metadata and forwarded token opened, as the responder is given them. A
     /// field that cannot be opened ends the call `INTERNAL`, with the detail code the failure names, and the
     /// invocation is not delivered.
     pub async fn open_claimed(&self, claimed: Invocation) -> Result<Invocation, Undeliverable> {
@@ -112,6 +112,10 @@ impl ResponderSessions<'_> {
             .seal
             .open(encrypt, &place(Purpose::Forward), claimed.forward.clone())
             .await?;
+        let metadata = self
+            .seal
+            .open(encrypt, &place(Purpose::Metadata), claimed.metadata.clone())
+            .await?;
         let token = match &claimed.forwarded_token {
             Some(token) => Some(
                 self.seal
@@ -124,6 +128,7 @@ impl ResponderSessions<'_> {
             claimed.payload = payload;
         }
         claimed.forward = forward;
+        claimed.metadata = metadata;
         claimed.forwarded_token = token.map(|token: Bytes| ForwardedToken::new(token));
         Ok(claimed)
     }

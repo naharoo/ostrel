@@ -8,7 +8,7 @@ use prost::Message as _;
 
 use crate::payload_seal::{PayloadSeal, Place, SealFailure, carries_request};
 
-/// Envelopes the request, the forward blob, the forwarded token and the span user attributes of `call` for the
+/// Envelopes the request, the forward blob, the custom metadata, the forwarded token and the span user attributes of `call` for the
 /// op's stored policy, all or none: a failure leaves `call` as it was. A call that streams carries no request in
 /// its record, so there is none to seal.
 pub(super) async fn seal_call(
@@ -44,6 +44,13 @@ pub(super) async fn seal_call(
             Bytes::from(call.record.forward.clone()),
         )
         .await?;
+    let metadata = seal
+        .seal(
+            encrypt,
+            &place(Purpose::Metadata),
+            Bytes::from(call.record.metadata.clone()),
+        )
+        .await?;
     let token = match &call.forwarded_token {
         Some(token) => Some(
             seal.seal(encrypt, &place(Purpose::Token), token.expose().clone())
@@ -66,6 +73,7 @@ pub(super) async fn seal_call(
         call.record.request = request.to_vec();
     }
     call.record.forward = forward.to_vec();
+    call.record.metadata = metadata.to_vec();
     if let Some(token) = token {
         call.forwarded_token = Some(ForwardedToken::new(token));
     }
