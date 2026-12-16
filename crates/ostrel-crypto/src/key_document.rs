@@ -4,6 +4,7 @@ use std::fmt;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::DekPlain;
 
@@ -85,23 +86,21 @@ impl KeyDocument {
             if !seen.insert(entry.id.clone()) {
                 return Err(KeyDocumentError::DuplicateId { id: entry.id });
             }
-            let decoded =
-                BASE64
-                    .decode(&entry.key)
-                    .map_err(|_invalid| KeyDocumentError::KeyNotBase64 {
-                        id: entry.id.clone(),
-                    })?;
-            let len = decoded.len();
-            let bytes = <[u8; DekPlain::LEN]>::try_from(decoded).map_err(|_wrong| {
+            let decoded = Zeroizing::new(BASE64.decode(&entry.key).map_err(|_invalid| {
+                KeyDocumentError::KeyNotBase64 {
+                    id: entry.id.clone(),
+                }
+            })?);
+            let bytes = DekPlain::try_from_slice(&decoded).ok_or_else(|| {
                 KeyDocumentError::WrongKeyLength {
                     id: entry.id.clone(),
-                    len,
+                    len: decoded.len(),
                 }
             })?;
             keys.push(MasterKey {
                 id: entry.id,
                 status: entry.status,
-                bytes: DekPlain::from_bytes(bytes),
+                bytes,
             });
         }
         let (actives, others): (Vec<MasterKey>, Vec<MasterKey>) = keys

@@ -102,9 +102,8 @@ impl KeyProvider for StaticKeyProvider {
                 &mut in_out,
             )
             .map_err(|_refused| ProviderError::UnwrapFailed { dek_id: dek_id() })?;
-        let bytes = <[u8; DekPlain::LEN]>::try_from(&*plain)
-            .map_err(|_wrong| ProviderError::UnwrapFailed { dek_id: dek_id() })?;
-        Ok(DekPlain::from_bytes(bytes))
+        DekPlain::try_from_slice(plain)
+            .ok_or_else(|| ProviderError::UnwrapFailed { dek_id: dek_id() })
     }
 }
 

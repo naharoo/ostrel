@@ -236,15 +236,13 @@ fn outcome_of_code(code: &str, status: Option<u16>) -> KmsOutcome {
 }
 
 fn plain_of(bytes: &[u8]) -> Result<DekPlain, ProviderError> {
-    <[u8; DekPlain::LEN]>::try_from(bytes)
-        .map(DekPlain::from_bytes)
-        .map_err(|_wrong| ProviderError::Refused {
-            reason: format!(
-                "KMS returned a key of {} bytes, not {}",
-                bytes.len(),
-                DekPlain::LEN
-            ),
-        })
+    DekPlain::try_from_slice(bytes).ok_or_else(|| ProviderError::Refused {
+        reason: format!(
+            "KMS returned a key of {} bytes, not {}",
+            bytes.len(),
+            DekPlain::LEN
+        ),
+    })
 }
 
 #[async_trait]

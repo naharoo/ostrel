@@ -1,7 +1,7 @@
 use std::fmt;
 
 use ring::rand::{SecureRandom as _, SystemRandom};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 /// The system's random number generator failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -16,23 +16,33 @@ pub fn fill_from_system(buffer: &mut [u8]) -> Result<(), RandomUnavailable> {
 }
 
 /// A data encryption key in the clear. It is cleared from memory when dropped and never printed.
-pub struct DekPlain([u8; DekPlain::LEN]);
+pub struct DekPlain(Zeroizing<[u8; DekPlain::LEN]>);
 
 impl DekPlain {
     /// The length of an AES-256 key.
     pub const LEN: usize = 32;
 
-    pub const fn from_bytes(bytes: [u8; Self::LEN]) -> Self {
-        Self(bytes)
+    pub fn from_bytes(bytes: [u8; Self::LEN]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+
+    /// The key `bytes` holds, copied once into the key and nowhere else, or `None` where `bytes` is not
+    /// [`Self::LEN`] long.
+    pub fn try_from_slice(bytes: &[u8]) -> Option<Self> {
+        let mut key = Zeroizing::new([0u8; Self::LEN]);
+        (bytes.len() == Self::LEN).then(|| {
+            key.copy_from_slice(bytes);
+            Self(key)
+        })
     }
 
     pub fn generate() -> Result<Self, RandomUnavailable> {
-        let mut bytes = [0u8; Self::LEN];
-        fill_from_system(&mut bytes)?;
+        let mut bytes = Zeroizing::new([0u8; Self::LEN]);
+        fill_from_system(bytes.as_mut())?;
         Ok(Self(bytes))
     }
 
-    pub const fn as_bytes(&self) -> &[u8; Self::LEN] {
+    pub fn as_bytes(&self) -> &[u8; Self::LEN] {
         &self.0
     }
 }
@@ -43,11 +53,7 @@ impl Zeroize for DekPlain {
     }
 }
 
-impl Drop for DekPlain {
-    fn drop(&mut self) {
-        self.zeroize();
-    }
-}
+impl ZeroizeOnDrop for DekPlain {}
 
 impl fmt::Debug for DekPlain {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
