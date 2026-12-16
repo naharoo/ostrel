@@ -528,16 +528,7 @@ pub(super) async fn serving(
             }
         });
         let watcher = draining.watcher();
-        let mut builder = builder.clone();
-        if let (Some(_idle), Some(first)) =
-            (transport.http1_idle_bound, transport.first_request_bound)
-        {
-            let _http1 = builder.http1().timer(FirstRequestTimer {
-                timer: ClockTimer::new(clock),
-                first,
-                requested,
-            });
-        }
+        let builder = with_first_request_timer(builder.clone(), clock, &transport, requested);
         let acceptor = transport.tls.as_ref().map(Reloadable::acceptor);
         let bound = transport.first_request_bound;
         drop(tokio::spawn(async move {
@@ -729,6 +720,25 @@ impl Timer for ClockTimer {
                 .monotonic_now()
                 .saturating_sub(self.origin_reading)
     }
+}
+
+/// The builder of one connection, whose HTTP/1.1 header reads wait on its own timer where the port has both an idle
+/// bound and a first request bound.
+fn with_first_request_timer(
+    mut builder: Builder<TokioExecutor>,
+    clock: &'static dyn Clock,
+    transport: &Transport,
+    requested: Arc<AtomicBool>,
+) -> Builder<TokioExecutor> {
+    if let (Some(_idle), Some(first)) = (transport.http1_idle_bound, transport.first_request_bound)
+    {
+        let _http1 = builder.http1().timer(FirstRequestTimer {
+            timer: ClockTimer::new(clock),
+            first,
+            requested,
+        });
+    }
+    builder
 }
 
 /// The timer of the HTTP/1.1 reads of one connection: until a request has reached the service, no wait is shorter

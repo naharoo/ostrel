@@ -70,7 +70,7 @@ pub enum AuthFailureReason {
     /// A token whose issuer's keys could not be had: the node could not judge it, so nothing is said of the
     /// credential itself.
     KeysUnavailable,
-    /// A private_key_jwt assertion that the node did not take because it holds as many live assertions as it
+    /// A `private_key_jwt` assertion that the node did not take because it holds as many live assertions as it
     /// may: the node's limit, and nothing is said of the credential.
     AssertionCacheFull,
 }

@@ -56,7 +56,7 @@ impl Node {
         Self::over(client_auth(), trusted_proxies, limit)
     }
 
-    /// A node that remembers `capacity` live assertions of its private_key_jwt Clients and no more.
+    /// A node that remembers `capacity` live assertions of its `private_key_jwt` Clients and no more.
     fn replaying(capacity: usize) -> Self {
         Self::over(
             client_auth_replaying(capacity),

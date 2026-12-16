@@ -2462,22 +2462,15 @@ impl Rotating {
     }
 
     /// Ends the read that `hold_the_next_look` held with `content`. The node reads the file a second time to make
-    /// the acceptor from it, so the pipe is written once more, which completes when that read has begun.
-    async fn end_the_look(&self, mut held: std::fs::File, content: &[u8]) {
+    /// the acceptor from it, so a regular file with the same content is put in the pipe's place first: the held
+    /// read keeps the pipe it opened, and the second read cannot join it or wait for a writer.
+    fn end_the_look(&self, mut held: std::fs::File, content: &[u8]) {
+        let replacement = self.tls.cert_file.with_extension("replacement");
+        std::fs::write(&replacement, content).expect("written");
+        std::fs::rename(&replacement, &self.tls.cert_file)
+            .expect("the file takes the pipe's place");
         held.write_all(content).expect("the pipe is written");
         drop(held);
-        let (pipe, again) = (self.tls.cert_file.clone(), content.to_vec());
-        let second = tokio::task::spawn_blocking(move || {
-            let mut writer = std::fs::OpenOptions::new()
-                .write(true)
-                .open(pipe)
-                .expect("the pipe opens for writing");
-            writer.write_all(&again).expect("the pipe is written");
-        });
-        tokio::time::timeout(PATIENCE, second)
-            .await
-            .expect("the node read the files a second time")
-            .expect("the write ended");
     }
 }
 
@@ -2496,9 +2489,7 @@ async fn a_look_at_the_files_that_is_held_open_stalls_no_accept_and_the_new_mate
     assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
 
     let looked = rotating.reloadable.looks();
-    rotating
-        .end_the_look(held, issued.cert_pem.as_bytes())
-        .await;
+    rotating.end_the_look(held, issued.cert_pem.as_bytes());
     until_looks(&rotating.reloadable, looked + 1).await;
     let next = rotating.handshake(&issued.cert_pem).await;
     assert!(next.is_ok(), "{:?}", next.err());
@@ -2519,7 +2510,7 @@ async fn a_look_at_the_files_that_is_held_open_and_ends_in_material_that_does_no
     assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
 
     let looked = rotating.reloadable.looks();
-    rotating.end_the_look(held, b"this is no certificate").await;
+    rotating.end_the_look(held, b"this is no certificate");
     until_looks(&rotating.reloadable, looked + 1).await;
     let mut again = rotating
         .handshake(&rotating.served)
