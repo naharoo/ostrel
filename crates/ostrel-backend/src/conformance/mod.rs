@@ -23,6 +23,7 @@ mod continuations;
 mod contracts;
 mod deadline_pending;
 mod dedup;
+mod deks;
 mod dispatch;
 mod dispatch_span_ids;
 mod event_stream;
@@ -225,6 +226,13 @@ pub use dedup::{
     f144_a_lost_answer_and_a_duplicated_admit_make_one_call,
     f145_a_completed_record_attaches_with_its_cached_flag_by_the_size_of_the_result,
     f196_a_duplicate_of_a_call_in_backoff_or_waiting_for_a_responder_attaches_and_starts_nothing,
+};
+pub use deks::{
+    f69_a_dek_is_kept_until_its_expiry_on_backend_time_and_gone_from_it,
+    f69_a_dek_without_an_id_or_with_an_expiry_not_after_backend_time_is_refused_and_nothing_is_kept,
+    f69_a_second_put_of_a_dek_id_is_accepted_and_keeps_the_first,
+    f69_a_stored_dek_is_returned_with_every_field_and_another_id_is_not,
+    f69_two_puts_of_one_dek_id_at_once_keep_exactly_one_of_them,
 };
 pub use dispatch::{
     f25_dispatch_queues_the_call_and_publishes_enqueued,
@@ -741,6 +749,11 @@ macro_rules! run_conformance {
             f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded,
             f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed,
             f387_the_record_keeps_the_user_attributes_the_spans_show_as_they_were_admitted,
+            f69_a_stored_dek_is_returned_with_every_field_and_another_id_is_not,
+            f69_a_second_put_of_a_dek_id_is_accepted_and_keeps_the_first,
+            f69_two_puts_of_one_dek_id_at_once_keep_exactly_one_of_them,
+            f69_a_dek_is_kept_until_its_expiry_on_backend_time_and_gone_from_it,
+            f69_a_dek_without_an_id_or_with_an_expiry_not_after_backend_time_is_refused_and_nothing_is_kept,
             f388_the_sampler_lease_is_granted_when_free_and_never_taken_from_a_live_holder,
             f389_a_holder_that_acquires_again_renews_its_lease_from_now_for_the_ttl_it_names,
             f390_a_sampler_lease_passes_on_exactly_when_its_ttl_has_passed,
