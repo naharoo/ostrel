@@ -147,6 +147,8 @@ struct CountingProvider {
     new_deks: AtomicUsize,
     unwraps: AtomicUsize,
     refuse_new: AtomicBool,
+    new_failure: Mutex<Option<ProviderError>>,
+    unwrap_failure: Mutex<Option<ProviderError>>,
     id: u8,
 }
 
@@ -160,6 +162,8 @@ impl CountingProvider {
             new_deks: AtomicUsize::new(0),
             unwraps: AtomicUsize::new(0),
             refuse_new: AtomicBool::new(false),
+            new_failure: Mutex::new(None),
+            unwrap_failure: Mutex::new(None),
             id: ProviderId::Static.as_u8(),
         })
     }
@@ -176,11 +180,17 @@ impl KeyProvider for CountingProvider {
             return Err(ProviderError::WrapFailed);
         }
         self.new_deks.fetch_add(1, Ordering::SeqCst);
+        if let Some(failure) = self.new_failure.lock().expect("not poisoned").clone() {
+            return Err(failure);
+        }
         self.inner.new_dek(scope).await
     }
 
     async fn unwrap(&self, w: &WrappedDek) -> Result<DekPlain, ProviderError> {
         self.unwraps.fetch_add(1, Ordering::SeqCst);
+        if let Some(failure) = self.unwrap_failure.lock().expect("not poisoned").clone() {
+            return Err(failure);
+        }
         self.inner.unwrap(w).await
     }
 }
@@ -864,4 +874,169 @@ fn a_dek_failure_is_transient_only_when_asking_again_can_help() {
     for failure in permanent {
         assert!(!failure.is_transient(), "{failure} is permanent");
     }
+}
+
+const LONG_AGE: Duration = Duration::from_hours(1);
+
+fn refusal() -> ProviderError {
+    ProviderError::Refused {
+        reason: "DisabledException: the key is disabled".to_owned(),
+    }
+}
+
+fn outage() -> ProviderError {
+    ProviderError::Unavailable {
+        reason: "ThrottlingException: slow down".to_owned(),
+    }
+}
+
+/// A node that checks the DEKs of the tenant `acme` with the key provider, a scope of its own key, and whose
+/// DEKs live far longer than the cache ttl.
+fn keyed_node(h: &Harness) -> Node {
+    let config = PayloadEncryptionConfig {
+        dek_rotation: DekRotationConfig {
+            max_age: ConfigDuration::from_secs(LONG_AGE.as_secs()),
+            max_uses: 1_000,
+        },
+        dek_cache: DekCacheConfig {
+            max_entries: 100,
+            ttl: ConfigDuration::from_secs(CACHE_TTL.as_secs()),
+        },
+        ..PayloadEncryptionConfig::default()
+    };
+    let created = Arc::new(Mutex::new(Vec::new()));
+    let sink: DekCreatedSink = Arc::new(|_event: DekCreated| {});
+    let manager = DekManager::new(
+        Arc::clone(&h.provider) as Arc<dyn KeyProvider>,
+        Arc::clone(&h.store) as Arc<dyn DekStore>,
+        Arc::clone(&h.clock) as Arc<dyn Clock>,
+        DekPolicy::from_config(&config, &default_caps()).expect("a valid policy"),
+        sink,
+    )
+    .expect("a known provider")
+    .with_revalidation(Arc::new(|scope: &DekScope| scope.tenant() == "acme"));
+    Node { manager, created }
+}
+
+fn keyed_scope() -> DekScope {
+    DekScope::of(ostrel_config::DekScope::TenantOp, "acme", "charge")
+}
+
+fn unkeyed_scope() -> DekScope {
+    DekScope::of(ostrel_config::DekScope::TenantOp, "globex", "charge")
+}
+
+#[tokio::test]
+async fn a_dek_of_a_keyed_scope_is_checked_with_the_provider_exactly_when_the_cache_ttl_has_passed() {
+    let h = standard();
+    let node = keyed_node(&h);
+    let first = sealing_id(&node, &keyed_scope()).await;
+    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 0);
+
+    h.advance(CACHE_TTL.saturating_sub(MILLI));
+    let just_under = sealing_id(&node, &keyed_scope()).await;
+    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 0);
+    h.advance(MILLI);
+    let at_the_ttl = sealing_id(&node, &keyed_scope()).await;
+    let again = sealing_id(&node, &keyed_scope()).await;
+    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 1);
+    h.advance(CACHE_TTL);
+    let next_period = sealing_id(&node, &keyed_scope()).await;
+
+    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 2);
+    for id in [just_under, at_the_ttl, again, next_period] {
+        assert_eq!(id, first);
+    }
+}
+
+#[tokio::test]
+async fn a_dek_of_a_scope_with_no_key_of_its_own_is_never_checked() {
+    let h = standard();
+    let node = keyed_node(&h);
+    let first = sealing_id(&node, &unkeyed_scope()).await;
+
+    h.advance(CACHE_TTL * 10);
+    let later = sealing_id(&node, &unkeyed_scope()).await;
+
+    assert_eq!(later, first);
+    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_dek_the_provider_refuses_at_the_check_is_retired_and_nothing_is_sealed_with_it_again() {
+    let h = standard();
+    let node = keyed_node(&h);
+    let first = sealing_id(&node, &keyed_scope()).await;
+    h.advance(CACHE_TTL);
+    *h.provider.unwrap_failure.lock().expect("not poisoned") = Some(refusal());
+    *h.provider.new_failure.lock().expect("not poisoned") = Some(refusal());
+
+    let at_the_check = node.manager.sealing_key(&keyed_scope()).await.map(|_| ());
+    let after = node.manager.sealing_key(&keyed_scope()).await.map(|_| ());
+
+    assert!(
+        matches!(&at_the_check, Err(DekError::Provider(failure)) if *failure == refusal()),
+        "{at_the_check:?}"
+    );
+    assert!(
+        matches!(&after, Err(DekError::Provider(failure)) if *failure == refusal()),
+        "{after:?}"
+    );
+    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 1);
+    assert_eq!(h.provider.new_deks.load(Ordering::SeqCst), 2);
+
+    *h.provider.unwrap_failure.lock().expect("not poisoned") = None;
+    *h.provider.new_failure.lock().expect("not poisoned") = None;
+    let renewed = sealing_id(&node, &keyed_scope()).await;
+    assert_ne!(renewed, first);
+}
+
+#[tokio::test]
+async fn a_dek_the_provider_could_not_be_reached_for_at_the_check_is_kept_and_checked_again_on_the_next_use() {
+    let h = standard();
+    let node = keyed_node(&h);
+    let first = sealing_id(&node, &keyed_scope()).await;
+    h.advance(CACHE_TTL);
+    *h.provider.unwrap_failure.lock().expect("not poisoned") = Some(outage());
+
+    let during = node.manager.sealing_key(&keyed_scope()).await.map(|_| ());
+    let still_during = node.manager.sealing_key(&keyed_scope()).await.map(|_| ());
+    *h.provider.unwrap_failure.lock().expect("not poisoned") = None;
+    let after = sealing_id(&node, &keyed_scope()).await;
+
+    assert!(
+        matches!(&during, Err(DekError::Provider(failure)) if *failure == outage()),
+        "{during:?}"
+    );
+    assert!(still_during.is_err());
+    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 3);
+    assert_eq!(after, first);
+}
+
+#[tokio::test]
+async fn a_cached_dek_opens_until_the_cache_ttl_and_the_provider_decides_again_at_it() {
+    let h = standard();
+    let maker = keyed_node(&h);
+    let sealed_with = sealing_id(&maker, &keyed_scope()).await;
+    let reader = keyed_node(&h);
+    reader
+        .manager
+        .opening_key(&sealed_with)
+        .await
+        .expect("the key is enabled");
+    *h.provider.unwrap_failure.lock().expect("not poisoned") = Some(refusal());
+
+    h.advance(CACHE_TTL.saturating_sub(MILLI));
+    reader
+        .manager
+        .opening_key(&sealed_with)
+        .await
+        .expect("still cached");
+    h.advance(MILLI);
+    let shredded = reader.manager.opening_key(&sealed_with).await.map(|_| ());
+
+    assert!(
+        matches!(&shredded, Err(DekError::Provider(failure)) if *failure == refusal()),
+        "{shredded:?}"
+    );
 }

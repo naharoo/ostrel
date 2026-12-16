@@ -16,6 +16,8 @@ pub mod passport_contract;
 pub mod shipping_contract;
 pub mod stall;
 #[cfg(all(test, feature = "kms"))]
+mod kms_lifecycle_test;
+#[cfg(all(test, feature = "kms"))]
 mod kms_provider_test;
 #[cfg(all(test, feature = "node"))]
 mod stream_test;

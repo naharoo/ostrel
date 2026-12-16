@@ -83,3 +83,13 @@ fn a_key_that_is_not_32_bytes_is_refused_with_its_length() {
     );
     assert_eq!(plain_of(&[7u8; 32]).expect("32").as_bytes(), &[7u8; 32]);
 }
+
+#[test]
+fn only_a_scope_of_a_tenant_with_a_key_of_its_own_is_tenant_keyed() {
+    let settings = settings(&[("acme", "key-acme")]);
+
+    assert!(settings.is_tenant_keyed(&DekScope::of(ostrel_config::DekScope::Tenant, "acme", "op")));
+    assert!(settings.is_tenant_keyed(&DekScope::of(ostrel_config::DekScope::TenantOp, "acme", "op")));
+    assert!(!settings.is_tenant_keyed(&DekScope::of(ostrel_config::DekScope::Tenant, "globex", "op")));
+    assert!(!settings.is_tenant_keyed(&DekScope::cluster()));
+}
