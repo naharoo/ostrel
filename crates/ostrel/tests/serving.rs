@@ -1535,7 +1535,8 @@ async fn a_node_whose_listener_names_tls_files_it_cannot_load_refuses_to_start_n
 }
 
 /// Everything the node at `address` sends to a client that opens a plaintext HTTP/2 connection, until it
-/// ends the connection.
+/// ends the connection. A node that closes while the client's last bytes are unread resets the connection, and
+/// the reset ends the read the same way an orderly close does: what was received before it is what the node sent.
 async fn sent_to_a_plaintext_http2_client(address: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -1545,11 +1546,19 @@ async fn sent_to_a_plaintext_http2_client(address: &str) -> Result<Vec<u8>, Box<
         .write_all(&[0, 0, 0, FRAME_SETTINGS, 0, 0, 0, 0, 0])
         .await?;
     let mut received = Vec::new();
-    tokio::time::timeout(FAILURE_BOUND, client.read_to_end(&mut received))
-        .await
-        .map_err(
-            |_elapsed| "the node never ended the connection of a client that spoke no TLS",
-        )??;
+    let mut chunk = [0_u8; 4096];
+    tokio::time::timeout(FAILURE_BOUND, async {
+        loop {
+            match client.read(&mut chunk).await {
+                Ok(0) => return Ok(()),
+                Ok(read) => received.extend_from_slice(chunk.get(..read).unwrap_or_default()),
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => return Ok(()),
+                Err(error) => return Err(error),
+            }
+        }
+    })
+    .await
+    .map_err(|_elapsed| "the node never ended the connection of a client that spoke no TLS")??;
     Ok(received)
 }
 
