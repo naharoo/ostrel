@@ -304,7 +304,7 @@ async fn a_go_away_that_names_no_wait_sends_the_responder_to_another_node_at_onc
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_session_no_node_answers_is_given_up_after_the_bound_of_an_attempt_and_opened_again_on_a_new_connection()
+async fn a_session_no_node_answers_is_given_up_after_two_seconds_and_opened_again_on_a_new_connection()
  {
     let node = FakeNode::new();
     node.ignores_the_next_open();
@@ -315,10 +315,49 @@ async fn a_session_no_node_answers_is_given_up_after_the_bound_of_an_attempt_and
 
     assert_eq!(
         started.elapsed(),
-        Duration::from_secs(10) + Duration::from_millis(100),
-        "the attempt's 10 seconds, then the first backoff window"
+        Duration::from_secs(2) + Duration::from_millis(100),
+        "the first attempt's two seconds, then the first backoff window"
     );
     assert_eq!(node.abandonments(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_session_no_node_answers_in_a_row_is_given_up_after_twice_the_bound_of_the_one_before_up_to_ten_seconds()
+ {
+    let node = FakeNode::new();
+    node.ignores_the_next_opens(4);
+    let started = Instant::now();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+
+    node.session().await;
+
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(2 + 4 + 8 + 10) + Duration::from_millis(100 + 200 + 400 + 800),
+        "bounds of 2, 4, 8 and 10 seconds (the fourth held at the cap), and the four backoff windows between"
+    );
+    assert_eq!(node.abandonments(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bound_of_a_session_no_node_answers_starts_over_once_a_node_answered() {
+    let node = FakeNode::new();
+    node.ignores_the_next_open();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    node.ignores_the_next_open();
+    let told = Instant::now();
+
+    first.send(go_away(None)).await;
+    node.session().await;
+
+    assert_eq!(
+        told.elapsed(),
+        Duration::from_secs(2) + Duration::from_millis(100),
+        "two seconds again, not the four that the attempt after one that went unanswered would have"
+    );
+    assert_eq!(node.abandonments(), 2);
 }
 
 #[tokio::test(start_paused = true)]

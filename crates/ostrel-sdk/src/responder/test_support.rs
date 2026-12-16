@@ -428,7 +428,12 @@ impl FakeNode {
 
     /// The next open of a session is never answered; the one after it is answered as usual.
     pub(crate) fn ignores_the_next_open(&self) {
-        self.silent_opens.store(1, Ordering::SeqCst);
+        self.ignores_the_next_opens(1);
+    }
+
+    /// The next `count` opens of a session are never answered; the one after them is answered as usual.
+    pub(crate) fn ignores_the_next_opens(&self, count: usize) {
+        self.silent_opens.store(count, Ordering::SeqCst);
     }
 
     /// How many times the sdk gave the connection of its sessions up.
