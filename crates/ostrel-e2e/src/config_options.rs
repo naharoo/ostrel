@@ -467,6 +467,8 @@ pub struct ConfigOptions {
     pub retry_throttled: bool,
     /// The attempts those ops may make when `retry_throttled` is set.
     pub retry_throttled_attempts: u32,
+    /// Whether every op that sets none encrypts its payloads at rest.
+    pub encrypt_payloads: bool,
 }
 
 impl Default for ConfigOptions {
@@ -494,6 +496,7 @@ impl Default for ConfigOptions {
             group_max_in_flight: None,
             retry_throttled: false,
             retry_throttled_attempts: 10,
+            encrypt_payloads: false,
         }
     }
 }
@@ -809,6 +812,7 @@ impl ConfigOptions {
             && self.wait_for_responder.is_none()
             && self.group_max_in_flight.is_none()
             && !self.retry_throttled
+            && !self.encrypt_payloads
         {
             return String::new();
         }
@@ -853,6 +857,9 @@ impl ConfigOptions {
         }
         if let Some(limit) = self.group_max_in_flight {
             push_line(&mut yaml, 4, &format!("group_max_in_flight: {limit}"));
+        }
+        if self.encrypt_payloads {
+            push_line(&mut yaml, 4, "encrypt_payloads: true");
         }
         if let Some(retry) = &self.retry {
             retry.lines(&mut yaml);
