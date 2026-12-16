@@ -39,17 +39,23 @@ data:
         issuer: http://ostrel-internal.ostrel.svc:7700
         audience: ostrel-example
         signing_keys_env: OSTREL_SIGNING_KEYS
+        # Both clients have the secret `example-secret`: replace the hashes (`ostrel secret hash`) before real use.
         clients:
           - id: example-app
             methods:
               client_secret:
-                hash: "$argon2id$v=19$m=19456,t=2,p=1$nXNwLb2jwrqTjKJlVYpJ5w$+8RxEdQP+ksp0TJQe+ZHyBnUtmb7etr8l+b4LNSbisY"
+                hash: "$argon2id$v=19$m=19456,t=2,p=1$ht/s32fmnsRzSCvq5TPvNQ$m/ZIH6xFZL0dLqtKmcJWpUnEKSTVJHtNCetaclBnhNw"
+          - id: example-admin
+            methods:
+              client_secret:
+                hash: "$argon2id$v=19$m=19456,t=2,p=1$ht/s32fmnsRzSCvq5TPvNQ$m/ZIH6xFZL0dLqtKmcJWpUnEKSTVJHtNCetaclBnhNw"
+      # The control port trusts the tokens this cluster issues to `example-admin`: a client is the operator here.
       control:
         issuers:
           - name: example
-            issuer: http://idp.example.invalid
-            jwks_uri: http://idp.example.invalid/jwks
-            audiences: [ostrel-control]
+            issuer: http://ostrel-internal.ostrel.svc:7700
+            jwks_uri: http://ostrel-internal.ostrel.svc:7700/.well-known/jwks.json
+            audiences: [ostrel-example]
             attributes: { subject: "claims.sub" }
         roles:
           admin: "control.subject == 'example-admin'"
