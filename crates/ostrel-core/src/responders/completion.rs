@@ -7,7 +7,7 @@ use ostrel_backend::types::{
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
 use ostrel_proto::identifiers::{AttemptRef, CallId, OpId, OpIdError};
-use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_registry::latest_revisions::{LatestRevisions, OpValidity};
 use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::DescriptorPool;
@@ -199,7 +199,7 @@ pub async fn complete_attempt(
         }
         Err(failure) => {
             tracing::warn!(%failure, %call_id, "the result of a call cannot be sealed: the call ends");
-            return end_call_without_key(backend, call_id).await;
+            return end_call_without_key(backend, attempt).await;
         }
     };
     let next = match retryable_outcome(&result).filter(|_| allows_retries(&record)) {
@@ -220,19 +220,25 @@ pub async fn complete_attempt(
     Ok(())
 }
 
-/// Ends a call whose result cannot be sealed for a key the provider refuses: it is not recorded in the clear,
-/// and a Responder that delivered it again would be refused again.
-async fn end_call_without_key(backend: &dyn Backend, call_id: CallId) -> Result<(), ResultRefused> {
+/// Ends the reporting attempt, and with it its call, for a result that cannot be sealed for a key the provider
+/// refuses: it is not recorded in the clear, and a Responder that delivered it again would be refused again.
+/// The call is ended through its attempt: a resolve of the call would wait for the lease of an attempt that is
+/// live. The handler ran, so the outcome says so.
+async fn end_call_without_key(
+    backend: &dyn Backend,
+    attempt: &AttemptRef,
+) -> Result<(), ResultRefused> {
     let ended = Resolve {
         reason: ResolveReason::Fail {
             outcome: Outcome {
                 code: OutcomeCode::Internal.into(),
                 detail: Undeliverable::KeyUnavailable.to_string(),
                 detail_code: Undeliverable::KeyUnavailable.detail_code().to_owned(),
+                executed: Executed::Yes.into(),
                 ..Outcome::default()
             },
         },
-        target: ResolveTarget::Call(call_id),
+        target: ResolveTarget::Attempt(attempt.clone()),
         next: Next::Final,
     };
     backend
