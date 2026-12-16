@@ -408,3 +408,26 @@ fn the_redis_of_the_example_says_it_is_not_for_production() {
     assert!(note.contains("not for production"), "{note}");
     assert_eq!(number(&redis, "/spec/replicas"), 1);
 }
+
+#[test]
+fn the_config_of_the_example_says_it_is_not_for_production_and_names_what_to_replace() {
+    let config = object("ConfigMap", "ostrel-config");
+    let note = text(&config, "/metadata/annotations/ostrel.io~1example-only");
+
+    assert_eq!(
+        note,
+        "not for production: the secret of both clients, example-secret, is published, example-admin is \
+         an admin of the control port, and every client may call and serve every op"
+    );
+}
+
+#[test]
+fn what_the_config_note_names_is_in_the_config() {
+    let config = object("ConfigMap", "ostrel-config");
+    let yaml = text(&config, "/data/ostrel.yaml");
+
+    assert!(yaml.contains("id: example-admin"), "{yaml}");
+    assert!(yaml.contains("control.subject == 'example-admin'"), "{yaml}");
+    assert!(yaml.contains("default_call: \"true\""), "{yaml}");
+    assert!(yaml.contains("default_serve: \"true\""), "{yaml}");
+}
