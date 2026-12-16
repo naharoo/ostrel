@@ -1,5 +1,5 @@
 //! The payloads of a call as a DEBUG log line shows them, for an op whose effective policy sets
-//! `log_payloads`. The plaintext is taken where a caller of this module hands over the bytes: no decryption
+//! `log_payloads`: its request, its response, a declared error and the first item of each direction of a stream. The plaintext is taken where a caller of this module hands over the bytes: no decryption
 //! happens before it yet, and the one seam where it would is the argument `bytes` of [`rendered`].
 
 use prost_reflect::{DynamicMessage, MessageDescriptor, SerializeOptions};
@@ -20,6 +20,8 @@ pub(crate) enum PayloadLine {
     Request,
     Response,
     DeclaredError,
+    FirstRequestItem,
+    FirstResponseItem,
 }
 
 /// Writes one DEBUG line with the payload `render` shows, in the context of its call. `render` is called only
@@ -44,6 +46,12 @@ pub(crate) fn log_payload(
             }
             PayloadLine::DeclaredError => {
                 tracing::debug!(%json, bytes = size, "the declared error payload of a call");
+            }
+            PayloadLine::FirstRequestItem => {
+                tracing::debug!(%json, bytes = size, "the first item of the request stream of a call");
+            }
+            PayloadLine::FirstResponseItem => {
+                tracing::debug!(%json, bytes = size, "the first item of the response stream of a call");
             }
         }
     });

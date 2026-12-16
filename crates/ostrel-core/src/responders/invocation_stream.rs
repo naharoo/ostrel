@@ -9,6 +9,7 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::Stream as StreamPolicy;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, OpValidity};
 
+use crate::call_log::CallLogContext;
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
 use crate::stream_seal::{ChannelPlace, StreamSealer};
 
@@ -82,6 +83,11 @@ pub async fn invocation_stream(
         .call(&call_id)
         .await?
         .ok_or(StreamUnreadable::CallMissing { call_id })?;
+    let logs_payloads = record
+        .init
+        .policy
+        .as_ref()
+        .is_some_and(|policy| policy.log_payloads);
     let policy = record
         .init
         .policy
@@ -117,7 +123,18 @@ pub async fn invocation_stream(
         initial_credits,
         initial_credit_bytes,
         first_item,
-        down_judge: down_judge_of(backend, latest, claimed, &policy, writes_down).await?,
+        down_judge: down_judge_of(backend, latest, claimed, &policy, writes_down)
+            .await?
+            .map(|judge| {
+                if logs_payloads {
+                    judge.logging_its_first_item(CallLogContext::of_attempt(
+                        &record,
+                        &claimed.attempt_ref,
+                    ))
+                } else {
+                    judge
+                }
+            }),
     }))
 }
 

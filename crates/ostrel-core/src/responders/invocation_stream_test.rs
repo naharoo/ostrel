@@ -632,10 +632,7 @@ mod first_item_log {
                 lines[0]
             );
         }
-        assert!(
-            logs.lines_with("o-2").is_empty(),
-            "no line shows a later item"
-        );
+        assert_eq!(logs.lines_with("o-2"), Vec::<String>::new());
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -646,7 +643,7 @@ mod first_item_log {
         judge.judge(&order("o-1")).expect("the first item passes");
 
         assert_eq!(logs.lines_with(LINE), Vec::<String>::new());
-        assert!(logs.lines_with("o-1").is_empty());
+        assert_eq!(logs.lines_with("o-1"), Vec::<String>::new());
     }
 
     #[tokio::test(flavor = "current_thread")]

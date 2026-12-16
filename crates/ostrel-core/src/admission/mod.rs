@@ -1216,7 +1216,7 @@ fn opening_of(
 }
 
 /// The request of a call this admission created, as an op that logs payloads has it written. The payload of
-/// a call whose request is a stream is its first item, and the items of a stream are never written.
+/// a call whose request is a stream is its first item, which has a line of its own.
 fn log_request_payload(
     op: &ResolvedOp,
     caller: &Caller,
@@ -1225,12 +1225,14 @@ fn log_request_payload(
     call_id: CallId,
     call_span: SpanId,
 ) {
-    if matches!(
+    let line = if matches!(
         op.exchange_pattern,
         ExchangePattern::StreamRequest | ExchangePattern::Channel
     ) {
-        return;
-    }
+        PayloadLine::FirstRequestItem
+    } else {
+        PayloadLine::Request
+    };
     let Some(bytes) = &request.payload else {
         return;
     };
@@ -1239,9 +1241,7 @@ fn log_request_payload(
         Some(trace) => context.in_call_trace(&trace),
         None => context,
     };
-    log_payload(&context, PayloadLine::Request, bytes.len(), || {
-        shown(decoded, bytes.len())
-    });
+    log_payload(&context, line, bytes.len(), || shown(decoded, bytes.len()));
 }
 
 /// The trace a call is stored in and the call's own span: none where the context the call is stored with is

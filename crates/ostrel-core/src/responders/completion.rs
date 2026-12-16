@@ -13,7 +13,7 @@ use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::DescriptorPool;
 
 use crate::attempt_end::{allows_retries, next_after};
-use crate::call_log::{CallLogContext, LogTrace};
+use crate::call_log::CallLogContext;
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::payload_log::{PayloadLine, log_payload, rendered};
 use crate::payload_seal::{PayloadSeal, SealFailure};
@@ -249,23 +249,7 @@ fn log_result_payload(
     reported: &PayloadResult,
     contract: &CallContract,
 ) {
-    let mut context = CallLogContext::of(attempt.call_id)
-        .attempt(attempt.attempt)
-        .client(&record.init.client_id, &record.init.tenant);
-    if let Ok(op) = record.init.op_id.parse::<OpId>() {
-        context = context.op(&op);
-    }
-    if let Some(trace) = LogTrace::of_record(record) {
-        context = context.in_call_trace(&trace);
-        if let Some(span) = record
-            .branches
-            .iter()
-            .find(|branch| branch.branch == attempt.branch)
-            .and_then(|branch| branch.span_id_of(attempt.attempt))
-        {
-            context = context.attempt_span(span);
-        }
-    }
+    let context = CallLogContext::of_attempt(record, attempt);
     match reported {
         PayloadResult::Response(payload) => {
             log_payload(&context, PayloadLine::Response, payload.len(), || {
