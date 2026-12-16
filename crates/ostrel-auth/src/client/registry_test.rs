@@ -312,6 +312,25 @@ fn load_accepts_a_private_key_jwt_client_with_an_https_jwks_uri() {
 }
 
 #[test]
+fn the_jwks_uris_are_those_of_the_private_key_jwt_clients_that_registered_one() {
+    let registry = load(vec![
+        private_key_uri_client("beta", "https://beta.example.com/jwks.json"),
+        private_key_client("inline", &TestKey::ed25519(1)),
+        secret_client("legacy", "s3cr3t"),
+        private_key_uri_client("alpha", "https://alpha.example.com/jwks.json"),
+    ])
+    .unwrap();
+
+    assert_eq!(
+        registry.private_key_jwks_uris().collect::<Vec<_>>(),
+        [
+            "https://alpha.example.com/jwks.json",
+            "https://beta.example.com/jwks.json"
+        ]
+    );
+}
+
+#[test]
 fn load_rejects_a_jwks_uri_that_is_not_https() {
     let partner = private_key_uri_client("partner-gateway", "http://partner.example.com/jwks.json");
     assert_eq!(
