@@ -186,7 +186,13 @@ async fn a_payload_that_is_shown_is_audited_as_viewed_by_who_saw_it_with_the_par
     );
 }
 
-type Row = (InspectionRefused, u16, &'static str, &'static str, &'static str);
+type Row = (
+    InspectionRefused,
+    u16,
+    &'static str,
+    &'static str,
+    &'static str,
+);
 
 /// Every refusal of the read with the problem it is answered with: status, type, title and detail.
 fn refusal_rows() -> Vec<Row> {
