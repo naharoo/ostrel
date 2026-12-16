@@ -20,7 +20,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 use crate::call::{CancelReason, CancelReasonError};
 use crate::conversation::Ended;
 use crate::conversation::{AcceptedCall, Conversation, ProgressReport, Read};
-use crate::gateway::{Following, Gateway, RpcFailed, remaining};
+use crate::gateway::{ATTEMPT_TIMEOUT, Following, Gateway, RpcFailed, remaining};
 use crate::outcome::{
     Completion, Failure, Interruption, ProtocolViolation, ServerFrameKind, StreamBroken,
 };
@@ -636,20 +636,26 @@ async fn re_attach(
         on_behalf_of: String::new(),
         expected_op: String::new(),
     };
-    match time
-        .timeout(
-            waits::REATTACH_DEADLINE,
-            left,
-            gateway.attach(header, following),
-        )
-        .await
-    {
+    let attempt = time.timeout(
+        waits::REATTACH_ATTEMPT,
+        ATTEMPT_TIMEOUT,
+        gateway.attach(header, following),
+    );
+    match time.timeout(waits::REATTACH_DEADLINE, left, attempt).await {
         Err(_elapsed) => Err(Retry::Never(Interruption::DeadlinePassed)),
-        Ok(Ok(stream)) => Ok(Attachment {
+        Ok(Err(_unanswered)) => {
+            tracing::debug!(
+                call_id = %call.call_id(),
+                "a re-attach nobody answered is given up and tried again on a new connection"
+            );
+            gateway.abandon_connection();
+            Err(Retry::Again)
+        }
+        Ok(Ok(Ok(stream))) => Ok(Attachment {
             stream,
             accepted: false,
         }),
-        Ok(Err(failed)) => Err(retry_of(failed)),
+        Ok(Ok(Err(failed))) => Err(retry_of(failed)),
     }
 }
 

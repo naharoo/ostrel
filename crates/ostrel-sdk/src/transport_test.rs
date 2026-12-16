@@ -680,10 +680,9 @@ async fn the_connection_to_a_node_gives_up_connecting_after_the_bound_of_a_conne
         .await
         .expect("a lazy connection");
 
-    assert!(
-        format!("{:?}", connection.endpoint()).contains("connect_timeout: Some(10s)"),
-        "{:?}",
-        connection.endpoint()
+    assert_eq!(
+        connection.endpoint().get_connect_timeout(),
+        Some(CONNECT_TIMEOUT)
     );
 }
 

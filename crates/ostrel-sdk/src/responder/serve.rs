@@ -9,7 +9,7 @@ use ostrel_proto::identifiers::{ContractPackage, GroupName};
 use tokio::sync::oneshot;
 
 use crate::codes::RejectReason;
-use crate::gateway::{Gateway, RpcFailed};
+use crate::gateway::{ATTEMPT_TIMEOUT, Gateway, RpcFailed};
 use crate::responder::frames::SessionViolation;
 use crate::responder::handlers::{Handlers, HandlersError, IntoHandlers};
 use crate::responder::registration::{Draft, RegistrationError};
@@ -273,9 +273,17 @@ async fn drive(
         }
         let Opening { hello, resuming } = responder.opening();
         let opened = tokio::select! {
-            opened = gateway.session(hello) => opened,
+            opened = time.timeout(waits::SESSION_OPEN, ATTEMPT_TIMEOUT, gateway.session(hello)) => opened,
             () = shutdown.requested() => continue,
             () = time.sleep_until(waits::RECONNECT_DEADLINE, deadline.unwrap_or(Moment::START)), if deadline.is_some() => continue,
+        };
+        let Ok(opened) = opened else {
+            tracing::info!(
+                "no node answered the session; the responder opens it again on a new connection"
+            );
+            gateway.abandon_connection();
+            backoff(gateway, &mut failures, shutdown).await;
+            continue;
         };
         let session_opened = time.now();
         let ended = match opened {
