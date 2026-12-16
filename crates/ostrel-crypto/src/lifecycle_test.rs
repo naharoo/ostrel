@@ -66,6 +66,7 @@ struct FakeStore {
     puts: Mutex<Vec<String>>,
     gets: Mutex<Vec<String>>,
     gate: Mutex<Option<Arc<Gate>>>,
+    get_gate: Mutex<Option<Arc<Gate>>>,
     fail_next_put: AtomicBool,
     fail_next_get: AtomicBool,
 }
@@ -74,6 +75,12 @@ impl FakeStore {
     fn hold_puts(&self) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         *self.gate.lock().expect("not poisoned") = Some(Arc::clone(&gate));
+        gate
+    }
+
+    fn hold_gets(&self) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        *self.get_gate.lock().expect("not poisoned") = Some(Arc::clone(&gate));
         gate
     }
 
@@ -130,6 +137,11 @@ impl DekStore for FakeStore {
 
     async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>, BackendError> {
         self.gets.lock().expect("not poisoned").push(id.to_string());
+        let gate = self.get_gate.lock().expect("not poisoned").clone();
+        if let Some(gate) = gate {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
         if self.fail_next_get.swap(false, Ordering::SeqCst) {
             return Err(down());
         }
@@ -622,6 +634,42 @@ async fn another_node_reads_the_dek_from_the_store_unwraps_it_once_and_then_cach
 
     assert_eq!(first.as_bytes(), sealing.key.as_bytes());
     assert_eq!(again.as_bytes(), sealing.key.as_bytes());
+    assert_eq!(h.store.get_count(), 1);
+    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 1);
+}
+
+/// Polls `future` once: it has then run as far as it can without an event another task or the test must cause.
+async fn polled_once<F: std::future::Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output> {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(std::pin::Pin::new(&mut *future).poll(cx)))
+        .await
+}
+
+#[tokio::test]
+async fn two_openings_of_one_dek_at_once_read_it_and_unwrap_it_once() {
+    let h = standard();
+    let sealing = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .expect("a DEK");
+    let other = h.other_node(policy_of(1_000, 100, &default_caps()));
+    let gate = h.store.hold_gets();
+    let mut first = Box::pin(other.manager.opening_key(&sealing.dek_id));
+    let mut second = Box::pin(other.manager.opening_key(&sealing.dek_id));
+
+    assert!(polled_once(&mut first).await.is_pending());
+    assert!(polled_once(&mut second).await.is_pending());
+    assert_eq!(
+        h.store.get_count(),
+        1,
+        "the second opening waits for the first and does not read the DEK again"
+    );
+    gate.release.notify_one();
+    let (first, second) = (first.await.expect("opens"), second.await.expect("opens"));
+
+    assert_eq!(first.as_bytes(), sealing.key.as_bytes());
+    assert_eq!(second.as_bytes(), sealing.key.as_bytes());
     assert_eq!(h.store.get_count(), 1);
     assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 1);
 }
