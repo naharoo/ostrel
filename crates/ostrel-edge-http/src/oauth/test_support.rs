@@ -150,7 +150,7 @@ pub(crate) fn client_auth() -> ClientAuth {
     .unwrap();
     let partners = PrivateKeyJwt::new(
         config.token_endpoint(),
-        config.issuer.clone(),
+        config.issuer,
         &registry,
         |uri| panic!("no jwks_uri client expected, asked for {uri}"),
         JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
