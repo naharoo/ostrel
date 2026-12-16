@@ -1,4 +1,4 @@
-use ostrel_config::{ClientEntry, ClientSecretHash, ClientSecretMethod, ClusterConfig};
+use ostrel_config::{ClientEntry, ClientSecretHash, ClientSecretMethod, ClusterConfig, RedisMode};
 
 use super::*;
 
@@ -346,6 +346,36 @@ fn clients_of_loaded(config: &ClusterConfig) -> &[ClientEntry] {
         .as_ref()
         .expect("the template has client auth")
         .clients
+}
+
+#[test]
+fn the_rendered_config_names_the_sentinels_and_the_master_the_extra_names_and_is_standalone_otherwise()
+ {
+    let none = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+    let extra = Extra {
+        redis_sentinels: Some(RedisSentinels {
+            master_name: "ostrel-e2e".to_owned(),
+            nodes: vec!["172.17.0.4:26379".to_owned(), "172.17.0.5:26379".to_owned()],
+        }),
+        ..Extra::default()
+    };
+    let set = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+
+    let none = none.backend.redis.expect("redis is configured");
+    let set = set.backend.redis.expect("redis is configured");
+    assert_eq!((none.mode, none.sentinel), (RedisMode::Standalone, None));
+    assert_eq!(set.mode, RedisMode::Sentinel);
+    let sentinel = set.sentinel.expect("the sentinel section is rendered");
+    assert_eq!(sentinel.master_name, "ostrel-e2e");
+    assert_eq!(
+        sentinel
+            .nodes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["172.17.0.4:26379", "172.17.0.5:26379"]
+    );
 }
 
 #[test]
