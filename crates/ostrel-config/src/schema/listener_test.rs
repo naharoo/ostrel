@@ -178,11 +178,11 @@ fn http_event_stream_cap_and_body_read_timeout_are_read_when_set() {
 fn http_event_stream_cap_rejects_a_negative_number_and_a_text() {
     assert_eq!(
         section_error::<HttpListenerConfig>("max_event_streams_per_user: -1\n").message(),
-        "invalid value: integer `-1`, expected u32"
+        "invalid u32"
     );
     assert_eq!(
         section_error::<HttpListenerConfig>("max_event_streams_per_user: many\n").message(),
-        "invalid type: string \"many\", expected u32"
+        "invalid u32"
     );
 }
 
