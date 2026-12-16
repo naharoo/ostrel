@@ -158,14 +158,20 @@ pub(crate) fn append_args(
     item: &StreamItem,
 ) -> Result<ScriptArgs, StreamsError> {
     Ok(match item {
-        StreamItem::Item { seq, payload } => channel_args(stream)
+        StreamItem::Item {
+            seq,
+            payload,
+            charged,
+        } => channel_args(stream)
             .text("item")
             .text(exact("a seq", *seq)?)
-            .bytes(payload),
+            .bytes(payload)
+            .text(charged),
         StreamItem::End { seq } => channel_args(stream)
             .text("end")
             .text(exact("a seq", *seq)?)
-            .bytes(&[]),
+            .bytes(&[])
+            .text(0),
     })
 }
 
@@ -202,7 +208,8 @@ pub(crate) fn read_args(
         .text(max))
 }
 
-/// Reads the `stream_read` script's reply: `items` and a row of seq, `item` or `end` and payload for each entry.
+/// Reads the `stream_read` script's reply: `items` and a row of seq, `item` or `end`, payload and the bytes charged
+/// for each entry.
 pub(crate) fn read(stream: &StreamRef, reply: Value) -> Result<Vec<StreamItem>> {
     let mut reply = Fields::new(ScriptName::StreamRead, reply)?;
     let tag = tag_or_refusal(&mut reply, stream)?;
@@ -216,8 +223,13 @@ pub(crate) fn read(stream: &StreamRef, reply: Value) -> Result<Vec<StreamItem>> 
             let seq: u64 = row.number()?;
             let kind = row.text()?;
             let payload: Bytes = row.bytes()?;
+            let charged: u64 = row.number()?;
             let item = match kind.as_str() {
-                "item" => StreamItem::Item { seq, payload },
+                "item" => StreamItem::Item {
+                    seq,
+                    payload,
+                    charged,
+                },
                 "end" => StreamItem::End { seq },
                 _ => return Err(row.unknown_tag(&kind)),
             };

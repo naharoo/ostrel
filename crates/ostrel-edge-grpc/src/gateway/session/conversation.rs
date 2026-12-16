@@ -701,7 +701,7 @@ async fn book_done(
         Done::StreamPass(attempt, _forward, passed) => {
             for entry in passed.entries {
                 let frame = match entry {
-                    StreamItem::Item { seq, payload } => {
+                    StreamItem::Item { seq, payload, .. } => {
                         stream_item(&attempt, seq, payload.to_vec())
                     }
                     StreamItem::End { seq } => stream_half_close(&attempt, seq),
@@ -1053,6 +1053,7 @@ async fn stream_start(
     };
     StreamStart {
         op: claimed.op.clone(),
+        place: ostrel_core::responders::place_of(claimed),
         judge: stream.down_judge.clone(),
         up_from: if stream.first_item.is_some() { 2 } else { 1 },
         down_told: (

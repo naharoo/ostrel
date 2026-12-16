@@ -85,6 +85,7 @@ use crate::spans::admit::call_link_of;
 use crate::spans::admit::{self, AdmitEnd, AdmitTrace};
 use crate::spans::{AdmitSpans, SpanLink};
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
+use crate::stream_seal::{ChannelPlace, StreamSealer};
 use crate::trace_context::TraceId;
 
 /// The user token of a call whose effective Op Policy forwards it: the one the caller presented, none for a call
@@ -183,6 +184,23 @@ pub struct AdmittedCall {
     /// The trace of the call as its record stores it, and the call's own span in it, which every line of the
     /// call carries. None where the call has no usable trace context.
     pub log_trace: Option<LogTrace>,
+    /// The tenant of the caller, which the items of the call's channels are bound to.
+    pub tenant: String,
+    /// Whether the op encrypts its payloads, which the items of the call's channels follow.
+    pub encrypt_payloads: bool,
+}
+
+impl AdmittedCall {
+    /// What the items of the call's channels are sealed and opened under.
+    pub fn stream_place(&self) -> ChannelPlace {
+        ChannelPlace {
+            call_id: self.call_id,
+            op: self.op.clone(),
+            tenant: self.tenant.clone(),
+            encrypt_payloads: self.encrypt_payloads,
+            deadline: self.deadline,
+        }
+    }
 }
 
 /// The admission pipeline of a node: the steps a call passes, in order.
@@ -587,23 +605,12 @@ impl<'a> AdmissionPipeline<'a> {
             &selection,
             claim.as_ref(),
         )?;
-        self.seal_call(&mut new_call, op.exchange_pattern, deadline)
+        self.seal_new_call(&mut new_call, &op, trail.opening.as_mut(), deadline)
             .await?;
         new_call.quotas = exact_checks(&quotas);
-        let budget =
-            AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
-        let answer = match admit_through(
-            |call| self.admission_try(&op.id, &quotas, call),
-            self.clock.local(),
-            &new_call,
-            budget,
-            self.time_left_until(deadline)?,
-        )
-        .await
-        {
-            Ok(answer) => answer,
-            Err(failure) => return Err(refused_admission(failure, call_id)),
-        };
+        let answer = self
+            .admit_with_retries(&op, &quotas, &new_call, &snapshot, deadline)
+            .await?;
         self.dedup_observed(&op.id, answer, claim.is_some());
         let waits_on = self.joined(answer, call_id, &op).await?;
         if snapshot.log_payloads && !matches!(waits_on, WaitsOn::Joined(_)) {
@@ -628,6 +635,8 @@ impl<'a> AdmissionPipeline<'a> {
             up_window: trail.opening.as_ref().and_then(StreamOpening::up_window),
             up_judge: up_judge_of(&op, request, matches!(waits_on, WaitsOn::Joined(_))),
             log_trace: log_trace_of(&request.trace, new_call.span_id),
+            tenant: caller.tenant.clone(),
+            encrypt_payloads: snapshot.encrypt_payloads,
         };
         let admitted = self
             .told_of_the_joined_call(admitted, waits_on, &op, &mut trail.link)
@@ -828,6 +837,64 @@ impl<'a> AdmissionPipeline<'a> {
                 local.sleep_until(wake_at).await;
             }
         }
+    }
+
+    /// Asks the Backend to admit `new_call`, again where the policy allows, within the time the call has left.
+    async fn admit_with_retries(
+        &self,
+        op: &ResolvedOp,
+        quotas: &[AppliedQuota],
+        new_call: &NewCall,
+        snapshot: &PolicySnapshot,
+        deadline: Ts,
+    ) -> Result<AdmitAnswer, AdmissionError> {
+        let budget =
+            AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(snapshot));
+        match admit_through(
+            |call| self.admission_try(&op.id, quotas, call),
+            self.clock.local(),
+            new_call,
+            budget,
+            self.time_left_until(deadline)?,
+        )
+        .await
+        {
+            Ok(answer) => Ok(answer),
+            Err(failure) => Err(refused_admission(failure, new_call.call_id)),
+        }
+    }
+
+    /// Envelopes the protected fields of `call` and the first item its header carries, which the opening appends
+    /// once the call is admitted: a key that cannot be had refuses the call before it exists.
+    async fn seal_new_call(
+        &self,
+        call: &mut NewCall,
+        op: &ResolvedOp,
+        opening: Option<&mut StreamOpening>,
+        deadline: Ts,
+    ) -> Result<(), AdmissionError> {
+        self.seal_call(call, op.exchange_pattern, deadline).await?;
+        let Some(opening) = opening else {
+            return Ok(());
+        };
+        let place = ChannelPlace {
+            call_id: call.call_id,
+            op: op.id.clone(),
+            tenant: call.record.tenant.clone(),
+            encrypt_payloads: call
+                .record
+                .policy
+                .as_ref()
+                .is_some_and(|policy| policy.encrypt_payloads),
+            deadline,
+        };
+        opening
+            .seal_first_item(&StreamSealer::new(&self.seal, self.clock), &place)
+            .await
+            .map_err(|failure| {
+                tracing::warn!(%failure, call_id = %call.call_id, "a call is refused: its first item cannot be sealed");
+                AdmissionError::KeyUnavailable
+            })
     }
 
     /// The call the Backend stores.

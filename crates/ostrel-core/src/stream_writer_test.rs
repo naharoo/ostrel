@@ -4,7 +4,7 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
-use crate::test_support::{CallSettings, backend_clock, new_call};
+use crate::test_support::{CallSettings, PlainSealing, backend_clock, new_call, plain_place};
 
 /// A channel call of the Backend with both channels granted `window`.
 async fn channel_call(window: (u64, u64)) -> (FakeBackend, CallId) {
@@ -34,6 +34,7 @@ fn item(seq: u64, payload: &'static str) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: Bytes::from_static(payload.as_bytes()),
+        charged: u64::try_from(payload.len()).expect("a test payload fits"),
     }
 }
 
@@ -55,14 +56,19 @@ async fn send(
     payload: &'static str,
 ) -> Result<(), WriteRefused> {
     writer
-        .item(backend, seq, Bytes::from_static(payload.as_bytes()))
+        .item(
+            backend,
+            &PlainSealing::new().await.sealer(),
+            seq,
+            Bytes::from_static(payload.as_bytes()),
+        )
         .await
 }
 
 #[tokio::test]
 async fn an_item_within_the_grant_is_appended_with_the_seq_the_client_gave() {
     let (backend, call_id) = channel_call((4, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
 
     let written = send(&writer, &backend, 1, "abc").await;
 
@@ -81,7 +87,7 @@ async fn an_item_within_the_grant_is_appended_with_the_seq_the_client_gave() {
 #[tokio::test]
 async fn an_item_past_the_grant_of_items_is_refused_for_credit() {
     let (backend, call_id) = channel_call((1, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     send(&writer, &backend, 1, "a")
         .await
         .expect("item 1 is taken");
@@ -99,7 +105,7 @@ async fn an_item_past_the_grant_of_items_is_refused_for_credit() {
 #[tokio::test]
 async fn an_item_past_the_grant_of_bytes_is_refused_for_credit() {
     let (backend, call_id) = channel_call((4, 4)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     send(&writer, &backend, 1, "abc")
         .await
         .expect("item 1 is taken");
@@ -115,7 +121,7 @@ async fn an_item_past_the_grant_of_bytes_is_refused_for_credit() {
 #[tokio::test]
 async fn an_item_exactly_at_the_grant_is_taken() {
     let (backend, call_id) = channel_call((2, 5)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     send(&writer, &backend, 1, "abc")
         .await
         .expect("item 1 is taken");
@@ -128,7 +134,7 @@ async fn an_item_exactly_at_the_grant_is_taken() {
 #[tokio::test]
 async fn an_item_that_skips_a_seq_is_out_of_order_and_writes_nothing() {
     let (backend, call_id) = channel_call((4, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
 
     let written = send(&writer, &backend, 2, "a").await;
 
@@ -143,7 +149,7 @@ async fn an_item_that_skips_a_seq_is_out_of_order_and_writes_nothing() {
 #[tokio::test]
 async fn an_item_sent_twice_is_taken_once() {
     let (backend, call_id) = channel_call((4, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     send(&writer, &backend, 1, "abc")
         .await
         .expect("item 1 is taken");
@@ -158,7 +164,7 @@ async fn an_item_sent_twice_is_taken_once() {
 #[tokio::test]
 async fn another_payload_at_a_taken_seq_is_out_of_order() {
     let (backend, call_id) = channel_call((4, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     send(&writer, &backend, 1, "abc")
         .await
         .expect("item 1 is taken");
@@ -174,7 +180,7 @@ async fn another_payload_at_a_taken_seq_is_out_of_order() {
 #[tokio::test]
 async fn a_half_close_is_appended_with_the_seq_the_client_gave() {
     let (backend, call_id) = channel_call((4, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     send(&writer, &backend, 1, "abc")
         .await
         .expect("item 1 is taken");
@@ -200,7 +206,7 @@ async fn a_half_close_is_appended_with_the_seq_the_client_gave() {
 #[tokio::test]
 async fn a_half_close_that_skips_an_item_is_out_of_order() {
     let (backend, call_id) = channel_call((4, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     send(&writer, &backend, 1, "abc")
         .await
         .expect("item 1 is taken");
@@ -221,7 +227,7 @@ async fn a_half_close_that_skips_an_item_is_out_of_order() {
 #[tokio::test]
 async fn a_half_close_below_the_next_seq_is_out_of_order() {
     let (backend, call_id) = channel_call((4, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     send(&writer, &backend, 1, "abc")
         .await
         .expect("item 1 is taken");
@@ -240,7 +246,7 @@ async fn a_half_close_below_the_next_seq_is_out_of_order() {
 #[tokio::test]
 async fn a_half_close_sent_twice_changes_nothing() {
     let (backend, call_id) = channel_call((4, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     writer
         .half_close(&backend, 1)
         .await
@@ -256,7 +262,7 @@ async fn a_half_close_sent_twice_changes_nothing() {
 #[tokio::test]
 async fn a_half_close_needs_no_credit() {
     let (backend, call_id) = channel_call((1, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     send(&writer, &backend, 1, "a")
         .await
         .expect("item 1 is taken");
@@ -269,7 +275,7 @@ async fn a_half_close_needs_no_credit() {
 #[tokio::test]
 async fn an_item_after_the_half_close_is_refused_as_closed() {
     let (backend, call_id) = channel_call((4, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     writer
         .half_close(&backend, 1)
         .await
@@ -283,7 +289,7 @@ async fn an_item_after_the_half_close_is_refused_as_closed() {
 #[tokio::test]
 async fn an_append_the_backend_fails_is_not_repeated() {
     let (backend, call_id) = channel_call((4, 100)).await;
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
     backend.fail(FailingMethod::Append, 1);
 
     let written = send(&writer, &backend, 1, "a").await;
@@ -305,7 +311,7 @@ async fn a_channel_the_call_does_not_have_is_the_backends_to_refuse() {
         .admit(call)
         .await
         .expect("the test call is admitted");
-    let writer = ChannelWriter::new(call_id, StreamDirection::Up);
+    let writer = ChannelWriter::new(plain_place(call_id), StreamDirection::Up);
 
     let written = send(&writer, &backend, 1, "a").await;
 
@@ -503,12 +509,12 @@ fn the_directions_are_named_from_the_side_that_sends() {
     let call_id = CallId::generate();
 
     assert_eq!(
-        ChannelWriter::up(call_id),
-        ChannelWriter::new(call_id, StreamDirection::Up)
+        ChannelWriter::up(plain_place(call_id)),
+        ChannelWriter::new(plain_place(call_id), StreamDirection::Up)
     );
     assert_eq!(
-        ChannelWriter::down(call_id),
-        ChannelWriter::new(call_id, StreamDirection::Down)
+        ChannelWriter::down(plain_place(call_id)),
+        ChannelWriter::new(plain_place(call_id), StreamDirection::Down)
     );
     assert_eq!(
         ChannelGrants::up(call_id),
@@ -518,6 +524,9 @@ fn the_directions_are_named_from_the_side_that_sends() {
         ChannelGrants::down(call_id),
         ChannelGrants::new(call_id, StreamDirection::Down)
     );
-    assert_ne!(ChannelWriter::up(call_id), ChannelWriter::down(call_id));
+    assert_ne!(
+        ChannelWriter::up(plain_place(call_id)),
+        ChannelWriter::down(plain_place(call_id))
+    );
     assert_ne!(ChannelGrants::up(call_id), ChannelGrants::down(call_id));
 }

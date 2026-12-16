@@ -29,6 +29,7 @@ use ostrel_core::cancellation::CancelReason;
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::node_clock::NodeClock;
+use ostrel_core::payload_seal::PayloadSeal;
 use ostrel_core::responders::{AskedHeartbeat, SessionRegistrations, SessionToken};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
@@ -217,6 +218,8 @@ async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
                     protocol: "ostrel.gateway.v1",
                 },
             )),
+            seal: Arc::new(PayloadSeal::disabled()),
+            clock,
         }),
         responders: responder_use_cases(
             sessions,

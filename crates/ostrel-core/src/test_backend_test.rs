@@ -7089,6 +7089,7 @@ fn text_item(seq: u64, text: &'static str) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: Bytes::from_static(text.as_bytes()),
+        charged: u64::try_from(text.len()).expect("a test payload fits"),
     }
 }
 

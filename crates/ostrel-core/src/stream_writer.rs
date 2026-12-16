@@ -1,10 +1,15 @@
 //! What a node writes into a stream channel for the client that sends on it: its items, its end marker, and the
 //! grant of the channel the client receives on.
 
+use std::sync::Arc;
+
 use bytes::Bytes;
 use ostrel_backend::types::{AppendResult, StreamDirection, StreamItem, StreamRef};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
+
+use crate::payload_seal::SealFailure;
+use crate::stream_seal::{ChannelPlace, StreamSealer};
 
 /// Why a client's entry was not taken into its channel.
 #[derive(Debug, thiserror::Error)]
@@ -17,40 +22,66 @@ pub enum WriteRefused {
     Closed,
     #[error("the Backend did not take the entry: {0}")]
     Backend(#[from] BackendError),
+    #[error("the item could not be sealed: {0}")]
+    Sealing(Box<SealFailure>),
+}
+
+impl From<SealFailure> for WriteRefused {
+    fn from(failure: SealFailure) -> Self {
+        Self::Sealing(Box::new(failure))
+    }
 }
 
 /// The entries one client sends on one channel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelWriter {
     stream: StreamRef,
+    place: Arc<ChannelPlace>,
 }
 
 impl ChannelWriter {
-    pub fn new(call_id: CallId, direction: StreamDirection) -> Self {
+    pub fn new(place: ChannelPlace, direction: StreamDirection) -> Self {
         Self {
-            stream: StreamRef { call_id, direction },
+            stream: StreamRef {
+                call_id: place.call_id,
+                direction,
+            },
+            place: Arc::new(place),
         }
     }
 
     /// The items and the end marker the caller sends to the Responder.
-    pub fn up(call_id: CallId) -> Self {
-        Self::new(call_id, StreamDirection::Up)
+    pub fn up(place: ChannelPlace) -> Self {
+        Self::new(place, StreamDirection::Up)
     }
 
     /// The items and the end marker the Responder sends to the caller.
-    pub fn down(call_id: CallId) -> Self {
-        Self::new(call_id, StreamDirection::Down)
+    pub fn down(place: ChannelPlace) -> Self {
+        Self::new(place, StreamDirection::Down)
     }
 
-    /// Appends the item the client numbered `seq`.
+    /// Appends the item the client numbered `seq`, sealed as the op says and charged the bytes of `payload` as the
+    /// client sent it.
     pub async fn item(
         &self,
         backend: &dyn Backend,
+        sealer: &StreamSealer<'_>,
         seq: u64,
         payload: Bytes,
     ) -> Result<(), WriteRefused> {
-        self.append(backend, StreamItem::Item { seq, payload })
-            .await
+        let charged = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+        let payload = sealer
+            .seal_item(&self.place, self.stream.direction, seq, payload)
+            .await?;
+        self.append(
+            backend,
+            StreamItem::Item {
+                seq,
+                payload,
+                charged,
+            },
+        )
+        .await
     }
 
     /// Appends the end marker the client numbered `seq`, which needs no credit.

@@ -127,6 +127,8 @@ async fn make_wait(
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     };
     match dispatcher
         .dispatch(&DispatchableCall::admitted(&admitted)?)

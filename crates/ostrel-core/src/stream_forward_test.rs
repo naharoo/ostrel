@@ -6,6 +6,7 @@ use crate::stream_reader::{Batch, Forward, ReadFailed};
 use ostrel_proto::identifiers::CallId;
 
 use super::*;
+use crate::test_support::plain_place;
 
 /// The answers a test scripted for the reads and the grant reads, and how many of each were asked.
 #[derive(Clone, Default)]
@@ -99,6 +100,7 @@ fn entry(seq: u64) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: "x".into(),
+        charged: 1,
     }
 }
 
@@ -113,7 +115,7 @@ fn batch(entries: Vec<StreamItem>, more: bool) -> Batch {
 fn forwarding() -> StreamForward {
     let call_id = CallId::generate();
     StreamForward::new(
-        Some(ChannelReader::down(call_id)),
+        Some(ChannelReader::down(plain_place(call_id))),
         Some(CreditForwarder::up(call_id, 4, 100)),
     )
 }

@@ -2121,7 +2121,9 @@ pub async fn f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_
     Ok(())
 }
 
-pub async fn f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_holds<F: BackendFactory>(
+pub async fn f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_holds<
+    F: BackendFactory,
+>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
     let fixture = ConformanceFixture::new(factory).await?;
@@ -2148,7 +2150,9 @@ pub async fn f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_hold
         "one byte charged past the bytes granted is refused"
     );
     assert_eq!(
-        backend.append(&up(&call), charged_item(2, envelope, 0)).await?,
+        backend
+            .append(&up(&call), charged_item(2, envelope, 0))
+            .await?,
         AppendResult::Ok,
         "an item charged nothing is taken where the bytes granted are used up"
     );
@@ -2159,10 +2163,7 @@ pub async fn f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_hold
     );
     assert_eq!(
         read_all(backend, &up(&call)).await?,
-        vec![
-            charged_item(1, envelope, 10),
-            charged_item(2, envelope, 0)
-        ],
+        vec![charged_item(1, envelope, 10), charged_item(2, envelope, 0)],
         "a read returns each item with the bytes it was charged"
     );
     Ok(())

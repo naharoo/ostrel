@@ -559,6 +559,8 @@ async fn starting(
             cancellations,
             backend,
             metrics: Arc::clone(&metrics),
+            seal: Arc::clone(&seal),
+            clock,
         });
         let responders = use_cases::responder_use_cases(
             sessions,

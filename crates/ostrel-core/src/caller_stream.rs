@@ -96,13 +96,13 @@ impl CallerStream {
             judge: admitted.up_judge.clone(),
             ended: false,
             takes,
-            items: ChannelWriter::up(admitted.call_id),
+            items: ChannelWriter::up(admitted.stream_place()),
             credits: ChannelGrants::down(admitted.call_id),
             grant_failed: false,
             forward: Some(StreamForward::new(
                 takes
                     .credits()
-                    .then(|| ChannelReader::down(admitted.call_id)),
+                    .then(|| ChannelReader::down(admitted.stream_place())),
                 admitted
                     .up_window
                     .filter(|_window| takes.items())
@@ -151,7 +151,7 @@ impl CallerStream {
             .await;
         self.forward = Some(forward);
         for entry in passed.entries {
-            if let StreamItem::Item { seq, payload } = entry
+            if let StreamItem::Item { seq, payload, .. } = entry
                 && let Open::No = sink.item(seq, &payload).await
             {
                 return (Open::No, passed.incomplete);

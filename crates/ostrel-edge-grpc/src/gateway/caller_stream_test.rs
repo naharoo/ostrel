@@ -143,7 +143,7 @@ impl Streaming {
 
 fn item_write(call_id: CallId, seq: u64, payload: &str) -> ChannelWrite {
     ChannelWrite::Item {
-        channel: ChannelWriter::up(call_id),
+        channel: ChannelWriter::up(admitted_call(call_id).stream_place()),
         seq,
         payload: payload.as_bytes().to_vec(),
     }
@@ -189,7 +189,7 @@ async fn the_half_close_of_a_caller_is_written_as_the_end_it_numbered() {
             [
                 item_write(call_id, 2, "last"),
                 ChannelWrite::End {
-                    channel: ChannelWriter::up(call_id),
+                    channel: ChannelWriter::up(admitted_call(call_id).stream_place()),
                     seq: 3
                 }
             ],
@@ -413,7 +413,7 @@ async fn the_writes_of_a_caller_are_one_at_a_time_and_in_the_order_it_sent_them(
             item_write(call_id, 2, "first"),
             item_write(call_id, 3, "second"),
             ChannelWrite::End {
-                channel: ChannelWriter::up(call_id),
+                channel: ChannelWriter::up(admitted_call(call_id).stream_place()),
                 seq: 4
             }
         ]
@@ -471,6 +471,7 @@ fn entry(seq: u64, payload: &'static str) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: payload.into(),
+        charged: u64::try_from(payload.len()).expect("a test payload fits"),
     }
 }
 
@@ -565,7 +566,7 @@ async fn an_item_the_responder_wrote_is_sent_to_the_caller_when_the_stream_is_wo
     assert_eq!(call.next_item().await, (2, b"b".to_vec()));
     assert_eq!(
         call.node.asked().read[0],
-        ChannelReader::down(call.call_id),
+        ChannelReader::down(admitted_call(call.call_id).stream_place()),
         "the reader starts at the first entry of down"
     );
 }

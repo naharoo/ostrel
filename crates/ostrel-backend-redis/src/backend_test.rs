@@ -3820,6 +3820,7 @@ fn item(seq: u64, text: &'static str) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: Bytes::from_static(text.as_bytes()),
+        charged: u64::try_from(text.len()).expect("a test payload fits"),
     }
 }
 
@@ -3850,8 +3851,20 @@ async fn an_item_is_stored_under_the_id_0_and_its_seq_and_the_grant_and_counts_i
     assert_eq!(
         entries,
         vec![
-            ("0-1".to_owned(), vec![("p".to_owned(), b"one".to_vec())]),
-            ("0-2".to_owned(), vec![("p".to_owned(), b"two".to_vec())]),
+            (
+                "0-1".to_owned(),
+                vec![
+                    ("p".to_owned(), b"one".to_vec()),
+                    ("c".to_owned(), b"3".to_vec())
+                ]
+            ),
+            (
+                "0-2".to_owned(),
+                vec![
+                    ("p".to_owned(), b"two".to_vec()),
+                    ("c".to_owned(), b"3".to_vec())
+                ]
+            ),
             ("0-3".to_owned(), vec![("e".to_owned(), b"1".to_vec())]),
         ]
     );

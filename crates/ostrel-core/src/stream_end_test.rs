@@ -58,6 +58,7 @@ async fn take_an_item(fixture: &CallFixture) {
             StreamItem::Item {
                 seq: 1,
                 payload: Bytes::from_static(b"a"),
+                charged: 1,
             },
         )
         .await
@@ -171,6 +172,7 @@ async fn an_item_that_moved_the_idle_entry_after_the_claim_keeps_the_stream_and_
             StreamItem::Item {
                 seq: 2,
                 payload: Bytes::from_static(b"b"),
+                charged: 1,
             },
         )
         .await

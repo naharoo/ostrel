@@ -76,6 +76,7 @@ pub fn refused_write(refused: &WriteRefused) -> Status {
         WriteRefused::OutOfOrder => Status::invalid_argument(refused.to_string()),
         WriteRefused::Closed => Status::failed_precondition(refused.to_string()),
         WriteRefused::Backend(_) => Status::unavailable("the entry could not be stored"),
+        WriteRefused::Sealing(_) => Status::unavailable("the item could not be sealed"),
     }
 }
 

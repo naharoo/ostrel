@@ -163,6 +163,8 @@ pub(crate) fn admitted_call() -> AdmittedCall {
         up_window: None,
         up_judge: None,
         log_trace: None,
+        tenant: String::new(),
+        encrypt_payloads: false,
     }
 }
 

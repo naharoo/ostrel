@@ -11,6 +11,7 @@ use ostrel_core::responders::{
 };
 use ostrel_core::stream_items::ItemJudge;
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, STREAM_POLL_INTERVAL};
+use ostrel_core::stream_seal::ChannelPlace;
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{AttemptRef, CallId, OpId, RegId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -91,11 +92,13 @@ enum Parked {
     StreamItem {
         attempt: AttemptRef,
         op: OpId,
+        place: ChannelPlace,
         seq: u64,
         payload: Vec<u8>,
     },
     StreamHalfClose {
         attempt: AttemptRef,
+        place: ChannelPlace,
         seq: u64,
     },
     StreamGrant {
@@ -124,6 +127,8 @@ struct StreamOfAttempt {
     /// The grants of the `up` channel, none while a grant step holds them.
     up: Option<ChannelGrants>,
     op: OpId,
+    /// What the items of both channels are sealed and opened under.
+    place: ChannelPlace,
     /// Judges the items the Responder sends; none where the node was not told how to.
     judge: Option<ItemJudge>,
     /// The call was ended for what an item did: the frames the Responder still sends for it are dropped.
@@ -196,6 +201,8 @@ impl Forwarding {
 pub(crate) struct StreamStart {
     /// The seq the reader of `up` starts at: 2 where the invocation carried item 1.
     pub(crate) op: OpId,
+    /// What the items of both channels are sealed and opened under.
+    pub(crate) place: ChannelPlace,
     pub(crate) judge: Option<ItemJudge>,
     pub(crate) up_from: u64,
     /// What the Responder was told of the grant of `down` to begin with, in items and in bytes.
@@ -378,6 +385,7 @@ impl Flight {
         let up = reads_up.then(|| ChannelGrants::up(attempt.call_id));
         let StreamStart {
             op,
+            place,
             judge,
             up_from,
             down_told: (items, bytes),
@@ -385,7 +393,7 @@ impl Flight {
             wait,
         } = start;
         let forward = StreamForward::new(
-            reads_up.then(|| ChannelReader::up(attempt.call_id, up_from)),
+            reads_up.then(|| ChannelReader::up(place.clone(), up_from)),
             writes_down.then(|| CreditForwarder::down(attempt.call_id, items, bytes)),
         );
         self.streams.insert(
@@ -395,6 +403,7 @@ impl Flight {
                 reads_up,
                 up,
                 op,
+                place,
                 judge,
                 violated: false,
                 forwarding: Forwarding {
@@ -431,9 +440,11 @@ impl Flight {
             return Ok(Some(judge.outcome(&violation)));
         }
         let op = stream.op.clone();
+        let place = stream.place.clone();
         self.parked.push_back(Parked::StreamItem {
             attempt,
             op,
+            place,
             seq,
             payload,
         });
@@ -449,8 +460,15 @@ impl Flight {
         if self.is_ended(&attempt) {
             return Ok(());
         }
-        self.parked
-            .push_back(Parked::StreamHalfClose { attempt, seq });
+        let Some(stream) = self.streams.get(&attempt) else {
+            return Err(ProtocolViolation::NotAStreamOfTheSession);
+        };
+        let place = stream.place.clone();
+        self.parked.push_back(Parked::StreamHalfClose {
+            attempt,
+            place,
+            seq,
+        });
         Ok(())
     }
 
@@ -722,27 +740,34 @@ impl Flight {
                 Parked::StreamItem {
                     attempt,
                     op,
+                    place,
                     seq,
                     payload,
                 } => {
                     if self.has_room_for_a_stream_step() && !held.contains(&attempt) {
-                        self.append_item(service, attempt.clone(), op, seq, payload);
+                        self.append_item(service, attempt.clone(), op, place, seq, payload);
                     } else {
                         waiting.push_back(Parked::StreamItem {
                             attempt: attempt.clone(),
                             op,
+                            place,
                             seq,
                             payload,
                         });
                     }
                     held.push(attempt);
                 }
-                Parked::StreamHalfClose { attempt, seq } => {
+                Parked::StreamHalfClose {
+                    attempt,
+                    place,
+                    seq,
+                } => {
                     if self.has_room_for_a_stream_step() && !held.contains(&attempt) {
-                        self.append_end(service, attempt.clone(), seq);
+                        self.append_end(service, attempt.clone(), place, seq);
                     } else {
                         waiting.push_back(Parked::StreamHalfClose {
                             attempt: attempt.clone(),
+                            place,
                             seq,
                         });
                     }
@@ -788,11 +813,12 @@ impl Flight {
         service: &GatewayService,
         attempt: AttemptRef,
         op: OpId,
+        place: ChannelPlace,
         seq: u64,
         payload: Vec<u8>,
     ) {
         let append = Arc::clone(&service.calls.append_item);
-        let channel = ChannelWriter::down(attempt.call_id);
+        let channel = ChannelWriter::down(place);
         self.streaming.push(attempt.clone());
         self.steps.spawn(async move {
             let written = append(channel, seq, payload).await;
@@ -800,9 +826,15 @@ impl Flight {
         });
     }
 
-    fn append_end(&mut self, service: &GatewayService, attempt: AttemptRef, seq: u64) {
+    fn append_end(
+        &mut self,
+        service: &GatewayService,
+        attempt: AttemptRef,
+        place: ChannelPlace,
+        seq: u64,
+    ) {
         let append = Arc::clone(&service.calls.append_end);
-        let channel = ChannelWriter::down(attempt.call_id);
+        let channel = ChannelWriter::down(place);
         self.streaming.push(attempt.clone());
         self.steps.spawn(async move {
             let written = append(channel, seq).await;

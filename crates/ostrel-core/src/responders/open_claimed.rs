@@ -33,7 +33,7 @@ impl Undeliverable {
         }
     }
 
-    pub(crate) fn of(failure: &SealFailure) -> Self {
+    pub fn of(failure: &SealFailure) -> Self {
         match failure {
             SealFailure::Corrupt(_) => Self::Corrupt,
             SealFailure::KeyUnavailable { .. } | SealFailure::Cipher(_) => Self::KeyUnavailable,
@@ -134,21 +134,30 @@ impl ResponderSessions<'_> {
     }
 
     async fn end_call(&self, claimed: &Invocation, undeliverable: Undeliverable) {
-        let ended = Resolve {
-            reason: ResolveReason::Fail {
-                outcome: Outcome {
-                    code: OutcomeCode::Internal.into(),
-                    detail: undeliverable.to_string(),
-                    detail_code: undeliverable.detail_code().to_owned(),
-                    ..Outcome::default()
-                },
+        end_undeliverable(self.backend, claimed.attempt_ref.call_id, undeliverable).await;
+    }
+}
+
+/// Ends the call `INTERNAL` with the detail code `undeliverable` names, for a payload of it that cannot be opened.
+pub async fn end_undeliverable(
+    backend: &dyn ostrel_backend::Backend,
+    call_id: ostrel_proto::identifiers::CallId,
+    undeliverable: Undeliverable,
+) {
+    let ended = Resolve {
+        reason: ResolveReason::Fail {
+            outcome: Outcome {
+                code: OutcomeCode::Internal.into(),
+                detail: undeliverable.to_string(),
+                detail_code: undeliverable.detail_code().to_owned(),
+                ..Outcome::default()
             },
-            target: ResolveTarget::Call(claimed.attempt_ref.call_id),
-            next: Next::Final,
-        };
-        if let Err(error) = self.backend.resolve(ended).await {
-            tracing::warn!(%error, call_id = %claimed.attempt_ref.call_id, "a call whose payloads cannot be opened could not be ended; its attempt ends with its lease");
-        }
+        },
+        target: ResolveTarget::Call(call_id),
+        next: Next::Final,
+    };
+    if let Err(error) = backend.resolve(ended).await {
+        tracing::warn!(%error, %call_id, "a call whose payloads cannot be opened could not be ended; its attempt ends with its lease");
     }
 }
 

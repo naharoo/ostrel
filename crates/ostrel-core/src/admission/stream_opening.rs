@@ -12,6 +12,8 @@ use ostrel_proto::ostrel::group_selection;
 use ostrel_registry::op_policy::{EffectiveOpPolicy, EffectiveStream, PolicyField, SourceLayer};
 
 use crate::admission::caller_options::CallOptions;
+use crate::payload_seal::SealFailure;
+use crate::stream_seal::{ChannelPlace, StreamSealer};
 
 /// A grant of one channel as the Backend keeps it: cumulative, counted from nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,10 +61,41 @@ pub enum OpeningFailed {
 pub struct StreamOpening {
     up: Option<Window>,
     down: Option<Window>,
-    first_item: Option<Bytes>,
+    first_item: Option<FirstItem>,
+}
+
+/// The first item the header carried, with the bytes the caller sent and what the Backend is to hold of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FirstItem {
+    charged: u64,
+    stored: Bytes,
+}
+
+impl FirstItem {
+    fn of(plaintext: &[u8]) -> Self {
+        Self {
+            charged: u64::try_from(plaintext.len()).unwrap_or(u64::MAX),
+            stored: Bytes::copy_from_slice(plaintext),
+        }
+    }
 }
 
 impl StreamOpening {
+    /// Envelopes the first item the opening appends, as the sealer seals item 1 of `up` of `place`, so that the
+    /// Backend holds the envelope and is charged the bytes the caller sent.
+    pub async fn seal_first_item(
+        &mut self,
+        sealer: &StreamSealer<'_>,
+        place: &ChannelPlace,
+    ) -> Result<(), SealFailure> {
+        if let Some(first) = &mut self.first_item {
+            first.stored = sealer
+                .seal_item(place, StreamDirection::Up, 1, first.stored.clone())
+                .await?;
+        }
+        Ok(())
+    }
+
     /// What the channel the caller sends on starts granted, none for a call that has no such channel.
     pub fn up_window(&self) -> Option<Window> {
         self.up
@@ -88,12 +121,12 @@ impl StreamOpening {
             ExchangePattern::StreamRequest => Some(Self {
                 up: Some(window),
                 down: None,
-                first_item: first_item.map(Bytes::copy_from_slice),
+                first_item: first_item.map(FirstItem::of),
             }),
             ExchangePattern::Channel => Some(Self {
                 up: Some(window),
                 down: Some(down),
-                first_item: first_item.map(Bytes::copy_from_slice),
+                first_item: first_item.map(FirstItem::of),
             }),
             ExchangePattern::Unspecified | ExchangePattern::RequestResponse => None,
         }
@@ -120,14 +153,15 @@ impl StreamOpening {
                     .await?;
             }
         }
-        if let Some(payload) = &self.first_item {
+        if let Some(first) = &self.first_item {
             let stream = StreamRef {
                 call_id,
                 direction: StreamDirection::Up,
             };
             let item = StreamItem::Item {
                 seq: 1,
-                payload: payload.clone(),
+                payload: first.stored.clone(),
+                charged: first.charged,
             };
             match backend.append(&stream, item).await? {
                 AppendResult::Ok | AppendResult::Duplicate => {}

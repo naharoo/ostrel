@@ -7,7 +7,8 @@ use ostrel_proto::ostrel::internal::v1::policy_snapshot;
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CallSettings, ORDERS_CONTRACT, backend_clock, new_call, op, orders_revision, synced_revisions,
+    CallSettings, ORDERS_CONTRACT, PlainSealing, backend_clock, new_call, op, orders_revision,
+    synced_revisions,
 };
 
 fn stream_policy() -> policy_snapshot::Stream {
@@ -115,7 +116,8 @@ async fn read_of(
 ) -> Result<Option<InvocationStream>, StreamUnreadable> {
     let latest = synced_revisions(backend).await;
     backend.take_calls();
-    invocation_stream(backend, &latest, claimed).await
+    let plain = PlainSealing::new().await;
+    invocation_stream(backend, &latest, &plain.sealer(), claimed).await
 }
 
 /// The judge of the Responder's items of the orders contract: its `Order` message, the limits of `stream_policy`.
@@ -215,6 +217,7 @@ async fn a_stream_request_carries_no_grant_and_the_first_item_of_up() {
         StreamItem::Item {
             seq: 1,
             payload: Bytes::from_static(b"abc"),
+            charged: 3,
         },
     )
     .await;
@@ -256,6 +259,7 @@ async fn a_channel_carries_the_grant_of_down_and_the_first_item_of_up() {
         StreamItem::Item {
             seq: 1,
             payload: Bytes::new(),
+            charged: 0,
         },
     )
     .await;
@@ -467,6 +471,7 @@ async fn a_header_without_item_one_is_told_no_first_item_whatever_up_holds_by_th
             StreamItem::Item {
                 seq: 1,
                 payload: Bytes::from_static(b"sent after admission"),
+                charged: 20,
             },
         )
         .await;
@@ -493,6 +498,7 @@ async fn a_header_that_carried_an_empty_item_one_is_told_an_empty_first_item() {
         StreamItem::Item {
             seq: 1,
             payload: Bytes::new(),
+            charged: 0,
         },
     )
     .await;

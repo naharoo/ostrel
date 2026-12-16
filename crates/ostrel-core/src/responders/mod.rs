@@ -42,9 +42,9 @@ pub use self::credits::{
     ClaimRefused, GivenUpClaim, Granted, PendingClaim, SessionRegistrations, UnknownRegistration,
 };
 pub use self::heartbeat::{AttemptHeartbeat, InvalidProgressReport, ProgressReport};
-pub use self::invocation_stream::{InvocationStream, StreamUnreadable};
+pub use self::invocation_stream::{InvocationStream, StreamUnreadable, place_of};
 pub use self::invocation_types::InvocationTypes;
-pub use self::open_claimed::Undeliverable;
+pub use self::open_claimed::{Undeliverable, end_undeliverable};
 pub use self::queue_wakes::{ClaimOutcome, Enrollment, FeedTicket, HandFedWakes, QueueWakes};
 pub use self::queue_watch::{QueueWatch, Reopened};
 pub use self::registration::{
@@ -62,6 +62,7 @@ use crate::node_clock::NodeClock;
 use crate::payload_seal::PayloadSeal;
 use crate::retry_decision::BackoffDraw;
 use crate::span_id_draw::SpanIdDraw;
+use crate::stream_seal::StreamSealer;
 use crate::subscriptions::Subscriptions;
 /// The Backend types these use cases carry, re-exported for the driving adapter that serves a Session and
 /// may not depend on `ostrel-backend` itself.
@@ -941,7 +942,14 @@ impl<'a> ResponderSessions<'a> {
         &self,
         claimed: &Invocation,
     ) -> Result<Option<InvocationStream>, StreamUnreadable> {
-        invocation_stream::invocation_stream(self.backend, self.latest, claimed).await
+        let sealer = StreamSealer::new(&self.seal, self.clock);
+        let stream =
+            invocation_stream::invocation_stream(self.backend, self.latest, &sealer, claimed).await;
+        if let Err(StreamUnreadable::FirstItemUnopenable { call_id, failure }) = &stream {
+            let undeliverable = Undeliverable::of(failure);
+            end_undeliverable(self.backend, *call_id, undeliverable).await;
+        }
+        stream
     }
 
     /// Records a result in the Backend, and reads nothing of the Session.

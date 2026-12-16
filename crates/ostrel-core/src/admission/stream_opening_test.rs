@@ -87,6 +87,7 @@ fn the_header_payload_is_item_one_only_where_the_caller_sends_items() {
     .map(|pattern| {
         StreamOpening::of(pattern, &stream, &options, Some(b"abc"))
             .and_then(|opening| opening.first_item)
+            .map(|first| first.stored)
     });
 
     assert_eq!(
@@ -111,7 +112,9 @@ fn a_payload_of_no_bytes_is_an_item() {
     );
 
     assert_eq!(
-        opening.and_then(|opening| opening.first_item),
+        opening
+            .and_then(|opening| opening.first_item)
+            .map(|first| first.stored),
         Some(Bytes::new())
     );
 }

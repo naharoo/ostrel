@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
+
+use crate::node_clock::NodeClock;
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -1826,3 +1828,37 @@ pub(crate) fn branch_targets(groups: Vec<GroupName>) -> Vec<BranchTarget> {
 /// of five seconds after the Backend's time.
 pub(crate) const RESELECTING_THE_FIRST: Reselection<'static> =
     Reselection::new(&GroupDraw { below: &|_bound| 0 }, Duration::from_secs(5));
+
+/// A node whose payloads are not encrypted, for tests of what a stream does besides sealing its items.
+pub(crate) struct PlainSealing {
+    seal: crate::payload_seal::PayloadSeal,
+    clock: NodeClock,
+}
+
+impl PlainSealing {
+    pub(crate) async fn new() -> Self {
+        let backend = FakeBackend::new(backend_clock());
+        let clock = NodeClock::sync(auto_local_clock() as Arc<dyn Clock>, &backend)
+            .await
+            .expect("the fake Backend answers its time");
+        Self {
+            seal: crate::payload_seal::PayloadSeal::disabled(),
+            clock,
+        }
+    }
+
+    pub(crate) fn sealer(&self) -> crate::stream_seal::StreamSealer<'_> {
+        crate::stream_seal::StreamSealer::new(&self.seal, &self.clock)
+    }
+}
+
+/// The place of the items of a call whose op does not encrypt its payloads.
+pub(crate) fn plain_place(call_id: CallId) -> crate::stream_seal::ChannelPlace {
+    crate::stream_seal::ChannelPlace {
+        call_id,
+        op: op("acme.feed.v1.Feed/Chat"),
+        tenant: "acme".to_owned(),
+        encrypt_payloads: false,
+        deadline: backend_clock().now(),
+    }
+}

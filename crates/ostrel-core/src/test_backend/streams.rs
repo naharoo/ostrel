@@ -146,8 +146,8 @@ pub(super) fn append(
     if channel.last_seq.checked_add(1) != Some(seq_of(&item)) {
         return Ok(AppendResult::SeqConflict);
     }
-    if let StreamItem::Item { seq, payload } = &item {
-        let bytes = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+    if let StreamItem::Item { seq, charged, .. } = &item {
+        let bytes = *charged;
         let covered = *seq <= channel.granted_seq
             && channel
                 .cum_bytes

@@ -4438,6 +4438,7 @@ fn first_item_of(call_id: CallId, payload: Vec<u8>) -> FakeCall {
         stream: stream_of(call_id, StreamDirection::Up),
         item: StreamItem::Item {
             seq: 1,
+            charged: u64::try_from(payload.len()).expect("a test payload fits"),
             payload: payload.into(),
         },
     }

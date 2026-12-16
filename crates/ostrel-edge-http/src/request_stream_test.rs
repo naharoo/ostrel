@@ -298,6 +298,7 @@ impl Channel {
             entries.push(StreamItem::Item {
                 seq: inner.cursor as u64 + 1,
                 payload: Bytes::from(inner.appended[inner.cursor].clone()),
+                charged: inner.appended[inner.cursor].len() as u64,
             });
             inner.cursor += 1;
         }

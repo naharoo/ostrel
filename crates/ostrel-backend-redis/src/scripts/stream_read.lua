@@ -12,9 +12,9 @@ local items = {'items'}
 for _, entry in ipairs(entries) do
   local seq = tonumber(string.match(entry[1], '^0%-(%d+)$'))
   if entry[2][1] == 'p' then
-    items[#items + 1] = {seq, 'item', entry[2][2]}
+    items[#items + 1] = {seq, 'item', entry[2][2], tonumber(entry[2][4])}
   else
-    items[#items + 1] = {seq, 'end', ''}
+    items[#items + 1] = {seq, 'end', '', 0}
   end
 end
 return items

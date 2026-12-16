@@ -5,7 +5,7 @@ use ostrel_core::responders::{
     AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, ClaimContinuation,
     ForwardedToken, Invocation, InvocationStream, LeaseState, ProgressReport, RegisterError,
     RegisterRefused, RegistrationError, ReportId, ReportedResult, ResultRefused, RevisionNumber,
-    Unauthenticated, Undeliverable, UnknownRegistration,
+    Unauthenticated, Undeliverable, UnknownRegistration, place_of,
 };
 use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
@@ -4195,7 +4195,10 @@ type FrameOf = fn(CallId) -> wire::SessionClientFrame;
 
 fn down_item(call_id: CallId, seq: u64, payload: &str) -> ChannelWrite {
     ChannelWrite::Item {
-        channel: ChannelWriter::down(call_id),
+        channel: ChannelWriter::down(place_of(&streaming_claim(
+            call_id,
+            ExchangePattern::Channel,
+        ))),
         seq,
         payload: payload.as_bytes().to_vec(),
     }
@@ -4220,7 +4223,10 @@ async fn the_items_and_the_half_close_of_a_responder_are_written_to_the_down_cha
                 down_item(call_id, 1, "first"),
                 down_item(call_id, 2, "second"),
                 ChannelWrite::End {
-                    channel: ChannelWriter::down(call_id),
+                    channel: ChannelWriter::down(place_of(&streaming_claim(
+                        call_id,
+                        ExchangePattern::Channel
+                    ))),
                     seq: 3
                 }
             ],
@@ -4385,7 +4391,10 @@ async fn the_frames_of_one_stream_are_written_one_at_a_time_in_the_order_sent() 
             down_item(call_id, 1, "first"),
             down_item(call_id, 2, "second"),
             ChannelWrite::End {
-                channel: ChannelWriter::down(call_id),
+                channel: ChannelWriter::down(place_of(&streaming_claim(
+                    call_id,
+                    ExchangePattern::Channel
+                ))),
                 seq: 3
             }
         ]
@@ -4546,6 +4555,7 @@ fn entry(seq: u64, payload: &'static str) -> StreamItem {
     StreamItem::Item {
         seq,
         payload: payload.into(),
+        charged: u64::try_from(payload.len()).expect("a test payload fits"),
     }
 }
 
@@ -4645,7 +4655,10 @@ async fn the_reader_of_up_starts_where_the_invocation_left_item_one() {
 
         assert_eq!(
             call.node.asked().read[0],
-            ChannelReader::up(call.call_id, from_seq),
+            ChannelReader::up(
+                place_of(&streaming_claim(call.call_id, ExchangePattern::Channel)),
+                from_seq
+            ),
             "{first_item:?}"
         );
     }
