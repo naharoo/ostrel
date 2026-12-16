@@ -195,7 +195,7 @@ async fn a_unary_call_is_delivered_intact_while_the_keyspace_holds_none_of_its_p
 -> Test {
     let keys = key_file("unary-keyspace")?;
     let subject = "alice-the-marker";
-    let passport = passport_call(encrypting_extra(&keys, true), subject).await?;
+    let passport = Box::pin(passport_call(encrypting_extra(&keys, true), subject)).await?;
     std::fs::remove_file(&keys)?;
 
     assert!(
@@ -250,7 +250,7 @@ async fn a_unary_call_is_delivered_intact_while_the_keyspace_holds_none_of_its_p
 #[tokio::test(flavor = "multi_thread")]
 async fn with_no_key_provider_a_call_is_stored_as_it_always_was() -> Test {
     let subject = "alice-the-marker";
-    let passport = passport_call(Extra::default(), subject).await?;
+    let passport = Box::pin(passport_call(Extra::default(), subject)).await?;
 
     assert!(contains(&passport.held, passport.id.as_bytes()));
     assert!(
