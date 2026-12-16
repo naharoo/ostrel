@@ -282,3 +282,187 @@ mod sealed_first_item {
         );
     }
 }
+
+mod first_item_key_failures {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use ostrel_backend::Clock;
+    use ostrel_crypto::ProviderError;
+    use ostrel_proto::identifiers::CallId;
+    use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+
+    use super::*;
+    use crate::node_clock::NodeClock;
+    use crate::payload_seal::SealFailure;
+    use crate::stream_seal::{ChannelPlace, StreamSealer};
+    use crate::test_backend::FakeBackend;
+    use crate::test_seal::{SealRig, seal_rig};
+    use crate::test_support::{AutoClock, auto_local_clock, backend_clock, plain_place};
+
+    const FIRST: &[u8] = b"the first item of the header";
+
+    fn channel_opening() -> StreamOpening {
+        StreamOpening::of(
+            ExchangePattern::Channel,
+            &stream(4, 100, 100),
+            &CallOptions::default(),
+            Some(FIRST),
+        )
+        .expect("a channel call has an opening")
+    }
+
+    struct Node {
+        rig: SealRig,
+        local: Arc<AutoClock>,
+        clock: NodeClock,
+    }
+
+    impl Node {
+        async fn new() -> Self {
+            let backend = FakeBackend::new(backend_clock());
+            let local = auto_local_clock();
+            let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+                .await
+                .expect("the fake Backend answers its time");
+            Self {
+                rig: seal_rig(),
+                local,
+                clock,
+            }
+        }
+
+        fn place_due_in(&self, left: Duration) -> ChannelPlace {
+            let now = self
+                .clock
+                .backend_now()
+                .expect("the Backend time is in range");
+            ChannelPlace {
+                encrypt_payloads: true,
+                deadline: ostrel_proto::identifiers::Ts::try_from(
+                    now.unix_micros() + i64::try_from(left.as_micros()).expect("fits"),
+                )
+                .expect("a deadline"),
+                ..plain_place(CallId::generate())
+            }
+        }
+
+        async fn seal(
+            &self,
+            opening: &mut StreamOpening,
+            place: &ChannelPlace,
+        ) -> Result<(), SealFailure> {
+            opening
+                .seal_first_item(&StreamSealer::new(&self.rig.seal, &self.clock), place)
+                .await
+        }
+    }
+
+    fn unavailable() -> ProviderError {
+        ProviderError::Unavailable {
+            reason: "no route".to_owned(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_that_refuses_the_key_fails_the_first_item_at_once_and_leaves_the_opening_as_it_was()
+     {
+        let node = Node::new().await;
+        node.rig.provider.fail_next([ProviderError::Refused {
+            reason: "key disabled".to_owned(),
+        }]);
+        let place = node.place_due_in(Duration::from_secs(10));
+        let mut opening = channel_opening();
+        let before = opening.clone();
+        let started = node.local.now();
+
+        let failure = node.seal(&mut opening, &place).await;
+
+        let Err(SealFailure::KeyUnavailable { transient, .. }) = failure else {
+            panic!("the first item sealed or failed otherwise: {failure:?}");
+        };
+        assert!(!transient, "a refusal is not a key that may still come");
+        assert_eq!(node.rig.provider.asked(), 1, "a refusal is not asked again");
+        assert_eq!(opening, before, "nothing of the first item was replaced");
+        assert_eq!(node.local.now(), started, "no wait was made");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_that_could_not_be_had_at_first_is_asked_again_after_the_backoff_floor_and_the_first_item_seals()
+     {
+        let node = Node::new().await;
+        node.rig.provider.fail_next([unavailable(), unavailable()]);
+        let place = node.place_due_in(Duration::from_secs(10));
+        let mut opening = channel_opening();
+        let started = node.local.now();
+
+        node.seal(&mut opening, &place)
+            .await
+            .expect("the first item seals once the key comes");
+
+        assert_eq!(node.rig.provider.asked(), 3);
+        assert_eq!(
+            node.local.now().unix_micros() - started.unix_micros(),
+            100_000,
+            "two waits of the backoff floor on the injected clock"
+        );
+        let sealed = opening
+            .first_item
+            .expect("the opening keeps its first item");
+        assert!(
+            !sealed
+                .stored
+                .windows(FIRST.len())
+                .any(|window| window == FIRST),
+            "the plaintext is in what the Backend is to hold"
+        );
+        assert_eq!(
+            sealed.charged,
+            u64::try_from(FIRST.len()).expect("a test payload fits"),
+            "the item is charged the bytes the caller sent"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_that_stays_unavailable_is_asked_until_a_wait_would_leave_under_a_try_floor_of_the_deadline()
+     {
+        for (left_ms, asked) in [(150, 2), (149, 1)] {
+            let node = Node::new().await;
+            node.rig.provider.fail_next(vec![unavailable(); 100]);
+            let place = node.place_due_in(Duration::from_millis(left_ms));
+            let mut opening = channel_opening();
+            let before = opening.clone();
+
+            let failure = node.seal(&mut opening, &place).await;
+
+            let Err(SealFailure::KeyUnavailable { transient, .. }) = failure else {
+                panic!("{left_ms} ms: {failure:?}");
+            };
+            assert!(transient, "{left_ms} ms");
+            assert_eq!(node.rig.provider.asked(), asked, "{left_ms} ms");
+            assert_eq!(opening, before, "{left_ms} ms");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_opening_without_a_first_item_asks_the_provider_for_nothing() {
+        let node = Node::new().await;
+        node.rig.provider.fail_next([ProviderError::Refused {
+            reason: "key disabled".to_owned(),
+        }]);
+        let place = node.place_due_in(Duration::from_secs(10));
+        let mut opening = StreamOpening::of(
+            ExchangePattern::RequestStream,
+            &stream(4, 100, 100),
+            &CallOptions::default(),
+            Some(FIRST),
+        )
+        .expect("a request stream has an opening");
+
+        node.seal(&mut opening, &place)
+            .await
+            .expect("there is nothing to seal");
+
+        assert_eq!(node.rig.provider.asked(), 0);
+    }
+}
