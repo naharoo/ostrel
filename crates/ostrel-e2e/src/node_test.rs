@@ -504,8 +504,9 @@ fn a_node_is_given_the_fake_key_service_and_credentials_named_by_its_launch() {
     let mut launch = launch_with(false);
     launch.extra.kms_endpoint = Some("http://127.0.0.1:4566".to_owned());
 
-    let environment: std::collections::BTreeMap<_, _> =
-        kms_environment_of(&launch, "launch-1").into_iter().collect();
+    let environment: std::collections::BTreeMap<_, _> = kms_environment_of(&launch, "launch-1")
+        .into_iter()
+        .collect();
 
     assert_eq!(
         environment,

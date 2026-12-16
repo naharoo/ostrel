@@ -126,6 +126,9 @@ pub struct Extra {
     pub interference: bool,
     /// The file the node writes its profile to when it ends, for a node built to profile; unset takes none.
     pub profile_output: Option<std::path::PathBuf>,
+    /// The endpoint of a fake key service the nodes reach through the AWS default chain; each node's credential
+    /// is named by its launch, so the service counts each node as a caller of its own.
+    pub kms_endpoint: Option<String>,
 }
 
 /// `backend.redis.sentinel`: the name Sentinels know the primary by, and where they are, each as `host:port`.
