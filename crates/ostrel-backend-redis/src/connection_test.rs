@@ -343,3 +343,136 @@ async fn a_late_failure_on_a_replaced_connection_leaves_its_successor() {
     assert_ne!(successor_ids, first_ids);
     assert_eq!(pool_client_ids(&pool, 1).await, successor_ids);
 }
+
+/// A Sentinel that accepts every connection and never answers, so a resolve through it waits for its own bounds.
+struct SilentSentinel {
+    address: std::net::SocketAddr,
+    accepted: tokio::sync::watch::Receiver<usize>,
+}
+
+impl SilentSentinel {
+    async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (count, accepted) = tokio::sync::watch::channel(0);
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+                count.send_replace(held.len());
+            }
+        });
+        Self { address, accepted }
+    }
+
+    async fn until_accepted(&self, connections: usize) {
+        let mut accepted = self.accepted.clone();
+        tokio::time::timeout(
+            FAILURE_BOUND,
+            accepted.wait_for(|accepted| *accepted >= connections),
+        )
+        .await
+        .expect("the Sentinel was never connected to")
+        .expect("the Sentinel stays up");
+    }
+}
+
+/// How long the pool in these tests waits for the reply of a command, and so for a connection.
+const SHORT: Duration = Duration::from_millis(100);
+
+/// A pool whose every slot is empty, behind a Sentinel that never answers: the state after command timeouts
+/// discarded every connection.
+fn pool_behind(sentinel: &SilentSentinel, slots: usize) -> CommandPool {
+    let sentinels = [sentinel.address.to_string().parse().unwrap()];
+    let target =
+        RedisTarget::sentinel("ostrel-master", &sentinels, None, "redis://ignored", None).unwrap();
+    CommandPool {
+        connector: Arc::new(Connector::new(target, SHORT).unwrap()),
+        timeout: SHORT,
+        slots: (0..slots).map(|_| Mutex::new(Slot::default())).collect(),
+        next: AtomicUsize::new(0),
+    }
+}
+
+/// What a caller of the pool got, and how long it waited for it on the paused clock.
+async fn connection_outcome(pool: &CommandPool) -> (Result<(), BackendError>, Duration) {
+    let started = tokio::time::Instant::now();
+    let connection = pool.connection().await.map(|_connection| ());
+    (connection, started.elapsed())
+}
+
+fn a_connect_that_timed_out(outcome: &(Result<(), BackendError>, Duration)) {
+    let (result, waited) = outcome;
+    let Err(BackendError::NotExecuted { source }) = result else {
+        panic!("a connection that was never made did not execute the command, not {result:?}");
+    };
+    let timed_out = source
+        .downcast_ref::<redis::RedisError>()
+        .is_some_and(redis::RedisError::is_timeout);
+    assert!(timed_out, "{source}");
+    assert_eq!(
+        *waited, SHORT,
+        "the connect was given up at the command timeout"
+    );
+}
+
+#[tokio::test]
+async fn a_reconnect_through_a_sentinel_that_never_answers_is_given_up_at_the_command_timeout_as_not_executed()
+ {
+    let sentinel = SilentSentinel::start().await;
+    let pool = pool_behind(&sentinel, 1);
+    tokio::time::pause();
+
+    let outcome = connection_outcome(&pool).await;
+    tokio::time::resume();
+
+    a_connect_that_timed_out(&outcome);
+    sentinel.until_accepted(1).await;
+}
+
+#[tokio::test]
+async fn reconnects_of_two_slots_behind_one_sentinel_are_each_given_up_at_the_command_timeout() {
+    let sentinel = SilentSentinel::start().await;
+    let pool = pool_behind(&sentinel, 2);
+    tokio::time::pause();
+
+    let (first, second) = tokio::join!(connection_outcome(&pool), connection_outcome(&pool));
+    tokio::time::resume();
+
+    a_connect_that_timed_out(&first);
+    a_connect_that_timed_out(&second);
+    sentinel.until_accepted(1).await;
+}
+
+#[tokio::test]
+async fn a_caller_waiting_for_a_slot_that_is_reconnecting_gives_up_at_the_command_timeout_too() {
+    let sentinel = SilentSentinel::start().await;
+    let pool = pool_behind(&sentinel, 1);
+    tokio::time::pause();
+
+    let (first, second) = tokio::join!(connection_outcome(&pool), connection_outcome(&pool));
+    tokio::time::resume();
+
+    a_connect_that_timed_out(&first);
+    a_connect_that_timed_out(&second);
+    sentinel.until_accepted(1).await;
+}
+
+#[tokio::test]
+async fn a_pub_sub_connection_opened_through_a_sentinel_that_never_answers_is_given_up_at_the_command_timeout()
+ {
+    let sentinel = SilentSentinel::start().await;
+    let pool = pool_behind(&sentinel, 1);
+    let (sender, _received) = tokio::sync::mpsc::unbounded_channel();
+    tokio::time::pause();
+
+    let started = tokio::time::Instant::now();
+    let opened = pool.push_connector().open(sender).await;
+    let waited = started.elapsed();
+    tokio::time::resume();
+
+    let error = opened.err().expect("the Sentinel never answers");
+    assert!(error.is_timeout(), "{error}");
+    assert_eq!(waited, SHORT);
+    sentinel.until_accepted(1).await;
+}
