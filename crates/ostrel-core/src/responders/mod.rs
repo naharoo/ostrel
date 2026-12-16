@@ -948,9 +948,14 @@ impl<'a> ResponderSessions<'a> {
         let sealer = StreamSealer::new(&self.seal, self.clock);
         let stream =
             invocation_stream::invocation_stream(self.backend, self.latest, &sealer, claimed).await;
-        if let Err(StreamUnreadable::FirstItemUnopenable { call_id, failure }) = &stream {
+        if let Err(StreamUnreadable::FirstItemUnopenable { failure, .. }) = &stream {
             let undeliverable = Undeliverable::of(failure);
-            end_undeliverable(self.backend, ResolveTarget::Call(*call_id), undeliverable).await;
+            end_undeliverable(
+                self.backend,
+                ResolveTarget::Attempt(claimed.attempt_ref.clone()),
+                undeliverable,
+            )
+            .await;
         }
         stream
     }
