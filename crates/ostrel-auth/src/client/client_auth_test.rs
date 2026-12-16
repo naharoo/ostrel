@@ -664,7 +664,8 @@ fn client_auth_with_private_keys(registry: ClientRegistry) -> ClientAuth {
         &registry,
         |uri| panic!("no jwks_uri client expected, asked for {uri}"),
         JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
-    );
+    )
+    .unwrap();
     client_auth_with(registry).with_private_key_jwt(verifier)
 }
 

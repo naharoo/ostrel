@@ -154,7 +154,8 @@ pub(crate) fn client_auth() -> ClientAuth {
         &registry,
         |uri| panic!("no jwks_uri client expected, asked for {uri}"),
         JwksRefreshPolicy::new(Duration::from_mins(10), Duration::from_secs(30)).unwrap(),
-    );
+    )
+    .unwrap();
     ClientAuth::new(registry, AccessTokens::new(settings, keys), federation)
         .with_private_key_jwt(partners)
 }

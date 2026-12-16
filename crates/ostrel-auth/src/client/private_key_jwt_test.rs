@@ -43,6 +43,7 @@ fn verifier_over(registry: &ClientRegistry) -> PrivateKeyJwt {
         |uri| panic!("no jwks_uri client expected, asked for {uri}"),
         policy(),
     )
+    .unwrap()
 }
 
 fn claims() -> Value {
@@ -438,10 +439,29 @@ fn uri_verifier(registry: &ClientRegistry, fetcher: &FakeFetcher) -> PrivateKeyJ
         registry,
         move |uri| {
             assert_eq!(uri, PARTNER_JWKS_URI);
-            Arc::clone(&fetch)
+            Ok(Arc::clone(&fetch))
         },
         policy(),
     )
+    .unwrap()
+}
+
+#[test]
+fn a_fetcher_that_cannot_be_built_for_a_jwks_uri_stops_the_verifier_from_being_built() {
+    let registry = uri_registry();
+
+    let built = PrivateKeyJwt::new(
+        TOKEN_ENDPOINT.to_owned(),
+        ISSUER.to_owned(),
+        &registry,
+        |_uri| Err(crate::client::JwksFetcherBuildError::InvalidCaCertificate),
+        policy(),
+    );
+
+    assert!(matches!(
+        built,
+        Err(crate::client::JwksFetcherBuildError::InvalidCaCertificate)
+    ));
 }
 
 #[tokio::test]
