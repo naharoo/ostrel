@@ -55,7 +55,7 @@ pub(super) struct Fixture {
     clock: NodeClock,
     cel: CelCompiler,
     pub(super) request: AdmissionRequest,
-    user_auth: Arc<ostrel_auth::user_auth::UserAuth>,
+    pub(super) user_auth: Arc<ostrel_auth::user_auth::UserAuth>,
 }
 
 pub(super) async fn fixture() -> Fixture {
@@ -1768,14 +1768,38 @@ fn keyed_op(name: &str) -> String {
 }
 
 /// A fixture whose Backend holds the keyed contract, with a request for `name` that carries `payload`.
-async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
+pub(super) async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
     keyed_fixture_of(KEYED_CONTRACT, name, payload).await
 }
 
 pub(super) async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixture {
+    keyed_fixture_under(crate::test_support::rules(), contract, name, payload).await
+}
+
+/// The keyed fixture of a cluster that has a payload encryption provider, a user the node verifies, and the
+/// caller's trace sampled.
+pub(super) async fn sealed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
+    let mut fixture = keyed_fixture_under(
+        crate::test_support::rules_with_provider(),
+        KEYED_CONTRACT,
+        name,
+        payload,
+    )
+    .await;
+    fixture.user_auth = crate::test_support::user_auth();
+    fixture.request.user_token = Some(access_token("orders-app", system_time(start())));
+    fixture
+}
+
+async fn keyed_fixture_under(
+    rules: Arc<ostrel_registry::ContractRules>,
+    contract: &str,
+    name: &str,
+    payload: Vec<u8>,
+) -> Fixture {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(contract, 1));
-    let latest = synced_revisions(&backend).await;
+    let latest = crate::test_support::synced_revisions_under(&backend, rules).await;
     let local = crate::test_support::auto_local_clock();
     let clock = NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
         .await
@@ -1816,7 +1840,7 @@ fn reservation(id: &str) -> Vec<u8> {
     prost::Message::encode_to_vec(&reservation_message(id))
 }
 
-fn stamped() -> Vec<u8> {
+pub(super) fn stamped() -> Vec<u8> {
     let mut request = keyed_message("Stamped");
     request.set_field_by_name("sku", Value::String("A-1".to_owned()));
     prost::Message::encode_to_vec(&request)

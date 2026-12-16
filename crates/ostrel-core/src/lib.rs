@@ -65,4 +65,6 @@ pub mod wire_time;
 #[cfg(test)]
 mod test_backend;
 #[cfg(test)]
+mod test_seal;
+#[cfg(test)]
 mod test_support;

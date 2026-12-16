@@ -258,6 +258,10 @@ service Keyed {
   rpc Fixed(Numbered) returns (Order) { option (ostrel.op) = { idempotency: { key_field: "fixed" } }; }
   rpc Plain(Stamped) returns (Order);
   rpc Forwarding(Stamped) returns (Order) { option (ostrel.op) = { forward_token: true }; }
+  rpc Sealed(Stamped) returns (Order) { option (ostrel.op) = { encrypt_payloads: true }; }
+  rpc SealedForwarding(Stamped) returns (Order) {
+    option (ostrel.op) = { encrypt_payloads: true, forward_token: true };
+  }
   rpc Announce(Stamped) returns (Order) {
     option (ostrel.op) = { dispatch: BROADCAST, idempotency: { key_header: true } };
   }
@@ -341,6 +345,20 @@ pub(crate) fn rules() -> Arc<ContractRules> {
         config.listeners,
         config.quotas,
     ))
+}
+
+/// The rules of a cluster that has a payload encryption provider.
+pub(crate) fn rules_with_provider() -> Arc<ContractRules> {
+    let config = config();
+    Arc::new(
+        ContractRules::new(
+            ClusterPolicy::from_config(&config).expect("test cluster policy is valid"),
+            cel_compiler(),
+            config.listeners,
+            config.quotas,
+        )
+        .with_payload_encryption(true),
+    )
 }
 
 pub(crate) fn op(text: &str) -> OpId {
@@ -443,7 +461,15 @@ pub(crate) fn create_order_payload(quantity: u32) -> Vec<u8> {
 
 /// The node's latest revisions after it synced from `backend`.
 pub(crate) async fn synced_revisions(backend: &FakeBackend) -> Arc<LatestRevisions> {
-    let latest = LatestRevisions::new(rules());
+    synced_revisions_under(backend, rules()).await
+}
+
+/// The node's latest revisions after it synced from `backend`, under `rules`.
+pub(crate) async fn synced_revisions_under(
+    backend: &FakeBackend,
+    rules: Arc<ContractRules>,
+) -> Arc<LatestRevisions> {
+    let latest = LatestRevisions::new(rules);
     let synced = latest
         .sync(backend)
         .await

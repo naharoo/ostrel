@@ -1151,5 +1151,9 @@ mod mod_test;
 mod admit_spans_test;
 
 #[cfg(test)]
+#[path = "seal_test.rs"]
+mod seal_test;
+
+#[cfg(test)]
 #[path = "request_payload_log_test.rs"]
 mod request_payload_log_test;
