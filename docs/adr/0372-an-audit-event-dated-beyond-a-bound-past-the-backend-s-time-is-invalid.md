@@ -1,6 +1,6 @@
 # 0372. An audit event dated beyond a bound past the Backend's time is invalid
 
-- Status: Accepted
+- Status: Accepted. Amends [0357](0357-one-audit-log-writes-the-record-of-the-spec-to-the-log-and-the-backend.md)
 - Date: 2026-12-14
 - Relation: Amends [0357](0357-one-audit-log-writes-the-record-of-the-spec-to-the-log-and-the-backend.md)
 

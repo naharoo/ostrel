@@ -1,6 +1,6 @@
 # 0395. The audit log is finished on every exit of a node after the log is built
 
-- Status: Accepted
+- Status: Accepted. Amends [0373](0373-recording-an-audit-entry-never-waits-for-the-backend-and-what-cannot-be-stored-is-reported-with-its-id-and-action.md)
 - Date: 2026-12-15
 - Relation: Amends [0373](0373-recording-an-audit-entry-never-waits-for-the-backend-and-what-cannot-be-stored-is-reported-with-its-id-and-action.md)
 

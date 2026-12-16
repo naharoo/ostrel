@@ -1,6 +1,6 @@
 # 0397. A call detail shows the cancel reason, the idempotency key and the labels
 
-- Status: Accepted
+- Status: Accepted. Amends [0377](0377-a-call-detail-names-every-field-it-shows-and-leaves-out-what-a-caller-or-a-responder-wrote.md)
 - Date: 2026-12-15
 - Relation: Amends [0377](0377-a-call-detail-names-every-field-it-shows-and-leaves-out-what-a-caller-or-a-responder-wrote.md)
 

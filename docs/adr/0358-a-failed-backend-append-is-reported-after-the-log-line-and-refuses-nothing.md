@@ -1,6 +1,6 @@
 # 0358. A failed Backend append is reported after the log line and refuses nothing
 
-- Status: Accepted; Amended by [0373](0373-recording-an-audit-entry-never-waits-for-the-backend-and-what-cannot-be-stored-is-reported-with-its-id-and-action.md)
+- Status: Accepted. Amended by [0373](0373-recording-an-audit-entry-never-waits-for-the-backend-and-what-cannot-be-stored-is-reported-with-its-id-and-action.md)
 - Date: 2026-12-14
 
 ## Context

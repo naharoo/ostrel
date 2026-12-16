@@ -1,6 +1,6 @@
 # 0393. An inline client-secret hash is rendered as a digest of it, never as itself
 
-- Status: Accepted
+- Status: Accepted. Amends [0381](0381-the-config-tree-serialises-with-the-key-names-it-is-read-with-and-a-secret-as-its-reference.md)
 - Date: 2026-12-15
 - Relation: Amends [0381](0381-the-config-tree-serialises-with-the-key-names-it-is-read-with-and-a-secret-as-its-reference.md)
 

@@ -1,6 +1,6 @@
 # 0376. The config rejects an audit retention of zero and no retained revision
 
-- Status: Accepted
+- Status: Accepted. Amends [0356](0356-the-adapters-are-given-the-retention-at-construction-and-their-trims-agree-by-reads-that-hide-what-trims-leave.md)
 - Date: 2026-12-14
 - Relation: Amends [0356](0356-the-adapters-are-given-the-retention-at-construction-and-their-trims-agree-by-reads-that-hide-what-trims-leave.md)
 

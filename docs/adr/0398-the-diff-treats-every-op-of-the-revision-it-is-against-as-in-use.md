@@ -1,6 +1,6 @@
 # 0398. The diff treats every op of the revision it is against as in use
 
-- Status: Accepted
+- Status: Accepted. Amends [0387](0387-the-diff-route-runs-the-breaking-change-rules-from-the-revision-it-is-against-to-the-revision-of-its-path.md)
 - Date: 2026-12-15
 - Relation: Amends [0387](0387-the-diff-route-runs-the-breaking-change-rules-from-the-revision-it-is-against-to-the-revision-of-its-path.md)
 

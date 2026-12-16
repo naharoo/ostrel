@@ -1,6 +1,6 @@
 # 0373. Recording an audit entry never waits for the Backend, and what cannot be stored is reported with its id and action
 
-- Status: Accepted. Amended by [0395](0395-the-audit-log-is-finished-on-every-exit-of-a-node-after-the-log-is-built.md)
+- Status: Accepted. Amends [0357](0357-one-audit-log-writes-the-record-of-the-spec-to-the-log-and-the-backend.md), [0358](0358-a-failed-backend-append-is-reported-after-the-log-line-and-refuses-nothing.md). Amended by [0395](0395-the-audit-log-is-finished-on-every-exit-of-a-node-after-the-log-is-built.md)
 - Date: 2026-12-14
 - Relation: Supersedes [0358](0358-a-failed-backend-append-is-reported-after-the-log-line-and-refuses-nothing.md) in what it says of the delay; amends [0357](0357-one-audit-log-writes-the-record-of-the-spec-to-the-log-and-the-backend.md)
 

@@ -1,6 +1,6 @@
 # 0374. A control denial of a request nobody verified is stored once per peer address per interval
 
-- Status: Accepted
+- Status: Accepted. Amends [0360](0360-an-authorization-header-that-carries-no-bearer-token-is-audited-as-a-control-denial.md)
 - Date: 2026-12-14
 - Relation: Amends [0360](0360-an-authorization-header-that-carries-no-bearer-token-is-audited-as-a-control-denial.md)
 

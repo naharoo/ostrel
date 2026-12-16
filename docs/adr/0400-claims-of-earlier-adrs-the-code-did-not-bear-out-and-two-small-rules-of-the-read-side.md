@@ -1,6 +1,6 @@
 # 0400. Claims of earlier ADRs the code did not bear out, and two small rules of the read side
 
-- Status: Accepted
+- Status: Accepted. Amends [0379](0379-a-list-the-backend-returns-whole-is-paged-by-the-key-of-its-entries.md), [0390](0390-a-bulk-cancel-names-what-it-cancels-counts-what-it-cancelled-and-stops-at-the-first-failure.md)
 - Date: 2026-12-15
 - Relation: Amends [0379](0379-a-list-the-backend-returns-whole-is-paged-by-the-key-of-its-entries.md), [0390](0390-a-bulk-cancel-names-what-it-cancels-counts-what-it-cancelled-and-stops-at-the-first-failure.md)
 

@@ -1,6 +1,6 @@
 # 0360. An `Authorization` header that carries no bearer token is audited as a control denial
 
-- Status: Accepted; Amended by [0374](0374-a-control-denial-of-a-request-nobody-verified-is-stored-once-per-peer-address-per-interval.md)
+- Status: Accepted. Amended by [0374](0374-a-control-denial-of-a-request-nobody-verified-is-stored-once-per-peer-address-per-interval.md)
 - Date: 2026-12-14
 
 ## Context

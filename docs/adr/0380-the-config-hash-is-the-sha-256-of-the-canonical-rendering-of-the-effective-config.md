@@ -1,6 +1,6 @@
 # 0380. The config hash is the SHA-256 of the canonical rendering of the effective config
 
-- Status: Accepted
+- Status: Accepted. Supersedes [0359](0359-node-started-records-the-version-and-a-hash-of-the-effective-config.md)
 - Date: 2026-12-14
 - Relation: Supersedes [0359](0359-node-started-records-the-version-and-a-hash-of-the-effective-config.md)
 
