@@ -58,6 +58,7 @@ mod issued_tokens;
 mod joined_dispatch;
 mod key_rotation;
 mod killed_redis;
+mod kms_support;
 mod lease_survivors;
 mod listener_exposure;
 mod listener_hardening;

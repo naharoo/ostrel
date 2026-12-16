@@ -1,0 +1,118 @@
+//! A cluster whose nodes seal payloads under the `aws-kms` provider against a fake key service, serving the
+//! Passports contract to users of two tenants.
+
+use std::error::Error;
+use std::time::Duration;
+
+use ostrel_e2e::cluster::Cluster;
+use ostrel_e2e::issuer::Issuer;
+use ostrel_e2e::raw_client::{RawClient, RawStream};
+use ostrel_proto::ostrel::gateway::v1::{CallHeader, Final, InvokeClientFrame, InvokeServerFrame};
+use ostrel_testkit::fake_kms::FakeKms;
+use ostrel_testkit::passport_contract::{self, Passports};
+
+use crate::admission::header_frame;
+use crate::support::final_of;
+use crate::support::{
+    LONGEST_CALL, accepted_call_id, cluster_with, on_a_manual_clock,
+    with_tokens_out_of_reach_of_the_clock,
+};
+use crate::user_support::{header_for, user_auth_lines, user_token_in};
+
+pub(crate) const ACME: &str = "acme";
+pub(crate) const GLOBEX: &str = "globex";
+pub(crate) const DEK_CACHE_TTL: Duration = Duration::from_mins(5);
+pub(crate) const DEK_MAX_AGE: Duration = Duration::from_mins(10);
+
+/// The master keys of the fake key service: one default and one for each tenant.
+pub(crate) const KEYS: [&str; 3] = ["key-default", "key-acme", "key-globex"];
+
+fn crypto_section() -> String {
+    format!(
+        "crypto:\n  payload_encryption:\n    provider: aws-kms\n    aws_kms:\n      key_id: key-default\n      region: eu-west-1\n      dek_scope: tenant_op\n      tenant_keys:\n        {ACME}: key-acme\n        {GLOBEX}: key-globex\n    dek_rotation:\n      max_age: {}s\n    dek_cache:\n      ttl: {}s\n",
+        DEK_MAX_AGE.as_secs(),
+        DEK_CACHE_TTL.as_secs(),
+    )
+}
+
+pub(crate) type Invoke = RawStream<InvokeClientFrame, InvokeServerFrame>;
+
+/// `nodes` nodes on a manual clock that encrypt every op's payloads with data keys wrapped by the fake key
+/// service, which every node reaches as a caller of its own, serving Passports for the users of `idp`.
+pub(crate) async fn cluster_sealing_with_kms(
+    nodes: usize,
+    idp: &Issuer,
+    kms: &FakeKms,
+) -> Result<Cluster, Box<dyn Error>> {
+    for key in KEYS {
+        kms.create_key(key);
+    }
+    let mut options = with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(nodes));
+    options.extra.options.encrypt_payloads = true;
+    options.extra.sections = vec![crypto_section()];
+    options.extra.auth_lines = user_auth_lines(idp, &["subject"]);
+    options.extra.listener_require_client_auth = Some(true);
+    options.extra.kms_endpoint = Some(kms.endpoint());
+    let cluster = cluster_with(options).await?;
+    let pushed = cluster
+        .push_everywhere(
+            0,
+            passport_contract::PACKAGE,
+            passport_contract::DESCRIPTOR_SET,
+        )
+        .await?;
+    assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    Ok(cluster)
+}
+
+/// A call of `tenant`'s user, accepted by the node it was sent to; the caller's connection stays with it.
+pub(crate) struct Sent {
+    _caller: RawClient,
+    pub(crate) stream: Invoke,
+    pub(crate) id: String,
+}
+
+/// The header of a `Vouch` call of a user of `tenant` that carries `marker`, given the longest call a node takes.
+fn vouch_header(
+    idp: &Issuer,
+    tenant: &str,
+    marker: &str,
+) -> Result<InvokeClientFrame, Box<dyn Error>> {
+    let token = user_token_in(idp, &format!("user-of-{tenant}"), tenant)?;
+    Ok(header_frame(CallHeader {
+        timeout: Some(prost_types::Duration::try_from(LONGEST_CALL)?),
+        ..header_for(Passports::VOUCH, marker, &token)
+    }))
+}
+
+/// The end of a `Vouch` call of a user of `tenant` that the node refused to admit.
+pub(crate) async fn refused_vouch(
+    cluster: &Cluster,
+    idp: &Issuer,
+    tenant: &str,
+    marker: &str,
+) -> Result<Final, Box<dyn Error>> {
+    let caller = cluster.raw_client(0).await?;
+    let mut stream = caller.invoke();
+    stream.send(vouch_header(idp, tenant, marker)?).await?;
+    final_of(&mut stream).await
+}
+
+/// Sends a `Vouch` call of a user of `tenant` that carries `marker` to `node` and answers once it is accepted.
+pub(crate) async fn vouch(
+    cluster: &Cluster,
+    idp: &Issuer,
+    node: usize,
+    tenant: &str,
+    marker: &str,
+) -> Result<Sent, Box<dyn Error>> {
+    let caller = cluster.raw_client(node).await?;
+    let mut stream = caller.invoke();
+    stream.send(vouch_header(idp, tenant, marker)?).await?;
+    let id = accepted_call_id(&mut stream).await?.to_string();
+    Ok(Sent {
+        _caller: caller,
+        stream,
+        id,
+    })
+}

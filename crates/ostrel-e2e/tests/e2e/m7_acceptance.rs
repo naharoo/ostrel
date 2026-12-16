@@ -21,11 +21,12 @@ use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::{Behaviour, invoice_number};
 use ostrel_proto::ostrel::gateway::v1::{
-    AppError, CallHeader, InvokeClientFrame, InvokeServerFrame, OutcomeCode, SessionClientFrame,
-    SessionItem, TraceContext, session_client_frame, session_server_frame,
+    AppError, CallHeader, Executed, InvokeClientFrame, InvokeServerFrame, OutcomeCode,
+    SessionClientFrame, SessionItem, TraceContext, session_client_frame, session_server_frame,
 };
 use ostrel_proto::ostrel::internal::v1::ForwardBlob;
 use ostrel_sdk::{Client, ClientId, Config, Credentials, Endpoint, PrivateKey};
+use ostrel_testkit::fake_kms::{FakeKms, KmsOperation};
 use ostrel_testkit::forms_contract::{Bookings, pb};
 use ostrel_testkit::passport_contract::Passports;
 use prost::Message as _;
@@ -35,7 +36,10 @@ use serde_json::json;
 use crate::admission::header_frame;
 use crate::http_support::{HoldingResponder, SERVED_OPS, Web, booking, cluster_of_forms_on};
 use crate::http_support::{JSON, Request, client_token, http_listener, web_url};
-use crate::session::{Answer, grant_credits, next_frame, open, register, result_frame};
+use crate::kms_support;
+use crate::session::{
+    Answer, Session, grant_credits, heartbeat_acked, next_frame, open, register, result_frame,
+};
 use crate::stream_capability::{CHAT, WATCH, streaming_billing};
 use crate::stream_invocation::{invocation_of, item, serving, windowed};
 use crate::stream_items::Stream;
@@ -855,5 +859,150 @@ async fn a_payload_view_is_refused_for_an_op_not_inspectable_and_for_an_operator
     ];
     expected.sort();
     assert_eq!(records, expected);
+    Ok(())
+}
+
+/// The detail code of an outcome of a call whose payload key is unavailable.
+const KEY_UNAVAILABLE: &str = "KEY_UNAVAILABLE";
+
+/// What a call that ended without an answer from a Responder came to.
+fn ended_with(
+    done: &ostrel_proto::ostrel::gateway::v1::Final,
+) -> Result<(OutcomeCode, i32, String), Box<dyn std::error::Error>> {
+    let outcome = done.outcome.as_ref().ok_or("no outcome")?;
+    Ok((
+        outcome.code(),
+        outcome.executed,
+        outcome.detail_code.clone(),
+    ))
+}
+
+/// Gives the Session a credit for each held call; of them only the other tenant's is delivered, and the Responder
+/// answers it. Answers what it was given and how the call ended.
+async fn serve_only_the_other_tenant(
+    session: &mut Session,
+    reg_id: &str,
+    call: &mut kms_support::Sent,
+) -> Result<
+    (
+        ostrel_proto::ostrel::gateway::v1::Invocation,
+        ostrel_proto::ostrel::gateway::v1::Final,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    grant_credits(session, reg_id, 3).await?;
+    let session_server_frame::Frame::Invocation(served) = next_frame(session).await? else {
+        return Err("the session was given no invocation of the other tenant".into());
+    };
+    session
+        .send(pass_result(
+            served.r#ref.as_ref().ok_or("no attempt")?,
+            "globex-answer",
+        ))
+        .await?;
+    Ok((served.clone(), final_of(&mut call.stream).await?))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_tenant_key_makes_only_that_tenants_calls_end_key_unavailable_within_the_dek_cache_ttl()
+-> Test {
+    let idp = Issuer::start().await?;
+    let kms = FakeKms::start().await;
+    let cluster = kms_support::cluster_sealing_with_kms(1, &idp, &kms).await?;
+    let launch = cluster.node(0).launch_token().to_owned();
+    let mut session = open(&cluster.raw_client(0).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, passports_registration("pass", "pass", 8)).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+
+    let mut first_acme =
+        kms_support::vouch(&cluster, &idp, 0, kms_support::ACME, "acme-before").await?;
+    kms.disable_key("key-acme");
+    assert_eq!(
+        kms.requests(&launch, KmsOperation::Decrypt),
+        0,
+        "the node opens and seals with the data keys it holds"
+    );
+    grant_credits(&mut session, &registered.reg_id, 1).await?;
+    let session_server_frame::Frame::Invocation(first) = next_frame(&mut session).await? else {
+        return Err("the session was given no invocation".into());
+    };
+    session
+        .send(pass_result(
+            first.r#ref.as_ref().ok_or("no attempt")?,
+            "answer",
+        ))
+        .await?;
+    let before_the_ttl = final_of(&mut first_acme.stream).await?;
+    let mut held_acme =
+        kms_support::vouch(&cluster, &idp, 0, kms_support::ACME, "acme-held").await?;
+    let mut globex =
+        kms_support::vouch(&cluster, &idp, 0, kms_support::GLOBEX, "globex-held").await?;
+
+    cluster
+        .advance_clock(kms_support::DEK_CACHE_TTL.saturating_sub(std::time::Duration::from_secs(1)))
+        .await?;
+    heartbeat_acked(&mut session).await?;
+    let sealed_just_before =
+        kms_support::vouch(&cluster, &idp, 0, kms_support::ACME, "acme-sealed-late").await?;
+    assert_eq!(
+        kms.requests(&launch, KmsOperation::Decrypt),
+        0,
+        "a second short of the TTL, KMS has not been asked again"
+    );
+    cluster
+        .advance_clock(std::time::Duration::from_secs(2))
+        .await?;
+    heartbeat_acked(&mut session).await?;
+
+    let refused =
+        kms_support::refused_vouch(&cluster, &idp, kms_support::ACME, "acme-after").await?;
+    let (served, globex_done) =
+        serve_only_the_other_tenant(&mut session, &registered.reg_id, &mut globex).await?;
+    let globex_after =
+        kms_support::vouch(&cluster, &idp, 0, kms_support::GLOBEX, "globex-after").await?;
+
+    let held_done = final_of(&mut held_acme.stream).await?;
+
+    assert_eq!(
+        before_the_ttl.outcome.ok_or("no outcome")?.code(),
+        OutcomeCode::Ok,
+        "before the TTL passes, the cached data key still serves the disabled tenant"
+    );
+    assert_eq!(first.payload, Some(visit("acme-before")));
+    let (code, _executed, detail_code) = ended_with(&held_done)?;
+    assert_eq!(
+        (code, detail_code.as_str()),
+        (OutcomeCode::Internal, KEY_UNAVAILABLE),
+        "a call held across the TTL of the disabled tenant ends at delivery"
+    );
+    assert!(
+        !sealed_just_before.id.is_empty(),
+        "a call is sealed with the cached data key until the TTL has passed"
+    );
+    assert_eq!(
+        ended_with(&refused)?,
+        (
+            OutcomeCode::Internal,
+            Executed::No as i32,
+            KEY_UNAVAILABLE.to_owned()
+        ),
+        "a new call of the disabled tenant is refused before it is executed"
+    );
+    assert_eq!(
+        served.payload,
+        Some(visit("globex-held")),
+        "the other tenant's call is delivered intact"
+    );
+    assert_eq!(
+        globex_done.outcome.ok_or("no outcome")?.code(),
+        OutcomeCode::Ok
+    );
+    assert!(
+        !globex_after.id.is_empty(),
+        "the other tenant's new call is accepted"
+    );
     Ok(())
 }
