@@ -1,7 +1,7 @@
 //! What a node writes into a stream channel for the client that sends on it: its items, its end marker, and the
 //! grant of the channel the client receives on.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use ostrel_backend::types::{AppendResult, StreamDirection, StreamItem, StreamRef};
@@ -32,12 +32,29 @@ impl From<SealFailure> for WriteRefused {
     }
 }
 
-/// The entries one client sends on one channel.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The entries one client sends on one channel. Its clones write the same channel and remember the same last item.
+#[derive(Debug, Clone)]
 pub struct ChannelWriter {
     stream: StreamRef,
     place: Arc<ChannelPlace>,
+    last_item: Arc<Mutex<Option<SealedItem>>>,
 }
+
+/// An item as it was last sealed: what a resend of the same seq and plaintext is appended as.
+#[derive(Debug)]
+struct SealedItem {
+    seq: u64,
+    plaintext: Bytes,
+    envelope: Bytes,
+}
+
+impl PartialEq for ChannelWriter {
+    fn eq(&self, other: &Self) -> bool {
+        self.stream == other.stream && self.place == other.place
+    }
+}
+
+impl Eq for ChannelWriter {}
 
 impl ChannelWriter {
     pub fn new(place: ChannelPlace, direction: StreamDirection) -> Self {
@@ -47,7 +64,13 @@ impl ChannelWriter {
                 direction,
             },
             place: Arc::new(place),
+            last_item: Arc::default(),
         }
+    }
+
+    /// Whether `other` is a clone of this writer, so that a resend through either finds what the other sealed.
+    pub fn shares_item_memory(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.last_item, &other.last_item)
     }
 
     /// The items and the end marker the caller sends to the Responder.

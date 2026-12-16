@@ -106,6 +106,7 @@ mod stream_window;
 mod streaming_attach_refused;
 
 mod sdk_streams;
+mod sealed_duplicate;
 mod sealed_patterns;
 mod session;
 mod session_wire;

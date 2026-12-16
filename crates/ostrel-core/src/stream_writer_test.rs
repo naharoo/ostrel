@@ -530,3 +530,151 @@ fn the_directions_are_named_from_the_side_that_sends() {
     );
     assert_ne!(ChannelGrants::up(call_id), ChannelGrants::down(call_id));
 }
+
+mod sealed_items {
+    use super::*;
+    use crate::stream_seal::ChannelPlace;
+    use crate::test_seal::seal_rig;
+
+    const PLAINTEXT: &str = "the item marker";
+
+    fn sealed_place(call_id: CallId) -> ChannelPlace {
+        ChannelPlace {
+            encrypt_payloads: true,
+            ..plain_place(call_id)
+        }
+    }
+
+    async fn send_sealed(
+        writer: &ChannelWriter,
+        backend: &FakeBackend,
+        sealing: &PlainSealing,
+        seq: u64,
+        plaintext: &'static str,
+    ) -> Result<(), WriteRefused> {
+        writer
+            .item(
+                backend,
+                &sealing.sealer(),
+                seq,
+                Bytes::from_static(plaintext.as_bytes()),
+            )
+            .await
+    }
+
+    fn appended_payloads(backend: &FakeBackend) -> Vec<Bytes> {
+        backend
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                FakeCall::Append {
+                    item: StreamItem::Item { payload, .. },
+                    ..
+                } => Some(payload),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_sealed_item_sent_twice_is_appended_as_the_same_bytes_and_taken_once() {
+        let (backend, call_id) = channel_call((4, 100)).await;
+        let sealing = PlainSealing::sealing_by(seal_rig().seal).await;
+        let writer = ChannelWriter::new(sealed_place(call_id), StreamDirection::Up);
+        send_sealed(&writer, &backend, &sealing, 1, PLAINTEXT)
+            .await
+            .expect("item 1 is taken");
+
+        let again = send_sealed(&writer, &backend, &sealing, 1, PLAINTEXT).await;
+
+        assert!(again.is_ok(), "{again:?}");
+        let payloads = appended_payloads(&backend);
+        assert_eq!(payloads.len(), 2);
+        assert_eq!(payloads[0], payloads[1]);
+        assert_ne!(payloads[0].as_ref(), PLAINTEXT.as_bytes());
+        let state = state_of(&backend, call_id, StreamDirection::Up).await;
+        assert_eq!(
+            (state.last_seq, state.cum_bytes),
+            (1, u64::try_from(PLAINTEXT.len()).expect("a length"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clone_of_a_writer_resends_what_the_other_sealed() {
+        let (backend, call_id) = channel_call((4, 100)).await;
+        let sealing = PlainSealing::sealing_by(seal_rig().seal).await;
+        let writer = ChannelWriter::new(sealed_place(call_id), StreamDirection::Up);
+        let clone = writer.clone();
+        send_sealed(&writer, &backend, &sealing, 1, PLAINTEXT)
+            .await
+            .expect("item 1 is taken");
+
+        let again = send_sealed(&clone, &backend, &sealing, 1, PLAINTEXT).await;
+
+        assert!(again.is_ok(), "{again:?}");
+        assert!(writer.shares_item_memory(&clone));
+    }
+
+    #[tokio::test]
+    async fn another_plaintext_at_a_taken_seq_of_a_sealed_channel_is_out_of_order() {
+        let (backend, call_id) = channel_call((4, 100)).await;
+        let sealing = PlainSealing::sealing_by(seal_rig().seal).await;
+        let writer = ChannelWriter::new(sealed_place(call_id), StreamDirection::Up);
+        send_sealed(&writer, &backend, &sealing, 1, PLAINTEXT)
+            .await
+            .expect("item 1 is taken");
+
+        let written = send_sealed(&writer, &backend, &sealing, 1, "another marker").await;
+
+        assert!(
+            matches!(written, Err(WriteRefused::OutOfOrder)),
+            "{written:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_next_item_is_sealed_afresh_and_the_one_before_it_is_no_longer_remembered() {
+        let (backend, call_id) = channel_call((4, 100)).await;
+        let sealing = PlainSealing::sealing_by(seal_rig().seal).await;
+        let writer = ChannelWriter::new(sealed_place(call_id), StreamDirection::Up);
+        send_sealed(&writer, &backend, &sealing, 1, PLAINTEXT)
+            .await
+            .expect("item 1 is taken");
+        send_sealed(&writer, &backend, &sealing, 2, PLAINTEXT)
+            .await
+            .expect("item 2 is taken");
+        appended_payloads(&backend);
+
+        let resent_first = send_sealed(&writer, &backend, &sealing, 1, PLAINTEXT).await;
+
+        assert!(
+            matches!(resent_first, Err(WriteRefused::OutOfOrder)),
+            "{resent_first:?}"
+        );
+        let resent_second = send_sealed(&writer, &backend, &sealing, 2, PLAINTEXT).await;
+        assert!(resent_second.is_ok(), "{resent_second:?}");
+    }
+
+    #[tokio::test]
+    async fn an_item_that_took_no_credit_is_resent_as_the_bytes_it_was_first_sealed_as() {
+        let (backend, call_id) = channel_call((1, 100)).await;
+        let sealing = PlainSealing::sealing_by(seal_rig().seal).await;
+        let writer = ChannelWriter::new(sealed_place(call_id), StreamDirection::Up);
+        send_sealed(&writer, &backend, &sealing, 1, PLAINTEXT)
+            .await
+            .expect("item 1 is taken");
+        let refused = send_sealed(&writer, &backend, &sealing, 2, PLAINTEXT).await;
+        assert!(matches!(refused, Err(WriteRefused::NoCredit)), "{refused:?}");
+        backend
+            .grant(&stream(call_id, StreamDirection::Up), 4, 100)
+            .await
+            .expect("the grant is taken");
+        appended_payloads(&backend);
+
+        let resent = send_sealed(&writer, &backend, &sealing, 2, PLAINTEXT).await;
+
+        assert!(resent.is_ok(), "{resent:?}");
+        let state = state_of(&backend, call_id, StreamDirection::Up).await;
+        assert_eq!(state.last_seq, 2);
+    }
+}

@@ -39,6 +39,7 @@ futures-util = { workspace = true }
 rcgen = { workspace = true }
 ostrel-backend-memory = { path = "../ostrel-backend-memory" }
 ostrel-config = { path = "../ostrel-config" }
+ostrel-crypto = { path = "../ostrel-crypto" }
 opentelemetry = { workspace = true }
 opentelemetry-otlp = { workspace = true }
 opentelemetry-proto = { workspace = true }

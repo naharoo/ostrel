@@ -2795,6 +2795,7 @@ dependencies = [
  "ostrel-backend-redis",
  "ostrel-config",
  "ostrel-core",
+ "ostrel-crypto",
  "ostrel-proto",
  "ostrel-sdk",
  "ostrel-testkit",

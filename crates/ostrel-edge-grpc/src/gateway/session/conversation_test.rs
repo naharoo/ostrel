@@ -4236,6 +4236,45 @@ async fn the_items_and_the_half_close_of_a_responder_are_written_to_the_down_cha
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_items_of_one_attempt_are_written_through_one_writer_so_a_resend_finds_what_was_sealed() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let other = CallId::generate();
+    let session = streaming_session(
+        &node,
+        &[
+            (call_id, ExchangePattern::Channel),
+            (other, ExchangePattern::Channel),
+        ],
+    )
+    .await;
+
+    session.send(stream_item(call_id, 1, "first")).await;
+    session.send(stream_item(call_id, 1, "first")).await;
+    session.send(stream_item(other, 1, "elsewhere")).await;
+    node.until_writes(3).await;
+
+    let channels: Vec<ChannelWriter> = node
+        .asked()
+        .written
+        .iter()
+        .filter_map(|write| match write {
+            ChannelWrite::Item { channel, .. } => Some(channel.clone()),
+            ChannelWrite::End { .. } | ChannelWrite::Grant { .. } => None,
+        })
+        .collect();
+    assert_eq!(channels.len(), 3);
+    assert!(
+        channels[0].shares_item_memory(&channels[1]),
+        "the two writes of one attempt go through one writer"
+    );
+    assert!(
+        !channels[0].shares_item_memory(&channels[2]),
+        "another attempt has a writer of its own"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_credits_of_a_responder_are_granted_on_the_up_channel() {
     for pattern in [ExchangePattern::StreamRequest, ExchangePattern::Channel] {
         let node = FakeNode::new();
