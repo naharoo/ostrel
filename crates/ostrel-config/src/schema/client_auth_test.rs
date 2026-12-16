@@ -293,7 +293,7 @@ fn private_key_jwt_method_refuses_unknown_keys() {
     let error = section_error::<PrivateKeyJwtMethod>("{ jwks_uri: https://p/jwks, bogus: 1 }");
     assert_eq!(
         error.message(),
-        "unknown field `bogus`, expected `jwks` or `jwks_uri`"
+        "unknown field `bogus`, expected one of jwks, jwks_uri"
     );
 }
 

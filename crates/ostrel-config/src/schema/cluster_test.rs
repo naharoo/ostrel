@@ -296,7 +296,7 @@ fn unknown_key_cases_from_auth_to_quotas() -> Vec<(String, &'static str)> {
             format!(
                 "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        methods:\n          private_key_jwt:\n            jwks_uri: https://j\n            bogus: 1\n"
             ),
-            "unknown field `bogus`, expected one of jwks_uri",
+            "unknown field `bogus`, expected one of jwks, jwks_uri",
         ),
         (
             format!("{MINIMAL_CONFIG}auth:\n  user:\n    bogus: 1\n"),
