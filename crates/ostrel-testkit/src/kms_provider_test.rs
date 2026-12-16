@@ -431,7 +431,8 @@ fn node_under_alias(kms: &FakeKms, access_key: &str) -> Node {
 }
 
 #[tokio::test]
-async fn a_dek_made_under_an_alias_is_unwrapped_with_the_key_the_alias_named_even_after_the_alias_moved() {
+async fn a_dek_made_under_an_alias_is_unwrapped_with_the_key_the_alias_named_even_after_the_alias_moved()
+ {
     let kms = kms_with_keys().await;
     kms.create_alias("alias/ostrel", "key-default");
     let maker = node_under_alias(&kms, NODE_A);
@@ -491,7 +492,9 @@ async fn an_answer_of_5xx_is_unavailable_and_so_is_one_with_a_credential_code() 
 async fn a_request_that_is_not_answered_is_unavailable_when_the_attempt_timeout_has_passed() {
     let kms = kms_with_keys().await;
     let node = node(&kms, NODE_A, &[]);
-    let provider = node.provider.with_attempt_timeout(std::time::Duration::from_millis(200));
+    let provider = node
+        .provider
+        .with_attempt_timeout(std::time::Duration::from_millis(200));
     kms.stall_next(1);
 
     let failure = provider

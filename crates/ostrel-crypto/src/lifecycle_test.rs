@@ -737,7 +737,12 @@ async fn a_dek_whose_unwrap_hangs_holds_back_the_opening_of_no_other_dek_and_no_
 
     assert_eq!(
         opened.as_bytes(),
-        h.node.manager.opening_key(&quick).await.expect("cached").as_bytes()
+        h.node
+            .manager
+            .opening_key(&quick)
+            .await
+            .expect("cached")
+            .as_bytes()
     );
     hanging.release.notify_one();
     opening_slow.await.expect("the slow DEK opens");
@@ -1280,7 +1285,8 @@ async fn the_scopes_held_are_no_more_than_the_cache_holds_and_the_oldest_dek_goe
 }
 
 #[tokio::test]
-async fn the_plain_dek_of_an_idle_scope_is_dropped_and_cleared_once_its_age_and_the_cache_ttl_passed() {
+async fn the_plain_dek_of_an_idle_scope_is_dropped_and_cleared_once_its_age_and_the_cache_ttl_passed()
+ {
     let h = standard();
     let sealing = h
         .node
@@ -1323,7 +1329,11 @@ async fn a_first_opener_that_fails_leaves_the_waiting_one_to_ask_again_and_nothi
     gate.release.notify_one();
     let failed = first.await.map(|_| ());
     let opened = second.await.expect("the waiter asks again and is served");
-    let cached = other.manager.opening_key(&sealing.dek_id).await.expect("cached");
+    let cached = other
+        .manager
+        .opening_key(&sealing.dek_id)
+        .await
+        .expect("cached");
 
     assert!(
         matches!(failed, Err(DekError::Store(BackendError::Conflict { .. }))),
@@ -1331,12 +1341,17 @@ async fn a_first_opener_that_fails_leaves_the_waiting_one_to_ask_again_and_nothi
     );
     assert_eq!(opened.as_bytes(), sealing.key.as_bytes());
     assert_eq!(cached.as_bytes(), sealing.key.as_bytes());
-    assert_eq!(h.store.get_count(), 2, "one read each, none for the cache hit");
+    assert_eq!(
+        h.store.get_count(),
+        2,
+        "one read each, none for the cache hit"
+    );
     assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
-async fn queued_openings_of_a_dek_the_provider_refuses_each_ask_it_once_and_the_refusal_poisons_nothing() {
+async fn queued_openings_of_a_dek_the_provider_refuses_each_ask_it_once_and_the_refusal_poisons_nothing()
+ {
     let h = standard();
     let sealing = h
         .node
@@ -1361,7 +1376,11 @@ async fn queued_openings_of_a_dek_the_provider_refuses_each_ask_it_once_and_the_
     }
     *h.provider.unwrap_failure.lock().expect("not poisoned") = None;
     gate.release.notify_one();
-    let later = other.manager.opening_key(&sealing.dek_id).await.expect("opens");
+    let later = other
+        .manager
+        .opening_key(&sealing.dek_id)
+        .await
+        .expect("opens");
 
     for failure in &failures {
         assert!(
@@ -1370,6 +1389,10 @@ async fn queued_openings_of_a_dek_the_provider_refuses_each_ask_it_once_and_the_
         );
     }
     assert_eq!(failures.len(), 3);
-    assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 4, "three refused and one served");
+    assert_eq!(
+        h.provider.unwraps.load(Ordering::SeqCst),
+        4,
+        "three refused and one served"
+    );
     assert_eq!(later.as_bytes(), sealing.key.as_bytes());
 }

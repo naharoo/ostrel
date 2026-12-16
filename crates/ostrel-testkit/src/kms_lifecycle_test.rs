@@ -295,7 +295,10 @@ async fn a_key_of_one_tenant_that_kms_does_not_answer_for_holds_back_no_other_te
     );
     let failure = stalled.await.expect("joins").expect_err("no answer");
     assert!(
-        matches!(&failure, DekError::Provider(ProviderError::Unavailable { .. })),
+        matches!(
+            &failure,
+            DekError::Provider(ProviderError::Unavailable { .. })
+        ),
         "{failure:?}"
     );
 }

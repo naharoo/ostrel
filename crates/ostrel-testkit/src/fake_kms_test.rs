@@ -61,7 +61,10 @@ async fn a_generated_key_is_32_bytes_and_decrypts_to_itself_for_the_same_context
 
     let (status, generated) = generate(&kms, NODE_A, "key-a", context.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(generated["KeyId"], "arn:aws:kms:fake:000000000000:key/key-a");
+    assert_eq!(
+        generated["KeyId"],
+        "arn:aws:kms:fake:000000000000:key/key-a"
+    );
     let plaintext = STANDARD
         .decode(generated["Plaintext"].as_str().expect("a plaintext"))
         .expect("base64");
@@ -353,7 +356,8 @@ async fn an_alias_that_points_nowhere_is_a_key_that_does_not_exist() {
 }
 
 #[tokio::test]
-async fn a_failure_the_fake_is_told_to_make_is_answered_with_its_status_and_kind_for_that_many_requests() {
+async fn a_failure_the_fake_is_told_to_make_is_answered_with_its_status_and_kind_for_that_many_requests()
+ {
     let kms = FakeKms::start().await;
     kms.create_key("key-a");
     kms.fail_next(500, "InternalFailure", 2);

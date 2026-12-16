@@ -126,11 +126,7 @@ fn a_code_with_no_test_listed_is_found() {
 #[test]
 fn a_test_whose_name_only_starts_like_a_code_is_no_test_of_it() {
     assert_eq!(
-        untested(
-            "F1 and F11",
-            &macro_of("f11_a_test, f1x_not_it, f1_"),
-            &[]
-        ),
+        untested("F1 and F11", &macro_of("f11_a_test, f1x_not_it, f1_"), &[]),
         vec![1]
     );
 }
@@ -169,11 +165,9 @@ fn a_test_named_only_outside_the_wiring_list_is_not_wired() {
 fn the_wiring_list_of_the_real_macro_holds_the_last_test_and_not_the_expansion_arm() {
     let list = wiring_list(WIRED);
 
-    assert!(
-        list.contains(
-            "f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call"
-        )
-    );
+    assert!(list.contains(
+        "f64_stream_activity_is_published_for_each_direction_on_the_channel_of_its_call"
+    ));
     assert!(!list.contains("::tokio::test"));
 }
 
