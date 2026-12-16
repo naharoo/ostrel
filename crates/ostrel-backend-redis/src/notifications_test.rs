@@ -9,7 +9,7 @@ use ostrel_proto::identifiers::OpId;
 use super::*;
 use crate::keys::KeyPrefix;
 use crate::settings::RedisTarget;
-use crate::test_support::{CapturedLog, TestRedis};
+use crate::test_support::{CapturedLog, MutableRelay, TestRedis};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -26,10 +26,19 @@ async fn open_over(redis: &TestRedis, prefix: &str, connections: u32) -> Notific
 }
 
 async fn open_at(url: &str, prefix: &str, connections: u32) -> Notifications {
+    open_timing_out_after(url, prefix, connections, crate::test_support::COMMAND_TIMEOUT).await
+}
+
+async fn open_timing_out_after(
+    url: &str,
+    prefix: &str,
+    connections: u32,
+    timeout: Duration,
+) -> Notifications {
     let pool = CommandPool::open(
         RedisTarget::standalone(url).unwrap(),
         NonZeroU32::new(1).unwrap(),
-        crate::test_support::COMMAND_TIMEOUT,
+        timeout,
     )
     .await
     .unwrap();
@@ -982,6 +991,35 @@ async fn dropped_pub_sub_connections_are_reopened_and_subscribe_every_channel_ag
         [("test:membership".to_owned(), 0)],
         "a channel unsubscribed from is not subscribed again"
     );
+}
+
+/// The peer goes silent without closing the connection, which no push announces, and the address then moves to
+/// another Redis: the connection must notice and subscribe again on the new one.
+#[tokio::test]
+async fn a_pub_sub_connection_whose_peer_went_silent_is_reopened_on_the_moved_address() {
+    let (old, new) = (TestRedis::start().await, TestRedis::start().await);
+    let relay = MutableRelay::to(&old);
+    let notifications = open_timing_out_after(
+        &format!("redis://{}", relay.address),
+        "test:",
+        1,
+        Duration::from_millis(300),
+    )
+    .await;
+    let mut events = notifications
+        .subscribe(&[Channel::Contracts])
+        .await
+        .unwrap();
+    relay.mute();
+    relay.point_at(&new);
+
+    await_delivery_resumed(
+        &new,
+        &mut events,
+        "test:contracts",
+        &Event::ContractsChanged { seq: Seq::from(1) },
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
-use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
@@ -8,7 +7,7 @@ use ostrel_backend::BackendError;
 use super::*;
 use crate::error::ConnectError;
 use crate::settings::RedisTarget;
-use crate::test_support::TestRedis;
+use crate::test_support::{MutableRelay, TestRedis};
 
 /// The failure bound of a wait on a push; the pool itself runs with a command timeout no delay reaches.
 const FAILURE_BOUND: Duration = Duration::from_secs(60);
@@ -182,80 +181,6 @@ async fn a_connection_that_cannot_be_re_established_did_not_execute_the_command(
             .is_connection_refusal(),
         "{source}"
     );
-}
-
-/// A relay between a pool and a Redis. Once muted it reads what the connections made so far send and forwards
-/// none of it, so the peer is connected and never answers and nothing closes. Connections made after it is pointed
-/// at another Redis go there, unmuted.
-struct MutableRelay {
-    address: std::net::SocketAddr,
-    upstream: Arc<std::sync::Mutex<String>>,
-    epoch: Arc<AtomicU64>,
-    muted_through: Arc<AtomicU64>,
-}
-
-impl MutableRelay {
-    fn to(redis: &TestRedis) -> Self {
-        use std::io::{Read as _, Write as _};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let upstream = Arc::new(std::sync::Mutex::new(Self::host(redis)));
-        let epoch = Arc::new(AtomicU64::new(1));
-        let muted_through = Arc::new(AtomicU64::new(0));
-        let (routes, epochs, mutes) = (
-            Arc::clone(&upstream),
-            Arc::clone(&epoch),
-            Arc::clone(&muted_through),
-        );
-        std::thread::spawn(move || {
-            while let Ok((mut client, _)) = listener.accept() {
-                let (to, born) = (
-                    routes.lock().unwrap().clone(),
-                    epochs.load(Ordering::SeqCst),
-                );
-                let mutes = Arc::clone(&mutes);
-                std::thread::spawn(move || {
-                    let mut server = std::net::TcpStream::connect(to).unwrap();
-                    let mut replies = server.try_clone().unwrap();
-                    let mut to_client = client.try_clone().unwrap();
-                    std::thread::spawn(move || {
-                        let _until_either_side_closes = std::io::copy(&mut replies, &mut to_client);
-                    });
-                    let mut chunk = [0_u8; 4096];
-                    while let Ok(read) = client.read(&mut chunk) {
-                        if read == 0 {
-                            break;
-                        }
-                        if born > mutes.load(Ordering::SeqCst) {
-                            server.write_all(&chunk[..read]).unwrap();
-                        }
-                    }
-                });
-            }
-        });
-        Self {
-            address,
-            upstream,
-            epoch,
-            muted_through,
-        }
-    }
-
-    fn host(redis: &TestRedis) -> String {
-        redis.url.trim_start_matches("redis://").to_owned()
-    }
-
-    /// Mutes every connection made so far.
-    fn mute(&self) {
-        self.muted_through
-            .store(self.epoch.load(Ordering::SeqCst), Ordering::SeqCst);
-    }
-
-    /// Sends the connections made from now on to `redis`.
-    fn point_at(&self, redis: &TestRedis) {
-        *self.upstream.lock().unwrap() = Self::host(redis);
-        self.epoch.fetch_add(1, Ordering::SeqCst);
-    }
 }
 
 /// Time is paused once the pool is open, so the command timeout is crossed by the runtime idling on a peer that
