@@ -387,6 +387,8 @@ pub(crate) struct FakeNode {
     opened: UnboundedSender<NodeSession>,
     refusals: Mutex<VecDeque<Status>>,
     hanging: std::sync::atomic::AtomicBool,
+    silent_opens: std::sync::atomic::AtomicUsize,
+    abandons: std::sync::atomic::AtomicUsize,
     tokens: Mutex<Vec<String>>,
     room: usize,
 }
@@ -404,6 +406,8 @@ impl FakeNode {
             opened,
             refusals: Mutex::new(VecDeque::new()),
             hanging: std::sync::atomic::AtomicBool::new(false),
+            silent_opens: std::sync::atomic::AtomicUsize::new(0),
+            abandons: std::sync::atomic::AtomicUsize::new(0),
             tokens: Mutex::new(Vec::new()),
             room,
         })
@@ -420,6 +424,16 @@ impl FakeNode {
     /// From now on a request to open a session is never answered.
     pub(crate) fn hangs(&self) {
         self.hanging.store(true, Ordering::SeqCst);
+    }
+
+    /// The next open of a session is never answered; the one after it is answered as usual.
+    pub(crate) fn ignores_the_next_open(&self) {
+        self.silent_opens.store(1, Ordering::SeqCst);
+    }
+
+    /// How many times the sdk gave the connection of its sessions up.
+    pub(crate) fn abandonments(&self) -> usize {
+        self.abandons.load(Ordering::SeqCst)
     }
 
     /// The tokens the sdk opened its sessions with, in the order it did.
@@ -440,7 +454,11 @@ impl FakeNode {
 
     pub(crate) fn rpcs(self: &Arc<Self>) -> GatewayRpcs {
         let node = Arc::clone(self);
+        let abandoned = Arc::clone(self);
         GatewayRpcs {
+            abandon: Arc::new(move || {
+                abandoned.abandons.fetch_add(1, Ordering::SeqCst);
+            }),
             session: Arc::new(move |hello, token| {
                 let node = Arc::clone(&node);
                 Box::pin(async move {
@@ -448,6 +466,15 @@ impl FakeNode {
                         .lock()
                         .expect("the test's own tokens")
                         .push(token.expose().to_owned());
+                    if node
+                        .silent_opens
+                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                            left.checked_sub(1)
+                        })
+                        .is_ok()
+                    {
+                        std::future::pending::<()>().await;
+                    }
                     if node.hanging.load(Ordering::SeqCst) {
                         std::future::pending::<()>().await;
                     }

@@ -304,6 +304,35 @@ async fn a_go_away_that_names_no_wait_sends_the_responder_to_another_node_at_onc
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_session_no_node_answers_is_given_up_after_the_bound_of_an_attempt_and_opened_again_on_a_new_connection()
+ {
+    let node = FakeNode::new();
+    node.ignores_the_next_open();
+    let started = Instant::now();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+
+    node.session().await;
+
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(10) + Duration::from_millis(100),
+        "the attempt's 10 seconds, then the first backoff window"
+    );
+    assert_eq!(node.abandonments(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_a_node_refused_does_not_give_the_connection_up() {
+    let node = FakeNode::new();
+    node.refuses(Status::unavailable("the node is down"));
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+
+    node.session().await;
+
+    assert_eq!(node.abandonments(), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn consecutive_failures_to_open_a_session_wait_longer_each_time() {
     let node = FakeNode::new();
     for _ in 0..3 {

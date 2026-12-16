@@ -123,6 +123,10 @@ pub mod waits {
     pub const REATTACH_BACKOFF: Wait = Wait::named("sdk-reattach-backoff");
     /// The bound of a re-attach by what is left of the call's deadline.
     pub const REATTACH_DEADLINE: Wait = Wait::named("sdk-reattach-deadline");
+    /// The bound of one attempt to open a stream on a call that Ostrel accepted.
+    pub const REATTACH_ATTEMPT: Wait = Wait::named("sdk-reattach-attempt");
+    /// The bound of one attempt to open a Responder's session.
+    pub const SESSION_OPEN: Wait = Wait::named("sdk-session-open");
     /// The bound of a request for an access token.
     pub const TOKEN_REQUEST: Wait = Wait::named("sdk-token-request");
     /// The heartbeat of a Responder's Session, at which the node's silence against the lease is read.

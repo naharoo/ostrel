@@ -91,6 +91,10 @@ struct Parts {
     endpoint: tonic::transport::Endpoint,
 }
 
+/// How long one attempt to connect to a node may take before it fails, so that a node that never answers the
+/// connection's first packet cannot hold every rpc of a client for as long as the system's own timeout.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How often a client that verifies its gateway against a named authority reads the file of that authority
 /// again.
 pub(crate) const AUTHORITY_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
@@ -101,6 +105,11 @@ impl Current {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    #[cfg(test)]
+    fn endpoint(&self) -> tonic::transport::Endpoint {
+        self.parts().endpoint
     }
 
     fn channel(&self) -> Channel {
@@ -174,6 +183,11 @@ impl Connection {
             }),
             authority: named,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn endpoint(&self) -> tonic::transport::Endpoint {
+        self.current.endpoint()
     }
 
     /// Reads the authority again every [`AUTHORITY_RELOAD_INTERVAL`] for as long as the rpcs live.
@@ -283,6 +297,7 @@ impl Connection {
                     Ok(answer.into_inner())
                 })
             }),
+            abandon: Arc::new(|| {}),
             session: Arc::new(move |hello, token| {
                 let mut client = GatewayClient::new(sessioning.channel());
                 Box::pin(async move {

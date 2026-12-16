@@ -67,6 +67,10 @@ pub(crate) struct StreamLink {
     pub(crate) up: UnboundedSender<InvokeClientFrame>,
 }
 
+/// How long one attempt to open a stream on a call that Ostrel accepted, or a Responder's session, may take
+/// before its connection is given up and the attempt is made again on a new one.
+pub(crate) const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Which connection an `Invoke` is written on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Link {
@@ -96,6 +100,8 @@ pub(crate) struct GatewayRpcs {
     pub(crate) cancel: Rpc<CancelRequest, CallStatus>,
     pub(crate) call_status: Rpc<GetCallRequest, CallStatus>,
     pub(crate) session: Rpc<SessionClientFrame, SessionStream>,
+    /// Gives the connection every rpc shares up: the rpcs that start after it use a new one.
+    pub(crate) abandon: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// The server frames of a responder's `Session`.
@@ -262,6 +268,11 @@ impl Gateway {
     ) -> Result<StreamLink, RpcFailed> {
         self.authenticated(|token| (self.rpcs.stream)(header.clone(), token))
             .await
+    }
+
+    /// Gives up the connection the rpcs share, which an attempt that was never answered used.
+    pub(crate) fn abandon_connection(&self) {
+        (self.rpcs.abandon)();
     }
 
     /// Opens an `Attach` stream on the call the header names.

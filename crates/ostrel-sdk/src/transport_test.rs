@@ -609,6 +609,84 @@ async fn a_session_the_node_ended_with_a_status_is_told_by_the_node_once_the_wri
     );
 }
 
+/// Forwards every connection it accepts to `upstream` and counts them.
+async fn counting_proxy(upstream: SocketAddr) -> (Arc<std::sync::atomic::AtomicUsize>, SocketAddr) {
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the test's own port");
+    let address = listener.local_addr().expect("the test's own address");
+    let counted = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        while let Ok((mut downstream, _peer)) = listener.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                if let Ok(mut towards) = tokio::net::TcpStream::connect(upstream).await {
+                    drop(tokio::io::copy_bidirectional(&mut downstream, &mut towards).await);
+                }
+            });
+        }
+    });
+    (accepted, address)
+}
+
+fn attach_header() -> AttachHeader {
+    AttachHeader {
+        call_id: CALL.to_owned(),
+        ..AttachHeader::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_rpc_shares_one_connection_until_the_sdk_gives_it_up_and_the_next_rpc_makes_a_new_one()
+ {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, upstream) = served(node).await;
+    let (connections, address) = counting_proxy(upstream).await;
+    let rpcs = connected(address).await;
+    let _first = attached(&rpcs).await;
+    let _second = attached(&rpcs).await;
+    assert_eq!(
+        connections.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "two attaches on one connection"
+    );
+
+    (rpcs.abandon)();
+    let _third = attached(&rpcs).await;
+
+    assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+/// An attach the node answered, read as far as the node's acceptance of it.
+async fn attached(rpcs: &GatewayRpcs) -> Conversation {
+    let mut conversation = crate::test_support::within_real_time(
+        "the attach",
+        (rpcs.attach)(attach_header(), token(), Following::Result),
+    )
+    .await
+    .expect("the node answers");
+    let read = crate::test_support::within_real_time("the acceptance", conversation.read()).await;
+    let Ok(Read::Accepted(_attached)) = read else {
+        panic!("the node attached the caller");
+    };
+    conversation
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connection_to_a_node_gives_up_connecting_after_the_bound_of_a_connection_attempt() {
+    let endpoint: Endpoint = "http://127.0.0.1:1".parse().expect("an endpoint");
+    let connection = Connection::to(&endpoint, None)
+        .await
+        .expect("a lazy connection");
+
+    assert!(
+        format!("{:?}", connection.endpoint()).contains("connect_timeout: Some(10s)"),
+        "{:?}",
+        connection.endpoint()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_attach_names_the_call_it_joins() {
     let (node, _detaches) = FakeNode::new();

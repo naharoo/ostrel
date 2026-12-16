@@ -197,6 +197,7 @@ pub(crate) struct FakeGateway {
     pub(crate) tokens: Mutex<Vec<String>>,
     pub(crate) followings: Mutex<Vec<(&'static str, Following)>>,
     links: Mutex<Vec<Link>>,
+    abandons: std::sync::atomic::AtomicUsize,
     detachments: Mutex<Vec<Receiver<()>>>,
     streams: Mutex<VecDeque<StreamAnswer>>,
     stream_headers: Mutex<Vec<CallHeader>>,
@@ -307,6 +308,11 @@ impl FakeGateway {
         self.tokens.lock().expect("the test's own tokens").clone()
     }
 
+    /// How many times the sdk gave the shared connection up.
+    pub(crate) fn abandonments(&self) -> usize {
+        self.abandons.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// The rpcs of this gateway, each recording what it was asked and answering what the test programmed.
     pub(crate) fn rpcs(self: &Arc<Self>) -> GatewayRpcs {
         let invoked = Arc::clone(self);
@@ -314,7 +320,13 @@ impl FakeGateway {
         let cancelled = Arc::clone(self);
         let read = Arc::clone(self);
         let streamed = Arc::clone(self);
+        let abandoned = Arc::clone(self);
         GatewayRpcs {
+            abandon: Arc::new(move || {
+                abandoned
+                    .abandons
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
             stream: Arc::new(move |header, token| {
                 let gateway = Arc::clone(&streamed);
                 Box::pin(async move {
@@ -664,6 +676,7 @@ pub(crate) fn refusing_every_call() -> GatewayRpcs {
         cancel: refused(),
         call_status: refused(),
         session: refused(),
+        abandon: Arc::new(|| {}),
     }
 }
 
