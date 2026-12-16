@@ -197,12 +197,19 @@ where
 }
 
 /// What an error KMS answered with means: only the codes and statuses that say to try again are not a refusal.
+/// A credential that expired, one KMS does not know, a signature a skewed clock spoils and an access denied
+/// are asked again: KMS answers all four with the same codes whether the credentials are churning or the key
+/// policy denies them for good, and asking again never weakens a delivery while a refusal ends calls.
 fn outcome_of_code(code: &str, status: Option<u16>) -> KmsOutcome {
     match code {
         "ThrottlingException" | "RequestLimitExceeded" => KmsOutcome::Throttled,
-        "KMSInternalException" | "DependencyTimeoutException" | "KeyUnavailableException" => {
-            KmsOutcome::Unavailable
-        }
+        "KMSInternalException"
+        | "DependencyTimeoutException"
+        | "KeyUnavailableException"
+        | "ExpiredTokenException"
+        | "UnrecognizedClientException"
+        | "InvalidSignatureException"
+        | "AccessDeniedException" => KmsOutcome::Unavailable,
         _other if status.is_some_and(|status| status >= 500) => KmsOutcome::Unavailable,
         _other => KmsOutcome::Refused,
     }

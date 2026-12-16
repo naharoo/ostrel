@@ -73,7 +73,6 @@ fn only_throttling_and_the_codes_that_say_to_try_again_are_not_refusals() {
     }
     for code in [
         "DisabledException",
-        "AccessDeniedException",
         "NotFoundException",
         "KMSInvalidStateException",
         "InvalidCiphertextException",
