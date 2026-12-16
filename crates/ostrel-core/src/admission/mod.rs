@@ -82,7 +82,6 @@ use crate::spans::admit::call_link_of;
 use crate::spans::admit::{self, AdmitEnd, AdmitTrace};
 use crate::spans::{AdmitSpans, SpanLink};
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
-use crate::supported_semantics::check_supported_semantics;
 use crate::trace_context::TraceId;
 
 /// The user token of a call whose effective Op Policy forwards it: the one the caller presented, none for a call
@@ -535,7 +534,6 @@ impl<'a> AdmissionPipeline<'a> {
         check_listener_support(&op, &request.listener)?;
         require_streams(request.streams, Party::Caller, op.exchange_pattern)
             .map_err(Rejection::from)?;
-        check_supported_semantics(&op.policy).map_err(Rejection::from)?;
         let transcoded = transcoded_request(&op, request)?;
         let request = transcoded.as_ref().unwrap_or(request);
         let payload = checked_payload(&op, request, self.cel)?;

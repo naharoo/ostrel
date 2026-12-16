@@ -7,6 +7,7 @@ Request payloads, results, cached dedup results/errors, stream items, app error 
 ## 27.2 Encryption (optional)
 
 - Enabled by `crypto.payload_encryption.provider` ≠ `none` **and** the op's effective `encrypt_payloads: true` (cluster default may set it true for all ops). When a provider is configured, forwarded raw tokens are always encrypted regardless of `encrypt_payloads` [SD].
+- An op whose effective `encrypt_payloads` is true on a cluster whose provider is `none` is INVALID (rule `ENCRYPTION_WITHOUT_PROVIDER`, [§9.6](09-registry.md)): its calls end `REJECTED/POLICY_INVALID`, and its payloads are never stored in the clear.
 - Algorithm: AES-256-GCM, 96-bit random nonces, applied by the core before data reaches the backend (so it is identical for every backend).
 - Envelope format (binary):
   `0x01 (version) | provider (u8: 1 static, 2 aws-kms) | dek_id_len (u8) | dek_id (utf-8) | nonce (12 B) | ciphertext || tag (16 B)`

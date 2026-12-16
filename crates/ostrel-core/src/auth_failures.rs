@@ -113,7 +113,6 @@ impl AuthFailureReason {
             | Rejection::ExpressionUncompilable { .. }
             | Rejection::PolicyUnrepresentable(_)
             | Rejection::ListenerUnsupported { .. }
-            | Rejection::NotYetSupported(_)
             | Rejection::StreamsNotListed(_)
             | Rejection::PayloadMissing
             | Rejection::FirstItemRequired { .. }

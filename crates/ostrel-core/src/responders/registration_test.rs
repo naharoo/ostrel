@@ -11,7 +11,6 @@ use super::*;
 use crate::capabilities::StreamsCapability;
 use crate::responders::serve_rule::ServeDenied;
 use crate::responders::settings::{Capacity, CapacityError};
-use crate::supported_semantics::UnsupportedFeature;
 use crate::test_backend::FakeBackend;
 use crate::test_support::{
     SERVED_CONTRACT, backend_clock, cel_compiler, config, op, orders_revision, synced_revisions,
@@ -823,10 +822,6 @@ async fn every_refusal_tells_the_responder_what_it_broke() {
         },
         RegisterRefused::OpNotInLatest { op: op(CREATE) },
         RegisterRefused::OpInvalid { op: op(SLOW) },
-        RegisterRefused::NotYetSupported {
-            op: op(WATCH),
-            feature: UnsupportedFeature::PayloadEncryption,
-        },
         RegisterRefused::ServeDenied {
             op: op(GUARDED),
             denial: Box::new(ServeDenied::Denied(Denial::RuleNotSatisfied)),
@@ -851,7 +846,6 @@ async fn every_refusal_tells_the_responder_what_it_broke() {
             "this node serves no revision of acme.billing.v1".to_owned(),
             format!("{CREATE} is not in the latest revision"),
             format!("{SLOW} is invalid under the current configuration"),
-            format!("{WATCH}: payload encryption is not supported yet"),
             format!("{GUARDED}: permission denied"),
         ]
     );

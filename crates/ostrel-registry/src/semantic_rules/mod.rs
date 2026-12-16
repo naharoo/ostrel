@@ -4,6 +4,7 @@
 mod broadcast;
 mod declared_errors;
 mod delivery;
+mod encryption_without_provider;
 mod group_selection;
 mod idempotency;
 mod key_field;
@@ -124,6 +125,10 @@ impl<'a> SemanticRules<'a> {
         found.extend(quotas::violations(op));
         found.extend(token_forward::violations(op, self.listeners));
         found.extend(token_unencrypted::violations(op, self.payload_encryption));
+        found.extend(encryption_without_provider::violations(
+            op,
+            self.payload_encryption,
+        ));
         found.extend(quota_anonymous::violations(
             op,
             self.listeners,

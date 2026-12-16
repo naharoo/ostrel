@@ -19,7 +19,6 @@ use crate::admission::idempotency_key::KeyError;
 use crate::capabilities::{Party, StreamsNotListed};
 use crate::policy_snapshot::UnrepresentableDuration;
 use crate::quotas::definition::QuotaDefinitionError;
-use crate::supported_semantics::UnsupportedFeature;
 
 fn missing_value() -> EvaluationError {
     EvaluationError::MissingValue {
@@ -86,10 +85,6 @@ fn every_rejection_has_the_reject_reason_of_its_admission_step() {
                 exchange_pattern: ExchangePattern::Channel,
                 dispatch: Dispatch::Unicast,
             },
-            RejectReason::Unsupported,
-        ),
-        (
-            Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
             RejectReason::Unsupported,
         ),
         (
@@ -306,20 +301,6 @@ fn an_uncompilable_expression_names_the_policy_field() {
 }
 
 #[test]
-fn a_feature_not_supported_yet_is_named() {
-    assert_eq!(
-        AdmissionError::from(Rejection::NotYetSupported(
-            UnsupportedFeature::PayloadEncryption
-        ))
-        .outcome(),
-        rejected(
-            RejectReason::Unsupported,
-            "payload encryption is not supported yet"
-        )
-    );
-}
-
-#[test]
 fn an_unexecuted_admission_ends_the_call_unavailable_without_a_call_id() {
     assert_eq!(
         AdmissionError::Unavailable.outcome(),
@@ -442,10 +423,6 @@ fn every_rejection_tells_the_caller_what_it_is() {
                 dispatch: Dispatch::Unicast,
             },
             "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
-        ),
-        (
-            Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
-            "payload encryption is not supported yet",
         ),
         (
             Rejection::StreamsNotListed(StreamsNotListed {
@@ -580,7 +557,6 @@ fn a_rejection_names_itself_in_the_log() {
             exchange_pattern: ExchangePattern::StreamRequest,
             dispatch: Dispatch::Unicast,
         },
-        Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption),
         Rejection::StreamsNotListed(StreamsNotListed {
             party: Party::Caller,
             exchange_pattern: ExchangePattern::Channel,
@@ -632,7 +608,6 @@ fn a_rejection_names_itself_in_the_log() {
         "the op's authz.call does not compile under the current configuration",
         "the op's result_retention is out of range",
         "the listener cannot carry the STREAM_REQUEST exchange pattern with UNICAST dispatch",
-        "payload encryption is not supported yet",
         "the CHANNEL exchange pattern needs the caller to list the streams capability",
         "the call has no request payload",
         "the header carries no first item, which the op's authz.call reads: send the first item as the header payload",
@@ -812,10 +787,6 @@ fn a_listener_that_cannot_carry_a_pattern_names_a_detail_code_and_an_unrelated_r
         }
         .detail_code(),
         "PATTERN_UNSUPPORTED"
-    );
-    assert_eq!(
-        Rejection::NotYetSupported(UnsupportedFeature::PayloadEncryption).detail_code(),
-        ""
     );
     assert_eq!(Rejection::UnknownOp.detail_code(), "");
 }

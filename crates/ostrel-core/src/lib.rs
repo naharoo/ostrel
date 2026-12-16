@@ -56,7 +56,6 @@ pub mod stream_items;
 pub mod stream_reader;
 pub mod stream_writer;
 pub mod subscriptions;
-pub mod supported_semantics;
 pub mod sweepers;
 pub mod trace_context;
 pub mod waits;

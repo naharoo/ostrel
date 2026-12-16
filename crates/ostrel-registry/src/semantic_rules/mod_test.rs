@@ -516,6 +516,19 @@ fn rule_cases() -> Vec<RuleCase> {
                 "quota `clash` has the name of cluster quota `clash`, whose op glob `acme.*` covers this op, so every call to the op ends `REJECTED/POLICY_INVALID`",
             ),
         ),
+        RuleCase {
+            without_provider: true,
+            ..error_case(
+                R::EncryptionWithoutProvider,
+                unary("encrypt_payloads: false"),
+                unary("encrypt_payloads: true"),
+                vec![at_create(
+                    R::EncryptionWithoutProvider,
+                    "encrypt_payloads",
+                    "`encrypt_payloads` asks for the payloads of each call to be encrypted, but the cluster has no `crypto.payload_encryption` provider, so the op is invalid and every call to it ends `REJECTED/POLICY_INVALID`",
+                )],
+            )
+        },
     ]
 }
 

@@ -31,6 +31,7 @@ pub enum SemanticRule {
     ForwardTokenUnencrypted,
     QuotaKeyAnonymous,
     QuotaNameCluster,
+    EncryptionWithoutProvider,
 }
 
 /// Whether breaking a rule rejects the contract.
@@ -44,7 +45,7 @@ pub enum Severity {
 
 impl SemanticRule {
     /// Every rule, in the order of the rule table.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::AloRequiresUnary,
         Self::AloRequiresIdempotency,
         Self::IdempotencyRequiresUnary,
@@ -73,6 +74,7 @@ impl SemanticRule {
         Self::ForwardTokenUnencrypted,
         Self::QuotaKeyAnonymous,
         Self::QuotaNameCluster,
+        Self::EncryptionWithoutProvider,
     ];
 
     /// The immutable code reported in error responses: never renamed, renumbered or reused.
@@ -106,6 +108,7 @@ impl SemanticRule {
             Self::ForwardTokenUnencrypted => "FORWARD_TOKEN_UNENCRYPTED",
             Self::QuotaKeyAnonymous => "QUOTA_KEY_ANONYMOUS",
             Self::QuotaNameCluster => "QUOTA_NAME_CLUSTER",
+            Self::EncryptionWithoutProvider => "ENCRYPTION_WITHOUT_PROVIDER",
         }
     }
 
@@ -138,7 +141,8 @@ impl SemanticRule {
             | Self::StreamAlo
             | Self::StreamWindowItems
             | Self::ErrorsResolve
-            | Self::QuotaDefinition => Severity::Error,
+            | Self::QuotaDefinition
+            | Self::EncryptionWithoutProvider => Severity::Error,
         }
     }
 }

@@ -23,7 +23,6 @@ use super::responder_contract::{ResponderContract, ResponderContractError};
 use super::serve_rule::{ServeDenied, authorize_serve};
 use super::settings::{Capacity, CapacityError, InstanceLabelsError};
 use crate::capabilities::{Party, StreamsCapability, StreamsNotListed, require_streams};
-use crate::supported_semantics::{UnsupportedFeature, check_supported_semantics};
 
 /// A `Register` frame as the core takes it, with every value still as the responder wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,10 +95,6 @@ pub enum RegisterRefused {
     OpInvalid {
         op: OpId,
     },
-    NotYetSupported {
-        op: OpId,
-        feature: UnsupportedFeature,
-    },
     /// An op of a streaming exchange pattern, registered by a responder that does not list `streams`.
     StreamsNotListed {
         op: OpId,
@@ -138,9 +133,7 @@ impl RegisterRefused {
             | Self::TooManyRegistrations { .. } => RejectReason::InvalidArgument,
             Self::UnknownContract { .. } => RejectReason::NotFound,
             Self::OpInvalid { .. } | Self::LatestUnreadable(_) => RejectReason::PolicyInvalid,
-            Self::NotYetSupported { .. } | Self::StreamsNotListed { .. } => {
-                RejectReason::Unsupported
-            }
+            Self::StreamsNotListed { .. } => RejectReason::Unsupported,
             Self::OpNotInLatest { .. } | Self::Contract(_) | Self::Incompatible(_) => {
                 RejectReason::IncompatibleContract
             }
@@ -157,7 +150,6 @@ impl RegisterRefused {
                 .map(ToString::to_string)
                 .collect(),
             Self::ServeDenied { op, denial } => vec![format!("{op}: {}", denied(denial))],
-            Self::NotYetSupported { op, feature } => vec![format!("{op}: {feature}")],
             Self::StreamsNotListed { op, missing } => vec![format!("{op}: {missing}")],
             Self::OpInvalid { op } => {
                 vec![format!("{op} is invalid under the current configuration")]
@@ -343,12 +335,6 @@ fn servable_ops(
             RegisterRefused::StreamsNotListed {
                 op: op.clone(),
                 missing,
-            }
-        })?;
-        check_supported_semantics(valid.policy()).map_err(|feature| {
-            RegisterRefused::NotYetSupported {
-                op: op.clone(),
-                feature,
             }
         })?;
         policies.insert(op.clone(), valid.policy().clone());

@@ -26,7 +26,6 @@ use crate::capabilities::StreamsNotListed;
 use crate::json_transcoding::TranscodeError;
 use crate::policy_snapshot::UnrepresentableDuration;
 use crate::quotas::definition::QuotaDefinitionError;
-use crate::supported_semantics::UnsupportedFeature;
 
 /// What a caller whose SDK this release of Ostrel no longer serves is told. Which SDK it was reaches the
 /// node's log, not the caller, which sent it.
@@ -61,7 +60,6 @@ pub enum Rejection {
         exchange_pattern: ExchangePattern,
         dispatch: Dispatch,
     },
-    NotYetSupported(UnsupportedFeature),
     /// A streaming op asked of a caller that does not list the `streams` capability.
     StreamsNotListed(StreamsNotListed),
     PayloadMissing,
@@ -121,9 +119,9 @@ impl Rejection {
             | Self::PolicyUnrepresentable(_)
             | Self::QuotaDefinition(_)
             | Self::AdmissionInvalid(_) => RejectReason::PolicyInvalid,
-            Self::ListenerUnsupported { .. }
-            | Self::NotYetSupported(_)
-            | Self::StreamsNotListed(_) => RejectReason::Unsupported,
+            Self::ListenerUnsupported { .. } | Self::StreamsNotListed(_) => {
+                RejectReason::Unsupported
+            }
             Self::Payload(PayloadError::TooLarge { .. }) => RejectReason::PayloadTooLarge,
             Self::TenantUnresolved(_)
             | Self::PayloadMissing
@@ -193,7 +191,6 @@ impl Rejection {
             Self::PolicyUnrepresentable(unrepresentable) => {
                 format!("the op's {} is out of range", unrepresentable.field.path())
             }
-            Self::NotYetSupported(feature) => feature.to_string(),
             Self::StreamsNotListed(missing) => missing.to_string(),
             Self::FirstItemRequired { read_by } => first_item_required(read_by),
             Self::ListenerUnsupported {
@@ -272,7 +269,6 @@ impl fmt::Display for Rejection {
                 exchange_pattern.as_str_name(),
                 dispatch.as_str_name()
             ),
-            Self::NotYetSupported(feature) => write!(f, "{feature}"),
             Self::StreamsNotListed(missing) => write!(f, "{missing}"),
             Self::PayloadMissing => f.write_str("the call has no request payload"),
             Self::FirstItemRequired { read_by } => f.write_str(&first_item_required(read_by)),
@@ -377,12 +373,6 @@ pub enum AdmissionError {
         executed: Executed,
         attempts: u32,
     },
-}
-
-impl From<UnsupportedFeature> for Rejection {
-    fn from(feature: UnsupportedFeature) -> Self {
-        Self::NotYetSupported(feature)
-    }
 }
 
 impl From<StreamsNotListed> for Rejection {
