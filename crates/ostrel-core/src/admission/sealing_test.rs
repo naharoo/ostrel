@@ -366,7 +366,8 @@ pub(super) fn with_metadata(fixture: &mut Fixture) {
 }
 
 #[tokio::test]
-async fn the_custom_metadata_of_an_op_that_encrypts_is_stored_as_an_envelope_that_opens_under_its_purpose() {
+async fn the_custom_metadata_of_an_op_that_encrypts_is_stored_as_an_envelope_that_opens_under_its_purpose()
+ {
     let mut fixture = sealed_fixture("SealedForwarding", stamped()).await;
     with_metadata(&mut fixture);
     let rig = seal_rig();
@@ -404,7 +405,10 @@ async fn the_custom_metadata_of_an_op_that_encrypts_is_stored_as_an_envelope_tha
         )
         .await
         .expect_err("metadata is no forward blob");
-    assert!(matches!(elsewhere, SealFailure::Corrupt(_)), "{elsewhere:?}");
+    assert!(
+        matches!(elsewhere, SealFailure::Corrupt(_)),
+        "{elsewhere:?}"
+    );
 }
 
 #[tokio::test]

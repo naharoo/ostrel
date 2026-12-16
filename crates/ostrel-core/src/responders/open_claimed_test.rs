@@ -388,7 +388,13 @@ async fn metadata_sealed_for_another_purpose_is_corrupt_for_this_one() {
     let fixture = fixture().await;
     let rig = seal_rig();
     let mut claimed = sealed_invocation(&rig, true).await;
-    claimed.metadata = sealed(&rig, &claimed.attempt_ref.call_id, Purpose::Forward, METADATA).await;
+    claimed.metadata = sealed(
+        &rig,
+        &claimed.attempt_ref.call_id,
+        Purpose::Forward,
+        METADATA,
+    )
+    .await;
     let call_id = claimed.attempt_ref.call_id;
 
     let refused = with_sessions_sealing!(&fixture, Arc::clone(&rig.seal), |sessions| {
