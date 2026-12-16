@@ -22,6 +22,7 @@ const P256_D: &str = "vl_hWlSc_IQjocmMpRu2DpJPG07SjqFxpVwyKxMoWnc";
 const P256_X: &str = "ZB0md2npgeeb7K35D6Oy_KQGIJm8n0O-dSN17ECY1g4";
 const P256_Y: &str = "mDLYHogWVoDB_F8kP7DS6-JQULUDP_NCVWruFsZKxdw";
 const FIRST_KEY_ID: &str = "sk-1";
+const CLIENT_KEY_ID: &str = "client-key-1";
 
 /// Why the options a scenario asked for do not make a cluster.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -90,8 +91,23 @@ pub struct ClientSpec {
     pub secret_hash: Option<String>,
     /// Whether the client authenticates with an assertion of the federated issuer.
     pub federated: bool,
+    /// The public key (a JWK) whose private half the client signs its assertions with, when it authenticates
+    /// with `private_key_jwt`.
+    pub public_key: Option<Value>,
     /// The labels the registry gives the client, which the default tenant expression reads.
     pub labels: Vec<(String, String)>,
+}
+
+/// The private JWK, as text, and the public JWK of the key pair a `private_key_jwt` client of a scenario signs
+/// with; both name themselves `client-key-1`.
+pub fn client_key_pair() -> (String, Value) {
+    let public =
+        json!({"kty": "EC", "crv": "P-256", "x": P256_X, "y": P256_Y, "kid": CLIENT_KEY_ID});
+    let mut private = public.clone();
+    if let Some(members) = private.as_object_mut() {
+        members.insert("d".to_owned(), json!(P256_D));
+    }
+    (private.to_string(), public)
 }
 
 impl ClientSpec {
@@ -113,8 +129,22 @@ impl ClientSpec {
             secret: Some(secret.to_owned()),
             secret_hash: Some(hash.to_string()),
             federated: false,
+            public_key: None,
             labels: Vec::new(),
         })
+    }
+
+    /// A client that authenticates with `private_key_jwt`, whose assertions `public_key` verifies, and with
+    /// nothing else.
+    pub fn with_public_key(id: &str, public_key: Value) -> Self {
+        Self {
+            id: id.to_owned(),
+            secret: None,
+            secret_hash: None,
+            federated: false,
+            public_key: Some(public_key),
+            labels: Vec::new(),
+        }
     }
 
     /// A client that authenticates with an assertion of the federated issuer, and with nothing else.
@@ -124,6 +154,7 @@ impl ClientSpec {
             secret: None,
             secret_hash: None,
             federated: true,
+            public_key: None,
             labels: Vec::new(),
         }
     }
@@ -141,6 +172,7 @@ impl ClientSpec {
             secret: Some(CLIENT_SECRET.to_owned()),
             secret_hash: Some(CLIENT_SECRET_HASH.to_owned()),
             federated: false,
+            public_key: None,
             labels: Vec::new(),
         }
     }
@@ -394,6 +426,9 @@ pub struct ConfigOptions {
     pub token_rate_per_second: Option<u32>,
     /// How many token requests the endpoint admits at one instant. Unset leaves the config's own.
     pub token_burst: Option<u32>,
+    /// The token endpoint the config names, which the audience of a `private_key_jwt` assertion must be. Unset
+    /// leaves the config's own.
+    pub token_endpoint: Option<String>,
     pub signing_keys: Vec<SigningKey>,
     pub federation: Option<Federation>,
     /// Principals besides the cluster's own admin. With none, every valid control token is an admin's.
@@ -442,6 +477,7 @@ impl Default for ConfigOptions {
             token_ttl: None,
             token_rate_per_second: None,
             token_burst: None,
+            token_endpoint: None,
             signing_keys: vec![SigningKey::first(KeyStatus::Active)],
             federation: None,
             control_principals: Vec::new(),
@@ -527,7 +563,7 @@ impl ConfigOptions {
                     client: client.id.clone(),
                 });
             }
-            if client.secret_hash.is_none() && !client.federated {
+            if client.secret_hash.is_none() && !client.federated && client.public_key.is_none() {
                 return Err(OptionsError::ClientWithoutMethod {
                     client: client.id.clone(),
                 });
@@ -630,6 +666,9 @@ impl ConfigOptions {
         if let Some(burst) = self.token_burst {
             push_line(&mut yaml, 4, &format!("token_burst: {burst}"));
         }
+        if let Some(endpoint) = &self.token_endpoint {
+            push_line(&mut yaml, 4, &format!("token_endpoint: {endpoint}"));
+        }
         push_line(
             &mut yaml,
             4,
@@ -657,6 +696,14 @@ impl ConfigOptions {
                 && let Some(federation) = &self.federation
             {
                 push_line(&mut yaml, 10, &format!("federation: [{}]", federation.name));
+            }
+            if let Some(public_key) = &client.public_key {
+                push_line(&mut yaml, 10, "private_key_jwt:");
+                push_line(
+                    &mut yaml,
+                    12,
+                    &format!("jwks: {}", json!({"keys": [public_key]})),
+                );
             }
             if let Some(hash) = &client.secret_hash {
                 push_line(&mut yaml, 10, "client_secret:");

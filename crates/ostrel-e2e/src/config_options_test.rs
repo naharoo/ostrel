@@ -132,6 +132,7 @@ fn a_client_with_no_way_to_authenticate_is_refused() {
             secret: None,
             secret_hash: None,
             federated: false,
+            public_key: None,
             labels: Vec::new(),
         }],
         ..ConfigOptions::default()
@@ -1193,7 +1194,8 @@ fn a_client_with_labels_carries_them_in_its_registry_entry() {
 }
 
 #[test]
-fn a_client_with_a_public_key_authenticates_with_private_key_jwt_and_its_entry_carries_the_inline_jwks() {
+fn a_client_with_a_public_key_authenticates_with_private_key_jwt_and_its_entry_carries_the_inline_jwks()
+ {
     let (private, public) = client_key_pair();
     let options = ConfigOptions {
         clients: vec![ClientSpec::with_public_key("e2e-signer", public.clone())],
