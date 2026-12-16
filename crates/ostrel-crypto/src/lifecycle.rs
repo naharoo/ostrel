@@ -118,6 +118,26 @@ pub enum DekError {
     TimeOutOfRange,
 }
 
+impl DekError {
+    /// Whether the same need may be met when it is asked again: a provider that is unreachable or a Backend that
+    /// did not answer, never a refusal or a DEK that is not there.
+    pub const fn is_transient(&self) -> bool {
+        match self {
+            Self::Provider(failure) => failure.is_transient(),
+            Self::Store(BackendError::NotExecuted { .. } | BackendError::Ambiguous { .. }) => true,
+            Self::Store(
+                BackendError::Conflict { .. }
+                | BackendError::Invalid { .. }
+                | BackendError::Internal { .. },
+            )
+            | Self::UnknownProvider { .. }
+            | Self::Unknown { .. }
+            | Self::MalformedDekId { .. }
+            | Self::TimeOutOfRange => false,
+        }
+    }
+}
+
 /// A DEK was created for a scope: what the audit log records, never key material.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DekCreated {

@@ -28,7 +28,10 @@ fn only_a_provider_that_could_not_be_reached_is_worth_asking_again() {
     };
     assert!(unreachable.is_transient());
     assert!(!refused.is_transient());
-    assert_eq!(unreachable.to_string(), "the key provider is unavailable: throttled");
+    assert_eq!(
+        unreachable.to_string(),
+        "the key provider is unavailable: throttled"
+    );
     assert_eq!(
         refused.to_string(),
         "the key provider refused: the key is disabled"
@@ -39,9 +42,16 @@ fn only_a_provider_that_could_not_be_reached_is_worth_asking_again() {
 fn every_failure_of_the_static_provider_is_final() {
     let finals = [
         ProviderError::UnknownMasterKey { id: "k".to_owned() },
-        ProviderError::UnwrapFailed { dek_id: "d".to_owned() },
-        ProviderError::MalformedWrap { dek_id: "d".to_owned() },
-        ProviderError::WrongProvider { dek_id: "d".to_owned(), found: 2 },
+        ProviderError::UnwrapFailed {
+            dek_id: "d".to_owned(),
+        },
+        ProviderError::MalformedWrap {
+            dek_id: "d".to_owned(),
+        },
+        ProviderError::WrongProvider {
+            dek_id: "d".to_owned(),
+            found: 2,
+        },
         ProviderError::WrapFailed,
         ProviderError::Random(crate::RandomUnavailable),
     ];

@@ -17,6 +17,20 @@ pub enum ProviderError {
     WrapFailed,
     #[error(transparent)]
     Random(#[from] RandomUnavailable),
+    /// The provider could not be reached or is throttling: the same request may succeed later.
+    #[error("the key provider is unavailable: {reason}")]
+    Unavailable { reason: String },
+    /// The provider answered that it will not serve the request (a disabled key, access denied): asking again
+    /// does not change the answer.
+    #[error("the key provider refused: {reason}")]
+    Refused { reason: String },
+}
+
+impl ProviderError {
+    /// Whether the same request may succeed when it is sent again.
+    pub const fn is_transient(&self) -> bool {
+        matches!(self, Self::Unavailable { .. })
+    }
 }
 
 /// Makes DEKs and unwraps the ones it made. The Backend keeps what `new_dek` returns as wrapped; the plain

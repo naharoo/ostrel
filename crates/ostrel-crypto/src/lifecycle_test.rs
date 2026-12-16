@@ -851,9 +851,7 @@ fn a_dek_failure_is_transient_only_when_asking_again_can_help() {
         DekError::Store(BackendError::Invalid {
             detail: "x".to_owned(),
         }),
-        DekError::Store(BackendError::Internal {
-            source: "x".into(),
-        }),
+        DekError::Store(BackendError::Internal { source: "x".into() }),
         DekError::UnknownProvider { id: 9 },
         DekError::Unknown {
             dek_id: "d_1".to_owned(),
