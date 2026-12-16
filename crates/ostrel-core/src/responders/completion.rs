@@ -136,6 +136,10 @@ impl PartialEq for ResultRefused {
 /// Records the result `session` reported for its attempt: the attempt must be one this Session claimed and
 /// still holds, and the result must be one the call's contract admits. A result the contract refuses is still
 /// recorded — as the failure it makes of the attempt.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a result is recorded against the Backend, the revisions, the Session and attempt, the report, and the draws, timers and seal of the node"
+)]
 pub async fn complete_attempt(
     backend: &dyn Backend,
     latest: &LatestRevisions,

@@ -2091,10 +2091,7 @@ impl FakeBackend {
         if let Some(branch) = branch_ended_unclaimed(&state, resolve) {
             return Ok(resolve_branch(&mut state, &branch, &resolve.next, now));
         }
-        if let (ResolveReason::Fail { outcome }, ResolveTarget::Unclaimed { call_id, attempt }) =
-            (&resolve.reason, &resolve.target)
-            && !unclaimed_attempt_is_failable(&state, call_id, *attempt, outcome, now)
-        {
+        if failure_of_an_attempt_that_cannot_fail(&state, resolve, now) {
             return Ok(Transition::Stale);
         }
         if let (ResolveReason::AttemptLost, ResolveTarget::Attempt(attempt)) =
@@ -2941,6 +2938,16 @@ fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
         return Some("a failure that names an attempt");
     }
     None
+}
+
+/// Whether `resolve` fails an unclaimed attempt that is no longer one the failure may end.
+fn failure_of_an_attempt_that_cannot_fail(state: &FakeState, resolve: &Resolve, now: Ts) -> bool {
+    let (ResolveReason::Fail { outcome }, ResolveTarget::Unclaimed { call_id, attempt }) =
+        (&resolve.reason, &resolve.target)
+    else {
+        return false;
+    };
+    !unclaimed_attempt_is_failable(state, call_id, *attempt, outcome, now)
 }
 
 /// The answer a test scripted for the next `resolve`, if it scripted one.

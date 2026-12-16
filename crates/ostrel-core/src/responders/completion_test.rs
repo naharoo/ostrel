@@ -1969,7 +1969,7 @@ mod sealed_results {
         fixture: &Fixture,
         purpose: Purpose,
         stored: Vec<u8>,
-    ) -> Result<Bytes, crate::payload_seal::SealFailure> {
+    ) -> Result<Bytes, SealFailure> {
         let call_id = fixture.call_id.to_string();
         let place = Place {
             call_id: &call_id,
@@ -2121,9 +2121,11 @@ mod sealed_results {
             .backend
             .take_calls()
             .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::Resolve(resolve) => Some(resolve),
-                _ => None,
+            .filter_map(|call| {
+                let FakeCall::Resolve(resolve) = call else {
+                    return None;
+                };
+                Some(resolve)
             })
             .collect();
         assert_eq!(
@@ -2138,7 +2140,7 @@ mod sealed_results {
                     },
                 },
                 target: ResolveTarget::Call(fixture.call_id),
-                next: ostrel_backend::types::Next::Final,
+                next: Next::Final,
             }]
         );
         assert_eq!(rig.provider.asked(), 1, "a refusal is not asked again");
@@ -2191,7 +2193,6 @@ mod sealed_results {
     }
 
     use crate::protected_fields::{Observed, Via, findings};
-    use prost::Message as _;
 
     /// Every byte an adapter is handed to keep what `fixture`'s call answered.
     async fn kept_for(fixture: &Fixture) -> Vec<u8> {
