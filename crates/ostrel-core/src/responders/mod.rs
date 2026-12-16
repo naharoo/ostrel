@@ -5,6 +5,7 @@
 //! registrations it holds with their credits, and [`SessionToken`], the access token it is authenticated by.
 //! Everything else is a use case of [`ResponderSessions`], which holds no Session state of its own.
 
+mod attempt_live;
 pub mod completion;
 pub mod credits;
 pub mod detail;

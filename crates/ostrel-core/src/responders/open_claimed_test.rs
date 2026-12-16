@@ -313,15 +313,24 @@ async fn due_in(due_in: Duration, rig: &SealRig) -> (Fixture, Arc<AutoClock>, In
 /// A node on paused time whose responder claimed the attempt of a call, and the invocation of that attempt of an
 /// op that encrypts, sealed by `rig`, with the Backend's clock.
 async fn live_claim(rig: &SealRig) -> (Running, Arc<ManualClock>, Invocation) {
+    let (running, backend_time, _local, claimed) = live_claim_timed(rig).await;
+    (running, backend_time, claimed)
+}
+
+/// Like `live_claim`, with the node's local clock too.
+async fn live_claim_timed(
+    rig: &SealRig,
+) -> (Running, Arc<ManualClock>, Arc<AutoClock>, Invocation) {
     let backend_time = backend_clock();
-    let fixture = fixture_reading(Arc::clone(&backend_time), auto_local_clock() as Arc<_>).await;
+    let local = auto_local_clock();
+    let fixture = fixture_reading(Arc::clone(&backend_time), Arc::clone(&local) as Arc<_>).await;
     let running = running_on(fixture).await;
     let mut claimed = sealed_invocation_of(rig, running.call_id, true).await;
     claimed.attempt_ref = running.attempt.clone();
     claimed.deadline =
         Ts::try_from(backend_time.now().unix_micros() + 3_600_000_000).expect("a deadline");
     running.fixture.backend.take_calls();
-    (running, backend_time, claimed)
+    (running, backend_time, local, claimed)
 }
 
 fn lease_of(running: &Running) -> Ts {
@@ -368,10 +377,10 @@ async fn a_key_asked_for_again_waits_the_backoff_floor_between_its_tries() {
     reading
         .provider
         .fail_next_unwraps([unavailable(), unavailable()]);
-    let (fixture, local, claimed) = due_in(Duration::from_secs(30), &sealing).await;
+    let (running, _backend_time, local, claimed) = live_claim_timed(&sealing).await;
     let started = local.now();
 
-    with_sessions_sealing!(&fixture, Arc::clone(&reading.seal), |sessions| {
+    with_sessions_sealing!(&running.fixture, Arc::clone(&reading.seal), |sessions| {
         sessions.open_claimed(claimed).await
     })
     .expect("the invocation opens at the third try");

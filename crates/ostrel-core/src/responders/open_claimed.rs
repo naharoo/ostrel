@@ -8,6 +8,7 @@ use ostrel_crypto::Purpose;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
+use super::attempt_live::attempt_is_live;
 use super::{Invocation, ResponderSessions};
 use crate::admission::admit_retry::{ADMIT_TRY_FLOOR, BACKOFF_FLOOR};
 use crate::node_clock::instant_after;
@@ -59,7 +60,14 @@ impl ResponderSessions<'_> {
     /// invocation is not delivered.
     pub async fn open_claimed(&self, claimed: Invocation) -> Result<Invocation, NotDelivered> {
         match self.opened_within_deadline(&claimed).await {
-            Ok(opened) => Ok(opened),
+            Ok((opened, waited)) => {
+                if waited && !attempt_is_live(self.backend, &claimed.attempt_ref).await {
+                    let call_id = claimed.attempt_ref.call_id;
+                    tracing::warn!(%call_id, "a claimed invocation is not delivered: its attempt is no longer live after the wait for its key");
+                    return Err(NotDelivered::AttemptGone);
+                }
+                Ok(opened)
+            }
             Err(failure) => {
                 let undeliverable = Undeliverable::of(&failure);
                 let call_id = claimed.attempt_ref.call_id;
@@ -71,20 +79,23 @@ impl ResponderSessions<'_> {
     }
 
     /// [`Self::opened`], asking again after the backoff floor for a key the provider could not give, as against
-    /// refused to give, while the wait leaves the admission try floor of the call's time.
+    /// refused to give, while the wait leaves the admission try floor of the call's time. Whether it waited is
+    /// told with the opened invocation: the attempt may have been given up in the meantime.
     async fn opened_within_deadline(
         &self,
         claimed: &Invocation,
-    ) -> Result<Invocation, SealFailure> {
+    ) -> Result<(Invocation, bool), SealFailure> {
+        let mut waited = false;
         loop {
             let failure = match self.opened(claimed.clone()).await {
-                Ok(opened) => return Ok(opened),
+                Ok(opened) => return Ok((opened, waited)),
                 Err(failure) => failure,
             };
             let left = self.time_left_until(claimed.deadline);
             if !failure.is_transient() || left.saturating_sub(BACKOFF_FLOOR) < ADMIT_TRY_FLOOR {
                 return Err(failure);
             }
+            waited = true;
             let local = self.clock.local();
             if let Some(wake_at) = instant_after(local.now(), BACKOFF_FLOOR) {
                 local.sleep_until(wake_at).await;

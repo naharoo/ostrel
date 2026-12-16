@@ -9,6 +9,7 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use ostrel_proto::ostrel::internal::v1::policy_snapshot::Stream as StreamPolicy;
 use ostrel_registry::latest_revisions::{LatestRevisions, LoadedOp, OpValidity};
 
+use super::attempt_live::attempt_is_live;
 use crate::call_log::CallLogContext;
 use crate::stream_items::{ItemJudge, ItemRules, Sender};
 use crate::stream_seal::{ChannelPlace, StreamSealer};
@@ -109,11 +110,13 @@ pub async fn invocation_stream(
         (0, 0)
     };
     let first_item = if record.init.first_item_carried {
-        Some(
-            first_item_of_up(backend, sealer, &place)
-                .await?
-                .ok_or(StreamUnreadable::FirstItemMissing { call_id })?,
-        )
+        let item = first_item_of_up(backend, sealer, &place)
+            .await?
+            .ok_or(StreamUnreadable::FirstItemMissing { call_id })?;
+        if claimed.encrypt_payloads && !attempt_is_live(backend, &claimed.attempt_ref).await {
+            return Err(StreamUnreadable::AttemptGone { call_id });
+        }
+        Some(item)
     } else {
         None
     };
