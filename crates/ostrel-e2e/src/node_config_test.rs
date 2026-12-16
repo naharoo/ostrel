@@ -347,3 +347,17 @@ fn clients_of_loaded(config: &ClusterConfig) -> &[ClientEntry] {
         .expect("the template has client auth")
         .clients
 }
+
+#[test]
+fn the_rendered_config_carries_the_redis_pool_size_the_extra_names_and_the_nodes_own_otherwise() {
+    let none = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+    let extra = Extra {
+        redis_pool_size: Some(1),
+        ..Extra::default()
+    };
+    let set = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+
+    assert_eq!(set.backend.redis.expect("redis is configured").pool_size, 1);
+    assert_eq!(none.backend.redis.expect("redis is configured").pool_size, 16);
+}

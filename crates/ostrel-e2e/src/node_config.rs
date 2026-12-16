@@ -117,6 +117,8 @@ pub struct Extra {
     pub redis_command_timeout: Option<Duration>,
     /// Whether each node reaches Redis through a relay of its own that the scenario can hold.
     pub redis_relay: bool,
+    /// How many command connections each node opens to Redis; unset leaves the node's default.
+    pub redis_pool_size: Option<u32>,
     /// Whether the nodes honour the arm files of a scenario that drops their notifications or holds their Backend
     /// calls; only a scenario that arms one asks.
     pub interference: bool,
