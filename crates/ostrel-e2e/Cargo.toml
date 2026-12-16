@@ -29,6 +29,7 @@ testcontainers = { workspace = true }
 thiserror = { workspace = true }
 tonic = { workspace = true, features = ["channel", "codegen", "router", "server", "tls-ring"] }
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]

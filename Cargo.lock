@@ -2369,6 +2369,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tonic",
+ "tracing-subscriber",
  "uuid",
 ]
 
