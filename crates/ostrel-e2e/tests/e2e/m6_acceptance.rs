@@ -16,7 +16,10 @@ use ostrel_e2e::descriptors::Contract;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::{Extra, Timing};
 use ostrel_e2e::wait::{GRACE, bounded, until};
-use ostrel_e2e::warehouse::Behaviour;
+use ostrel_e2e::warehouse::{Behaviour, invoice_number};
+use ostrel_proto::ostrel::gateway::v1::{
+    CallState as WireState, Executed as WireExecuted, OutcomeCode as WireCode,
+};
 use ostrel_sdk::OutcomeCode;
 use ostrel_testkit::collector::Collector;
 use ostrel_testkit::example_contract;
@@ -30,8 +33,8 @@ use crate::otlp_trace::{
 };
 use crate::support::{
     BILLING_PACKAGE, LONG_CALL, LONGEST_CALL, PAST_THE_FIRST_BACKOFF, Test, accepted, cluster_with,
-    create_call, failed, issue_call, on_a_manual_clock, options, retry_policy, retrying,
-    until_backing_off, until_the_retry_timers_sleep,
+    create_call, failed, invoice_of, issue_call, on_a_manual_clock, options, outcome_of,
+    retry_policy, retrying, triple, until_backing_off, until_the_retry_timers_sleep,
 };
 use crate::user_support::{user_auth_lines, user_token};
 use ostrel_testkit::billing_contract::DESCRIPTOR_SET;
@@ -1523,5 +1526,197 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
     assert_eq!(exposing(&during_the_lease), Vec::<usize>::new());
     until_the_gauges_equal(&cluster, &[survivor], &changed).await?;
     drop(calls);
+    Ok(())
+}
+
+// ---- clause 7: a Redis primary lost and a replica promoted
+
+/// Two nodes that each reach Redis through a relay over one command connection, with a replica of their Redis in
+/// sync with it. One connection is what makes the moment a node has left the dead primary a single event.
+async fn cluster_with_a_replica()
+-> Result<(Cluster, ostrel_e2e::redis::Redis), Box<dyn std::error::Error>> {
+    let mut options = options(2);
+    options.extra.redis_relay = true;
+    options.extra.redis_pool_size = Some(1);
+    let cluster = cluster_with(options).await?;
+    let replica = cluster.redis.start_replica(GRACE).await?;
+    Ok((cluster, replica))
+}
+
+/// The primary is killed, the replica made a primary, and the address every node reaches Redis at, which a Service
+/// or a proxy that follows the primary moves, leads to it, with the connections to the old one dropped.
+async fn fail_over_to(
+    cluster: &Cluster,
+    replica: &ostrel_e2e::redis::Redis,
+) -> Result<(), Box<dyn std::error::Error>> {
+    cluster.redis.kill().await?;
+    replica.promote(GRACE).await?;
+    let address = replica.socket_address().await?;
+    for node in &cluster.nodes {
+        let relay = node.redis_relay().ok_or("a node without a Redis relay")?;
+        relay.point_at(vec![address]);
+        relay.cut_connections();
+    }
+    Ok(())
+}
+
+/// `GetCall` of `call_id` through `node`.
+async fn read_call(
+    cluster: &Cluster,
+    node: usize,
+    call_id: ostrel_proto::identifiers::CallId,
+) -> Result<
+    Result<ostrel_proto::ostrel::gateway::v1::CallStatus, tonic::Status>,
+    Box<dyn std::error::Error>,
+> {
+    let read = cluster
+        .raw_client(node)
+        .await?
+        .get_call(ostrel_proto::ostrel::gateway::v1::GetCallRequest {
+            call_id: call_id.to_string(),
+            include_result: true,
+            on_behalf_of: String::new(),
+        })
+        .await;
+    match read {
+        Ok(status) => Ok(Ok(status)),
+        Err(ostrel_e2e::raw_client::RawError::Status(status)) => Ok(Err(status)),
+        Err(other) => Err(format!("the read of the call failed as {other:?}").into()),
+    }
+}
+
+/// Answers once each node reads from the promoted replica: a node's one connection to the dead primary fails the
+/// first command that uses it, and every command after that goes to the replica. A node that is asked about a
+/// call before that answers `INTERNAL`, which says nothing of the call.
+async fn until_every_node_reads_the_replica(
+    cluster: &Cluster,
+    call_id: ostrel_proto::identifiers::CallId,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for node in 0..cluster.nodes.len() {
+        until("a node reading from the promoted replica", GRACE, || async {
+            let read = read_call(cluster, node, call_id).await.ok()?;
+            read.as_ref()
+                .map_or_else(|status| status.code() != tonic::Code::Internal, |_| true)
+                .then_some(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// How the call `call_id` ends for a caller that attaches to it now.
+async fn attached_ending(
+    client: &ostrel_sdk::Client,
+    call_id: ostrel_proto::identifiers::CallId,
+) -> Result<ostrel_sdk::Completion, Box<dyn std::error::Error>> {
+    match client.attach(call_id, None).await {
+        Ok(ostrel_sdk::Attachment::Running(handle)) => {
+            Ok(bounded("the attached call ending", GRACE * 3, handle.result()).await?)
+        }
+        Ok(ostrel_sdk::Attachment::Ended(completion)) => Ok(completion),
+        Err(failure) => Ok(ostrel_sdk::Completion::Failed(failure)),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_writes_the_replica_acknowledged_completes_once_through_the_promoted_replica_and_a_call_after_the_failover_completes_too()
+-> Test {
+    let (cluster, replica) = cluster_with_a_replica().await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("survives");
+    let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    handle.detach().await;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    cluster.redis.until_replicated(GRACE).await?;
+    assert!(replica.holds_marker().await?);
+    assert_eq!(replica.call_record_keys().await?.len(), 1);
+
+    fail_over_to(&cluster, &replica).await?;
+    until_every_node_reads_the_replica(&cluster, call_id).await?;
+    let running = read_call(&cluster, 0, call_id)
+        .await?
+        .map_err(|status| format!("the call was not read from the replica: {status:?}"))?;
+    assert_eq!(running.state(), WireState::Running);
+    responder.release("held").await?;
+
+    let invoice = attached_ending(&caller, call_id).await?;
+    assert_eq!(invoice_of(invoice)?, invoice_number(&order));
+    let read = read_call(&cluster, 0, call_id)
+        .await?
+        .map_err(|status| format!("the call was not read from the replica: {status:?}"))?;
+    assert_eq!(
+        triple(outcome_of(&read)?),
+        (WireCode::Ok, WireExecuted::Yes, "")
+    );
+    responder.exactly(&format!("started {order}"), 1).await?;
+
+    let after = Behaviour::Answer.order_id("after-the-failover");
+    let handle = accepted(&caller, issue_call(&after, LONG_CALL)?).await?;
+    let invoice = bounded(
+        "the call after the failover ending",
+        GRACE * 3,
+        handle.result(),
+    )
+    .await?;
+    assert_eq!(invoice_of(invoice)?, invoice_number(&after));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_writes_the_replica_never_got_is_unknown_to_get_call_and_attach_after_the_failover_and_never_answers()
+-> Test {
+    let (cluster, replica) = cluster_with_a_replica().await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    cluster.redis.until_replicated(GRACE).await?;
+    replica.until_cut_off(&cluster.redis, GRACE).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("lost");
+    let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    handle.detach().await;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    assert_eq!(cluster.redis.call_record_keys().await?.len(), 1);
+    assert_eq!(replica.call_record_keys().await?, Vec::<String>::new());
+
+    fail_over_to(&cluster, &replica).await?;
+    until_every_node_reads_the_replica(&cluster, call_id).await?;
+
+    for node in 0..cluster.nodes.len() {
+        let status = read_call(&cluster, node, call_id)
+            .await?
+            .expect_err("the lost call is read");
+        assert_eq!(
+            (status.code(), status.message()),
+            (tonic::Code::NotFound, "unknown call")
+        );
+    }
+    let ended = attached_ending(&caller, call_id).await?;
+    let ostrel_sdk::Completion::Failed(failure) = ended else {
+        return Err(format!("the lost call was answered {ended:?}").into());
+    };
+    assert_eq!(
+        (
+            failure.code(),
+            failure.executed(),
+            failure.reject_reason(),
+            failure.detail()
+        ),
+        (
+            OutcomeCode::Rejected,
+            ostrel_sdk::Executed::No,
+            ostrel_sdk::RejectReason::NotFound,
+            "unknown call"
+        )
+    );
+    responder.exactly(&format!("started {order}"), 1).await?;
+    responder.release("held").await?;
     Ok(())
 }
