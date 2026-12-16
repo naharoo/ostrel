@@ -1536,9 +1536,17 @@ async fn the_four_cluster_gauges_of_a_known_workload_summed_over_three_nodes_equ
 /// sync with it. One connection is what makes the moment a node has left the dead primary a single event.
 async fn cluster_with_a_replica()
 -> Result<(Cluster, ostrel_e2e::redis::Redis), Box<dyn std::error::Error>> {
+    cluster_with_a_replica_timing_out_after(None).await
+}
+
+/// As [`cluster_with_a_replica`], the nodes giving up on a Redis command after `command_timeout`.
+async fn cluster_with_a_replica_timing_out_after(
+    command_timeout: Option<Duration>,
+) -> Result<(Cluster, ostrel_e2e::redis::Redis), Box<dyn std::error::Error>> {
     let mut options = options(2);
     options.extra.redis_relay = true;
     options.extra.redis_pool_size = Some(1);
+    options.extra.redis_command_timeout = command_timeout;
     let cluster = cluster_with(options).await?;
     let replica = cluster.redis.start_replica(GRACE).await?;
     Ok((cluster, replica))
@@ -1557,6 +1565,28 @@ async fn fail_over_to(
         let relay = node.redis_relay().ok_or("a node without a Redis relay")?;
         relay.point_at(vec![address]);
         relay.cut_connections();
+    }
+    Ok(())
+}
+
+/// The primary stops answering without any connection to it closing, as when its host is lost or the network
+/// between it and the nodes partitions; the replica is made a primary, and the address every node reaches Redis at
+/// leads to it for the connections made from now on.
+async fn lose_the_primary_silently_and_fail_over_to(
+    cluster: &Cluster,
+    replica: &ostrel_e2e::redis::Redis,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for node in &cluster.nodes {
+        node.redis_relay()
+            .ok_or("a node without a Redis relay")?
+            .swallow_open_connections();
+    }
+    replica.promote(GRACE).await?;
+    let address = replica.socket_address().await?;
+    for node in &cluster.nodes {
+        node.redis_relay()
+            .ok_or("a node without a Redis relay")?
+            .point_at(vec![address]);
     }
     Ok(())
 }
@@ -1592,11 +1622,12 @@ async fn read_call(
 async fn until_every_node_reads_the_replica(
     cluster: &Cluster,
     call_id: ostrel_proto::identifiers::CallId,
+    within: Duration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for node in 0..cluster.nodes.len() {
         until(
             "a node reading from the promoted replica",
-            GRACE,
+            within,
             || async {
                 let read = read_call(cluster, node, call_id).await.ok()?;
                 read.as_ref()
@@ -1642,7 +1673,7 @@ async fn a_call_whose_writes_the_replica_acknowledged_completes_once_through_the
     assert_eq!(replica.call_record_keys().await?.len(), 1);
 
     fail_over_to(&cluster, &replica).await?;
-    until_every_node_reads_the_replica(&cluster, call_id).await?;
+    until_every_node_reads_the_replica(&cluster, call_id, GRACE).await?;
     let running = read_call(&cluster, 0, call_id)
         .await?
         .map_err(|status| format!("the call was not read from the replica: {status:?}"))?;
@@ -1672,6 +1703,41 @@ async fn a_call_whose_writes_the_replica_acknowledged_completes_once_through_the
     Ok(())
 }
 
+/// Longer than any delay of a loaded machine reaches in a healthy moment, and what a lost primary costs each node once.
+const SILENT_PRIMARY_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_whose_writes_the_replica_acknowledged_completes_once_after_the_primary_went_silent_without_closing_a_connection_and_the_replica_was_promoted()
+-> Test {
+    let (cluster, replica) =
+        cluster_with_a_replica_timing_out_after(Some(SILENT_PRIMARY_COMMAND_TIMEOUT)).await?;
+    let mut responder = cluster.responder(1, "warehouse", 2)?;
+    let caller = cluster.client(0).await?;
+    responder.until_ready(GRACE).await?;
+    let order = Behaviour::Gate("held".to_owned()).order_id("survives-silence");
+    let handle = accepted(&caller, issue_call(&order, LONG_CALL)?).await?;
+    let call_id = handle.call_id();
+    handle.detach().await;
+    responder
+        .event("the handler starting", &format!("started {order}"), GRACE)
+        .await?;
+    cluster.redis.until_replicated(GRACE).await?;
+    assert_eq!(replica.call_record_keys().await?.len(), 1);
+
+    lose_the_primary_silently_and_fail_over_to(&cluster, &replica).await?;
+    until_every_node_reads_the_replica(&cluster, call_id, GRACE * 3).await?;
+    let running = read_call(&cluster, 0, call_id)
+        .await?
+        .map_err(|status| format!("the call was not read from the replica: {status:?}"))?;
+    assert_eq!(running.state(), WireState::Running);
+    responder.release("held").await?;
+
+    let invoice = attached_ending(&caller, call_id).await?;
+    assert_eq!(invoice_of(invoice)?, invoice_number(&order));
+    responder.exactly(&format!("started {order}"), 1).await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_writes_the_replica_never_got_is_unknown_to_get_call_and_attach_after_the_failover_and_never_answers()
 -> Test {
@@ -1692,7 +1758,7 @@ async fn a_call_whose_writes_the_replica_never_got_is_unknown_to_get_call_and_at
     assert_eq!(replica.call_record_keys().await?, Vec::<String>::new());
 
     fail_over_to(&cluster, &replica).await?;
-    until_every_node_reads_the_replica(&cluster, call_id).await?;
+    until_every_node_reads_the_replica(&cluster, call_id, GRACE).await?;
 
     for node in 0..cluster.nodes.len() {
         let status = read_call(&cluster, node, call_id)
@@ -1759,7 +1825,7 @@ async fn a_call_whose_writes_the_replica_acknowledged_completes_once_after_the_s
     sentinels
         .until_primary_is(replica.bridge_address().await?, GRACE * 3)
         .await?;
-    until_every_node_reads_the_replica(&cluster, call_id).await?;
+    until_every_node_reads_the_replica(&cluster, call_id, GRACE).await?;
     let running = read_call(&cluster, 0, call_id)
         .await?
         .map_err(|status| format!("the call was not read from the replica: {status:?}"))?;
