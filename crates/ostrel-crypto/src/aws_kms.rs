@@ -125,6 +125,26 @@ impl AwsKmsKeyProvider {
         }
     }
 
+    /// The same provider with its requests given up on after `attempt` instead of the default.
+    #[must_use]
+    pub fn with_attempt_timeout(self, attempt: Duration) -> Self {
+        let config = self
+            .client
+            .config()
+            .to_builder()
+            .timeout_config(
+                TimeoutConfig::builder()
+                    .connect_timeout(CONNECT_TIMEOUT)
+                    .operation_attempt_timeout(attempt)
+                    .build(),
+            )
+            .build();
+        Self {
+            client: Client::from_conf(config),
+            ..self
+        }
+    }
+
     /// A provider whose credentials come from the AWS default chain (EKS Pod Identity, IRSA, the environment)
     /// and whose region is `region`, or the chain's when it is `None`.
     pub async fn from_default_chain(
@@ -261,7 +281,7 @@ impl KeyProvider for AwsKmsKeyProvider {
         let wrapped = WrappedDek {
             dek_id: DekId::generate().to_string(),
             provider: KeyProviderKind::AwsKms as i32,
-            master_key_id: key_id.to_owned(),
+            master_key_id: made.key_id().unwrap_or(key_id).to_owned(),
             wrapped_key,
             encryption_context: context,
             tenant: scope.tenant().to_owned(),

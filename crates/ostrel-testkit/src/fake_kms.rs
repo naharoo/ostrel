@@ -1,6 +1,7 @@
 //! A fake AWS KMS for tests: the JSON protocol of `GenerateDataKey` and `Decrypt` on a loopback port, reached
-//! by the real SDK through an endpoint override. Keys are named by the id a caller sends and can be disabled;
-//! requests are counted per caller, the access key id of the request's credential.
+//! by the real SDK through an endpoint override. A key is named by its id, its arn or an alias, and answers name
+//! it by its arn; it can be disabled. Requests are counted per caller, the access key id of the request's
+//! credential, and can be made to fail, hang up or never be answered.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -12,6 +13,7 @@ use ostrel_crypto::DekPlain;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 /// The two operations of KMS the fake speaks.
@@ -31,6 +33,8 @@ impl KmsOperation {
     }
 }
 
+const ARN_PREFIX: &str = "arn:aws:kms:fake:000000000000:key/";
+
 struct Sealed {
     key: String,
     context: Value,
@@ -43,6 +47,11 @@ struct State {
     sealed: HashMap<Vec<u8>, Sealed>,
     throttle: u32,
     hang_up: u32,
+    stall: u32,
+    stalled: Arc<Notify>,
+    failures: u32,
+    failure: (u16, &'static str),
+    aliases: HashMap<String, String>,
     requests: HashMap<(String, KmsOperation), u64>,
     made: u64,
 }
@@ -70,6 +79,7 @@ const fn refuse(kind: &'static str, message: &'static str) -> Refusal {
 enum Failure {
     Refused(Refusal),
     HangUp,
+    Stall(Arc<Notify>),
 }
 
 impl From<Refusal> for Failure {
@@ -140,6 +150,42 @@ impl FakeKms {
     /// as a network that drops them does.
     pub fn hang_up_next(&self, requests: u32) {
         locked(&self.state).hang_up = requests;
+    }
+
+    /// The arn the fake names the key `key_id` by in its answers.
+    pub fn arn_of(key_id: &str) -> String {
+        format!("{ARN_PREFIX}{key_id}")
+    }
+
+    /// `alias` (`alias/name`) names the key `key_id` until it is pointed elsewhere.
+    pub fn create_alias(&self, alias: &str, key_id: &str) {
+        locked(&self.state)
+            .aliases
+            .insert(alias.to_owned(), key_id.to_owned());
+    }
+
+    /// `alias` names the key `key_id` from now on, as an alias that is repointed does.
+    pub fn repoint_alias(&self, alias: &str, key_id: &str) {
+        self.create_alias(alias, key_id);
+    }
+
+    /// The next `requests` requests, of either operation, are answered with `status` and the error `kind`.
+    pub fn fail_next(&self, status: u16, kind: &'static str, requests: u32) {
+        let mut state = locked(&self.state);
+        state.failures = requests;
+        state.failure = (status, kind);
+    }
+
+    /// The next `requests` requests, of either operation, are read and their connection held open with no
+    /// answer, as a network that swallows them does.
+    pub fn stall_next(&self, requests: u32) {
+        locked(&self.state).stall = requests;
+    }
+
+    /// Returns once a request has been stalled that was not waited for yet.
+    pub async fn until_stalled(&self) {
+        let stalled = Arc::clone(&locked(&self.state).stalled);
+        stalled.notified().await;
     }
 
     /// The requests of `operation` the caller whose credential has access key id `caller` sent, served or
@@ -222,6 +268,12 @@ async fn serve(stream: TcpStream, state: Shared) {
         let (status, kind, body) = match answer(&state, &request) {
             Ok(body) => (200, None, body),
             Err(Failure::HangUp) => return,
+            Err(Failure::Stall(stalled)) => {
+                stalled.notify_one();
+                let mut unread = Vec::new();
+                let _ended = reader.read_to_end(&mut unread).await;
+                return;
+            }
             Err(Failure::Refused(refusal)) => (
                 refusal.status,
                 Some(refusal.kind),
@@ -257,6 +309,20 @@ fn answer(state: &Shared, request: &Request) -> Result<Value, Failure> {
         state.hang_up -= 1;
         return Err(Failure::HangUp);
     }
+    if state.stall > 0 {
+        state.stall -= 1;
+        return Err(Failure::Stall(Arc::clone(&state.stalled)));
+    }
+    if state.failures > 0 {
+        state.failures -= 1;
+        let (status, kind) = state.failure;
+        return Err(Refusal {
+            status,
+            kind,
+            message: "the fake fails on demand",
+        }
+        .into());
+    }
     if state.throttle > 0 {
         state.throttle -= 1;
         return Err(refuse("ThrottlingException", "the fake is throttling").into());
@@ -279,6 +345,21 @@ fn context_of(body: &Value) -> Value {
         .unwrap_or_else(|| Value::Object(Map::new()))
 }
 
+/// The id of the key `named` names: an id, an arn of the fake or an alias.
+fn resolve(state: &State, named: &str) -> String {
+    if let Some(id) = named.strip_prefix(ARN_PREFIX) {
+        id.to_owned()
+    } else if named.starts_with("alias/") {
+        state
+            .aliases
+            .get(named)
+            .cloned()
+            .unwrap_or_else(|| named.to_owned())
+    } else {
+        named.to_owned()
+    }
+}
+
 fn check_enabled(state: &State, key: &str) -> Result<(), Refusal> {
     match state.keys.get(key) {
         None => Err(refuse("NotFoundException", "the key does not exist")),
@@ -288,9 +369,10 @@ fn check_enabled(state: &State, key: &str) -> Result<(), Refusal> {
 }
 
 fn generate_data_key(state: &mut State, body: &Value) -> Result<Value, Refusal> {
-    let key = text(body, "KeyId")
-        .ok_or_else(|| refuse("ValidationException", "KeyId is required"))?
-        .to_owned();
+    let key = resolve(
+        state,
+        text(body, "KeyId").ok_or_else(|| refuse("ValidationException", "KeyId is required"))?,
+    );
     check_enabled(state, &key)?;
     if text(body, "KeySpec") != Some("AES_256") {
         return Err(refuse("ValidationException", "the fake makes AES_256 keys"));
@@ -302,7 +384,7 @@ fn generate_data_key(state: &mut State, body: &Value) -> Result<Value, Refusal> 
     state.made += 1;
     let blob = format!("fake-kms-blob-{}", state.made).into_bytes();
     let reply = json!({
-        "KeyId": key,
+        "KeyId": FakeKms::arn_of(&key),
         "Plaintext": STANDARD.encode(&plaintext),
         "CiphertextBlob": STANDARD.encode(&blob),
     });
@@ -334,14 +416,14 @@ fn decrypt(state: &State, body: &Value) -> Result<Value, Refusal> {
             "the encryption context does not match",
         ));
     }
-    if text(body, "KeyId").is_some_and(|named| named != sealed.key) {
+    if text(body, "KeyId").is_some_and(|named| resolve(state, named) != sealed.key) {
         return Err(refuse(
             "IncorrectKeyException",
             "the blob was not made with this key",
         ));
     }
     Ok(json!({
-        "KeyId": sealed.key,
+        "KeyId": FakeKms::arn_of(&sealed.key),
         "Plaintext": STANDARD.encode(&sealed.plaintext),
     }))
 }

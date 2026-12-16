@@ -1,3 +1,5 @@
+use aws_sdk_kms::operation::generate_data_key::GenerateDataKeyError;
+
 use super::*;
 
 fn settings(tenant_keys: &[(&str, &str)]) -> AwsKmsSettings {
@@ -148,4 +150,32 @@ fn a_credential_or_clock_error_is_asked_again_because_the_credentials_and_the_cl
             "{code}"
         );
     }
+}
+
+type Failed = SdkError<GenerateDataKeyError, HttpResponse>;
+
+#[test]
+fn a_request_the_sdk_could_not_build_is_a_refusal_because_asking_again_builds_the_same_request() {
+    let unbuilt: Failed = SdkError::construction_failure("no key id");
+
+    let (outcome, error) = classify(&unbuilt);
+
+    assert_eq!(outcome, KmsOutcome::Refused);
+    assert!(
+        matches!(&error, ProviderError::Refused { reason } if reason.contains("no key id")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_request_that_timed_out_is_unavailable() {
+    let timed_out: Failed = SdkError::timeout_error("no answer");
+
+    let (outcome, error) = classify(&timed_out);
+
+    assert_eq!(outcome, KmsOutcome::Unavailable);
+    assert!(
+        matches!(&error, ProviderError::Unavailable { reason } if reason.contains("no answer")),
+        "{error:?}"
+    );
 }

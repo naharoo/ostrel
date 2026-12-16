@@ -510,27 +510,3 @@ async fn a_request_that_is_not_answered_is_unavailable_when_the_attempt_timeout_
     );
     assert_eq!(kms.requests(NODE_A, KmsOperation::GenerateDataKey), 1);
 }
-
-#[tokio::test]
-async fn a_request_the_sdk_cannot_build_is_a_refusal_that_asking_again_would_not_change() {
-    let requests = Requests::default();
-    let client = aws_sdk_kms::Client::from_conf(
-        aws_sdk_kms::Config::builder()
-            .behavior_version(BehaviorVersion::latest())
-            .credentials_provider(Credentials::new(NODE_A, "secret", None, None, "test"))
-            .build(),
-    );
-    let provider = AwsKmsKeyProvider::new(&client, settings(&[]), requests.sink());
-
-    let failure = provider
-        .new_dek(&DekScope::cluster())
-        .await
-        .map(|_| ())
-        .expect_err("no region and no endpoint");
-
-    assert!(matches!(failure, ProviderError::Refused { .. }), "{failure}");
-    assert_eq!(
-        requests.seen(),
-        vec![request(Called::GenerateDataKey, KmsOutcome::Refused)]
-    );
-}
