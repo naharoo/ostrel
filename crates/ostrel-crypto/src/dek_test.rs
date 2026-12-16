@@ -1,3 +1,5 @@
+use zeroize::ZeroizeOnDrop;
+
 use super::*;
 
 #[test]
@@ -31,4 +33,22 @@ fn a_generated_dek_is_thirty_two_random_bytes_and_two_of_them_differ() {
     assert_eq!(first.as_bytes().len(), 32);
     assert_ne!(first.as_bytes(), second.as_bytes());
     assert_ne!(first.as_bytes(), &[0; 32]);
+}
+
+fn is_cleared_when_dropped<T: ZeroizeOnDrop>() {}
+
+#[test]
+fn a_plain_dek_is_cleared_by_its_type_when_it_is_dropped() {
+    is_cleared_when_dropped::<DekPlain>();
+}
+
+#[test]
+fn a_dek_is_made_from_a_slice_of_exactly_thirty_two_bytes() {
+    assert_eq!(
+        DekPlain::try_from_slice(&[3; 32]).map(|dek| *dek.as_bytes()),
+        Some([3; 32])
+    );
+    for len in [0, 1, 31, 33, 64] {
+        assert!(DekPlain::try_from_slice(&vec![3; len]).is_none(), "{len}");
+    }
 }
