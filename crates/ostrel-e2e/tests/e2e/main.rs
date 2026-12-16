@@ -64,6 +64,7 @@ mod listener_hardening;
 mod live_responder_renews;
 mod lost_stop_notice;
 mod m6_acceptance;
+mod m7_acceptance;
 mod observability;
 mod op_quotas;
 mod operations;

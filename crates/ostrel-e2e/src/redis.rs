@@ -580,6 +580,20 @@ impl Redis {
         Ok(self.hget_text(call, field).await?.trim().to_owned())
     }
 
+    /// Every field and value of the hash of the call `call_id` as the Backend holds it now, as bytes: empty
+    /// where the call is absent. A scan for the plaintext of a protected field reads this.
+    pub async fn call_dump(&self, call_id: &str) -> Result<Vec<u8>, RedisUnavailable> {
+        let keys = self.keys(&format!("*call:{call_id}")).await?;
+        let [call] = keys.as_slice() else {
+            return Ok(Vec::new());
+        };
+        let mut read = self
+            .container
+            .exec(ExecCommand::new([self.server.cli(), "HGETALL", call]))
+            .await?;
+        Ok(read.stdout_to_vec().await?)
+    }
+
     /// How many entries the channel `direction` (`up` or `down`) of the call `call_id` holds now: zero for a
     /// channel that holds none.
     pub async fn stream_entries(
