@@ -98,6 +98,7 @@ dist:
         cargo zigbuild --release --locked --package ostrel --target "$target"
         cp "${CARGO_TARGET_DIR:-target}/$target/release/ostrel" "dist/ostrel-$target"
     done
+    scripts/assert-allocator.sh dist/ostrel-*
     (cd dist && sha256sum ostrel-* > SHA256SUMS && cat SHA256SUMS)
     for binary in dist/ostrel-*; do
         file "$binary"

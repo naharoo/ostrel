@@ -1,6 +1,6 @@
 # 0546. The musl release binary allocates with mimalloc, because musl's own allocator costs it half or more of its throughput
 
-- Status: Accepted. Amends [0532](0532-the-release-binaries-are-static-musl-builds-made-by-cargo-zigbuild-named-by-target.md)
+- Status: Accepted. Amends [0532](0532-the-release-binaries-are-static-musl-builds-made-by-cargo-zigbuild-named-by-target.md). Amended by [0556](0556-the-idle-node-measures-28-mib-with-mimalloc-not-the-7-4-mib-it-measured-before-it.md)
 - Date: 2026-12-16
 
 ## Context
