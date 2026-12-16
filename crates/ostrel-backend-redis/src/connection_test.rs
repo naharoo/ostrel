@@ -344,6 +344,47 @@ async fn a_late_failure_on_a_replaced_connection_leaves_its_successor() {
     assert_eq!(pool_client_ids(&pool, 1).await, successor_ids);
 }
 
+/// What a lent connection does with the timeout of a command depends on which connection the command ran on, not
+/// on which one the slot holds by then: the connection lent before the slot was replaced is discarded as it was.
+#[tokio::test]
+async fn a_command_that_times_out_through_a_connection_lent_before_the_slot_was_replaced_leaves_its_successor()
+ {
+    let (old, new) = (TestRedis::start().await, TestRedis::start().await);
+    let relay = MutableRelay::to(&old);
+    let url = format!("redis://{}", relay.address);
+    let pool = CommandPool::open(RedisTarget::standalone(&url).unwrap(), size(1), TIMEOUT)
+        .await
+        .unwrap();
+    let (mut early, mut late) = (
+        pool.connection().await.unwrap(),
+        pool.connection().await.unwrap(),
+    );
+    relay.mute();
+    relay.point_at(&new);
+    late.answer_within(SHORT);
+    tokio::time::pause();
+    let first = tokio::time::timeout(FAILURE_BOUND, late.query::<String>(&redis::cmd("PING")))
+        .await
+        .expect("the command was neither answered nor given up on by its timeout");
+    tokio::time::resume();
+    assert!(first.unwrap_err().is_timeout());
+    let successor_ids = pool_client_ids(&pool, 1).await;
+    early.answer_within(SHORT);
+    tokio::time::pause();
+
+    let second = tokio::time::timeout(FAILURE_BOUND, early.query::<String>(&redis::cmd("PING")))
+        .await
+        .expect("the command was neither answered nor given up on by its timeout");
+    tokio::time::resume();
+
+    assert!(second.unwrap_err().is_timeout());
+    assert_eq!(
+        pool_client_ids(&pool, 1).await,
+        successor_ids,
+        "the connection that replaced the one the command ran on is kept"
+    );
+}
+
 /// A Sentinel that accepts every connection and never answers, so a resolve through it waits for its own bounds.
 struct SilentSentinel {
     address: std::net::SocketAddr,
