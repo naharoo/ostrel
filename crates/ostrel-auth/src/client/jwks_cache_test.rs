@@ -354,22 +354,113 @@ async fn an_unknown_kid_waits_for_the_refresh_in_flight_and_is_judged_by_the_key
 }
 
 #[tokio::test]
-async fn a_waiter_whose_fetching_lookup_is_dropped_answers_keys_unavailable_and_frees_the_fetch() {
+async fn a_waiter_whose_fetching_lookup_is_dropped_is_answered_by_the_fetch_that_went_on() {
     let held = HeldFetch::answering(Ok(set("a")));
     let cache = JwksCache::new(held.fetch_key_set(), policy());
-    {
-        let mut fetching = Box::pin(cache.key_set(Some("a"), at(T0)));
-        assert!(poll_once(fetching.as_mut()).is_pending());
-        let mut waiter = std::pin::pin!(cache.key_set(Some("a"), at(T0)));
-        assert!(poll_once(waiter.as_mut()).is_pending());
-        drop(fetching);
-        assert_eq!(waiter.await.err(), Some(JwksCacheError::KeysUnavailable));
+    let mut fetching = Box::pin(cache.key_set(Some("a"), at(T0)));
+    assert!(poll_once(fetching.as_mut()).is_pending());
+    let mut waiter = std::pin::pin!(cache.key_set(Some("a"), at(T0)));
+    assert!(poll_once(waiter.as_mut()).is_pending());
+    drop(fetching);
+
+    held.release();
+
+    assert!(waiter.await.is_ok());
+    assert_eq!(held.fetches(), 1);
+}
+
+#[tokio::test]
+async fn a_fetch_whose_lookup_is_dropped_goes_on_and_its_keys_land_in_the_cache() {
+    let held = HeldFetch::answering(Ok(set("a")));
+    let cache = JwksCache::new(held.fetch_key_set(), policy());
+    let mut dropped = Box::pin(cache.key_set(Some("a"), at(T0)));
+    assert!(poll_once(dropped.as_mut()).is_pending());
+    drop(dropped);
+    held.release();
+
+    assert!(cache.key_set(Some("a"), at(T0 + 1)).await.is_ok());
+    assert!(cache.key_set(Some("a"), at(T0 + 2)).await.is_ok());
+
+    assert_eq!(held.fetches(), 1);
+}
+
+#[tokio::test]
+async fn a_dropped_lookup_leaves_one_attempt_with_its_result_and_the_backoff_runs_from_it() {
+    let held = HeldFetch::answering(Err(not_found()));
+    let cache = JwksCache::new(held.fetch_key_set(), policy());
+    let mut dropped = Box::pin(cache.key_set(Some("a"), at(T0)));
+    assert!(poll_once(dropped.as_mut()).is_pending());
+    drop(dropped);
+    let mut joined = std::pin::pin!(cache.key_set(Some("a"), at(T0 + 1)));
+    assert!(poll_once(joined.as_mut()).is_pending());
+    held.release();
+
+    assert_eq!(joined.await.err(), Some(JwksCacheError::KeysUnavailable));
+    assert_eq!(held.fetches(), 1);
+    assert_eq!(
+        cache.key_set(Some("a"), at(T0 + 29)).await.err(),
+        Some(JwksCacheError::KeysUnavailable)
+    );
+    assert_eq!(held.fetches(), 1);
+
+    held.release();
+    assert_eq!(
+        cache.key_set(Some("a"), at(T0 + 30)).await.err(),
+        Some(JwksCacheError::Fetch(not_found()))
+    );
+    assert_eq!(held.fetches(), 2);
+}
+
+#[tokio::test]
+async fn a_dropped_warm_fetch_goes_on_and_fills_the_cache() {
+    let held = HeldFetch::answering(Ok(set("a")));
+    let cache = JwksCache::new(held.fetch_key_set(), policy());
+    let mut dropped = Box::pin(cache.warm(at(T0)));
+    assert!(poll_once(dropped.as_mut()).is_pending());
+    drop(dropped);
+    held.release();
+
+    assert_eq!(cache.warm(at(T0 + 1)).await, Ok(()));
+    assert!(cache.key_set(Some("a"), at(T0 + 2)).await.is_ok());
+    assert_eq!(held.fetches(), 1);
+}
+
+#[tokio::test]
+async fn a_dropped_refresh_goes_on_and_a_refresh_after_it_makes_its_own_fetch() {
+    let held = HeldFetch::answering(Ok(set("a")));
+    let cache = JwksCache::new(held.fetch_key_set(), policy());
+    let mut dropped = Box::pin(cache.refresh(at(T0)));
+    assert!(poll_once(dropped.as_mut()).is_pending());
+    drop(dropped);
+    let mut second = std::pin::pin!(cache.refresh(at(T0 + 1)));
+    assert!(poll_once(second.as_mut()).is_pending());
+    assert_eq!(held.fetches(), 1);
+
+    held.release();
+    held.release();
+
+    assert_eq!(second.await, Ok(()));
+    assert_eq!(held.fetches(), 2);
+}
+
+#[tokio::test]
+async fn many_concurrent_lookups_of_one_key_set_cause_one_fetch() {
+    let held = HeldFetch::answering(Ok(set("a")));
+    let cache = JwksCache::new(held.fetch_key_set(), policy());
+    let mut lookups = Vec::new();
+    for _ in 0..5 {
+        let mut lookup = Box::pin(cache.key_set(Some("a"), at(T0)));
+        assert!(poll_once(lookup.as_mut()).is_pending());
+        lookups.push(lookup);
     }
     assert_eq!(held.fetches(), 1);
 
     held.release();
-    assert!(cache.key_set(Some("a"), at(T0 + 31)).await.is_ok());
-    assert_eq!(held.fetches(), 2);
+
+    for lookup in lookups {
+        assert!(lookup.await.is_ok());
+    }
+    assert_eq!(held.fetches(), 1);
 }
 
 #[tokio::test]
