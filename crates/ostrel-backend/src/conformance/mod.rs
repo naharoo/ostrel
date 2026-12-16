@@ -546,6 +546,7 @@ pub use streams::{
     f344_the_stream_violated_resolve_refuses_a_target_a_continuation_an_outcome_and_a_call_it_does_not_end,
     f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_claim_arms_it_from_the_claim,
     f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted,
+    f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_holds,
     f352_a_forwarded_token_is_deleted_when_a_stream_resolution_ends_the_call,
 };
 pub use superseding::{
@@ -1012,6 +1013,7 @@ macro_rules! run_conformance {
             f344_the_stream_violated_resolve_refuses_a_target_a_continuation_an_outcome_and_a_call_it_does_not_end,
             f345_an_item_appended_before_the_claim_arms_no_idle_entry_and_the_claim_arms_it_from_the_claim,
             f346_a_channel_whose_reader_is_slow_holds_no_more_entries_than_the_window_the_reader_granted,
+            f407_an_item_is_charged_the_bytes_it_says_whatever_its_payload_holds,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,
