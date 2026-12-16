@@ -57,6 +57,7 @@ pub mod stream_end;
 pub mod stream_forward;
 pub mod stream_items;
 pub mod stream_reader;
+pub mod stream_seal;
 pub mod stream_writer;
 pub mod subscriptions;
 pub mod sweepers;
