@@ -3,5 +3,5 @@
 mod dek;
 mod envelope;
 
-pub use dek::DekPlain;
+pub use dek::{DekPlain, RandomUnavailable};
 pub use envelope::{Envelope, EnvelopeContext, EnvelopeError, ProviderId, Purpose, SealError, seal};

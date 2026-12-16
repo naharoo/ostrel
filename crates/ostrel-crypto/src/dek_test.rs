@@ -1,5 +1,3 @@
-use zeroize::Zeroize as _;
-
 use super::*;
 
 #[test]
