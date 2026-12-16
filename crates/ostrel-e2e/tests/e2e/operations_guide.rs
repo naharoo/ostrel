@@ -3,7 +3,8 @@
 
 use ostrel_config::{CanonicalConfig, ClusterConfig};
 use ostrel_e2e::guide_check::{
-    cited_keys, config_paths, metric_names, unknown_keys, unknown_metrics,
+    alert_expressions, cited_keys, cited_labels, config_paths, metric_names, unknown_keys,
+    unknown_metrics,
 };
 
 use crate::spec_metrics::{EXPECTED, KMS};
@@ -47,4 +48,26 @@ fn the_guide_cites_only_config_keys_the_example_config_has() -> Test {
 #[test]
 fn the_index_of_the_guide_links_the_operations_page() {
     assert!(INDEX.contains("](operations.md)"), "{INDEX}");
+}
+
+#[test]
+fn an_alert_of_the_guide_selects_and_groups_only_by_labels_its_metrics_have() {
+    let expressions = alert_expressions(GUIDE, "What to alert on");
+
+    assert!(expressions.len() >= 8, "{expressions:?}");
+    let mut unknown = Vec::new();
+    for expression in &expressions {
+        let have: Vec<&str> = metric_names(expression)
+            .iter()
+            .filter_map(|name| EXPECTED.iter().find(|(known, _, _)| known == name))
+            .flat_map(|(_, _, labels)| labels.iter().copied())
+            .chain(["le"])
+            .collect();
+        for label in cited_labels(expression) {
+            if !have.contains(&label.as_str()) {
+                unknown.push(format!("{label} in {expression}"));
+            }
+        }
+    }
+    assert_eq!(unknown, Vec::<String>::new());
 }

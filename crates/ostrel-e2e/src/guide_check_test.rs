@@ -78,3 +78,49 @@ fn a_cited_key_the_config_does_not_have_is_unknown() {
         ["backend.redis.pool_sise", "backned.redis"]
     );
 }
+
+#[test]
+fn the_labels_an_expression_selects_and_groups_by_are_cited_once_each_and_sorted() {
+    let expression = r#"sum by (op, group) (ostrel_queue_depth{group="*", op!="x"}) \
+        / on(op) sum without (node) (ostrel_calls_total{outcome=~"OK|ERR"})"#;
+
+    assert_eq!(
+        cited_labels(expression),
+        ["group", "node", "op", "outcome"]
+    );
+}
+
+#[test]
+fn an_expression_with_no_selector_and_no_grouping_cites_no_label() {
+    assert_eq!(
+        cited_labels("count(ostrel_build_info) < 3"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn the_expressions_of_a_table_are_the_code_of_its_second_column_under_the_heading() {
+    let text = "\
+# Page\n\
+\n\
+| Other | `ostrel_ignored{label=\"a\"}` |\n\
+\n\
+## What to alert on\n\
+\n\
+| Alert on | Expression | Why |\n\
+|---|---|---|\n\
+| Slow | `histogram_quantile(0.99, sum by (le) (x))` over your SLO | because `not this` |\n\
+| Missing | `count(ostrel_build_info) < N` for 5 minutes or `absent(ostrel_build_info)` | why |\n\
+\n\
+## Next\n\
+\n\
+| A | `ostrel_after{label=\"a\"}` | b |\n";
+
+    assert_eq!(
+        alert_expressions(text, "What to alert on"),
+        [
+            "histogram_quantile(0.99, sum by (le) (x))".to_owned(),
+            "count(ostrel_build_info) < N absent(ostrel_build_info)".to_owned(),
+        ]
+    );
+}
