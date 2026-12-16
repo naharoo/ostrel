@@ -3616,6 +3616,188 @@ async fn a_heartbeat_the_backend_does_not_answer_is_given_up_when_the_next_one_i
     );
 }
 
+fn heartbeat_reporting(attempt: &AttemptRef, message: &str) -> wire::SessionClientFrame {
+    session_frame(Client::Heartbeat(Heartbeat {
+        in_flight: vec![AttemptHeartbeat {
+            r#ref: Some(wire_attempt(attempt)),
+            progress: Some(Progress {
+                percent: Some(60),
+                message: message.to_owned(),
+                at: None,
+            }),
+        }],
+    }))
+}
+
+fn the_report_drawn_first(message: &str) -> ProgressReport {
+    ProgressReport::new(
+        Some(60),
+        message.to_owned(),
+        ReportId::from_nonzero(std::num::NonZeroU64::MIN),
+    )
+    .expect("a valid report")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renewal_the_backend_holds_does_not_keep_the_pass_of_the_attempts_from_it() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    let renewals = node.will_hold_the_renewals();
+    let mut session = registered_session(&node).await;
+
+    session.send(heartbeat_naming(&attempt)).await;
+    deadlines.asked_at_least(1).await;
+    until_the_session_waits().await;
+
+    assert_eq!(node.asked().renewals_asked, 1);
+    assert_eq!(
+        node.asked().passes_asked,
+        vec![vec![ReportedAttempt {
+            attempt: attempt.clone(),
+            progress: None
+        }]],
+        "the pass that renews the leases of the attempts is asked while the renewal is held"
+    );
+
+    deadlines.end(0);
+    until_the_session_waits().await;
+    session.send(heartbeat_naming(&attempt)).await;
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().passes_asked.len(),
+        2,
+        "the step was given up at its deadline, so the next heartbeat reaches the Backend"
+    );
+    renewals.open_one();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_the_backend_holds_does_not_keep_the_renewal_of_the_leases_from_it() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    let passes = node.will_hold_the_heartbeats();
+    let mut session = registered_session(&node).await;
+
+    session.send(heartbeat_naming(&attempt)).await;
+    deadlines.asked_at_least(1).await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().renewals_asked,
+        1,
+        "the renewal is asked while the pass is held"
+    );
+    assert_eq!(node.asked().passes_asked.len(), 1);
+    passes.open_one();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_reports_of_a_pass_given_up_before_the_backend_answered_go_again_with_the_next_one() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    let passes = node.will_hold_the_heartbeats();
+    let mut session = registered_session(&node).await;
+    session
+        .send(heartbeat_reporting(&attempt, "most of it"))
+        .await;
+    deadlines.asked_at_least(1).await;
+    until_the_session_waits().await;
+
+    deadlines.end(0);
+    until_the_session_waits().await;
+    session.send(heartbeat_naming(&attempt)).await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().passes_asked,
+        vec![
+            vec![ReportedAttempt {
+                attempt: attempt.clone(),
+                progress: Some(the_report_drawn_first("most of it")),
+            }],
+            vec![ReportedAttempt {
+                attempt,
+                progress: Some(the_report_drawn_first("most of it")),
+            }],
+        ],
+        "the second pass sends the report of the first again, with its id"
+    );
+    passes.open_one();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_given_up_part_way_books_what_the_backend_answered_and_keeps_the_rest_to_go_again() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    node.will_renew(Ok(vec![(reg_id(), LeaseState::Gone)]));
+    let passes = node.will_hold_the_heartbeats();
+    let mut session = registered_session(&node).await;
+    session
+        .send(heartbeat_reporting(&attempt, "most of it"))
+        .await;
+    deadlines.asked_at_least(1).await;
+    until_the_session_waits().await;
+    assert_eq!(node.asked().renewals_asked, 1, "the renewal was answered");
+
+    deadlines.end(0);
+    until_the_session_waits().await;
+    session.send(heartbeat_naming(&attempt)).await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().advertised,
+        vec![vec![(reg_id(), 0)], Vec::new()],
+        "the lease the Backend answered gone is booked although the pass was given up"
+    );
+    assert_eq!(
+        node.asked().passes_asked[1],
+        vec![ReportedAttempt {
+            attempt,
+            progress: Some(the_report_drawn_first("most of it")),
+        }],
+        "the pass that was given up goes again"
+    );
+    passes.open_one();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_the_backend_answered_is_booked_when_the_renewal_is_given_up_and_its_reports_do_not_go_again()
+ {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    node.will_rebind(Ok(vec![running(&attempt)]));
+    let renewals = node.will_hold_the_renewals();
+    let mut session = registered_session(&node).await;
+    session
+        .send(heartbeat_reporting(&attempt, "most of it"))
+        .await;
+    deadlines.asked_at_least(1).await;
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().passes_asked,
+        vec![vec![ReportedAttempt {
+            attempt: attempt.clone(),
+            progress: Some(the_report_drawn_first("most of it")),
+        }]],
+        "the pass reached the Backend while the renewal was held"
+    );
+
+    deadlines.end(0);
+    until_the_session_waits().await;
+    session.send(heartbeat_naming(&attempt)).await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().passes_asked[1],
+        vec![ReportedAttempt {
+            attempt,
+            progress: None
+        }],
+        "the Backend answered the pass, so its report is not sent again"
+    );
+    renewals.open_one();
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_deadline_of_a_heartbeat_step_is_a_wait_of_the_session_that_asked_for_it() {
     let (node, deadlines) = node_with_heartbeat_deadlines();

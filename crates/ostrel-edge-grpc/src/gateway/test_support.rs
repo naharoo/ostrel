@@ -608,6 +608,10 @@ pub(crate) struct Asked {
     /// The credits each registration of the Session advertised at each renewal, in order.
     pub(crate) advertised: Vec<Vec<(RegId, u32)>>,
     pub(crate) rebound: Vec<Vec<AttemptHeartbeat>>,
+    /// The renewals of leases a heartbeat step asked the Backend, whether or not it answered yet.
+    pub(crate) renewals_asked: usize,
+    /// The entries of each pass a heartbeat step asked the Backend, in order, whether or not it answered yet.
+    pub(crate) passes_asked: Vec<Vec<AttemptHeartbeat>>,
     pub(crate) claimed: Vec<RegId>,
     /// The registrations a reopen gave the feed of the node's wakes, in order.
     pub(crate) fed: Vec<RegId>,
@@ -1545,6 +1549,7 @@ impl FakeNode {
         Arc::new(move |_begun| {
             let node = node.clone();
             Box::pin(async move {
+                node.asked().renewals_asked += 1;
                 let gate = node.programmed().renewal_gate.clone();
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
@@ -1559,9 +1564,10 @@ impl FakeNode {
 
     fn asking_for_progress(&self) -> AskForProgress {
         let node = self.clone();
-        Arc::new(move |_begun| {
+        Arc::new(move |begun| {
             let node = node.clone();
             Box::pin(async move {
+                node.asked().passes_asked.push(begun.sent);
                 let gate = node.programmed().heartbeat_gate.clone();
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
