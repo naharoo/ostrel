@@ -13,12 +13,29 @@ use crate::settings::RedisTarget;
 use crate::tls::connect_error;
 
 /// The node's command connections: `pool_size` multiplexed connections, used in turn. A connection Redis
-/// dropped is replaced on its next use; behind Sentinel the replacement goes to the primary Sentinel names
-/// then, which follows a failover.
+/// dropped, or on which a command gave up waiting for its reply, is replaced on its next use; behind Sentinel the
+/// replacement goes to the primary Sentinel names then, which follows a failover.
 pub(crate) struct CommandPool {
     connector: Arc<Connector>,
-    slots: Box<[Mutex<Option<MultiplexedConnection>>]>,
+    slots: Box<[Mutex<Slot>]>,
     next: AtomicUsize,
+}
+
+/// A pool slot: the connection and which one of the slot's connections it is, so the late failure of a command that
+/// ran on a connection already replaced does not discard its successor.
+#[derive(Default)]
+struct Slot {
+    generation: u64,
+    connection: Option<MultiplexedConnection>,
+}
+
+impl Slot {
+    fn holding(connection: MultiplexedConnection) -> Self {
+        Self {
+            generation: 1,
+            connection: Some(connection),
+        }
+    }
 }
 
 enum Connector {
@@ -100,7 +117,7 @@ impl CommandPool {
         let connector = Connector::new(target, timeout)?;
         let mut slots = Vec::new();
         for _ in 0..size.get() {
-            slots.push(Mutex::new(Some(connector.connect().await?)));
+            slots.push(Mutex::new(Slot::holding(connector.connect().await?)));
         }
         Ok(Self {
             connector: Arc::new(connector),
@@ -118,7 +135,7 @@ impl CommandPool {
     pub(crate) async fn connection(&self) -> Result<PooledConnection<'_>, BackendError> {
         let slot = self.next.fetch_add(1, Ordering::Relaxed) % self.slots.len();
         let mut held = self.slot(slot).lock().await;
-        let connection = if let Some(connection) = held.as_ref() {
+        let connection = if let Some(connection) = held.connection.as_ref() {
             connection.clone()
         } else {
             let connection = self
@@ -126,11 +143,13 @@ impl CommandPool {
                 .connect()
                 .await
                 .map_err(connection_unavailable)?;
-            held.insert(connection).clone()
+            held.generation += 1;
+            held.connection.insert(connection).clone()
         };
         Ok(PooledConnection {
             pool: self,
             slot,
+            generation: held.generation,
             connection,
         })
     }
@@ -139,12 +158,16 @@ impl CommandPool {
         clippy::indexing_slicing,
         reason = "slot numbers are taken modulo the number of slots"
     )]
-    fn slot(&self, slot: usize) -> &Mutex<Option<MultiplexedConnection>> {
+    fn slot(&self, slot: usize) -> &Mutex<Slot> {
         &self.slots[slot]
     }
 
-    async fn discard(&self, slot: usize) {
-        self.slot(slot).lock().await.take();
+    /// Drops the connection of `generation` in `slot`, unless the slot holds a later one already.
+    async fn discard(&self, slot: usize, generation: u64) {
+        let mut held = self.slot(slot).lock().await;
+        if held.generation == generation {
+            held.connection.take();
+        }
     }
 }
 
@@ -166,6 +189,7 @@ impl PushConnector {
 pub(crate) struct PooledConnection<'pool> {
     pool: &'pool CommandPool,
     slot: usize,
+    generation: u64,
     connection: MultiplexedConnection,
 }
 
@@ -178,13 +202,16 @@ impl PooledConnection<'_> {
         self.connection.set_response_timeout(timeout);
     }
 
-    /// Runs `command`; a failure that leaves the connection unusable makes the pool replace it.
+    /// Runs `command`; a failure that leaves the connection unusable makes the pool replace it. A command that
+    /// gave up waiting leaves the connection's state unknown, and a peer that went silent without closing it
+    /// (a lost host, a partition) would answer nothing on it ever after, so the pool replaces it too. Nothing is
+    /// repeated: the command's outcome stays unknown to its caller.
     pub(crate) async fn query<T: FromRedisValue>(&mut self, command: &Cmd) -> RedisResult<T> {
         let result = command.query_async(&mut self.connection).await;
         if let Err(error) = &result
-            && error.is_unrecoverable_error()
+            && (error.is_unrecoverable_error() || error.is_timeout())
         {
-            self.pool.discard(self.slot).await;
+            self.pool.discard(self.slot, self.generation).await;
         }
         result
     }

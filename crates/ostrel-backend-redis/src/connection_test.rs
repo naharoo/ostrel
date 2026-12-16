@@ -399,3 +399,22 @@ async fn a_connection_whose_command_the_server_refused_is_kept() {
     assert_eq!(refused.code(), Some("WRONGTYPE"), "{refused}");
     assert_eq!(pool_client_ids(&pool, 1).await, before);
 }
+
+/// The failure of a command that ran on a connection the pool already replaced says nothing about the new one.
+#[tokio::test]
+async fn a_late_failure_on_a_replaced_connection_leaves_its_successor() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, TIMEOUT).await;
+    let first_ids = pool_client_ids(&pool, 1).await;
+    let (first, late) = (
+        pool.connection().await.unwrap(),
+        pool.connection().await.unwrap(),
+    );
+    pool.discard(first.slot, first.generation).await;
+    let successor_ids = pool_client_ids(&pool, 1).await;
+
+    pool.discard(late.slot, late.generation).await;
+
+    assert_ne!(successor_ids, first_ids);
+    assert_eq!(pool_client_ids(&pool, 1).await, successor_ids);
+}
