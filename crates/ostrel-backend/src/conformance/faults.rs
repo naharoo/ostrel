@@ -113,6 +113,8 @@ impl Block {
 pub struct Hold {
     arrived: AtomicUsize,
     arrival: Notify,
+    abandoned: AtomicUsize,
+    abandonment: Notify,
     open: watch::Sender<bool>,
 }
 
@@ -121,6 +123,8 @@ impl Hold {
         Self {
             arrived: AtomicUsize::new(0),
             arrival: Notify::new(),
+            abandoned: AtomicUsize::new(0),
+            abandonment: Notify::new(),
             open: watch::Sender::new(false),
         }
     }
@@ -143,6 +147,24 @@ impl Hold {
         }
     }
 
+    /// How many calls were dropped while they waited at the gate, as a task that was aborted drops its call.
+    pub fn abandoned(&self) -> usize {
+        self.abandoned.load(Ordering::SeqCst)
+    }
+
+    /// Waits until `calls` calls have been dropped while they waited at the gate.
+    pub async fn until_abandoned(&self, calls: usize) {
+        loop {
+            let abandonment = self.abandonment.notified();
+            let mut abandonment = std::pin::pin!(abandonment);
+            abandonment.as_mut().enable();
+            if self.abandoned() >= calls {
+                return;
+            }
+            abandonment.await;
+        }
+    }
+
     /// Lets every call that waits at the gate, and every later one, through.
     pub fn release(&self) {
         self.open.send_replace(true);
@@ -151,8 +173,22 @@ impl Hold {
     pub(crate) async fn pass(&self) {
         self.arrived.fetch_add(1, Ordering::SeqCst);
         self.arrival.notify_waiters();
+        let mut waiting = Waiting(Some(self));
         let mut open = self.open.subscribe();
         drop(open.wait_for(|open| *open).await);
+        waiting.0 = None;
+    }
+}
+
+/// A call at the gate that is still waiting: dropped so, it counts as abandoned.
+struct Waiting<'hold>(Option<&'hold Hold>);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if let Some(hold) = self.0 {
+            hold.abandoned.fetch_add(1, Ordering::SeqCst);
+            hold.abandonment.notify_waiters();
+        }
     }
 }
 

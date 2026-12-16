@@ -1415,12 +1415,16 @@ async fn a_reaper_pass_that_outlasts_the_drain_timeout_makes_no_backend_call_onc
         async move {
             let calls = backend.faults().hold_calls();
             pass.release();
-            for _ in 0..1_000 {
-                if calls.calls() > 0 {
-                    break;
+            tokio::time::timeout(Duration::from_secs(30), async {
+                tokio::select! {
+                    () = pass.until_abandoned(1) => {}
+                    () = calls.until_calls(1) => {}
                 }
-                tokio::task::yield_now().await;
-            }
+            })
+            .await
+            .expect(
+                "the pass in flight was either aborted at its hold or made a call once released",
+            );
             calls_after_release.store(calls.calls(), Ordering::SeqCst);
             calls.release();
         }

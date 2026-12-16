@@ -298,3 +298,56 @@ fn a_hold_on_a_pass_is_found_for_that_pass_and_no_other() {
             .is_none()
     );
 }
+
+const WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn spawned_at(hold: &Arc<Hold>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn({
+        let hold = Arc::clone(hold);
+        async move { hold.pass().await }
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_waiting_at_a_hold_is_not_abandoned() {
+    let hold = Arc::new(Hold::closed());
+    let waiting = spawned_at(&hold);
+
+    tokio::time::timeout(WAIT, hold.until_calls(1))
+        .await
+        .expect("the call reached the hold");
+
+    assert_eq!(hold.abandoned(), 0);
+    waiting.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_let_through_a_hold_is_not_abandoned() {
+    let hold = Arc::new(Hold::closed());
+    let passing = spawned_at(&hold);
+    tokio::time::timeout(WAIT, hold.until_calls(1))
+        .await
+        .expect("the call reached the hold");
+
+    hold.release();
+
+    passing.await.expect("the call completed");
+    assert_eq!(hold.abandoned(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_dropped_while_it_waits_at_a_hold_is_abandoned() {
+    let hold = Arc::new(Hold::closed());
+    let waiting = spawned_at(&hold);
+    tokio::time::timeout(WAIT, hold.until_calls(1))
+        .await
+        .expect("the call reached the hold");
+
+    waiting.abort();
+
+    tokio::time::timeout(WAIT, hold.until_abandoned(1))
+        .await
+        .expect("the call was dropped at the hold");
+    assert!(waiting.await.expect_err("it was aborted").is_cancelled());
+    assert_eq!(hold.abandoned(), 1);
+}
