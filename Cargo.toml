@@ -87,6 +87,7 @@ tonic-prost-build = "0.14.9"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 uuid = { version = "1.29.3", features = ["v4", "v7"] }
+zeroize = "1.9.2"
 
 # Strict lint profile for agent-written Rust (clippy 1.100).
 # Run clippy with `-D warnings` so every `warn` below fails the gate.
