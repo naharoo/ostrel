@@ -34,8 +34,7 @@ Cheap now and breaking afterwards, because each changes a public type that users
 
 | Item | What is missing, and why it waits |
 |---|---|
-| A listener asks no client certificate | A TLS listener authenticates callers by token only, so mutual TLS is not a way to identify a caller. Not asked of M4; no spec section describes it. Owner: the maintainer. |
-| The timing of a user token's refusal tells which issuers a node trusts | A token whose `iss` no configured issuer names is refused before any key lookup, while one whose `iss` is trusted reaches the key cache and may pay a fetch or a signature check, so a caller holding a valid client token can tell from the latency which `iss` values the node trusts. The detail the caller reads is uniform ([ADR 0263](adr/0263-user-tokens-are-verified-at-admission-by-the-issuers-of-auth-user-and-a-public-listener-requires-one.md)); only the timing differs. Closing it means equalising the work of both paths, which is design of its own. Owner: the maintainer. Waiting costs a leak of issuer names to a caller that is already authenticated, and nothing that lets it forge or read a token. |
+| A listener asks no client certificate | A TLS listener authenticates callers by token only, so mutual TLS is not a way to identify a caller. The spec says "mTLS client authentication is out of scope" ([§25.2.2](spec/25-auth.md)), so this is not built: the row closes only when the maintainer changes that sentence, and until then a deployment that needs a caller identified by a certificate terminates mutual TLS in front of the node. Owner: the maintainer. Waiting costs nothing the spec promises: callers are identified by tokens. |
 
 ## M5: the HTTP edge
 
