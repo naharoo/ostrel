@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use ostrel_core::responders::{
-    AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, ClaimContinuation, Invocation,
-    InvocationStream, LeaseState, ProgressReport, RegisterError, RegisterRefused,
+    AttemptHeartbeat as ReportedAttempt, AttemptState, BackendError, ClaimContinuation,
+    ForwardedToken, Invocation, InvocationStream, LeaseState, ProgressReport, RegisterError, RegisterRefused,
     RegistrationError, ReportId, ReportedResult, ResultRefused, RevisionNumber, Unauthenticated,
-    UnknownRegistration,
+    Undeliverable, UnknownRegistration,
 };
 use ostrel_core::stream_reader::{
     Batch, ChannelReader, CreditForwarder, Credits as ToldCredits, Forward, StreamItem,
@@ -4063,6 +4063,64 @@ async fn an_invocation_of_a_unary_call_is_sent_with_no_stream() {
             invocation.stream
         ),
         (0, 0, None)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_is_sent_as_the_node_opened_it() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let sealed = Invocation {
+        payload: b"the sealed request".to_vec().into(),
+        ..claimed(attempt_of(call_id))
+    };
+    let opened = Invocation {
+        payload: b"the opened request".to_vec().into(),
+        forwarded_token: Some(ForwardedToken::new(b"the opened token".to_vec().into())),
+        ..sealed.clone()
+    };
+    node.will_claim(Ok(vec![sealed]));
+    node.will_open(call_id, Ok(opened));
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+
+    let invocation = next_invocation(&mut session).await;
+    assert_eq!(
+        (invocation.payload, invocation.forwarded_token),
+        (
+            Some(b"the opened request".to_vec()),
+            "the opened token".to_owned()
+        )
+    );
+    assert_eq!(node.asked().opened, vec![call_id]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_invocation_the_node_cannot_open_is_not_sent_and_the_next_invocation_is() {
+    let node = FakeNode::new();
+    let unopenable = CallId::generate();
+    let openable = CallId::generate();
+    node.will_claim(Ok(vec![
+        claimed(attempt_of(unopenable)),
+        claimed(attempt_of(openable)),
+    ]));
+    node.will_open(unopenable, Err(Undeliverable::KeyUnavailable));
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(2)).await;
+
+    let invocation = next_invocation(&mut session).await;
+    assert_eq!(
+        invocation.r#ref,
+        Some(wire_attempt(&attempt_of(openable))),
+        "the invocation whose payloads cannot be opened is skipped, the next one is sent"
+    );
+    assert_eq!(node.asked().opened, vec![unopenable, openable]);
+    assert_eq!(
+        node.asked().streamed,
+        vec![openable],
+        "nothing else is read of a call that is not delivered"
     );
 }
 

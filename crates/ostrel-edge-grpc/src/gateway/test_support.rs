@@ -36,7 +36,7 @@ use ostrel_core::responders::{
     InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
     RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions,
     ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
-    SpanId, StreamUnreadable, Unauthenticated, UnknownRegistration,
+    SpanId, StreamUnreadable, Unauthenticated, Undeliverable, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -64,7 +64,7 @@ use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
     AskForClaim, AskForProgress, AskToRenew, AuthenticateSession, BeginClaim, BeginHeartbeat,
     BookResult, DeclareInvocationStream, DeclareInvocationTypes, Deregister as DeregisterUseCase,
-    DrawReportId, FinishClaim, NameInstance, RecordResult, Register as RegisterUseCase,
+    DrawReportId, FinishClaim, NameInstance, OpenInvocation, RecordResult, Register as RegisterUseCase,
     RenewSessionToken, ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session,
     StoppedAttempt, TimeLeftOfInvocation,
 };
@@ -530,6 +530,9 @@ struct Programmed {
     type_names: BTreeMap<OpId, InvocationTypes>,
     /// What the node tells of the streams of a claimed call; a call it was told nothing of has none.
     streams: BTreeMap<CallId, Result<InvocationStream, StreamRefusal>>,
+    /// What the node makes of the claimed invocation of a call; a call it was told nothing of is opened as it
+    /// was claimed.
+    openings: BTreeMap<CallId, Result<Invocation, Undeliverable>>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -623,6 +626,8 @@ pub(crate) struct Asked {
     pub(crate) typed: Vec<(OpId, RevisionNumber)>,
     /// The call of each invocation the node was asked the streams of, in order.
     pub(crate) streamed: Vec<CallId>,
+    /// The call of each invocation the node was asked to open, in order.
+    pub(crate) opened: Vec<CallId>,
     pub(crate) completed: Vec<(AttemptRef, ReportedResult)>,
     /// The attempts whose recorded result was booked in the Session, in order.
     pub(crate) booked_results: Vec<AttemptRef>,
@@ -1304,6 +1309,16 @@ impl FakeNode {
         self
     }
 
+    /// The node opens the claimed invocation of the call `call_id` into `opened`, or cannot.
+    pub(crate) fn will_open(
+        &self,
+        call_id: CallId,
+        opened: Result<Invocation, Undeliverable>,
+    ) -> &Self {
+        self.programmed().openings.insert(call_id, opened);
+        self
+    }
+
     /// The node cannot read the streams of the call `call_id`.
     pub(crate) fn will_not_read_the_streams_of(&self, call_id: CallId) -> &Self {
         self.programmed()
@@ -1385,6 +1400,7 @@ impl FakeNode {
             finish_claim: self.finishing_claims(),
             types: self.declaring_types(),
             streams: self.declaring_streams(),
+            open: self.opening(),
             time_left: self.telling_time_left(),
             record_result: self.recording_results(),
             book_result: self.booking_results(),
@@ -1808,6 +1824,22 @@ impl FakeNode {
                     .get(&op)
                     .cloned()
                     .unwrap_or_default()
+            })
+        })
+    }
+
+    fn opening(&self) -> OpenInvocation {
+        let node = self.clone();
+        Arc::new(move |claimed| {
+            let node = node.clone();
+            Box::pin(async move {
+                let call_id = claimed.attempt_ref.call_id;
+                node.asked().opened.push(call_id);
+                node.programmed()
+                    .openings
+                    .get(&call_id)
+                    .cloned()
+                    .unwrap_or(Ok(claimed))
             })
         })
     }
