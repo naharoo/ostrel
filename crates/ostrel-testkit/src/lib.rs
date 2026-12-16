@@ -7,6 +7,8 @@ pub mod call_log;
 pub mod collector;
 pub mod drive;
 pub mod example_contract;
+#[cfg(feature = "kms")]
+pub mod fake_kms;
 pub mod forms_contract;
 #[cfg(feature = "node")]
 pub mod node;
