@@ -1,0 +1,35 @@
+# Run before each rollout of 40-node.yaml: `kubectl wait --for=condition=complete job/ostrel-migrate`.
+# Delete the finished Job before applying it again; a Job's pod template cannot change.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ostrel-migrate
+  namespace: ostrel
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: ostrel-migrate }
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: ostrel
+          image: ghcr.io/naharoo/ostrel:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["migrate", "--config", "/etc/ostrel/ostrel.yaml"]
+          envFrom:
+            - secretRef: { name: ostrel-secrets }
+          volumeMounts:
+            - { name: config, mountPath: /etc/ostrel, readOnly: true }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+      volumes:
+        - name: config
+          configMap: { name: ostrel-config }
