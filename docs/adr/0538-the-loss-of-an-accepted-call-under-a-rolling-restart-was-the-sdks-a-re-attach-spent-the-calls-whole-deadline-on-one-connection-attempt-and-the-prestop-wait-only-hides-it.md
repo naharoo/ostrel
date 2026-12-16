@@ -21,6 +21,10 @@ One more run lost an accepted call differently (`OVERLOADED`, executed `NO`): it
 
 The SDK's part is fixed in the SDK ([ADR 0539](0539-every-channel-has-a-connect-timeout-and-one-attempt-to-re-attach-or-to-open-a-session-has-a-bound-of-its-own.md), [ADR 0540](0540-an-attempt-nobody-answered-gives-the-connection-up-and-the-next-one-connects-anew.md)). The node is not changed: a node that stops accepting before the Service has withdrawn it is what a rolling restart does, and a caller that survives it does not depend on how long a node lingers. The `preStop` wait stays in the example as the usual Kubernetes practice and is described as what it is: it spares callers a reconnect to a node that is about to stop, it is not what keeps their calls. A deployment without it loses no accepted call to this cause.
 
+## Result
+
+Without the `preStop` wait and with the SDK as fixed, 12 `kind` runs ended: 11 lost nothing (in one the log shows the fix at work: the connection attempt timed out after 10 s, the re-attach was given up and made again, and the call was answered), and 1 lost an accepted call as `OVERLOADED` (the cause not found and not the one fixed here; none ended `DEADLINE_EXCEEDED`). With the hook as committed, two runs lost nothing. That is not the ten clean runs the round asked for; the unexplained loss is why.
+
 ## Consequences
 
 ADR 0536's description of the wait as the guard of a call's deadline no longer holds; its decision (the wait and the grace period) stands. The manifest comment and the deployment guide say what the wait is for.
