@@ -494,6 +494,37 @@ async fn the_items_of_a_stream_are_never_shown_and_the_request_of_a_stream_is_on
 }
 
 #[tokio::test]
+async fn the_branch_results_of_a_broadcast_are_not_shown_as_the_result_of_the_call() {
+    let writer = seal_rig();
+    let id = CallId::generate();
+    let fixture = CallFixture::running_admitting(
+        &contract_with_a_declared_error(),
+        CallSettings::default(),
+        ExchangePattern::RequestResponse,
+        |call| {
+            call.call_id = id;
+            call.record.call_id = id.to_string();
+            let policy = call.record.policy.as_mut().expect("the call has a policy");
+            policy.inspectable = true;
+            policy.dispatch = ostrel_proto::ostrel::Dispatch::Broadcast.into();
+        },
+    )
+    .await;
+    let reader = reading_rig(&writer);
+
+    let refused = Inspection::new(&fixture.backend, &fixture.latest, &reader.seal)
+        .inspect(id, PayloadPart::Result, Clearance::Admin)
+        .await
+        .expect_err("a Broadcast has branch results, not one result");
+
+    assert!(matches!(refused, InspectionRefused::Broadcast));
+    assert_eq!(
+        refused.to_string(),
+        "the results of a Broadcast are those of its branches, which are not shown"
+    );
+}
+
+#[tokio::test]
 async fn no_answer_of_an_inspection_holds_the_user_token_the_call_forwards() {
     let rig = Rig::running(INSPECTABLE).await;
     let mut answers = vec![
