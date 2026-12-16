@@ -1862,10 +1862,10 @@ enum Probe {
 
 /// How a refusal of a call is told: nothing for a call that runs or ended well.
 fn refusal(answer: Result<ostrel_sdk::Attachment, ostrel_sdk::Failure>) -> Option<String> {
-    let failure = match answer {
-        Ok(ostrel_sdk::Attachment::Ended(ostrel_sdk::Completion::Failed(failure)))
-        | Err(failure) => failure,
-        Ok(_) => return None,
+    let (Ok(ostrel_sdk::Attachment::Ended(ostrel_sdk::Completion::Failed(failure))) | Err(failure)) =
+        answer
+    else {
+        return None;
     };
     Some(format!(
         "{:?} {:?} {}",

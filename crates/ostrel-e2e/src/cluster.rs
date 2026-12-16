@@ -51,6 +51,13 @@ use ostrel_proto::identifiers::Ts;
 /// The environment variable the CLI reads its control token from.
 const CONTROL_TOKEN_VAR: &str = "OSTREL_TOKEN";
 
+/// A replica of `redis`, and three Sentinels over both.
+async fn watched_by_sentinels(redis: &Redis) -> Result<(Redis, Sentinels), ClusterError> {
+    let replica = redis.start_replica(GRACE).await?;
+    let sentinels = Sentinels::start(redis, GRACE * 3).await?;
+    Ok((replica, sentinels))
+}
+
 /// What a cluster is made of.
 #[derive(Debug, Clone)]
 pub struct ClusterOptions {
@@ -170,9 +177,9 @@ struct FollowedResponder {
 pub struct Cluster {
     pub redis: Redis,
     /// The replica of `redis` that three Sentinels watch with it, when the cluster was started behind Sentinels.
-    pub replica: Option<Redis>,
+    pub replica: Option<Box<Redis>>,
     /// The Sentinels the nodes find the primary through, when the cluster was started behind them.
-    pub sentinels: Option<Sentinels>,
+    pub sentinels: Option<Box<Sentinels>>,
     pub issuer: Issuer,
     /// The issuer of the client assertions, when the options name a federation.
     pub federated_issuer: Option<Issuer>,
@@ -198,13 +205,13 @@ impl Cluster {
         options: ClusterOptions,
         limits: Option<Limits>,
     ) -> Result<Self, ClusterError> {
-        Self::start_on(options, limits, false).await
+        Box::pin(Self::start_on(options, limits, false)).await
     }
 
     /// As [`Cluster::start`], with a replica of the Redis and three Sentinels over both that the nodes reach the
     /// primary through, in `backend.redis.mode: sentinel`.
     pub async fn start_behind_sentinels(options: ClusterOptions) -> Result<Self, ClusterError> {
-        Self::start_on(options, None, true).await
+        Box::pin(Self::start_on(options, None, true)).await
     }
 
     async fn start_on(
@@ -224,13 +231,12 @@ impl Cluster {
         options.extra.options.validate(&options.timing)?;
         let redis = Redis::start_limited(options.server, limits).await?;
         let (replica, sentinels) = if behind_sentinels {
-            let replica = redis.start_replica(GRACE).await?;
-            let sentinels = Sentinels::start(&redis, GRACE * 3).await?;
+            let (replica, sentinels) = Box::pin(watched_by_sentinels(&redis)).await?;
             options.extra.redis_sentinels = Some(RedisSentinels {
                 master_name: MASTER_NAME.to_owned(),
                 nodes: sentinels.nodes(),
             });
-            (Some(replica), Some(sentinels))
+            (Some(Box::new(replica)), Some(Box::new(sentinels)))
         } else {
             (None, None)
         };
