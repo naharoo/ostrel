@@ -5,7 +5,7 @@
 
 ## Context
 
-[0548](0548-*) bounds one attempt to open a Responder's `Session` or to re-attach a call, and abandons the shared connection
+[0548](0548-a-responders-attempt-to-open-a-session-is-given-up-after-two-seconds-then-four-eight-and-ten-because-a-connection-nobody-answers-never-recovers-by-waiting.md) bounds one attempt to open a Responder's `Session` or to re-attach a call, and abandons the shared connection
 when the attempt is not answered. The review found that the bound also counted the fetch of the access token, which has its own
 10 s bound. A token endpoint slower than the first 2 s bound made the first session attempt end as "no node answered the
 session", which was false, and abandoned a gRPC connection that was never the problem.
