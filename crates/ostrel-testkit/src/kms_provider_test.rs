@@ -13,6 +13,8 @@ use crate::fake_kms::{FakeKms, KmsOperation};
 
 const NODE_A: &str = "AKIAFAKENODEA";
 const NODE_B: &str = "AKIAFAKENODEB";
+const ARN_DEFAULT: &str = "arn:aws:kms:fake:000000000000:key/key-default";
+const ARN_ACME: &str = "arn:aws:kms:fake:000000000000:key/key-acme";
 
 fn client(kms: &FakeKms, access_key: &str) -> aws_sdk_kms::Client {
     aws_sdk_kms::Client::from_conf(
@@ -109,7 +111,7 @@ async fn a_cluster_dek_is_wrapped_by_the_default_key_under_the_cluster_context()
         wrapped.dek_id
     );
     assert_eq!(wrapped.provider, KeyProviderKind::AwsKms as i32);
-    assert_eq!(wrapped.master_key_id, "key-default");
+    assert_eq!(wrapped.master_key_id, ARN_DEFAULT);
     assert_eq!(wrapped.encryption_context, context("c", "-", "*"));
     assert_eq!((wrapped.tenant.as_str(), wrapped.op.as_str()), ("-", "*"));
     assert_ne!(wrapped.wrapped_key, Vec::<u8>::new());
@@ -162,8 +164,8 @@ async fn a_tenant_with_a_key_of_its_own_is_wrapped_by_it_and_another_by_the_defa
         .await
         .expect("the key is enabled");
 
-    assert_eq!(acme.master_key_id, "key-acme");
-    assert_eq!(globex.master_key_id, "key-default");
+    assert_eq!(acme.master_key_id, ARN_ACME);
+    assert_eq!(globex.master_key_id, ARN_DEFAULT);
 }
 
 #[tokio::test]
@@ -418,4 +420,117 @@ fn an_outcome_and_an_operation_are_labelled_the_way_the_metric_reads_them() {
     assert_eq!(KmsOutcome::Throttled.label(), "throttled");
     assert_eq!(KmsOutcome::Unavailable.label(), "unavailable");
     assert_eq!(KmsOutcome::Refused.label(), "refused");
+}
+
+fn node_under_alias(kms: &FakeKms, access_key: &str) -> Node {
+    let requests = Requests::default();
+    let mut settings = settings(&[]);
+    settings.key_id = "alias/ostrel".to_owned();
+    let provider = AwsKmsKeyProvider::new(&client(kms, access_key), settings, requests.sink());
+    Node { provider, requests }
+}
+
+#[tokio::test]
+async fn a_dek_made_under_an_alias_is_unwrapped_with_the_key_the_alias_named_even_after_the_alias_moved() {
+    let kms = kms_with_keys().await;
+    kms.create_alias("alias/ostrel", "key-default");
+    let maker = node_under_alias(&kms, NODE_A);
+    let reader = node_under_alias(&kms, NODE_B);
+    let (plain, wrapped) = maker
+        .provider
+        .new_dek(&DekScope::cluster())
+        .await
+        .expect("the key is enabled");
+    kms.repoint_alias("alias/ostrel", "key-acme");
+
+    let opened = reader
+        .provider
+        .unwrap(&wrapped)
+        .await
+        .expect("the DEK is still opened by the key that made it");
+
+    assert_eq!(wrapped.master_key_id, ARN_DEFAULT);
+    assert_eq!(opened.as_bytes(), plain.as_bytes());
+    assert_eq!(
+        reader.requests.seen(),
+        vec![request(Called::Decrypt, KmsOutcome::Ok)]
+    );
+}
+
+#[tokio::test]
+async fn an_answer_of_5xx_is_unavailable_and_so_is_one_with_a_credential_code() {
+    let kms = kms_with_keys().await;
+    let node = node(&kms, NODE_A, &[]);
+    kms.fail_next(500, "InternalFailure", 1);
+    let server = node.provider.new_dek(&DekScope::cluster()).await;
+    kms.fail_next(400, "ExpiredTokenException", 1);
+    let expired = node.provider.new_dek(&DekScope::cluster()).await;
+
+    assert_eq!(
+        server.map(|_| ()).expect_err("5xx"),
+        ProviderError::Unavailable {
+            reason: "InternalFailure: the fake fails on demand".to_owned()
+        }
+    );
+    assert_eq!(
+        expired.map(|_| ()).expect_err("expired"),
+        ProviderError::Unavailable {
+            reason: "ExpiredTokenException: the fake fails on demand".to_owned()
+        }
+    );
+    assert_eq!(
+        node.requests.seen(),
+        vec![
+            request(Called::GenerateDataKey, KmsOutcome::Unavailable),
+            request(Called::GenerateDataKey, KmsOutcome::Unavailable)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_request_that_is_not_answered_is_unavailable_when_the_attempt_timeout_has_passed() {
+    let kms = kms_with_keys().await;
+    let node = node(&kms, NODE_A, &[]);
+    let provider = node.provider.with_attempt_timeout(std::time::Duration::from_millis(200));
+    kms.stall_next(1);
+
+    let failure = provider
+        .new_dek(&DekScope::cluster())
+        .await
+        .map(|_| ())
+        .expect_err("no answer");
+
+    assert!(
+        matches!(failure, ProviderError::Unavailable { .. }),
+        "{failure}"
+    );
+    assert_eq!(
+        node.requests.seen(),
+        vec![request(Called::GenerateDataKey, KmsOutcome::Unavailable)]
+    );
+    assert_eq!(kms.requests(NODE_A, KmsOperation::GenerateDataKey), 1);
+}
+
+#[tokio::test]
+async fn a_request_the_sdk_cannot_build_is_a_refusal_that_asking_again_would_not_change() {
+    let requests = Requests::default();
+    let client = aws_sdk_kms::Client::from_conf(
+        aws_sdk_kms::Config::builder()
+            .behavior_version(BehaviorVersion::latest())
+            .credentials_provider(Credentials::new(NODE_A, "secret", None, None, "test"))
+            .build(),
+    );
+    let provider = AwsKmsKeyProvider::new(&client, settings(&[]), requests.sink());
+
+    let failure = provider
+        .new_dek(&DekScope::cluster())
+        .await
+        .map(|_| ())
+        .expect_err("no region and no endpoint");
+
+    assert!(matches!(failure, ProviderError::Refused { .. }), "{failure}");
+    assert_eq!(
+        requests.seen(),
+        vec![request(Called::GenerateDataKey, KmsOutcome::Refused)]
+    );
 }

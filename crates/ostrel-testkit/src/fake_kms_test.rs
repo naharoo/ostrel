@@ -61,7 +61,7 @@ async fn a_generated_key_is_32_bytes_and_decrypts_to_itself_for_the_same_context
 
     let (status, generated) = generate(&kms, NODE_A, "key-a", context.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(generated["KeyId"], "key-a");
+    assert_eq!(generated["KeyId"], "arn:aws:kms:fake:000000000000:key/key-a");
     let plaintext = STANDARD
         .decode(generated["Plaintext"].as_str().expect("a plaintext"))
         .expect("base64");
@@ -70,7 +70,7 @@ async fn a_generated_key_is_32_bytes_and_decrypts_to_itself_for_the_same_context
     let (status, opened) =
         decrypt(&kms, NODE_B, &generated["CiphertextBlob"], "key-a", context).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(opened["KeyId"], "key-a");
+    assert_eq!(opened["KeyId"], "arn:aws:kms:fake:000000000000:key/key-a");
     assert_eq!(opened["Plaintext"], generated["Plaintext"]);
 }
 
@@ -303,6 +303,99 @@ async fn a_request_that_is_hung_up_on_gets_no_answer_and_is_counted_and_the_next
     let second = send(&client).await;
 
     assert!(first.is_err());
+    assert_eq!(second.expect("served").status(), StatusCode::OK);
+    assert_eq!(kms.requests("", KmsOperation::GenerateDataKey), 2);
+}
+
+const ARN_A: &str = "arn:aws:kms:fake:000000000000:key/key-a";
+const ARN_B: &str = "arn:aws:kms:fake:000000000000:key/key-b";
+
+#[tokio::test]
+async fn an_alias_names_the_key_it_points_to_and_the_answer_names_the_key_by_its_arn() {
+    let kms = FakeKms::start().await;
+    kms.create_key("key-a");
+    kms.create_key("key-b");
+    kms.create_alias("alias/main", "key-a");
+    let context = json!({"ostrel:tenant": "acme"});
+
+    let (status, generated) = generate(&kms, NODE_A, "alias/main", context.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(generated["KeyId"], ARN_A);
+    let blob = &generated["CiphertextBlob"];
+
+    let (by_alias, _) = decrypt(&kms, NODE_A, blob, "alias/main", context.clone()).await;
+    let (by_arn, opened) = decrypt(&kms, NODE_A, blob, ARN_A, context.clone()).await;
+    let (by_id, _) = decrypt(&kms, NODE_A, blob, "key-a", context.clone()).await;
+    kms.repoint_alias("alias/main", "key-b");
+    let (alias_moved, refusal) = decrypt(&kms, NODE_A, blob, "alias/main", context.clone()).await;
+    let (arn_after, _) = decrypt(&kms, NODE_A, blob, ARN_A, context.clone()).await;
+    let (other_arn, _) = decrypt(&kms, NODE_A, blob, ARN_B, context).await;
+
+    assert_eq!(
+        [by_alias, by_arn, by_id, arn_after],
+        [StatusCode::OK; 4],
+        "the key, its arn and the alias it is under name the key"
+    );
+    assert_eq!(opened["KeyId"], ARN_A);
+    assert_eq!(alias_moved, StatusCode::BAD_REQUEST);
+    assert_eq!(refusal["__type"], "IncorrectKeyException");
+    assert_eq!(other_arn, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn an_alias_that_points_nowhere_is_a_key_that_does_not_exist() {
+    let kms = FakeKms::start().await;
+
+    let (status, refusal) = generate(&kms, NODE_A, "alias/none", json!({})).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refusal["__type"], "NotFoundException");
+}
+
+#[tokio::test]
+async fn a_failure_the_fake_is_told_to_make_is_answered_with_its_status_and_kind_for_that_many_requests() {
+    let kms = FakeKms::start().await;
+    kms.create_key("key-a");
+    kms.fail_next(500, "InternalFailure", 2);
+
+    let (first, refusal) = generate(&kms, NODE_A, "key-a", json!({})).await;
+    let (second, _) = generate(&kms, NODE_A, "key-a", json!({})).await;
+    let (third, _) = generate(&kms, NODE_A, "key-a", json!({})).await;
+
+    assert_eq!(
+        [first, second, third],
+        [
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::OK
+        ]
+    );
+    assert_eq!(refusal["__type"], "InternalFailure");
+    assert_eq!(kms.requests(NODE_A, KmsOperation::GenerateDataKey), 3);
+}
+
+#[tokio::test]
+async fn a_stalled_request_is_read_and_never_answered_and_the_next_is_served() {
+    let kms = FakeKms::start().await;
+    kms.create_key("key-a");
+    kms.stall_next(1);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(300))
+        .build()
+        .expect("a client");
+    let send = |client: &reqwest::Client| {
+        client
+            .post(kms.endpoint())
+            .header("X-Amz-Target", "TrentService.GenerateDataKey")
+            .body(json!({"KeyId": "key-a", "KeySpec": "AES_256"}).to_string())
+            .send()
+    };
+
+    let first = send(&client).await;
+    kms.until_stalled().await;
+    let second = send(&client).await;
+
+    assert!(first.expect_err("no answer").is_timeout());
     assert_eq!(second.expect("served").status(), StatusCode::OK);
     assert_eq!(kms.requests("", KmsOperation::GenerateDataKey), 2);
 }

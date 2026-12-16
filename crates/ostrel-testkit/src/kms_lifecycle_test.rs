@@ -73,6 +73,11 @@ impl Cluster {
 
     /// A node that reaches the fake as `access_key`, and whose tenant `acme` has a KMS key of its own.
     fn node(&self, access_key: &str) -> DekManager {
+        self.node_timing_out_after(access_key, None)
+    }
+
+    /// A node whose requests to KMS are given up on after `attempt`, where it is `Some`.
+    fn node_timing_out_after(&self, access_key: &str, attempt: Option<Duration>) -> DekManager {
         let client = aws_sdk_kms::Client::from_conf(
             aws_sdk_kms::Config::builder()
                 .behavior_version(BehaviorVersion::latest())
@@ -87,11 +92,11 @@ impl Cluster {
             tenant_keys: BTreeMap::from([("acme".to_owned(), "key-acme".to_owned())]),
         };
         let keyed = settings.clone();
-        let provider: Arc<dyn KeyProvider> = Arc::new(AwsKmsKeyProvider::new(
-            &client,
-            settings,
-            Arc::new(|_request| {}),
-        ));
+        let mut provider = AwsKmsKeyProvider::new(&client, settings, Arc::new(|_request| {}));
+        if let Some(attempt) = attempt {
+            provider = provider.with_attempt_timeout(attempt);
+        }
+        let provider: Arc<dyn KeyProvider> = Arc::new(provider);
         let config = PayloadEncryptionConfig {
             dek_rotation: DekRotationConfig {
                 max_age: ConfigDuration::from_secs(MAX_AGE.as_secs()),
@@ -265,4 +270,62 @@ async fn the_decrypts_of_a_keyed_scope_are_one_per_cache_ttl_however_many_calls_
         );
         cluster.advance(CACHE_TTL);
     }
+}
+
+const ATTEMPT: Duration = Duration::from_secs(2);
+
+#[tokio::test]
+async fn a_key_of_one_tenant_that_kms_does_not_answer_for_holds_back_no_other_tenant_sealing() {
+    let cluster = Cluster::new().await;
+    let node = Arc::new(cluster.node_timing_out_after(NODE_A, Some(ATTEMPT)));
+    cluster.kms.stall_next(1);
+    let stalled = {
+        let node = Arc::clone(&node);
+        tokio::spawn(async move { node.sealing_key(&scope("acme", "charge")).await.map(|_| ()) })
+    };
+    cluster.kms.until_stalled().await;
+
+    node.sealing_key(&scope("globex", "charge"))
+        .await
+        .expect("another tenant is served while the first waits");
+
+    assert!(
+        !stalled.is_finished(),
+        "the first tenant is still waiting for its answer"
+    );
+    let failure = stalled.await.expect("joins").expect_err("no answer");
+    assert!(
+        matches!(&failure, DekError::Provider(ProviderError::Unavailable { .. })),
+        "{failure:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_dek_that_kms_does_not_answer_the_decrypt_of_holds_back_the_opening_of_no_other_dek() {
+    let cluster = Cluster::new().await;
+    let maker = cluster.node(NODE_A);
+    let reader = Arc::new(cluster.node_timing_out_after(NODE_B, Some(ATTEMPT)));
+    let acme = maker
+        .sealing_key(&scope("acme", "charge"))
+        .await
+        .expect("a DEK");
+    let globex = maker
+        .sealing_key(&scope("globex", "charge"))
+        .await
+        .expect("a DEK");
+    cluster.kms.stall_next(1);
+    let stalled = {
+        let reader = Arc::clone(&reader);
+        let id = acme.dek_id.clone();
+        tokio::spawn(async move { reader.opening_key(&id).await.map(|_| ()) })
+    };
+    cluster.kms.until_stalled().await;
+
+    reader
+        .opening_key(&globex.dek_id)
+        .await
+        .expect("another DEK opens while the first waits");
+
+    assert!(!stalled.is_finished());
+    stalled.await.expect("joins").expect_err("no answer");
 }
