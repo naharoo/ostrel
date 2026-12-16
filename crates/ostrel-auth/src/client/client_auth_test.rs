@@ -247,7 +247,7 @@ fn assertion_request_claiming(sub: &str, client_id: &str) -> TokenRequest {
 }
 
 #[tokio::test]
-async fn the_claimed_client_is_limited_before_its_secret_is_checked() {
+async fn bad_secrets_claiming_a_client_do_not_spend_its_bucket() {
     let auth = client_auth_with(clients());
     let limits = TokenEndpointLimits::default();
     for _ in 0..40 {
@@ -260,12 +260,41 @@ async fn the_claimed_client_is_limited_before_its_secret_is_checked() {
             })
         );
     }
+    assert!(
+        auth.issue_token(&secret_request("legacy-batch", "s3cr3t"), &limits, at(NOW))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_client_that_authenticates_is_limited_by_its_own_bucket() {
+    let auth = client_auth_with(clients());
+    let limits = one_per_second();
+    auth.issue_token(&secret_request("legacy-batch", "s3cr3t"), &limits, at(NOW))
+        .await
+        .unwrap();
     assert_eq!(
         auth.issue_token(&secret_request("legacy-batch", "s3cr3t"), &limits, at(NOW))
             .await
             .unwrap_err(),
-        TokenEndpointError::RateLimited(RateLimited {
-            retry_after: Duration::from_millis(50)
+        TokenEndpointError::RateLimited(ONE_SECOND)
+    );
+}
+
+#[tokio::test]
+async fn a_bad_secret_is_refused_as_such_while_the_clients_bucket_is_spent() {
+    let auth = client_auth_with(clients());
+    let limits = one_per_second();
+    auth.issue_token(&secret_request("legacy-batch", "s3cr3t"), &limits, at(NOW))
+        .await
+        .unwrap();
+    assert_eq!(
+        auth.issue_token(&secret_request("legacy-batch", "guess"), &limits, at(NOW))
+            .await
+            .unwrap_err(),
+        TokenEndpointError::Client(ClientLookupError::SecretMismatch {
+            client_id: "legacy-batch".to_owned()
         })
     );
 }
@@ -294,7 +323,7 @@ async fn another_client_is_not_limited_by_a_busy_one() {
 }
 
 #[tokio::test]
-async fn an_assertion_with_a_client_id_is_limited_by_it_before_verification() {
+async fn an_assertion_with_a_client_id_is_limited_by_it_once_verified() {
     let auth = client_auth_with(clients());
     let limits = one_per_second();
     auth.issue_token(
@@ -306,7 +335,7 @@ async fn an_assertion_with_a_client_id_is_limited_by_it_before_verification() {
     .unwrap();
     assert_eq!(
         auth.issue_token(
-            &assertion_request_claiming("alice", WORKER),
+            &assertion_request_claiming(WORKER, WORKER),
             &limits,
             at(NOW)
         )
@@ -314,6 +343,25 @@ async fn an_assertion_with_a_client_id_is_limited_by_it_before_verification() {
         .unwrap_err(),
         TokenEndpointError::RateLimited(ONE_SECOND)
     );
+}
+
+#[tokio::test]
+async fn an_assertion_that_fails_verification_does_not_spend_the_bucket_of_the_client_it_claims() {
+    let auth = client_auth_with(clients());
+    let limits = one_per_second();
+    assert_eq!(
+        auth.issue_token(
+            &assertion_request_claiming("alice", WORKER),
+            &limits,
+            at(NOW)
+        )
+        .await
+        .unwrap_err(),
+        TokenEndpointError::Federation(FederationError::ConditionNotMet {
+            entry: "k8s".to_owned()
+        })
+    );
+    assert_eq!(limits.admit_client(WORKER, at(NOW)), Ok(()));
 }
 
 #[tokio::test]
