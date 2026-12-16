@@ -519,7 +519,7 @@ async fn a_pub_sub_connection_opened_through_a_sentinel_that_never_answers_is_gi
     let waited = started.elapsed();
     tokio::time::resume();
 
-    let error = opened.err().expect("the Sentinel never answers");
+    let error = opened.expect_err("the Sentinel never answers");
     assert!(error.is_timeout(), "{error}");
     given_up_at_the_command_timeout(waited);
     sentinel.until_accepted(1).await;

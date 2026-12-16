@@ -3649,9 +3649,9 @@ async fn a_renewal_the_backend_holds_does_not_keep_the_pass_of_the_attempts_from
     deadlines.asked_at_least(1).await;
     until_the_session_waits().await;
 
-    assert_eq!(node.asked().renewals_asked, 1);
+    assert_eq!(node.asked().lease_renewals, 1);
     assert_eq!(
-        node.asked().passes_asked,
+        node.asked().passes,
         vec![vec![ReportedAttempt {
             attempt: attempt.clone(),
             progress: None
@@ -3664,7 +3664,7 @@ async fn a_renewal_the_backend_holds_does_not_keep_the_pass_of_the_attempts_from
     session.send(heartbeat_naming(&attempt)).await;
     until_the_session_waits().await;
     assert_eq!(
-        node.asked().passes_asked.len(),
+        node.asked().passes.len(),
         2,
         "the step was given up at its deadline, so the next heartbeat reaches the Backend"
     );
@@ -3683,11 +3683,11 @@ async fn a_pass_the_backend_holds_does_not_keep_the_renewal_of_the_leases_from_i
     until_the_session_waits().await;
 
     assert_eq!(
-        node.asked().renewals_asked,
+        node.asked().lease_renewals,
         1,
         "the renewal is asked while the pass is held"
     );
-    assert_eq!(node.asked().passes_asked.len(), 1);
+    assert_eq!(node.asked().passes.len(), 1);
     passes.open_one();
 }
 
@@ -3709,7 +3709,7 @@ async fn the_reports_of_a_pass_given_up_before_the_backend_answered_go_again_wit
     until_the_session_waits().await;
 
     assert_eq!(
-        node.asked().passes_asked,
+        node.asked().passes,
         vec![
             vec![ReportedAttempt {
                 attempt: attempt.clone(),
@@ -3737,7 +3737,7 @@ async fn a_step_given_up_part_way_books_what_the_backend_answered_and_keeps_the_
         .await;
     deadlines.asked_at_least(1).await;
     until_the_session_waits().await;
-    assert_eq!(node.asked().renewals_asked, 1, "the renewal was answered");
+    assert_eq!(node.asked().lease_renewals, 1, "the renewal was answered");
 
     deadlines.end(0);
     until_the_session_waits().await;
@@ -3750,7 +3750,7 @@ async fn a_step_given_up_part_way_books_what_the_backend_answered_and_keeps_the_
         "the lease the Backend answered gone is booked although the pass was given up"
     );
     assert_eq!(
-        node.asked().passes_asked[1],
+        node.asked().passes[1],
         vec![ReportedAttempt {
             attempt,
             progress: Some(the_report_drawn_first("most of it")),
@@ -3774,7 +3774,7 @@ async fn a_pass_the_backend_answered_is_booked_when_the_renewal_is_given_up_and_
     deadlines.asked_at_least(1).await;
     until_the_session_waits().await;
     assert_eq!(
-        node.asked().passes_asked,
+        node.asked().passes,
         vec![vec![ReportedAttempt {
             attempt: attempt.clone(),
             progress: Some(the_report_drawn_first("most of it")),
@@ -3788,7 +3788,7 @@ async fn a_pass_the_backend_answered_is_booked_when_the_renewal_is_given_up_and_
     until_the_session_waits().await;
 
     assert_eq!(
-        node.asked().passes_asked[1],
+        node.asked().passes[1],
         vec![ReportedAttempt {
             attempt,
             progress: None
