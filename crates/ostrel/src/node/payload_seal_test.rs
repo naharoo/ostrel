@@ -10,10 +10,11 @@ use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{ClusterConfig, SecretSource};
 use ostrel_core::audit::AuditLog;
+use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::payload_seal::Place;
 use ostrel_crypto::{Envelope, Purpose};
-use ostrel_proto::identifiers::Ts;
+use ostrel_proto::identifiers::{NodeId, Ts};
 use serde_json::json;
 
 use super::*;
@@ -44,6 +45,7 @@ struct Node {
     backend: &'static MemoryBackend,
     clock: &'static NodeClock,
     audit: Arc<AuditLog>,
+    metrics: Arc<Metrics>,
 }
 
 async fn node() -> Node {
@@ -66,6 +68,14 @@ async fn node() -> Node {
     Node {
         backend,
         clock: node_clock,
+        metrics: Arc::new(Metrics::new(
+            NodeId::generate(),
+            true,
+            &BuildInfo {
+                version: "test",
+                protocol: "test",
+            },
+        )),
         audit,
     }
 }
@@ -93,7 +103,8 @@ async fn without_a_provider_there_is_no_seal_and_the_bytes_stored_are_the_plaint
         node.backend,
         node.clock,
         Arc::clone(&node.audit),
-    )
+        &node.metrics,
+    ).await
     .expect("no seal is built");
     assert!(!seal.is_enabled());
     let stored = seal
@@ -117,7 +128,8 @@ async fn with_the_static_provider_the_seal_envelopes_what_the_backend_then_holds
         node.backend,
         node.clock,
         Arc::clone(&node.audit),
-    )
+        &node.metrics,
+    ).await
     .expect("a seal is built");
     assert!(seal.is_enabled());
     let stored = seal
@@ -163,7 +175,8 @@ async fn a_created_dek_is_audited_as_crypto_dek_created_with_its_id_and_scope() 
         node.backend,
         node.clock,
         Arc::clone(&stored_audit),
-    )
+        &node.metrics,
+    ).await
     .expect("a seal");
     let stored = seal
         .seal(true, &place(), Bytes::from_static(PLAINTEXT))
@@ -211,7 +224,8 @@ fn an_unreadable_or_invalid_key_document_stops_the_start_naming_the_cause() {
             node.backend,
             node.clock,
             Arc::clone(&node.audit),
-        );
+            &node.metrics,
+        ).await;
         assert!(
             matches!(missing, Err(PayloadSealUnavailable::Keys(_))),
             "{missing:?}"
@@ -227,10 +241,136 @@ fn an_unreadable_or_invalid_key_document_stops_the_start_naming_the_cause() {
             node.backend,
             node.clock,
             Arc::clone(&node.audit),
-        );
+            &node.metrics,
+        ).await;
         assert!(
             matches!(refused, Err(PayloadSealUnavailable::KeyDocument(_))),
             "{refused:?}"
         );
     });
+}
+
+fn kms_config(section: &str) -> ClusterConfig {
+    ClusterConfig::from_yaml(&format!(
+        "cluster:\n  name: test\nbackend:\n  kind: memory\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\ncrypto:\n  payload_encryption:\n    provider: aws-kms\n{section}"
+    ))
+    .expect("the test config parses")
+}
+
+const KMS_SECTION: &str =
+    "    aws_kms:\n      key_id: alias/ostrel\n      region: eu-west-1\n      dek_scope: tenant\n";
+
+#[cfg(not(feature = "aws-kms"))]
+#[tokio::test]
+async fn a_node_without_the_aws_kms_feature_refuses_to_start_on_an_aws_kms_config_and_names_the_feature() {
+    let node = node().await;
+    let secrets = SecretSource {
+        env_var: &|_| None,
+        read_file: &|_| unreachable!("no key file is read"),
+    };
+
+    let refused = payload_seal(
+        &kms_config(KMS_SECTION),
+        &secrets,
+        node.backend,
+        node.clock,
+        Arc::clone(&node.audit),
+        &node.metrics,
+    )
+    .await;
+
+    let Err(refusal) = refused else {
+        panic!("a node built without aws-kms served aws-kms");
+    };
+    assert!(matches!(refusal, PayloadSealUnavailable::AwsKmsNotBuilt));
+    assert_eq!(
+        refusal.to_string(),
+        "crypto.payload_encryption.provider is aws-kms, which needs a binary built with the aws-kms feature"
+    );
+}
+
+#[cfg(feature = "aws-kms")]
+#[tokio::test]
+async fn a_node_built_with_aws_kms_serves_it_with_the_scope_the_config_names() {
+    let node = node().await;
+    let secrets = SecretSource {
+        env_var: &|_| None,
+        read_file: &|_| unreachable!("no key file is read"),
+    };
+
+    let seal = payload_seal(
+        &kms_config(KMS_SECTION),
+        &secrets,
+        node.backend,
+        node.clock,
+        Arc::clone(&node.audit),
+        &node.metrics,
+    )
+    .await
+    .expect("a seal");
+
+    assert!(seal.is_enabled());
+    assert_eq!(seal.granularity(), ostrel_config::DekScope::Tenant);
+}
+
+#[cfg(feature = "aws-kms")]
+#[tokio::test]
+async fn an_aws_kms_provider_with_no_aws_kms_section_is_refused_naming_the_section() {
+    let node = node().await;
+    let secrets = SecretSource {
+        env_var: &|_| None,
+        read_file: &|_| unreachable!("no key file is read"),
+    };
+
+    let refused = payload_seal(
+        &kms_config(""),
+        &secrets,
+        node.backend,
+        node.clock,
+        Arc::clone(&node.audit),
+        &node.metrics,
+    )
+    .await;
+
+    let Err(refusal) = refused else {
+        panic!("a seal was built without a section");
+    };
+    assert!(matches!(refusal, PayloadSealUnavailable::AwsKmsSectionMissing));
+    assert_eq!(
+        refusal.to_string(),
+        "crypto.payload_encryption.provider is aws-kms but there is no aws_kms section"
+    );
+}
+
+#[cfg(feature = "aws-kms")]
+#[test]
+fn every_request_a_provider_reports_is_counted_by_its_operation_and_outcome() {
+    use ostrel_crypto::{KmsOperation, KmsOutcome, KmsRequest};
+
+    let metrics = Arc::new(Metrics::new(
+        NodeId::generate(),
+        true,
+        &BuildInfo {
+            version: "test",
+            protocol: "test",
+        },
+    ));
+    let sink = kms_request_sink(Arc::clone(&metrics));
+
+    sink(KmsRequest {
+        operation: KmsOperation::Decrypt,
+        outcome: KmsOutcome::Refused,
+    });
+    sink(KmsRequest {
+        operation: KmsOperation::GenerateDataKey,
+        outcome: KmsOutcome::Ok,
+    });
+
+    let rendered = metrics.render();
+    for series in [
+        "ostrel_kms_requests_total{operation=\"decrypt\",outcome=\"refused\",",
+        "ostrel_kms_requests_total{operation=\"generate_data_key\",outcome=\"ok\",",
+    ] {
+        assert!(rendered.contains(series), "{series} is not in:\n{rendered}");
+    }
 }

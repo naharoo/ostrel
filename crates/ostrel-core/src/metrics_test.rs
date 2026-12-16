@@ -126,7 +126,7 @@ const TABLE: [(&str, &str, &[&str], bool); 24] = [
         "ostrel_kms_requests_total",
         "counter",
         &["operation", "outcome", "node"],
-        false,
+        true,
     ),
 ];
 
@@ -322,6 +322,7 @@ fn measured() -> (Metrics, NodeId) {
     metrics.reaper_claimed(ExpiryKind::Dispatch, 2);
     metrics.reaper_pass_over(ExpiryKind::Dispatch);
     metrics.sweeper_pass_began(SweepKind::Quotas);
+    metrics.kms_requested("generate_data_key", "ok");
     metrics.backend_request(
         "admit",
         Duration::from_millis(3),
@@ -1265,4 +1266,28 @@ fn the_connections_of_every_listener_are_counted_in_all_and_a_dropped_one_is_cou
     assert_eq!(metrics.open_connections(), 1);
     drop(second);
     assert_eq!(metrics.open_connections(), 0);
+}
+
+#[test]
+fn every_request_to_kms_is_counted_under_its_operation_and_its_outcome() {
+    let node = node();
+    let metrics = metrics_of(node);
+    metrics.kms_requested("generate_data_key", "ok");
+    metrics.kms_requested("decrypt", "throttled");
+    metrics.kms_requested("decrypt", "throttled");
+    metrics.kms_requested("decrypt", "refused");
+
+    let read = exposed(&metrics.render());
+
+    let node = node.to_string();
+    let count = |operation: &str, outcome: &str| {
+        read.value(
+            "ostrel_kms_requests_total",
+            &[("operation", operation), ("outcome", outcome), ("node", &node)],
+        )
+    };
+    assert_eq!(count("generate_data_key", "ok"), Some(1.0));
+    assert_eq!(count("decrypt", "throttled"), Some(2.0));
+    assert_eq!(count("decrypt", "refused"), Some(1.0));
+    assert_eq!(count("decrypt", "ok"), None);
 }

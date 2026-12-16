@@ -16,18 +16,6 @@ fn setting(path: &str) -> &'static str {
         "auth.control.ui" => {
             "auth:\n  control:\n    issuers: []\n    ui:\n      issuer: corp\n      client_id: ui\n"
         }
-        "crypto.payload_encryption.static" => {
-            "crypto:\n  payload_encryption:\n    static:\n      keys_env: OSTREL_PAYLOAD_KEYS\n"
-        }
-        "crypto.payload_encryption.aws_kms" => {
-            "crypto:\n  payload_encryption:\n    aws_kms:\n      key_id: k\n"
-        }
-        "crypto.payload_encryption.dek_rotation" => {
-            "crypto:\n  payload_encryption:\n    dek_rotation:\n      max_uses: 5\n"
-        }
-        "crypto.payload_encryption.dek_cache" => {
-            "crypto:\n  payload_encryption:\n    dek_cache:\n      max_entries: 5\n"
-        }
         other => panic!("no file is written for the inert section {other}"),
     }
 }
@@ -56,7 +44,7 @@ fn a_file_that_sets_one_inert_section_names_exactly_that_section() {
 #[test]
 fn a_file_that_sets_every_inert_section_names_each_once_in_the_order_of_the_list() {
     let merged = ClusterConfig::from_yaml(&format!(
-        "{MINIMAL_CONFIG}control:\n  public_url: https://ostrel.example.com\n  ui:\n    enabled: true\n  mcp:\n    allow_writes: true\n  session:\n    ttl: 1h\nauth:\n  control:\n    issuers: []\n    ui:\n      issuer: corp\n      client_id: ui\ncrypto:\n  payload_encryption:\n    static:\n      keys_env: OSTREL_PAYLOAD_KEYS\n    aws_kms:\n      key_id: k\n    dek_rotation:\n      max_uses: 5\n    dek_cache:\n      max_entries: 5\n"
+        "{MINIMAL_CONFIG}control:\n  public_url: https://ostrel.example.com\n  ui:\n    enabled: true\n  mcp:\n    allow_writes: true\n  session:\n    ttl: 1h\nauth:\n  control:\n    issuers: []\n    ui:\n      issuer: corp\n      client_id: ui\n"
     ))
     .expect("the file parses");
 
@@ -494,4 +482,22 @@ fn a_read_next_to_a_comment_on_the_same_line_is_still_a_read() {
 
     assert!(is_read(std::slice::from_ref(&code), "node.a"), "{code:?}");
     assert!(!is_read(std::slice::from_ref(&code), "node.b"), "{code:?}");
+}
+
+#[test]
+fn the_crypto_sections_are_read_by_a_node_and_no_longer_inert() {
+    let paths: Vec<&str> = INERT_SECTIONS.iter().map(|section| section.path).collect();
+
+    for section in [
+        "crypto.payload_encryption.static",
+        "crypto.payload_encryption.aws_kms",
+        "crypto.payload_encryption.dek_rotation",
+        "crypto.payload_encryption.dek_cache",
+    ] {
+        assert!(!paths.contains(&section), "{section}");
+    }
+    let code = sources_that_read_config().join("\n");
+    for field in ["static_keys", "aws_kms", "dek_rotation", "dek_cache"] {
+        assert!(code.contains(&format!(".{field}")), "nothing reads {field}");
+    }
 }
