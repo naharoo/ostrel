@@ -131,7 +131,7 @@ pub enum ContractDeletion {
 
 /// The units of work, each a write and the record of it, that the requests which asked for them do not own.
 ///
-/// A request the client abandons is dropped by the server wherever it is awaiting; a write that was already made
+/// A request the client abandons is dropped by the node wherever it is awaiting; a write that was already made
 /// must still be recorded, so the write and its record run in a task of their own, and the node waits for the
 /// tasks before it closes the audit log.
 #[derive(Clone, Default)]

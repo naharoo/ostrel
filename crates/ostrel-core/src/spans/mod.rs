@@ -62,7 +62,7 @@ pub enum SpanStatus {
     Error,
 }
 
-/// What a span's events are, the four §28.1 names.
+/// What a span's events are: the four event names of the specification's tracing section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpanEventKind {
     CancelRequested { reason: String },
