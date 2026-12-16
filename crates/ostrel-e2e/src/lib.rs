@@ -42,3 +42,4 @@ pub mod shared_clock;
 pub mod stop_notice;
 pub mod wait;
 pub mod warehouse;
+pub mod waiting_billing;
