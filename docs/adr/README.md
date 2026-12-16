@@ -578,4 +578,5 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0564](0564-payload-encryption-uses-ring-aes-256-gcm-and-not-the-aes-gcm-crate.md) | Payload encryption uses `ring`'s AES-256-GCM and not the `aes-gcm` crate | Accepted |
 | [0565](0565-the-dek-lifecycle-takes-the-clock-the-backend-crate-defines-a-narrow-store-and-an-audit-hook-and-the-port-re-exports-the-types-of-its-own-signature.md) | The DEK lifecycle takes the `Clock` of the Backend crate, a narrow DEK store and an audit hook, and the port re-exports the types of its own signature | Accepted |
 | [0566](0566-the-details-the-spec-leaves-open-in-the-envelope-the-dek-lifecycle-and-put-dek.md) | The details the spec leaves open in the envelope, the DEK lifecycle and `put_dek` | Accepted |
+| [0567](0567-the-payload-seal-is-one-core-type-and-a-key-failure-says-whether-to-ask-again.md) | The payload seal is one core type, and a key failure says whether to ask again | Accepted |
 | [0700](0700-the-roadmap-gains-m8-same-node-locality-and-the-polyglot-sdks-become-m9.md) | The roadmap gains M8, same-node locality, and the polyglot SDKs become M9 | Accepted |
