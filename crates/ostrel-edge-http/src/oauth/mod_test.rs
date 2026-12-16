@@ -512,13 +512,13 @@ async fn other_sources_are_not_limited_by_a_busy_one() {
 }
 
 #[tokio::test]
-async fn a_client_over_its_limit_is_refused_from_any_source() {
+async fn a_client_that_authenticated_over_its_limit_is_refused_from_any_source() {
     let node = Node::new();
     for last in 1..=40 {
         let answer = node
-            .post_basic("legacy-batch:guess", CLIENT_CREDENTIALS, source(last))
+            .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(last))
             .await;
-        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "source {last}");
+        assert_eq!(answer.status, StatusCode::OK, "source {last}");
     }
     let refused = node
         .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(41))

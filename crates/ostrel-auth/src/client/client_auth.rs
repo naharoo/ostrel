@@ -108,8 +108,9 @@ impl ClientAuth {
     }
 
     /// Answers a client credentials request: authenticates the Client by its secret or a federated assertion and
-    /// issues an access token. The `client_id` the request claims is rate limited before any credential is
-    /// checked; an assertion that claims none is limited by the Client it maps to, once authenticated.
+    /// issues an access token. The Client the credential authenticates is rate limited
+    /// once it is: a refused credential spends no Client's bucket, whatever `client_id` it claims. Only a request
+    /// that presents no credential, of an auth that admits anyone, is limited by the `client_id` it claims.
     pub async fn issue_token(
         &self,
         request: &TokenRequest,
@@ -143,16 +144,10 @@ impl ClientAuth {
             }
         };
         let authentication = request.client_authentication()?;
-        let claimed = authentication.claimed_client_id();
-        if let Some(client_id) = claimed {
-            limits.admit_client(client_id, limited_at)?;
-        }
         let client = self
             .authenticate(registry, federation, authentication, now)
             .await?;
-        if claimed.is_none() {
-            limits.admit_client(client.id(), limited_at)?;
-        }
+        limits.admit_client(client.id(), limited_at)?;
         Ok(self.tokens.issue(client, now)?)
     }
 
