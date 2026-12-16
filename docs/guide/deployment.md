@@ -45,6 +45,22 @@ Ostrel v1 is exactly these Kubernetes objects — no StatefulSets, DaemonSets or
 
 Redis itself is not deployed by Ostrel; bring your own (managed or operator-run).
 
+### Replacing what the examples publish
+
+`deploy/examples/` is for trying Ostrel, and its `20-configmap.yaml` carries three things that are published: the secret
+`example-secret` of both clients (the hash is in the file, the secret in this guide and the script that tests it), the
+role `example-admin` holds on the control port (it can push contracts, cancel calls and read the audit log), and an
+`authz` that lets every client call and serve every op. The example Redis is marked the same way. Before real use:
+
+1. Give each client a secret of its own: `ostrel secret hash` reads the secret on standard input and prints the hash to
+   put under `auth.client.clients[].methods.client_secret.hash`. Keep the secret in whatever hands it to the client, never
+   in the ConfigMap.
+2. Name your operators in `auth.client.control.roles` (the role expression of `admin`, which in the example matches the
+   subject `example-admin`), or drop the `example-admin` client and use your own issuer for the control port.
+3. Replace `auth.authz.default_call` and `default_serve` with rules that name who may call and serve what, or set them to
+   `"false"` and grant per op.
+4. Remove the `ostrel.io/example-only` annotation from the ConfigMap and the Redis once nothing in them is an example.
+
 ### Minimal cluster config
 
 ```yaml

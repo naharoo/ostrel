@@ -1,8 +1,15 @@
+# NOT FOR PRODUCTION. The two clients below share the secret `example-secret`, whose hash is published in this file; the
+# client `example-admin` is an admin of the control port, so anyone in the cluster who knows the secret can push
+# contracts, cancel calls and read the audit log; and `authz` lets every client call and serve every op. Before real
+# use replace the hashes (`ostrel secret hash`), the role `example-admin` holds (`auth.client.control.roles`) and the
+# `authz` defaults. The guide's "Replacing what the examples publish" says how.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: ostrel-config
   namespace: ostrel
+  annotations:
+    ostrel.io/example-only: "not for production: the secret of both clients, example-secret, is published, example-admin is an admin of the control port, and every client may call and serve every op"
 data:
   ostrel.yaml: |
     cluster:
@@ -39,7 +46,7 @@ data:
         issuer: http://ostrel-internal.ostrel.svc:7700
         audience: ostrel-example
         signing_keys_env: OSTREL_SIGNING_KEYS
-        # Both clients have the secret `example-secret`: replace the hashes (`ostrel secret hash`) before real use.
+        # Both clients have the secret `example-secret`.
         clients:
           - id: example-app
             methods:
