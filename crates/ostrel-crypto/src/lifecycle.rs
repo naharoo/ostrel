@@ -178,6 +178,7 @@ pub struct DekManager {
     on_created: DekCreatedSink,
     revalidated: Option<RevalidatedScopes>,
     current: Mutex<HashMap<DekScope, Current>>,
+    opening: Mutex<()>,
     cache: StdMutex<DekCache>,
 }
 
@@ -200,6 +201,7 @@ impl DekManager {
             on_created,
             revalidated: None,
             current: Mutex::new(HashMap::new()),
+            opening: Mutex::new(()),
             cache: StdMutex::new(DekCache::new(policy.cache_entries(), policy.cache_ttl())),
         })
     }
@@ -248,6 +250,11 @@ impl DekManager {
             .map_err(|_malformed| DekError::MalformedDekId {
                 dek_id: dek_id.to_owned(),
             })?;
+        if let Some(key) = self.cache().get(dek_id, self.clock.now()) {
+            return Ok(key);
+        }
+        // One miss at a time: openings of a DEK that arrive together unwrap it once, not once each.
+        let _misses = self.opening.lock().await;
         if let Some(key) = self.cache().get(dek_id, self.clock.now()) {
             return Ok(key);
         }
