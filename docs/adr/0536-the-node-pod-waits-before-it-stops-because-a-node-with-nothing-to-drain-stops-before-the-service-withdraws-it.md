@@ -1,6 +1,6 @@
 # 0536. The node pod waits before it stops, because a node with nothing to drain stops before the Service withdraws it
 
-- Status: Accepted
+- Status: Accepted. Amended by [0538](0538-the-loss-of-an-accepted-call-under-a-rolling-restart-was-the-sdks-a-re-attach-spent-the-calls-whole-deadline-on-one-connection-attempt-and-the-prestop-wait-only-hides-it.md)
 - Date: 2026-12-15
 
 ## Context

@@ -24,9 +24,10 @@ spec:
           imagePullPolicy: IfNotPresent
           args: ["serve", "--config", "/etc/ostrel/ostrel.yaml"]
           lifecycle:
-            # The node stops at once when it has nothing to drain, while the Service still sends it new
-            # connections for a moment after it is not ready: those hang until their SYN times out. Waiting here
-            # keeps the node serving, and ready for the endpoint to be withdrawn, until the Service has done so.
+            # A node with nothing to drain stops within milliseconds, while the Service still sends it new
+            # connections for a moment after it is not ready. Waiting here keeps the node serving until the Service
+            # has withdrawn it, which spares callers a reconnect. It is not what keeps their calls: the SDK
+            # attaches to an accepted call again on a new connection when the one it used is gone.
             preStop:
               sleep: { seconds: 5 }
           ports:
