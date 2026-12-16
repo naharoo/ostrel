@@ -1076,30 +1076,54 @@ async fn a_client_reads_its_assertion_from_the_file_it_was_projected_into() {
 }
 
 /// A peer that accepts every connection and closes it at once, so a client that wrote to it sees the
-/// connection break under its rpc. The count of accepted connections is read once the client has seen the
-/// break, which the peer causes only after it counted the connection. A connection never outlives its accept,
-/// so none carries a second request: each submission the client writes opens a connection of its own, and the
-/// peer, which reads no request, counts submissions as the connections it accepted.
-fn resetting() -> (Arc<AtomicUsize>, SocketAddr) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's own port");
-    listener
-        .set_nonblocking(true)
-        .expect("the test's own listener");
-    let address = listener.local_addr().expect("the test's own address");
-    let accepted = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&accepted);
-    tokio::spawn(async move {
-        let listener = TcpListener::from_std(listener).expect("the test's own listener");
-        while let Ok((connection, _peer)) = listener.accept().await {
-            counted.fetch_add(1, Ordering::SeqCst);
-            drop(connection);
-        }
-    });
-    (accepted, address)
+/// connection break under its rpc. It counts nothing: a client may hand a submission to a connection that is
+/// already closing, so the connections the peer accepted say nothing of the submissions the client made.
+struct Resetting {
+    address: SocketAddr,
+    accepting: tokio::task::JoinHandle<()>,
+}
+
+impl Resetting {
+    fn start() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the test's own port");
+        listener
+            .set_nonblocking(true)
+            .expect("the test's own listener");
+        let address = listener.local_addr().expect("the test's own address");
+        let accepting = tokio::spawn(async move {
+            let listener = TcpListener::from_std(listener).expect("the test's own listener");
+            loop {
+                let (connection, _peer) = listener
+                    .accept()
+                    .await
+                    .expect("the test's own listener accepts");
+                drop(connection);
+            }
+        });
+        Self { address, accepting }
+    }
+
+    /// Ends the peer, failing the test if its accept loop had failed before.
+    async fn stop(self) {
+        self.accepting.abort();
+        let ended = self
+            .accepting
+            .await
+            .expect_err("the accept loop never ends");
+        assert!(
+            ended.is_cancelled(),
+            "the peer's accept loop failed: {ended}"
+        );
+    }
 }
 
 /// A client of the node at `address` whose token endpoint issues a token and whose backoff draws no wait.
 async fn client_of(address: SocketAddr) -> Client {
+    client_over(connected(address).await)
+}
+
+/// The same client over `rpcs`.
+fn client_over(rpcs: GatewayRpcs) -> Client {
     let credentials = Credentials::ClientSecret {
         client_id: "legacy-batch".parse::<ClientId>().expect("a client id"),
         secret: ClientSecret::try_from("s3cr3t".to_owned()).expect("a secret"),
@@ -1116,7 +1140,7 @@ async fn client_of(address: SocketAddr) -> Client {
         }),
     };
     Client::over(Arc::new(crate::gateway::Gateway::new(
-        connected(address).await,
+        rpcs,
         ClientTokens::new(credentials, tokens, &Time::runtime()),
         crate::backoff::ReconnectBackoff::drawn_by(Arc::new(|_window| Duration::ZERO)),
         Time::runtime(),
@@ -1131,8 +1155,16 @@ fn keyed_call() -> Call {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_keyed_call_whose_connection_the_peer_resets_at_open_is_submitted_again_every_time() {
-    let (accepted, address) = resetting();
-    let client = client_of(address).await;
+    let peer = Resetting::start();
+    let mut rpcs = connected(peer.address).await;
+    let submissions = Arc::new(AtomicUsize::new(0));
+    let invoke = Arc::clone(&rpcs.invoke);
+    let counted = Arc::clone(&submissions);
+    rpcs.invoke = Arc::new(move |header, token, following, link| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        invoke(header, token, following, link)
+    });
+    let client = client_over(rpcs);
 
     let failure = tokio::time::timeout(NODE_PATIENCE, client.start(keyed_call()))
         .await
@@ -1142,16 +1174,17 @@ async fn a_keyed_call_whose_connection_the_peer_resets_at_open_is_submitted_agai
     assert_eq!(failure.code(), OutcomeCode::Unavailable);
     assert_eq!(failure.executed(), Executed::Unknown);
     assert_eq!(
-        accepted.load(Ordering::SeqCst),
+        submissions.load(Ordering::SeqCst),
         4,
-        "the node may have admitted the call before it reset the connection, so every submission is written"
+        "the node may have admitted the call before it reset the connection, so every submission is made"
     );
+    peer.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_whose_connection_the_peer_resets_is_refused_unavailable() {
-    let (_accepted, address) = resetting();
-    let client = client_of(address).await;
+    let peer = Resetting::start();
+    let client = client_of(peer.address).await;
 
     let refused = tokio::time::timeout(
         NODE_PATIENCE,
@@ -1174,6 +1207,7 @@ async fn a_cancel_whose_connection_the_peer_resets_is_refused_unavailable() {
         ),
         "a connection that broke under the rpc is no gateway answer, got {refused:?}"
     );
+    peer.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
