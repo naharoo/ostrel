@@ -397,7 +397,18 @@ fn the_rollout_adds_a_node_before_it_takes_one_and_the_budget_allows_one_to_be_d
         object("PodDisruptionBudget", "ostrel")["spec"]["maxUnavailable"],
         1
     );
-    assert_eq!(number(&node_pod(), "/spec/replicas"), 3);
+    assert_eq!(
+        node_pod().pointer("/spec/replicas"),
+        None,
+        "the autoscaler owns the replica count, and an apply of a count would reset it"
+    );
+    assert_eq!(
+        number(
+            &object("HorizontalPodAutoscaler", "ostrel"),
+            "/spec/minReplicas"
+        ),
+        3
+    );
 }
 
 #[test]
