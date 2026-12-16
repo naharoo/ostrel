@@ -2563,3 +2563,269 @@ async fn a_re_attach_to_a_call_whose_record_keeps_no_trace_answers_none() {
 
     assert_eq!(trace, None);
 }
+
+mod opened_results {
+    use ostrel_backend::types::AppErrorBlob;
+    use ostrel_crypto::Purpose;
+    use ostrel_proto::ostrel::gateway::v1::AppError;
+    use prost::Message as _;
+
+    use super::*;
+    use crate::payload_seal::Place;
+    use crate::test_seal::{SealRig, seal_rig};
+
+    const RESPONSE: &[u8] = b"the response marker";
+    const ERROR_PAYLOAD: &[u8] = b"the error payload marker";
+    const OUT_OF_STOCK: &str = "acme.orders.v1.OutOfStock";
+
+    async fn encrypting_node() -> Node {
+        Node::of(
+            CallFixture::running_with(CallSettings::default(), |policy| {
+                policy.encrypt_payloads = true;
+            })
+            .await,
+        )
+        .await
+    }
+
+    async fn sealed(rig: &SealRig, call_id: CallId, purpose: Purpose, plain: &[u8]) -> Bytes {
+        let call_id = call_id.to_string();
+        rig.seal
+            .seal(
+                true,
+                &Place {
+                    call_id: &call_id,
+                    op_id: CREATE,
+                    tenant: "",
+                    purpose,
+                    seq: 0,
+                },
+                Bytes::copy_from_slice(plain),
+            )
+            .await
+            .expect("the field seals")
+    }
+
+    async fn complete_with(node: &Node, result: AttemptResult) {
+        node.fixture
+            .backend
+            .complete(&node.fixture.attempt, result, Next::Final)
+            .await
+            .expect("the responder's result completes the call");
+        node.fixture.backend.take_calls();
+    }
+
+    async fn declared_error(rig: &SealRig, call_id: CallId, payload: &[u8]) -> AttemptResult {
+        AttemptResult::AppError {
+            err: AppErrorBlob(Bytes::from(
+                AppError {
+                    r#type: OUT_OF_STOCK.to_owned(),
+                    payload: sealed(rig, call_id, Purpose::AppError, payload)
+                        .await
+                        .to_vec(),
+                    retryable: false,
+                    message: "no stock left".to_owned(),
+                }
+                .encode_to_vec(),
+            )),
+            retryable: false,
+        }
+    }
+
+    async fn attached(node: &Node, rig: &SealRig) -> Finished {
+        let (attached, _trace) = node
+            .attachments()
+            .opening_by(Arc::clone(&rig.seal))
+            .attach(
+                &calling_client(),
+                node.call_id(),
+                None,
+                None,
+                &listener("internal"),
+            )
+            .await
+            .expect("the finished call answers at once");
+        let Attached::Finished(finished) = attached else {
+            panic!("the call had finished: {attached:?}");
+        };
+        finished
+    }
+
+    fn internal(node: &Node, detail: &str, detail_code: &str) -> Outcome {
+        Outcome {
+            code: OutcomeCode::Internal.into(),
+            executed: Executed::Yes.into(),
+            detail: detail.to_owned(),
+            detail_code: detail_code.to_owned(),
+            attempts: 1,
+            call_id: node.call_id().to_string(),
+            ..Outcome::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_response_of_a_finished_call_is_delivered_opened() {
+        let rig = seal_rig();
+        let node = encrypting_node().await;
+        let result = sealed(&rig, node.call_id(), Purpose::Result, RESPONSE).await;
+        complete_with(&node, AttemptResult::Ok { result }).await;
+
+        let finished = attached(&node, &rig).await;
+
+        assert_eq!(
+            finished,
+            Finished {
+                outcome: ok(node.call_id()),
+                response: Bytes::from_static(RESPONSE),
+                branches: Vec::new(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn the_declared_error_payload_of_a_finished_call_is_delivered_opened() {
+        let rig = seal_rig();
+        let node = encrypting_node().await;
+        let result = declared_error(&rig, node.call_id(), ERROR_PAYLOAD).await;
+        complete_with(&node, result).await;
+
+        let finished = attached(&node, &rig).await;
+
+        assert_eq!(
+            finished.outcome.app_error,
+            Some(AppError {
+                r#type: OUT_OF_STOCK.to_owned(),
+                payload: ERROR_PAYLOAD.to_vec(),
+                retryable: false,
+                message: "no stock left".to_owned(),
+            })
+        );
+        assert_eq!(finished.outcome.code, i32::from(OutcomeCode::AppError));
+    }
+
+    #[tokio::test]
+    async fn a_second_party_is_served_the_same_cached_answer_opened_for_the_call_that_produced_it()
+    {
+        let rig = seal_rig();
+        let node = encrypting_node().await;
+        let result = sealed(&rig, node.call_id(), Purpose::Result, RESPONSE).await;
+        complete_with(&node, AttemptResult::Ok { result }).await;
+
+        let first = attached(&node, &rig).await;
+        let duplicate = attached(&node, &rig).await;
+
+        assert_eq!(first.response, Bytes::from_static(RESPONSE));
+        assert_eq!(duplicate, first);
+    }
+
+    #[tokio::test]
+    async fn an_answer_sealed_for_another_call_is_never_delivered() {
+        let rig = seal_rig();
+        let node = encrypting_node().await;
+        let rebound_from = CallId::generate();
+        let result = sealed(&rig, rebound_from, Purpose::Result, RESPONSE).await;
+        complete_with(&node, AttemptResult::Ok { result }).await;
+
+        let finished = attached(&node, &rig).await;
+
+        assert_eq!(
+            finished,
+            Finished {
+                outcome: internal(
+                    &node,
+                    "a payload of the call is not a valid envelope",
+                    "PAYLOAD_CORRUPT"
+                ),
+                response: Bytes::new(),
+                branches: Vec::new(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_sealed_for_another_purpose_is_never_delivered() {
+        let rig = seal_rig();
+        let node = encrypting_node().await;
+        let result = sealed(&rig, node.call_id(), Purpose::Request, RESPONSE).await;
+        complete_with(&node, AttemptResult::Ok { result }).await;
+
+        let finished = attached(&node, &rig).await;
+
+        assert_eq!(finished.outcome.detail_code, "PAYLOAD_CORRUPT");
+        assert_eq!(finished.response, Bytes::new());
+    }
+
+    #[tokio::test]
+    async fn a_response_in_the_clear_where_an_envelope_is_due_is_never_delivered() {
+        let rig = seal_rig();
+        let node = encrypting_node().await;
+        complete_with(
+            &node,
+            AttemptResult::Ok {
+                result: Bytes::from_static(RESPONSE),
+            },
+        )
+        .await;
+
+        let finished = attached(&node, &rig).await;
+
+        assert_eq!(finished.outcome.detail_code, "PAYLOAD_CORRUPT");
+        assert_eq!(finished.response, Bytes::new());
+    }
+
+    #[tokio::test]
+    async fn an_error_payload_sealed_for_another_call_is_never_delivered() {
+        let rig = seal_rig();
+        let node = encrypting_node().await;
+        let result = declared_error(&rig, CallId::generate(), ERROR_PAYLOAD).await;
+        complete_with(&node, result).await;
+
+        let finished = attached(&node, &rig).await;
+
+        assert_eq!(finished.outcome.code, i32::from(OutcomeCode::Internal));
+        assert_eq!(finished.outcome.detail_code, "PAYLOAD_CORRUPT");
+        assert_eq!(finished.outcome.app_error, None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_whose_key_this_node_cannot_get_is_a_key_unavailable_answer() {
+        let sealing_node = seal_rig();
+        let reading_node = seal_rig();
+        let node = encrypting_node().await;
+        let result = sealed(&sealing_node, node.call_id(), Purpose::Result, RESPONSE).await;
+        complete_with(&node, AttemptResult::Ok { result }).await;
+
+        let finished = attached(&node, &reading_node).await;
+
+        assert_eq!(
+            finished,
+            Finished {
+                outcome: internal(
+                    &node,
+                    "the key for the call's payloads is unavailable",
+                    "KEY_UNAVAILABLE"
+                ),
+                response: Bytes::new(),
+                branches: Vec::new(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_that_does_not_encrypt_is_delivered_as_stored_whatever_the_seal() {
+        let rig = seal_rig();
+        let node = Node::running().await;
+        complete_with(
+            &node,
+            AttemptResult::Ok {
+                result: Bytes::from_static(RESPONSE),
+            },
+        )
+        .await;
+
+        let finished = attached(&node, &rig).await;
+
+        assert_eq!(finished.response, Bytes::from_static(RESPONSE));
+        assert_eq!(finished.outcome, ok(node.call_id()));
+    }
+}

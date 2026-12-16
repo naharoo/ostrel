@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::dispatch::retry_timers::RetryTimers;
+use crate::payload_seal::PayloadSeal;
 use bytes::Bytes;
 use ostrel_backend::types::{
     AttemptResult, CallState, CancelReason, CancelResult, Channel, Event, ExpiryId, ExpiryKind,
@@ -453,6 +454,7 @@ async fn report(fixture: &CallFixture, reported: ReportedResult) -> Result<(), R
         reported,
         &BackoffDraw::UNIFORM,
         &RetryTimers::disconnected(),
+        &PayloadSeal::disabled(),
     )
     .await
 }

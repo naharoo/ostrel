@@ -1215,3 +1215,124 @@ async fn a_wake_for_progress_of_a_call_the_backend_does_not_hold_or_fails_to_rea
         "{failed:?}"
     );
 }
+
+mod opened_branches {
+    use ostrel_crypto::Purpose;
+
+    use super::*;
+    use crate::payload_seal::Place;
+    use crate::test_seal::{SealRig, seal_rig};
+
+    const EU: &[u8] = b"the eu response marker";
+    const US: &[u8] = b"the us response marker";
+
+    async fn encrypting_broadcast() -> BroadcastFixture {
+        BroadcastFixture::running(CallSettings::default(), |policy| {
+            policy.encrypt_payloads = true;
+        })
+        .await
+    }
+
+    async fn sealed(rig: &SealRig, call_id: CallId, plain: &[u8]) -> Bytes {
+        let call_id = call_id.to_string();
+        rig.seal
+            .seal(
+                true,
+                &Place {
+                    call_id: &call_id,
+                    op_id: crate::test_support::CREATE,
+                    tenant: "",
+                    purpose: Purpose::Result,
+                    seq: 0,
+                },
+                Bytes::copy_from_slice(plain),
+            )
+            .await
+            .expect("the field seals")
+    }
+
+    async fn branch_answers(fleet: &BroadcastFixture, rig: &SealRig, group: &str, plain: &[u8]) {
+        let result = sealed(rig, fleet.call_id, plain).await;
+        fleet
+            .backend
+            .complete(
+                &fleet.attempt(group, 1),
+                AttemptResult::Ok { result },
+                Next::Final,
+            )
+            .await
+            .expect("the branch accepts its result");
+    }
+
+    async fn woken(fleet: &BroadcastFixture, rig: &SealRig, given: &BTreeSet<String>) -> Polled {
+        let node = Node::of(&fleet.backend).await;
+        fleet.backend.take_calls();
+        attachments(&node, &fleet.backend, &fleet.latest)
+            .opening_by(Arc::clone(&rig.seal))
+            .poll_with_branches(&the_broadcast(fleet), given)
+            .await
+            .expect("the wake is answered")
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_ended_while_the_call_runs_is_sent_opened() {
+        let rig = seal_rig();
+        let fleet = encrypting_broadcast().await;
+        branch_answers(&fleet, &rig, "eu", EU).await;
+
+        let polled = woken(&fleet, &rig, &given(&[])).await;
+
+        assert_eq!(polled.branches, vec![the_branch(&fleet, "eu", EU).await]);
+    }
+
+    #[tokio::test]
+    async fn the_branches_of_the_answer_are_opened() {
+        let rig = seal_rig();
+        let fleet = encrypting_broadcast().await;
+        branch_answers(&fleet, &rig, "eu", EU).await;
+        branch_answers(&fleet, &rig, "us", US).await;
+
+        let polled = woken(&fleet, &rig, &given(&[])).await;
+
+        let Waiting::Answered(finished) = polled.waiting else {
+            panic!("both branches ended: {:?}", polled.waiting);
+        };
+        assert_eq!(
+            finished.branches,
+            vec![
+                the_branch(&fleet, "eu", EU).await,
+                the_branch(&fleet, "us", US).await
+            ]
+        );
+        assert_eq!(polled.branches, finished.branches);
+    }
+
+    #[tokio::test]
+    async fn a_branch_sealed_for_another_call_is_sent_with_no_payload_and_a_corrupt_outcome() {
+        let rig = seal_rig();
+        let fleet = encrypting_broadcast().await;
+        let result = sealed(&rig, CallId::generate(), EU).await;
+        fleet
+            .backend
+            .complete(
+                &fleet.attempt("eu", 1),
+                AttemptResult::Ok { result },
+                Next::Final,
+            )
+            .await
+            .expect("the branch accepts its result");
+
+        let polled = woken(&fleet, &rig, &given(&[])).await;
+
+        let branch = polled.branches.first().expect("the branch ended");
+        assert_eq!(branch.group, "eu");
+        assert_eq!(branch.payload, Vec::<u8>::new());
+        assert_eq!(
+            branch
+                .outcome
+                .as_ref()
+                .map(|outcome| (outcome.code(), outcome.detail_code.as_str())),
+            Some((OutcomeCode::Internal, "PAYLOAD_CORRUPT"))
+        );
+    }
+}
