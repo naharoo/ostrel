@@ -115,6 +115,26 @@ dist:
 image:
     scripts/image.sh
 
+# The Responder and the caller that scripts/kind-acceptance.sh runs outside the cluster, as static binaries of this
+# machine's architecture in dist/kind/. Same prerequisites as `just dist`.
+kind-helpers:
+    #!/usr/bin/env sh
+    set -eu
+    case "$(uname -m)" in
+        x86_64) target=x86_64-unknown-linux-musl ;;
+        arm64 | aarch64) target=aarch64-unknown-linux-musl ;;
+        *) echo "kind-helpers: no target for $(uname -m)" >&2; exit 1 ;;
+    esac
+    cargo zigbuild --release --locked --package ostrel-e2e --bin ostrel-e2e-kind-caller --bin ostrel-e2e-responder --target "$target"
+    rm -rf dist/kind
+    mkdir -p dist/kind
+    cp "${CARGO_TARGET_DIR:-target}/$target/release/ostrel-e2e-kind-caller" "${CARGO_TARGET_DIR:-target}/$target/release/ostrel-e2e-responder" dist/kind/
+
+# Clause 6 of M6: the example manifests on a `kind` cluster with the release image (run `just image` and
+# `just kind-helpers` first). Needs docker, kind and kubectl; runs where Docker is.
+kind-acceptance:
+    scripts/kind-acceptance.sh
+
 # Dependencies a crate declares and never uses; installs the pinned tool when the machine lacks it
 machete:
     command -v cargo-machete >/dev/null || cargo binstall -y cargo-machete@0.10.1 || cargo install cargo-machete --locked --version 0.10.1

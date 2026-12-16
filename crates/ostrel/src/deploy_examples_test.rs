@@ -338,20 +338,24 @@ fn the_ports_of_the_services_and_the_container_are_the_ports_the_node_listens_on
 }
 
 #[test]
-fn the_grace_period_covers_the_drain_and_the_shutdown_grace_of_the_config_and_five_seconds() {
+fn the_grace_period_covers_the_pre_stop_wait_the_drain_and_the_shutdown_grace_of_the_config() {
     let node = embedded_config().node;
     let drain: Duration = node.drain_timeout.into();
     let shutdown: Duration = node.shutdown_grace.into();
-    let grace = number(
+    let pre_stop = Duration::from_secs(number(
+        &node_container(),
+        "/lifecycle/preStop/sleep/seconds",
+    ));
+    let grace = Duration::from_secs(number(
         &node_pod(),
         "/spec/template/spec/terminationGracePeriodSeconds",
-    );
+    ));
 
     assert!(
-        grace >= (drain + shutdown).as_secs() && grace >= drain.as_secs() + 5,
-        "terminationGracePeriodSeconds is {grace}, the drain is {drain:?} and the shutdown grace {shutdown:?}"
+        grace >= pre_stop + drain + shutdown && grace >= drain + Duration::from_secs(5),
+        "the grace period is {grace:?}; the wait before the stop is {pre_stop:?}, the drain {drain:?} and the shutdown grace {shutdown:?}"
     );
-    assert_eq!(grace, 40);
+    assert_eq!(grace, Duration::from_secs(45));
 }
 
 #[test]
