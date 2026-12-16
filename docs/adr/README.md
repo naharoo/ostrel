@@ -70,7 +70,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0040](0040-delivery-workflow.md) | Delivery workflow | Accepted. Amended by 0095 |
 | [0041](0041-protobuf-compilation-and-internal-records.md) | Protobuf compilation and internal records | Accepted |
 | [0042](0042-identifier-and-value-formats.md) | Identifier and value formats | Accepted |
-| [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049; mirrored enums amended by 0054; secret resolution amended by 0056 |
+| [0043](0043-config-yaml-parsing-and-schema-interpretation.md) | Config YAML parsing and schema interpretation | Accepted; durations superseded by 0049; mirrored enums amended by 0054; secret resolution amended by 0056; inline `jwks` of `private_key_jwt` added by [0580](0580-private-key-jwt-keys-are-an-inline-jwks-or-an-https-jwks-uri-and-exactly-one-of-them.md) |
 | [0044](0044-cel-library-and-compile-time-checking.md) | CEL library and compile-time checking | Accepted; amended by 0056 |
 | [0045](0045-descriptor-canonicalisation.md) | Descriptor canonicalisation | Accepted |
 | [0046](0046-backend-port-types.md) | Backend port types | Accepted; amended by 0052, 0055, 0066 |
@@ -78,7 +78,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0048](0048-op-policy-model-layer-merge-and-caps.md) | Op Policy model, layer merge and caps | Accepted; amended by 0054, 0056 and 0057 |
 | [0049](0049-ostrel-duration-grammar.md) | Ostrel duration grammar | Accepted; amended by 0056 |
 | [0050](0050-conformance-harness-and-fault-injection.md) | Conformance harness and fault injection | Accepted; amended by 0052 |
-| [0051](0051-client-auth-tokens-and-keys.md) | Client auth: tokens, keys and federation | Accepted |
+| [0051](0051-client-auth-tokens-and-keys.md) | Client auth: tokens, keys and federation | Accepted. Amended by [0580](0580-private-key-jwt-keys-are-an-inline-jwks-or-an-https-jwks-uri-and-exactly-one-of-them.md) |
 | [0052](0052-contracts-nodes-and-membership-in-the-backend.md) | Contracts, nodes and membership in the Backend | Accepted |
 | [0053](0053-redis-adapter-foundation.md) | Redis adapter foundation | Accepted; amended by 0058, 0065 |
 | [0054](0054-typed-config-values-and-config-on-proto.md) | Typed config values, and `ostrel-config` on `ostrel-proto` | Accepted |
@@ -90,7 +90,7 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0060](0060-semantic-rules.md) | Semantic rules: what they judge, where they point and how they report | Accepted |
 | [0061](0061-breaking-change-check-and-responder-compatibility.md) | Breaking-change check and responder compatibility | Accepted |
 | [0062](0062-authorization-decisions-and-tenant-resolution.md) | Authorization decisions and tenant resolution | Accepted |
-| [0063](0063-oauth-routes-on-data-listeners.md) | OAuth routes on data listeners | Accepted |
+| [0063](0063-oauth-routes-on-data-listeners.md) | OAuth routes on data listeners | Accepted. Amended by [0580](0580-private-key-jwt-keys-are-an-inline-jwks-or-an-https-jwks-uri-and-exactly-one-of-them.md) |
 | [0064](0064-redis-admission-dispatch-and-claim.md) | Redis admission, dispatch and claim | Accepted; amended by 0067, 0066 |
 | [0065](0065-redis-tls.md) | Redis TLS | Accepted |
 | [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md) | Expiry, sweeping, results and notifications in the Backend | Accepted; amended by 0069. Amended by [0409](0409-the-adapters-are-given-the-retained-count-and-the-one-summed-age-at-construction.md) |
@@ -588,4 +588,8 @@ ADR 0272 was reserved during milestone M4 and never written; the number is unuse
 | [0574](0574-the-first-item-of-each-direction-of-a-stream-is-logged-from-its-plaintext-where-the-node-judges-it.md) | The first item of each direction of a stream is logged from its plaintext where the node judges it | Accepted. Amends [0475](0475-a-payload-is-logged-once-where-it-is-known-only-for-an-op-that-opts-in-and-only-at-debug.md) and [0484](0484-the-first-item-of-a-stream-is-no-request-payload-and-admission-writes-no-line-for-it.md) |
 | [0575](0575-the-aws-kms-provider-uses-the-sdks-default-tls-on-aws-lc-rs-because-ring-needs-a-legacy-stack-or-a-dependency-the-rules-do-not-allow.md) | The aws-kms provider uses the SDK's default TLS on aws-lc-rs, because ring needs a legacy stack or a dependency the rules do not allow | Accepted |
 | [0576](0576-the-aws-kms-provider-sends-each-request-once-tells-a-refusal-from-an-outage-by-the-error-and-counts-each-request-by-operation-and-outcome.md) | The aws-kms provider sends each request once, tells a refusal from an outage by the error, and counts each request by operation and outcome | Accepted |
+| [0580](0580-private-key-jwt-keys-are-an-inline-jwks-or-an-https-jwks-uri-and-exactly-one-of-them.md) | A private_key_jwt Client has its public keys as an inline JWKS or an https jwks_uri, and exactly one of them | Accepted. Amends [0043](0043-config-yaml-parsing-and-schema-interpretation.md), [0051](0051-client-auth-tokens-and-keys.md) and [0063](0063-oauth-routes-on-data-listeners.md) |
+| [0581](0581-a-private-key-jwt-assertion-is-checked-with-no-clock-skew-an-expiry-of-at-most-five-minutes-a-subject-equal-to-its-issuer-and-a-jti.md) | A private_key_jwt assertion is checked with no clock skew, an expiry at most five minutes ahead, a subject equal to its issuer and a jti | Accepted |
+| [0582](0582-the-jti-of-a-private-key-jwt-assertion-is-kept-on-the-node-until-its-expiry-in-a-cache-of-100000-that-refuses-new-assertions-when-full.md) | The jti of a private_key_jwt assertion is kept on the node until its expiry in a cache of 100,000 that refuses new assertions when full | Accepted |
+| [0583](0583-private-key-jwt-verification-is-turned-on-by-the-composition-root-and-an-assertion-is-federated-without-it.md) | private_key_jwt verification is turned on by the composition root, and an assertion is federated without it | Accepted |
 | [0700](0700-the-roadmap-gains-m8-same-node-locality-and-the-polyglot-sdks-become-m9.md) | The roadmap gains M8, same-node locality, and the polyglot SDKs become M9 | Accepted |
