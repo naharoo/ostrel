@@ -14,9 +14,10 @@ pub use envelope::{
     Envelope, EnvelopeContext, EnvelopeError, ProviderId, Purpose, SealError, seal,
 };
 pub use key_document::{KeyDocument, KeyDocumentError, MasterKey, MasterKeyStatus};
+pub use lifecycle::{
+    BackendDeks, DekCreated, DekCreatedSink, DekError, DekManager, DekPolicy, DekPolicyError,
+    DekStore, SealingDek,
+};
 pub use provider::{KeyProvider, ProviderError};
 pub use scope::DekScope;
 pub use static_provider::StaticKeyProvider;
-pub use lifecycle::{
-    DekCreated, DekCreatedSink, DekError, DekManager, DekPolicy, DekPolicyError, DekStore, SealingDek,
-};

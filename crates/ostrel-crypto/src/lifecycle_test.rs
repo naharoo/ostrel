@@ -20,7 +20,7 @@ const START: i64 = 1_000_000_000_000_000;
 const MAX_AGE: Duration = Duration::from_secs(10);
 const CACHE_TTL: Duration = Duration::from_secs(30);
 const MILLI: Duration = Duration::from_millis(1);
-const DAY: Duration = Duration::from_secs(86_400);
+const DAY: Duration = Duration::from_hours(24);
 
 fn at(micros: i64) -> Ts {
     Ts::try_from(micros).expect("after the epoch")
@@ -108,7 +108,10 @@ fn down() -> BackendError {
 #[async_trait]
 impl DekStore for FakeStore {
     async fn put_dek(&self, dek: WrappedDek) -> Result<(), BackendError> {
-        self.puts.lock().expect("not poisoned").push(dek.dek_id.clone());
+        self.puts
+            .lock()
+            .expect("not poisoned")
+            .push(dek.dek_id.clone());
         let gate = self.gate.lock().expect("not poisoned").clone();
         if let Some(gate) = gate {
             gate.entered.notify_one();
@@ -130,7 +133,12 @@ impl DekStore for FakeStore {
         if self.fail_next_get.swap(false, Ordering::SeqCst) {
             return Err(down());
         }
-        Ok(self.deks.lock().expect("not poisoned").get(&id.to_string()).cloned())
+        Ok(self
+            .deks
+            .lock()
+            .expect("not poisoned")
+            .get(&id.to_string())
+            .cloned())
     }
 }
 
@@ -276,8 +284,14 @@ fn a_wrapped_dek_outlives_its_age_every_call_and_the_longest_retention_by_a_day(
     let by_dedup = policy_of(1, 1, &caps(100, 5_000, 300));
     let by_result = policy_of(1, 1, &caps(100, 300, 5_000));
 
-    assert_eq!(by_dedup.retention(), MAX_AGE + Duration::from_secs(100 + 5_000) + DAY);
-    assert_eq!(by_result.retention(), MAX_AGE + Duration::from_secs(100 + 5_000) + DAY);
+    assert_eq!(
+        by_dedup.retention(),
+        MAX_AGE + Duration::from_mins(85) + DAY
+    );
+    assert_eq!(
+        by_result.retention(),
+        MAX_AGE + Duration::from_mins(85) + DAY
+    );
 }
 
 #[test]
@@ -332,24 +346,33 @@ fn a_manager_refuses_a_provider_whose_id_no_envelope_can_name() {
 async fn the_first_need_of_a_scope_makes_a_dek_stores_it_and_names_the_provider() {
     let h = standard();
 
-    let sealing = h.node.manager.sealing_key(&scope("a/B")).await.expect("a DEK");
+    let sealing = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .expect("a DEK");
 
     assert_eq!(sealing.provider, ProviderId::Static);
     assert_eq!(h.provider.new_deks.load(Ordering::SeqCst), 1);
     assert_eq!(h.store.put_count(), 1);
     let stored = h.store.stored(&sealing.dek_id);
-    assert_eq!((stored.tenant.as_str(), stored.op.as_str()), ("acme", "a/B"));
+    assert_eq!(
+        (stored.tenant.as_str(), stored.op.as_str()),
+        ("acme", "a/B")
+    );
 }
 
 #[tokio::test]
-async fn a_stored_dek_expires_after_its_age_the_longest_call_and_the_longest_retention_plus_a_day() {
+async fn a_stored_dek_expires_after_its_age_the_longest_call_and_the_longest_retention_plus_a_day()
+{
     let h = Harness::new(policy_of(1_000, 100, &caps(100, 5_000, 300)));
 
     let id = sealing_id(&h.node, &scope("a/B")).await;
 
     let stored = h.store.stored(&id);
     assert_eq!(stored.created_at_unix_us, START);
-    let retention = MAX_AGE + Duration::from_secs(100 + 5_000) + DAY;
+    let retention = MAX_AGE + Duration::from_mins(85) + DAY;
     assert_eq!(
         stored.expires_at_unix_us,
         START + i64::try_from(retention.as_micros()).expect("fits")
@@ -368,11 +391,20 @@ async fn the_dek_is_stored_before_the_first_seal_names_it() {
 
     gate.entered.notified().await;
 
-    assert!(!waiting.is_finished(), "the key is not handed out while the store holds the put");
-    assert!(!h.store.holds(&h.store.puts.lock().expect("not poisoned")[0]));
+    assert!(
+        !waiting.is_finished(),
+        "the key is not handed out while the store holds the put"
+    );
+    assert!(
+        !h.store
+            .holds(&h.store.puts.lock().expect("not poisoned")[0])
+    );
     gate.release.notify_one();
     let sealing = waiting.await.expect("joins").expect("a DEK");
-    assert!(h.store.holds(&sealing.dek_id), "stored before it was handed out");
+    assert!(
+        h.store.holds(&sealing.dek_id),
+        "stored before it was handed out"
+    );
 }
 
 #[tokio::test]
@@ -422,7 +454,11 @@ async fn a_dek_serves_exactly_max_uses_encryptions_and_the_next_gets_a_new_one()
     let fourth = sealing_id(&h.node, &scope("a/B")).await;
     let fifth = sealing_id(&h.node, &scope("a/B")).await;
 
-    assert_eq!([&second, &third], [&first, &first], "one under and at the limit");
+    assert_eq!(
+        [&second, &third],
+        [&first, &first],
+        "one under and at the limit"
+    );
     assert_ne!(fourth, first, "one over the limit");
     assert_eq!(fifth, fourth);
     assert_eq!(h.store.put_count(), 2);
@@ -443,7 +479,7 @@ async fn a_dek_is_retired_exactly_when_it_reaches_max_age() {
     let h = standard();
     let first = sealing_id(&h.node, &scope("a/B")).await;
 
-    h.advance(MAX_AGE - MILLI);
+    h.advance(MAX_AGE.saturating_sub(MILLI));
     let just_under = sealing_id(&h.node, &scope("a/B")).await;
     h.advance(MILLI);
     let at_the_age = sealing_id(&h.node, &scope("a/B")).await;
@@ -466,10 +502,20 @@ async fn the_uses_of_one_scope_do_not_count_against_another() {
 #[tokio::test]
 async fn a_retired_dek_still_opens_the_payloads_it_sealed() {
     let h = Harness::new(policy_of(1, 100, &default_caps()));
-    let first = h.node.manager.sealing_key(&scope("a/B")).await.expect("a DEK");
+    let first = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .expect("a DEK");
     let _second = sealing_id(&h.node, &scope("a/B")).await;
 
-    let opened = h.node.manager.opening_key(&first.dek_id).await.expect("opens");
+    let opened = h
+        .node
+        .manager
+        .opening_key(&first.dek_id)
+        .await
+        .expect("opens");
 
     assert_eq!(opened.as_bytes(), first.key.as_bytes());
     assert_eq!(h.store.get_count(), 0, "the node's own DEK needs no read");
@@ -480,12 +526,24 @@ async fn a_store_that_refuses_the_put_hands_out_no_key_and_the_next_call_starts_
     let h = standard();
     h.store.fail_next_put.store(true, Ordering::SeqCst);
 
-    let error = h.node.manager.sealing_key(&scope("a/B")).await.map(|_| ()).expect_err("refused");
+    let error = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .map(|_| ())
+        .expect_err("refused");
     let refused_id = h.store.puts.lock().expect("not poisoned")[0].clone();
     let next = sealing_id(&h.node, &scope("a/B")).await;
 
-    assert!(matches!(error, DekError::Store(BackendError::Conflict { .. })));
-    assert_ne!(next, refused_id, "the DEK that was not stored is never used");
+    assert!(matches!(
+        error,
+        DekError::Store(BackendError::Conflict { .. })
+    ));
+    assert_ne!(
+        next, refused_id,
+        "the DEK that was not stored is never used"
+    );
     assert!(h.store.holds(&next));
     assert!(!h.store.holds(&refused_id));
     assert_eq!(h.node.created.lock().expect("not poisoned").len(), 1);
@@ -496,9 +554,18 @@ async fn a_key_provider_that_refuses_makes_no_dek_and_stores_nothing() {
     let h = standard();
     h.provider.refuse_new.store(true, Ordering::SeqCst);
 
-    let error = h.node.manager.sealing_key(&scope("a/B")).await.map(|_| ()).expect_err("refused");
+    let error = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .map(|_| ())
+        .expect_err("refused");
 
-    assert!(matches!(error, DekError::Provider(ProviderError::WrapFailed)));
+    assert!(matches!(
+        error,
+        DekError::Provider(ProviderError::WrapFailed)
+    ));
     assert_eq!(h.store.put_count(), 0);
     assert!(h.node.created.lock().expect("not poisoned").is_empty());
 }
@@ -510,7 +577,12 @@ async fn a_clock_too_near_the_end_of_time_to_date_the_dek_refuses_before_storing
     let clock = Arc::new(ManualClock::new(at(i64::MAX)));
     let node = Harness::node_on(&store, &provider, &clock, policy_of(1, 1, &default_caps()));
 
-    let error = node.manager.sealing_key(&scope("a/B")).await.map(|_| ()).expect_err("no date");
+    let error = node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .map(|_| ())
+        .expect_err("no date");
 
     assert!(matches!(error, DekError::TimeOutOfRange));
     assert_eq!(store.put_count(), 0);
@@ -519,11 +591,24 @@ async fn a_clock_too_near_the_end_of_time_to_date_the_dek_refuses_before_storing
 #[tokio::test]
 async fn another_node_reads_the_dek_from_the_store_unwraps_it_once_and_then_caches_it() {
     let h = standard();
-    let sealing = h.node.manager.sealing_key(&scope("a/B")).await.expect("a DEK");
+    let sealing = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .expect("a DEK");
     let other = h.other_node(policy_of(1_000, 100, &default_caps()));
 
-    let first = other.manager.opening_key(&sealing.dek_id).await.expect("opens");
-    let again = other.manager.opening_key(&sealing.dek_id).await.expect("opens");
+    let first = other
+        .manager
+        .opening_key(&sealing.dek_id)
+        .await
+        .expect("opens");
+    let again = other
+        .manager
+        .opening_key(&sealing.dek_id)
+        .await
+        .expect("opens");
 
     assert_eq!(first.as_bytes(), sealing.key.as_bytes());
     assert_eq!(again.as_bytes(), sealing.key.as_bytes());
@@ -536,16 +621,30 @@ async fn a_dek_the_store_does_not_hold_is_unknown_and_the_provider_is_not_asked(
     let h = standard();
     let id = DekId::generate().to_string();
 
-    let error = h.node.manager.opening_key(&id).await.map(|_| ()).expect_err("unknown");
+    let error = h
+        .node
+        .manager
+        .opening_key(&id)
+        .await
+        .map(|_| ())
+        .expect_err("unknown");
 
-    assert!(matches!(&error, DekError::Unknown { dek_id } if *dek_id == id), "{error:?}");
+    assert!(
+        matches!(&error, DekError::Unknown { dek_id } if *dek_id == id),
+        "{error:?}"
+    );
     assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
 async fn a_provider_that_cannot_unwrap_is_a_refusal_and_not_an_unknown_dek() {
     let h = standard();
-    let sealing = h.node.manager.sealing_key(&scope("a/B")).await.expect("a DEK");
+    let sealing = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .expect("a DEK");
     h.store
         .deks
         .lock()
@@ -555,7 +654,12 @@ async fn a_provider_that_cannot_unwrap_is_a_refusal_and_not_an_unknown_dek() {
         .wrapped_key[20] ^= 1;
     let other = h.other_node(policy_of(1_000, 100, &default_caps()));
 
-    let error = other.manager.opening_key(&sealing.dek_id).await.map(|_| ()).expect_err("corrupt");
+    let error = other
+        .manager
+        .opening_key(&sealing.dek_id)
+        .await
+        .map(|_| ())
+        .expect_err("corrupt");
 
     assert!(
         matches!(&error, DekError::Provider(ProviderError::UnwrapFailed { dek_id }) if *dek_id == sealing.dek_id),
@@ -567,7 +671,13 @@ async fn a_provider_that_cannot_unwrap_is_a_refusal_and_not_an_unknown_dek() {
 async fn an_id_that_is_no_dek_id_is_refused_without_asking_the_store() {
     let h = standard();
 
-    let error = h.node.manager.opening_key("nope").await.map(|_| ()).expect_err("malformed");
+    let error = h
+        .node
+        .manager
+        .opening_key("nope")
+        .await
+        .map(|_| ())
+        .expect_err("malformed");
 
     assert!(matches!(&error, DekError::MalformedDekId { dek_id } if dek_id == "nope"));
     assert_eq!(h.store.get_count(), 0);
@@ -576,29 +686,63 @@ async fn an_id_that_is_no_dek_id_is_refused_without_asking_the_store() {
 #[tokio::test]
 async fn a_store_that_fails_the_read_is_a_store_error_and_the_next_read_succeeds() {
     let h = standard();
-    let sealing = h.node.manager.sealing_key(&scope("a/B")).await.expect("a DEK");
+    let sealing = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .expect("a DEK");
     let other = h.other_node(policy_of(1_000, 100, &default_caps()));
     h.store.fail_next_get.store(true, Ordering::SeqCst);
 
-    let error = other.manager.opening_key(&sealing.dek_id).await.map(|_| ()).expect_err("down");
-    let retried = other.manager.opening_key(&sealing.dek_id).await.expect("opens");
+    let error = other
+        .manager
+        .opening_key(&sealing.dek_id)
+        .await
+        .map(|_| ())
+        .expect_err("down");
+    let retried = other
+        .manager
+        .opening_key(&sealing.dek_id)
+        .await
+        .expect("opens");
 
-    assert!(matches!(error, DekError::Store(BackendError::Conflict { .. })));
+    assert!(matches!(
+        error,
+        DekError::Store(BackendError::Conflict { .. })
+    ));
     assert_eq!(retried.as_bytes(), sealing.key.as_bytes());
 }
 
 #[tokio::test]
 async fn a_cached_dek_is_read_again_once_the_cache_ttl_has_passed_since_it_was_cached() {
     let h = standard();
-    let sealing = h.node.manager.sealing_key(&scope("a/B")).await.expect("a DEK");
+    let sealing = h
+        .node
+        .manager
+        .sealing_key(&scope("a/B"))
+        .await
+        .expect("a DEK");
     let other = h.other_node(policy_of(1_000, 100, &default_caps()));
-    other.manager.opening_key(&sealing.dek_id).await.expect("opens");
+    other
+        .manager
+        .opening_key(&sealing.dek_id)
+        .await
+        .expect("opens");
 
-    h.advance(CACHE_TTL - MILLI);
-    other.manager.opening_key(&sealing.dek_id).await.expect("a hit");
+    h.advance(CACHE_TTL.saturating_sub(MILLI));
+    other
+        .manager
+        .opening_key(&sealing.dek_id)
+        .await
+        .expect("a hit");
     assert_eq!(h.store.get_count(), 1);
     h.advance(MILLI);
-    other.manager.opening_key(&sealing.dek_id).await.expect("read again");
+    other
+        .manager
+        .opening_key(&sealing.dek_id)
+        .await
+        .expect("read again");
 
     assert_eq!(h.store.get_count(), 2);
     assert_eq!(h.provider.unwraps.load(Ordering::SeqCst), 2);
@@ -614,13 +758,29 @@ async fn the_cache_keeps_the_most_recently_used_deks_when_it_is_full() {
     let other = h.other_node(policy_of(1_000, 2, &default_caps()));
     other.manager.opening_key(&ids[0]).await.expect("opens");
     other.manager.opening_key(&ids[1]).await.expect("opens");
-    other.manager.opening_key(&ids[0]).await.expect("a hit that makes the first the more recent");
+    other
+        .manager
+        .opening_key(&ids[0])
+        .await
+        .expect("a hit that makes the first the more recent");
     assert_eq!(h.store.get_count(), 2);
 
-    other.manager.opening_key(&ids[2]).await.expect("opens and evicts the second");
-    other.manager.opening_key(&ids[0]).await.expect("still cached");
+    other
+        .manager
+        .opening_key(&ids[2])
+        .await
+        .expect("opens and evicts the second");
+    other
+        .manager
+        .opening_key(&ids[0])
+        .await
+        .expect("still cached");
     assert_eq!(h.store.get_count(), 3);
-    other.manager.opening_key(&ids[1]).await.expect("read again");
+    other
+        .manager
+        .opening_key(&ids[1])
+        .await
+        .expect("read again");
 
     assert_eq!(h.store.get_count(), 4);
 }
@@ -651,7 +811,13 @@ async fn a_dek_is_announced_once_when_it_is_created_after_it_is_stored() {
 
     let created = h.node.created.lock().expect("not poisoned");
     assert_eq!(created.len(), 2);
-    assert_eq!(created[0].event, DekCreated { dek_id: first, scope: scope("a/B") });
+    assert_eq!(
+        created[0].event,
+        DekCreated {
+            dek_id: first,
+            scope: scope("a/B")
+        }
+    );
     assert_eq!(created[1].event.dek_id, after_rotation);
     assert!(created.iter().all(|entry| entry.already_stored));
 }

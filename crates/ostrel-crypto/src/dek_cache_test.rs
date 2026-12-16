@@ -26,7 +26,10 @@ fn an_inserted_key_is_found_and_an_unknown_id_is_not() {
     let mut cache = cache(2);
     cache.insert("d_1".to_owned(), key(1), at(0));
 
-    assert_eq!(cache.get("d_1", at(0)).map(|k| *k.as_bytes()), Some([1; 32]));
+    assert_eq!(
+        cache.get("d_1", at(0)).map(|k| *k.as_bytes()),
+        Some([1; 32])
+    );
     assert!(cache.get("d_2", at(0)).is_none());
 }
 
@@ -48,7 +51,10 @@ fn an_expired_key_is_not_found_again_after_the_clock_is_read_earlier() {
     cache.insert("d_1".to_owned(), key(1), at(0));
 
     assert!(cache.get("d_1", at(10)).is_none());
-    assert!(cache.get("d_1", at(0)).is_none(), "an expired key is dropped");
+    assert!(
+        cache.get("d_1", at(0)).is_none(),
+        "an expired key is dropped"
+    );
 }
 
 #[test]
@@ -56,7 +62,10 @@ fn a_full_cache_evicts_the_least_recently_used_key() {
     let mut cache = cache(2);
     cache.insert("d_1".to_owned(), key(1), at(0));
     cache.insert("d_2".to_owned(), key(2), at(1));
-    assert!(cache.get("d_1", at(2)).is_some(), "d_1 is now the more recent");
+    assert!(
+        cache.get("d_1", at(2)).is_some(),
+        "d_1 is now the more recent"
+    );
 
     cache.insert("d_3".to_owned(), key(3), at(3));
 
@@ -82,7 +91,10 @@ fn inserting_an_id_again_replaces_its_key_without_evicting_another() {
     cache.insert("d_2".to_owned(), key(2), at(0));
     cache.insert("d_1".to_owned(), key(9), at(1));
 
-    assert_eq!(cache.get("d_1", at(1)).map(|k| *k.as_bytes()), Some([9; 32]));
+    assert_eq!(
+        cache.get("d_1", at(1)).map(|k| *k.as_bytes()),
+        Some([9; 32])
+    );
     assert!(cache.get("d_2", at(1)).is_some());
 }
 

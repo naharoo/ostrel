@@ -65,7 +65,7 @@ impl ProviderId {
         }
     }
 
-    const fn from_u8(byte: u8) -> Option<Self> {
+    pub(crate) const fn from_u8(byte: u8) -> Option<Self> {
         match byte {
             1 => Some(Self::Static),
             2 => Some(Self::AwsKms),
