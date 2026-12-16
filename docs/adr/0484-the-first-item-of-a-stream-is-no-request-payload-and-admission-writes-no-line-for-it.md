@@ -1,6 +1,6 @@
 # 0484. The first item of a stream is no request payload and admission writes no line for it
 
-- Status: Accepted. Amends [0475](0475-a-payload-is-logged-once-where-it-is-known-only-for-an-op-that-opts-in-and-only-at-debug.md)
+- Status: Accepted. Amends [0475](0475-a-payload-is-logged-once-where-it-is-known-only-for-an-op-that-opts-in-and-only-at-debug.md). Amended by [0574](0574-the-first-item-of-each-direction-of-a-stream-is-logged-from-its-plaintext-where-the-node-judges-it.md)
 - Date: 2026-12-15
 
 ## Context
