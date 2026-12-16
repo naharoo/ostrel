@@ -284,3 +284,25 @@ async fn a_request_without_a_credential_is_counted_under_no_caller() {
     assert_eq!(reply.status(), StatusCode::OK);
     assert_eq!(kms.requests("", KmsOperation::GenerateDataKey), 1);
 }
+
+#[tokio::test]
+async fn a_request_that_is_hung_up_on_gets_no_answer_and_is_counted_and_the_next_is_served() {
+    let kms = FakeKms::start().await;
+    kms.create_key("key-a");
+    kms.hang_up_next(1);
+    let client = reqwest::Client::new();
+    let send = |client: &reqwest::Client| {
+        client
+            .post(kms.endpoint())
+            .header("X-Amz-Target", "TrentService.GenerateDataKey")
+            .body(json!({"KeyId": "key-a", "KeySpec": "AES_256"}).to_string())
+            .send()
+    };
+
+    let first = send(&client).await;
+    let second = send(&client).await;
+
+    assert!(first.is_err());
+    assert_eq!(second.expect("served").status(), StatusCode::OK);
+    assert_eq!(kms.requests("", KmsOperation::GenerateDataKey), 2);
+}
