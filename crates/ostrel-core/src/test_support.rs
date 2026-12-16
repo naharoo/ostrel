@@ -1128,11 +1128,40 @@ impl CallFixture {
         Self::built_under(ORDERS_CONTRACT, settings, pattern, tweak).await
     }
 
+    /// A call whose attempt a responder claimed and still holds, as `change` made it before the Backend admitted
+    /// it.
+    pub(crate) async fn running_admitting(
+        contract: &str,
+        settings: CallSettings,
+        pattern: ExchangePattern,
+        change: impl FnOnce(&mut NewCall),
+    ) -> Self {
+        let fixture = Self::built_admitting(contract, settings, pattern, change).await;
+        fixture.enqueue().await;
+        fixture.claim("claim-1").await;
+        fixture.backend.take_calls();
+        fixture
+    }
+
     async fn built_under(
         contract: &str,
         settings: CallSettings,
         pattern: ExchangePattern,
         tweak: impl FnOnce(&mut PolicySnapshot),
+    ) -> Self {
+        Self::built_admitting(contract, settings, pattern, |call| {
+            if let Some(policy) = call.record.policy.as_mut() {
+                tweak(policy);
+            }
+        })
+        .await
+    }
+
+    async fn built_admitting(
+        contract: &str,
+        settings: CallSettings,
+        pattern: ExchangePattern,
+        change: impl FnOnce(&mut NewCall),
     ) -> Self {
         let clock = backend_clock();
         let backend = FakeBackend::new(Arc::clone(&clock));
@@ -1158,9 +1187,7 @@ impl CallFixture {
             .expect("the test registration is accepted");
         let mut call = new_call(settings, clock.now());
         call.record.exchange_pattern = pattern.into();
-        if let Some(policy) = call.record.policy.as_mut() {
-            tweak(policy);
-        }
+        change(&mut call);
         let call_id = call.call_id;
         let deadline = call.deadline;
         backend
