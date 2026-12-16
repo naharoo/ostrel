@@ -7,10 +7,12 @@ use ostrel_core::capabilities::{Party, StreamsCapability, StreamsNotListed};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use serde_json::json;
 
+use crate::http_calls_support::{Gate, answer_of};
 use crate::negotiation::ResponseForm;
 use crate::route::Route;
 use crate::test_support::{
-    MAX_BODY, Node, SITE, access_token, header, json_of, request, send, streamed,
+    BODY_READ_TIMEOUT, MAX_BODY, Node, SITE, access_token, header, json_of, request, send,
+    stalled_after, streamed,
 };
 
 const CREATE: &str = "/v1/ops/acme.orders.v1.Orders/Create";
@@ -658,6 +660,72 @@ async fn a_body_that_outgrows_the_limit_as_it_arrives_is_413_on_every_route_that
     let asked = node.asked();
     assert_eq!(asked.admitted.len(), 0);
     assert_eq!(asked.resources.len(), 0);
+}
+
+#[tokio::test]
+async fn a_body_that_stalls_is_400_saying_it_did_not_arrive_in_time_on_every_route_that_reads_one()
+{
+    let gate = Gate::default();
+    let node = Node::default().with_body_read_on(gate.wait());
+    let token = bearer().await;
+    let router = node.router(true, false);
+    for (asked, path) in [CREATE, "/v1/calls/c_1:cancel"].into_iter().enumerate() {
+        let request = stalled_after(path, &[("authorization", &token)], vec![b"{\"sku\":"]);
+        let router = router.clone();
+        let sent = tokio::spawn(async move { send(&router, request).await });
+
+        gate.asked(asked + 1).await;
+        assert_eq!(gate.durations(), vec![BODY_READ_TIMEOUT; asked + 1]);
+        gate.end(asked);
+        let response = answer_of(sent).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        let document = json_of(response).await;
+        assert_eq!(
+            document["detail"],
+            json!("the request body did not arrive within the body read timeout of the listener"),
+            "{path}"
+        );
+        assert_eq!(document["outcome"]["rejectReason"], json!("INVALID_ARGUMENT"));
+    }
+
+    let asked = node.asked();
+    assert_eq!(asked.admitted.len(), 0);
+    assert_eq!(asked.resources.len(), 0);
+}
+
+#[tokio::test]
+async fn a_body_that_arrives_whole_is_read_under_one_body_read_timeout_which_is_not_spent() {
+    let gate = Gate::default();
+    let node = Node::default().with_body_read_on(gate.wait());
+
+    let response = call(&node, &[], b"{}").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(gate.durations(), vec![BODY_READ_TIMEOUT]);
+    gate.dropped(1).await;
+    assert_eq!(node.asked().admitted.len(), 1);
+}
+
+#[tokio::test]
+async fn a_request_refused_before_its_body_is_read_waits_for_no_body() {
+    let gate = Gate::default();
+    let node = Node::default().with_body_read_on(gate.wait());
+
+    let unknown = send(
+        &node.router(true, false),
+        request(Method::POST, "/v1/nothing", &[], b"{}"),
+    )
+    .await;
+    let unauthenticated = send(
+        &node.router(true, false),
+        request(Method::POST, CREATE, &[], b"{}"),
+    )
+    .await;
+
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(gate.durations(), Vec::<std::time::Duration>::new());
 }
 
 #[tokio::test]
