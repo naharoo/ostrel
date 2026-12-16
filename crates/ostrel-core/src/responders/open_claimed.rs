@@ -21,14 +21,14 @@ pub enum Undeliverable {
 }
 
 impl Undeliverable {
-    const fn detail_code(self) -> &'static str {
+    pub(crate) const fn detail_code(self) -> &'static str {
         match self {
             Self::KeyUnavailable => KEY_UNAVAILABLE,
             Self::Corrupt => PAYLOAD_CORRUPT,
         }
     }
 
-    fn of(failure: &SealFailure) -> Self {
+    pub(crate) fn of(failure: &SealFailure) -> Self {
         match failure {
             SealFailure::Corrupt(_) => Self::Corrupt,
             SealFailure::KeyUnavailable { .. } | SealFailure::Cipher(_) => Self::KeyUnavailable,

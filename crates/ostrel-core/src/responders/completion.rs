@@ -1,8 +1,8 @@
 //! What a node does with the result a responder reports: check it, record it, and answer the responder.
 
 use ostrel_backend::types::{
-    AttemptRecord, AttemptResult, BranchRecord, CallRecord, Completion, Made, Next, RevisionNumber,
-    SessionId,
+    AttemptRecord, AttemptResult, BranchRecord, CallRecord, Completion, Made, Next, Resolve,
+    ResolveReason, ResolveTarget, RevisionNumber, SessionId,
 };
 use ostrel_backend::{Backend, BackendError};
 use ostrel_config::ByteSize;
@@ -16,8 +16,11 @@ use crate::attempt_end::{allows_retries, next_after};
 use crate::call_log::{CallLogContext, LogTrace};
 use crate::dispatch::retry_timers::RetryTimers;
 use crate::payload_log::{PayloadLine, log_payload, rendered};
+use crate::payload_seal::{PayloadSeal, SealFailure};
 use crate::retry_decision::BackoffDraw;
+use crate::sealed_result::{ResultHome, seal_result};
 
+use super::Undeliverable;
 use super::result::{
     CheckableResult, PayloadResult, ReportedResult, ResultSchema, unchecked_result,
     validated_result,
@@ -58,6 +61,12 @@ pub enum ResultRefused {
     AlreadyCompleted,
     #[error("the backend could not record the result: {0}")]
     Backend(BackendError),
+    /// The key provider could not be reached for the key that seals the result, which it may be later.
+    #[error("the key that seals the result of call {call_id} cannot be had yet: {failure}")]
+    KeyUnavailable {
+        call_id: CallId,
+        failure: SealFailure,
+    },
     /// The node holds no revision that says what a valid result of this call looks like.
     #[error("this node cannot check a result of call {call_id} against its contract")]
     SchemaUnavailable { call_id: CallId },
@@ -86,7 +95,9 @@ impl ResultRefused {
     pub fn ack(&self) -> ResultAck {
         match self {
             Self::Backend(error) if error.is_retryable() => ResultAck::DELIVER_AGAIN,
-            Self::SchemaUnavailable { .. } => ResultAck::DELIVER_AGAIN,
+            Self::SchemaUnavailable { .. } | Self::KeyUnavailable { .. } => {
+                ResultAck::DELIVER_AGAIN
+            }
             Self::UnknownAttempt
             | Self::AlreadyCompleted
             | Self::Backend(_)
@@ -107,6 +118,16 @@ impl PartialEq for ResultRefused {
                 Self::SchemaUnavailable { call_id: theirs },
             ) => ours == theirs,
             (Self::Unreadable(ours), Self::Unreadable(theirs)) => ours == theirs,
+            (
+                Self::KeyUnavailable {
+                    call_id: ours,
+                    failure: our_failure,
+                },
+                Self::KeyUnavailable {
+                    call_id: theirs,
+                    failure: their_failure,
+                },
+            ) => ours == theirs && our_failure == their_failure,
             _ => false,
         }
     }
@@ -123,6 +144,7 @@ pub async fn complete_attempt(
     reported: ReportedResult,
     draw: &BackoffDraw<'_>,
     retries: &RetryTimers,
+    seal: &PayloadSeal,
 ) -> Result<(), ResultRefused> {
     let call_id = attempt.call_id;
     let record = backend
@@ -159,6 +181,23 @@ pub async fn complete_attempt(
             result
         }
     };
+    let result = match seal_result(
+        seal,
+        &ResultHome::of_record(&record),
+        &call_id.to_string(),
+        result,
+    )
+    .await
+    {
+        Ok(sealed) => sealed,
+        Err(failure) if failure.is_transient() => {
+            return Err(ResultRefused::KeyUnavailable { call_id, failure });
+        }
+        Err(failure) => {
+            tracing::warn!(%failure, %call_id, "the result of a call cannot be sealed: the call ends");
+            return end_call_without_key(backend, call_id).await;
+        }
+    };
     let next = match retryable_outcome(&result).filter(|_| allows_retries(&record)) {
         Some(outcome) => next_after(
             &record,
@@ -174,6 +213,28 @@ pub async fn complete_attempt(
     if let (Some((payload, contract)), Made::New) = (&to_log, made) {
         log_result_payload(&record, attempt, payload, contract);
     }
+    Ok(())
+}
+
+/// Ends a call whose result cannot be sealed for a key the provider refuses: it is not recorded in the clear,
+/// and a Responder that delivered it again would be refused again.
+async fn end_call_without_key(backend: &dyn Backend, call_id: CallId) -> Result<(), ResultRefused> {
+    let ended = Resolve {
+        reason: ResolveReason::Fail {
+            outcome: Outcome {
+                code: OutcomeCode::Internal.into(),
+                detail: Undeliverable::KeyUnavailable.to_string(),
+                detail_code: Undeliverable::KeyUnavailable.detail_code().to_owned(),
+                ..Outcome::default()
+            },
+        },
+        target: ResolveTarget::Call(call_id),
+        next: Next::Final,
+    };
+    backend
+        .resolve(ended)
+        .await
+        .map_err(ResultRefused::Backend)?;
     Ok(())
 }
 

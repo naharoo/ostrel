@@ -2142,14 +2142,16 @@ mod sealed_results {
             }]
         );
         assert_eq!(rig.provider.asked(), 1, "a refusal is not asked again");
+        let stored = fixture
+            .backend
+            .result(&fixture.call_id)
+            .await
+            .expect("the Backend answers")
+            .expect("the ended call kept its outcome");
+        assert_eq!(stored.payload, Vec::<u8>::new(), "no response was recorded");
         assert_eq!(
-            fixture
-                .backend
-                .result(&fixture.call_id)
-                .await
-                .expect("the Backend answers"),
-            None,
-            "no result, sealed or not, was recorded"
+            stored.outcome.map(|outcome| outcome.detail_code),
+            Some(KEY_UNAVAILABLE.to_owned())
         );
     }
 

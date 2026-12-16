@@ -973,7 +973,7 @@ async fn the_fake_answers_stale_to_a_failure_of_a_queued_attempt() {
 }
 
 #[tokio::test]
-async fn the_fake_refuses_a_failure_that_names_no_attempt() {
+async fn the_fake_refuses_a_failure_that_names_an_attempt() {
     let backend = FakeBackend::new(backend_clock());
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
@@ -983,7 +983,10 @@ async fn the_fake_refuses_a_failure_that_names_no_attempt() {
             reason: ResolveReason::Fail {
                 outcome: no_responders(),
             },
-            target: ResolveTarget::Call(call.call_id),
+            target: ResolveTarget::Attempt(AttemptRef {
+                call_id: call.call_id,
+                ..attempt_ref()
+            }),
             next: Next::Final,
         })
         .await;
@@ -993,6 +996,27 @@ async fn the_fake_refuses_a_failure_that_names_no_attempt() {
         "{refused:?}"
     );
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+#[tokio::test]
+async fn the_fake_ends_a_call_with_a_failure_that_names_the_call() {
+    let backend = FakeBackend::new(backend_clock());
+    let call = dispatchable_call();
+    backend.admit(call.clone()).await.unwrap();
+
+    let ended = backend
+        .resolve(Resolve {
+            reason: ResolveReason::Fail {
+                outcome: no_responders(),
+            },
+            target: ResolveTarget::Call(call.call_id),
+            next: Next::Final,
+        })
+        .await;
+
+    assert!(matches!(ended, Ok(Transition::Applied(_))), "{ended:?}");
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
+    assert_eq!(backend.outcome_of(&call.call_id), Some(no_responders()));
 }
 
 fn call_of(client_id: &str, tenant: &str) -> NewCall {

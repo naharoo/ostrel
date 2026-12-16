@@ -515,7 +515,8 @@ async fn starting(
             .describing_attaches_by(
                 AdmitSpans::new(Arc::clone(&span_sink), span_detail.clone(), sampling),
                 draws.span_ids,
-            ),
+            )
+            .opening_by(Arc::clone(&seal)),
         ));
         let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
             Cancellations::new(

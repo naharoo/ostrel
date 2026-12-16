@@ -959,6 +959,7 @@ impl<'a> ResponderSessions<'a> {
             reported,
             &self.backoff,
             &self.retries,
+            &self.seal,
         )
         .await
     }

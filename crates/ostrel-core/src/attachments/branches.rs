@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Progress};
 
+use crate::sealed_result::{ResultHome, open_branch};
+
 use super::{Attachment, Attachments, CallRefused, Waiting, lookup};
 
 /// What one wake of an attachment produced: the branches to send before anything else, and what the wake
@@ -67,14 +69,21 @@ impl Attachments<'_> {
             .branch_results(&attachment.call_id(), given)
             .await
             .map_err(CallRefused::Backend)?;
-        let (waiting, progress) = self.poll_reporting(attachment).await?;
+        let (waiting, progress, home) = self.poll_homed(attachment).await?;
         let branches = match &waiting {
             Waiting::Answered(finished) => finished.unsent_branches(given),
-            Waiting::Poll { .. } => ended
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|result| !given.contains(&result.group))
-                .collect(),
+            Waiting::Poll { .. } => {
+                let call_id = attachment.call_id().to_string();
+                let mut opened = Vec::new();
+                for result in ended
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|result| !given.contains(&result.group))
+                {
+                    opened.push(self.opened_branch(&home, &call_id, result).await);
+                }
+                opened
+            }
         };
         Ok(Polled {
             branches,
@@ -85,6 +94,19 @@ impl Attachments<'_> {
 }
 
 impl Attachments<'_> {
+    async fn opened_branch(
+        &self,
+        home: &ResultHome,
+        call_id: &str,
+        branch: BranchResult,
+    ) -> BranchResult {
+        if self.seal.is_enabled() {
+            open_branch(&self.seal, home, call_id, branch).await
+        } else {
+            branch
+        }
+    }
+
     /// Whether the attachment's call is a Broadcast: what the attachment knows, or else what the record of the
     /// call says, read by the one rule an attach uses.
     async fn is_broadcast(&self, attachment: &Attachment) -> Result<bool, CallRefused> {

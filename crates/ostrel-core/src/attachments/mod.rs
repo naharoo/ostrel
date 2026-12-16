@@ -12,8 +12,10 @@ pub mod lookup;
 mod progress_feed;
 mod waiting;
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use ostrel_backend::Backend;
 use ostrel_backend::types::CallRecord;
 use ostrel_config::{HousekeepingConfig, ListenerConfig};
@@ -36,6 +38,8 @@ use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
 use crate::call_deadline::{DeadlineReached, reach_deadline};
 use crate::call_log::LogTrace;
 use crate::node_clock::{NodeClock, wait_on};
+use crate::payload_seal::PayloadSeal;
+use crate::sealed_result::{ResultHome, open_branch, open_outcome, open_response, unreadable};
 use crate::span_id_draw::SpanIdDraw;
 use crate::spans::AdmitSpans;
 /// What a watch is built from, for a node whose events do not come from a Backend.
@@ -75,6 +79,7 @@ struct Read {
     step: Step,
     /// The latest report of the record, only while the call goes on undecided.
     progress: Option<Reported>,
+    home: ResultHome,
 }
 
 /// The attachments of one node: it reads calls for the parties waiting on them, and makes the transition a
@@ -85,6 +90,7 @@ pub struct Attachments<'a> {
     authz: CallAuthz<'a>,
     poll_interval: Duration,
     spans: Option<(AdmitSpans, SpanIdDraw<'a>)>,
+    seal: Arc<PayloadSeal>,
 }
 
 impl<'a> Attachments<'a> {
@@ -100,7 +106,15 @@ impl<'a> Attachments<'a> {
             authz,
             poll_interval: housekeeping.poll_interval.as_duration(),
             spans: None,
+            seal: Arc::new(PayloadSeal::disabled()),
         }
+    }
+
+    /// The results a call kept are opened by `seal` where a party is answered with them.
+    #[must_use]
+    pub fn opening_by(mut self, seal: Arc<PayloadSeal>) -> Self {
+        self.seal = seal;
+        self
     }
 
     /// A re-attach by call id is described to `spans` as an admission of its own that links to the call it
@@ -254,7 +268,9 @@ impl<'a> Attachments<'a> {
                 cancel_requested,
             } => CallLookup::Finished {
                 op,
-                finished: self.finished(call_id, &outcome).await?,
+                finished: self
+                    .finished(call_id, &ResultHome::of_record(record), &outcome)
+                    .await?,
                 cancel_requested,
             },
             Found::InProgress { op, progress } => CallLookup::InProgress { op, progress },
@@ -266,6 +282,7 @@ impl<'a> Attachments<'a> {
     async fn finished(
         &self,
         call_id: CallId,
+        home: &ResultHome,
         completed: &Outcome,
     ) -> Result<Finished, CallRefused> {
         let result = self
@@ -273,7 +290,44 @@ impl<'a> Attachments<'a> {
             .result(&call_id)
             .await
             .map_err(CallRefused::Backend)?;
-        Finished::of_stored(call_id, completed, result)
+        let stored = Finished::of_stored(call_id, completed, result)?;
+        Ok(self.opened(call_id, home, stored).await)
+    }
+
+    /// `finished` with the payloads of its response, its declared error and its branches opened. A result that
+    /// cannot be opened is told as an `INTERNAL` outcome with no payload, never as bytes read as plaintext.
+    async fn opened(&self, call_id: CallId, home: &ResultHome, finished: Finished) -> Finished {
+        if !self.seal.is_enabled() {
+            return finished;
+        }
+        let id = call_id.to_string();
+        let Finished {
+            outcome,
+            response,
+            branches,
+        } = finished;
+        let mut opened_branches = Vec::with_capacity(branches.len());
+        for branch in branches {
+            opened_branches.push(open_branch(&self.seal, home, &id, branch).await);
+        }
+        let own = async {
+            let response = open_response(&self.seal, home, &id, response).await?;
+            let outcome = open_outcome(&self.seal, home, &id, outcome.clone()).await?;
+            Ok::<_, crate::payload_seal::SealFailure>((outcome, response))
+        }
+        .await;
+        match own {
+            Ok((outcome, response)) => Finished {
+                outcome,
+                response,
+                branches: opened_branches,
+            },
+            Err(failure) => Finished {
+                outcome: unreadable(&outcome, &failure),
+                response: Bytes::new(),
+                branches: opened_branches,
+            },
+        }
     }
 
     /// Reads the attachment's call once.
@@ -293,25 +347,36 @@ impl<'a> Attachments<'a> {
         &self,
         attachment: &Attachment,
     ) -> Result<(Waiting, Option<Reported>), CallRefused> {
+        let (waiting, progress, _home) = self.poll_homed(attachment).await?;
+        Ok((waiting, progress))
+    }
+
+    /// [`Self::poll_reporting`], with whose results the call's payloads are, as the record it read says.
+    pub(super) async fn poll_homed(
+        &self,
+        attachment: &Attachment,
+    ) -> Result<(Waiting, Option<Reported>, ResultHome), CallRefused> {
         let call_id = attachment.call_id();
         let read = self.read(attachment).await?;
-        if let Some(answer) = self.answer(call_id, &read.step).await? {
-            return Ok((Waiting::Answered(answer), None));
+        if let Some(answer) = self.answer(call_id, &read.home, &read.step).await? {
+            return Ok((Waiting::Answered(answer), None, read.home));
         }
         if let Step::Poll { after } = read.step {
-            return Ok((Waiting::Poll { after }, read.progress));
+            return Ok((Waiting::Poll { after }, read.progress, read.home));
         }
         let reached = reach_deadline(self.backend, call_id)
             .await
             .map_err(CallRefused::Backend)?;
         if reached == DeadlineReached::Stale {
-            return Ok((self.read_again(), None));
+            return Ok((self.read_again(), None, read.home));
         }
         let decided = self.read(attachment).await?;
-        Ok(match self.answer(call_id, &decided.step).await? {
-            Some(answer) => (Waiting::Answered(answer), None),
-            None => (self.read_again(), decided.progress),
-        })
+        Ok(
+            match self.answer(call_id, &decided.home, &decided.step).await? {
+                Some(answer) => (Waiting::Answered(answer), None, decided.home),
+                None => (self.read_again(), decided.progress, decided.home),
+            },
+        )
     }
 
     /// Waits until the attachment has its answer.
@@ -332,8 +397,9 @@ impl<'a> Attachments<'a> {
             .backend
             .call(&call_id)
             .await
-            .map_err(CallRefused::Backend)?;
-        let found = Found::of_record(call_id, record.as_ref())?;
+            .map_err(CallRefused::Backend)?
+            .ok_or(CallRefused::NotFound { call_id })?;
+        let found = Found::of_record(call_id, Some(&record))?;
         let now = self.backend_now(call_id)?;
         let step = step(&found, attachment, now, self.poll_interval);
         let progress = match (&step, &found) {
@@ -345,17 +411,31 @@ impl<'a> Attachments<'a> {
             }
             _ => None,
         };
-        Ok(Read { step, progress })
+        Ok(Read {
+            step,
+            progress,
+            home: ResultHome::of_record(&record),
+        })
     }
 
     /// What the step tells the attachment, reading the call's stored result where the answer is its response;
     /// `None` while nothing answers it yet.
-    async fn answer(&self, call_id: CallId, step: &Step) -> Result<Option<Finished>, CallRefused> {
+    async fn answer(
+        &self,
+        call_id: CallId,
+        home: &ResultHome,
+        step: &Step,
+    ) -> Result<Option<Finished>, CallRefused> {
         Ok(match step {
-            Step::Completed(outcome) => Some(self.finished(call_id, outcome).await?),
-            Step::Decided { outcome, branches } => {
-                Some(Finished::of_decision(outcome.clone(), branches.clone()))
-            }
+            Step::Completed(outcome) => Some(self.finished(call_id, home, outcome).await?),
+            Step::Decided { outcome, branches } => Some(
+                self.opened(
+                    call_id,
+                    home,
+                    Finished::of_decision(outcome.clone(), branches.clone()),
+                )
+                .await,
+            ),
             Step::GaveUp { attempts } => Some(Finished::of_outcome(gave_up(call_id, *attempts))),
             Step::Poll { .. } | Step::ReachDeadline => None,
         })

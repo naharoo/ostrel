@@ -46,6 +46,7 @@ pub mod registration_removal;
 pub mod responders;
 pub mod retry_decision;
 pub mod sdk_support;
+mod sealed_result;
 pub mod span_id_draw;
 pub mod spans;
 pub mod stop_grace;

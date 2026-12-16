@@ -1291,6 +1291,11 @@ mod opened_branches {
         let fleet = encrypting_broadcast().await;
         branch_answers(&fleet, &rig, "eu", EU).await;
         branch_answers(&fleet, &rig, "us", US).await;
+        fleet.backend.decide(
+            fleet.call_id,
+            ok_outcome(fleet.call_id),
+            &cancelled(fleet.call_id),
+        );
 
         let polled = woken(&fleet, &rig, &given(&[])).await;
 

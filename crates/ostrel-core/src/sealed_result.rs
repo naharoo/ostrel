@@ -1,0 +1,200 @@
+//! The result a Responder reports, enveloped before the Backend sees it and opened where a party is answered with
+//! it. A cached dedup answer is the stored result of the call that produced it, so it keeps that call's
+//! associated data and opens for every duplicate it is served to.
+
+use bytes::Bytes;
+use ostrel_backend::types::{AppErrorBlob, AttemptResult, CallRecord};
+use ostrel_crypto::Purpose;
+use ostrel_proto::detail_code::INVALID_RESPONSE;
+use ostrel_proto::ostrel::gateway::v1::{AppError, BranchResult, Outcome, OutcomeCode};
+use prost::Message as _;
+
+use crate::payload_seal::{PayloadSeal, Place, SealFailure};
+use crate::responders::Undeliverable;
+
+/// Whose result it is: what the associated data of its envelopes is bound to, with whether the call's policy
+/// encrypts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResultHome {
+    op_id: String,
+    tenant: String,
+    encrypt_payloads: bool,
+}
+
+impl ResultHome {
+    pub(crate) fn of_record(record: &CallRecord) -> Self {
+        Self {
+            op_id: record.init.op_id.clone(),
+            tenant: record.init.tenant.clone(),
+            encrypt_payloads: record
+                .init
+                .policy
+                .as_ref()
+                .is_some_and(|policy| policy.encrypt_payloads),
+        }
+    }
+
+    async fn seal(
+        &self,
+        seal: &PayloadSeal,
+        call_id: &str,
+        purpose: Purpose,
+        plain: Bytes,
+    ) -> Result<Bytes, SealFailure> {
+        seal.seal(self.encrypt_payloads, &self.place(call_id, purpose), plain)
+            .await
+    }
+
+    async fn open(
+        &self,
+        seal: &PayloadSeal,
+        call_id: &str,
+        purpose: Purpose,
+        stored: Bytes,
+    ) -> Result<Bytes, SealFailure> {
+        seal.open(self.encrypt_payloads, &self.place(call_id, purpose), stored)
+            .await
+    }
+
+    fn place<'a>(&'a self, call_id: &'a str, purpose: Purpose) -> Place<'a> {
+        Place {
+            call_id,
+            op_id: &self.op_id,
+            tenant: &self.tenant,
+            purpose,
+            seq: 0,
+        }
+    }
+}
+
+/// `result` with its payload enveloped for the call, as the Backend records it: a response whole, a declared
+/// error's `payload` alone. A result without a payload is returned as it is.
+pub(crate) async fn seal_result(
+    seal: &PayloadSeal,
+    home: &ResultHome,
+    call_id: &str,
+    result: AttemptResult,
+) -> Result<AttemptResult, SealFailure> {
+    match result {
+        AttemptResult::Ok { result } => Ok(AttemptResult::Ok {
+            result: home.seal(seal, call_id, Purpose::Result, result).await?,
+        }),
+        AttemptResult::AppError { err, retryable } => {
+            let Ok(error) = err.app_error(retryable) else {
+                return Ok(AttemptResult::Failed {
+                    detail: "the declared error cannot be read".to_owned(),
+                    detail_code: INVALID_RESPONSE.to_owned(),
+                });
+            };
+            let payload = home
+                .seal(
+                    seal,
+                    call_id,
+                    Purpose::AppError,
+                    Bytes::from(error.payload.clone()),
+                )
+                .await?;
+            Ok(AttemptResult::AppError {
+                err: AppErrorBlob(Bytes::from(
+                    AppError {
+                        payload: payload.to_vec(),
+                        ..error
+                    }
+                    .encode_to_vec(),
+                )),
+                retryable,
+            })
+        }
+        AttemptResult::Failed { .. } | AttemptResult::Cancelled => Ok(result),
+    }
+}
+
+/// The response a call kept, opened. An empty response is no envelope: the call kept none.
+pub(crate) async fn open_response(
+    seal: &PayloadSeal,
+    home: &ResultHome,
+    call_id: &str,
+    stored: Bytes,
+) -> Result<Bytes, SealFailure> {
+    if stored.is_empty() {
+        return Ok(stored);
+    }
+    home.open(seal, call_id, Purpose::Result, stored).await
+}
+
+/// `outcome` with the payload of its declared error opened.
+pub(crate) async fn open_outcome(
+    seal: &PayloadSeal,
+    home: &ResultHome,
+    call_id: &str,
+    mut outcome: Outcome,
+) -> Result<Outcome, SealFailure> {
+    if let Some(error) = outcome.app_error.as_mut()
+        && !error.payload.is_empty()
+    {
+        let opened = home
+            .open(
+                seal,
+                call_id,
+                Purpose::AppError,
+                Bytes::from(std::mem::take(&mut error.payload)),
+            )
+            .await?;
+        error.payload = opened.to_vec();
+    }
+    Ok(outcome)
+}
+
+/// A branch result with its payload and its error's payload opened. A branch that cannot be opened is told as
+/// the answer of a call that cannot be opened is, with no payload.
+pub(crate) async fn open_branch(
+    seal: &PayloadSeal,
+    home: &ResultHome,
+    call_id: &str,
+    branch: BranchResult,
+) -> BranchResult {
+    let BranchResult {
+        group,
+        outcome,
+        payload,
+    } = branch;
+    let outcome = outcome.unwrap_or_default();
+    let opened = async {
+        let payload = open_response(seal, home, call_id, Bytes::from(payload)).await?;
+        let outcome = open_outcome(seal, home, call_id, outcome.clone()).await?;
+        Ok::<_, SealFailure>((outcome, payload))
+    }
+    .await;
+    match opened {
+        Ok((outcome, payload)) => BranchResult {
+            group,
+            outcome: Some(outcome),
+            payload: payload.to_vec(),
+        },
+        Err(failure) => BranchResult {
+            group,
+            outcome: Some(unreadable(&outcome, &failure)),
+            payload: Vec::new(),
+        },
+    }
+}
+
+/// What a party is told of a finished call whose result cannot be opened: how it ended is kept, what it
+/// answered is not.
+pub(crate) fn unreadable(outcome: &Outcome, failure: &SealFailure) -> Outcome {
+    let why = Undeliverable::of(failure);
+    tracing::warn!(%failure, call_id = %outcome.call_id, "the result of a finished call is not delivered: its payloads cannot be opened");
+    Outcome {
+        code: OutcomeCode::Internal.into(),
+        executed: outcome.executed,
+        detail: why.to_string(),
+        detail_code: why.detail_code().to_owned(),
+        attempts: outcome.attempts,
+        call_id: outcome.call_id.clone(),
+        ..Outcome::default()
+    }
+}
+
+#[cfg(test)]
+#[path = "sealed_result_test.rs"]
+mod sealed_result_test;

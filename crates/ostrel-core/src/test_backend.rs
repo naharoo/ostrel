@@ -2126,7 +2126,10 @@ impl FakeBackend {
             return self.refused("resolve with a continuation other than Final or RetryAt");
         }
         let (outcome, queued_attempt) = match (&resolve.reason, &resolve.target) {
-            (ResolveReason::Fail { outcome }, ResolveTarget::Unclaimed { .. }) => (outcome, None),
+            (
+                ResolveReason::Fail { outcome },
+                ResolveTarget::Unclaimed { .. } | ResolveTarget::Call(_),
+            ) => (outcome, None),
             (ResolveReason::QueueExpired { outcome }, ResolveTarget::Attempt(attempt)) => {
                 (outcome, Some(attempt))
             }
@@ -2932,10 +2935,10 @@ fn refusal_of(resolve: &Resolve) -> Option<&'static str> {
     if matches!(resolve.reason, ResolveReason::Fail { .. })
         && !matches!(
             resolve.target,
-            ResolveTarget::Unclaimed { .. } | ResolveTarget::Branch { .. }
+            ResolveTarget::Unclaimed { .. } | ResolveTarget::Branch { .. } | ResolveTarget::Call(_)
         )
     {
-        return Some("a pre-claim failure that names no attempt");
+        return Some("a failure that names an attempt");
     }
     None
 }
