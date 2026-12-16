@@ -1,0 +1,92 @@
+# Publishes a release when the maintainer pushes a tag `v<version>`: the two static binaries and their sums as a
+# GitHub release, and the multi-arch image at ghcr.io/naharoo/ostrel:<version>. Nothing else starts it, and no
+# secret beyond GITHUB_TOKEN is used. The pull request build that proves the same steps without publishing is the
+# `release-build` job of ci.yml.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  IMAGE: ghcr.io/naharoo/ostrel
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag is the workspace version
+        run: |
+          version=$(scripts/workspace-version.sh)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "the tag $GITHUB_REF_NAME is not v$version, the version of the workspace" >&2
+            exit 1
+          fi
+      - run: rustup toolchain install # reads rust-toolchain.toml, which lists the musl targets
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild
+      - name: Install zig
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.15.2
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - run: just release-check
+      - run: just dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  image:
+    needs: binaries
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - run: cd dist && sha256sum --check SHA256SUMS
+      - run: chmod +x dist/ostrel-*
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push the multi-arch image
+        run: |
+          version=$(scripts/workspace-version.sh)
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --tag "$IMAGE:$version" \
+            --build-arg "VERSION=$version" --build-arg "REVISION=$GITHUB_SHA" .
+
+  release:
+    needs: [binaries, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - run: cd dist && sha256sum --check SHA256SUMS
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/ostrel-* dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag --generate-notes

@@ -3,7 +3,7 @@
 # test against it. Needs Docker and dist/; set IMAGE to name the image and REVISION for its label.
 set -eu
 
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+version=$(scripts/workspace-version.sh)
 image=${IMAGE:-ostrel:$version}
 case "$(uname -m)" in
     x86_64) platform=linux/amd64 ;;

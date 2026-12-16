@@ -66,6 +66,26 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
 
+  # The release build of release.yml, without publishing: both static binaries, the feature check, and the image
+  # for amd64 built into the local Docker and run as a container.
+  release-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install # reads rust-toolchain.toml, which lists the musl targets
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild
+      - name: Install zig
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.15.2
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+      - run: just release-check
+      - run: just dist
+      - run: just image
+
   coverage:
     runs-on: ubuntu-latest
     continue-on-error: true
