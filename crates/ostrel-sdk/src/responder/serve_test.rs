@@ -19,7 +19,7 @@ use crate::responder::test_support::{
     CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, ISSUE, REG, REG_BILLING, SESSION, TRACK,
     attempt, billing_handlers, captured, client_of, echoing, go_away, gone_state, handler,
     handlers, heartbeat_ack, invocation, issued, issuing_tokens, registered, registered_as,
-    result_ack, running, serving, settled, tokens_that_answer, welcome, wire_attempt,
+    result_ack, running, serving, settled, tokens_that_answer, tokens_that_answer_after, welcome, wire_attempt,
 };
 use crate::rpc_code::RpcCode;
 use crate::test_support::within_real_time;
@@ -358,6 +358,30 @@ async fn the_bound_of_a_session_no_node_answers_starts_over_once_a_node_answered
         "two seconds again, not the four that the attempt after one that went unanswered would have"
     );
     assert_eq!(node.abandonments(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_token_endpoint_slower_than_the_session_bound_does_not_make_the_session_unanswered() {
+    let node = FakeNode::new();
+    let serve = client_of(
+        &node,
+        tokens_that_answer_after(Duration::from_secs(3), "at-1"),
+    )
+    .serve(handlers(vec![echoing(CREATE)]))
+    .group("billing")
+    .capacity(2);
+    let started = Instant::now();
+    let _running = running(serve);
+
+    node.session().await;
+
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(3),
+        "the token's three seconds, then a session opened at once"
+    );
+    assert_eq!(node.abandonments(), 0);
+    assert_eq!(node.tokens(), ["at-1"]);
 }
 
 #[tokio::test(start_paused = true)]

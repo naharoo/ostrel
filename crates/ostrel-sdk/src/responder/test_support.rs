@@ -546,6 +546,21 @@ pub(crate) fn tokens_that_answer(answers: Vec<Result<EndpointAnswer, TokenError>
     }
 }
 
+/// A token endpoint that issues `token` after `delay`, for every grant.
+pub(crate) fn tokens_that_answer_after(delay: Duration, token: &str) -> TokenSource {
+    let token = token.to_owned();
+    TokenSource {
+        read_file: no_assertion(),
+        ask: Arc::new(move |_form| {
+            let answer = issued(&token);
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                Ok(answer)
+            })
+        }),
+    }
+}
+
 /// A token endpoint that issues `first` and never answers any grant after it.
 pub(crate) fn tokens_that_stop_answering_after(first: &str) -> TokenSource {
     let first = Arc::new(Mutex::new(Some(issued(first))));
