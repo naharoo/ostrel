@@ -168,7 +168,8 @@ gets the OpenMetrics exposition, which carries the trace id of a sampled call as
   and their latency.
 - `ostrel_queue_depth` and `ostrel_responder_free_credits` by `op` and `group`: calls waiting while a group has no
   free credit; `ostrel_queue_depth` with group `*` is the calls nobody serves.
-- `ostrel_registrations` by `op` and `group`: an op that falls to no registration. `ostrel_calls_in_flight` by `op`.
+- `ostrel_registrations` by `op` and `group`: an op whose series is gone has no registration (the series goes, it does
+  not fall to 0; alert with `absent`, as [Operations](operations.md#what-to-alert-on) does). `ostrel_calls_in_flight` by `op`.
 - `ostrel_auth_failures_total` by `surface` and `reason`: a burst of refused credentials.
 - `ostrel_backend_errors_total` and `ostrel_backend_requests_seconds` by `method`: the Backend failing or slow.
 - `ostrel_connections` by `listener` and `ostrel_sessions`: the load a node carries.

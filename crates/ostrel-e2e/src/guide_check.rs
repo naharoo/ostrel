@@ -39,6 +39,108 @@ pub fn unknown_metrics(text: &str, known: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// The label names `expression` selects with (`{label="value"}`) or groups and matches by (`by`, `without`, `on`,
+/// `ignoring`, `group_left`, `group_right`), each once and sorted.
+pub fn cited_labels(expression: &str) -> Vec<String> {
+    let bare = without_quoted(expression);
+    let mut labels = BTreeSet::new();
+    for selector in delimited(&bare, '{', '}') {
+        for matcher in selector.split(',') {
+            let name: String = matcher
+                .trim()
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                labels.insert(name);
+            }
+        }
+    }
+    for keyword in [
+        "by",
+        "without",
+        "on",
+        "ignoring",
+        "group_left",
+        "group_right",
+    ] {
+        for at in keyword_starts(&bare, keyword) {
+            let after = bare
+                .get(at + keyword.len()..)
+                .unwrap_or_default()
+                .trim_start();
+            if let Some(list) = after.strip_prefix('(') {
+                for name in list.split(')').next().unwrap_or_default().split(',') {
+                    if !name.trim().is_empty() {
+                        labels.insert(name.trim().to_owned());
+                    }
+                }
+            }
+        }
+    }
+    labels.into_iter().collect()
+}
+
+fn without_quoted(text: &str) -> String {
+    let mut bare = String::new();
+    let mut quoted = false;
+    for c in text.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if !quoted {
+            bare.push(c);
+        }
+    }
+    bare
+}
+
+fn delimited(text: &str, open: char, close: char) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(open) {
+        let inside = rest.get(start + open.len_utf8()..).unwrap_or_default();
+        let Some(end) = inside.find(close) else { break };
+        found.push(inside.get(..end).unwrap_or_default());
+        rest = inside.get(end..).unwrap_or_default();
+    }
+    found
+}
+
+fn keyword_starts(text: &str, keyword: &str) -> Vec<usize> {
+    text.match_indices(keyword)
+        .filter(|(at, _)| {
+            let before = text.get(..*at).and_then(|head| head.chars().next_back());
+            let after = text
+                .get(at + keyword.len()..)
+                .and_then(|tail| tail.chars().next());
+            !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The expression of each row of the tables under the heading `heading`: the code of the row's second column,
+/// joined by a space when the cell has more than one span of code.
+pub fn alert_expressions(text: &str, heading: &str) -> Vec<String> {
+    let title = format!("## {heading}");
+    text.lines()
+        .skip_while(|line| *line != title)
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .filter(|line| line.starts_with('|'))
+        .filter_map(|row| row.split('|').nth(2))
+        .map(|cell| {
+            cell.split('`')
+                .skip(1)
+                .step_by(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|expression| !expression.is_empty())
+        .collect()
+}
+
 const FILE_EXTENSIONS: [&str; 10] = [
     "yaml", "yml", "json", "md", "rs", "toml", "sh", "pem", "proto", "txt",
 ];
