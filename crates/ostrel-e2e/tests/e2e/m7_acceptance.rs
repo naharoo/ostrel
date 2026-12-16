@@ -296,7 +296,7 @@ async fn a_result_a_declared_error_and_the_answers_a_duplicate_is_served_are_nev
     let keys = key_file("results-keyspace")?;
     let cluster = cluster_of_forms_on(
         &Web::of_clients(),
-        ostrel_e2e::cluster::ClusterOptions {
+        ClusterOptions {
             extra: encrypting_extra(&keys, false),
             ..options(1)
         },
@@ -623,7 +623,10 @@ fn first_form_of(seen: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         .windows(separator.len())
         .position(|window| window == separator)
         .ok_or("the relay saw no request with a body")?;
-    Ok(seen[at + separator.len()..].to_vec())
+    Ok(seen
+        .get(at + separator.len()..)
+        .ok_or("the form is past the end of what was seen")?
+        .to_vec())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -694,9 +697,54 @@ async fn a_client_authenticates_with_private_key_jwt_and_a_replayed_assertion_is
 
 const OPERATOR: &str = "e2e-operator";
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_payload_view_is_refused_for_an_op_not_inspectable_and_for_an_operator_and_audited_when_an_admin_sees_one()
--> Test {
+/// What an audit record of `payload.viewed` says: the call, the outcome, the part and who asked.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct PayloadView {
+    target: String,
+    outcome: String,
+    part: String,
+    subject: String,
+}
+
+impl PayloadView {
+    fn of(target: &str, outcome: &str, part: &str, subject: &str) -> Self {
+        Self {
+            target: target.to_owned(),
+            outcome: outcome.to_owned(),
+            part: part.to_owned(),
+            subject: subject.to_owned(),
+        }
+    }
+}
+
+fn text_at(record: &serde_json::Value, pointer: &str) -> String {
+    record
+        .pointer(pointer)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn payload_views_in(
+    listing: &serde_json::Value,
+) -> Result<Vec<PayloadView>, Box<dyn std::error::Error>> {
+    Ok(listing
+        .get("items")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("the audit lists no items")?
+        .iter()
+        .map(|record| PayloadView {
+            target: text_at(record, "/target"),
+            outcome: text_at(record, "/outcome"),
+            part: text_at(record, "/details/part"),
+            subject: text_at(record, "/actor/subject"),
+        })
+        .collect())
+}
+
+/// One node, an operator among its control principals, serving the billing contract with `Invoices/Issue`
+/// inspectable and the orders contract, whose `Orders/Move` is not.
+async fn cluster_with_one_inspectable_op() -> Result<Cluster, Box<dyn std::error::Error>> {
     let cluster = cluster_with(ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
@@ -717,21 +765,28 @@ async fn a_payload_view_is_refused_for_an_op_not_inspectable_and_for_an_operator
         .push_everywhere(0, BILLING_PACKAGE, &inspectable.descriptor_set)
         .await?;
     assert_eq!(pushed.status, 200, "{:?}", pushed.body);
+    Ok(cluster)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payload_view_is_refused_for_an_op_not_inspectable_and_for_an_operator_and_audited_when_an_admin_sees_one()
+-> Test {
+    let cluster = cluster_with_one_inspectable_op().await?;
     let responder = cluster.responder(0, "warehouse", 4)?;
     responder.until_ready(GRACE).await?;
     let caller = cluster.client(0).await?;
     cluster.until_serving(&caller).await?;
     let order = "inspected-order";
-    let invoices = accepted(&caller, issue_call(order, LONG_CALL)?).await?;
-    let invoices_id = invoices.call_id().to_string();
-    let invoiced = invoices.result().await;
-    let moves = accepted(
+    let issued_call = accepted(&caller, issue_call(order, LONG_CALL)?).await?;
+    let invoices_id = issued_call.call_id().to_string();
+    let issued_result = issued_call.result().await;
+    let moved_call = accepted(
         &caller,
         move_call(&Behaviour::Answer, "not-inspectable", LONG_CALL)?,
     )
     .await?;
-    let moves_id = moves.call_id().to_string();
-    let moved = moves.result().await;
+    let moves_id = moved_call.call_id().to_string();
+    let moved_result = moved_call.result().await;
     let operator = cluster.issuer.token(OPERATOR)?;
     let admin = cluster.admin_token()?;
 
@@ -764,10 +819,10 @@ async fn a_payload_view_is_refused_for_an_op_not_inspectable_and_for_an_operator
         .await?;
     let audited = cluster.admin_get(0, "/audit?action=payload.viewed").await?;
 
-    assert_eq!(invoice_of(invoiced)?, invoice_number(order));
+    assert_eq!(invoice_of(issued_result)?, invoice_number(order));
     assert!(
-        matches!(moved, ostrel_sdk::Completion::Response(_)),
-        "{moved:?}"
+        matches!(moved_result, ostrel_sdk::Completion::Response(_)),
+        "{moved_result:?}"
     );
     assert_eq!((not_inspectable.status, by_an_operator.status), (403, 403));
     assert_eq!(
@@ -791,42 +846,12 @@ async fn a_payload_view_is_refused_for_an_op_not_inspectable_and_for_an_operator
         shown.body,
         json!({"callId": invoices_id, "part": "result", "payload": {"number": invoice_number(order)}})
     );
-    let mut records: Vec<(String, String, String, Option<String>)> = audited.body["items"]
-        .as_array()
-        .ok_or("the audit lists no items")?
-        .iter()
-        .map(|record| {
-            (
-                record["target"].as_str().unwrap_or_default().to_owned(),
-                record["outcome"].as_str().unwrap_or_default().to_owned(),
-                record["details"]["part"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned(),
-                record["actor"]["subject"].as_str().map(str::to_owned),
-            )
-        })
-        .collect();
+    let mut records = payload_views_in(&audited.body)?;
     records.sort();
     let mut expected = vec![
-        (
-            moves_id,
-            "denied".to_owned(),
-            "request".to_owned(),
-            Some("e2e-admin".to_owned()),
-        ),
-        (
-            invoices_id.clone(),
-            "denied".to_owned(),
-            "request".to_owned(),
-            Some(OPERATOR.to_owned()),
-        ),
-        (
-            invoices_id,
-            "accepted".to_owned(),
-            "result".to_owned(),
-            Some("e2e-admin".to_owned()),
-        ),
+        PayloadView::of(&moves_id, "denied", "request", "e2e-admin"),
+        PayloadView::of(&invoices_id, "denied", "request", OPERATOR),
+        PayloadView::of(&invoices_id, "accepted", "result", "e2e-admin"),
     ];
     expected.sort();
     assert_eq!(records, expected);

@@ -1220,14 +1220,14 @@ fn a_client_with_a_public_key_authenticates_with_private_key_jwt_and_its_entry_c
 }
 
 fn private_member(private: &str) -> String {
-    let jwk: serde_json::Value = serde_json::from_str(private).expect("a JWK");
+    let jwk: Value = serde_json::from_str(private).expect("a JWK");
     jwk["d"].as_str().expect("a private key has a d").to_owned()
 }
 
 #[test]
 fn the_key_pair_of_a_client_is_one_key_whose_public_half_holds_no_private_member() {
     let (private, public) = client_key_pair();
-    let private: serde_json::Value = serde_json::from_str(&private).expect("a JWK");
+    let private: Value = serde_json::from_str(&private).expect("a JWK");
 
     assert!(private["d"].is_string());
     assert!(public["d"].is_null());
