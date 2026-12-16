@@ -61,11 +61,13 @@ pub(crate) enum ScriptName {
     Audit,
     SweepAudit,
     SweepRevisions,
+    PutDek,
+    Dek,
 }
 
 impl ScriptName {
     /// Every script, in declaration order.
-    pub(crate) const ALL: [Self; 49] = [
+    pub(crate) const ALL: [Self; 51] = [
         Self::Now,
         Self::Migrate,
         Self::PutRevision,
@@ -115,6 +117,8 @@ impl ScriptName {
         Self::Audit,
         Self::SweepAudit,
         Self::SweepRevisions,
+        Self::PutDek,
+        Self::Dek,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -158,6 +162,8 @@ impl ScriptName {
             Self::Audit => "audit",
             Self::SweepAudit => "sweep_audit",
             Self::SweepRevisions => "sweep_revisions",
+            Self::PutDek => "put_dek",
+            Self::Dek => "dek",
             Self::Calls => "calls",
             Self::SweepDedup => "sweep_dedup",
             Self::SweepQuotas => "sweep_quotas",
@@ -212,6 +218,8 @@ impl ScriptName {
             Self::Audit => include_str!("scripts/audit.lua"),
             Self::SweepAudit => include_str!("scripts/sweep_audit.lua"),
             Self::SweepRevisions => include_str!("scripts/sweep_revisions.lua"),
+            Self::PutDek => include_str!("scripts/put_dek.lua"),
+            Self::Dek => include_str!("scripts/dek.lua"),
             Self::Calls => include_str!("scripts/calls.lua"),
             Self::SweepDedup => include_str!("scripts/sweep_dedup.lua"),
             Self::SweepQuotas => include_str!("scripts/sweep_quotas.lua"),
@@ -312,13 +320,16 @@ impl fmt::Debug for ScriptArgs {
 /// Every script, built for one time source and key prefix, and how to run them.
 pub(crate) struct Scripts {
     time: TimeSource,
-    scripts: [Script; ScriptName::ALL.len()],
+    scripts: Box<[Script]>,
 }
 
 impl Scripts {
     pub(crate) fn new(time: TimeSource, prefix: &KeyPrefix) -> Self {
         Self {
-            scripts: ScriptName::ALL.map(|name| Script::new(name, &time, prefix)),
+            scripts: ScriptName::ALL
+                .into_iter()
+                .map(|name| Script::new(name, &time, prefix))
+                .collect(),
             time,
         }
     }

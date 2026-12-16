@@ -117,19 +117,18 @@ pub async fn f69_two_puts_of_one_dek_id_at_once_keep_exactly_one_of_them<F: Back
         "one of the two is kept whole: {kept:?}"
     );
     assert_eq!(
-        backend.dek(&id_of_kept(&kept)?).await?,
+        backend.dek(&id_of_kept(kept.as_ref())?).await?,
         kept,
         "and it stays the one kept"
     );
     Ok(())
 }
 
-fn id_of_kept(kept: &Option<WrappedDek>) -> Result<DekId, ConformanceError> {
-    kept.as_ref()
-        .ok_or(ConformanceError::Setup {
-            what: "a DEK that was kept",
-        })
-        .and_then(id_of)
+fn id_of_kept(kept: Option<&WrappedDek>) -> Result<DekId, ConformanceError> {
+    kept.ok_or(ConformanceError::Setup {
+        what: "a DEK that was kept",
+    })
+    .and_then(id_of)
 }
 
 pub async fn f69_a_dek_is_kept_until_its_expiry_on_backend_time_and_gone_from_it<
@@ -181,10 +180,10 @@ pub async fn f69_a_dek_without_an_id_or_with_an_expiry_not_after_backend_time_is
     };
 
     for refused in [nameless, not_an_id, expiring_now.clone(), expired.clone()] {
-        let error = backend.put_dek(refused.clone()).await.expect_err("refused");
+        let outcome = backend.put_dek(refused.clone()).await;
         assert!(
-            matches!(error, BackendError::Invalid { .. }),
-            "{refused:?} gave {error:?}"
+            matches!(outcome, Err(BackendError::Invalid { .. })),
+            "{refused:?} gave {outcome:?}"
         );
     }
 

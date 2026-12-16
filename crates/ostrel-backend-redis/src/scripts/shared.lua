@@ -27,6 +27,7 @@ local keys = {
     return key('contract:' .. package .. ':blob:' .. digits(revision))
   end,
   audit = function() return key('audit') end,
+  dek = function(dek_id) return key('dek:' .. dek_id) end,
   nodes = function() return key('nodes') end,
   node = function(node_id) return key('node:' .. node_id) end,
   sampler = function() return key('sampler') end,

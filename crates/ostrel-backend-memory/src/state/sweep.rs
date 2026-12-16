@@ -9,7 +9,7 @@ impl State {
     /// Deletes up to `batch` records of `kind` that have expired by `now`; how many it deleted. Deleting is only
     /// an optimisation, as every read already treats an expired record as absent.
     ///
-    /// The in-memory Backend does not store DEKs yet, so that kind has nothing to delete.
+    /// The in-memory Backend drops expired DEKs whenever one is put, so that kind has nothing to sweep.
     pub(crate) fn sweep(&mut self, kind: SweepKind, batch: NonZeroU32, now: Ts) -> u64 {
         match kind {
             SweepKind::Calls => self.calls.sweep(now, batch),

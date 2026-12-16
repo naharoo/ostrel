@@ -97,10 +97,6 @@ fn positive_batch(batch: u32, what: &str) -> Result<NonZeroU32> {
     })
 }
 
-fn not_implemented<T>(method: &'static str) -> Result<T> {
-    Err(MemoryBackendError::NotImplemented { method }.into())
-}
-
 #[async_trait::async_trait]
 impl Backend for MemoryBackend {
     fn capabilities(&self) -> &Capabilities {
@@ -380,12 +376,14 @@ impl Backend for MemoryBackend {
         Ok(self.lock()?.notifications.notify(&channel, &event)?)
     }
 
-    async fn put_dek(&self, _dek: WrappedDek) -> Result<()> {
-        not_implemented("put_dek")
+    async fn put_dek(&self, dek: WrappedDek) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.deks.put(dek, now)?)
     }
 
-    async fn dek(&self, _id: &DekId) -> Result<Option<WrappedDek>> {
-        not_implemented("dek")
+    async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.deks.get(id, now))
     }
 
     async fn append_audit(&self, e: AuditEvent) -> Result<()> {

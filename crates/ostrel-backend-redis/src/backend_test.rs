@@ -15,6 +15,7 @@ use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use redis::AsyncCommands;
 
 use super::*;
+use crate::error::RedisBackendError;
 use crate::scripts::ScriptName;
 use crate::test_support::{CapturedLog, TestRedis, sample_call as sample_call_of_a_past_deadline};
 
@@ -351,7 +352,7 @@ async fn backends_with_different_prefixes_do_not_share_state() {
 }
 
 #[tokio::test]
-async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it() {
+async fn no_method_fails_as_not_implemented() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
     let implemented = [
@@ -399,25 +400,31 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "subscribe",
         "unsubscribe",
         "notify",
+        "put_dek",
+        "dek",
         "append_audit",
         "audit",
     ];
 
     let called = call_every_method(&backend).await;
 
-    for call in called
+    let not_implemented: Vec<&str> = called
         .iter()
-        .filter(|call| !implemented.contains(&call.method))
-    {
-        let error = call.result.as_ref().unwrap_err();
-        assert_eq!(
-            internal_source(error),
-            &RedisBackendError::NotImplemented {
-                method: call.method
-            }
-        );
-    }
-    assert_eq!(called.len() - implemented.len(), 2);
+        .filter_map(|call| {
+            let BackendError::Internal { source } = call.result.as_ref().err()? else {
+                return None;
+            };
+            let Some(RedisBackendError::NotImplemented { method }) =
+                source.downcast_ref::<RedisBackendError>()
+            else {
+                return None;
+            };
+            Some(*method)
+        })
+        .collect();
+
+    assert_eq!(not_implemented, Vec::<&str>::new());
+    assert_eq!(called.len(), implemented.len());
 }
 
 const ORDERS: &str = "acme.orders.v1";

@@ -14,6 +14,7 @@ mod claim_replays;
 mod completion;
 mod contracts;
 mod dedup;
+mod deks;
 mod dispatch;
 mod expiry;
 mod group_places;
@@ -42,6 +43,7 @@ use claim_replays::ClaimReplaysState;
 use contracts::ContractsState;
 use dedup::DedupState;
 pub(crate) use dedup::RecordKey;
+use deks::DeksState;
 use expiry::ExpiryState;
 pub(crate) use expiry::{ClaimIdReused, node_lease};
 use group_places::GroupPlacesState;
@@ -75,4 +77,5 @@ pub(crate) struct State {
     pub(crate) notifications: NotificationsState,
     pub(crate) streams: StreamsState,
     pub(crate) audit: AuditState,
+    pub(crate) deks: DeksState,
 }

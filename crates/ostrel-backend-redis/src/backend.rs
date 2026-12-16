@@ -38,8 +38,9 @@ use crate::contracts::{
 };
 use crate::counts::cluster_counts;
 use crate::dedup::DedupLookup;
+use crate::deks::{DekPut, dek_args, stored_dek};
 use crate::dispatch::Dispatching;
-use crate::error::{ConnectError, RedisBackendError, command_failed};
+use crate::error::{ConnectError, command_failed};
 use crate::eviction::{EvictionPolicy, check_eviction_policy};
 use crate::expiry::{ExpiryAck, ExpiryClaim, ExpiryRelease, acknowledged, released};
 use crate::keys::Keys;
@@ -152,10 +153,6 @@ fn warn_if_unverified(policy: EvictionPolicy) {
             "cannot verify that Redis maxmemory-policy is noeviction; make sure it is, as eviction silently loses Backend state"
         ),
     }
-}
-
-fn not_implemented<T>(method: &'static str) -> Result<T> {
-    Err(RedisBackendError::NotImplemented { method }.into())
 }
 
 #[async_trait::async_trait]
@@ -490,12 +487,13 @@ impl Backend for RedisBackend {
             .map_err(command_failed)
     }
 
-    async fn put_dek(&self, _dek: WrappedDek) -> Result<()> {
-        not_implemented("put_dek")
+    async fn put_dek(&self, dek: WrappedDek) -> Result<()> {
+        let put = DekPut::new(&dek)?;
+        put.outcome(self.run(ScriptName::PutDek, put.args()).await?)
     }
 
-    async fn dek(&self, _id: &DekId) -> Result<Option<WrappedDek>> {
-        not_implemented("dek")
+    async fn dek(&self, id: &DekId) -> Result<Option<WrappedDek>> {
+        stored_dek(self.run(ScriptName::Dek, &dek_args(id)).await?)
     }
 
     async fn append_audit(&self, e: AuditEvent) -> Result<()> {

@@ -18,6 +18,7 @@ mod continuation;
 mod contracts;
 mod counts;
 mod dedup;
+mod deks;
 mod dispatch;
 mod error;
 mod eviction;
