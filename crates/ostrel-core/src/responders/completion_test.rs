@@ -2189,4 +2189,75 @@ mod sealed_results {
             response
         );
     }
+
+    use crate::protected_fields::{Observed, Via, findings};
+    use prost::Message as _;
+
+    /// Every byte an adapter is handed to keep what `fixture`'s call answered.
+    async fn kept_for(fixture: &Fixture) -> Vec<u8> {
+        let stored = fixture
+            .backend
+            .result(&fixture.call_id)
+            .await
+            .expect("the Backend answers")
+            .expect("the call kept its result");
+        let mut bytes = stored.payload;
+        bytes.extend(stored.outcome.expect("an outcome").encode_to_vec());
+        bytes
+    }
+
+    async fn answered(fixture: &Fixture, rig: &SealRig, reported: ReportedResult) -> Vec<u8> {
+        complete_sealing(fixture, rig, reported)
+            .await
+            .expect("the result is recorded");
+        kept_for(fixture).await
+    }
+
+    #[tokio::test]
+    async fn no_field_a_result_writes_reaches_an_adapter_in_the_clear_with_encryption_on() {
+        let rig = seal_rig();
+        let response = encoded(ORDER, "id", "marker-response-o-1");
+        let payload = encoded(OUT_OF_STOCK, "sku", "marker-sku-A-1");
+        let reported_response = ReportedResult::Response(response.clone());
+        let reported_error = || ReportedResult::AppError {
+            r#type: OUT_OF_STOCK.to_owned(),
+            payload: payload.clone(),
+            retryable: false,
+            message: "no stock left".to_owned(),
+        };
+        let unsealed_response = answered(&fixture().await, &rig, reported_response.clone()).await;
+        let sealed_response = answered(&encrypting_fixture().await, &rig, reported_response).await;
+        let unsealed_error = answered(&fixture().await, &rig, reported_error()).await;
+        let sealed_error = answered(&encrypting_fixture().await, &rig, reported_error()).await;
+
+        let seen = [
+            ("result", &response, &unsealed_response, &sealed_response),
+            (
+                "cached dedup result",
+                &response,
+                &unsealed_response,
+                &sealed_response,
+            ),
+            (
+                "app error payload",
+                &payload,
+                &unsealed_error,
+                &sealed_error,
+            ),
+            (
+                "cached dedup error",
+                &payload,
+                &unsealed_error,
+                &sealed_error,
+            ),
+        ]
+        .map(|(field, plain, unsealed_run, sealed_run)| Observed {
+            field,
+            plain: plain.clone(),
+            unsealed_run: unsealed_run.clone(),
+            sealed_run: sealed_run.clone(),
+        });
+
+        assert_eq!(findings(Via::Completion, &seen), Vec::<String>::new());
+    }
 }

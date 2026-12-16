@@ -79,3 +79,7 @@ pub(super) async fn seal_call(
 #[cfg(test)]
 #[path = "sealing_test.rs"]
 mod sealing_test;
+
+#[cfg(test)]
+#[path = "sealing_enumeration_test.rs"]
+mod sealing_enumeration_test;

@@ -40,6 +40,8 @@ pub(crate) mod payload_log;
 pub mod payload_seal;
 pub mod policy_snapshot;
 pub mod progress_timeout;
+#[cfg(test)]
+mod protected_fields;
 pub mod quotas;
 pub mod reapers;
 pub mod registration_removal;

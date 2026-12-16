@@ -24,7 +24,7 @@ use crate::test_support::{access_token, system_time};
 
 const SAMPLED_TRACE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
-fn sampled(fixture: &mut Fixture) {
+pub(super) fn sampled(fixture: &mut Fixture) {
     fixture.request.trace = TraceContext {
         traceparent: SAMPLED_TRACE.to_owned(),
         ..TraceContext::default()
@@ -42,7 +42,7 @@ fn listing_the_subject() -> AdmitSpans {
     )
 }
 
-async fn admitted_under(fixture: &Fixture, rig: Option<&SealRig>) -> NewCall {
+pub(super) async fn admitted_under(fixture: &Fixture, rig: Option<&SealRig>) -> NewCall {
     let mut pipeline = pipeline(fixture)
         .describing_admissions_by(listing_the_subject())
         .drawing_span_ids_by(SpanIdDraw::RANDOM);
