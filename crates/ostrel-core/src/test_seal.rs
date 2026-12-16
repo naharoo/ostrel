@@ -47,7 +47,9 @@ impl DekStore for MapStore {
 pub(crate) struct ScriptedProvider {
     inner: StaticKeyProvider,
     failures: Mutex<VecDeque<ProviderError>>,
+    unwrap_failures: Mutex<VecDeque<ProviderError>>,
     asked: Mutex<u32>,
+    unwrapped: Mutex<u32>,
 }
 
 impl ScriptedProvider {
@@ -55,9 +57,22 @@ impl ScriptedProvider {
         self.failures.lock().expect("not poisoned").extend(failures);
     }
 
+    /// Makes the next unwraps fail with `failures`, one each, before any succeeds.
+    pub(crate) fn fail_next_unwraps(&self, failures: impl IntoIterator<Item = ProviderError>) {
+        self.unwrap_failures
+            .lock()
+            .expect("not poisoned")
+            .extend(failures);
+    }
+
     /// How many DEKs the provider was asked for, failed or not.
     pub(crate) fn asked(&self) -> u32 {
         *self.asked.lock().expect("not poisoned")
+    }
+
+    /// How many wrapped DEKs the provider was asked to unwrap, failed or not.
+    pub(crate) fn unwrapped(&self) -> u32 {
+        *self.unwrapped.lock().expect("not poisoned")
     }
 }
 
@@ -76,6 +91,15 @@ impl KeyProvider for ScriptedProvider {
     }
 
     async fn unwrap(&self, wrapped: &WrappedDek) -> Result<DekPlain, ProviderError> {
+        *self.unwrapped.lock().expect("not poisoned") += 1;
+        if let Some(failure) = self
+            .unwrap_failures
+            .lock()
+            .expect("not poisoned")
+            .pop_front()
+        {
+            return Err(failure);
+        }
         self.inner.unwrap(wrapped).await
     }
 }
@@ -83,17 +107,29 @@ impl KeyProvider for ScriptedProvider {
 pub(crate) struct SealRig {
     pub(crate) seal: Arc<PayloadSeal>,
     pub(crate) provider: Arc<ScriptedProvider>,
+    store: Arc<MapStore>,
 }
 
 pub(crate) fn seal_rig() -> SealRig {
+    rig_over(Arc::new(MapStore::default()))
+}
+
+/// Another node's seal over the DEKs `of` stored: the same master key and store, and no plaintext DEK held yet,
+/// with a provider of its own whose failures a test scripts.
+pub(crate) fn reading_rig(of: &SealRig) -> SealRig {
+    rig_over(Arc::clone(&of.store))
+}
+
+fn rig_over(store: Arc<MapStore>) -> SealRig {
     let document =
         json!({"keys": [{"id": "pk-1", "status": "active", "key": BASE64.encode([7u8; 32])}]});
     let provider = Arc::new(ScriptedProvider {
         inner: StaticKeyProvider::from_document(&document.to_string()).expect("a document"),
         failures: Mutex::default(),
+        unwrap_failures: Mutex::default(),
         asked: Mutex::default(),
+        unwrapped: Mutex::default(),
     });
-    let store = Arc::new(MapStore::default());
     let policy =
         DekPolicy::from_config(&PayloadEncryptionConfig::default(), &CapsConfig::default())
             .expect("a policy");
@@ -113,5 +149,6 @@ pub(crate) fn seal_rig() -> SealRig {
             StaticKeyProvider::GRANULARITY,
         )),
         provider,
+        store,
     }
 }

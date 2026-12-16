@@ -55,7 +55,10 @@ async fn fixture_on(backend_time: Arc<ManualClock>) -> Fixture {
 }
 
 /// A node whose local clock is `local`, which a test moves.
-async fn fixture_reading(backend_time: Arc<ManualClock>, local: Arc<dyn Clock>) -> Fixture {
+pub(super) async fn fixture_reading(
+    backend_time: Arc<ManualClock>,
+    local: Arc<dyn Clock>,
+) -> Fixture {
     let backend = FakeBackend::new(backend_time);
     backend.store_revision(orders_revision(SERVED_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;

@@ -1,21 +1,22 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use ostrel_backend::Clock as _;
 use ostrel_backend::types::{
     ForwardedToken, Next, Resolve, ResolveReason, ResolveTarget, RevisionNumber, SpanId,
 };
-use ostrel_crypto::Purpose;
+use ostrel_crypto::{ProviderError, Purpose};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode, TraceContext};
 
 use super::*;
 use crate::payload_seal::{PayloadSeal, Place};
-use crate::responders::mod_test::{Fixture, fixture, with_sessions_sealing};
+use crate::responders::mod_test::{Fixture, fixture, fixture_reading, with_sessions_sealing};
 use crate::test_backend::FakeCall;
-use crate::test_seal::{SealRig, seal_rig};
-use crate::test_support::{backend_clock, op};
+use crate::test_seal::{SealRig, reading_rig, seal_rig};
+use crate::test_support::{AutoClock, auto_local_clock, backend_clock, op};
 
 const REQUEST: &[u8] = b"the request marker";
 const FORWARD: &[u8] = b"the forward marker";
@@ -265,6 +266,109 @@ async fn an_envelope_sealed_for_another_call_is_corrupt_for_this_one() {
             call_id,
             "a payload of the call is not a valid envelope",
             "PAYLOAD_CORRUPT"
+        )]
+    );
+}
+
+fn unavailable() -> ProviderError {
+    ProviderError::Unavailable {
+        reason: "no route".to_owned(),
+    }
+}
+
+/// A node whose clocks run on paused time, and an invocation of an op that encrypts, sealed by `rig` and due
+/// `due_in` from now.
+async fn due_in(due_in: Duration, rig: &SealRig) -> (Fixture, Arc<AutoClock>, Invocation) {
+    let backend_time = backend_clock();
+    let local = auto_local_clock();
+    let fixture = fixture_reading(Arc::clone(&backend_time), Arc::clone(&local) as Arc<_>).await;
+    let mut claimed = sealed_invocation(rig, true).await;
+    claimed.deadline = Ts::try_from(
+        backend_time.now().unix_micros()
+            + i64::try_from(due_in.as_micros()).expect("a test duration fits"),
+    )
+    .expect("a deadline");
+    (fixture, local, claimed)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_the_provider_could_not_give_at_first_is_asked_again_and_the_invocation_is_delivered()
+{
+    let sealing = seal_rig();
+    let reading = reading_rig(&sealing);
+    reading
+        .provider
+        .fail_next_unwraps([unavailable(), unavailable()]);
+    let (fixture, local, claimed) = due_in(Duration::from_secs(30), &sealing).await;
+    let started = local.now();
+
+    let opened = with_sessions_sealing!(&fixture, Arc::clone(&reading.seal), |sessions| {
+        sessions.open_claimed(claimed).await
+    })
+    .expect("the invocation opens at the third try");
+
+    assert_eq!(opened.payload.as_ref(), REQUEST);
+    assert_eq!(reading.provider.unwrapped(), 3);
+    assert_eq!(
+        local.now().unix_micros() - started.unix_micros(),
+        100_000,
+        "two waits of the backoff floor"
+    );
+    assert_eq!(resolved(&fixture), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_provider_that_stays_unavailable_is_asked_until_a_wait_would_leave_under_a_try_floor_of_the_deadline()
+ {
+    for (due_ms, tries) in [(1000, 19), (999, 18)] {
+        let sealing = seal_rig();
+        let reading = reading_rig(&sealing);
+        reading.provider.fail_next_unwraps(vec![unavailable(); 100]);
+        let (fixture, _local, claimed) = due_in(Duration::from_millis(due_ms), &sealing).await;
+        let call_id = claimed.attempt_ref.call_id;
+
+        let refused = with_sessions_sealing!(&fixture, Arc::clone(&reading.seal), |sessions| {
+            sessions.open_claimed(claimed).await
+        })
+        .expect_err("the key never comes");
+
+        assert_eq!(refused, Undeliverable::KeyUnavailable, "{due_ms} ms");
+        assert_eq!(reading.provider.unwrapped(), tries, "{due_ms} ms");
+        assert_eq!(
+            resolved(&fixture),
+            [ended(
+                call_id,
+                "the key for the call's payloads is unavailable",
+                "KEY_UNAVAILABLE"
+            )],
+            "{due_ms} ms"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_the_provider_refuses_is_not_asked_for_again() {
+    let sealing = seal_rig();
+    let reading = reading_rig(&sealing);
+    reading.provider.fail_next_unwraps([ProviderError::Refused {
+        reason: "key disabled".to_owned(),
+    }]);
+    let (fixture, _local, claimed) = due_in(Duration::from_secs(30), &sealing).await;
+    let call_id = claimed.attempt_ref.call_id;
+
+    let refused = with_sessions_sealing!(&fixture, Arc::clone(&reading.seal), |sessions| {
+        sessions.open_claimed(claimed).await
+    })
+    .expect_err("the key is refused");
+
+    assert_eq!(refused, Undeliverable::KeyUnavailable);
+    assert_eq!(reading.provider.unwrapped(), 1);
+    assert_eq!(
+        resolved(&fixture),
+        [ended(
+            call_id,
+            "the key for the call's payloads is unavailable",
+            "KEY_UNAVAILABLE"
         )]
     );
 }
