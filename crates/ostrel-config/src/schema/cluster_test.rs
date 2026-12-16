@@ -158,7 +158,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_listener_lines("    http:\n      bogus: 1\n"),
-            "unknown field `bogus`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, cors",
+            "unknown field `bogus`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, max_event_streams_per_user, body_read_timeout, cors",
         ),
         (
             with_listener_lines(

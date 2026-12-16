@@ -286,6 +286,45 @@ fn rejects_zero_max_body_bytes() {
 }
 
 #[test]
+fn rejects_a_cap_of_zero_event_streams_per_user() {
+    let http = HttpListenerConfig {
+        max_event_streams_per_user: 0,
+        ..HttpListenerConfig::default()
+    };
+    assert_eq!(
+        violations(&http_listener(http)),
+        violation(
+            "listeners[0].http.max_event_streams_per_user",
+            ViolationKind::NotPositive
+        )
+    );
+}
+
+#[test]
+fn accepts_a_cap_of_one_event_stream_per_user() {
+    let http = HttpListenerConfig {
+        max_event_streams_per_user: 1,
+        ..HttpListenerConfig::default()
+    };
+    assert_eq!(violations(&http_listener(http)), Vec::new());
+}
+
+#[test]
+fn rejects_a_zero_body_read_timeout() {
+    let http = HttpListenerConfig {
+        body_read_timeout: ConfigDuration::ZERO,
+        ..HttpListenerConfig::default()
+    };
+    assert_eq!(
+        violations(&http_listener(http)),
+        violation(
+            "listeners[0].http.body_read_timeout",
+            ViolationKind::NotPositive
+        )
+    );
+}
+
+#[test]
 fn rejects_cors_without_allowed_origins() {
     let http = HttpListenerConfig {
         cors: Some(CorsConfig {
