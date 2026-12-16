@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
@@ -184,11 +184,14 @@ async fn a_connection_that_cannot_be_re_established_did_not_execute_the_command(
     );
 }
 
-/// A relay between a pool and a Redis that, once muted, reads what the pool sends and forwards none of it, so
-/// the peer is connected and never answers.
+/// A relay between a pool and a Redis. Once muted it reads what the connections made so far send and forwards
+/// none of it, so the peer is connected and never answers and nothing closes. Connections made after it is pointed
+/// at another Redis go there, unmuted.
 struct MutableRelay {
     address: std::net::SocketAddr,
-    muted: Arc<AtomicBool>,
+    upstream: Arc<std::sync::Mutex<String>>,
+    epoch: Arc<AtomicU64>,
+    muted_through: Arc<AtomicU64>,
 }
 
 impl MutableRelay {
@@ -196,32 +199,62 @@ impl MutableRelay {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let upstream = redis.url.trim_start_matches("redis://").to_owned();
-        let muted = Arc::new(AtomicBool::new(false));
-        let relayed = Arc::clone(&muted);
+        let upstream = Arc::new(std::sync::Mutex::new(Self::host(redis)));
+        let epoch = Arc::new(AtomicU64::new(1));
+        let muted_through = Arc::new(AtomicU64::new(0));
+        let (routes, epochs, mutes) = (
+            Arc::clone(&upstream),
+            Arc::clone(&epoch),
+            Arc::clone(&muted_through),
+        );
         std::thread::spawn(move || {
-            let (mut client, _) = listener.accept().unwrap();
-            let mut server = std::net::TcpStream::connect(upstream).unwrap();
-            let mut replies = server.try_clone().unwrap();
-            let mut to_client = client.try_clone().unwrap();
-            std::thread::spawn(move || {
-                let _until_either_side_closes = std::io::copy(&mut replies, &mut to_client);
-            });
-            let mut chunk = [0_u8; 4096];
-            while let Ok(read) = client.read(&mut chunk) {
-                if read == 0 {
-                    break;
-                }
-                if !relayed.load(Ordering::SeqCst) {
-                    server.write_all(&chunk[..read]).unwrap();
-                }
+            while let Ok((mut client, _)) = listener.accept() {
+                let (to, born) = (
+                    routes.lock().unwrap().clone(),
+                    epochs.load(Ordering::SeqCst),
+                );
+                let mutes = Arc::clone(&mutes);
+                std::thread::spawn(move || {
+                    let mut server = std::net::TcpStream::connect(to).unwrap();
+                    let mut replies = server.try_clone().unwrap();
+                    let mut to_client = client.try_clone().unwrap();
+                    std::thread::spawn(move || {
+                        let _until_either_side_closes = std::io::copy(&mut replies, &mut to_client);
+                    });
+                    let mut chunk = [0_u8; 4096];
+                    while let Ok(read) = client.read(&mut chunk) {
+                        if read == 0 {
+                            break;
+                        }
+                        if born > mutes.load(Ordering::SeqCst) {
+                            server.write_all(&chunk[..read]).unwrap();
+                        }
+                    }
+                });
             }
         });
-        Self { address, muted }
+        Self {
+            address,
+            upstream,
+            epoch,
+            muted_through,
+        }
     }
 
+    fn host(redis: &TestRedis) -> String {
+        redis.url.trim_start_matches("redis://").to_owned()
+    }
+
+    /// Mutes every connection made so far.
     fn mute(&self) {
-        self.muted.store(true, Ordering::SeqCst);
+        self.muted_through
+            .store(self.epoch.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+
+    /// Sends the connections made from now on to `redis`.
+    fn point_at(&self, redis: &TestRedis) {
+        *self.upstream.lock().unwrap() = Self::host(redis);
+        self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -299,4 +332,70 @@ async fn a_push_connection_hands_published_messages_to_its_sender_outside_the_po
     assert_eq!(message.get_payload_bytes(), b"hello");
     let pooled = pool_client_ids(&pool, 1).await;
     assert_eq!(pooled.len(), 1, "the pool keeps its own connection");
+}
+
+async fn marker_through(pool: &CommandPool) -> Result<String, redis::RedisError> {
+    let mut connection = pool.connection().await.unwrap();
+    connection.query(redis::cmd("GET").arg("marker")).await
+}
+
+async fn mark(redis: &TestRedis, value: &str) {
+    redis::cmd("SET")
+        .arg("marker")
+        .arg(value)
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+}
+
+/// The peer goes silent without closing anything, then the address moves to another Redis: the pool must not
+/// keep the connection the timed-out command ran on. Time is paused only while the command waits for its timeout;
+/// connecting runs in real time.
+#[tokio::test]
+async fn a_connection_whose_command_timed_out_is_replaced_and_reaches_the_moved_address() {
+    let (old, new) = (TestRedis::start().await, TestRedis::start().await);
+    mark(&old, "old").await;
+    mark(&new, "new").await;
+    let relay = MutableRelay::to(&old);
+    let url = format!("redis://{}", relay.address);
+    let pool = CommandPool::open(RedisTarget::standalone(&url).unwrap(), size(1), TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(marker_through(&pool).await.unwrap(), "old");
+    relay.mute();
+    relay.point_at(&new);
+    tokio::time::pause();
+
+    let timed_out = tokio::time::timeout(TIMEOUT * 6, marker_through(&pool))
+        .await
+        .expect("the command was neither answered nor given up on by its timeout");
+    tokio::time::resume();
+
+    assert!(timed_out.unwrap_err().is_timeout());
+    let next = tokio::time::timeout(FAILURE_BOUND, marker_through(&pool))
+        .await
+        .expect("the command after the timeout kept waiting on the silent connection");
+    assert_eq!(next.unwrap(), "new");
+}
+
+#[tokio::test]
+async fn a_connection_whose_command_the_server_refused_is_kept() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, TIMEOUT).await;
+    let before = pool_client_ids(&pool, 1).await;
+    redis::cmd("SET")
+        .arg("text")
+        .arg("x")
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+    let mut connection = pool.connection().await.unwrap();
+
+    let refused = connection
+        .query::<()>(redis::cmd("LPUSH").arg("text").arg("y"))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code(), Some("WRONGTYPE"), "{refused}");
+    assert_eq!(pool_client_ids(&pool, 1).await, before);
 }
