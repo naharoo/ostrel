@@ -10,7 +10,7 @@ Request payloads, results, cached dedup results/errors, stream items, app error 
 - Algorithm: AES-256-GCM, 96-bit random nonces, applied by the core before data reaches the backend (so it is identical for every backend).
 - Envelope format (binary):
   `0x01 (version) | provider (u8: 1 static, 2 aws-kms) | dek_id_len (u8) | dek_id (utf-8) | nonce (12 B) | ciphertext || tag (16 B)`
-- Associated data: `"ostrel-v1" 0x00 call_id 0x00 op_id 0x00 purpose 0x00 seq` where `purpose ∈ {request, result, app_error, item_up, item_down, metadata, forward, token}` and `seq` is the stream item seq or `0`. Ciphertexts therefore cannot be moved between calls, purposes or positions.
+- Associated data: `"ostrel-v1" 0x00 call_id 0x00 op_id 0x00 purpose 0x00 seq` where `purpose ∈ {request, result, app_error, item_up, item_down, metadata, forward, token, user_attributes}` and `seq` is the stream item seq or `0`. Ciphertexts therefore cannot be moved between calls, purposes or positions.
 - Default: **off**. At startup, if the backend connection is not TLS, a WARN is logged (regardless of encryption).
 
 ## 27.3 Key providers
