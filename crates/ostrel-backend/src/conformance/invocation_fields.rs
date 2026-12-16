@@ -113,3 +113,28 @@ pub async fn f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own
     );
     Ok(())
 }
+
+pub async fn f394_an_invocation_says_whether_payload_encryption_applies_to_its_call<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let encrypting = ConformanceFixture::new(factory).await?;
+    let sealed = run(
+        &encrypting,
+        call_with(|policy| policy.encrypt_payloads = true),
+    )
+    .await?;
+    let plain = ConformanceFixture::new(factory).await?;
+    let unsealed = run(&plain, call_with(|policy| policy.encrypt_payloads = false)).await?;
+
+    assert!(
+        sealed.invocation.encrypt_payloads,
+        "the call's policy encrypts its payloads"
+    );
+    assert!(
+        !unsealed.invocation.encrypt_payloads,
+        "the call's policy does not"
+    );
+    Ok(())
+}

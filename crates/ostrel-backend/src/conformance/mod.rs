@@ -495,6 +495,7 @@ pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
     f207_an_invocation_of_a_call_without_them_carries_none_of_them,
     f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
+    f394_an_invocation_says_whether_payload_encryption_applies_to_its_call,
 };
 pub use retrying::{
     f29_a_claim_by_the_avoided_session_skips_the_invocation_for_one_second,
@@ -893,6 +894,7 @@ macro_rules! run_conformance {
             f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
             f207_an_invocation_of_a_call_without_them_carries_none_of_them,
             f208_an_invocation_carries_the_deadline_of_its_attempt_from_its_own_claim,
+            f394_an_invocation_says_whether_payload_encryption_applies_to_its_call,
             f209_an_acknowledgement_leaves_a_progress_entry_a_report_re_armed_after_its_claim,
             f210_an_acknowledgement_leaves_a_retry_entry_a_later_backoff_created_after_its_claim,
             f211_a_dispatch_from_backoff_is_stale_until_the_retry_is_due,

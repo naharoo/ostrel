@@ -37,8 +37,8 @@ const LEASE_TTL: Duration = Duration::from_secs(30);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 
 /// A node a responder opened a Session with.
-struct Fixture {
-    backend: FakeBackend,
+pub(super) struct Fixture {
+    pub(super) backend: FakeBackend,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
     node_id: NodeId,
@@ -46,7 +46,7 @@ struct Fixture {
     wakes: Arc<QueueWakes>,
 }
 
-async fn fixture() -> Fixture {
+pub(super) async fn fixture() -> Fixture {
     fixture_on(backend_clock()).await
 }
 
@@ -126,6 +126,20 @@ fn sessions<'a>(
         fixture.node_id,
     )
     .waking_queues_by(Arc::clone(&fixture.wakes))
+}
+
+/// Runs `body` with the node's responder use cases, sealing the protected fields of its calls by `seal`.
+pub(super) async fn sessions_sealing<T, Fut>(
+    fixture: &Fixture,
+    seal: Arc<crate::payload_seal::PayloadSeal>,
+    body: impl FnOnce(ResponderSessions<'_>) -> Fut,
+) -> T
+where
+    Fut: std::future::Future<Output = T>,
+{
+    let cel = cel_compiler();
+    let defaults = authz_defaults();
+    body(sessions(fixture, &cel, &defaults).sealing_by(seal)).await
 }
 
 /// Runs `body` with the node's responder use cases, which borrow the compiled rules.

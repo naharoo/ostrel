@@ -997,3 +997,7 @@ impl<'a> ResponderSessions<'a> {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "open_claimed_test.rs"]
+mod open_claimed_test;
