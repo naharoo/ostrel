@@ -19,7 +19,10 @@ use tower::ServiceExt;
 use super::*;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 
-use crate::oauth::test_support::{NOW, at, client_auth, client_auth_config, expected_jwks};
+use crate::oauth::test_support::{
+    NOW, PARTNER, PARTNER_SEED, at, client_auth, client_auth_config, expected_jwks,
+    partner_assertion,
+};
 
 const FORM: &str = "application/x-www-form-urlencoded";
 
@@ -211,6 +214,52 @@ async fn an_assertion_from_an_untrusted_issuer_is_an_invalid_client() {
         .await;
     assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     assert_eq!(answer.body, json!({"error": "invalid_client"}));
+}
+
+fn assertion_form(assertion: &str) -> String {
+    format!(
+        "{CLIENT_CREDENTIALS}\
+         &client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer\
+         &client_assertion={assertion}"
+    )
+}
+
+#[tokio::test]
+async fn a_private_key_jwt_assertion_buys_an_access_token_of_its_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion("jti-1", PARTNER_SEED));
+    let answer = node.post_form(&form, source(1)).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body["token_type"], "Bearer");
+    let client = node
+        .client_auth
+        .validate_access_token(answer.body["access_token"].as_str().unwrap(), at(NOW))
+        .unwrap();
+    assert_eq!(client.identity.id, PARTNER);
+}
+
+#[tokio::test]
+async fn a_replayed_private_key_jwt_assertion_is_an_undescribed_invalid_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion("jti-1", PARTNER_SEED));
+    assert_eq!(
+        node.post_form(&form, source(1)).await.status,
+        StatusCode::OK
+    );
+    let answer = node.post_form(&form, source(2)).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.body, json!({"error": "invalid_client"}));
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 1);
+}
+
+#[tokio::test]
+async fn a_private_key_jwt_assertion_signed_by_another_key_is_an_invalid_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion("jti-1", PARTNER_SEED + 1));
+    let answer = node.post_form(&form, source(1)).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.body, json!({"error": "invalid_client"}));
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 1);
 }
 
 #[tokio::test]

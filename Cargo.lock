@@ -2849,6 +2849,7 @@ dependencies = [
  "percent-encoding",
  "prost",
  "prost-types",
+ "ring",
  "serde_json",
  "thiserror",
  "tokio",
