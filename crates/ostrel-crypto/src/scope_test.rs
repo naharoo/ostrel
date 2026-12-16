@@ -27,7 +27,10 @@ fn a_tenant_granularity_keeps_the_tenant_and_drops_the_op() {
 fn a_tenant_op_granularity_keeps_both() {
     let scope = DekScope::of(Granularity::TenantOp, "acme", "acme.orders.v1/Create");
 
-    assert_eq!((scope.tenant(), scope.op()), ("acme", "acme.orders.v1/Create"));
+    assert_eq!(
+        (scope.tenant(), scope.op()),
+        ("acme", "acme.orders.v1/Create")
+    );
 }
 
 #[test]

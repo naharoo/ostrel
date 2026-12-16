@@ -144,9 +144,8 @@ pub fn seal(
     if dek_id.is_empty() {
         return Err(SealError::EmptyDekId);
     }
-    let dek_id_len = u8::try_from(dek_id.len()).map_err(|_too_long| SealError::DekIdTooLong {
-        len: dek_id.len(),
-    })?;
+    let dek_id_len = u8::try_from(dek_id.len())
+        .map_err(|_too_long| SealError::DekIdTooLong { len: dek_id.len() })?;
     let mut nonce = [0u8; NONCE_LEN];
     SystemRandom::new()
         .fill(&mut nonce)
@@ -202,7 +201,8 @@ impl<'a> Envelope<'a> {
         if sealed.len() < TAG_LEN {
             return Err(EnvelopeError::Truncated);
         }
-        let nonce = <[u8; NONCE_LEN]>::try_from(nonce).map_err(|_short| EnvelopeError::Truncated)?;
+        let nonce =
+            <[u8; NONCE_LEN]>::try_from(nonce).map_err(|_short| EnvelopeError::Truncated)?;
         let dek_id = std::str::from_utf8(dek_id).map_err(|_invalid| EnvelopeError::DekIdNotUtf8)?;
         Ok(Self {
             provider,
@@ -220,7 +220,11 @@ impl<'a> Envelope<'a> {
         self.dek_id
     }
 
-    pub fn open(&self, key: &DekPlain, ctx: &EnvelopeContext<'_>) -> Result<Vec<u8>, EnvelopeError> {
+    pub fn open(
+        &self,
+        key: &DekPlain,
+        ctx: &EnvelopeContext<'_>,
+    ) -> Result<Vec<u8>, EnvelopeError> {
         let mut in_out = self.sealed.to_vec();
         let plaintext_len = cipher(key)
             .map_err(|_refused| EnvelopeError::AuthenticationFailed)?

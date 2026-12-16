@@ -5,7 +5,7 @@ use ostrel_config::DekScope as Granularity;
 use serde_json::json;
 
 use super::*;
-use crate::{DekScope, KeyProvider as _, ProviderError};
+use crate::{DekPlain, DekScope, ProviderError};
 
 const WRAP_LEN: usize = 12 + 32 + 16;
 
@@ -16,14 +16,15 @@ fn provider(entries: &[(&str, &str, u8)]) -> StaticKeyProvider {
             json!({"id": id, "status": status, "key": BASE64.encode([*byte; 32])})
         })
         .collect();
-    StaticKeyProvider::from_document(&json!({ "keys": keys }).to_string()).expect("a valid document")
+    StaticKeyProvider::from_document(&json!({ "keys": keys }).to_string())
+        .expect("a valid document")
 }
 
 fn current() -> StaticKeyProvider {
     provider(&[("pk-new", "active", 1), ("pk-old", "decrypt_only", 2)])
 }
 
-async fn new_dek(provider: &StaticKeyProvider) -> (crate::DekPlain, WrappedDek) {
+async fn new_dek(provider: &StaticKeyProvider) -> (DekPlain, WrappedDek) {
     provider
         .new_dek(&DekScope::cluster())
         .await
@@ -41,13 +42,23 @@ async fn a_new_dek_is_wrapped_by_the_active_key_and_names_its_scope() {
     let scope = DekScope::of(Granularity::TenantOp, "acme", "a/B");
     let (_plain, wrapped) = current().new_dek(&scope).await.expect("a DEK is made");
 
-    assert!(wrapped.dek_id.parse::<DekId>().is_ok(), "{}", wrapped.dek_id);
+    assert!(
+        wrapped.dek_id.parse::<DekId>().is_ok(),
+        "{}",
+        wrapped.dek_id
+    );
     assert_eq!(wrapped.provider, KeyProviderKind::Static as i32);
     assert_eq!(wrapped.master_key_id, "pk-new");
     assert_eq!(wrapped.wrapped_key.len(), WRAP_LEN);
-    assert_eq!((wrapped.tenant.as_str(), wrapped.op.as_str()), ("acme", "a/B"));
+    assert_eq!(
+        (wrapped.tenant.as_str(), wrapped.op.as_str()),
+        ("acme", "a/B")
+    );
     assert!(wrapped.encryption_context.is_empty());
-    assert_eq!((wrapped.created_at_unix_us, wrapped.expires_at_unix_us), (0, 0));
+    assert_eq!(
+        (wrapped.created_at_unix_us, wrapped.expires_at_unix_us),
+        (0, 0)
+    );
 }
 
 #[tokio::test]
@@ -76,7 +87,10 @@ async fn a_decrypt_only_key_unwraps_what_it_once_wrapped_and_never_wraps_again()
     let (plain, wrapped) = new_dek(&provider(&[("pk-old", "active", 2)])).await;
     let rotated = current();
 
-    let unwrapped = rotated.unwrap(&wrapped).await.expect("the old key still unwraps");
+    let unwrapped = rotated
+        .unwrap(&wrapped)
+        .await
+        .expect("the old key still unwraps");
     let (_fresh, fresh_wrapped) = new_dek(&rotated).await;
 
     assert_eq!(wrapped.master_key_id, "pk-old");
@@ -109,9 +123,18 @@ async fn a_wrapped_dek_moved_to_another_dek_id_is_refused() {
     let original = wrapped.dek_id.clone();
     wrapped.dek_id = DekId::generate().to_string();
 
-    let error = provider.unwrap(&wrapped).await.map(|_| ()).expect_err("the id is the associated data");
+    let error = provider
+        .unwrap(&wrapped)
+        .await
+        .map(|_| ())
+        .expect_err("the id is the associated data");
 
-    assert_eq!(error, ProviderError::UnwrapFailed { dek_id: wrapped.dek_id.clone() });
+    assert_eq!(
+        error,
+        ProviderError::UnwrapFailed {
+            dek_id: wrapped.dek_id.clone()
+        }
+    );
     assert_ne!(original, wrapped.dek_id);
 }
 

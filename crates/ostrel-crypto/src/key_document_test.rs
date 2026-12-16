@@ -1,4 +1,3 @@
-use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::json;
 
@@ -34,10 +33,7 @@ fn a_document_of_an_active_and_a_decrypt_only_key_parses_with_both() {
 
 #[test]
 fn a_document_without_an_active_key_is_refused() {
-    for entries in [
-        vec![],
-        vec![("pk-old", "decrypt_only", key(2))],
-    ] {
+    for entries in [vec![], vec![("pk-old", "decrypt_only", key(2))]] {
         assert_eq!(
             KeyDocument::parse(&document(&entries)).map(|_| ()),
             Err(KeyDocumentError::NoActiveKey)
@@ -98,8 +94,12 @@ fn a_key_that_is_not_base64_is_refused() {
 fn a_key_of_another_length_than_thirty_two_bytes_is_refused() {
     for length in [0usize, 31, 33] {
         assert_eq!(
-            KeyDocument::parse(&document(&[("pk-a", "active", BASE64.encode(vec![9u8; length]))]))
-                .map(|_| ()),
+            KeyDocument::parse(&document(&[(
+                "pk-a",
+                "active",
+                BASE64.encode(vec![9u8; length])
+            )]))
+            .map(|_| ()),
             Err(KeyDocumentError::WrongKeyLength {
                 id: "pk-a".to_owned(),
                 len: length

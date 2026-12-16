@@ -102,13 +102,16 @@ fn the_associated_data_is_the_version_tag_call_op_purpose_and_seq_joined_by_nul(
     let ctx = context(Purpose::ItemUp, 17);
     let bytes = seal(&key(), ProviderId::Static, DEK_ID, &ctx, b"item").expect("seals");
     let nonce_at = HEADER_PREFIX + DEK_ID.len();
-    let nonce = Nonce::try_assume_unique_for_key(&bytes[nonce_at..nonce_at + NONCE]).expect("12 bytes");
+    let nonce =
+        Nonce::try_assume_unique_for_key(&bytes[nonce_at..nonce_at + NONCE]).expect("12 bytes");
     let mut in_out = bytes[nonce_at + NONCE..].to_vec();
-    let expected = b"ostrel-v1\0c_018f6b2a-0000-7000-8000-0000000000c1\0acme.orders.v1/Create\0item_up\x0017";
+    let expected =
+        b"ostrel-v1\0c_018f6b2a-0000-7000-8000-0000000000c1\0acme.orders.v1/Create\0item_up\x0017";
 
-    let plaintext = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key().as_bytes()).expect("32 bytes"))
-        .open_in_place(nonce, Aad::from(&expected[..]), &mut in_out)
-        .expect("opens with exactly that associated data");
+    let plaintext =
+        LessSafeKey::new(UnboundKey::new(&AES_256_GCM, key().as_bytes()).expect("32 bytes"))
+            .open_in_place(nonce, Aad::from(&expected[..]), &mut in_out)
+            .expect("opens with exactly that associated data");
 
     assert_eq!(plaintext, b"item");
 }
@@ -142,7 +145,10 @@ fn a_ciphertext_moved_to_another_call_does_not_open() {
         ..request()
     };
 
-    assert_eq!(opened(&bytes, &other), Err(EnvelopeError::AuthenticationFailed));
+    assert_eq!(
+        opened(&bytes, &other),
+        Err(EnvelopeError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -153,7 +159,10 @@ fn a_ciphertext_moved_to_another_op_does_not_open() {
         ..request()
     };
 
-    assert_eq!(opened(&bytes, &other), Err(EnvelopeError::AuthenticationFailed));
+    assert_eq!(
+        opened(&bytes, &other),
+        Err(EnvelopeError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -175,7 +184,10 @@ fn a_ciphertext_moved_to_another_position_does_not_open() {
         opened(&bytes, &context(Purpose::ItemDown, 5)),
         Err(EnvelopeError::AuthenticationFailed)
     );
-    assert_eq!(opened(&bytes, &ctx).expect("its own position opens"), b"item");
+    assert_eq!(
+        opened(&bytes, &ctx).expect("its own position opens"),
+        b"item"
+    );
 }
 
 #[test]
@@ -198,7 +210,10 @@ fn a_flipped_bit_in_the_nonce_does_not_open() {
     let mut bytes = sealed(b"secret");
     bytes[HEADER_PREFIX + DEK_ID.len()] ^= 1;
 
-    assert_eq!(opened(&bytes, &request()), Err(EnvelopeError::AuthenticationFailed));
+    assert_eq!(
+        opened(&bytes, &request()),
+        Err(EnvelopeError::AuthenticationFailed)
+    );
 }
 
 #[test]
@@ -207,7 +222,9 @@ fn another_key_does_not_open() {
     let other = DekPlain::from_bytes([0x43; DekPlain::LEN]);
 
     assert_eq!(
-        Envelope::parse(&bytes).expect("parses").open(&other, &request()),
+        Envelope::parse(&bytes)
+            .expect("parses")
+            .open(&other, &request()),
         Err(EnvelopeError::AuthenticationFailed)
     );
 }
