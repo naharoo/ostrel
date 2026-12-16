@@ -973,12 +973,12 @@ async fn the_fake_answers_stale_to_a_failure_of_a_queued_attempt() {
 }
 
 #[tokio::test]
-async fn the_fake_refuses_a_failure_that_names_an_attempt() {
+async fn the_fake_answers_stale_to_a_failure_of_an_attempt_that_is_not_live() {
     let backend = FakeBackend::new(backend_clock());
     let call = dispatchable_call();
     backend.admit(call.clone()).await.unwrap();
 
-    let refused = backend
+    let answered = backend
         .resolve(Resolve {
             reason: ResolveReason::Fail {
                 outcome: no_responders(),
@@ -991,11 +991,96 @@ async fn the_fake_refuses_a_failure_that_names_an_attempt() {
         })
         .await;
 
-    assert!(
-        matches!(refused, Err(BackendError::Internal { .. })),
-        "{refused:?}"
-    );
+    assert_eq!(answered.unwrap(), Transition::Stale);
     assert_eq!(backend.state_of(&call.call_id), Some(CallState::Admitted));
+}
+
+async fn claimed_unicast(backend: &FakeBackend) -> (NewCall, AttemptRef) {
+    let (call, registration) = queued(backend, "eu").await;
+    backend
+        .claim_invocations(claim(
+            registration.reg_id,
+            &registration.session_id,
+            "c-1",
+            4,
+        ))
+        .await
+        .unwrap();
+    let attempt = AttemptRef {
+        call_id: call.call_id,
+        branch: Branch::Unicast,
+        attempt: AttemptNumber::FIRST,
+    };
+    (call, attempt)
+}
+
+fn failing(outcome: Outcome, target: ResolveTarget) -> Resolve {
+    Resolve {
+        reason: ResolveReason::Fail { outcome },
+        target,
+        next: Next::Final,
+    }
+}
+
+#[tokio::test]
+async fn the_fake_ends_a_live_attempt_and_its_call_with_a_failure_that_names_the_attempt() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = claimed_unicast(&backend).await;
+
+    let ended = backend
+        .resolve(failing(no_responders(), ResolveTarget::Attempt(attempt)))
+        .await;
+
+    assert!(matches!(ended, Ok(Transition::Applied(_))), "{ended:?}");
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
+    assert_eq!(
+        backend
+            .outcome_of(&call.call_id)
+            .map(|outcome| outcome.code()),
+        Some(no_responders().code())
+    );
+    assert_eq!(
+        backend
+            .attempt_of(&call.call_id)
+            .map(|attempt| attempt.ended_at.is_some()),
+        Some(true),
+        "the attempt ended with its call"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_does_not_complete_a_call_with_a_live_attempt_on_a_failure_that_names_the_call() {
+    let backend = FakeBackend::new(backend_clock());
+    let (call, attempt) = claimed_unicast(&backend).await;
+
+    let answered = backend
+        .resolve(failing(no_responders(), ResolveTarget::Call(call.call_id)))
+        .await;
+
+    assert!(
+        matches!(answered, Ok(Transition::Applied(_))),
+        "{answered:?}"
+    );
+    assert_eq!(
+        backend.state_of(&call.call_id),
+        Some(CallState::Running),
+        "the call waits for its attempt, which is live"
+    );
+    assert_eq!(backend.outcome_of(&call.call_id), None);
+    assert_eq!(
+        backend
+            .attempt_of(&call.call_id)
+            .map(|attempt| attempt.stopping.is_some()),
+        Some(true),
+        "the live attempt is told to stop"
+    );
+
+    let ended = backend
+        .resolve(failing(no_responders(), ResolveTarget::Attempt(attempt)))
+        .await;
+
+    assert!(matches!(ended, Ok(Transition::Applied(_))), "{ended:?}");
+    assert_eq!(backend.state_of(&call.call_id), Some(CallState::Completed));
 }
 
 #[tokio::test]

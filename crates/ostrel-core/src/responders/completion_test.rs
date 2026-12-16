@@ -2102,7 +2102,8 @@ mod sealed_results {
     }
 
     #[tokio::test]
-    async fn a_key_the_provider_refuses_ends_the_call_internal_key_unavailable() {
+    async fn a_key_the_provider_refuses_ends_the_reporting_attempt_and_its_call_internal_key_unavailable()
+     {
         let rig = seal_rig();
         let fixture = encrypting_fixture().await;
         rig.provider.fail_next([ProviderError::Refused {
@@ -2136,14 +2137,20 @@ mod sealed_results {
                         code: OutcomeCode::Internal.into(),
                         detail: "the key for the call's payloads is unavailable".to_owned(),
                         detail_code: KEY_UNAVAILABLE.to_owned(),
+                        executed: Executed::Yes.into(),
                         ..Outcome::default()
                     },
                 },
-                target: ResolveTarget::Call(fixture.call_id),
+                target: ResolveTarget::Attempt(fixture.attempt.clone()),
                 next: Next::Final,
             }]
         );
         assert_eq!(rig.provider.asked(), 1, "a refusal is not asked again");
+        assert_eq!(
+            fixture.backend.state_of(&fixture.call_id),
+            Some(CallState::Completed),
+            "the call ended with its attempt, not at the attempt's lease"
+        );
         let stored = fixture
             .backend
             .result(&fixture.call_id)
