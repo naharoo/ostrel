@@ -186,6 +186,27 @@ async fn swallowing_keeps_the_connection_open_and_answers_nothing_until_it_forwa
 }
 
 #[tokio::test]
+async fn swallowing_the_open_connections_leaves_the_ones_made_after_it_relayed() {
+    let proxy = Proxy::start(vec![named_backend("a").await])
+        .await
+        .expect("the proxy starts");
+    let mut old = TcpStream::connect(proxy.address()).await.expect("accepted");
+    assert_eq!(exchange(&mut old, "x").await, "a:x");
+
+    proxy.swallow_open_connections();
+    let mut new = TcpStream::connect(proxy.address()).await.expect("accepted");
+
+    assert_eq!(exchange(&mut new, "fresh").await, "a:fresh");
+    old.write_all(b"lost").await.expect("the relay takes bytes");
+    until("the message of the old connection swallowed", GRACE, || async {
+        (proxy.swallowed() == 1).then_some(())
+    })
+    .await
+    .expect("the relay reads the message and drops it");
+    assert_eq!(exchange(&mut new, "again").await, "a:again");
+}
+
+#[tokio::test]
 async fn the_relay_counts_the_connections_it_accepted() {
     let proxy = Proxy::start(vec![named_backend("a").await])
         .await
