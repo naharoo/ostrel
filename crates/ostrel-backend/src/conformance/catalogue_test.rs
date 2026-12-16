@@ -89,7 +89,7 @@ fn untested(catalogue: &str, wired: &str, adapters: &[&str]) -> Vec<u32> {
 }
 
 #[test]
-fn every_code_of_the_catalogue_has_a_test_both_adapters_run() {
+fn every_code_of_the_catalogue_has_a_test_run_on_both_adapters() {
     assert_eq!(
         untested(CATALOGUE, WIRED, &[REDIS_TESTS, MEMORY_TESTS]),
         Vec::<u32>::new()

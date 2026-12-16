@@ -1053,4 +1053,4 @@ mod mod_test;
 
 #[cfg(test)]
 #[path = "catalogue_test.rs"]
-mod catalogue_test;
+mod conformance_catalogue;
