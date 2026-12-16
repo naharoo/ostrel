@@ -35,9 +35,9 @@ use crate::support::{
 };
 use crate::waiting::until_in;
 
-pub(crate) const CLAIM_GRACE: Duration = Duration::from_mins(5);
+const CLAIM_GRACE: Duration = Duration::from_mins(5);
 /// How long a call waits for a responder in a cluster of `waiting_for_a_credit`: longer than the claim grace.
-pub(crate) const WAIT: Duration = Duration::from_mins(10);
+const WAIT: Duration = Duration::from_mins(10);
 pub(crate) const UNDER_THE_GRACE: Duration = Duration::from_mins(4);
 pub(crate) const PAST_THE_GRACE: Duration = Duration::from_mins(2);
 pub(crate) const UNDER_THE_WAIT: Duration = Duration::from_mins(9);

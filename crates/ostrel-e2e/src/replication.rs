@@ -1,7 +1,7 @@
 //! What `INFO replication` and `WAIT` say, read as the failover scenarios need it.
 
 /// The value of `name` in the text of `INFO replication`: absent where the report has no such line.
-pub fn info_field<'a>(info: &'a str, name: &str) -> Option<&'a str> {
+fn info_field<'a>(info: &'a str, name: &str) -> Option<&'a str> {
     info.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
         (key == name).then(|| value.trim())
