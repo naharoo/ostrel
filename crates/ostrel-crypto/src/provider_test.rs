@@ -1,4 +1,5 @@
 use super::*;
+use crate::RandomUnavailable;
 
 #[test]
 fn every_refusal_names_what_it_is_about_in_its_message() {
@@ -53,7 +54,7 @@ fn every_failure_of_the_static_provider_is_final() {
             found: 2,
         },
         ProviderError::WrapFailed,
-        ProviderError::Random(crate::RandomUnavailable),
+        ProviderError::Random(RandomUnavailable),
     ];
     for failure in finals {
         assert!(!failure.is_transient(), "{failure} is final");

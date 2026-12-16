@@ -37,6 +37,7 @@ pub mod op_listing;
 pub mod open_count;
 pub mod operator_cancel;
 pub(crate) mod payload_log;
+pub mod payload_seal;
 pub mod policy_snapshot;
 pub mod progress_timeout;
 pub mod quotas;

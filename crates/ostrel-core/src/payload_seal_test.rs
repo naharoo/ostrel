@@ -43,7 +43,7 @@ impl DekStore for MapStore {
             .deks
             .lock()
             .expect("not poisoned")
-            .get(id.as_str())
+            .get(&id.to_string())
             .cloned())
     }
 }
@@ -55,18 +55,22 @@ struct Rig {
 }
 
 fn rig() -> Rig {
-    let document = json!({"keys": [{"id": "pk-1", "status": "active", "key": BASE64.encode([7u8; 32])}]});
+    let document =
+        json!({"keys": [{"id": "pk-1", "status": "active", "key": BASE64.encode([7u8; 32])}]});
     let provider =
         Arc::new(StaticKeyProvider::from_document(&document.to_string()).expect("a document"));
     let store = Arc::new(MapStore::default());
     let created = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&created);
-    let policy = DekPolicy::from_config(&PayloadEncryptionConfig::default(), &CapsConfig::default())
-        .expect("a policy");
+    let policy =
+        DekPolicy::from_config(&PayloadEncryptionConfig::default(), &CapsConfig::default())
+            .expect("a policy");
     let manager = DekManager::new(
         provider,
         Arc::clone(&store) as Arc<dyn DekStore>,
-        Arc::new(ManualClock::new(Ts::try_from(1_000_000_000_000_000).expect("a time"))),
+        Arc::new(ManualClock::new(
+            Ts::try_from(1_000_000_000_000_000).expect("a time"),
+        )),
         policy,
         Arc::new(move |made| sink.lock().expect("not poisoned").push(made.dek_id)),
     )
@@ -121,8 +125,14 @@ fn with_a_provider_the_token_is_sealed_whatever_the_op_asks_and_the_rest_only_wh
     assert!(seal.seals(Purpose::Token, false));
     assert!(seal.seals(Purpose::Token, true));
     for purpose in Purpose::ALL.into_iter().filter(|p| *p != Purpose::Token) {
-        assert!(!seal.seals(purpose, false), "{purpose:?} without encrypt_payloads");
-        assert!(seal.seals(purpose, true), "{purpose:?} with encrypt_payloads");
+        assert!(
+            !seal.seals(purpose, false),
+            "{purpose:?} without encrypt_payloads"
+        );
+        assert!(
+            seal.seals(purpose, true),
+            "{purpose:?} with encrypt_payloads"
+        );
     }
 }
 
@@ -131,7 +141,11 @@ async fn a_sealed_payload_is_an_envelope_that_does_not_hold_the_plaintext_and_op
     let rig = rig();
     let stored = rig
         .seal
-        .seal(true, &place(Purpose::Request), Bytes::from_static(PLAINTEXT))
+        .seal(
+            true,
+            &place(Purpose::Request),
+            Bytes::from_static(PLAINTEXT),
+        )
         .await
         .expect("sealed");
     assert!(!stored.windows(PLAINTEXT.len()).any(|w| w == PLAINTEXT));
@@ -178,13 +192,26 @@ async fn a_ciphertext_moved_to_another_call_op_purpose_or_position_is_corrupt() 
     let rig = rig();
     let stored = rig
         .seal
-        .seal(true, &place(Purpose::Request), Bytes::from_static(PLAINTEXT))
+        .seal(
+            true,
+            &place(Purpose::Request),
+            Bytes::from_static(PLAINTEXT),
+        )
         .await
         .expect("sealed");
     let elsewhere = [
-        Place { call_id: "c_2", ..place(Purpose::Request) },
-        Place { op_id: "acme.orders.v1/Other", ..place(Purpose::Request) },
-        Place { seq: 1, ..place(Purpose::Request) },
+        Place {
+            call_id: "c_2",
+            ..place(Purpose::Request)
+        },
+        Place {
+            op_id: "acme.orders.v1/Other",
+            ..place(Purpose::Request)
+        },
+        Place {
+            seq: 1,
+            ..place(Purpose::Request)
+        },
         place(Purpose::Result),
     ];
     for moved in elsewhere {
@@ -201,7 +228,11 @@ async fn bytes_that_are_no_envelope_are_corrupt_when_the_call_is_encrypted() {
     let rig = rig();
     assert_eq!(
         rig.seal
-            .open(true, &place(Purpose::Request), Bytes::from_static(PLAINTEXT))
+            .open(
+                true,
+                &place(Purpose::Request),
+                Bytes::from_static(PLAINTEXT)
+            )
             .await,
         Err(SealFailure::Corrupt(EnvelopeError::UnsupportedVersion {
             found: PLAINTEXT[0]
@@ -217,7 +248,11 @@ async fn one_cluster_dek_serves_every_tenant_and_op_of_the_static_provider() {
         .seal(true, &place(Purpose::Request), Bytes::from_static(b"a"))
         .await
         .expect("sealed");
-    let other = Place { tenant: "globex", op_id: "other.v1/Op", ..place(Purpose::Request) };
+    let other = Place {
+        tenant: "globex",
+        op_id: "other.v1/Op",
+        ..place(Purpose::Request)
+    };
     let second = rig
         .seal
         .seal(true, &other, Bytes::from_static(b"b"))
@@ -235,7 +270,11 @@ async fn a_dek_the_backend_does_not_hold_is_a_key_that_is_gone_not_one_to_ask_ag
     let rig = rig();
     let stored = rig
         .seal
-        .seal(true, &place(Purpose::Request), Bytes::from_static(PLAINTEXT))
+        .seal(
+            true,
+            &place(Purpose::Request),
+            Bytes::from_static(PLAINTEXT),
+        )
         .await
         .expect("sealed");
     let elsewhere = {
@@ -246,7 +285,16 @@ async fn a_dek_the_backend_does_not_hold_is_a_key_that_is_gone_not_one_to_ask_ag
         .open(true, &place(Purpose::Request), stored)
         .await
         .expect_err("another node's key is not held");
-    assert!(matches!(failure, SealFailure::KeyUnavailable { transient: false, .. }), "{failure:?}");
+    assert!(
+        matches!(
+            failure,
+            SealFailure::KeyUnavailable {
+                transient: false,
+                ..
+            }
+        ),
+        "{failure:?}"
+    );
 }
 
 #[tokio::test]
@@ -254,7 +302,11 @@ async fn a_backend_that_does_not_answer_for_the_dek_is_a_key_to_ask_again() {
     let rig = rig();
     let stored = rig
         .seal
-        .seal(true, &place(Purpose::Request), Bytes::from_static(PLAINTEXT))
+        .seal(
+            true,
+            &place(Purpose::Request),
+            Bytes::from_static(PLAINTEXT),
+        )
         .await
         .expect("sealed");
     // A node that has not cached the DEK must read it.
@@ -273,5 +325,14 @@ async fn a_backend_that_does_not_answer_for_the_dek_is_a_key_to_ask_again() {
         .open(true, &place(Purpose::Request), stored)
         .await
         .expect_err("the Backend does not answer");
-    assert!(matches!(failure, SealFailure::KeyUnavailable { transient: true, .. }), "{failure:?}");
+    assert!(
+        matches!(
+            failure,
+            SealFailure::KeyUnavailable {
+                transient: true,
+                ..
+            }
+        ),
+        "{failure:?}"
+    );
 }

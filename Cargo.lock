@@ -2312,6 +2312,7 @@ dependencies = [
  "ostrel-auth",
  "ostrel-backend",
  "ostrel-config",
+ "ostrel-crypto",
  "ostrel-proto",
  "ostrel-registry",
  "prometheus-client",
