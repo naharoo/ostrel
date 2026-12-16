@@ -134,14 +134,21 @@ impl ResponderSessions<'_> {
     }
 
     async fn end_call(&self, claimed: &Invocation, undeliverable: Undeliverable) {
-        end_undeliverable(self.backend, claimed.attempt_ref.call_id, undeliverable).await;
+        end_undeliverable(
+            self.backend,
+            ResolveTarget::Attempt(claimed.attempt_ref.clone()),
+            undeliverable,
+        )
+        .await;
     }
 }
 
-/// Ends the call `INTERNAL` with the detail code `undeliverable` names, for a payload of it that cannot be opened.
+/// Ends what `target` names `INTERNAL` with the detail code `undeliverable` names, for a payload of the call that
+/// cannot be opened. A claimed attempt is ended as itself: ending its call instead leaves the call waiting for an
+/// attempt its Responder never heard of, until the attempt's lease expires.
 pub async fn end_undeliverable(
     backend: &dyn ostrel_backend::Backend,
-    call_id: ostrel_proto::identifiers::CallId,
+    target: ResolveTarget,
     undeliverable: Undeliverable,
 ) {
     let ended = Resolve {
@@ -153,11 +160,11 @@ pub async fn end_undeliverable(
                 ..Outcome::default()
             },
         },
-        target: ResolveTarget::Call(call_id),
+        target: target.clone(),
         next: Next::Final,
     };
     if let Err(error) = backend.resolve(ended).await {
-        tracing::warn!(%error, %call_id, "a call whose payloads cannot be opened could not be ended; its attempt ends with its lease");
+        tracing::warn!(%error, ?target, "a call whose payloads cannot be opened could not be ended; its attempt ends with its lease");
     }
 }
 

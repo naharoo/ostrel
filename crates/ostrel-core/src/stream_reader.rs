@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use ostrel_backend::types::StreamItem;
-use ostrel_backend::types::{StreamDirection, StreamRef};
+use ostrel_backend::types::{ResolveTarget, StreamDirection, StreamRef};
 use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 
@@ -92,7 +92,12 @@ impl ChannelReader {
     ) -> Result<Batch, ReadFailed> {
         let read = self.read(backend, sealer).await;
         if let Err(ReadFailed::Unopenable(failure)) = &read {
-            end_undeliverable(backend, self.call_id(), Undeliverable::of(failure)).await;
+            end_undeliverable(
+                backend,
+                ResolveTarget::Call(self.call_id()),
+                Undeliverable::of(failure),
+            )
+            .await;
         }
         read
     }

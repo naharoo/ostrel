@@ -30,7 +30,9 @@ use std::time::Duration;
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 use ostrel_backend::Backend;
-use ostrel_backend::types::{AttemptProgress, ClaimRequest, RegRenewal, Registration, expires_at};
+use ostrel_backend::types::{
+    AttemptProgress, ClaimRequest, RegRenewal, Registration, ResolveTarget, expires_at,
+};
 use ostrel_config::{CapsConfig, HousekeepingConfig, RespondersConfig};
 use ostrel_proto::identifiers::{AttemptRef, GroupName, NodeId, OpId, RegId, Ts};
 use ostrel_registry::latest_revisions::LatestRevisions;
@@ -947,7 +949,7 @@ impl<'a> ResponderSessions<'a> {
             invocation_stream::invocation_stream(self.backend, self.latest, &sealer, claimed).await;
         if let Err(StreamUnreadable::FirstItemUnopenable { call_id, failure }) = &stream {
             let undeliverable = Undeliverable::of(failure);
-            end_undeliverable(self.backend, *call_id, undeliverable).await;
+            end_undeliverable(self.backend, ResolveTarget::Call(*call_id), undeliverable).await;
         }
         stream
     }
