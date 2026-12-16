@@ -1,13 +1,16 @@
 #!/usr/bin/env sh
 # Acceptance of the example manifests on a real cluster: starts a `kind` cluster, applies deploy/examples/ with the
-# release image of this checkout, and from outside the cluster has a Responder serve an op and a caller call it
-# through three nodes, then restarts every node while a stream of calls runs and checks that none is lost.
+# release image of this checkout, and from outside the cluster has a Responder serve an op and callers call it
+# until every one of the three nodes has admitted a call, then restarts every node while a stream of calls runs and
+# checks that calls were answered while it ran and that none is lost.
 #
 # Needs: docker, kind, kubectl; the image `ostrel:<version>` from `just image`; the helper binaries of
 # `just kind-helpers`. Every wait is a bounded poll of a condition. The cluster, the containers and the temporary
-# directory are removed on every way out; nothing else on the machine is touched, and the current kube context is
-# neither read nor changed: the kubeconfig is a file of this run.
-# Environment: EXAMPLES_DIR names a copy of deploy/examples/ to apply instead; KIND_NODE_IMAGE the node image.
+# directory are removed on every way out, and so is the tag the script gave the local image; nothing else on the
+# machine is touched, and the current kube context is neither read nor changed: the kubeconfig is a file of this
+# run. A `kubectl` within one minor version of the node image is the supported client.
+# Environment: EXAMPLES_DIR names a copy of deploy/examples/ to apply instead; KIND_NODE_IMAGE the node image;
+# ROLLOUT_FLOOR the calls that must be answered while the nodes restart.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -19,6 +22,8 @@ local_image=${IMAGE:-ostrel:$version}
 release_image=$(sed -n 's/^ *image: \(ghcr.io\/[^ ]*\)$/\1/p' "$examples/40-node.yaml" | head -n 1)
 helpers=${HELPERS_DIR:-dist/kind}
 rollout_within=${ROLLOUT_WITHIN:-180}
+rollout_floor=${ROLLOUT_FLOOR:-100}
+spread_rounds=${SPREAD_ROUNDS:-10}
 cluster="ostrel-acceptance-$$"
 network=kind
 control_plane="$cluster-control-plane"
@@ -45,6 +50,7 @@ done
 workdir=$(mktemp -d)
 kubeconfig=$workdir/kubeconfig
 created=""
+tagged=""
 
 k() { kubectl --kubeconfig "$kubeconfig" "$@"; }
 
@@ -68,7 +74,8 @@ cleanup() {
     trap '' EXIT INT TERM HUP
     [ "$status" -eq 0 ] || diagnose
     docker rm -f "$responder" "$caller" >/dev/null 2>&1 || true
-    [ -z "$created" ] || kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
+    [ -z "$created" ] || kind delete cluster --name "$cluster" --kubeconfig "$kubeconfig" >/dev/null 2>&1 || true
+    [ -z "$tagged" ] || docker rmi "$release_image" >/dev/null 2>&1 || true
     rm -rf "$workdir"
     exit "$status"
 }
@@ -106,7 +113,13 @@ kind create cluster --name "$cluster" --kubeconfig "$kubeconfig" --image "$node_
     || fail "the cluster could not be created"
 k version 2>/dev/null | sed -n 's/^Server Version: /kind-acceptance: server /p'
 
-docker tag "$local_image" "$release_image"
+if docker image inspect "$release_image" >/dev/null 2>&1; then
+    [ "$(docker image inspect --format '{{.Id}}' "$release_image")" = "$(docker image inspect --format '{{.Id}}' "$local_image")" ] \
+        || fail "the tag $release_image is on this machine and is not the image $local_image: remove it, this script does not replace an image it did not tag"
+else
+    docker tag "$local_image" "$release_image"
+    tagged=yes
+fi
 kind load docker-image "$release_image" --name "$cluster" >/dev/null 2>&1 || fail "the image $release_image could not be loaded into the cluster"
 
 wait_rollout() {
@@ -173,13 +186,32 @@ responder_ready() {
 }
 poll 60 responder_ready || fail "the Responder was not ready within 60s"
 
-say "calling through the nodes with 12 clients"
-# shellcheck disable=SC2086
-helper ostrel-e2e-kind-caller call $caller_args "$client_id" --secret "$secret" >"$workdir/calls.txt" 2>"$workdir/calls.err" \
-    || { cat "$workdir/calls.err" >&2; fail "the call was not answered: $(tail -n 1 "$workdir/calls.err")"; }
-answered=$(grep -c ': invoice ' "$workdir/calls.txt" || true)
-[ "$answered" -eq 12 ] || fail "$answered of 12 calls were answered"
-say "12 of 12 calls answered"
+# The calls a node admitted, read from its own metrics through the API server's proxy.
+admitted_by() {
+    k get --raw "/api/v1/namespaces/ostrel/pods/$1:9090/proxy/metrics" 2>/dev/null \
+        | awk '/^ostrel_admission_duration_seconds_count[{ ]/ { sum += $NF } END { print sum + 0 }'
+}
+nodes_that_admitted() {
+    admitting=0
+    pods=$(k -n ostrel get pods -l app.kubernetes.io/name=ostrel -o name | sed 's#^pod/##')
+    for pod in $pods; do
+        [ "$(admitted_by "$pod")" -gt 0 ] && admitting=$((admitting + 1))
+    done
+    echo "$admitting of $(echo "$pods" | wc -w | tr -d ' ')"
+}
+
+say "calling through the nodes, 12 clients a round, until every node has admitted a call"
+round=0
+until [ "$(nodes_that_admitted)" = "3 of 3" ]; do
+    round=$((round + 1))
+    [ "$round" -le "$spread_rounds" ] || fail "after $spread_rounds rounds of 12 clients only $(nodes_that_admitted) nodes had admitted a call"
+    # shellcheck disable=SC2086
+    helper ostrel-e2e-kind-caller call $caller_args "$client_id" --secret "$secret" >"$workdir/calls.txt" 2>"$workdir/calls.err" \
+        || { cat "$workdir/calls.err" >&2; fail "the call was not answered: $(tail -n 1 "$workdir/calls.err")"; }
+    answered=$(grep -c ': invoice ' "$workdir/calls.txt" || true)
+    [ "$answered" -eq 12 ] || fail "$answered of 12 calls were answered"
+    say "round $round: 12 of 12 calls answered, nodes that admitted a call: $(nodes_that_admitted)"
+done
 
 say "streaming calls while every node is restarted"
 # shellcheck disable=SC2086
@@ -195,14 +227,17 @@ wait_rollout ostrel
 caller_alive
 k -n ostrel get pdb ostrel --no-headers 2>/dev/null | sed 's/^/kind-acceptance: pdb /'
 
+before=${before:-0}
+after=$(latest_progress)
+after=${after:-0}
+[ $((after - before)) -ge "$rollout_floor" ] \
+    || fail "only $((after - before)) calls were answered while the nodes restarted (from $before to $after answered), fewer than the $rollout_floor the run requires"
 calls_flow_past_the_rollout() {
     caller_alive
     now=$(latest_progress)
     [ -n "$now" ] && [ "$now" -gt "$after" ]
 }
-after=$(latest_progress)
-after=${after:-0}
-poll 60 calls_flow_past_the_rollout || fail "no call was answered after the rollout (answered ${after:-0})"
+poll 60 calls_flow_past_the_rollout || fail "no call was answered after the rollout (answered $after)"
 
 docker kill --signal TERM "$caller" >/dev/null
 caller_stopped() { [ "$(docker inspect --format '{{.State.Running}}' "$caller")" = "false" ]; }
@@ -210,7 +245,7 @@ poll 30 caller_stopped || fail "the call stream did not stop within 30s of SIGTE
 stopped=$(docker inspect --format '{{.State.ExitCode}}' "$caller")
 [ "$stopped" = "0" ] || fail "the call stream lost a call: $(docker logs "$caller" 2>&1 | tail -n 1)"
 summary=$(docker logs "$caller" 2>&1 | sed -n 's/^answered \([0-9]* in total, [0-9]* repeated\)$/\1/p' | tail -n 1)
-say "unary calls across the restart of all nodes, none lost: $summary (${before:-0} answered before it began)"
+say "unary calls across the restart of all nodes, none lost: $summary ($((after - before)) answered while the nodes restarted, $before before it began)"
 
 # shellcheck disable=SC2086
 helper ostrel-e2e-kind-caller nodes $caller_args "$admin_id" --secret "$secret" --nodes 3 \

@@ -84,7 +84,7 @@ jobs:
       - run: just image
 
   # Clause 6 of M6: deploy/examples/ on a kind cluster with the image built from this commit, a call through three
-  # nodes from outside, and every node restarted under a stream of calls. kubectl is the runner's own.
+  # nodes from outside, and every node restarted under a stream of calls. kind and kubectl are pinned with their checksums.
   kind-acceptance:
     runs-on: ubuntu-latest
     steps:
@@ -101,6 +101,11 @@ jobs:
           curl -fsSLo "$RUNNER_TEMP/kind" https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
           echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/kind" | sha256sum --check
           sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+      - name: Install kubectl
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kubectl" https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubectl
+          echo "8b8f088da2dab964f853b38464033b1be15ede2839eca751482357c45abdd05a  $RUNNER_TEMP/kubectl" | sha256sum --check
+          sudo install -m 0755 "$RUNNER_TEMP/kubectl" /usr/local/bin/kubectl
       - run: just dist
       - run: just image
       - run: just kind-helpers
