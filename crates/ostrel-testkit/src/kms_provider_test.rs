@@ -404,7 +404,10 @@ async fn a_wrapped_dek_without_a_blob_does_not_unwrap() {
 async fn the_provider_is_the_aws_kms_one_an_envelope_names() {
     let kms = FakeKms::start().await;
 
-    assert_eq!(node(&kms, NODE_A, &[]).provider.id(), ProviderId::AwsKms.as_u8());
+    assert_eq!(
+        node(&kms, NODE_A, &[]).provider.id(),
+        ProviderId::AwsKms.as_u8()
+    );
 }
 
 #[test]

@@ -87,8 +87,11 @@ impl Cluster {
             tenant_keys: BTreeMap::from([("acme".to_owned(), "key-acme".to_owned())]),
         };
         let keyed = settings.clone();
-        let provider: Arc<dyn KeyProvider> =
-            Arc::new(AwsKmsKeyProvider::new(&client, settings, Arc::new(|_request| {})));
+        let provider: Arc<dyn KeyProvider> = Arc::new(AwsKmsKeyProvider::new(
+            &client,
+            settings,
+            Arc::new(|_request| {}),
+        ));
         let config = PayloadEncryptionConfig {
             dek_rotation: DekRotationConfig {
                 max_age: ConfigDuration::from_secs(MAX_AGE.as_secs()),
@@ -109,7 +112,9 @@ impl Cluster {
             sink,
         )
         .expect("a known provider")
-        .with_revalidation(Arc::new(move |scope: &DekScope| keyed.is_tenant_keyed(scope)))
+        .with_revalidation(Arc::new(move |scope: &DekScope| {
+            keyed.is_tenant_keyed(scope)
+        }))
     }
 }
 
@@ -125,7 +130,8 @@ const SCOPES: [(&str, &str); 4] = [
 ];
 
 #[tokio::test]
-async fn a_node_asks_kms_for_one_data_key_per_tenant_and_op_per_rotation_however_many_calls_it_seals() {
+async fn a_node_asks_kms_for_one_data_key_per_tenant_and_op_per_rotation_however_many_calls_it_seals()
+ {
     let cluster = Cluster::new().await;
     let node = cluster.node(NODE_A);
 
@@ -138,7 +144,10 @@ async fn a_node_asks_kms_for_one_data_key_per_tenant_and_op_per_rotation_however
     for (tenant, op) in SCOPES {
         node.sealing_key(&scope(tenant, op)).await.expect("a DEK");
     }
-    assert_eq!(cluster.kms.requests(NODE_A, KmsOperation::GenerateDataKey), 4);
+    assert_eq!(
+        cluster.kms.requests(NODE_A, KmsOperation::GenerateDataKey),
+        4
+    );
 
     cluster.advance(MILLI);
     for _ in 0..50 {
@@ -147,7 +156,10 @@ async fn a_node_asks_kms_for_one_data_key_per_tenant_and_op_per_rotation_however
         }
     }
 
-    assert_eq!(cluster.kms.requests(NODE_A, KmsOperation::GenerateDataKey), 8);
+    assert_eq!(
+        cluster.kms.requests(NODE_A, KmsOperation::GenerateDataKey),
+        8
+    );
 }
 
 #[tokio::test]
@@ -157,36 +169,61 @@ async fn a_node_asks_kms_once_for_each_dek_another_node_made_that_it_opens() {
     let reader = cluster.node(NODE_B);
     let mut sealed = Vec::new();
     for (tenant, op) in SCOPES {
-        sealed.push(maker.sealing_key(&scope(tenant, op)).await.expect("a DEK").dek_id);
+        sealed.push(
+            maker
+                .sealing_key(&scope(tenant, op))
+                .await
+                .expect("a DEK")
+                .dek_id,
+        );
     }
 
     for _ in 0..3 {
         for dek_id in &sealed {
-            reader.opening_key(dek_id).await.expect("the keys are enabled");
+            reader
+                .opening_key(dek_id)
+                .await
+                .expect("the keys are enabled");
         }
     }
 
     assert_eq!(cluster.kms.requests(NODE_B, KmsOperation::Decrypt), 4);
-    assert_eq!(cluster.kms.requests(NODE_B, KmsOperation::GenerateDataKey), 0);
+    assert_eq!(
+        cluster.kms.requests(NODE_B, KmsOperation::GenerateDataKey),
+        0
+    );
     assert_eq!(cluster.kms.requests(NODE_A, KmsOperation::Decrypt), 0);
 }
 
 #[tokio::test]
-async fn a_tenant_whose_key_is_disabled_is_cut_off_within_the_cache_ttl_on_both_sides_and_others_are_not() {
+async fn a_tenant_whose_key_is_disabled_is_cut_off_within_the_cache_ttl_on_both_sides_and_others_are_not()
+ {
     let cluster = Cluster::new().await;
     let maker = cluster.node(NODE_A);
     let reader = cluster.node(NODE_B);
-    let acme = maker.sealing_key(&scope("acme", "charge")).await.expect("a DEK");
-    let globex = maker.sealing_key(&scope("globex", "charge")).await.expect("a DEK");
+    let acme = maker
+        .sealing_key(&scope("acme", "charge"))
+        .await
+        .expect("a DEK");
+    let globex = maker
+        .sealing_key(&scope("globex", "charge"))
+        .await
+        .expect("a DEK");
     reader.opening_key(&acme.dek_id).await.expect("enabled");
     reader.opening_key(&globex.dek_id).await.expect("enabled");
     cluster.kms.disable_key("key-acme");
 
     cluster.advance(CACHE_TTL.saturating_sub(MILLI));
-    let sealing_before = maker.sealing_key(&scope("acme", "charge")).await.map(|_| ());
+    let sealing_before = maker
+        .sealing_key(&scope("acme", "charge"))
+        .await
+        .map(|_| ());
     let opening_before = reader.opening_key(&acme.dek_id).await.map(|_| ());
     cluster.advance(MILLI);
-    let sealing_at = maker.sealing_key(&scope("acme", "charge")).await.map(|_| ());
+    let sealing_at = maker
+        .sealing_key(&scope("acme", "charge"))
+        .await
+        .map(|_| ());
     let opening_at = reader.opening_key(&acme.dek_id).await.map(|_| ());
 
     assert!(sealing_before.is_ok());
@@ -200,8 +237,14 @@ async fn a_tenant_whose_key_is_disabled_is_cut_off_within_the_cache_ttl_on_both_
             "{failure:?}"
         );
     }
-    maker.sealing_key(&scope("globex", "charge")).await.expect("not shredded");
-    reader.opening_key(&globex.dek_id).await.expect("not shredded");
+    maker
+        .sealing_key(&scope("globex", "charge"))
+        .await
+        .expect("not shredded");
+    reader
+        .opening_key(&globex.dek_id)
+        .await
+        .expect("not shredded");
 }
 
 #[tokio::test]
@@ -211,7 +254,9 @@ async fn the_decrypts_of_a_keyed_scope_are_one_per_cache_ttl_however_many_calls_
 
     for period in 0..3u32 {
         for _ in 0..20 {
-            node.sealing_key(&scope("acme", "charge")).await.expect("a DEK");
+            node.sealing_key(&scope("acme", "charge"))
+                .await
+                .expect("a DEK");
         }
         assert_eq!(
             cluster.kms.requests(NODE_A, KmsOperation::Decrypt),

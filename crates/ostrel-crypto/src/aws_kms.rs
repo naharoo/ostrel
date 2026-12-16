@@ -84,9 +84,7 @@ impl AwsKmsSettings {
     }
 
     fn key_for(&self, scope: &DekScope) -> &str {
-        self.tenant_keys
-            .get(scope.tenant())
-            .unwrap_or(&self.key_id)
+        self.tenant_keys.get(scope.tenant()).unwrap_or(&self.key_id)
     }
 
     fn context_of(&self, scope: &DekScope) -> HashMap<String, String> {
@@ -207,7 +205,11 @@ fn plain_of(bytes: &[u8]) -> Result<DekPlain, ProviderError> {
     <[u8; DekPlain::LEN]>::try_from(bytes)
         .map(DekPlain::from_bytes)
         .map_err(|_wrong| ProviderError::Refused {
-            reason: format!("KMS returned a key of {} bytes, not {}", bytes.len(), DekPlain::LEN),
+            reason: format!(
+                "KMS returned a key of {} bytes, not {}",
+                bytes.len(),
+                DekPlain::LEN
+            ),
         })
 }
 

@@ -295,13 +295,17 @@ async fn starting(
     let backend: &'static dyn Backend = Box::leak(Box::new(measured));
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     taken.audit(Arc::clone(&audit));
-    let seal = Arc::new(payload_seal(
-        &config,
-        secrets,
-        backend,
-        clock,
-        Arc::clone(&audit),
-    )?);
+    let seal = Arc::new(
+        payload_seal(
+            &config,
+            secrets,
+            backend,
+            clock,
+            Arc::clone(&audit),
+            &metrics,
+        )
+        .await?,
+    );
     late_seal.set(Arc::clone(&seal));
     let write_tasks = WriteTasks::default();
     let published: &'static (dyn Fn() -> NodeCounts + Send + Sync) = Box::leak(Box::new({

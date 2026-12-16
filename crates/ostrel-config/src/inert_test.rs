@@ -332,7 +332,7 @@ fn is_read_anywhere(sources: &[String], field: &str) -> bool {
 /// Keys that code reads through a name or a receiver the search by `parent.field` does not see: destructured,
 /// handed on whole to the crate that reads them, or held under another variable. Each is checked to be read under
 /// its field name by some receiver, so an entry cannot stand for a key nothing reads at all.
-const READ_UNDER_OTHER_NAMES: [&str; 41] = [
+const READ_UNDER_OTHER_NAMES: [&str; 43] = [
     "backend.redis.key_prefix",
     "defaults.op_policy.dispatch",
     "defaults.op_policy.delivery",
@@ -374,6 +374,8 @@ const READ_UNDER_OTHER_NAMES: [&str; 41] = [
     "auth.cel.max_expression_length",
     "auth.cel.max_cost",
     "auth.cel.eval_timeout",
+    "crypto.payload_encryption.dek_rotation",
+    "crypto.payload_encryption.dek_cache",
 ];
 
 /// The keys of the schema, down to the third level, that no code reads as `parent.field` and no listed

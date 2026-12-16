@@ -1283,7 +1283,11 @@ fn every_request_to_kms_is_counted_under_its_operation_and_its_outcome() {
     let count = |operation: &str, outcome: &str| {
         read.value(
             "ostrel_kms_requests_total",
-            &[("operation", operation), ("outcome", outcome), ("node", &node)],
+            &[
+                ("operation", operation),
+                ("outcome", outcome),
+                ("node", &node),
+            ],
         )
     };
     assert_eq!(count("generate_data_key", "ok"), Some(1.0));

@@ -927,7 +927,8 @@ fn unkeyed_scope() -> DekScope {
 }
 
 #[tokio::test]
-async fn a_dek_of_a_keyed_scope_is_checked_with_the_provider_exactly_when_the_cache_ttl_has_passed() {
+async fn a_dek_of_a_keyed_scope_is_checked_with_the_provider_exactly_when_the_cache_ttl_has_passed()
+{
     let h = standard();
     let node = keyed_node(&h);
     let first = sealing_id(&node, &keyed_scope()).await;
@@ -992,7 +993,8 @@ async fn a_dek_the_provider_refuses_at_the_check_is_retired_and_nothing_is_seale
 }
 
 #[tokio::test]
-async fn a_dek_the_provider_could_not_be_reached_for_at_the_check_is_kept_and_checked_again_on_the_next_use() {
+async fn a_dek_the_provider_could_not_be_reached_for_at_the_check_is_kept_and_checked_again_on_the_next_use()
+ {
     let h = standard();
     let node = keyed_node(&h);
     let first = sealing_id(&node, &keyed_scope()).await;

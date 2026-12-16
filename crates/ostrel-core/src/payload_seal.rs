@@ -142,6 +142,14 @@ impl PayloadSeal {
         self.active.is_some()
     }
 
+    /// The scope a DEK serves, or `None` without a provider.
+    pub const fn granularity(&self) -> Option<Granularity> {
+        match &self.active {
+            Some(active) => Some(active.granularity),
+            None => None,
+        }
+    }
+
     /// Whether a payload of `purpose` is enveloped for an op whose effective `encrypt_payloads` is
     /// `encrypt_payloads`: with a provider the forwarded token always, the rest when the op asks.
     pub const fn seals(&self, purpose: Purpose, encrypt_payloads: bool) -> bool {

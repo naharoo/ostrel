@@ -159,6 +159,12 @@ struct KindLabels {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct KmsLabels {
+    operation: &'static str,
+    outcome: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct MethodLabels {
     method: &'static str,
 }
@@ -318,6 +324,7 @@ pub struct Metrics {
     reaper_claims: Family<KindLabels, Counter>,
     reaper_passes: Family<KindLabels, Counter>,
     sweeper_passes: Family<KindLabels, Counter>,
+    kms_requests: Family<KmsLabels, Counter>,
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
@@ -359,6 +366,11 @@ impl Metrics {
         let reaper_claims = Family::default();
         let reaper_passes = Family::default();
         let sweeper_passes = Family::default();
+        let kms_requests = counters(
+            &mut registry,
+            "ostrel_kms_requests",
+            "Requests this node sent to the key service, each attempt once",
+        );
         let registry_invalid_ops = registry_gauges(&mut registry, build);
         let (connections, sessions) = open_gauges(&mut registry);
         let auth_failures = auth_failures_counter(&mut registry);
@@ -420,6 +432,7 @@ impl Metrics {
             reaper_claims,
             reaper_passes,
             sweeper_passes,
+            kms_requests,
             backend_requests,
             backend_errors,
             registry_invalid_ops,
@@ -573,6 +586,13 @@ impl Metrics {
             .get_or_create(&KindLabels {
                 kind: sweep_kind_label(kind),
             })
+            .inc();
+    }
+
+    /// One request to the key service ended as `outcome`, which a retry of the same need counts again.
+    pub fn kms_requested(&self, operation: &'static str, outcome: &'static str) {
+        self.kms_requests
+            .get_or_create(&KmsLabels { operation, outcome })
             .inc();
     }
 

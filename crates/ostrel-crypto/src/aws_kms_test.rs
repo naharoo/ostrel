@@ -20,7 +20,11 @@ fn a_tenant_with_a_key_uses_it_and_every_other_scope_the_default() {
         "key-acme"
     );
     assert_eq!(
-        settings.key_for(&DekScope::of(ostrel_config::DekScope::Tenant, "globex", "op")),
+        settings.key_for(&DekScope::of(
+            ostrel_config::DekScope::Tenant,
+            "globex",
+            "op"
+        )),
         "alias/ostrel"
     );
     assert_eq!(settings.key_for(&DekScope::cluster()), "alias/ostrel");
@@ -48,10 +52,24 @@ fn the_context_names_the_cluster_and_the_tenant_and_op_of_the_scope() {
 
 #[test]
 fn only_throttling_and_the_codes_that_say_to_try_again_are_not_refusals() {
-    assert_eq!(outcome_of_code("ThrottlingException", Some(400)), KmsOutcome::Throttled);
-    assert_eq!(outcome_of_code("RequestLimitExceeded", Some(400)), KmsOutcome::Throttled);
-    for code in ["KMSInternalException", "DependencyTimeoutException", "KeyUnavailableException"] {
-        assert_eq!(outcome_of_code(code, Some(400)), KmsOutcome::Unavailable, "{code}");
+    assert_eq!(
+        outcome_of_code("ThrottlingException", Some(400)),
+        KmsOutcome::Throttled
+    );
+    assert_eq!(
+        outcome_of_code("RequestLimitExceeded", Some(400)),
+        KmsOutcome::Throttled
+    );
+    for code in [
+        "KMSInternalException",
+        "DependencyTimeoutException",
+        "KeyUnavailableException",
+    ] {
+        assert_eq!(
+            outcome_of_code(code, Some(400)),
+            KmsOutcome::Unavailable,
+            "{code}"
+        );
     }
     for code in [
         "DisabledException",
@@ -62,14 +80,24 @@ fn only_throttling_and_the_codes_that_say_to_try_again_are_not_refusals() {
         "IncorrectKeyException",
         "SomethingNew",
     ] {
-        assert_eq!(outcome_of_code(code, Some(400)), KmsOutcome::Refused, "{code}");
+        assert_eq!(
+            outcome_of_code(code, Some(400)),
+            KmsOutcome::Refused,
+            "{code}"
+        );
     }
 }
 
 #[test]
 fn an_unknown_code_with_a_server_status_is_worth_asking_again_and_one_without_a_status_is_not() {
-    assert_eq!(outcome_of_code("SomethingNew", Some(500)), KmsOutcome::Unavailable);
-    assert_eq!(outcome_of_code("SomethingNew", Some(499)), KmsOutcome::Refused);
+    assert_eq!(
+        outcome_of_code("SomethingNew", Some(500)),
+        KmsOutcome::Unavailable
+    );
+    assert_eq!(
+        outcome_of_code("SomethingNew", Some(499)),
+        KmsOutcome::Refused
+    );
     assert_eq!(outcome_of_code("SomethingNew", None), KmsOutcome::Refused);
 }
 
@@ -89,7 +117,15 @@ fn only_a_scope_of_a_tenant_with_a_key_of_its_own_is_tenant_keyed() {
     let settings = settings(&[("acme", "key-acme")]);
 
     assert!(settings.is_tenant_keyed(&DekScope::of(ostrel_config::DekScope::Tenant, "acme", "op")));
-    assert!(settings.is_tenant_keyed(&DekScope::of(ostrel_config::DekScope::TenantOp, "acme", "op")));
-    assert!(!settings.is_tenant_keyed(&DekScope::of(ostrel_config::DekScope::Tenant, "globex", "op")));
+    assert!(settings.is_tenant_keyed(&DekScope::of(
+        ostrel_config::DekScope::TenantOp,
+        "acme",
+        "op"
+    )));
+    assert!(!settings.is_tenant_keyed(&DekScope::of(
+        ostrel_config::DekScope::Tenant,
+        "globex",
+        "op"
+    )));
     assert!(!settings.is_tenant_keyed(&DekScope::cluster()));
 }
