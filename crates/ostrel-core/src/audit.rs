@@ -37,6 +37,7 @@ pub enum AuditAction {
     RegistrationForceRemoved,
     ContractDeleted,
     DekCreated,
+    PayloadViewed,
 }
 
 impl AuditAction {
@@ -52,6 +53,7 @@ impl AuditAction {
             Self::RegistrationForceRemoved => "registration.force_removed",
             Self::ContractDeleted => "contract.deleted",
             Self::DekCreated => "crypto.dek_created",
+            Self::PayloadViewed => "payload.viewed",
         }
     }
 }

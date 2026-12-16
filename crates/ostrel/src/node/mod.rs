@@ -446,9 +446,12 @@ async fn starting(
                 tasks: write_tasks.clone(),
                 failures: metrics.auth_failures(),
             },
-            Arc::clone(&canonical_config),
-            config.listeners.clone().into(),
-            client.as_ref().map(|client| Arc::clone(&client.auth)),
+            control_port::Shown {
+                canonical_config: Arc::clone(&canonical_config),
+                listeners: config.listeners.clone().into(),
+                client_auth: client.as_ref().map(|client| Arc::clone(&client.auth)),
+                seal: Arc::clone(&seal),
+            },
         );
         let admin_api = admin_api.merge(login_route(control_port::login_discovery(&config.auth)));
         let admin_api = match (&client, config.auth.client.as_ref()) {

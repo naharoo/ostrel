@@ -538,18 +538,17 @@ async fn no_answer_of_an_inspection_holds_the_user_token_the_call_forwards() {
     answers.push(rig.inspect(PayloadPart::Request).await);
     answers.push(rig.inspect(PayloadPart::Result).await);
 
-    let mut seen = String::new();
+    let mut pieces = Vec::new();
     for answer in &answers {
         match answer {
             Ok(shown) => {
-                seen.push_str(&format!("{shown:?}"));
-                seen.push_str(&String::from_utf8_lossy(&shown.json));
+                pieces.push(format!("{shown:?}"));
+                pieces.push(String::from_utf8_lossy(&shown.json).into_owned());
             }
-            Err(refused) => {
-                seen.push_str(&format!("{refused:?}{refused}"));
-            }
+            Err(refused) => pieces.push(format!("{refused:?}{refused}")),
         }
     }
+    let seen = pieces.concat();
 
     assert!(answers.iter().any(Result::is_ok), "the scenario shows one");
     assert!(answers.iter().any(Result::is_err), "and refuses one");

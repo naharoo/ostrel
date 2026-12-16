@@ -188,6 +188,41 @@ pub(super) fn record_bulk_cancel_refused(log: &AuditLog, actor: &Actor, details:
     );
 }
 
+/// Records a payload an admin was shown. The record names the part and never the payload.
+pub(super) fn record_payload_viewed(log: &AuditLog, actor: &Actor, target: &str, part: &str) {
+    record_named(
+        log,
+        AuditAction::PayloadViewed,
+        AuditOutcome::Accepted,
+        actor,
+        target,
+        vec![("part", part.to_owned())],
+    );
+}
+
+/// Records a view of a payload that was refused or could not be made, with the part when the request named one.
+pub(super) fn record_payload_view_refused(
+    log: &AuditLog,
+    actor: &Actor,
+    target: &str,
+    part: Option<&str>,
+    detail: &str,
+) {
+    let mut details = Vec::new();
+    if let Some(part) = part {
+        details.push(("part", part.to_owned()));
+    }
+    details.push(("detail", detail.to_owned()));
+    record_named(
+        log,
+        AuditAction::PayloadViewed,
+        AuditOutcome::Denied,
+        actor,
+        target,
+        details,
+    );
+}
+
 /// Records a registration an operator removed.
 pub(super) fn record_registration_removed(
     log: &AuditLog,

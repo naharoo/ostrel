@@ -25,10 +25,12 @@ use ostrel_core::contract_listing::{
     ContractView, RevisionMeta, RevisionNumber, find_contract, find_revision, list_contracts,
     list_revisions,
 };
+use ostrel_core::inspection::{Clearance, Inspected, Inspection, InspectionRefused, PayloadPart};
 use ostrel_core::key_paging::page_by_key;
 use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
 use ostrel_core::operator_cancel::OperatorCancels;
+use ostrel_core::payload_seal::PayloadSeal;
 use ostrel_core::registration_removal::RegistrationRemovals;
 use ostrel_core::trace_context::read_trace;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
@@ -146,6 +148,26 @@ fn call_read(
                 .call(&call_id)
                 .await
                 .map_err(|error| read_failure(&error, "the call"))
+        })
+    }
+}
+
+/// The payload read of this node: an admin's inspection of one payload of a call, over its Backend, its latest
+/// revisions and its seal. A refusal is an answer; only a failure of the read itself is not.
+fn payload_read(
+    backend: &'static dyn Backend,
+    latest: &'static LatestRevisions,
+    seal: Arc<PayloadSeal>,
+) -> impl Fn((CallId, PayloadPart, Clearance)) -> ReadFuture<Result<Inspected, InspectionRefused>>
++ Send
++ Sync
++ 'static {
+    move |(call_id, part, clearance)| {
+        let seal = Arc::clone(&seal);
+        Box::pin(async move {
+            Ok(Inspection::new(backend, latest, &seal)
+                .inspect(call_id, part, clearance)
+                .await)
         })
     }
 }
@@ -518,16 +540,28 @@ pub fn login_discovery(auth: &AuthConfig) -> Option<LoginDiscovery> {
     })
 }
 
+/// What the Admin API's reads show of the node besides its Backend and its revisions.
+pub struct Shown {
+    pub canonical_config: Arc<CanonicalConfig>,
+    pub listeners: Arc<[ListenerConfig]>,
+    pub client_auth: Option<Arc<ClientAuth>>,
+    pub seal: Arc<PayloadSeal>,
+}
+
 /// The Admin API's routes, bound to the node's contract pipeline.
 pub fn admin_api(
     parts: ContractParts,
     auth: Arc<ControlAuth>,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     recording: Recording,
-    canonical_config: Arc<CanonicalConfig>,
-    listeners: Arc<[ListenerConfig]>,
-    client_auth: Option<Arc<ClientAuth>>,
+    shown: Shown,
 ) -> Router {
+    let Shown {
+        canonical_config,
+        listeners,
+        client_auth,
+        seal,
+    } = shown;
     let Recording {
         audit,
         tasks,
@@ -538,6 +572,7 @@ pub fn admin_api(
         audit: Read::new(audit_read(Arc::clone(&audit))),
         calls: Read::new(calls_read(parts.backend)),
         call: Read::new(call_read(parts.backend)),
+        payload: Read::new(payload_read(parts.backend, parts.latest, seal)),
         config: Read::new(config_read(canonical_config)),
         ops: Read::new(ops_read(parts.backend, parts.latest)),
         op: Read::new(op_read(parts.backend, parts.latest)),

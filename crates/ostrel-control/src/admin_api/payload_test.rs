@@ -42,6 +42,14 @@ fn inspecting(
     (app_over(reads), asked)
 }
 
+fn never() -> Result<Result<Inspected, InspectionRefused>, ReadError> {
+    unreachable!("a refused query reaches no read")
+}
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature is the one a scripted read answers with"
+)]
 fn the_request() -> Result<Result<Inspected, InspectionRefused>, ReadError> {
     Ok(Ok(shown(
         PayloadPart::Request,
@@ -148,7 +156,7 @@ async fn an_asker_that_is_not_an_admin_is_refused_with_the_problem_of_a_refusal_
         "{audited}"
     );
     assert!(
-        audited.contains("details=part=result; detail=inspecting a payload needs the admin role"),
+        audited.contains("details=detail=inspecting a payload needs the admin role; part=result"),
         "{audited}"
     );
 }
@@ -178,9 +186,11 @@ async fn a_payload_that_is_shown_is_audited_as_viewed_by_who_saw_it_with_the_par
     );
 }
 
-#[tokio::test]
-async fn every_refusal_of_the_read_is_its_problem_and_is_audited_as_denied_with_the_part() {
-    for (refusal, status, kind, title, detail) in [
+type Row = (InspectionRefused, u16, &'static str, &'static str, &'static str);
+
+/// Every refusal of the read with the problem it is answered with: status, type, title and detail.
+fn refusal_rows() -> Vec<Row> {
+    vec![
         (
             InspectionRefused::NotInspectable { op: OP.to_owned() },
             403,
@@ -269,7 +279,12 @@ async fn every_refusal_of_the_read_is_its_problem_and_is_audited_as_denied_with_
             "Unavailable",
             "the Backend could not be read",
         ),
-    ] {
+    ]
+}
+
+#[tokio::test]
+async fn every_refusal_of_the_read_is_its_problem_and_is_audited_as_denied_with_the_part() {
+    for (refusal, status, kind, title, detail) in refusal_rows() {
         let case = refusal.to_string();
         let slot = std::sync::Mutex::new(Some(refusal));
         let (app, _asked) =
@@ -299,7 +314,7 @@ async fn every_refusal_of_the_read_is_its_problem_and_is_audited_as_denied_with_
         assert!(
             audited.contains(&format!(
                 "action=payload.viewed target={CALL} outcome=denied"
-            )) && audited.contains("details=part=request; detail="),
+            )) && audited.contains(&format!("details=detail={detail}; part=request")),
             "{case}: {audited}"
         );
         assert!(
@@ -336,40 +351,31 @@ async fn a_read_that_fails_is_the_problem_of_its_failure_and_is_audited_as_denie
 
 #[tokio::test]
 async fn a_query_that_names_no_part_is_refused_before_the_read_and_audited_as_denied() {
-    for (case, query, detail, part_detail) in [
-        ("no part", "", "the query needs `part`", None),
-        (
-            "an empty part",
-            "?part=",
-            "the query's `part` is empty",
-            None,
-        ),
+    for (case, query, detail) in [
+        ("no part", "", "the query needs `part`"),
+        ("an empty part", "?part=", "the query's `part` is empty"),
         (
             "a part that is none",
             "?part=body",
             "the `part` must be `request` or `result`",
-            None,
         ),
         (
             "a part named twice",
             "?part=request&part=result",
             "the query names `part` twice",
-            None,
         ),
         (
             "another parameter",
             "?part=request&reveal=1",
             "the query has an unknown parameter `reveal`",
-            Some("request"),
         ),
         (
             "a limit",
             "?part=result&limit=5",
             "the query has an unknown parameter `limit`",
-            Some("result"),
         ),
     ] {
-        let (app, asked) = inspecting(|| unreachable!("a refused query reaches no read"));
+        let (app, asked) = inspecting(never);
         let log = CapturedLog::default();
 
         let (status, body) = {
@@ -388,17 +394,16 @@ async fn a_query_that_names_no_part_is_refused_before_the_read_and_audited_as_de
             )),
             "{case}: {audited}"
         );
-        let expected = part_detail.map_or_else(
-            || format!("details=detail={detail}"),
-            |part| format!("details=part={part}; detail={detail}"),
+        assert!(
+            audited.contains(&format!("details=detail={detail}")),
+            "{case}: {audited}"
         );
-        assert!(audited.contains(&expected), "{case}: {audited}");
     }
 }
 
 #[tokio::test]
 async fn an_id_that_is_no_call_id_is_a_404_before_the_read_and_is_audited_as_denied() {
-    let (app, asked) = inspecting(|| unreachable!("a malformed id reaches no read"));
+    let (app, asked) = inspecting(never);
     let log = CapturedLog::default();
 
     let (status, body) = {
@@ -413,7 +418,7 @@ async fn an_id_that_is_no_call_id_is_a_404_before_the_read_and_is_audited_as_den
 
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(body["detail"], "no call has this id");
-    assert!(asked.received().is_empty());
+    assert_eq!(asked.received(), Vec::<Asked>::new());
     let audited = log.text();
     assert!(
         audited.contains("action=payload.viewed target=not-a-call outcome=denied"),

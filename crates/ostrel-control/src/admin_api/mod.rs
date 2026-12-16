@@ -19,6 +19,7 @@ mod login;
 mod nodes;
 mod ops;
 mod path;
+mod payload;
 mod query;
 mod reads;
 mod registration_removal;
@@ -67,6 +68,7 @@ const AUDIT_PATH: &str = "/api/v1/audit";
 const CALLS_PATH: &str = "/api/v1/calls";
 const CALLS_CANCEL_PATH: &str = "/api/v1/calls:cancel";
 const CALL_PATH: &str = "/api/v1/calls/{id}";
+const CALL_PAYLOAD_PATH: &str = "/api/v1/calls/{id}/payload";
 const CONFIG_PATH: &str = "/api/v1/config";
 const NODES_PATH: &str = "/api/v1/nodes";
 const LISTENERS_PATH: &str = "/api/v1/listeners";
@@ -231,6 +233,16 @@ pub fn router(state: AdminApiState) -> Router {
                 ControlRole::Viewer,
                 |state, _caller, request| async move {
                     call_detail::call_detail(&state, request).await
+                },
+            ),
+        )
+        .route(
+            CALL_PAYLOAD_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, caller, request| async move {
+                    payload::payload(&state, &caller, request).await
                 },
             ),
         )

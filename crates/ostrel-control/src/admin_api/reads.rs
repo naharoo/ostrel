@@ -11,6 +11,7 @@ use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
 use ostrel_core::contract_diff::RevisionDiff;
 use ostrel_core::contract_listing::{ContractView, RevisionMeta, RevisionNumber};
+use ostrel_core::inspection::{Clearance, Inspected, InspectionRefused, PayloadPart};
 use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
 pub use ostrel_core::op_listing::OpView;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
@@ -71,6 +72,8 @@ pub struct AdminReads {
     pub calls: Read<(CallFilter, Page), Paged<CallSummary>>,
     /// The record of one call, if the Backend holds it.
     pub call: Read<CallId, Option<CallRecord>>,
+    /// One payload of a call as JSON, or why it is not shown, for an asker with the given clearance.
+    pub payload: Read<(CallId, PayloadPart, Clearance), Result<Inspected, InspectionRefused>>,
     /// The canonical rendering of the config this node runs on.
     pub config: Read<(), CanonicalConfig>,
     /// The ops of the latest revisions, by op id.
