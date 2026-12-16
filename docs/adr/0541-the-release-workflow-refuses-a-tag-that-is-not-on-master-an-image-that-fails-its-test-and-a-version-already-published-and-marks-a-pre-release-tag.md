@@ -1,6 +1,6 @@
 # 0541. The release workflow refuses a tag that is not on master, an image that fails its test and a version already published, and marks a pre-release tag
 
-- Status: Accepted. Amends [0534](0534-a-tag-v-version-publishes-the-image-and-the-two-binaries-nothing-publishes-latest.md)
+- Status: Accepted. Amends [0534](0534-a-tag-v-version-publishes-the-image-and-the-two-binaries-nothing-publishes-latest.md). Amended by [0560](0560-the-tag-check-of-a-release-refuses-only-a-tag-the-registry-says-exists-and-a-package-that-does-not-exist-yet-is-free.md)
 - Date: 2026-12-16
 
 ## Context
