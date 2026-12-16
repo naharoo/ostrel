@@ -632,7 +632,7 @@ fn a_file_that_sets_no_inert_section_warns_of_none() {
 fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_the_order_of_the_list()
  {
     let yaml = format!(
-        "{OPEN_LISTENERS}quotas:\n{}crypto:\n  payload_encryption:\n    dek_cache:\n      max_entries: 5\ncontrol:\n  mcp:\n    allow_writes: true\n",
+        "{OPEN_LISTENERS}quotas:\n{}control:\n  session:\n    ttl: 1h\n  mcp:\n    allow_writes: true\n",
         quota("per-client", "client.id")
     );
 
@@ -642,7 +642,7 @@ fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_t
             anonymous(0, "per-client", "edge-a"),
             anonymous(0, "per-client", "edge-b"),
             format!("control.mcp: {INERT}"),
-            format!("crypto.payload_encryption.dek_cache: {INERT}"),
+            format!("control.session: {INERT}"),
         ]
     );
 }
