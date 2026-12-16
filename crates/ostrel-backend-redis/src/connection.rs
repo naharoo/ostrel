@@ -17,6 +17,7 @@ use crate::tls::connect_error;
 /// replacement goes to the primary Sentinel names then, which follows a failover.
 pub(crate) struct CommandPool {
     connector: Arc<Connector>,
+    timeout: Duration,
     slots: Box<[Mutex<Slot>]>,
     next: AtomicUsize,
 }
@@ -121,6 +122,7 @@ impl CommandPool {
         }
         Ok(Self {
             connector: Arc::new(connector),
+            timeout,
             slots: slots.into_boxed_slice(),
             next: AtomicUsize::new(0),
         })
@@ -128,7 +130,10 @@ impl CommandPool {
 
     /// Opens connections outside the pool that hand every message Redis pushes to them to a sender, for pub/sub.
     pub(crate) fn push_connector(&self) -> PushConnector {
-        PushConnector(Arc::clone(&self.connector))
+        PushConnector {
+            connector: Arc::clone(&self.connector),
+            timeout: self.timeout,
+        }
     }
 
     /// The next connection in turn, re-established first if Redis dropped it.
@@ -173,15 +178,23 @@ impl CommandPool {
 
 /// Opens pub/sub connections to the server the pool's connections go to; behind Sentinel, to the current primary.
 #[derive(Clone)]
-pub(crate) struct PushConnector(Arc<Connector>);
+pub(crate) struct PushConnector {
+    connector: Arc<Connector>,
+    timeout: Duration,
+}
 
 impl PushConnector {
     pub(crate) async fn open(
         &self,
         sender: impl AsyncPushSender,
     ) -> RedisResult<MultiplexedConnection> {
-        let config = self.0.config().clone().set_push_sender(sender);
-        self.0.connect_with(&config).await
+        let config = self.connector.config().clone().set_push_sender(sender);
+        self.connector.connect_with(&config).await
+    }
+
+    /// How long a command on a connection this opens waits for its reply.
+    pub(crate) fn command_timeout(&self) -> Duration {
+        self.timeout
     }
 }
 
