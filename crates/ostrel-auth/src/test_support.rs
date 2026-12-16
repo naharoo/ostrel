@@ -11,7 +11,8 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ostrel_config::{
     CelExpression, ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash,
-    ClientSecretMethod, ConfigDuration, FederationEntry, SecretRef, SecretSource,
+    ClientSecretMethod, ConfigDuration, FederationEntry, PrivateKeyJwtMethod, SecretRef,
+    SecretSource,
 };
 use ring::rand::SystemRandom;
 use ring::signature::{
@@ -211,6 +212,22 @@ pub(crate) fn secret_client(id: &str, secret: &str) -> ClientEntry {
 pub(crate) fn federated_client(id: &str, entry_name: &str) -> ClientEntry {
     let mut entry = client(id);
     entry.methods.federation = vec![entry_name.to_owned()];
+    entry
+}
+
+/// A client that authenticates with the public keys of `key` inline, under the `kid` `pk-1`.
+pub(crate) fn private_key_client(id: &str, key: &TestKey) -> ClientEntry {
+    let mut entry = client(id);
+    entry.methods.private_key_jwt = Some(PrivateKeyJwtMethod::Jwks(
+        json!({"keys": [key.public_jwk("pk-1")]}),
+    ));
+    entry
+}
+
+/// A client that authenticates with the keys served at `jwks_uri`.
+pub(crate) fn private_key_uri_client(id: &str, jwks_uri: &str) -> ClientEntry {
+    let mut entry = client(id);
+    entry.methods.private_key_jwt = Some(PrivateKeyJwtMethod::JwksUri(jwks_uri.to_owned()));
     entry
 }
 

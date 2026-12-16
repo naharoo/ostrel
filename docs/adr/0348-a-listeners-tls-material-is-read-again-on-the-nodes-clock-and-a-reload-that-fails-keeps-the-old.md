@@ -1,6 +1,6 @@
 # 0348. A listener's TLS material is read again on the node's clock, and a reload that fails keeps the old
 
-- Status: Accepted. Amends [0282](0282-a-data-listener-with-tls-terminates-it-and-one-without-serves-plaintext-and-material-that-cannot-be-loaded-aborts-the-start.md). Amended by [0354](0354-the-tls-reload-interval-is-not-bound-to-the-handshake-bound.md)
+- Status: Accepted. Amends [0282](0282-a-data-listener-with-tls-terminates-it-and-one-without-serves-plaintext-and-material-that-cannot-be-loaded-aborts-the-start.md). Amended by [0354](0354-the-tls-reload-interval-is-not-bound-to-the-handshake-bound.md), [0588](0588-the-tls-files-of-a-port-are-read-on-a-blocking-thread-and-a-look-that-is-still-going-on-is-not-begun-again.md)
 - Date: 2026-12-14
 
 ## Context

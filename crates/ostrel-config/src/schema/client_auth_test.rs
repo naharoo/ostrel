@@ -249,9 +249,65 @@ fn private_key_jwt_method_reads_jwks_uri() {
         parse_section("private_key_jwt: { jwks_uri: https://partner.example.com/jwks.json }\n");
     assert_eq!(
         methods.private_key_jwt,
-        Some(PrivateKeyJwtMethod {
-            jwks_uri: "https://partner.example.com/jwks.json".to_owned()
-        })
+        Some(PrivateKeyJwtMethod::JwksUri(
+            "https://partner.example.com/jwks.json".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn private_key_jwt_method_reads_an_inline_jwks() {
+    let methods: ClientMethods = parse_section(
+        "private_key_jwt:\n  jwks:\n    keys:\n      - { kty: OKP, crv: Ed25519, x: abc, kid: k1 }\n",
+    );
+    assert_eq!(
+        methods.private_key_jwt,
+        Some(PrivateKeyJwtMethod::Jwks(serde_json::json!({
+            "keys": [{"kty": "OKP", "crv": "Ed25519", "x": "abc", "kid": "k1"}]
+        })))
+    );
+}
+
+#[test]
+fn private_key_jwt_method_refuses_both_an_inline_jwks_and_a_jwks_uri() {
+    let error = section_error::<PrivateKeyJwtMethod>(
+        "{ jwks: { keys: [] }, jwks_uri: https://partner.example.com/jwks.json }",
+    );
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected exactly one of `jwks` or `jwks_uri`"
+    );
+}
+
+#[test]
+fn private_key_jwt_method_refuses_neither_an_inline_jwks_nor_a_jwks_uri() {
+    let error = section_error::<PrivateKeyJwtMethod>("{}");
+    assert_eq!(
+        error.message(),
+        "invalid value: map, expected exactly one of `jwks` or `jwks_uri`"
+    );
+}
+
+#[test]
+fn private_key_jwt_method_refuses_unknown_keys() {
+    let error = section_error::<PrivateKeyJwtMethod>("{ jwks_uri: https://p/jwks, bogus: 1 }");
+    assert_eq!(
+        error.message(),
+        "unknown field `bogus`, expected one of jwks, jwks_uri"
+    );
+}
+
+#[test]
+fn private_key_jwt_method_serializes_the_one_key_it_was_given() {
+    let uri = PrivateKeyJwtMethod::JwksUri("https://p/jwks".to_owned());
+    assert_eq!(
+        serde_json::to_value(&uri).unwrap(),
+        serde_json::json!({"jwks_uri": "https://p/jwks"})
+    );
+    let inline = PrivateKeyJwtMethod::Jwks(serde_json::json!({"keys": []}));
+    assert_eq!(
+        serde_json::to_value(&inline).unwrap(),
+        serde_json::json!({"jwks": {"keys": []}})
     );
 }
 

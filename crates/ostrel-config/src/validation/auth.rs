@@ -1,5 +1,5 @@
 use super::{OPERATOR_BY_PREFIX, Report, UniqueNames, Violation, ViolationKind};
-use crate::{AuthConfig, ClientAuthConfig, ControlAuthConfig, TokenIssuer};
+use crate::{AuthConfig, ClientAuthConfig, ControlAuthConfig, PrivateKeyJwtMethod, TokenIssuer};
 
 pub(super) fn check(auth: &AuthConfig, report: &mut Report) {
     if let Some(client) = &auth.client {
@@ -89,11 +89,8 @@ fn check_client(client: &ClientAuthConfig, report: &mut Report) {
                 },
             );
         }
-        if let Some(method) = &entry.methods.private_key_jwt {
-            report.no_credentials(
-                format!("{key}.methods.private_key_jwt.jwks_uri"),
-                &method.jwks_uri,
-            );
+        if let Some(PrivateKeyJwtMethod::JwksUri(jwks_uri)) = &entry.methods.private_key_jwt {
+            report.no_credentials(format!("{key}.methods.private_key_jwt.jwks_uri"), jwks_uri);
         }
         for (position, name) in entry.methods.federation.iter().enumerate() {
             if !federation_names.contains(name) {

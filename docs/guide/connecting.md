@@ -48,7 +48,7 @@ Every SDK reads the same environment variables; programmatic configuration overr
 | federation assertion file | `OSTREL_CLIENT_ASSERTION_FILE` | `/var/run/secrets/ostrel/token` |
 | client id | `OSTREL_CLIENT_ID` | optional for federation |
 | client secret | `OSTREL_CLIENT_SECRET` | for `client_secret` |
-| private key | `OSTREL_PRIVATE_KEY_FILE` (+ `OSTREL_KEY_ID`) | for `private_key_jwt` |
+| private key | `OSTREL_PRIVATE_KEY` (the private JWK) or `OSTREL_PRIVATE_KEY_FILE` (a file holding it) [SD name of the variable] (+ `OSTREL_KEY_ID`) | for `private_key_jwt`, which also needs the client id; the SDK signs a new assertion for every token request ([ADR 0584](../adr/0584-the-sdk-signs-a-private-key-jwt-assertion-for-every-token-request-with-a-jwk-read-when-the-client-is-configured.md)) |
 | TLS | `OSTREL_TLS_CA_FILE` | system roots / plaintext inside the mesh |
 
 The SDK reads the certificate authority file again on its own clock, so a renewed authority is picked up without a restart; a file it cannot use leaves the one in use, and calls in flight are not touched.

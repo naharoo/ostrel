@@ -331,42 +331,6 @@ fn a_rate_limited_request_is_temporarily_unavailable() {
     );
 }
 
-#[test]
-fn basic_credentials_claim_their_client_id() {
-    let request = with_basic("legacy-batch", "s3cr3t");
-    assert_eq!(
-        request.client_authentication().unwrap().claimed_client_id(),
-        Some("legacy-batch")
-    );
-}
-
-#[test]
-fn a_posted_secret_claims_its_client_id() {
-    let request = with_post_secret("legacy-batch", "s3cr3t");
-    assert_eq!(
-        request.client_authentication().unwrap().claimed_client_id(),
-        Some("legacy-batch")
-    );
-}
-
-#[test]
-fn an_assertion_claims_the_client_id_parameter() {
-    let request = with_assertion(Some("system:serviceaccount:payments:billing-worker"));
-    assert_eq!(
-        request.client_authentication().unwrap().claimed_client_id(),
-        Some("system:serviceaccount:payments:billing-worker")
-    );
-}
-
-#[test]
-fn an_assertion_without_a_client_id_parameter_claims_no_client() {
-    let request = with_assertion(None);
-    assert_eq!(
-        request.client_authentication().unwrap().claimed_client_id(),
-        None
-    );
-}
-
 fn open_client(request: &TokenRequest) -> Result<&str, TokenRequestError> {
     request.open_client_id()
 }

@@ -9,7 +9,7 @@ use ostrel_core::node_clock::NodeClock;
 use ostrel_core::waits::{Wait, Waits};
 use ostrel_proto::identifiers::Ts;
 
-use super::{edge_waits, edge_waits_on, http_waits_on};
+use super::{body_read_wait, edge_waits, edge_waits_on, http_waits_on};
 
 const SLEEP: Duration = Duration::from_secs(10);
 
@@ -367,4 +367,19 @@ async fn a_node_that_announces_instances_marks_the_open_watches_of_the_events_it
 
     assert!(http_waits_that(true, &local).await.call_watch.is_some());
     assert!(http_waits_that(false, &local).await.call_watch.is_none());
+}
+
+#[tokio::test]
+async fn the_body_read_wait_ends_when_the_nodes_clock_reaches_it() {
+    let local = Arc::new(ManualClock::new(
+        Ts::try_from(1_700_000_000_000_000).unwrap(),
+    ));
+    let backend = MemoryBackend::new(Arc::clone(&local) as Arc<dyn Clock>);
+    let clock: &'static NodeClock = Box::leak(Box::new(
+        NodeClock::sync(Arc::clone(&local) as Arc<dyn Clock>, &backend)
+            .await
+            .unwrap(),
+    ));
+
+    asleep_until_the_clock_moves(&body_read_wait(clock), &local).await;
 }

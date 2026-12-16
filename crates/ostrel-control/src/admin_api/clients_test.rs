@@ -20,6 +20,7 @@ fn summary() -> ClientSummary {
         labels: BTreeMap::from([("team".to_owned(), "payments".to_owned())]),
         methods: vec![
             ClientAuthMethod::ClientSecret,
+            ClientAuthMethod::PrivateKeyJwt,
             ClientAuthMethod::Federation {
                 entry: "k8s".to_owned(),
             },
@@ -122,7 +123,7 @@ async fn a_client_is_its_id_labels_and_the_names_of_its_methods() {
                     "clientId": "orders-app",
                     "enabled": true,
                     "labels": {"team": "payments"},
-                    "methods": ["client_secret", "federation:k8s"],
+                    "methods": ["client_secret", "private_key_jwt", "federation:k8s"],
                 },
                 {
                     "clientId": "off",

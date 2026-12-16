@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
@@ -6,6 +7,8 @@ use super::access_token::{
     AccessTokenError, AccessTokens, AuthenticatedClient, IssueError, IssuedAccessToken,
 };
 use super::federation::{Federation, FederationError};
+use super::jwks_cache::JwksCache;
+use super::private_key_jwt::{PrivateKeyJwt, PrivateKeyJwtError};
 use super::rate_limit::RateLimited;
 use super::registry::{ClientLookupError, ClientRegistry, ClientSummary, RegisteredClient};
 use super::token_endpoint_limits::TokenEndpointLimits;
@@ -23,6 +26,7 @@ const TOKENLESS_LIFETIME: Duration = Duration::from_hours(100 * 365 * 24);
 pub struct ClientAuth {
     clients: Clients,
     tokens: AccessTokens,
+    private_key_jwt: Option<PrivateKeyJwt>,
 }
 
 /// Who may obtain and present a token.
@@ -46,6 +50,8 @@ pub enum TokenEndpointError {
     #[error(transparent)]
     Federation(#[from] FederationError),
     #[error(transparent)]
+    PrivateKeyJwt(#[from] PrivateKeyJwtError),
+    #[error(transparent)]
     Issue(#[from] IssueError),
     #[error(transparent)]
     RateLimited(#[from] RateLimited),
@@ -59,7 +65,26 @@ impl ClientAuth {
                 federation,
             },
             tokens,
+            private_key_jwt: None,
         }
+    }
+
+    /// Lets Clients that registered public keys authenticate with an assertion they sign: without it, an assertion
+    /// is only ever a federated one.
+    #[must_use]
+    pub fn with_private_key_jwt(self, private_key_jwt: PrivateKeyJwt) -> Self {
+        Self {
+            private_key_jwt: Some(private_key_jwt),
+            ..self
+        }
+    }
+
+    /// The key-set caches of the Clients with a `jwks_uri`, named by the Client, for a warm-up; none where the
+    /// method is not turned on.
+    pub fn private_key_jwt_warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
+        self.private_key_jwt
+            .as_ref()
+            .map_or_else(Vec::new, PrivateKeyJwt::warmup_targets)
     }
 
     /// The summary of every registered Client; an auth that admits anyone registers none.
@@ -78,12 +103,14 @@ impl ClientAuth {
         Self {
             clients: Clients::Anyone,
             tokens,
+            private_key_jwt: None,
         }
     }
 
     /// Answers a client credentials request: authenticates the Client by its secret or a federated assertion and
-    /// issues an access token. The `client_id` the request claims is rate limited before any credential is
-    /// checked; an assertion that claims none is limited by the Client it maps to, once authenticated.
+    /// issues an access token. The Client the credential authenticates is rate limited
+    /// once it is: a refused credential spends no Client's bucket, whatever `client_id` it claims. Only a request
+    /// that presents no credential, of an auth that admits anyone, is limited by the `client_id` it claims.
     pub async fn issue_token(
         &self,
         request: &TokenRequest,
@@ -117,18 +144,15 @@ impl ClientAuth {
             }
         };
         let authentication = request.client_authentication()?;
-        let claimed = authentication.claimed_client_id();
-        if let Some(client_id) = claimed {
-            limits.admit_client(client_id, limited_at)?;
-        }
-        let client = Self::authenticate(registry, federation, authentication, now).await?;
-        if claimed.is_none() {
-            limits.admit_client(client.id(), limited_at)?;
-        }
+        let client = self
+            .authenticate(registry, federation, authentication, now)
+            .await?;
+        limits.admit_client(client.id(), limited_at)?;
         Ok(self.tokens.issue(client, now)?)
     }
 
     async fn authenticate<'r>(
+        &self,
         registry: &'r ClientRegistry,
         federation: &Federation,
         authentication: ClientAuthentication<'_>,
@@ -141,11 +165,18 @@ impl ClientAuth {
             ClientAuthentication::Assertion {
                 assertion,
                 client_id,
-            } => {
-                federation
-                    .authenticate(assertion, client_id, registry, now)
-                    .await?
-            }
+            } => match &self.private_key_jwt {
+                Some(verifier) if !federation.trusts_issuer_of(assertion) => {
+                    verifier
+                        .authenticate(assertion, client_id, registry, now)
+                        .await?
+                }
+                Some(_) | None => {
+                    federation
+                        .authenticate(assertion, client_id, registry, now)
+                        .await?
+                }
+            },
         })
     }
 
@@ -181,8 +212,10 @@ impl TokenEndpointError {
     pub fn oauth_error(&self) -> OAuthError {
         match self {
             Self::Request(error) => error.oauth_error(),
+            Self::PrivateKeyJwt(error) if error.is_overload() => OAuthError::TemporarilyUnavailable,
             Self::Client(_)
             | Self::Federation(_)
+            | Self::PrivateKeyJwt(_)
             | Self::Issue(IssueError::ClientDisabled { .. }) => OAuthError::InvalidClient,
             Self::Issue(
                 IssueError::ClockBeforeEpoch | IssueError::ExpiryOutOfRange | IssueError::Signing,
@@ -195,7 +228,11 @@ impl TokenEndpointError {
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::RateLimited(limited) => Some(limited.retry_after),
-            Self::Request(_) | Self::Client(_) | Self::Federation(_) | Self::Issue(_) => None,
+            Self::Request(_)
+            | Self::Client(_)
+            | Self::Federation(_)
+            | Self::PrivateKeyJwt(_)
+            | Self::Issue(_) => None,
         }
     }
 }

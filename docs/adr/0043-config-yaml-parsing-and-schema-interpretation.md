@@ -1,6 +1,6 @@
 # 0043. Config YAML parsing and schema interpretation
 
-- Status: Accepted. Duration parsing superseded by [0049](0049-ostrel-duration-grammar.md). Mirrored Op Policy enums amended by [0054](0054-typed-config-values-and-config-on-proto.md). Secret resolution amended by [0056](0056-config-value-types-after-the-config-audit.md)
+- Status: Accepted. Duration parsing superseded by [0049](0049-ostrel-duration-grammar.md). Mirrored Op Policy enums amended by [0054](0054-typed-config-values-and-config-on-proto.md). Secret resolution amended by [0056](0056-config-value-types-after-the-config-audit.md). Amended by [0580](0580-private-key-jwt-keys-are-an-inline-jwks-or-an-https-jwks-uri-and-exactly-one-of-them.md).
 - Date: 2026-12-03
 
 ## Context

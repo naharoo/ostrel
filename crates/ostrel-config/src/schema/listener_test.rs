@@ -73,7 +73,7 @@ fn trusted_proxies_are_no_longer_an_http_setting() {
     let error = section_error::<HttpListenerConfig>("trusted_proxies: [10.0.0.0/8]\n");
     assert_eq!(
         error.message(),
-        "unknown field `trusted_proxies`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, cors"
+        "unknown field `trusted_proxies`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, max_event_streams_per_user, body_read_timeout, cors"
     );
 }
 
@@ -159,8 +159,30 @@ fn http_listener_defaults_match_the_spec() {
             sse_keepalive_interval: ConfigDuration::from_secs(15),
             max_sync_wait: ConfigDuration::from_mins(1),
             max_body_bytes: None,
+            max_event_streams_per_user: 16,
+            body_read_timeout: ConfigDuration::from_mins(1),
             cors: None,
         }
+    );
+}
+
+#[test]
+fn http_event_stream_cap_and_body_read_timeout_are_read_when_set() {
+    let http: HttpListenerConfig =
+        parse_section("max_event_streams_per_user: 3\nbody_read_timeout: 20s\n");
+    assert_eq!(http.max_event_streams_per_user, 3);
+    assert_eq!(http.body_read_timeout, ConfigDuration::from_secs(20));
+}
+
+#[test]
+fn http_event_stream_cap_rejects_a_negative_number_and_a_text() {
+    assert_eq!(
+        section_error::<HttpListenerConfig>("max_event_streams_per_user: -1\n").message(),
+        "invalid u32"
+    );
+    assert_eq!(
+        section_error::<HttpListenerConfig>("max_event_streams_per_user: many\n").message(),
+        "invalid u32"
     );
 }
 

@@ -484,12 +484,13 @@ fn federation(config: &ClusterConfig, cel: &CelCompiler) -> Result<Federation, C
     Federation::new(entries, cel, refresh_policy(&jwks)?).map_err(ConfigProblem::Federation)
 }
 
-fn refresh_policy(jwks: &JwksConfig) -> Result<JwksRefreshPolicy, ConfigProblem> {
+pub(crate) fn refresh_policy(
+    jwks: &JwksConfig,
+) -> Result<JwksRefreshPolicy, JwksRefreshPolicyError> {
     JwksRefreshPolicy::new(
         jwks.refresh_interval.as_duration(),
         jwks.min_refetch_interval.as_duration(),
     )
-    .map_err(ConfigProblem::KeySetRefresh)
 }
 
 /// The expressions of the cluster's own layers, which no other component compiles: the quota keys the

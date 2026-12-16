@@ -190,7 +190,8 @@ impl Client {
             config.certificate_authority.as_deref(),
             time.clone(),
         );
-        let tokens = ClientTokens::new(credentials, source, &time);
+        let tokens = ClientTokens::new(credentials, source, &time)
+            .with_token_endpoint(config.token_endpoint.clone());
         let client = Self::over(Arc::new(Gateway::new(
             connection.rpcs(&time),
             tokens,

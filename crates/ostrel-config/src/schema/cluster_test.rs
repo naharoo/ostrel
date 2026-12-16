@@ -158,7 +158,7 @@ fn unknown_key_cases_before_defaults() -> Vec<(String, &'static str)> {
         ),
         (
             with_listener_lines("    http:\n      bogus: 1\n"),
-            "unknown field `bogus`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, cors",
+            "unknown field `bogus`, expected one of sse_keepalive_interval, max_sync_wait, max_body_bytes, max_event_streams_per_user, body_read_timeout, cors",
         ),
         (
             with_listener_lines(
@@ -296,7 +296,7 @@ fn unknown_key_cases_from_auth_to_quotas() -> Vec<(String, &'static str)> {
             format!(
                 "{MINIMAL_CONFIG}auth:\n  client:\n    issuer: https://i\n    signing_keys_env: K\n    clients:\n      - id: c\n        methods:\n          private_key_jwt:\n            jwks_uri: https://j\n            bogus: 1\n"
             ),
-            "unknown field `bogus`, expected one of jwks_uri",
+            "unknown field `bogus`, expected one of jwks, jwks_uri",
         ),
         (
             format!("{MINIMAL_CONFIG}auth:\n  user:\n    bogus: 1\n"),

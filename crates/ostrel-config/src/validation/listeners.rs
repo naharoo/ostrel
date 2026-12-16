@@ -103,6 +103,11 @@ fn check_http(key: &str, http: &HttpListenerConfig, report: &mut Report) {
     if let Some(max_body_bytes) = http.max_body_bytes {
         report.positive(format!("{key}.max_body_bytes"), max_body_bytes.bytes());
     }
+    report.positive(
+        format!("{key}.max_event_streams_per_user"),
+        u64::from(http.max_event_streams_per_user),
+    );
+    report.positive_duration(format!("{key}.body_read_timeout"), http.body_read_timeout);
     if let Some(cors) = &http.cors
         && cors.allowed_origins.is_empty()
     {

@@ -809,3 +809,147 @@ mod on_a_time_source {
         Ok(())
     }
 }
+
+const TOKEN_ENDPOINT: &str = "https://ostrel.internal.acme.com/oauth2/token";
+const SIGNED_AT: u64 = 1_800_000_000;
+
+fn signing_key_jwk() -> String {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[5; 32]).expect("a seed of 32 bytes is a key");
+    serde_json::json!({
+        "kty": "OKP", "crv": "Ed25519", "kid": "pk-1",
+        "x": URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+        "d": URL_SAFE_NO_PAD.encode([5u8; 32]),
+    })
+    .to_string()
+}
+
+fn private_key_credentials() -> Credentials {
+    Credentials::PrivateKeyJwt {
+        client_id: CLIENT.parse().expect("the test's own client id"),
+        key: crate::assertion::PrivateKey::from_jwk(&signing_key_jwk())
+            .expect("the test's own key is usable"),
+    }
+}
+
+fn signing_tokens(clock: &Arc<SetClock>, endpoint: &Arc<FakeEndpoint>) -> ClientTokens {
+    ClientTokens::new(
+        private_key_credentials(),
+        Arc::clone(endpoint).source(),
+        &clock.time(),
+    )
+    .with_token_endpoint(TOKEN_ENDPOINT.parse().expect("the test's own endpoint"))
+}
+
+fn claims_of(form: &TokenForm) -> serde_json::Value {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    let assertion = &form
+        .fields()
+        .iter()
+        .find(|(name, _value)| *name == "client_assertion")
+        .expect("the grant carries an assertion")
+        .1;
+    let claims = assertion
+        .split('.')
+        .nth(1)
+        .expect("a compact JWS has claims");
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(claims).expect("base64url claims"))
+        .expect("JSON claims")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_private_key_client_presents_an_assertion_it_signed_naming_itself_and_the_token_endpoint()
+-> Result<(), TokenError> {
+    let endpoint = Arc::new(FakeEndpoint::default().issuing("at-1", 900));
+    let clock = SetClock::at_the_epoch();
+    clock.moves_by(Duration::from_secs(SIGNED_AT));
+
+    signing_tokens(&clock, &endpoint).token().await?;
+
+    let grants = endpoint.grants();
+    let [grant] = grants.as_slice() else {
+        panic!("one grant, not {}", grants.len());
+    };
+    let names: Vec<_> = grant.fields().iter().map(|(name, _value)| *name).collect();
+    assert_eq!(
+        names,
+        [
+            "grant_type",
+            "client_assertion_type",
+            "client_assertion",
+            "client_id"
+        ]
+    );
+    assert_eq!(fields(grant)[0].1, "client_credentials");
+    assert_eq!(
+        fields(grant)[1].1,
+        "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+    );
+    assert_eq!(fields(grant)[3].1, CLIENT);
+    let claims = claims_of(grant);
+    assert_eq!(claims["iss"], CLIENT);
+    assert_eq!(claims["sub"], CLIENT);
+    assert_eq!(claims["aud"], TOKEN_ENDPOINT);
+    assert_eq!(claims["exp"], SIGNED_AT + 60);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_grant_of_a_private_key_client_carries_an_assertion_of_its_own()
+-> Result<(), TokenError> {
+    let endpoint = Arc::new(
+        FakeEndpoint::default().answering(vec![Ok(issued("at-1", 900)), Ok(issued("at-2", 900))]),
+    );
+    let clock = SetClock::at_the_epoch();
+    clock.moves_by(Duration::from_secs(SIGNED_AT));
+    let tokens = signing_tokens(&clock, &endpoint);
+
+    tokens.token().await?;
+    clock.moves_by(Duration::from_secs(600));
+    tokens.token().await?;
+
+    let grants = endpoint.grants();
+    let [first, second] = grants.as_slice() else {
+        panic!("two grants, not {}", grants.len());
+    };
+    assert_ne!(claims_of(first)["jti"], claims_of(second)["jti"]);
+    assert_eq!(claims_of(first)["exp"], SIGNED_AT + 60);
+    assert_eq!(claims_of(second)["exp"], SIGNED_AT + 660);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_jti_of_an_assertion_is_a_non_empty_text() -> Result<(), TokenError> {
+    let endpoint = Arc::new(FakeEndpoint::default().issuing("at-1", 900));
+    let clock = SetClock::at_the_epoch();
+
+    signing_tokens(&clock, &endpoint).token().await?;
+
+    let jti = claims_of(&endpoint.grants()[0])["jti"].clone();
+    assert!(jti.as_str().is_some_and(|jti| !jti.is_empty()), "{jti}");
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_private_key_client_that_was_told_no_token_endpoint_cannot_sign_for_one() {
+    let endpoint = Arc::new(FakeEndpoint::default().issuing("at-1", 900));
+    let clock = SetClock::at_the_epoch();
+    let tokens = ClientTokens::new(
+        private_key_credentials(),
+        Arc::clone(&endpoint).source(),
+        &clock.time(),
+    );
+
+    let refused = tokens
+        .token()
+        .await
+        .expect_err("there is no audience to sign for");
+
+    assert_eq!(refused, TokenError::NoAudience);
+    assert_eq!(endpoint.grants(), Vec::<TokenForm>::new());
+}

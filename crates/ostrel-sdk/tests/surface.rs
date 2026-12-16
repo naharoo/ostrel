@@ -142,7 +142,10 @@ fn config_error_is_matched_with_a_wildcard_arm() {
                 | E::MalformedClientId { .. }
                 | E::UnknownAuthMethod(..)
                 | E::NoAuthMethod { .. }
-                | E::PrivateKeyJwtUnsupported
+                | E::PrivateKeyMissing
+                | E::PrivateKeyTwice
+                | E::PrivateKeyFileUnreadable { .. }
+                | E::PrivateKeyMalformed { .. }
                 | E::ClientIdMissing
                 | E::ClientSecretMissing,
             ) => 1,
@@ -171,7 +174,7 @@ fn credentials_is_matched_with_a_wildcard_arm() {
     fn read(value: Option<&E>) -> u8 {
         match value {
             None => 0,
-            Some(E::Federation { .. } | E::ClientSecret { .. }) => 1,
+            Some(E::Federation { .. } | E::ClientSecret { .. } | E::PrivateKeyJwt { .. }) => 1,
             Some(_) => 2,
         }
     }

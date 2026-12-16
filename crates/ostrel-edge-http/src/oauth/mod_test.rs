@@ -19,7 +19,10 @@ use tower::ServiceExt;
 use super::*;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 
-use crate::oauth::test_support::{NOW, at, client_auth, client_auth_config, expected_jwks};
+use crate::oauth::test_support::{
+    NOW, PARTNER, PARTNER_SEED, at, client_auth, client_auth_config, client_auth_replaying,
+    expected_jwks, partner_assertion,
+};
 
 const FORM: &str = "application/x-www-form-urlencoded";
 
@@ -50,7 +53,24 @@ impl Node {
         trusted_proxies: TrustedProxies,
         limit: impl FnOnce(OAuthRoutes) -> OAuthRoutes,
     ) -> Self {
-        let client_auth = Arc::new(client_auth());
+        Self::over(client_auth(), trusted_proxies, limit)
+    }
+
+    /// A node that remembers `capacity` live assertions of its `private_key_jwt` Clients and no more.
+    fn replaying(capacity: usize) -> Self {
+        Self::over(
+            client_auth_replaying(capacity),
+            TrustedProxies::default(),
+            |routes| routes,
+        )
+    }
+
+    fn over(
+        client_auth: ClientAuth,
+        trusted_proxies: TrustedProxies,
+        limit: impl FnOnce(OAuthRoutes) -> OAuthRoutes,
+    ) -> Self {
+        let client_auth = Arc::new(client_auth);
         let clock = Arc::new(Mutex::new(at(NOW)));
         let reading = Arc::clone(&clock);
         let failures = AuthFailures::default();
@@ -211,6 +231,71 @@ async fn an_assertion_from_an_untrusted_issuer_is_an_invalid_client() {
         .await;
     assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     assert_eq!(answer.body, json!({"error": "invalid_client"}));
+}
+
+fn assertion_form(assertion: &str) -> String {
+    format!(
+        "{CLIENT_CREDENTIALS}\
+         &client_assertion_type=urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer\
+         &client_assertion={assertion}"
+    )
+}
+
+#[tokio::test]
+async fn a_private_key_jwt_assertion_buys_an_access_token_of_its_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion("jti-1", PARTNER_SEED));
+    let answer = node.post_form(&form, source(1)).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body["token_type"], "Bearer");
+    let client = node
+        .client_auth
+        .validate_access_token(answer.body["access_token"].as_str().unwrap(), at(NOW))
+        .unwrap();
+    assert_eq!(client.identity.id, PARTNER);
+}
+
+#[tokio::test]
+async fn a_replayed_private_key_jwt_assertion_is_an_undescribed_invalid_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion("jti-1", PARTNER_SEED));
+    assert_eq!(
+        node.post_form(&form, source(1)).await.status,
+        StatusCode::OK
+    );
+    let answer = node.post_form(&form, source(2)).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.body, json!({"error": "invalid_client"}));
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 1);
+}
+
+#[tokio::test]
+async fn an_assertion_refused_for_a_full_cache_is_counted_once_under_its_own_reason() {
+    let node = Node::replaying(2);
+    for (jti, from) in [("jti-1", 1), ("jti-2", 2)] {
+        let form = assertion_form(&partner_assertion(jti, PARTNER_SEED));
+        let answer = node.post_form(&form, source(from)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{jti}");
+    }
+    assert_eq!(node.refused(AuthFailureReason::AssertionCacheFull), 0);
+
+    let form = assertion_form(&partner_assertion("jti-3", PARTNER_SEED));
+    let answer = node.post_form(&form, source(3)).await;
+
+    assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(answer.body, json!({"error": "temporarily_unavailable"}));
+    assert_eq!(node.refused(AuthFailureReason::AssertionCacheFull), 1);
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 0);
+}
+
+#[tokio::test]
+async fn a_private_key_jwt_assertion_signed_by_another_key_is_an_invalid_client() {
+    let node = Node::new();
+    let form = assertion_form(&partner_assertion("jti-1", PARTNER_SEED + 1));
+    let answer = node.post_form(&form, source(1)).await;
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.body, json!({"error": "invalid_client"}));
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 1);
 }
 
 #[tokio::test]
@@ -463,13 +548,13 @@ async fn other_sources_are_not_limited_by_a_busy_one() {
 }
 
 #[tokio::test]
-async fn a_client_over_its_limit_is_refused_from_any_source() {
+async fn a_client_that_authenticated_over_its_limit_is_refused_from_any_source() {
     let node = Node::new();
     for last in 1..=40 {
         let answer = node
-            .post_basic("legacy-batch:guess", CLIENT_CREDENTIALS, source(last))
+            .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(last))
             .await;
-        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "source {last}");
+        assert_eq!(answer.status, StatusCode::OK, "source {last}");
     }
     let refused = node
         .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(41))
