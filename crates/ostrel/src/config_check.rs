@@ -20,8 +20,8 @@ use ostrel_auth::control::{ControlAuth, ControlRoleError};
 use ostrel_auth::tenancy::{TenancyError, TenantExpression};
 use ostrel_auth::token_issuers::{TokenIssuers, TokenIssuersSetupError};
 use ostrel_config::{
-    ClusterConfig, JwksConfig, KeyProviderKind, LoadError, SecretSource, TokenIssuer, UserTokens,
-    Violation, inert_sections_set,
+    ClusterConfig, ConfigDuration, JwksConfig, KeyProviderKind, LoadError, SecretSource,
+    TokenIssuer, UserTokens, Violation, inert_sections_set,
 };
 use ostrel_core::quotas::definition::{QuotaDefinitionError, cluster_definition};
 use ostrel_registry::ContractRules;
@@ -138,6 +138,11 @@ pub enum ConfigWarning {
     },
     /// A section the file sets that this release accepts and does nothing with.
     InertSection { section: &'static str },
+    /// A heartbeat interval a Backend command that times out can outlast.
+    HeartbeatNotAboveCommandTimeout {
+        interval: ConfigDuration,
+        command_timeout: ConfigDuration,
+    },
 }
 
 impl fmt::Display for ConfigWarning {
@@ -155,6 +160,13 @@ impl fmt::Display for ConfigWarning {
             Self::InertSection { section } => write!(
                 f,
                 "{section}: SECTION_INERT: this release accepts the section and does nothing with it"
+            ),
+            Self::HeartbeatNotAboveCommandTimeout {
+                interval,
+                command_timeout,
+            } => write!(
+                f,
+                "responders.heartbeat_interval: HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT: the interval {interval} is not greater than `backend.redis.command_timeout` {command_timeout}, so a Backend command that times out outlasts the interval and the heartbeat step of a Session is given up at its deadline"
             ),
         }
     }
@@ -240,6 +252,7 @@ impl CheckedConfig {
         problems.extend(cluster_expression_problems(&config, &cel));
         problems.extend(cluster_quota_problems(&config));
         let mut warnings = cluster_quota_warnings(&config, &cel, anonymous_tenant(tenant.as_ref()));
+        warnings.extend(heartbeat_warning(&config));
         warnings.extend(
             inert_sections_set(&config)
                 .into_iter()
@@ -309,6 +322,16 @@ fn cluster_quota_problems(config: &ClusterConfig) -> Vec<ConfigProblem> {
                 })
         })
         .collect()
+}
+
+/// A warning where the heartbeat interval is not greater than the Redis command timeout.
+fn heartbeat_warning(config: &ClusterConfig) -> Option<ConfigWarning> {
+    let command_timeout = config.backend.redis.as_ref()?.command_timeout;
+    let interval = config.responders.heartbeat_interval;
+    (interval <= command_timeout).then_some(ConfigWarning::HeartbeatNotAboveCommandTimeout {
+        interval,
+        command_timeout,
+    })
 }
 
 /// A warning for each cluster quota keyed by who calls and each Listener that takes callers nobody identified,

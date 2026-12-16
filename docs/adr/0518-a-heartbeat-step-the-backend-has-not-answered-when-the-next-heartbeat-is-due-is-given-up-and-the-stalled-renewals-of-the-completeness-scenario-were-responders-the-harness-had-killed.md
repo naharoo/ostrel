@@ -1,6 +1,6 @@
 # 0518. A heartbeat step the Backend has not answered when the next heartbeat is due is given up, and the stalled renewals of the completeness scenario were responders the harness had killed
 
-- Status: Accepted
+- Status: Accepted. Amended by [0558](0558-a-heartbeat-step-asks-the-renewal-of-the-leases-and-the-pass-of-the-attempts-at-once-each-kept-or-given-up-on-its-own-and-config-check-warns-of-a-heartbeat-interval-not-above-the-redis-command-timeout.md)
 - Date: 2026-12-15
 
 ## Context
