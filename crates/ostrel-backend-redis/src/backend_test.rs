@@ -3895,7 +3895,7 @@ async fn an_entry_written_before_items_were_charged_is_read_as_charged_its_paylo
     let mut admin = redis.admin().await;
     let stream = format!("{PREFIX}call:{}:s:up", call.call_id);
     for (id, payload) in [("0-1", "one"), ("0-2", "three")] {
-        let _: String = redis::cmd("XADD")
+        let added: String = redis::cmd("XADD")
             .arg(&stream)
             .arg(id)
             .arg("p")
@@ -3903,6 +3903,7 @@ async fn an_entry_written_before_items_were_charged_is_read_as_charged_its_paylo
             .query_async(&mut admin)
             .await
             .unwrap();
+        assert_eq!(added, id);
     }
 
     assert_eq!(
