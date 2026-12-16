@@ -15,6 +15,7 @@ pub mod dev_node;
 pub mod file_time;
 pub mod frame_relay;
 pub mod gates;
+pub mod guide_check;
 pub mod h2_streams;
 pub mod http_client;
 pub mod interference;
