@@ -255,16 +255,27 @@ async fn stream(args: &Args) -> Result<(), Box<dyn Error>> {
             match client.start(issue(&order)?).await {
                 Ok(Attachment::Running(handle)) => break handle,
                 Ok(Attachment::Ended(completion)) => {
-                    return Err(format!("call {order} ended before it was accepted: {completion:?}").into());
+                    return Err(format!(
+                        "call {order} ended before it was accepted: {completion:?}"
+                    )
+                    .into());
                 }
                 Err(failure)
-                    if matches!(failure.interruption(), Some(Interruption::BeforeAccepted { .. })) =>
+                    if matches!(
+                        failure.interruption(),
+                        Some(Interruption::BeforeAccepted { .. })
+                    ) =>
                 {
                     repeated += 1;
-                    say(&format!("repeated {order} after a break before it was accepted: {failure}"));
+                    say(&format!(
+                        "repeated {order} after a break before it was accepted: {failure}"
+                    ));
                 }
                 Err(failure) => {
-                    return Err(format!("call {order} was refused after {answered} answered calls: {failure:?}").into());
+                    return Err(format!(
+                        "call {order} was refused after {answered} answered calls: {failure:?}"
+                    )
+                    .into());
                 }
             }
         };
