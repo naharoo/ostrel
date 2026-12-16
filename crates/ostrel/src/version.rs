@@ -50,13 +50,22 @@ pub struct BuildFeatures {
     pub profiling: bool,
 }
 
+/// The `test-clock` switch of each crate that owns one, as this build has it; one on makes the binary a test binary.
+const TEST_CLOCK_SWITCHES: &[bool] = &[
+    ostrel_core::node_clock::COMPILED_WITH_TEST_CLOCK,
+    ostrel_backend_redis::COMPILED_WITH_TEST_CLOCK,
+];
+
 impl BuildFeatures {
     /// The features of the binary being run, read from the crates whose code each one changes.
-    pub const fn compiled() -> Self {
+    pub fn compiled() -> Self {
+        Self::from_switches(TEST_CLOCK_SWITCHES, cfg!(feature = "profiling"))
+    }
+
+    fn from_switches(test_clock_switches: &[bool], profiling: bool) -> Self {
         Self {
-            test_clock: ostrel_core::node_clock::COMPILED_WITH_TEST_CLOCK
-                || ostrel_backend_redis::COMPILED_WITH_TEST_CLOCK,
-            profiling: cfg!(feature = "profiling"),
+            test_clock: test_clock_switches.contains(&true),
+            profiling,
         }
     }
 }
