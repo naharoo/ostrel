@@ -122,6 +122,7 @@ ostrel.internal.v1.WrappedDek.provider = 2 singular .ostrel.internal.v1.KeyProvi
 ostrel.internal.v1.WrappedDek.tenant = 6 singular TYPE_STRING
 ostrel.internal.v1.WrappedDek.wrapped_key = 4 singular TYPE_BYTES
 ostrel.internal.v1.CallRecordInit.trace_user_attributes = 22 singular .ostrel.internal.v1.TraceUserAttributes
+ostrel.internal.v1.CallRecordInit.sealed_trace_user_attributes = 23 singular TYPE_BYTES
 ostrel.internal.v1.TraceUserAttribute.Texts.items = 1 repeated TYPE_STRING
 ostrel.internal.v1.TraceUserAttribute.flag = 4 singular TYPE_BOOL
 ostrel.internal.v1.TraceUserAttribute.name = 1 singular TYPE_STRING

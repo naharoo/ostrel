@@ -290,8 +290,13 @@ async fn starting(
     let backend: &'static dyn Backend = Box::leak(Box::new(measured));
     let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
     taken.audit(Arc::clone(&audit));
-    let _seal_for_the_use_cases_that_write_protected_fields =
-        payload_seal(&config, secrets, backend, clock, Arc::clone(&audit))?;
+    let seal = Arc::new(payload_seal(
+        &config,
+        secrets,
+        backend,
+        clock,
+        Arc::clone(&audit),
+    )?);
     let write_tasks = WriteTasks::default();
     let published: &'static (dyn Fn() -> NodeCounts + Send + Sync) = Box::leak(Box::new({
         let metrics = Arc::clone(&metrics);
@@ -478,7 +483,8 @@ async fn starting(
             .backing_off_by(draws.backoff)
             .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers.clone())
-            .holding_waiters(waiters),
+            .holding_waiters(waiters)
+            .sealing_by(Arc::clone(&seal)),
         ));
         let waiting = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
             .backing_off_by(draws.backoff)

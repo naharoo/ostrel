@@ -362,6 +362,9 @@ pub enum AdmissionError {
     /// admitted, and the caller is shown nothing of why.
     #[error("the backend found the admission invalid")]
     BackendRefused,
+    /// The key to envelope the call's payloads with cannot be had: nothing was written.
+    #[error("the key for the call's payloads is unavailable")]
+    KeyUnavailable,
     /// Another request holds the key; `call_id` is the call it was made for.
     #[error("the idempotency key is held by call {call_id} for another request")]
     IdempotencyConflict { call_id: CallId },
@@ -403,6 +406,7 @@ impl AdmissionError {
             | Self::Unavailable
             | Self::Throttled { .. }
             | Self::BackendRefused
+            | Self::KeyUnavailable
             | Self::IdempotencyConflict { .. }
             | Self::ResultExpired { .. } => Some(self.outcome().code()),
         }
@@ -457,6 +461,13 @@ impl AdmissionError {
                 code: OutcomeCode::Internal.into(),
                 executed: Executed::No.into(),
                 detail: "internal error".to_owned(),
+                ..Outcome::default()
+            },
+            Self::KeyUnavailable => Outcome {
+                code: OutcomeCode::Internal.into(),
+                executed: Executed::No.into(),
+                detail: "the key for the call's payloads is unavailable".to_owned(),
+                detail_code: "KEY_UNAVAILABLE".to_owned(),
                 ..Outcome::default()
             },
             Self::IdempotencyConflict { call_id } => Outcome {

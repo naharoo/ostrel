@@ -1,15 +1,17 @@
 use std::sync::Arc;
 
+use bytes::Bytes;
+
 use ostrel_backend::types::NewCall;
 use ostrel_crypto::Purpose;
 use ostrel_proto::ostrel::gateway::v1::TraceContext;
 use ostrel_proto::ostrel::internal::v1::{
-    ForwardBlob, TraceUserAttribute, TraceUserAttributes, trace_user_attribute,
+    ForwardBlob, TraceUserAttribute, TraceUserAttributes,
 };
 use prost::Message as _;
 
-use super::mod_test::{Fixture, keyed_fixture, pipeline, sealed_fixture, stamped, start};
-use super::*;
+use crate::admission::mod_test::{Fixture, keyed_fixture, pipeline, sealed_fixture, stamped, start};
+use crate::admission::*;
 use crate::payload_seal::{Place, SealFailure};
 use crate::span_id_draw::SpanIdDraw;
 use crate::spans::{RecordingSpans, SampleRatio, SpanDetail};
@@ -90,7 +92,7 @@ async fn an_op_that_encrypts_stores_its_request_forward_blob_token_and_user_attr
         "the forward blob"
     );
     assert!(
-        !contains(stored_token, b"."),
+        !contains(stored_token, token.as_bytes()),
         "the token is not the raw token"
     );
     assert_eq!(
@@ -206,7 +208,7 @@ async fn a_sealed_field_opens_only_under_its_own_purpose_and_call() {
     sampled(&mut fixture);
     let rig = seal_rig();
     let call = admitted_under(&fixture, Some(&rig)).await;
-    let request: bytes::Bytes = call.record.request.clone().into();
+    let request: Bytes = call.record.request.clone().into();
 
     let as_forward = rig
         .seal

@@ -13,6 +13,7 @@ pub mod op_resolution;
 pub mod rejection;
 pub mod request_hash;
 pub mod request_payload;
+mod sealing;
 pub mod stream_opening;
 mod user_identity;
 
@@ -72,6 +73,7 @@ use crate::json_transcoding::json_to_protobuf;
 use crate::metrics::{DedupResult, Metrics};
 use crate::node_clock::{BackendTimeOutOfRange, NodeClock, instant_after, system_time};
 use crate::payload_log::{PayloadLine, log_payload, shown};
+use crate::payload_seal::PayloadSeal;
 use crate::policy_snapshot::policy_snapshot;
 use crate::quotas::applied::{AppliedQuota, exact_checks, resolve_quotas};
 use crate::quotas::definition::applicable_quotas;
@@ -200,6 +202,7 @@ pub struct AdmissionPipeline<'a> {
     span_ids: SpanIdDraw<'a>,
     retries: RetryTimers,
     spans: Option<AdmitSpans>,
+    seal: Arc<PayloadSeal>,
 }
 
 impl<'a> AdmissionPipeline<'a> {
@@ -235,7 +238,16 @@ impl<'a> AdmissionPipeline<'a> {
             span_ids: SpanIdDraw::RANDOM,
             retries: RetryTimers::disconnected(),
             spans: None,
+            seal: Arc::new(PayloadSeal::disabled()),
         }
+    }
+
+    /// The protected fields of each call this pipeline admits are enveloped by `seal` before the Backend is
+    /// written.
+    #[must_use]
+    pub fn sealing_by(mut self, seal: Arc<PayloadSeal>) -> Self {
+        self.seal = seal;
+        self
     }
 
     /// The pipeline records what it admits in `metrics`: how long each admission took, and which calls
@@ -574,6 +586,7 @@ impl<'a> AdmissionPipeline<'a> {
             &selection,
             claim.as_ref(),
         )?;
+        self.seal_call(&mut new_call, op.exchange_pattern).await?;
         new_call.quotas = exact_checks(&quotas);
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
@@ -786,6 +799,20 @@ impl<'a> AdmissionPipeline<'a> {
         }
     }
 
+    /// Envelopes the protected fields of `call`, or refuses the call where the key to do it with cannot be had.
+    async fn seal_call(
+        &self,
+        call: &mut NewCall,
+        exchange_pattern: ExchangePattern,
+    ) -> Result<(), AdmissionError> {
+        sealing::seal_call(&self.seal, call, exchange_pattern)
+            .await
+            .map_err(|failure| {
+                tracing::warn!(%failure, call_id = %call.call_id, "a call is refused: its payloads cannot be sealed");
+                AdmissionError::KeyUnavailable
+            })
+    }
+
     /// The call the Backend stores.
     #[expect(
         clippy::too_many_arguments,
@@ -850,6 +877,7 @@ impl<'a> AdmissionPipeline<'a> {
                 .as_ref()
                 .filter(|_| ostrel_backend::types::is_sampled(Some(&request.trace)))
                 .and_then(|spans| spans.stored_user_attributes(&caller.user)),
+            sealed_trace_user_attributes: Vec::new(),
         };
         Ok(NewCall {
             call_id,
@@ -1029,11 +1057,10 @@ fn item_checks(stream: &EffectiveStream) -> ItemChecks {
 /// The request a call's record keeps: the payload of the header where it is the request, and nothing where it
 /// is item 1 of a channel, which the call keeps there.
 fn carried_request(exchange_pattern: ExchangePattern, request: &AdmissionRequest) -> Vec<u8> {
-    match exchange_pattern {
-        ExchangePattern::StreamRequest | ExchangePattern::Channel => Vec::new(),
-        ExchangePattern::Unspecified
-        | ExchangePattern::RequestResponse
-        | ExchangePattern::RequestStream => request.payload.clone().unwrap_or_default(),
+    if sealing::carries_request(exchange_pattern) {
+        request.payload.clone().unwrap_or_default()
+    } else {
+        Vec::new()
     }
 }
 
@@ -1149,10 +1176,6 @@ mod mod_test;
 #[cfg(test)]
 #[path = "admit_spans_test.rs"]
 mod admit_spans_test;
-
-#[cfg(test)]
-#[path = "seal_test.rs"]
-mod seal_test;
 
 #[cfg(test)]
 #[path = "request_payload_log_test.rs"]
