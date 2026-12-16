@@ -84,6 +84,7 @@ mod registrations;
 mod relay;
 mod reselection;
 mod responder_drain;
+mod responder_gap;
 mod responders;
 mod result_replay;
 mod retention;
