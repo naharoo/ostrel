@@ -159,6 +159,29 @@ pub struct SealingDek {
 /// Whether a scope has a key of its own at the provider, so that a DEK of it is checked with the provider.
 pub type RevalidatedScopes = Arc<dyn Fn(&DekScope) -> bool + Send + Sync>;
 
+/// What a scope holds: its current DEK, if it has one. The slot is locked for as long as the scope's DEK is
+/// made or checked, so that scope's needs wait for each other and no other scope's need waits for it.
+#[derive(Default)]
+struct ScopeSlot {
+    current: Mutex<Option<Current>>,
+}
+
+/// Holds the id of a DEK being opened: the openings of one DEK queue on it, those of other DEKs do not.
+struct OpeningGate {
+    gates: Arc<StdMutex<HashMap<String, Arc<Mutex<()>>>>>,
+    id: String,
+    gate: Arc<Mutex<()>>,
+}
+
+impl Drop for OpeningGate {
+    fn drop(&mut self) {
+        let mut gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
+        if Arc::strong_count(&self.gate) == 2 {
+            gates.remove(&self.id);
+        }
+    }
+}
+
 struct Current {
     dek_id: String,
     key: Arc<DekPlain>,
@@ -177,8 +200,8 @@ pub struct DekManager {
     policy: DekPolicy,
     on_created: DekCreatedSink,
     revalidated: Option<RevalidatedScopes>,
-    current: Mutex<HashMap<DekScope, Current>>,
-    opening: Mutex<()>,
+    scopes: StdMutex<HashMap<DekScope, Arc<ScopeSlot>>>,
+    openings: Arc<StdMutex<HashMap<String, Arc<Mutex<()>>>>>,
     cache: StdMutex<DekCache>,
 }
 
@@ -200,8 +223,8 @@ impl DekManager {
             policy,
             on_created,
             revalidated: None,
-            current: Mutex::new(HashMap::new()),
-            opening: Mutex::new(()),
+            scopes: StdMutex::new(HashMap::new()),
+            openings: Arc::new(StdMutex::new(HashMap::new())),
             cache: StdMutex::new(DekCache::new(policy.cache_entries(), policy.cache_ttl())),
         })
     }
@@ -216,11 +239,13 @@ impl DekManager {
     }
 
     /// The DEK to encrypt one payload of `scope` with, counted as one use. A scope's first need, and the need
-    /// after its DEK reached its age or its uses, creates a DEK that is stored before it is returned.
+    /// after its DEK reached its age or its uses, creates a DEK that is stored before it is returned. Only the
+    /// needs of one scope wait for each other; a slow provider holds back that scope alone.
     pub async fn sealing_key(&self, scope: &DekScope) -> Result<SealingDek, DekError> {
-        let mut current = self.current.lock().await;
+        let slot = self.slot_of(scope);
+        let mut current = slot.current.lock().await;
         let now = self.clock.now();
-        if let Some(held) = current.get_mut(scope)
+        if let Some(held) = current.as_mut()
             && held.uses < self.policy.max_uses()
             && !self.is_aged(held.created_at, now)
         {
@@ -229,7 +254,7 @@ impl DekManager {
                     Ok(_checked) => held.checked_at = now,
                     Err(failure) if failure.is_transient() => return Err(failure.into()),
                     Err(failure) => {
-                        current.remove(scope);
+                        *current = None;
                         return Err(failure.into());
                     }
                 }
@@ -239,11 +264,12 @@ impl DekManager {
         }
         let created = self.create(scope, now).await?;
         let sealing = self.sealing(&created);
-        current.insert(scope.clone(), created);
+        *current = Some(created);
         Ok(sealing)
     }
 
-    /// The DEK a stored envelope names: from the cache, else read, unwrapped and cached.
+    /// The DEK a stored envelope names: from the cache, else read, unwrapped and cached. The openings of one
+    /// DEK that miss together read and unwrap it once; the openings of other DEKs go on beside them.
     pub async fn opening_key(&self, dek_id: &str) -> Result<Arc<DekPlain>, DekError> {
         let id: DekId = dek_id
             .parse()
@@ -253,8 +279,8 @@ impl DekManager {
         if let Some(key) = self.cache().get(dek_id, self.clock.now()) {
             return Ok(key);
         }
-        // One miss at a time: openings of a DEK that arrive together unwrap it once, not once each.
-        let _misses = self.opening.lock().await;
+        let opening = self.opening_gate(dek_id);
+        let _misses = opening.gate.lock().await;
         if let Some(key) = self.cache().get(dek_id, self.clock.now()) {
             return Ok(key);
         }
@@ -269,6 +295,57 @@ impl DekManager {
         self.cache()
             .insert(dek_id.to_owned(), Arc::clone(&key), self.clock.now());
         Ok(key)
+    }
+
+    fn opening_gate(&self, dek_id: &str) -> OpeningGate {
+        let mut gates = self.openings.lock().unwrap_or_else(PoisonError::into_inner);
+        let gate = Arc::clone(gates.entry(dek_id.to_owned()).or_default());
+        OpeningGate {
+            gates: Arc::clone(&self.openings),
+            id: dek_id.to_owned(),
+            gate,
+        }
+    }
+
+    /// The slot of `scope`, after the slots that hold nothing a scope can use any more are dropped, and the
+    /// oldest is when the slots are as many as the cache holds. A slot someone is waiting on or working in is
+    /// never dropped: dropping it would let the scope make a second DEK.
+    fn slot_of(&self, scope: &DekScope) -> Arc<ScopeSlot> {
+        let now = self.clock.now();
+        self.cache().evict_expired(now);
+        let mut scopes = self.scopes.lock().unwrap_or_else(PoisonError::into_inner);
+        scopes.retain(|_scope, slot| {
+            Arc::strong_count(slot) > 1 || !self.is_unusable(slot.as_ref(), now)
+        });
+        if let Some(slot) = scopes.get(scope) {
+            return Arc::clone(slot);
+        }
+        if scopes.len() >= self.policy.cache_entries().get() {
+            let oldest = scopes
+                .iter()
+                .filter(|(_scope, slot)| Arc::strong_count(slot) == 1)
+                .filter_map(|(scope, slot)| {
+                    let current = slot.current.try_lock().ok()?;
+                    Some((current.as_ref().map(|held| held.created_at), scope))
+                })
+                .min_by_key(|(created_at, _scope)| *created_at)
+                .map(|(_created_at, scope)| scope.clone());
+            if let Some(oldest) = oldest {
+                scopes.remove(&oldest);
+            }
+        }
+        let slot = Arc::new(ScopeSlot::default());
+        scopes.insert(scope.clone(), Arc::clone(&slot));
+        slot
+    }
+
+    /// Whether a slot holds no DEK, or one that is aged or used up: it is replaced at its scope's next need.
+    fn is_unusable(&self, slot: &ScopeSlot, now: Ts) -> bool {
+        slot.current.try_lock().is_ok_and(|current| {
+            current.as_ref().is_none_or(|held| {
+                held.uses >= self.policy.max_uses() || self.is_aged(held.created_at, now)
+            })
+        })
     }
 
     fn cache(&self) -> std::sync::MutexGuard<'_, DekCache> {
