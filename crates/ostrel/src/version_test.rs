@@ -85,13 +85,43 @@ fn each_feature_is_reported_on_its_own() {
 }
 
 #[test]
+fn a_test_clock_switched_on_in_any_crate_that_owns_one_is_reported() {
+    for (switches, reported) in [
+        (&[false, false][..], false),
+        (&[true, false][..], true),
+        (&[false, true][..], true),
+        (&[true, true][..], true),
+        (&[][..], false),
+    ] {
+        assert_eq!(
+            BuildFeatures::from_switches(switches, false).test_clock,
+            reported,
+            "switches {switches:?}"
+        );
+    }
+}
+
+#[test]
+fn profiling_is_passed_through_from_the_binary_own_feature() {
+    assert!(BuildFeatures::from_switches(&[], true).profiling);
+    assert!(!BuildFeatures::from_switches(&[], false).profiling);
+}
+
+#[test]
+fn the_test_clock_switches_are_those_of_core_and_of_the_redis_backend() {
+    assert_eq!(
+        TEST_CLOCK_SWITCHES,
+        [
+            ostrel_core::node_clock::COMPILED_WITH_TEST_CLOCK,
+            ostrel_backend_redis::COMPILED_WITH_TEST_CLOCK,
+        ]
+    );
+}
+
+#[test]
 fn the_compiled_features_are_those_this_build_switched_on() {
     let compiled = BuildFeatures::compiled();
 
     assert_eq!(compiled.profiling, cfg!(feature = "profiling"));
-    assert_eq!(
-        compiled.test_clock,
-        ostrel_core::node_clock::COMPILED_WITH_TEST_CLOCK
-            || ostrel_backend_redis::COMPILED_WITH_TEST_CLOCK
-    );
+    assert_eq!(compiled.test_clock, TEST_CLOCK_SWITCHES.contains(&true));
 }
