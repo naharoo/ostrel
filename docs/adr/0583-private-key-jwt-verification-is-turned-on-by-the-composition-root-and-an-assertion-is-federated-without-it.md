@@ -11,8 +11,8 @@ The verifier needs what the registry does not hold: the token endpoint URL, the 
 
 - `ClientAuth::with_private_key_jwt(PrivateKeyJwt)` turns the method on. `PrivateKeyJwt::new` takes the token endpoint, the issuer, the registry, a function from a `jwks_uri` to a `FetchKeySet` and the refresh policy, and pairs every `private_key_jwt` Client with its keys; `warmup_targets` names the caches to warm.
 - Without it an assertion is only ever federated, as before: a Client's assertion is then refused as one from an unknown issuer. That is a failure that closes, and what a node that has not wired the method does.
-- The `ostrel` binary's `node::auth::client_auth` calls it; that wiring belongs to the work package that touches the composition root, and until then the `jwks_uri` of a Client is not fetched by a running node.
+- The `ostrel` binary's `node::auth::client_auth` calls it, with the token endpoint and issuer of `auth.client` and, for each `jwks_uri`, an `HttpJwksFetcher` with the refresh policy and fetch timeout of `auth.user.jwks`; the startup warms the key sets it names with those of the other issuers.
 
 ## Consequences
 
-The method is complete in the crates and refused in the binary until the composition root calls it; the row of `docs/DEFERRED.md` names it.
+The method works in a running node. A fetcher that cannot be built stops the node from starting, as one of a federation entry does.
