@@ -3886,6 +3886,32 @@ async fn an_item_is_stored_under_the_id_0_and_its_seq_and_the_grant_and_counts_i
 }
 
 #[tokio::test]
+async fn an_entry_written_before_items_were_charged_is_read_as_charged_its_payload_length() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = streaming_call();
+    backend.admit(call.clone()).await.unwrap();
+    backend.grant(&up(&call), 2, 100).await.unwrap();
+    let mut admin = redis.admin().await;
+    let stream = format!("{PREFIX}call:{}:s:up", call.call_id);
+    for (id, payload) in [("0-1", "one"), ("0-2", "three")] {
+        let _: String = redis::cmd("XADD")
+            .arg(&stream)
+            .arg(id)
+            .arg("p")
+            .arg(payload)
+            .query_async(&mut admin)
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        backend.read(&up(&call), 1, 10).await.unwrap(),
+        vec![item(1, "one"), item(2, "three")]
+    );
+}
+
+#[tokio::test]
 async fn a_read_trims_the_entries_before_its_seq_and_the_last_entry_stays_a_duplicate() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
