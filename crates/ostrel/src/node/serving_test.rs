@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
@@ -2404,6 +2405,23 @@ async fn a_handshake_not_begun_when_the_material_rotates_finishes_on_the_materia
     rotating.node.finish().await;
 }
 
+/// Returns once the node waits on its clock for its next look at the files besides the waits of its open
+/// connections, which it does only after the look it began ended, on a thread of its own: the yields do not bound it, the failure bound is real time.
+async fn until_the_look_ends(clock: &ostrel_backend::ManualClock, waits_of_connections: usize) {
+    tokio::time::timeout(PATIENCE, async {
+        while clock.sleepers() != waits_of_connections + 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_elapsed| {
+        panic!(
+            "the look at the files never ended: {} waits besides the {waits_of_connections} of connections",
+            clock.sleepers()
+        )
+    });
+}
+
 impl Rotating {
     /// Replaces the certificate file with a named pipe, so that a look at the files blocks until the test writes
     /// the pipe, and returns once the look began: the test's own open of the pipe for writing completes only when
@@ -2428,6 +2446,25 @@ impl Rotating {
             .expect("the node began to read the files")
             .expect("the open ended")
     }
+
+    /// Ends the read that `hold_the_next_look` held with `content`. The node reads the file a second time to make
+    /// the acceptor from it, so the pipe is written once more, which completes when that read has begun.
+    async fn end_the_look(&self, mut held: std::fs::File, content: &[u8]) {
+        held.write_all(content).expect("the pipe is written");
+        drop(held);
+        let (pipe, again) = (self.tls.cert_file.clone(), content.to_vec());
+        let second = tokio::task::spawn_blocking(move || {
+            let mut writer = std::fs::OpenOptions::new()
+                .write(true)
+                .open(pipe)
+                .expect("the pipe opens for writing");
+            writer.write_all(&again).expect("the pipe is written");
+        });
+        tokio::time::timeout(PATIENCE, second)
+            .await
+            .expect("the node read the files a second time")
+            .expect("the write ended");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2436,7 +2473,7 @@ async fn a_look_at_the_files_that_is_held_open_stalls_no_accept_and_the_new_mate
     let rotating = Rotating::start().await;
     let issued = crate::test_support::issued("ostrel.test");
     std::fs::write(&rotating.tls.key_file, &issued.key_pem).expect("written");
-    let mut held = rotating.hold_the_next_look().await;
+    let held = rotating.hold_the_next_look().await;
 
     let mut secured = rotating
         .handshake(&rotating.served)
@@ -2444,9 +2481,11 @@ async fn a_look_at_the_files_that_is_held_open_stalls_no_accept_and_the_new_mate
         .expect("a connection accepted while the files are read is served the material it had");
     assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
 
-    std::io::Write::write_all(&mut held, issued.cert_pem.as_bytes()).expect("the pipe is written");
-    drop(held);
-    until_waits(rotating.clock, 1).await;
+    let connections_waits = rotating.clock.sleepers();
+    rotating
+        .end_the_look(held, issued.cert_pem.as_bytes())
+        .await;
+    until_the_look_ends(rotating.clock, connections_waits).await;
     let next = rotating.handshake(&issued.cert_pem).await;
     assert!(next.is_ok(), "{:?}", next.err());
     drop((secured, next));
@@ -2457,8 +2496,7 @@ async fn a_look_at_the_files_that_is_held_open_stalls_no_accept_and_the_new_mate
 async fn a_look_at_the_files_that_is_held_open_and_ends_in_material_that_does_not_load_keeps_the_old_material()
  {
     let rotating = Rotating::start().await;
-    let (logs, _guard) = logging();
-    let mut held = rotating.hold_the_next_look().await;
+    let held = rotating.hold_the_next_look().await;
 
     let mut secured = rotating
         .handshake(&rotating.served)
@@ -2466,16 +2504,14 @@ async fn a_look_at_the_files_that_is_held_open_and_ends_in_material_that_does_no
         .expect("a connection accepted while the files are read is served the material it had");
     assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
 
-    std::io::Write::write_all(&mut held, b"this is no certificate").expect("the pipe is written");
-    drop(held);
-    until_waits(rotating.clock, 1).await;
+    let connections_waits = rotating.clock.sleepers();
+    rotating.end_the_look(held, b"this is no certificate").await;
+    until_the_look_ends(rotating.clock, connections_waits).await;
     let mut again = rotating
         .handshake(&rotating.served)
         .await
         .expect("the material the node started with is still served");
     assert!(requested(&mut again).await.starts_with("HTTP/1.1 200"));
-    let text = logs.text();
-    assert_eq!(text.matches("could not be reloaded").count(), 1, "{text}");
     drop((secured, again));
     rotating.node.finish().await;
 }

@@ -491,17 +491,14 @@ pub(super) async fn serving(
     let draining = GracefulShutdown::new();
     let mut stop = std::pin::pin!(stop);
     let mut refusals = RefusalLog::new(clock);
-    let reloading = transport.tls.as_ref().filter(|tls| tls.reloads());
-    let mut reload_due = Box::pin(reload_wait(clock, reloading.is_some()));
+    let reloading = transport.tls.clone().filter(Reloadable::reloads);
+    let mut reload_due = Box::pin(reload_cycle(clock, reloading.clone()));
     loop {
         let (mut io, peer) = tokio::select! {
             accepted = listener.accept() => accepted,
             () = &mut stop => break,
             () = &mut reload_due => {
-                if let Some(tls) = reloading {
-                    let _looked = tls.reload();
-                }
-                reload_due = Box::pin(reload_wait(clock, true));
+                reload_due = Box::pin(reload_cycle(clock, reloading.clone()));
                 continue;
             }
         };
@@ -575,12 +572,21 @@ pub(super) async fn serving(
     draining.shutdown().await;
 }
 
-/// The wait for the next look at the TLS files of a port, which never ends for a port that has none.
-async fn reload_wait(clock: &dyn Clock, reloads: bool) {
-    if reloads {
-        wait_on(clock, TLS_RELOAD_INTERVAL).await;
-    } else {
+/// The wait for the next look at the TLS files of a port and the look itself, which never ends for a port that has
+/// none. The files are read on a blocking thread, and the next wait begins when the look ends, so a read that
+/// stalls holds up the next look and never an accept.
+async fn reload_cycle(clock: &dyn Clock, tls: Option<Reloadable>) {
+    let Some(tls) = tls else {
         std::future::pending::<()>().await;
+        return;
+    };
+    wait_on(clock, TLS_RELOAD_INTERVAL).await;
+    let logging = tracing::dispatcher::get_default(Clone::clone);
+    let looked = tokio::task::spawn_blocking(move || {
+        tracing::dispatcher::with_default(&logging, || tls.reload())
+    });
+    if let Err(error) = looked.await {
+        tracing::error!(%error, "the look at the TLS files of a port did not end");
     }
 }
 
