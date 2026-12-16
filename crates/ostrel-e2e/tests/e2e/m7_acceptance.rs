@@ -5,24 +5,30 @@
 //! or cached dedup answer once it is done. With the provider `none` the same calls are stored as they always were.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel_core::armed_waits::{
     CALL_WATCH_LABEL, HTTP_POLL_LABEL, STREAM_POLL_LABEL, instance_label,
 };
-use ostrel_e2e::cluster::Cluster;
+use ostrel_e2e::cluster::{Cluster, ClusterOptions};
+use ostrel_e2e::config_options::{ClientSpec, ConfigOptions, client_key_pair};
 use ostrel_e2e::interference::Interventions;
 use ostrel_e2e::issuer::Issuer;
 use ostrel_e2e::node_config::Extra;
+use ostrel_e2e::proxy::Proxy;
 use ostrel_e2e::raw_client::{RawClient, RawStream, call_header};
 use ostrel_e2e::wait::{GRACE, bounded, until};
+use ostrel_e2e::warehouse::invoice_number;
 use ostrel_proto::ostrel::gateway::v1::{
     AppError, CallHeader, InvokeClientFrame, InvokeServerFrame, OutcomeCode, SessionClientFrame,
     SessionItem, TraceContext, session_client_frame, session_server_frame,
 };
 use ostrel_proto::ostrel::internal::v1::ForwardBlob;
+use ostrel_sdk::{Client, ClientId, Config, Credentials, Endpoint, PrivateKey};
 use ostrel_testkit::forms_contract::{Bookings, pb};
 use ostrel_testkit::passport_contract::Passports;
 use prost::Message as _;
+use serde_json::json;
 
 use crate::admission::header_frame;
 use crate::http_support::{HoldingResponder, SERVED_OPS, Web, booking, cluster_of_forms_on};
@@ -32,8 +38,8 @@ use crate::stream_capability::{CHAT, WATCH, streaming_billing};
 use crate::stream_invocation::{invocation_of, item, serving, windowed};
 use crate::stream_items::Stream;
 use crate::support::{
-    BILLING_PACKAGE, Test, accepted_frame, cluster_with, final_of, on_a_manual_clock, options,
-    with_tokens_out_of_reach_of_the_clock,
+    BILLING_PACKAGE, LONG_CALL, Test, accepted_frame, cluster_with, final_of, invoice_of,
+    issue_call, on_a_manual_clock, options, with_tokens_out_of_reach_of_the_clock,
 };
 use crate::user_support::{
     Users, cluster_of_users, header_for, pass_result, passports_registration, user_token, visit,
@@ -603,5 +609,83 @@ async fn a_request_stream_over_http_delivers_every_item_as_an_event_while_redis_
             "{marker} is in the keyspace in the clear while the stream is open"
         );
     }
+    Ok(())
+}
+
+const SIGNER: &str = "e2e-signer";
+
+/// The body of the first request the relay saw, which is the form the SDK sent the token endpoint.
+fn first_form_of(seen: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let separator = b"\r\n\r\n";
+    let at = seen
+        .windows(separator.len())
+        .position(|window| window == separator)
+        .ok_or("the relay saw no request with a body")?;
+    Ok(seen[at + separator.len()..].to_vec())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_authenticates_with_private_key_jwt_and_a_replayed_assertion_is_refused() -> Test {
+    let tokens = Proxy::start(Vec::new()).await?;
+    let (private, public) = client_key_pair();
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            options: ConfigOptions {
+                clients: vec![
+                    ConfigOptions::default().clients.remove(0),
+                    ClientSpec::with_public_key(SIGNER, public),
+                ],
+                token_endpoint: Some(format!("{}/oauth2/token", tokens.endpoint())),
+                ..ConfigOptions::default()
+            },
+            ..Extra::default()
+        },
+        ..options(1)
+    })
+    .await?;
+    tokens.point_at(vec![cluster.data_address(0)]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&seen);
+    tokens.observe(move |chunk| {
+        capture
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(chunk);
+    });
+    let responder = cluster.responder(0, "warehouse", 4)?;
+    responder.until_ready(GRACE).await?;
+    let gateway: Endpoint = cluster.node(0).data_endpoint().parse()?;
+    let token_endpoint: Endpoint = tokens.endpoint().parse()?;
+    let signer = Client::connect(
+        &Config::new(
+            gateway,
+            Credentials::PrivateKeyJwt {
+                client_id: SIGNER.parse::<ClientId>()?,
+                key: PrivateKey::from_jwk(&private)?,
+            },
+        )
+        .with_token_endpoint(token_endpoint.serving_tokens()),
+    )
+    .await?;
+    cluster.until_serving(&cluster.client(0).await?).await?;
+
+    let order = "private-key-jwt";
+    let completion = signer.call(issue_call(order, LONG_CALL)?).await;
+    let sent = first_form_of(&seen.lock().unwrap_or_else(PoisonError::into_inner))?;
+    let replay = reqwest::Client::new()
+        .post(format!("{}/oauth2/token", cluster.node(0).data_endpoint()))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(sent.clone())
+        .send()
+        .await?;
+    let status = replay.status().as_u16();
+    let answer: serde_json::Value = replay.json().await?;
+
+    assert_eq!(invoice_of(completion)?, invoice_number(order));
+    assert!(
+        String::from_utf8(sent)?.contains("client_assertion="),
+        "the SDK sent an assertion"
+    );
+    assert_eq!((status, answer), (401, json!({"error": "invalid_client"})));
     Ok(())
 }
