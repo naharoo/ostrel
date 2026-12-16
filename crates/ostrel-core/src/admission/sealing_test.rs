@@ -1,9 +1,12 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 
+use ostrel_backend::Clock as _;
 use ostrel_backend::types::NewCall;
-use ostrel_crypto::Purpose;
+use ostrel_crypto::{ProviderError, Purpose};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::gateway::v1::TraceContext;
 use ostrel_proto::ostrel::internal::v1::{
     ForwardBlob, TraceUserAttribute, TraceUserAttributes,
@@ -16,6 +19,7 @@ use crate::payload_seal::{Place, SealFailure};
 use crate::span_id_draw::SpanIdDraw;
 use crate::spans::{RecordingSpans, SampleRatio, SpanDetail};
 use crate::test_seal::{SealRig, seal_rig};
+use crate::test_backend::FakeCall;
 use crate::test_support::{access_token, system_time};
 
 const SAMPLED_TRACE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
@@ -231,4 +235,117 @@ async fn a_sealed_field_opens_only_under_its_own_purpose_and_call() {
         matches!(elsewhere, SealFailure::Corrupt(_)),
         "{elsewhere:?}"
     );
+}
+
+fn unavailable() -> ProviderError {
+    ProviderError::Unavailable {
+        reason: "no route".to_owned(),
+    }
+}
+
+fn key_unavailable() -> Outcome {
+    Outcome {
+        code: OutcomeCode::Internal.into(),
+        executed: Executed::No.into(),
+        detail: "the key for the call's payloads is unavailable".to_owned(),
+        detail_code: "KEY_UNAVAILABLE".to_owned(),
+        ..Outcome::default()
+    }
+}
+
+fn admit_calls_sent(fixture: &Fixture) -> Vec<NewCall> {
+    fixture
+        .backend
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            FakeCall::Admit(call) => Some(call),
+            _ => None,
+        })
+        .collect()
+}
+
+fn within(fixture: &mut Fixture, timeout: Duration) {
+    fixture.request.options.timeout = Some(prost_types::Duration::try_from(timeout).expect("fits"));
+}
+
+async fn refused_by(fixture: &Fixture, rig: &SealRig) -> Outcome {
+    pipeline(fixture)
+        .sealing_by(Arc::clone(&rig.seal))
+        .admit(fixture.request.clone())
+        .await
+        .expect_err("the call is refused")
+        .outcome()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dek_the_provider_refuses_refuses_the_call_key_unavailable_and_writes_nothing() {
+    let fixture = sealed_fixture("Sealed", stamped()).await;
+    let rig = seal_rig();
+    rig.provider.fail_next([ProviderError::Refused {
+        reason: "key disabled".to_owned(),
+    }]);
+
+    let outcome = refused_by(&fixture, &rig).await;
+
+    assert_eq!(outcome, key_unavailable());
+    assert_eq!(rig.provider.asked(), 1, "a refusal is not asked again");
+    assert_eq!(admit_calls_sent(&fixture), Vec::new(), "no admission was sent");
+    assert_eq!(fixture.backend.admitted(), Vec::new());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dek_the_provider_could_not_give_at_first_is_asked_again_and_the_call_is_admitted() {
+    let fixture = sealed_fixture("Sealed", stamped()).await;
+    let rig = seal_rig();
+    rig.provider.fail_next([unavailable(), unavailable()]);
+    let started = fixture.local.now();
+
+    pipeline(&fixture)
+        .sealing_by(Arc::clone(&rig.seal))
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(rig.provider.asked(), 3);
+    assert_eq!(fixture.backend.admitted().len(), 1);
+    let spent = fixture.local.now().unix_micros() - started.unix_micros();
+    assert_eq!(spent, 100_000, "two waits of the backoff floor");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_provider_that_stays_unavailable_is_asked_until_a_wait_would_leave_under_a_try_floor_of_the_deadline()
+ {
+    for (timeout, asked) in [(1000, 19), (999, 18)] {
+        let mut fixture = sealed_fixture("Sealed", stamped()).await;
+        within(&mut fixture, Duration::from_millis(timeout));
+        let rig = seal_rig();
+        rig.provider.fail_next(vec![unavailable(); 100]);
+
+        let outcome = refused_by(&fixture, &rig).await;
+
+        assert_eq!(outcome, key_unavailable(), "{timeout} ms");
+        assert_eq!(rig.provider.asked(), asked, "{timeout} ms");
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "{timeout} ms");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_admission_that_is_tried_again_sends_the_one_call_it_sealed() {
+    let fixture = sealed_fixture("SealedForwarding", stamped()).await;
+    let rig = seal_rig();
+    fixture
+        .backend
+        .script_admits([crate::test_backend::AdmitReply::NotExecuted]);
+
+    pipeline(&fixture)
+        .sealing_by(Arc::clone(&rig.seal))
+        .admit(fixture.request.clone())
+        .await
+        .expect("the second try admits the call");
+
+    let sent = admit_calls_sent(&fixture);
+    assert_eq!(sent.len(), 2, "two tries");
+    assert_eq!(sent[0], sent[1], "the same sealed call, never sealed again");
+    assert_eq!(rig.provider.asked(), 1);
 }

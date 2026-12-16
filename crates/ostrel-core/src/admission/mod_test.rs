@@ -50,7 +50,7 @@ fn spent_since(fixture: &Fixture, started: Ts) -> Duration {
 
 pub(super) struct Fixture {
     pub(super) backend: FakeBackend,
-    local: Arc<crate::test_support::AutoClock>,
+    pub(super) local: Arc<crate::test_support::AutoClock>,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
     cel: CelCompiler,
