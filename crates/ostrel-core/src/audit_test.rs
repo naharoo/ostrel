@@ -582,7 +582,11 @@ fn an_event_without_actor_or_details_reads_as_a_record_with_empty_parts() {
 
 #[test]
 fn a_created_dek_is_recorded_as_crypto_dek_created_with_its_id_and_its_scope_and_no_key() {
-    let entry = AuditEntry::dek_created("d_018f6b2a-0000-7000-8000-000000000001", "acme", "acme.orders.v1/Create");
+    let entry = AuditEntry::dek_created(
+        "d_018f6b2a-0000-7000-8000-000000000001",
+        "acme",
+        "acme.orders.v1/Create",
+    );
 
     assert_eq!(AuditAction::DekCreated.name(), "crypto.dek_created");
     assert_eq!(entry.action, AuditAction::DekCreated);
@@ -591,7 +595,10 @@ fn a_created_dek_is_recorded_as_crypto_dek_created_with_its_id_and_its_scope_and
     assert_eq!(
         entry.details,
         vec![
-            ("dek_id", "d_018f6b2a-0000-7000-8000-000000000001".to_owned()),
+            (
+                "dek_id",
+                "d_018f6b2a-0000-7000-8000-000000000001".to_owned()
+            ),
             ("tenant", "acme".to_owned()),
             ("op", "acme.orders.v1/Create".to_owned()),
         ]

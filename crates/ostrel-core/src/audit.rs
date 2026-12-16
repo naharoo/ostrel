@@ -36,6 +36,7 @@ pub enum AuditAction {
     CallsBulkCancelled,
     RegistrationForceRemoved,
     ContractDeleted,
+    DekCreated,
 }
 
 impl AuditAction {
@@ -50,6 +51,7 @@ impl AuditAction {
             Self::CallsBulkCancelled => "call.bulk_cancelled",
             Self::RegistrationForceRemoved => "registration.force_removed",
             Self::ContractDeleted => "contract.deleted",
+            Self::DekCreated => "crypto.dek_created",
         }
     }
 }
@@ -97,6 +99,30 @@ pub struct AuditEntry {
     /// The span of the call the action is about, or empty. Written on the log line only.
     pub span_id: String,
     pub storage: AuditStorage,
+}
+
+impl AuditEntry {
+    /// A DEK the node created for a scope of tenant and op. It names the DEK and its scope and carries no key
+    /// material.
+    pub fn dek_created(dek_id: &str, tenant: &str, op: &str) -> Self {
+        Self {
+            action: AuditAction::DekCreated,
+            actor: AuditActor {
+                surface: "node".to_owned(),
+                ..AuditActor::default()
+            },
+            target: dek_id.to_owned(),
+            details: vec![
+                ("dek_id", dek_id.to_owned()),
+                ("tenant", tenant.to_owned()),
+                ("op", op.to_owned()),
+            ],
+            outcome: AuditOutcome::Accepted,
+            trace_id: String::new(),
+            span_id: String::new(),
+            storage: AuditStorage::Always,
+        }
+    }
 }
 
 /// Backend time, as the node reads it; the root fills it from its `Clock`. `None` when it cannot be read.
