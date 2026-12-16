@@ -21,10 +21,7 @@ use ostrel_core::node_clock::NodeClock;
 use ostrel_core::open_count::OpenCount;
 use ostrel_core::payload_seal::PayloadSeal;
 use ostrel_core::responders::session_token::SessionToken;
-use ostrel_core::responders::{
-    ResponderInstance, ResponderSessions, SessionId, Undeliverable, end_undeliverable,
-};
-use ostrel_core::stream_reader::ReadFailed;
+use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
 use ostrel_core::stream_seal::StreamSealer;
 use ostrel_core::stream_writer::WriteRefused;
 use ostrel_edge_grpc::gateway::session::use_cases::{
@@ -107,10 +104,9 @@ fn opening_read_items(
         let seal = Arc::clone(&seal);
         Box::pin(async move {
             let sealer = StreamSealer::new(&seal, clock);
-            let read = reader.read(backend, &sealer).await;
-            if let Err(ReadFailed::Unopenable(failure)) = &read {
-                end_undeliverable(backend, reader.call_id(), Undeliverable::of(failure)).await;
-            }
+            let read = reader
+                .read_ending_the_call_of_an_unopenable_item(backend, &sealer)
+                .await;
             (reader, read)
         })
     })

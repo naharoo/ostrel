@@ -353,3 +353,131 @@ mod enumeration {
         assert_eq!(deferred(), Vec::<(&str, &str)>::new());
     }
 }
+
+mod the_call_is_ended {
+    use super::*;
+    use crate::test_backend::FakeCall;
+    use ostrel_backend::types::{Next, Resolve, ResolveReason, ResolveTarget};
+    use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
+
+    fn resolved(backend: &FakeBackend) -> Vec<Resolve> {
+        backend
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                FakeCall::Resolve(resolve) => Some(resolve),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ended(call_id: CallId, detail: &str, detail_code: &str) -> Resolve {
+        Resolve {
+            reason: ResolveReason::Fail {
+                outcome: Outcome {
+                    code: OutcomeCode::Internal.into(),
+                    detail: detail.to_owned(),
+                    detail_code: detail_code.to_owned(),
+                    ..Outcome::default()
+                },
+            },
+            target: ResolveTarget::Call(call_id),
+            next: Next::Final,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_item_that_is_no_envelope_for_its_place_ends_the_call_payload_corrupt() {
+        let rig = seal_rig();
+        let (backend, call_id) = channel_call((3, 100)).await;
+        backend
+            .append(
+                &channel(call_id, StreamDirection::Up),
+                StreamItem::Item {
+                    seq: 1,
+                    payload: Bytes::from_static(b"not an envelope"),
+                    charged: 15,
+                },
+            )
+            .await
+            .expect("the item is appended");
+        backend.take_calls();
+        let node = PlainSealing::sealing_by(rig.seal.clone()).await;
+        let mut reader = ChannelReader::up(sealed_place(call_id), 1);
+
+        let read = reader
+            .read_ending_the_call_of_an_unopenable_item(&backend, &node.sealer())
+            .await;
+
+        assert!(
+            matches!(read, Err(ReadFailed::Unopenable(SealFailure::Corrupt(_)))),
+            "{read:?}"
+        );
+        assert_eq!(
+            resolved(&backend),
+            vec![ended(
+                call_id,
+                "a payload of the call is not a valid envelope",
+                "PAYLOAD_CORRUPT"
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_key_the_provider_cannot_give_ends_the_call_key_unavailable() {
+        let rig = seal_rig();
+        let (backend, call_id) = channel_call((3, 100)).await;
+        write_sealed(&rig, &backend, call_id, 1)
+            .await
+            .expect("the item is taken");
+        backend.take_calls();
+        let reading = reading_rig(&rig);
+        reading
+            .provider
+            .fail_next_unwraps([ProviderError::Unavailable {
+                reason: "no route".to_owned(),
+            }]);
+        let node = PlainSealing::sealing_by(reading.seal.clone()).await;
+        let mut reader = ChannelReader::up(sealed_place(call_id), 1);
+
+        let read = reader
+            .read_ending_the_call_of_an_unopenable_item(&backend, &node.sealer())
+            .await;
+
+        assert!(
+            matches!(
+                read,
+                Err(ReadFailed::Unopenable(SealFailure::KeyUnavailable { .. }))
+            ),
+            "{read:?}"
+        );
+        assert_eq!(
+            resolved(&backend),
+            vec![ended(
+                call_id,
+                "the key for the call's payloads is unavailable",
+                "KEY_UNAVAILABLE"
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_item_that_opens_ends_nothing() {
+        let rig = seal_rig();
+        let (backend, call_id) = channel_call((3, 100)).await;
+        write_sealed(&rig, &backend, call_id, 1)
+            .await
+            .expect("the item is taken");
+        backend.take_calls();
+        let node = PlainSealing::sealing_by(rig.seal.clone()).await;
+        let mut reader = ChannelReader::up(sealed_place(call_id), 1);
+
+        let read = reader
+            .read_ending_the_call_of_an_unopenable_item(&backend, &node.sealer())
+            .await
+            .expect("the item opens");
+
+        assert_eq!(read.entries.len(), 1);
+        assert_eq!(resolved(&backend), Vec::new());
+    }
+}

@@ -10,6 +10,7 @@ use ostrel_backend::{Backend, BackendError};
 use ostrel_proto::identifiers::CallId;
 
 use crate::payload_seal::SealFailure;
+use crate::responders::{Undeliverable, end_undeliverable};
 use crate::stream_seal::{ChannelPlace, StreamSealer};
 
 /// How long a node that forwards a stream waits for a notification before it reads the channel again, which is
@@ -80,6 +81,20 @@ impl ChannelReader {
     /// Whether the end marker was forwarded, after which nothing is read.
     pub fn is_ended(&self) -> bool {
         self.ended
+    }
+
+    /// [`Self::read`], and where an item cannot be opened the call is ended `INTERNAL` with the detail code its
+    /// failure names, so that whoever forwards the channel finds the call over.
+    pub async fn read_ending_the_call_of_an_unopenable_item(
+        &mut self,
+        backend: &dyn Backend,
+        sealer: &StreamSealer<'_>,
+    ) -> Result<Batch, ReadFailed> {
+        let read = self.read(backend, sealer).await;
+        if let Err(ReadFailed::Unopenable(failure)) = &read {
+            end_undeliverable(backend, self.call_id(), Undeliverable::of(failure)).await;
+        }
+        read
     }
 
     /// Reads the next batch and moves past the entries it returns. An entry that is not the one the reader is at
