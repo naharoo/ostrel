@@ -1,6 +1,6 @@
 # 0526. A pass the drain gave up on is aborted and awaited before the node's lease is given up
 
-- Status: Accepted. Amends [0512](0512-the-tasks-of-the-kinds-belong-to-the-housekeeping-loops-so-the-drain-keeps-what-it-guaranteed-about-a-pass-in-flight.md)
+- Status: Accepted. Amends [0512](0512-the-tasks-of-the-kinds-belong-to-the-housekeeping-loops-so-the-drain-keeps-what-it-guaranteed-about-a-pass-in-flight.md). Amended by [0561](0561-the-pub-sub-ping-the-generation-guard-and-the-drains-abandoned-pass-are-tested-for-what-each-rule-says-the-open-bounds-wait-through-wait-on-and-an-aborted-reaper-pass-starts-no-backend-call.md)
 - Date: 2026-12-15
 
 ## Context
