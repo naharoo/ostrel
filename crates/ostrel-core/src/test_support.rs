@@ -1831,20 +1831,22 @@ pub(crate) const RESELECTING_THE_FIRST: Reselection<'static> =
 
 /// A node whose payloads are not encrypted, for tests of what a stream does besides sealing its items.
 pub(crate) struct PlainSealing {
-    seal: crate::payload_seal::PayloadSeal,
+    seal: Arc<crate::payload_seal::PayloadSeal>,
     clock: NodeClock,
 }
 
 impl PlainSealing {
     pub(crate) async fn new() -> Self {
+        Self::sealing_by(Arc::new(crate::payload_seal::PayloadSeal::disabled())).await
+    }
+
+    /// A node that seals by `seal`, for the items of an op that encrypts its payloads.
+    pub(crate) async fn sealing_by(seal: Arc<crate::payload_seal::PayloadSeal>) -> Self {
         let backend = FakeBackend::new(backend_clock());
         let clock = NodeClock::sync(auto_local_clock() as Arc<dyn Clock>, &backend)
             .await
             .expect("the fake Backend answers its time");
-        Self {
-            seal: crate::payload_seal::PayloadSeal::disabled(),
-            clock,
-        }
+        Self { seal, clock }
     }
 
     pub(crate) fn sealer(&self) -> crate::stream_seal::StreamSealer<'_> {

@@ -53,11 +53,8 @@ fn every_purpose_of_an_envelope_belongs_to_a_field() {
 }
 
 #[test]
-fn the_field_still_in_the_clear_is_the_stream_item_alone() {
-    assert_eq!(
-        deferred(),
-        vec![("stream item", "the stage that seals stream items")]
-    );
+fn no_field_is_left_in_the_clear() {
+    assert_eq!(deferred(), Vec::<(&str, &str)>::new());
 }
 
 #[test]

@@ -10,6 +10,7 @@ use ostrel_crypto::Purpose;
 pub(crate) enum Via {
     Admission,
     Completion,
+    Stream,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,9 +59,7 @@ pub(crate) const FIELDS: [Field; 10] = [
         name: "stream item",
         spec_term: Some("stream items"),
         purposes: &[Purpose::ItemUp, Purpose::ItemDown],
-        keeping: Keeping::Deferred {
-            until: "the stage that seals stream items",
-        },
+        keeping: Keeping::Sealed(Via::Stream),
     },
     Field {
         name: "app error payload",
