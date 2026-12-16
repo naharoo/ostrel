@@ -1,6 +1,6 @@
 # 0539. Every channel has a connect timeout and one attempt to re-attach or to open a session has a bound of its own
 
-- Status: Accepted
+- Status: Accepted. Amended by [0548](0548-a-responders-attempt-to-open-a-session-is-given-up-after-two-seconds-then-four-eight-and-ten-because-a-connection-nobody-answers-never-recovers-by-waiting.md)
 - Date: 2026-12-15
 
 ## Context

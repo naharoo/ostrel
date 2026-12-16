@@ -42,7 +42,7 @@
 - The shapes, queries and rules of the Admin API's reads and writes beyond the table of [§29.1](29-control-plane.md): [§29.1.1](29-control-plane.md) whole (ADRs 0363 to 0392, 0397 to 0399, 0401 to 0413, 0425 to 0428, 0430).
 - What `ostrel ctl` and `ostrel contract` take, print and leave with: [§29.4.1](29-control-plane.md) whole (ADRs 0414, 0415, 0422 to 0424, 0429, 0431), and how it logs in, what it caches and what it never prints ([§25.4](25-auth.md), the `GET /login` row of [§29.1.1](29-control-plane.md), ADRs 0416 to 0421, 0432 to 0441).
 - A heartbeat step unanswered at the next due one is given up ([§18.3](18-responders.md), ADR 0518); the bounds on a registration's queue subscription and on a party's watch of a call run on the node's clock ([§18.5](18-responders.md), ADRs 0520 and 0522).
-- The bounds on one attempt of an SDK: a connect of 10 s on every channel, and 10 s on one attempt to re-attach or to open a Responder's `Session`, after which the attempt's connection is given up and the next attempt connects anew ([§17.4](17-cancellation-detach-attach.md), ADRs 0539 and 0540).
+- The bounds on one attempt of an SDK: a connect of 10 s on every channel, and 10 s on one attempt to re-attach or to open a Responder's `Session`, after which the attempt's connection is given up and the next attempt connects anew, the attempt to open a Responder's `Session` starting at 2 s and doubling with each attempt no node answered up to the 10 s ([§17.4](17-cancellation-detach-attach.md), ADRs 0539, 0540 and 0548).
 
 ## 33.2 Resolved open items
 
