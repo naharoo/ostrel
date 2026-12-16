@@ -61,12 +61,16 @@ fn key_file(name: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(path)
 }
 
+fn crypto_section(keys: &std::path::Path) -> String {
+    format!(
+        "crypto:\n  payload_encryption:\n    provider: static\n    static:\n      keys_file: {}\n",
+        keys.display()
+    )
+}
+
 fn encrypting_extra(keys: &std::path::Path, showing_the_subject: bool) -> Extra {
     let mut sections = vec![
-        format!(
-            "crypto:\n  payload_encryption:\n    provider: static\n    static:\n      keys_file: {}\n",
-            keys.display()
-        ),
+        crypto_section(keys),
         "defaults:\n  op_policy:\n    encrypt_payloads: true\n".to_owned(),
     ];
     if showing_the_subject {
@@ -397,10 +401,10 @@ async fn encrypting_cluster_of_streams(
     with_http: bool,
 ) -> Result<(Cluster, ostrel_e2e::descriptors::Contract), Box<dyn std::error::Error>> {
     let mut options = on_a_manual_clock(1);
-    options.extra.sections = encrypting_extra(keys, false).sections[..1].to_vec();
+    options.extra.sections = vec![crypto_section(keys)];
     options.extra.interference = true;
     if with_http {
-        options.extra.more_listeners = vec![http_listener(&crate::http_support::Web::of_clients())];
+        options.extra.more_listeners = vec![http_listener(&Web::of_clients())];
     }
     let cluster = cluster_with(with_tokens_out_of_reach_of_the_clock(options)).await?;
     let contract = streaming_billing()?
