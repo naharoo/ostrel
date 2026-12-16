@@ -177,6 +177,16 @@ impl ClientRegistry {
             .collect()
     }
 
+    /// The keys of every Client that may authenticate with `private_key_jwt`, by Client id.
+    pub(crate) fn private_key_clients(&self) -> impl Iterator<Item = (&str, &PrivateKeyJwtKeys)> {
+        self.clients.values().filter_map(|client| {
+            client
+                .private_key_jwt
+                .as_ref()
+                .map(|keys| (client.id.as_str(), keys))
+        })
+    }
+
     pub fn get(&self, client_id: &str) -> Option<&RegisteredClient> {
         self.clients.get(client_id)
     }
@@ -222,7 +232,10 @@ impl ClientRegistry {
     }
 
     /// The enabled Client that may authenticate with `private_key_jwt`.
-    pub fn private_key_client(&self, client_id: &str) -> Result<&RegisteredClient, ClientLookupError> {
+    pub fn private_key_client(
+        &self,
+        client_id: &str,
+    ) -> Result<&RegisteredClient, ClientLookupError> {
         let client = self.enabled_client(client_id)?;
         if client.private_key_jwt.is_some() {
             Ok(client)
@@ -422,12 +435,13 @@ fn resolve_keys(
             }
         }
         PrivateKeyJwtMethod::Jwks(document) => {
-            let keys = KeySet::from_jwks_document(document.to_string().as_bytes()).map_err(
-                |source| ClientRegistryError::JwksInvalid {
-                    client_id: client_id.to_owned(),
-                    source,
-                },
-            )?;
+            let keys =
+                KeySet::from_jwks_document(document.to_string().as_bytes()).map_err(|source| {
+                    ClientRegistryError::JwksInvalid {
+                        client_id: client_id.to_owned(),
+                        source,
+                    }
+                })?;
             if keys.is_empty() {
                 return Err(ClientRegistryError::JwksEmpty {
                     client_id: client_id.to_owned(),

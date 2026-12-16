@@ -90,10 +90,7 @@ fn check_client(client: &ClientAuthConfig, report: &mut Report) {
             );
         }
         if let Some(PrivateKeyJwtMethod::JwksUri(jwks_uri)) = &entry.methods.private_key_jwt {
-            report.no_credentials(
-                format!("{key}.methods.private_key_jwt.jwks_uri"),
-                jwks_uri,
-            );
+            report.no_credentials(format!("{key}.methods.private_key_jwt.jwks_uri"), jwks_uri);
         }
         for (position, name) in entry.methods.federation.iter().enumerate() {
             if !federation_names.contains(name) {

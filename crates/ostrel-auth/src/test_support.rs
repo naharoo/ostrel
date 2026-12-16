@@ -11,7 +11,8 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ostrel_config::{
     CelExpression, ClientAuthConfig, ClientEntry, ClientMethods, ClientSecretHash,
-    ClientSecretMethod, ConfigDuration, FederationEntry, PrivateKeyJwtMethod, SecretRef, SecretSource,
+    ClientSecretMethod, ConfigDuration, FederationEntry, PrivateKeyJwtMethod, SecretRef,
+    SecretSource,
 };
 use ring::rand::SystemRandom;
 use ring::signature::{

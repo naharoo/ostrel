@@ -99,7 +99,13 @@ fn a_full_cache_never_evicts_a_live_jti_so_that_it_could_be_replayed() {
         Err(JtiRefusal::Replayed)
     );
     assert_eq!(
-        admit(&cache, "a", &format!("j{}", JTI_CACHE_CAPACITY - 1), NOW + 60, NOW + 1),
+        admit(
+            &cache,
+            "a",
+            &format!("j{}", JTI_CACHE_CAPACITY - 1),
+            NOW + 60,
+            NOW + 1
+        ),
         Err(JtiRefusal::Replayed)
     );
 }
@@ -144,7 +150,10 @@ fn of_many_threads_presenting_one_jti_exactly_one_is_admitted() {
     let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
     assert_eq!(
-        results.iter().filter(|r| **r == Err(JtiRefusal::Replayed)).count(),
+        results
+            .iter()
+            .filter(|r| **r == Err(JtiRefusal::Replayed))
+            .count(),
         15
     );
 }

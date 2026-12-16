@@ -6,11 +6,10 @@ use serde_json::json;
 use super::*;
 use crate::cel::{CelCompiler, CelLimits};
 use crate::client::{
-    ClientAuthMethod, PrivateKeyJwt, PrivateKeyJwtError,
-    AccessTokenSettings, AccessTokens, BasicCredentials, ClientAssertion, ClientLookupError,
-    ClientRegistry, ClientSecret, Federation, FederationError, IssueError, JwksRefreshPolicy,
-    OAuthError, RateLimit, RateLimited, SigningKeySet, TokenEndpointLimits, TokenRequest,
-    TokenRequestError,
+    AccessTokenSettings, AccessTokens, BasicCredentials, ClientAssertion, ClientAuthMethod,
+    ClientLookupError, ClientRegistry, ClientSecret, Federation, FederationError, IssueError,
+    JwksRefreshPolicy, OAuthError, PrivateKeyJwt, PrivateKeyJwtError, RateLimit, RateLimited,
+    SigningKeySet, TokenEndpointLimits, TokenRequest, TokenRequestError,
 };
 use crate::jwt::{JwsError, KeySelectionError};
 use crate::test_support::{
@@ -670,7 +669,8 @@ fn client_auth_with_private_keys(registry: ClientRegistry) -> ClientAuth {
 }
 
 fn private_key_request(sub: &str, jti: &str) -> TokenRequest {
-    let claims = json!({"iss": sub, "sub": sub, "aud": TOKEN_ENDPOINT, "exp": NOW + 60, "jti": jti});
+    let claims =
+        json!({"iss": sub, "sub": sub, "aud": TOKEN_ENDPOINT, "exp": NOW + 60, "jti": jti});
     TokenRequest {
         grant_type: Some("client_credentials".to_owned()),
         client_assertion_type: Some(
@@ -800,7 +800,8 @@ async fn a_private_key_client_presenting_a_secret_is_an_invalid_client() {
 }
 
 #[tokio::test]
-async fn without_private_key_verification_configured_the_assertion_of_a_client_is_unknown_to_federation() {
+async fn without_private_key_verification_configured_the_assertion_of_a_client_is_unknown_to_federation()
+ {
     let auth = client_auth_with(partners());
     let error = auth
         .issue_token(

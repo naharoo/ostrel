@@ -5,7 +5,7 @@
 
 use ostrel_auth::client::{
     AccessTokenError, ClientLookupError, FederationError, IssueError, JwksCacheError,
-    TokenEndpointError, TokenRequestError,
+    PrivateKeyJwtError, TokenEndpointError, TokenRequestError,
 };
 use ostrel_auth::control::ControlAuthError;
 use ostrel_auth::jwt::{ClaimError, JwsError};
@@ -147,6 +147,7 @@ impl AuthFailureReason {
         match refusal {
             TokenEndpointError::Client(error) => Some(Self::of_client_lookup(error)),
             TokenEndpointError::Federation(error) => Some(Self::of_federation(error)),
+            TokenEndpointError::PrivateKeyJwt(error) => Self::of_private_key_jwt(error),
             TokenEndpointError::Issue(IssueError::ClientDisabled { .. }) => Some(Self::Invalid),
             TokenEndpointError::Request(request) => match request {
                 TokenRequestError::NoClientAuthentication => Some(Self::Missing),
@@ -229,6 +230,23 @@ impl AuthFailureReason {
             | FederationError::ClientIdFailed { .. }
             | FederationError::ClientIdMismatch { .. } => Self::Invalid,
         }
+    }
+
+    /// A full replay cache is the node's limit, not a refused credential, so it gives no reason.
+    fn of_private_key_jwt(error: &PrivateKeyJwtError) -> Option<Self> {
+        Some(match error {
+            PrivateKeyJwtError::Jws(error) => Self::of_jws(error),
+            PrivateKeyJwtError::Keys(error) => Self::of_keys(error),
+            PrivateKeyJwtError::Claims(error) => Self::of_claims(error),
+            PrivateKeyJwtError::Client(error) => Self::of_client_lookup(error),
+            PrivateKeyJwtError::MissingIssuer
+            | PrivateKeyJwtError::SubjectMismatch
+            | PrivateKeyJwtError::LifetimeTooLong
+            | PrivateKeyJwtError::MissingJti
+            | PrivateKeyJwtError::RequestedClientMismatch { .. }
+            | PrivateKeyJwtError::Replayed => Self::Invalid,
+            PrivateKeyJwtError::ReplayCacheFull => return None,
+        })
     }
 
     fn of_client_lookup(error: &ClientLookupError) -> Self {

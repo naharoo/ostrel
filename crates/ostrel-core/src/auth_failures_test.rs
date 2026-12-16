@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime};
 use ostrel_auth::client::TokenRequestError;
 use ostrel_auth::client::{
     AccessTokenError, ClientLookupError, FederationError, JwksCacheError, JwksFetchError,
-    RateLimited, TokenEndpointError,
+    PrivateKeyJwtError, RateLimited, TokenEndpointError,
 };
 use ostrel_auth::control::ControlAuthError;
 use ostrel_auth::jwt::{ClaimError, JwsError, JwsMalformation};
@@ -319,6 +319,65 @@ fn each_refusal_of_a_client_assertion_has_the_reason_of_what_was_wrong_with_it()
         assert_eq!(
             AuthFailureReason::of_token_endpoint(&TokenEndpointError::Federation(error.clone())),
             Some(reason),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn each_refusal_of_a_private_key_assertion_has_the_reason_of_what_was_wrong_with_it() {
+    let cases = [
+        (
+            PrivateKeyJwtError::Jws(malformed_jws()),
+            Some(AuthFailureReason::Malformed),
+        ),
+        (
+            PrivateKeyJwtError::Claims(ClaimError::Expired),
+            Some(AuthFailureReason::Expired),
+        ),
+        (
+            PrivateKeyJwtError::Keys(JwksCacheError::KeysUnavailable),
+            Some(AuthFailureReason::KeysUnavailable),
+        ),
+        (
+            PrivateKeyJwtError::Client(ClientLookupError::UnknownClient {
+                client_id: "ghost".to_owned(),
+            }),
+            Some(AuthFailureReason::Invalid),
+        ),
+        (
+            PrivateKeyJwtError::MissingIssuer,
+            Some(AuthFailureReason::Invalid),
+        ),
+        (
+            PrivateKeyJwtError::SubjectMismatch,
+            Some(AuthFailureReason::Invalid),
+        ),
+        (
+            PrivateKeyJwtError::LifetimeTooLong,
+            Some(AuthFailureReason::Invalid),
+        ),
+        (
+            PrivateKeyJwtError::MissingJti,
+            Some(AuthFailureReason::Invalid),
+        ),
+        (
+            PrivateKeyJwtError::RequestedClientMismatch {
+                requested: "a".to_owned(),
+                found: "b".to_owned(),
+            },
+            Some(AuthFailureReason::Invalid),
+        ),
+        (
+            PrivateKeyJwtError::Replayed,
+            Some(AuthFailureReason::Invalid),
+        ),
+        (PrivateKeyJwtError::ReplayCacheFull, None),
+    ];
+    for (error, reason) in cases {
+        assert_eq!(
+            AuthFailureReason::of_token_endpoint(&TokenEndpointError::PrivateKeyJwt(error.clone())),
+            reason,
             "{error:?}"
         );
     }

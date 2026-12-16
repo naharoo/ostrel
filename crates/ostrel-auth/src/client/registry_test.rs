@@ -8,9 +8,10 @@ use ostrel_config::{
 use super::*;
 use crate::cel::ClientIdentity;
 use crate::client::{ClientSecret, ClientSecretHashError, RegistryFilesError};
+use crate::jwt::JwkError;
 use crate::test_support::{
-    FakeRegistryFiles, FakeSecrets, TestKey, cheap_hash, client, client_auth_config, federated_client,
-    private_key_client, private_key_uri_client, secret_client,
+    FakeRegistryFiles, FakeSecrets, TestKey, cheap_hash, client, client_auth_config,
+    federated_client, private_key_client, private_key_uri_client, secret_client,
 };
 
 fn load(clients: Vec<ClientEntry>) -> Result<ClientRegistry, ClientRegistryError> {
@@ -286,7 +287,11 @@ fn load_rejects_a_file_client_naming_an_unknown_federation_entry() {
 
 #[test]
 fn load_accepts_a_private_key_jwt_client_with_an_inline_jwks() {
-    let registry = load(vec![private_key_client("partner-gateway", &TestKey::es256())]).unwrap();
+    let registry = load(vec![private_key_client(
+        "partner-gateway",
+        &TestKey::es256(),
+    )])
+    .unwrap();
     let partner = registry.enabled_client("partner-gateway").unwrap();
     assert_eq!(partner.id(), "partner-gateway");
     assert_eq!(
@@ -297,7 +302,8 @@ fn load_accepts_a_private_key_jwt_client_with_an_inline_jwks() {
 
 #[test]
 fn load_accepts_a_private_key_jwt_client_with_an_https_jwks_uri() {
-    let partner = private_key_uri_client("partner-gateway", "https://partner.example.com/jwks.json");
+    let partner =
+        private_key_uri_client("partner-gateway", "https://partner.example.com/jwks.json");
     let registry = load(vec![partner]).unwrap();
     assert_eq!(
         registry.private_key_client("partner-gateway").unwrap().id(),
@@ -337,7 +343,7 @@ fn load_rejects_an_inline_jwks_that_is_not_a_key_set() {
         load(vec![partner]).unwrap_err(),
         ClientRegistryError::JwksInvalid {
             client_id: "partner-gateway".to_owned(),
-            source: crate::jwt::JwkError::NotAJwksDocument,
+            source: JwkError::NotAJwksDocument,
         }
     );
 }
@@ -388,7 +394,11 @@ fn private_key_client_refuses_an_unknown_and_a_disabled_client() {
 
 #[test]
 fn a_private_key_jwt_client_is_summarised_by_the_method_name_alone() {
-    let registry = load(vec![private_key_client("partner-gateway", &TestKey::es256())]).unwrap();
+    let registry = load(vec![private_key_client(
+        "partner-gateway",
+        &TestKey::es256(),
+    )])
+    .unwrap();
     let summaries = registry.summaries();
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].methods, vec![ClientAuthMethod::PrivateKeyJwt]);

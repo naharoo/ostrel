@@ -1,9 +1,12 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::*;
-use crate::client::{ClientAuthMethod, ClientLookupError, JwksCacheError, JwksFetchError};
+use crate::client::{
+    ClientAuthMethod, ClientLookupError, JTI_CACHE_CAPACITY, JwksCacheError, JwksFetchError,
+};
 use crate::jwt::{AlgorithmError, ClaimError, JwsError, KeySelectionError, SignatureError};
 use crate::test_support::{
     FakeFetcher, TestKey, at, client, hmac_token, private_key_client, private_key_uri_client,
@@ -108,7 +111,11 @@ async fn the_issuer_is_as_good_an_audience_as_the_token_endpoint() {
 #[tokio::test]
 async fn an_audience_list_holding_the_token_endpoint_is_accepted() {
     assert_eq!(
-        authenticate(&with("aud", json!(["https://elsewhere.example", TOKEN_ENDPOINT]))).await,
+        authenticate(&with(
+            "aud",
+            json!(["https://elsewhere.example", TOKEN_ENDPOINT])
+        ))
+        .await,
         Ok(PARTNER.to_owned())
     );
 }
@@ -116,7 +123,11 @@ async fn an_audience_list_holding_the_token_endpoint_is_accepted() {
 #[tokio::test]
 async fn a_foreign_audience_is_refused() {
     assert_eq!(
-        authenticate(&with("aud", json!("https://elsewhere.example/oauth2/token"))).await,
+        authenticate(&with(
+            "aud",
+            json!("https://elsewhere.example/oauth2/token")
+        ))
+        .await,
         Err(PrivateKeyJwtError::Claims(ClaimError::AudienceMismatch))
     );
 }
@@ -317,10 +328,12 @@ async fn a_client_that_authenticates_with_a_secret_may_not_present_an_assertion(
             NOW
         )
         .await,
-        Err(PrivateKeyJwtError::Client(ClientLookupError::MethodNotAllowed {
-            client_id: "legacy-batch".to_owned(),
-            method: ClientAuthMethod::PrivateKeyJwt,
-        }))
+        Err(PrivateKeyJwtError::Client(
+            ClientLookupError::MethodNotAllowed {
+                client_id: "legacy-batch".to_owned(),
+                method: ClientAuthMethod::PrivateKeyJwt,
+            }
+        ))
     );
 }
 
@@ -329,9 +342,11 @@ async fn an_assertion_of_an_unknown_client_is_refused() {
     let claims = json!({"iss": "stranger", "sub": "stranger", "aud": TOKEN_ENDPOINT, "exp": NOW + 60, "jti": "j"});
     assert_eq!(
         authenticate(&claims).await,
-        Err(PrivateKeyJwtError::Client(ClientLookupError::UnknownClient {
-            client_id: "stranger".to_owned()
-        }))
+        Err(PrivateKeyJwtError::Client(
+            ClientLookupError::UnknownClient {
+                client_id: "stranger".to_owned()
+            }
+        ))
     );
 }
 
@@ -350,9 +365,11 @@ async fn an_assertion_of_a_disabled_client_is_refused() {
             NOW
         )
         .await,
-        Err(PrivateKeyJwtError::Client(ClientLookupError::ClientDisabled {
-            client_id: "retired".to_owned()
-        }))
+        Err(PrivateKeyJwtError::Client(
+            ClientLookupError::ClientDisabled {
+                client_id: "retired".to_owned()
+            }
+        ))
     );
 }
 
@@ -421,7 +438,7 @@ fn uri_verifier(registry: &ClientRegistry, fetcher: &FakeFetcher) -> PrivateKeyJ
         registry,
         move |uri| {
             assert_eq!(uri, PARTNER_JWKS_URI);
-            fetch.clone()
+            Arc::clone(&fetch)
         },
         policy(),
     )
