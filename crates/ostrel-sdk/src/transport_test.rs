@@ -610,8 +610,8 @@ async fn a_session_the_node_ended_with_a_status_is_told_by_the_node_once_the_wri
 }
 
 /// Forwards every connection it accepts to `upstream` and counts them.
-async fn counting_proxy(upstream: SocketAddr) -> (Arc<std::sync::atomic::AtomicUsize>, SocketAddr) {
-    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+async fn counting_proxy(upstream: SocketAddr) -> (Arc<AtomicUsize>, SocketAddr) {
+    let accepted = Arc::new(AtomicUsize::new(0));
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the test's own port");
@@ -619,7 +619,7 @@ async fn counting_proxy(upstream: SocketAddr) -> (Arc<std::sync::atomic::AtomicU
     let counted = Arc::clone(&accepted);
     tokio::spawn(async move {
         while let Ok((mut downstream, _peer)) = listener.accept().await {
-            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            counted.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
                 if let Ok(mut towards) = tokio::net::TcpStream::connect(upstream).await {
                     drop(tokio::io::copy_bidirectional(&mut downstream, &mut towards).await);
@@ -647,7 +647,7 @@ async fn every_rpc_shares_one_connection_until_the_sdk_gives_it_up_and_the_next_
     let _first = attached(&rpcs).await;
     let _second = attached(&rpcs).await;
     assert_eq!(
-        connections.load(std::sync::atomic::Ordering::SeqCst),
+        connections.load(Ordering::SeqCst),
         1,
         "two attaches on one connection"
     );
@@ -655,7 +655,7 @@ async fn every_rpc_shares_one_connection_until_the_sdk_gives_it_up_and_the_next_
     (rpcs.abandon)();
     let _third = attached(&rpcs).await;
 
-    assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
 }
 
 /// An attach the node answered, read as far as the node's acceptance of it.
