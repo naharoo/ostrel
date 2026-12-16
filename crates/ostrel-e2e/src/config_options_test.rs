@@ -1275,3 +1275,19 @@ fn with_no_token_endpoint_named_the_config_names_none() {
             .contains("token_endpoint")
     );
 }
+
+#[test]
+fn the_encryption_a_scenario_asks_for_is_the_op_policy_default_of_the_config() {
+    let unset = rendered(ConfigOptions::default(), Timing::default())
+        .defaults
+        .op_policy;
+    let options = ConfigOptions {
+        encrypt_payloads: true,
+        ..ConfigOptions::default()
+    };
+
+    let set = rendered(options, Timing::default()).defaults.op_policy;
+
+    assert_eq!(unset.encrypt_payloads, None);
+    assert_eq!(set.encrypt_payloads, Some(true));
+}
