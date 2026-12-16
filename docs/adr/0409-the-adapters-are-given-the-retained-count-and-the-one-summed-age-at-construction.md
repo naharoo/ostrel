@@ -1,6 +1,6 @@
 # 0409. The adapters are given the retained count and the one summed age at construction
 
-- Status: Accepted. Amends [0356](0356-the-adapters-are-given-the-retention-at-construction-and-their-trims-agree-by-reads-that-hide-what-trims-leave.md). Amended by [0428](0428-the-revision-bound-is-the-sweeping-nodes-caps-so-a-cap-lowered-by-a-rolling-restart-can-outrun-a-call-admitted-under-the-old-one.md)
+- Status: Accepted. Amends [0356](0356-the-adapters-are-given-the-retention-at-construction-and-their-trims-agree-by-reads-that-hide-what-trims-leave.md), [0066](0066-expiry-sweeping-results-and-notifications-in-the-backend.md). Amended by [0428](0428-the-revision-bound-is-the-sweeping-nodes-caps-so-a-cap-lowered-by-a-rolling-restart-can-outrun-a-call-admitted-under-the-old-one.md)
 - Date: 2026-12-15
 
 ## Context
