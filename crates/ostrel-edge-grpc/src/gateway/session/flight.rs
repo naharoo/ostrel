@@ -6,8 +6,8 @@ use std::sync::Arc;
 use ostrel_core::attachments::{CallWatch, Woken};
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::responders::{
-    AskedHeartbeat, AttemptHeartbeat, BackendError, BegunClaim, BegunHeartbeat, Claimed,
-    RegistrationError, ReportedResult, ResultRefused,
+    AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, BegunHeartbeat,
+    Claimed, LeaseState, RegistrationError, ReportedResult, ResultRefused,
 };
 use ostrel_core::stream_items::ItemJudge;
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, STREAM_POLL_INTERVAL};
@@ -19,7 +19,7 @@ use tokio::task::{JoinError, JoinSet};
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
-use crate::gateway::session::use_cases::Session;
+use crate::gateway::session::use_cases::{Answer, Session};
 use crate::gateway::status::ProtocolViolation;
 use ostrel_core::stream_forward::{Cause, Passed, StreamForward};
 use ostrel_core::waits::{Sleeping, Wait};
@@ -862,7 +862,6 @@ impl Flight {
         let begun = (service.responders.begin_heartbeat)(session, attempts);
         let ask_to_renew = Arc::clone(&service.responders.ask_to_renew);
         let ask_progress = Arc::clone(&service.responders.ask_progress);
-        let given_up = begun.clone();
         let deadline = service
             .waits
             .heartbeat_deadline
@@ -870,16 +869,13 @@ impl Flight {
             .sleep(service.responders.terms.heartbeat_interval);
         self.heartbeating = Some(named);
         self.steps.spawn(async move {
-            let asking = async {
-                let leases = ask_to_renew(begun.clone()).await;
-                let states = ask_progress(begun.clone()).await;
-                AskedHeartbeat { leases, states }
-            };
-            tokio::select! {
-                biased;
-                asked = asking => Done::Heartbeat(begun, asked),
-                () = deadline => Done::Heartbeat(given_up, AskedHeartbeat::unanswered()),
-            }
+            let asked = ask_before_the_deadline(
+                ask_to_renew(begun.clone()),
+                ask_progress(begun.clone()),
+                deadline,
+            )
+            .await;
+            Done::Heartbeat(begun, asked)
         });
     }
 
@@ -914,6 +910,32 @@ impl Flight {
                 }
             }
         }
+    }
+}
+
+/// Asks the Backend to renew the leases and to take the pass at once, each given the whole of the step's
+/// deadline: a slow renewal never keeps the pass, which renews the leases of the attempts, from the Backend, and
+/// the other way round. What the Backend answered in time is kept; the part it did not is a lost answer, with
+/// which the reports of the pass are kept to go again.
+async fn ask_before_the_deadline(
+    mut renewing: Answer<Result<Vec<(RegId, LeaseState)>, BackendError>>,
+    mut passing: Answer<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>,
+    mut deadline: Sleeping,
+) -> AskedHeartbeat {
+    let mut leases = None;
+    let mut states = None;
+    while leases.is_none() || states.is_none() {
+        tokio::select! {
+            biased;
+            answer = &mut renewing, if leases.is_none() => leases = Some(answer),
+            answer = &mut passing, if states.is_none() => states = Some(answer),
+            () = &mut deadline => break,
+        }
+    }
+    let unanswered = AskedHeartbeat::unanswered();
+    AskedHeartbeat {
+        leases: leases.unwrap_or(unanswered.leases),
+        states: states.unwrap_or(unanswered.states),
     }
 }
 

@@ -28,7 +28,7 @@ pub struct Session {
 }
 
 /// What a use case answers once it has read the Backend.
-type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+pub(super) type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// What a use case of a Session answers, with the Session it was given back.
 type Answered<T> = Pin<Box<dyn Future<Output = (Session, T)> + Send>>;
 

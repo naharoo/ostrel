@@ -3643,7 +3643,7 @@ async fn a_renewal_the_backend_holds_does_not_keep_the_pass_of_the_attempts_from
     let (node, deadlines) = node_with_heartbeat_deadlines();
     let attempt = attempt_of(CallId::generate());
     let renewals = node.will_hold_the_renewals();
-    let mut session = registered_session(&node).await;
+    let session = registered_session(&node).await;
 
     session.send(heartbeat_naming(&attempt)).await;
     deadlines.asked_at_least(1).await;
@@ -3676,7 +3676,7 @@ async fn a_pass_the_backend_holds_does_not_keep_the_renewal_of_the_leases_from_i
     let (node, deadlines) = node_with_heartbeat_deadlines();
     let attempt = attempt_of(CallId::generate());
     let passes = node.will_hold_the_heartbeats();
-    let mut session = registered_session(&node).await;
+    let session = registered_session(&node).await;
 
     session.send(heartbeat_naming(&attempt)).await;
     deadlines.asked_at_least(1).await;
@@ -3696,7 +3696,7 @@ async fn the_reports_of_a_pass_given_up_before_the_backend_answered_go_again_wit
     let (node, deadlines) = node_with_heartbeat_deadlines();
     let attempt = attempt_of(CallId::generate());
     let passes = node.will_hold_the_heartbeats();
-    let mut session = registered_session(&node).await;
+    let session = registered_session(&node).await;
     session
         .send(heartbeat_reporting(&attempt, "most of it"))
         .await;
@@ -3731,7 +3731,7 @@ async fn a_step_given_up_part_way_books_what_the_backend_answered_and_keeps_the_
     let attempt = attempt_of(CallId::generate());
     node.will_renew(Ok(vec![(reg_id(), LeaseState::Gone)]));
     let passes = node.will_hold_the_heartbeats();
-    let mut session = registered_session(&node).await;
+    let session = registered_session(&node).await;
     session
         .send(heartbeat_reporting(&attempt, "most of it"))
         .await;
@@ -3767,7 +3767,7 @@ async fn a_pass_the_backend_answered_is_booked_when_the_renewal_is_given_up_and_
     let attempt = attempt_of(CallId::generate());
     node.will_rebind(Ok(vec![running(&attempt)]));
     let renewals = node.will_hold_the_renewals();
-    let mut session = registered_session(&node).await;
+    let session = registered_session(&node).await;
     session
         .send(heartbeat_reporting(&attempt, "most of it"))
         .await;
