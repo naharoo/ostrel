@@ -2181,7 +2181,11 @@ impl FakeBackend {
         }
         let stored = state.admitted.get(call_id)?;
         Some(CallRecord {
-            forwarded_token: None,
+            forwarded_token: stored
+                .call
+                .forwarded_token
+                .clone()
+                .filter(|_| !stored.state.is_terminal()),
             init: stored.call.record.clone(),
             dedup: None,
             admitted_at: stored.admitted_at,

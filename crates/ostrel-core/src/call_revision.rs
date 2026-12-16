@@ -100,6 +100,18 @@ impl RevisionOfCall {
             .is_some_and(LoadedOp::is_deprecated)
     }
 
+    /// The canonical JSON of the request message of the op.
+    pub fn request_json(&self, payload: &[u8]) -> Result<Vec<u8>, TellingRefused> {
+        let Some(OpValidity::Valid(valid)) = self.revision.op(&self.op).map(LoadedOp::validity)
+        else {
+            return Err(TellingRefused::Undecodable(TranscodeError::Invalid(
+                "the op is not valid in the revision".to_owned(),
+            )));
+        };
+        protobuf_to_json(valid.request_schema().message(), payload)
+            .map_err(TellingRefused::Undecodable)
+    }
+
     /// The canonical JSON of the response message of the op.
     pub fn result_json(&self, payload: &[u8]) -> Result<Vec<u8>, TellingRefused> {
         let Some(OpValidity::Valid(valid)) = self.revision.op(&self.op).map(LoadedOp::validity)

@@ -7,6 +7,7 @@ use ostrel_backend::types::{AppErrorBlob, AttemptResult, CallRecord};
 use ostrel_crypto::Purpose;
 use ostrel_proto::detail_code::INVALID_RESPONSE;
 use ostrel_proto::ostrel::gateway::v1::{AppError, BranchResult, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::CallRecordInit;
 use prost::Message as _;
 
 use crate::payload_seal::{PayloadSeal, Place, SealFailure};
@@ -23,15 +24,22 @@ pub(crate) struct ResultHome {
 
 impl ResultHome {
     pub(crate) fn of_record(record: &CallRecord) -> Self {
+        Self::of_init(&record.init)
+    }
+
+    pub(crate) fn of_init(init: &CallRecordInit) -> Self {
         Self {
-            op_id: record.init.op_id.clone(),
-            tenant: record.init.tenant.clone(),
-            encrypt_payloads: record
-                .init
+            op_id: init.op_id.clone(),
+            tenant: init.tenant.clone(),
+            encrypt_payloads: init
                 .policy
                 .as_ref()
                 .is_some_and(|policy| policy.encrypt_payloads),
         }
+    }
+
+    pub(crate) const fn encrypt_payloads(&self) -> bool {
+        self.encrypt_payloads
     }
 
     async fn seal(
@@ -56,7 +64,7 @@ impl ResultHome {
             .await
     }
 
-    fn place<'a>(&'a self, call_id: &'a str, purpose: Purpose) -> Place<'a> {
+    pub(crate) fn place<'a>(&'a self, call_id: &'a str, purpose: Purpose) -> Place<'a> {
         Place {
             call_id,
             op_id: &self.op_id,

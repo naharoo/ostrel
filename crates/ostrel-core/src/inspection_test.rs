@@ -1,5 +1,4 @@
 use bytes::Bytes;
-use ostrel_backend::Backend as _;
 use ostrel_backend::types::{AppErrorBlob, AttemptResult, ForwardedToken, Next};
 use ostrel_crypto::Purpose;
 use ostrel_proto::identifiers::CallId;
@@ -123,6 +122,7 @@ impl Rig {
                 let policy = call.record.policy.as_mut().expect("the call has a policy");
                 policy.inspectable = setup.inspectable;
                 policy.encrypt_payloads = setup.encrypted;
+                policy.forward_token = true;
             },
         )
         .await;
@@ -506,7 +506,7 @@ async fn the_branch_results_of_a_broadcast_are_not_shown_as_the_result_of_the_ca
             call.record.call_id = id.to_string();
             let policy = call.record.policy.as_mut().expect("the call has a policy");
             policy.inspectable = true;
-            policy.dispatch = ostrel_proto::ostrel::Dispatch::Broadcast.into();
+            policy.dispatch = Dispatch::Broadcast.into();
         },
     )
     .await;

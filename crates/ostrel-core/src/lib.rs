@@ -25,9 +25,7 @@ pub mod contract_diff;
 pub mod contract_listing;
 pub mod dispatch;
 pub mod drain;
-#[cfg(test)]
-#[path = "inspection_test.rs"]
-mod inspection_test;
+pub mod inspection;
 pub mod jitter;
 pub mod json_transcoding;
 pub mod key_paging;
