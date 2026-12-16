@@ -160,6 +160,10 @@ impl AwsKmsKeyProvider {
 }
 
 /// How a failed request ended, and the error it is to the lifecycle.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the SDK's error type is non-exhaustive, and a kind it adds that is neither a service error nor a transport one cannot be asked again"
+)]
 fn classify<E>(failure: &SdkError<E, HttpResponse>) -> (KmsOutcome, ProviderError)
 where
     E: ProvideErrorMetadata + std::error::Error + Send + Sync + 'static,
@@ -169,10 +173,13 @@ where
             let code = failure.code().unwrap_or("Unknown");
             let reason = format!("{code}: {}", failure.message().unwrap_or("no message"));
             let status = failure.raw_response().map(|raw| raw.status().as_u16());
-            match outcome_of_code(code, status) {
-                KmsOutcome::Refused => (KmsOutcome::Refused, ProviderError::Refused { reason }),
-                outcome => (outcome, ProviderError::Unavailable { reason }),
-            }
+            let outcome = outcome_of_code(code, status);
+            let error = if outcome == KmsOutcome::Refused {
+                ProviderError::Refused { reason }
+            } else {
+                ProviderError::Unavailable { reason }
+            };
+            (outcome, error)
         }
         SdkError::TimeoutError(_) | SdkError::DispatchFailure(_) | SdkError::ResponseError(_) => (
             KmsOutcome::Unavailable,

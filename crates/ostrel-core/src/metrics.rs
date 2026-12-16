@@ -221,6 +221,15 @@ where
     family
 }
 
+/// The counter of the requests a node sends to the key service.
+fn kms_counter(registry: &mut Registry) -> Family<KmsLabels, Counter> {
+    counters(
+        registry,
+        "ostrel_kms_requests",
+        "Requests this node sent to the key service, each attempt once",
+    )
+}
+
 /// The counters of what an admission answered: a dedup result and a refusing quota.
 fn admission_counters(
     registry: &mut Registry,
@@ -366,11 +375,7 @@ impl Metrics {
         let reaper_claims = Family::default();
         let reaper_passes = Family::default();
         let sweeper_passes = Family::default();
-        let kms_requests = counters(
-            &mut registry,
-            "ostrel_kms_requests",
-            "Requests this node sent to the key service, each attempt once",
-        );
+        let kms_requests = kms_counter(&mut registry);
         let registry_invalid_ops = registry_gauges(&mut registry, build);
         let (connections, sessions) = open_gauges(&mut registry);
         let auth_failures = auth_failures_counter(&mut registry);

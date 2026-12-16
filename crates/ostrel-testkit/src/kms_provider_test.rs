@@ -112,7 +112,7 @@ async fn a_cluster_dek_is_wrapped_by_the_default_key_under_the_cluster_context()
     assert_eq!(wrapped.master_key_id, "key-default");
     assert_eq!(wrapped.encryption_context, context("c", "-", "*"));
     assert_eq!((wrapped.tenant.as_str(), wrapped.op.as_str()), ("-", "*"));
-    assert!(!wrapped.wrapped_key.is_empty());
+    assert_ne!(wrapped.wrapped_key, Vec::<u8>::new());
     assert_eq!(
         node.requests.seen(),
         vec![request(Called::GenerateDataKey, KmsOutcome::Ok)]

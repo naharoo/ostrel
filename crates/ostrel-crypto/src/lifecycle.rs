@@ -207,6 +207,7 @@ impl DekManager {
     /// A DEK of a scope `scopes` names is checked with the provider (unwrapped again) at most every cache ttl
     /// that it is encrypted with, and retired when the provider refuses it: a key the provider no longer
     /// serves stops sealing within the ttl, not at the DEK's age.
+    #[must_use]
     pub fn with_revalidation(mut self, scopes: RevalidatedScopes) -> Self {
         self.revalidated = Some(scopes);
         self

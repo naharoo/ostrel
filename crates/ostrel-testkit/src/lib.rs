@@ -10,9 +10,11 @@ pub mod example_contract;
 #[cfg(feature = "kms")]
 pub mod fake_kms;
 pub mod forms_contract;
-#[cfg(all(test, feature = "kms"))]
+#[cfg(test)]
+#[cfg(feature = "kms")]
 mod kms_lifecycle_test;
-#[cfg(all(test, feature = "kms"))]
+#[cfg(test)]
+#[cfg(feature = "kms")]
 mod kms_provider_test;
 #[cfg(feature = "node")]
 pub mod node;

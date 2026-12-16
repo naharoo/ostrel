@@ -208,13 +208,12 @@ async fn read_request(reader: &mut BufReader<TcpStream>) -> Option<Request> {
     })
 }
 
-/// The access key id of a SigV4 `Authorization` header: what follows `Credential=` up to the first `/`.
+/// The access key id of a `SigV4` `Authorization` header: what follows `Credential=` up to the first `/`.
 fn access_key_of(authorization: &str) -> String {
     authorization
         .split_once("Credential=")
         .and_then(|(_before, rest)| rest.split_once('/'))
-        .map(|(access_key, _scope)| access_key.to_owned())
-        .unwrap_or_default()
+        .map_or_else(String::new, |(access_key, _scope)| access_key.to_owned())
 }
 
 async fn serve(stream: TcpStream, state: Shared) {
@@ -230,9 +229,8 @@ async fn serve(stream: TcpStream, state: Shared) {
             ),
         };
         let payload = body.to_string();
-        let error_type = kind
-            .map(|kind| format!("x-amzn-ErrorType: {kind}\r\n"))
-            .unwrap_or_default();
+        let error_type =
+            kind.map_or_else(String::new, |kind| format!("x-amzn-ErrorType: {kind}\r\n"));
         let reply = format!(
             "HTTP/1.1 {status} FAKE\r\nContent-Type: application/x-amz-json-1.1\r\nx-amzn-RequestId: fake\r\n{error_type}Content-Length: {}\r\n\r\n{payload}",
             payload.len()
