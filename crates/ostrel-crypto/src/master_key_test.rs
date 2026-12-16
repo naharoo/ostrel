@@ -1,4 +1,3 @@
-use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::json;
 
@@ -53,7 +52,8 @@ fn a_master_key_is_named_after_the_key_it_holds() {
 
 #[test]
 fn an_entry_is_refused_when_the_system_has_no_randomness() {
-    let error = generate_master_key_entry(&|_| Err(RandomUnavailable)).expect_err("nothing to fill it");
+    let error =
+        generate_master_key_entry(&|_| Err(RandomUnavailable)).expect_err("nothing to fill it");
 
     assert_eq!(error, RandomUnavailable);
 }
@@ -62,14 +62,12 @@ fn an_entry_is_refused_when_the_system_has_no_randomness() {
 fn a_document_of_a_generated_entry_is_one_the_static_provider_reads_with_that_key_active() {
     let entry = generate_master_key_entry(COUNTED).expect("the key generates");
 
-    let document = KeyDocument::parse(&format!(r#"{{"keys":[{}]}}"#, entry.to_json())).expect("parses");
+    let document =
+        KeyDocument::parse(&format!(r#"{{"keys":[{}]}}"#, entry.to_json())).expect("parses");
 
     assert_eq!(document.active_id(), entry.id);
     assert_eq!(document.active().status, MasterKeyStatus::Active);
-    assert_eq!(
-        BASE64.encode(document.active().bytes.as_bytes()),
-        entry.key
-    );
+    assert_eq!(BASE64.encode(document.active().bytes.as_bytes()), entry.key);
 }
 
 #[test]

@@ -19,7 +19,7 @@ pub use lifecycle::{
     BackendDeks, DekCreated, DekCreatedSink, DekError, DekManager, DekPolicy, DekPolicyError,
     DekStore, SealingDek,
 };
+pub use master_key::{Fill, MasterKeyEntry, fill_from_system, generate_master_key_entry};
 pub use provider::{KeyProvider, ProviderError};
 pub use scope::DekScope;
 pub use static_provider::StaticKeyProvider;
-pub use master_key::{Fill, MasterKeyEntry, fill_from_system, generate_master_key_entry};

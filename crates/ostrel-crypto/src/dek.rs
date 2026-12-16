@@ -8,6 +8,13 @@ use zeroize::Zeroize;
 #[error("the system random number generator failed")]
 pub struct RandomUnavailable;
 
+/// Fills `buffer` with random bytes from the system generator.
+pub fn fill_from_system(buffer: &mut [u8]) -> Result<(), RandomUnavailable> {
+    SystemRandom::new()
+        .fill(buffer)
+        .map_err(|_unavailable| RandomUnavailable)
+}
+
 /// A data encryption key in the clear. It is cleared from memory when dropped and never printed.
 pub struct DekPlain([u8; DekPlain::LEN]);
 
@@ -21,9 +28,7 @@ impl DekPlain {
 
     pub fn generate() -> Result<Self, RandomUnavailable> {
         let mut bytes = [0u8; Self::LEN];
-        SystemRandom::new()
-            .fill(&mut bytes)
-            .map_err(|_unavailable| RandomUnavailable)?;
+        fill_from_system(&mut bytes)?;
         Ok(Self(bytes))
     }
 

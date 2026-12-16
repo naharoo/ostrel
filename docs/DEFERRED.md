@@ -103,9 +103,7 @@ Cheap now and breaking afterwards, because each changes a public type that users
 
 Each is behaviour that works today, in a crate that should not own it. Moving one changes no behaviour, so each is a small work package or a rider on a milestone that already touches the target crate.
 
-| Rule | Where it is | Where it belongs |
-|---|---|---|
-| The `payload` key document of `keygen`: its shape, key length, encoding and naming | `ostrel` | `ostrel-crypto`, which is empty until M7, which moves it |
+None at present.
 
 ## Gaps in the spec, the config or the SDK
 

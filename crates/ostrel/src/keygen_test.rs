@@ -23,13 +23,7 @@ fn a_payload_keys_document_is_the_entry_as_the_only_key() {
 
     assert_eq!(printed["keys"].as_array().map(Vec::len), Some(1));
     assert_eq!(printed["keys"][0]["status"], json!("active"));
-    assert_eq!(
-        document,
-        format!(
-            r#"{{"keys":[{}]}}"#,
-            printed["keys"][0].to_string()
-        )
-    );
+    assert_eq!(document, format!(r#"{{"keys":[{}]}}"#, printed["keys"][0]));
 }
 
 #[test]
