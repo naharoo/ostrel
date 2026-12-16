@@ -613,3 +613,101 @@ fn a_cluster_quota_warns_of_nothing_where_the_tenant_of_a_caller_nobody_identifi
     assert_eq!(warnings(&unresolvable), Vec::<String>::new());
     assert_eq!(warnings(&resolvable).len(), 2);
 }
+
+const INERT: &str = "SECTION_INERT: this release accepts the section and does nothing with it";
+
+#[test]
+fn a_section_the_file_sets_and_no_code_reads_is_a_warning_naming_it() {
+    let yaml = format!("{OPEN_LISTENERS}control:\n  session:\n    ttl: 1h\n");
+
+    assert_eq!(warnings(&yaml), [format!("control.session: {INERT}")]);
+}
+
+#[test]
+fn a_file_that_sets_no_inert_section_warns_of_none() {
+    assert_eq!(warnings(OPEN_LISTENERS), Vec::<String>::new());
+}
+
+#[test]
+fn every_inert_section_the_file_sets_is_a_warning_after_those_of_the_quotas_in_the_order_of_the_list()
+ {
+    let yaml = format!(
+        "{OPEN_LISTENERS}quotas:\n{}crypto:\n  payload_encryption:\n    dek_cache:\n      max_entries: 5\ncontrol:\n  mcp:\n    allow_writes: true\n",
+        quota("per-client", "client.id")
+    );
+
+    assert_eq!(
+        warnings(&yaml),
+        [
+            anonymous(0, "per-client", "edge-a"),
+            anonymous(0, "per-client", "edge-b"),
+            format!("control.mcp: {INERT}"),
+            format!("crypto.payload_encryption.dek_cache: {INERT}"),
+        ]
+    );
+}
+
+fn with_redis(heartbeat_interval: &str, command_timeout: &str) -> String {
+    let redis = format!(
+        "backend:\n  kind: redis\n  redis:\n    url_env: OSTREL_REDIS_URL\n    command_timeout: {command_timeout}\nresponders:\n  heartbeat_interval: {heartbeat_interval}\n"
+    );
+    OPEN_LISTENERS.replace("backend:\n  kind: memory\n", &redis)
+}
+
+fn the_interval_is_too_short(interval: &str, timeout: &str) -> String {
+    format!(
+        "responders.heartbeat_interval: HEARTBEAT_NOT_ABOVE_COMMAND_TIMEOUT: the interval {interval} is not greater than `backend.redis.command_timeout` {timeout}, so a Backend command that times out outlasts the interval and the heartbeat step of a Session is given up at its deadline"
+    )
+}
+
+#[test]
+fn a_heartbeat_interval_no_longer_than_the_redis_command_timeout_is_a_warning() {
+    assert_eq!(
+        warnings(&with_redis("1s", "5s")),
+        [the_interval_is_too_short("1s", "5s")]
+    );
+}
+
+#[test]
+fn a_heartbeat_interval_equal_to_the_redis_command_timeout_is_a_warning() {
+    assert_eq!(
+        warnings(&with_redis("2s", "2s")),
+        [the_interval_is_too_short("2s", "2s")]
+    );
+}
+
+#[test]
+fn a_heartbeat_interval_one_millisecond_above_the_redis_command_timeout_warns_of_nothing() {
+    assert_eq!(warnings(&with_redis("2001ms", "2s")), Vec::<String>::new());
+}
+
+#[test]
+fn the_default_heartbeat_interval_and_command_timeout_warn_of_nothing() {
+    let defaults = with_redis("10s", "2s");
+
+    assert_eq!(warnings(&defaults), Vec::<String>::new());
+}
+
+#[test]
+fn a_cluster_on_the_memory_backend_has_no_command_timeout_to_compare_with_the_heartbeat_interval() {
+    let yaml = format!("{OPEN_LISTENERS}responders:\n  heartbeat_interval: 1ms\n");
+
+    assert_eq!(warnings(&yaml), Vec::<String>::new());
+}
+
+#[test]
+fn the_heartbeat_warning_comes_after_the_warnings_of_the_quotas_and_before_those_of_the_inert_sections()
+ {
+    let yaml = format!(
+        "{}control:\n  mcp:\n    allow_writes: true\n",
+        with_redis("1s", "5s")
+    );
+
+    assert_eq!(
+        warnings(&yaml),
+        [
+            the_interval_is_too_short("1s", "5s"),
+            format!("control.mcp: {INERT}"),
+        ]
+    );
+}

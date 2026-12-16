@@ -5,26 +5,36 @@
 //! call, a caller or a user.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::hash::Hash;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
-use ostrel_backend::types::{ExpiryKind, StreamDirection, SweepKind};
+use ostrel_backend::types::{ClusterCounts, ExpiryKind, StreamDirection, SweepKind};
 use ostrel_proto::identifiers::{NodeId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 use prometheus_client::encoding::{
-    EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text,
+    EncodeLabel as _, EncodeLabelSet, LabelSetEncoder, prometheus_text, text,
 };
 use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::exemplar::HistogramWithExemplars;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
-use prometheus_client::metrics::histogram::{Histogram, exponential_buckets};
+use prometheus_client::metrics::histogram::exponential_buckets;
 use prometheus_client::registry::Registry;
 
+use crate::auth_failures::AuthFailures;
+use crate::cluster_gauges::ClusterSeries;
 use crate::observation::{AttemptEnded, CallFinished, Redelivered, Retried};
+use crate::open_count::OpenCount;
 
 pub const CONTENT_TYPE: &str = prometheus_text::CONTENT_TYPE;
+
+/// The `OpenMetrics` exposition, which carries exemplars and ends with `# EOF`.
+pub const OPENMETRICS_CONTENT_TYPE: &str =
+    "application/openmetrics-text; version=1.0.0; charset=utf-8";
 
 /// What `ostrel_build_info` reports about this node.
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +73,11 @@ impl DedupResult {
             Self::Conflict => "conflict",
         }
     }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct ListenerLabels {
+    listener: String,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
@@ -160,16 +175,23 @@ struct BuildLabels {
     protocol: String,
 }
 
-type HistogramFamily<Labels> = Family<Labels, Histogram, fn() -> Histogram>;
+/// The only labels an exemplar carries: the trace the observation belongs to.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct TraceLabels {
+    trace_id: String,
+}
+
+type DurationHistogram = HistogramWithExemplars<TraceLabels>;
+type HistogramFamily<Labels> = Family<Labels, DurationHistogram, fn() -> DurationHistogram>;
 
 /// From 5 ms to about 78 minutes: a call lasts as long as its op's timeout allows.
-fn call_duration_histogram() -> Histogram {
-    Histogram::new(exponential_buckets(0.005, 2.5, 16))
+fn call_duration_histogram() -> DurationHistogram {
+    HistogramWithExemplars::new(exponential_buckets(0.005, 2.5, 16))
 }
 
 /// From 0.5 ms to 16 s: what one admission or one Backend request takes.
-fn request_duration_histogram() -> Histogram {
-    Histogram::new(exponential_buckets(0.0005, 2.0, 16))
+fn request_duration_histogram() -> DurationHistogram {
+    HistogramWithExemplars::new(exponential_buckets(0.0005, 2.0, 16))
 }
 
 fn build_info_gauge(build: &BuildInfo<'_>) -> Family<BuildLabels, Gauge> {
@@ -213,6 +235,50 @@ fn admission_counters(
     (dedup, throttled)
 }
 
+/// The gauges that describe this node's registry and build: the invalid ops, which the node updates, and the
+/// build info.
+fn registry_gauges(registry: &mut Registry, build: &BuildInfo<'_>) -> Gauge {
+    let invalid_ops = Gauge::default();
+    registry.register(
+        "ostrel_registry_invalid_ops",
+        "Ops of the latest revisions that are invalid",
+        invalid_ops.clone(),
+    );
+    registry.register(
+        "ostrel_build_info",
+        "The version and protocol of this node, always 1",
+        build_info_gauge(build),
+    );
+    invalid_ops
+}
+
+/// The gauges of what is open on this node: connections by listener, and Responder Sessions.
+fn auth_failures_counter(registry: &mut Registry) -> AuthFailures {
+    let auth_failures = AuthFailures::default();
+    registry.register(
+        "ostrel_auth_failures",
+        "Credentials a surface of this node refused, by the surface and a fixed reason",
+        auth_failures.counted.clone(),
+    );
+    auth_failures
+}
+
+fn open_gauges(registry: &mut Registry) -> (Family<ListenerLabels, Gauge>, Gauge) {
+    let connections = Family::<ListenerLabels, Gauge>::default();
+    registry.register(
+        "ostrel_connections",
+        "Connections open on a Listener of this node, or on its control port",
+        connections.clone(),
+    );
+    let sessions = Gauge::default();
+    registry.register(
+        "ostrel_sessions",
+        "Responder Sessions open on this node",
+        sessions.clone(),
+    );
+    (connections, sessions)
+}
+
 /// The counters of what the end of an attempt led to: a redelivery and a retry.
 fn led_to_counters(
     registry: &mut Registry,
@@ -238,6 +304,7 @@ fn led_to_counters(
 pub struct Metrics {
     registry: Registry,
     group_label: bool,
+    exemplars: bool,
     admission_duration: HistogramFamily<OpLabels>,
     deprecated_calls: Family<OpLabels, Counter>,
     stream_items: Family<StreamItemLabels, Counter>,
@@ -254,6 +321,11 @@ pub struct Metrics {
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
     registry_invalid_ops: Gauge,
+    connections: Family<ListenerLabels, Gauge>,
+    listener_gauges: Mutex<BTreeMap<String, Gauge>>,
+    sessions: Gauge,
+    auth_failures: AuthFailures,
+    cluster: ClusterSeries,
 }
 
 impl Metrics {
@@ -266,9 +338,9 @@ impl Metrics {
         let calls = Family::default();
         let (dedup, throttled) = admission_counters(&mut registry);
         let call_duration =
-            Family::new_with_constructor(call_duration_histogram as fn() -> Histogram);
+            Family::new_with_constructor(call_duration_histogram as fn() -> DurationHistogram);
         let admission_duration =
-            Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
+            Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let attempts = Family::default();
         let (redeliveries, retries) = led_to_counters(&mut registry);
         let deprecated_calls = counters(
@@ -282,13 +354,14 @@ impl Metrics {
             "Items appended to the channels of streams",
         );
         let backend_requests =
-            Family::new_with_constructor(request_duration_histogram as fn() -> Histogram);
+            Family::new_with_constructor(request_duration_histogram as fn() -> DurationHistogram);
         let backend_errors = Family::default();
         let reaper_claims = Family::default();
         let reaper_passes = Family::default();
         let sweeper_passes = Family::default();
-        let registry_invalid_ops = Gauge::default();
-        let build_info = build_info_gauge(build);
+        let registry_invalid_ops = registry_gauges(&mut registry, build);
+        let (connections, sessions) = open_gauges(&mut registry);
+        let auth_failures = auth_failures_counter(&mut registry);
 
         registry.register(
             "ostrel_calls",
@@ -331,16 +404,6 @@ impl Metrics {
             "Passes of the sweepers of this node that the Backend answered",
             sweeper_passes.clone(),
         );
-        registry.register(
-            "ostrel_registry_invalid_ops",
-            "Ops of the latest revisions that are invalid",
-            registry_invalid_ops.clone(),
-        );
-        registry.register(
-            "ostrel_build_info",
-            "The version and protocol of this node, always 1",
-            build_info,
-        );
         Self {
             registry,
             group_label,
@@ -360,13 +423,41 @@ impl Metrics {
             backend_requests,
             backend_errors,
             registry_invalid_ops,
+            connections,
+            sessions,
+            auth_failures,
+            cluster: ClusterSeries::new(group_label),
+            exemplars: false,
+            listener_gauges: Mutex::default(),
         }
+    }
+
+    /// `observability.metrics.exemplars`: where it is true, the duration of a call whose trace is sampled
+    /// carries its trace id as an exemplar of the `OpenMetrics` exposition.
+    #[must_use]
+    pub fn with_exemplars(mut self, on: bool) -> Self {
+        self.exemplars = on;
+        self
+    }
+
+    /// Whether `observability.metrics.exemplars` is on: only then is an `OpenMetrics` exposition served.
+    pub fn exemplars_on(&self) -> bool {
+        self.exemplars
+    }
+
+    /// The exemplar of an observation whose call has a sampled trace `trace_id`, when exemplars are on.
+    fn exemplar_of(&self, trace_id: Option<&str>) -> Option<TraceLabels> {
+        trace_id
+            .filter(|_| self.exemplars)
+            .map(|trace_id| TraceLabels {
+                trace_id: trace_id.to_owned(),
+            })
     }
 
     pub fn admission_observed(&self, op: &OpId, took: Duration) {
         self.admission_duration
             .get_or_create(&OpLabels { op: op.to_string() })
-            .observe(took.as_secs_f64());
+            .observe(took.as_secs_f64(), None, None);
     }
 
     pub fn deprecated_call_admitted(&self, op: &OpId) {
@@ -400,7 +491,11 @@ impl Metrics {
             .inc();
         self.call_duration
             .get_or_create(&CallOutcomeLabels { op, outcome })
-            .observe(finished.duration.as_secs_f64());
+            .observe(
+                finished.duration.as_secs_f64(),
+                self.exemplar_of(finished.trace_id.as_deref()),
+                None,
+            );
     }
 
     /// A call the admission refused: it is counted under the outcome the caller got and has no duration, as it
@@ -505,7 +600,7 @@ impl Metrics {
     ) {
         self.backend_requests
             .get_or_create(&MethodLabels { method })
-            .observe(took.as_secs_f64());
+            .observe(took.as_secs_f64(), None, None);
         if let Some(error) = failure {
             self.backend_errors
                 .get_or_create(&MethodFailureLabels {
@@ -514,6 +609,48 @@ impl Metrics {
                 })
                 .inc();
         }
+    }
+
+    /// The count of the connections open on `listener`, which shows as a series at zero from now on.
+    pub fn connections_on(&self, listener: &str) -> OpenCount {
+        let gauge = self.connections.get_or_create_owned(&ListenerLabels {
+            listener: listener.to_owned(),
+        });
+        self.listener_gauges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(listener.to_owned(), gauge.clone());
+        OpenCount::of(gauge)
+    }
+
+    /// The connections open on every Listener and the control port of this node, in all.
+    pub fn open_connections(&self) -> u64 {
+        self.listener_gauges
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|gauge| u64::try_from(gauge.get()).unwrap_or_default())
+            .sum()
+    }
+
+    /// The handle every surface that refuses a credential counts its refusals through.
+    pub fn auth_failures(&self) -> AuthFailures {
+        self.auth_failures.clone()
+    }
+
+    /// The count of the Responder Sessions open on this node.
+    pub fn sessions(&self) -> OpenCount {
+        OpenCount::of(self.sessions.clone())
+    }
+
+    /// Shows the cluster's counts as the four sampled gauges, replacing what was shown.
+    pub(crate) fn show_cluster_counts(&self, counts: &ClusterCounts) {
+        self.cluster.show(counts);
+    }
+
+    /// Shows none of the four sampled gauges.
+    pub(crate) fn hide_cluster_counts(&self) {
+        self.cluster.hide();
     }
 
     #[expect(
@@ -529,9 +666,26 @@ impl Metrics {
         clippy::expect_used,
         reason = "encoding into a String cannot fail: the only error an encoder reports is its writer's, and a String's never fails"
     )]
+    pub fn render_openmetrics(&self) -> String {
+        let mut exposition = String::new();
+        text::encode_registry(&mut exposition, &self.registry).expect("a String takes every write");
+        self.cluster
+            .render_openmetrics_into(&mut exposition)
+            .expect("a String takes every write");
+        text::encode_eof(&mut exposition).expect("a String takes every write");
+        exposition
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "encoding into a String cannot fail: the only error an encoder reports is its writer's, and a String's never fails"
+    )]
     pub fn render(&self) -> String {
         let mut exposition = String::new();
         prometheus_text::encode(&mut exposition, &self.registry)
+            .expect("a String takes every write");
+        self.cluster
+            .render_into(&mut exposition)
             .expect("a String takes every write");
         exposition
     }

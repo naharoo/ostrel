@@ -10,11 +10,12 @@ use ostrel_backend::types::{
     Admission, AppErrorBlob, AppendResult, AttemptProgress, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallSelector, CallState, CallSummary,
     CancelRequest, CancelResult, Capabilities, Channel, ClaimContinuation, ClaimId, ClaimRequest,
-    Claimed, CollectRule, Completion, Cursor, DedupRecordState, DedupSpec, DispatchSpec, Event,
-    ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, NewCall, Next,
-    NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration, Resolve, ResolveReason,
-    ResolveTarget, RevisionNumber, RevisionWrite, Seq, SessionId, StateFilter, StreamDirection,
-    StreamItem, StreamRef, StreamState, SweepKind, Target, Transition, WrappedDek, quota_key_hash,
+    Claimed, ClusterCounts, CollectRule, Completion, Cursor, DedupRecordState, DedupSpec,
+    DispatchSpec, Event, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made,
+    NewCall, Next, NodeInfo, Page, Paged, QuotaCheck, RegFilter, RegRenewal, Registration,
+    RegistrationInfo, Resolve, ResolveReason, ResolveTarget, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, StateFilter, StreamDirection, StreamItem, StreamRef, StreamState,
+    SweepKind, Target, Transition, WrappedDek, quota_key_hash,
 };
 use ostrel_backend::{Backend, BackendError, Clock, ManualClock};
 use ostrel_proto::identifiers::{
@@ -94,11 +95,8 @@ async fn every_method_the_fake_does_not_implement_is_refused() {
     refuses!(backend, migrate(1));
     refuses!(backend, put_revision(write, Seq::ZERO));
     refuses!(backend, delete_contract(&package, Seq::ZERO));
-    refuses!(backend, revisions(&package));
-    refuses!(backend, registrations(RegFilter::default(), page()));
     refuses!(backend, put_dek(WrappedDek::default()));
     refuses!(backend, dek(&DekId::generate()));
-    refuses!(backend, append_audit(AuditEvent::default()));
     refuses!(backend, audit(AuditFilter::default(), page()));
 }
 
@@ -124,6 +122,8 @@ fn node_info() -> NodeInfo {
         node_id: NodeId::generate(),
         version: "0.1.0".to_owned(),
         started_at: Ts::UNIX_EPOCH,
+        counts: None,
+        lease_ends_at: None,
     }
 }
 
@@ -695,6 +695,21 @@ async fn the_fake_fails_the_membership_reads_a_test_scripts() {
         "{failed:?}"
     );
     assert_eq!(backend.members(&op).await.unwrap(), vec![group("eu", 2, 7)]);
+}
+
+#[tokio::test]
+async fn the_fake_fails_the_registration_listings_a_test_scripts() {
+    let backend = FakeBackend::new(backend_clock());
+
+    backend.fail(FailingMethod::Registrations, 1);
+    let failed = backend.registrations(RegFilter::default(), page()).await;
+    let listed = backend.registrations(RegFilter::default(), page()).await;
+
+    assert!(
+        matches!(failed, Err(BackendError::NotExecuted { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(listed.unwrap().items, Vec::new());
 }
 
 #[tokio::test]
@@ -1330,7 +1345,7 @@ async fn a_sweep_of_a_fake_that_holds_no_record_of_a_family_deletes_nothing() {
 }
 
 #[tokio::test]
-async fn the_fake_refuses_a_sweep_of_revisions_and_one_of_no_record() {
+async fn the_fake_sweeps_no_revision_and_refuses_a_sweep_of_no_record() {
     let backend = FakeBackend::new(backend_clock());
     backend.fail(FailingMethod::Sweep, 1);
 
@@ -1342,9 +1357,10 @@ async fn the_fake_refuses_a_sweep_of_revisions_and_one_of_no_record() {
         matches!(failed, Err(BackendError::NotExecuted { .. })),
         "{failed:?}"
     );
-    assert!(
-        matches!(revisions, Err(BackendError::Internal { .. })),
-        "the retention revisions are measured against is not part of a sweep: {revisions:?}"
+    assert_eq!(
+        revisions.unwrap(),
+        0,
+        "the fake keeps no revision to delete"
     );
     assert!(
         matches!(batchless, Err(BackendError::Invalid { .. })),
@@ -1759,6 +1775,30 @@ async fn the_fake_reads_the_revisions_it_stores() {
     assert_eq!(unknown, None);
 }
 
+#[tokio::test]
+async fn the_fake_lists_the_metadata_of_the_revisions_it_stores_and_can_fail_the_listing() {
+    let backend = FakeBackend::new(backend_clock());
+    let (first, second) = (
+        orders_revision(ORDERS_CONTRACT, 1),
+        orders_revision(ORDERS_CONTRACT, 2),
+    );
+    backend.store_revision(first.clone());
+    backend.store_revision(second.clone());
+    let package = first.meta.package.clone();
+
+    let listed = backend.revisions(&package).await.unwrap();
+    let unknown = backend
+        .revisions(&"acme.other.v1".parse().unwrap())
+        .await
+        .unwrap();
+    backend.fail(FailingMethod::Revisions, 1);
+    let failed = backend.revisions(&package).await;
+
+    assert_eq!(listed, vec![first.meta, second.meta]);
+    assert_eq!(unknown, Vec::new());
+    assert!(matches!(failed, Err(BackendError::NotExecuted { .. })));
+}
+
 const LEASE_TTL: Duration = Duration::from_secs(30);
 
 fn create() -> OpId {
@@ -1783,6 +1823,7 @@ fn registration(
         capacity,
         labels: BTreeMap::new(),
         lease_ttl: LEASE_TTL,
+        sdk: None,
     }
 }
 
@@ -3030,6 +3071,7 @@ async fn the_fake_refuses_a_lease_that_cannot_become_a_lease_end() {
     let reg_id = RegId::generate();
     let forever = Registration {
         lease_ttl: Duration::MAX,
+        sdk: None,
         ..registration(reg_id, &session, "eu", vec![create()], 4)
     };
 
@@ -3073,6 +3115,7 @@ async fn the_fake_refuses_a_renewal_whose_lease_would_end_past_the_largest_insta
     backend
         .register(Registration {
             lease_ttl: almost_forever,
+            sdk: None,
             ..registration(reg_id, &session, "eu", vec![create()], 4)
         })
         .await
@@ -6364,6 +6407,8 @@ async fn the_fake_gives_the_attempt_the_span_id_its_dispatch_carried_in_the_clai
         vec![ostrel_backend::types::DispatchedAttempt {
             attempt: AttemptNumber::FIRST,
             span_id: span(7),
+            queued_at: Ts::UNIX_EPOCH,
+            unclaimed_end: None,
         }]
     );
 }
@@ -6420,6 +6465,8 @@ async fn the_fake_gives_each_branch_of_a_broadcast_the_span_id_its_own_dispatch_
             vec![ostrel_backend::types::DispatchedAttempt {
                 attempt: AttemptNumber::FIRST,
                 span_id: span(2),
+                queued_at: Ts::UNIX_EPOCH,
+                unclaimed_end: None,
             }],
             span(2)
         )
@@ -6493,10 +6540,14 @@ async fn the_fake_gives_a_redelivered_attempt_the_span_id_of_its_redelivery_and_
             ostrel_backend::types::DispatchedAttempt {
                 attempt: AttemptNumber::FIRST,
                 span_id: span(7),
+                queued_at: Ts::UNIX_EPOCH,
+                unclaimed_end: None,
             },
             ostrel_backend::types::DispatchedAttempt {
                 attempt: AttemptNumber::try_from(2).unwrap(),
                 span_id: span(8),
+                queued_at: Ts::UNIX_EPOCH,
+                unclaimed_end: None,
             },
         ]
     );
@@ -7428,4 +7479,225 @@ async fn the_fake_refuses_to_end_a_call_that_is_not_a_stream() {
             "a stream end of a unary call is invalid"
         );
     }
+}
+
+fn audit_event(id: &str, action: &str, at_unix_us: i64) -> AuditEvent {
+    AuditEvent {
+        id: id.to_owned(),
+        action: action.to_owned(),
+        at_unix_us,
+        ..AuditEvent::default()
+    }
+}
+
+#[tokio::test]
+async fn the_fake_keeps_the_audit_events_appended_to_it_in_order() {
+    let backend = FakeBackend::new(backend_clock());
+    let now = backend.now().await.unwrap().unix_micros();
+    let first = audit_event("a1", "x", now);
+    let second = audit_event("a2", "x", now);
+
+    backend.append_audit(first.clone()).await.unwrap();
+    backend.append_audit(second.clone()).await.unwrap();
+
+    assert_eq!(backend.appended_audit(), vec![first, second]);
+}
+
+#[tokio::test]
+async fn the_fake_refuses_the_audit_events_both_adapters_refuse() {
+    let backend = FakeBackend::new(backend_clock());
+    let now = backend.now().await.unwrap().unix_micros();
+    let bound = i64::try_from(ostrel_backend::types::AUDIT_FUTURE_BOUND.as_micros()).unwrap();
+
+    for refused in [
+        audit_event("", "x", now),
+        audit_event("a", "", now),
+        audit_event("a", "x", -1),
+        audit_event("a", "x", now + bound + 1),
+    ] {
+        assert!(
+            matches!(
+                backend.append_audit(refused.clone()).await,
+                Err(BackendError::Invalid { .. })
+            ),
+            "{refused:?}"
+        );
+    }
+    backend
+        .append_audit(audit_event("a", "x", now + bound))
+        .await
+        .unwrap();
+    assert_eq!(backend.appended_audit().len(), 1);
+}
+
+#[tokio::test]
+async fn the_fake_lists_its_live_registrations_by_registration_id_a_page_at_a_time() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let reg_id = RegId::generate();
+        ids.push(reg_id.to_string());
+        backend
+            .register(registration(reg_id, &session, "eu", vec![create()], 4))
+            .await
+            .unwrap();
+    }
+    ids.sort();
+
+    let first = backend
+        .registrations(
+            RegFilter::default(),
+            Page {
+                after: None,
+                limit: NonZeroU32::new(2).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    let second = backend
+        .registrations(
+            RegFilter::default(),
+            Page {
+                after: first.next.clone(),
+                limit: NonZeroU32::new(2).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let listed = |paged: &Paged<RegistrationInfo>| {
+        paged
+            .items
+            .iter()
+            .map(|info| info.registration.reg_id.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&first), ids[..2].to_vec());
+    assert_eq!(listed(&second), ids[2..].to_vec());
+    assert_eq!(second.next, None);
+}
+
+#[tokio::test]
+async fn the_fake_lists_no_registration_that_was_deregistered_and_narrows_by_op() {
+    let backend = FakeBackend::new(backend_clock());
+    let session = session_id();
+    let gone = RegId::generate();
+    let creating = RegId::generate();
+    let other = RegId::generate();
+    backend
+        .register(registration(gone, &session, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+    backend
+        .register(registration(creating, &session, "eu", vec![create()], 4))
+        .await
+        .unwrap();
+    backend
+        .register(registration(
+            other,
+            &session,
+            "eu",
+            vec!["acme.orders.v1.Orders/Other".parse().unwrap()],
+            4,
+        ))
+        .await
+        .unwrap();
+    backend.deregister(&gone).await.unwrap();
+
+    let listed = backend
+        .registrations(
+            RegFilter {
+                op: Some(create()),
+                ..RegFilter::default()
+            },
+            Page {
+                after: None,
+                limit: NonZeroU32::new(10).unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        listed
+            .items
+            .iter()
+            .map(|info| info.registration.reg_id)
+            .collect::<Vec<_>>(),
+        vec![creating]
+    );
+}
+
+#[tokio::test]
+async fn the_fake_grants_the_sampler_lease_as_the_port_specifies_it() {
+    let clock = backend_clock();
+    let backend = FakeBackend::new(Arc::clone(&clock));
+    let (first, second) = (NodeId::generate(), NodeId::generate());
+    let ttl = Duration::from_secs(10);
+
+    assert_eq!(
+        backend.acquire_sampler(&first, ttl).await.unwrap(),
+        SamplerLease::Held
+    );
+    assert_eq!(
+        backend.acquire_sampler(&second, ttl).await.unwrap(),
+        SamplerLease::HeldBy(first)
+    );
+    clock
+        .advance(ttl.saturating_sub(Duration::from_micros(1)))
+        .unwrap();
+    assert_eq!(
+        backend.acquire_sampler(&second, ttl).await.unwrap(),
+        SamplerLease::HeldBy(first),
+        "a microsecond before its end the lease is the holder's"
+    );
+    backend.release_sampler(&second).await.unwrap();
+    assert_eq!(
+        backend.acquire_sampler(&first, ttl).await.unwrap(),
+        SamplerLease::Held,
+        "a release by a node that does not hold it changes nothing, and the holder renews"
+    );
+    backend.release_sampler(&first).await.unwrap();
+    assert_eq!(
+        backend.acquire_sampler(&second, ttl).await.unwrap(),
+        SamplerLease::Held,
+        "a release passes the lease on at once"
+    );
+    clock.advance(ttl).unwrap();
+    assert_eq!(
+        backend.acquire_sampler(&first, ttl).await.unwrap(),
+        SamplerLease::Held,
+        "an expired lease passes on"
+    );
+}
+
+#[tokio::test]
+async fn the_fake_answers_the_counts_it_was_given_and_fails_each_sampling_method_as_never_sent() {
+    let backend = FakeBackend::new(backend_clock());
+    let node = NodeId::generate();
+    let counts = ClusterCounts {
+        calls_in_flight: BTreeMap::from([("acme.orders.v1.Orders/Create".parse().unwrap(), 2)]),
+        ..ClusterCounts::default()
+    };
+    backend.set_cluster_counts(counts.clone());
+
+    assert_eq!(backend.cluster_counts().await.unwrap(), counts);
+
+    backend.fail(FailingMethod::ClusterCounts, 1);
+    backend.fail(FailingMethod::AcquireSampler, 1);
+    backend.fail(FailingMethod::ReleaseSampler, 1);
+    assert!(matches!(
+        backend.cluster_counts().await,
+        Err(BackendError::NotExecuted { .. })
+    ));
+    assert!(matches!(
+        backend.acquire_sampler(&node, Duration::from_secs(1)).await,
+        Err(BackendError::NotExecuted { .. })
+    ));
+    assert!(matches!(
+        backend.release_sampler(&node).await,
+        Err(BackendError::NotExecuted { .. })
+    ));
+    assert_eq!(backend.cluster_counts().await.unwrap(), counts);
 }

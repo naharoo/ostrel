@@ -39,6 +39,18 @@ pub struct CallMove {
     pub outcome: Option<Outcome>,
     /// What the end of an attempt led to, which a Broadcast branch's call state does not show.
     pub led_to: LedTo,
+    /// Whether the call's trace is sampled: the sampled flag of the trace flags its admission carried. A trace
+    /// that carried none a node can read is not sampled.
+    pub sampled: bool,
+    /// The 32 hex digits of the call's trace id, present exactly when `sampled` is true.
+    pub trace_id: Option<String>,
+}
+
+impl CallMove {
+    /// Whether this move is what completed the call: it entered `Completed` from another state.
+    pub fn completed_it(&self) -> bool {
+        self.entered == CallState::Completed && self.left != CallState::Completed
+    }
 }
 
 /// What the end of an attempt led to: a transition leads to at most one of them. A replay names what the first
@@ -72,6 +84,13 @@ pub struct AttemptMove {
     pub outcome: Option<Outcome>,
 }
 
+impl AttemptMove {
+    /// Whether this move is what ended the attempt: it entered `Ended` from another phase.
+    pub fn ended_it(&self) -> bool {
+        self.entered == AttemptPhase::Ended && self.left != AttemptPhase::Ended
+    }
+}
+
 /// Where a claimed attempt is in its life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttemptPhase {
@@ -80,3 +99,7 @@ pub enum AttemptPhase {
     Stopping,
     Ended,
 }
+
+#[cfg(test)]
+#[path = "moved_test.rs"]
+mod moved_test;

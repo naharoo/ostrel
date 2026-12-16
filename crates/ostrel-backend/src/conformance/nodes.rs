@@ -2,13 +2,24 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::NodeId;
 
-use super::samples::{group, node, op, registration, session, subjects};
+use super::samples::{group, later, node, op, registration, session, subjects};
 use super::{BackendFactory, ConformanceError, ConformanceFixture};
-use crate::types::{ClaimId, ExpiryKind, ExpirySubject, NodeInfo, Registration};
+use crate::types::{ClaimId, ExpiryKind, ExpirySubject, NodeCounts, NodeInfo, Registration};
 use crate::{Backend, BackendError};
 
 const NODE_TTL: Duration = Duration::from_secs(15);
 const CLAIM_TTL: Duration = Duration::from_secs(30);
+
+/// The nodes as `nodes()` answered them, without the end of their lease, for a scenario that is not about it.
+pub(super) fn without_lease_ends(nodes: Vec<NodeInfo>) -> Vec<NodeInfo> {
+    nodes
+        .into_iter()
+        .map(|node| NodeInfo {
+            lease_ends_at: None,
+            ..node
+        })
+        .collect()
+}
 
 fn by_node_id(mut nodes: Vec<NodeInfo>) -> Vec<NodeInfo> {
     nodes.sort_by_key(|info| info.node_id);
@@ -28,7 +39,7 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
     backend.node_heartbeat(&second, NODE_TTL).await?;
 
     assert_eq!(
-        backend.nodes().await?,
+        without_lease_ends(backend.nodes().await?),
         by_node_id(vec![first.clone(), second.clone()]),
         "every node that heartbeats is listed"
     );
@@ -41,7 +52,7 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
     backend.node_heartbeat(&upgraded, NODE_TTL).await?;
 
     assert_eq!(
-        backend.nodes().await?,
+        without_lease_ends(backend.nodes().await?),
         by_node_id(vec![upgraded.clone(), second.clone()]),
         "a heartbeat replaces the node's record"
     );
@@ -58,7 +69,7 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
     fixture.clock().advance(Duration::from_secs(5))?;
 
     assert_eq!(
-        backend.nodes().await?,
+        without_lease_ends(backend.nodes().await?),
         vec![upgraded],
         "a node whose lease ends now is absent, without a sweep"
     );
@@ -70,6 +81,79 @@ pub async fn f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires<
         ),
         vec![(ExpiryKind::NodeLease, ExpirySubject::Node(second.node_id))],
         "the expired node's NodeLease entry is due; the renewed node's is not"
+    );
+    Ok(())
+}
+
+/// What `nodes()` answers of `node` whose lease ends at `ends_at`, the counts being those of `node`.
+fn listed(node: &NodeInfo, ends_at: ostrel_proto::identifiers::Ts) -> NodeInfo {
+    NodeInfo {
+        lease_ends_at: Some(ends_at),
+        ..node.clone()
+    }
+}
+
+pub async fn f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers_them_with_the_end_of_the_lease<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let began = backend.now().await?;
+    let counted = NodeInfo {
+        counts: Some(NodeCounts {
+            connections: 3,
+            sessions: 2,
+        }),
+        ..node("1.0.0")
+    };
+    let uncounted = node("1.0.0");
+    backend.node_heartbeat(&counted, NODE_TTL).await?;
+    backend.node_heartbeat(&uncounted, NODE_TTL).await?;
+
+    assert_eq!(
+        backend.nodes().await?,
+        by_node_id(vec![
+            listed(&counted, later(began, NODE_TTL)),
+            listed(&uncounted, later(began, NODE_TTL)),
+        ]),
+        "a node answers the counts it published, or none when it published none, and its lease's end"
+    );
+
+    fixture.clock().advance(Duration::from_secs(10))?;
+    let renewed_at = backend.now().await?;
+    let renewed = NodeInfo {
+        counts: Some(NodeCounts {
+            connections: 7,
+            sessions: 0,
+        }),
+        ..counted.clone()
+    };
+    backend.node_heartbeat(&renewed, NODE_TTL).await?;
+
+    assert_eq!(
+        backend.nodes().await?,
+        by_node_id(vec![
+            listed(&renewed, later(renewed_at, NODE_TTL)),
+            listed(&uncounted, later(began, NODE_TTL)),
+        ]),
+        "a renewal replaces the counts and moves the end of the lease; a count of zero is a count"
+    );
+
+    let silent = NodeInfo {
+        counts: None,
+        ..counted
+    };
+    backend.node_heartbeat(&silent, NODE_TTL).await?;
+
+    assert_eq!(
+        backend.nodes().await?,
+        by_node_id(vec![
+            listed(&silent, later(renewed_at, NODE_TTL)),
+            listed(&uncounted, later(began, NODE_TTL)),
+        ]),
+        "a renewal that carries no counts leaves none, never the counts of the renewal before"
     );
     Ok(())
 }
@@ -90,7 +174,7 @@ pub async fn f108_node_leave_removes_the_node_and_makes_its_node_lease_due_now<
     backend.node_leave(&NodeId::generate()).await?;
 
     assert_eq!(
-        backend.nodes().await?,
+        without_lease_ends(backend.nodes().await?),
         vec![staying],
         "a node that left is not listed"
     );
@@ -127,6 +211,7 @@ pub async fn f109_leases_a_backend_cannot_represent_are_rejected<F: BackendFacto
         let register = backend
             .register(Registration {
                 lease_ttl: ttl,
+                sdk: None,
                 ..template.clone()
             })
             .await;
@@ -141,7 +226,7 @@ pub async fn f109_leases_a_backend_cannot_represent_are_rejected<F: BackendFacto
         );
     }
     assert_eq!(
-        backend.nodes().await?,
+        without_lease_ends(backend.nodes().await?),
         Vec::new(),
         "a rejected heartbeat stores no node"
     );

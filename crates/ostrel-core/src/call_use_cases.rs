@@ -12,10 +12,11 @@ use crate::admission::{AdmissionRequest, AdmittedCall};
 use crate::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallWatch, CancelAnswer, Polled, Waiting,
 };
+use crate::call_log::LogTrace;
 use crate::cancellation::{CallRole, CancelReason, CancelResult, KeyCancelRefused};
 use crate::stream_reader::{Batch, ChannelReader, CreditForwarder, Forward, ReadFailed};
 use crate::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
-use ostrel_config::ListenerConfig;
+use ostrel_config::{ListenerConfig, ListenerKind};
 use ostrel_proto::identifiers::{CallId, OpId};
 
 /// What a use case answers once it has read the Backend.
@@ -35,7 +36,7 @@ pub type AttachToCall = Arc<
             Option<Duration>,
             Option<OpId>,
             ListenerConfig,
-        ) -> Answer<Result<Attached, CallRefused>>
+        ) -> Answer<Result<(Attached, Option<LogTrace>), CallRefused>>
         + Send
         + Sync,
 >;
@@ -65,7 +66,13 @@ pub type LookUpAfterCancel = Arc<
 /// A cancel the call's own stream sends: the stream was opened through its listener's check. What the party is to
 /// the call says whether the op's cancel rule judges the cancel.
 pub type RequestCancel = Arc<
-    dyn Fn(Caller, CallId, CancelReason, CallRole) -> Answer<Result<CancelResult, CallRefused>>
+    dyn Fn(
+            Caller,
+            CallId,
+            CancelReason,
+            CallRole,
+            ListenerKind,
+        ) -> Answer<Result<CancelResult, CallRefused>>
         + Send
         + Sync,
 >;

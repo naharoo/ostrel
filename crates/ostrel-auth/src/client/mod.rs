@@ -40,7 +40,8 @@ pub use metadata::{
 };
 pub use rate_limit::{RateLimit, RateLimited, TokenLimitsRefused};
 pub use registry::{
-    ClientAuthMethod, ClientLookupError, ClientRegistry, ClientRegistryError, RegisteredClient,
+    ClientAuthMethod, ClientLookupError, ClientRegistry, ClientRegistryError, ClientSummary,
+    RegisteredClient,
 };
 pub use registry_files::{RegistryFilesError, expand_clients_files, read_clients_file};
 pub use secret::{ClientSecret, ClientSecretHash, ClientSecretHashError, hash_client_secret};

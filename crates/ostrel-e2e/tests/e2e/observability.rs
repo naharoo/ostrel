@@ -16,9 +16,14 @@ use ostrel_proto::ostrel::gateway::v1::{
     session_server_frame,
 };
 use ostrel_testkit::billing_contract::{Invoices, pb as billing};
+use ostrel_testkit::collector::Collector;
 use prost::Message as _;
 use serde_json::Value;
 
+use crate::http_support::{
+    HoldingResponder, JSON, Request, SERVED_OPS, Web, booking_json, client_token,
+    cluster_of_forms_on, web_url,
+};
 use crate::session::{
     Answer, billing_registration, frame, next_frame, open, register, result_frame,
 };
@@ -127,6 +132,219 @@ async fn the_trace_a_caller_names_reaches_the_responder_and_the_log_lines_of_the
         assert_eq!(line["op"], Invoices::ISSUE, "{line}");
         assert_eq!(line["client_id"], "e2e-client", "{line}");
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_parent_a_responder_is_given_is_the_span_id_of_the_attempt_span_the_node_exports()
+-> Test {
+    let collector = Collector::grpc().await?;
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            sections: vec![format!(
+                "observability:\n  otlp:\n    endpoint: {}\n    protocol: grpc\n    sample_ratio: 1.0\n",
+                collector.endpoint()
+            )],
+            ..Extra::default()
+        },
+        ..options(2)
+    })
+    .await?;
+    let mut session = open(&cluster.raw_client(1).await?).await?;
+    let Answer::Registered(registered) =
+        register(&mut session, billing_registration("parent", "raw")).await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    let raw = cluster.raw_client(0).await?;
+    let mut served = raw.invoke();
+    served.send(traced_header("o-parent")).await?;
+    accepted_call_id(&mut served).await?;
+    session
+        .send(frame(session_client_frame::Frame::Grant(
+            GrantInvocations {
+                reg_id: registered.reg_id,
+                n: 1,
+            },
+        )))
+        .await?;
+    let session_server_frame::Frame::Invocation(invocation) = next_frame(&mut session).await?
+    else {
+        return Err("the session was given no invocation".into());
+    };
+    session
+        .send(result_frame(
+            invocation.r#ref.as_ref().ok_or("no attempt")?,
+            "INV",
+        ))
+        .await?;
+    final_of(&mut served).await?;
+
+    let given = invocation
+        .trace
+        .ok_or("the invocation carries no trace")?
+        .traceparent;
+    let given_parent = given.split('-').nth(2).ok_or("no parent id")?.to_owned();
+    let given_bytes = given_parent
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| Ok(u8::from_str_radix(std::str::from_utf8(pair)?, 16)?))
+        .collect::<Result<Vec<u8>, Box<dyn std::error::Error>>>()?;
+    let exported = until(
+        "the node exported the attempt span",
+        Duration::from_secs(60),
+        || async {
+            collector
+                .received()
+                .iter()
+                .flat_map(|received| &received.spans)
+                .find(|span| span.name.starts_with("ostrel.attempt"))
+                .map(|span| span.span_id.clone())
+        },
+    )
+    .await?;
+
+    assert_eq!(given_bytes, exported, "{given}");
+    assert_ne!(
+        given_parent, CALLER_SPAN,
+        "the caller's own span is not the parent"
+    );
+    Ok(())
+}
+
+fn hex_of(span_id: &[u8]) -> Option<String> {
+    Some(format!(
+        "{:016x}",
+        u64::from_be_bytes(span_id.try_into().ok()?)
+    ))
+}
+
+async fn cluster_logging_payloads(
+    collector: &Collector,
+) -> Result<Cluster, Box<dyn std::error::Error>> {
+    cluster_of_forms_on(
+        &Web::of_clients(),
+        ClusterOptions {
+            extra: Extra {
+                log_level: Some("debug".to_owned()),
+                sections: vec![
+                    format!(
+                        "observability:\n  otlp:\n    endpoint: {}\n    protocol: grpc\n    sample_ratio: 1.0\n",
+                        collector.endpoint()
+                    ),
+                    "defaults:\n  op_policy:\n    log_payloads: true\n".to_owned(),
+                ],
+                ..Extra::default()
+            },
+            ..options(1)
+        },
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_over_the_http_edge_logs_its_payloads_under_the_context_and_the_spans_the_collector_received()
+-> Test {
+    let collector = Collector::grpc().await?;
+    let cluster = cluster_logging_payloads(&collector).await?;
+    let mut responder = HoldingResponder::serving(&cluster, &SERVED_OPS, 1).await?;
+    let url = web_url(&cluster)?;
+    let token = client_token(&cluster).await?;
+
+    let posting = Request::post(&format!(
+        "{url}/v1/ops/{}",
+        ostrel_testkit::forms_contract::Bookings::HOLD
+    ))
+    .bearer(&token)
+    .header("traceparent", &format!("00-{TRACE_ID}-{CALLER_SPAN}-01"))
+    .body(JSON, booking_json("b-1").into_bytes())
+    .send();
+    let serving = async {
+        let invocation = responder.invocation().await?;
+        responder
+            .confirm(
+                invocation.r#ref.as_ref().ok_or("no attempt")?,
+                "b-1",
+                "told",
+            )
+            .await?;
+        Ok::<(), Box<dyn std::error::Error>>(())
+    };
+    let (finished, served) = tokio::join!(posting, serving);
+    let finished = finished?;
+    served?;
+    let call_id = finished.call_id()?;
+
+    let exported = until(
+        "the node exported the call and the attempt spans",
+        Duration::from_secs(60),
+        || async {
+            let spans: Vec<_> = collector
+                .received()
+                .iter()
+                .flat_map(|received| received.spans.clone())
+                .collect();
+            let call = spans
+                .iter()
+                .find(|span| span.name.starts_with("ostrel.call"))?;
+            let attempt = spans
+                .iter()
+                .find(|span| span.name.starts_with("ostrel.attempt"))?;
+            Some((hex_of(&call.span_id)?, hex_of(&attempt.span_id)?))
+        },
+    )
+    .await?;
+    let lines = logged(&cluster);
+    let of = |message: &str| -> Vec<&Value> {
+        lines
+            .iter()
+            .filter(|line| line["call_id"] == call_id && line["msg"] == message)
+            .collect()
+    };
+    let request = of("the request payload of a call");
+    let response = of("the response payload of a call");
+    let edge = of("a call watch is open");
+
+    assert_eq!(finished.status, 200, "{finished:?}");
+    assert_eq!(request.len(), 1, "{request:?}");
+    assert_eq!(response.len(), 1, "{response:?}");
+    assert_eq!(edge.len(), 1, "{edge:?}");
+    for line in [request[0], response[0], edge[0]] {
+        assert_eq!(line["level"], "DEBUG", "{line}");
+        assert_eq!(line["trace_id"], TRACE_ID, "{line}");
+        assert_eq!(
+            line["op"],
+            ostrel_testkit::forms_contract::Bookings::HOLD,
+            "{line}"
+        );
+        assert_eq!(line["client_id"], "e2e-client", "{line}");
+    }
+    assert_eq!(
+        request[0]["span_id"], exported.0,
+        "the request is of the call span"
+    );
+    assert_eq!(
+        response[0]["span_id"], exported.1,
+        "the response is of the attempt span"
+    );
+    assert_eq!(
+        edge[0]["span_id"], exported.0,
+        "a line the HTTP edge's wait writes is of the call span"
+    );
+    assert!(
+        request[0]["json"]
+            .as_str()
+            .is_some_and(|text| text.contains("b-1")),
+        "{}",
+        request[0]
+    );
+    assert!(
+        response[0]["json"]
+            .as_str()
+            .is_some_and(|text| text.contains("told")),
+        "{}",
+        response[0]
+    );
     Ok(())
 }
 
@@ -329,4 +547,72 @@ async fn no_secret_token_key_or_payload_a_workload_used_appears_in_any_log_of_an
         assert!(leaking.is_empty(), "{marker}: {leaking:?}");
     }
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scrape_that_asks_for_openmetrics_shows_the_trace_id_of_a_sampled_call_on_its_duration_and_one_end_of_the_document()
+-> Test {
+    let cluster = cluster_with(ClusterOptions {
+        extra: Extra {
+            sections: vec!["observability:\n  metrics:\n    exemplars: true\n".to_owned()],
+            ..Extra::default()
+        },
+        ..options(2)
+    })
+    .await?;
+    let responder = cluster.responder(1, "warehouse", 2)?;
+    responder.until_ready(GRACE).await?;
+    let mut call = cluster.raw_client(0).await?.invoke();
+    call.send(traced_header("o-exemplar")).await?;
+    accepted_call_id(&mut call).await?;
+    final_of(&mut call).await?;
+
+    let scraped = || async {
+        let mut texts = Vec::new();
+        for node in &cluster.nodes {
+            let text = reqwest::Client::new()
+                .get(format!("{}/metrics", node.ops_url()))
+                .header("accept", "application/openmetrics-text")
+                .send()
+                .await
+                .ok()?
+                .text()
+                .await
+                .ok()?;
+            texts.push(text);
+        }
+        Some(texts)
+    };
+    let texts = until(
+        "the duration of the call carrying its trace id",
+        GRACE,
+        || async {
+            let texts = scraped().await?;
+            texts
+                .iter()
+                .any(|text| exemplar_of_the_duration(text))
+                .then_some(texts)
+        },
+    )
+    .await?;
+
+    for text in &texts {
+        assert_eq!(text.matches("# EOF").count(), 1, "{text}");
+    }
+    let with_the_exemplar = texts
+        .iter()
+        .filter(|text| exemplar_of_the_duration(text))
+        .count();
+    assert_eq!(
+        with_the_exemplar, 1,
+        "the node that ended the call shows it"
+    );
+    Ok(())
+}
+
+fn exemplar_of_the_duration(text: &str) -> bool {
+    text.lines().any(|line| {
+        line.starts_with("ostrel_call_duration_seconds_bucket")
+            && line.contains(&format!("# {{trace_id=\"{TRACE_ID}\"}}"))
+    })
 }

@@ -16,6 +16,9 @@ mod notifications;
 mod opaque_id;
 mod quota;
 mod report_id;
+mod retention;
+mod sampled;
+mod sampler;
 mod span_id;
 mod streams;
 
@@ -29,8 +32,8 @@ pub use calls::{
     CallSelector, CallState, CallSummary, CancelMark, CancelRequest, CancelResult, ClaimRequest,
     Claimed, CollectRule, Completion, DecidedOutcome, DedupRecord, DedupRecordState, DedupRef,
     DedupSpec, DispatchSpec, DispatchedAttempt, Invocation, MAX_BACKEND_TIME_MICROS, NewCall, Next,
-    NextError, QuotaCheck, ReportedProgress, Resolve, ResolveReason, ResolveTarget, StateFilter,
-    StoppingMark, Target, Transition, check_time_range,
+    NextError, QuotaCheck, ReportedProgress, Resolve, ResolveReason, ResolveTarget, ScheduledRetry,
+    StateFilter, StoppingMark, Target, Transition, UnclaimedEnd, check_time_range,
 };
 pub use capabilities::Capabilities;
 pub use contracts::{
@@ -41,16 +44,19 @@ pub use dedup::{DedupTerms, RecordEffect, dedup_hash};
 pub use expiry::{Expired, ExpiredError, ExpiryKind, ExpirySubject, ExpirySubjectKind, SweepKind};
 pub use forwarded_token::ForwardedToken;
 pub use group_limits::{GroupLimits, GroupLimitsError};
-pub use listing::{AuditFilter, Page, Paged};
+pub use listing::{AUDIT_FUTURE_BOUND, AUDIT_SCAN_BUDGET, AuditFilter, Page, Paged};
 pub use membership::{
     GroupInfo, LeaseState, RegFilter, RegRenewal, Registration, RegistrationInfo,
 };
 pub use moved::{AttemptMove, AttemptPhase, CallMove, LedTo, Made, Moved};
-pub use nodes::NodeInfo;
+pub use nodes::{NodeCounts, NodeInfo};
 pub use notifications::{Channel, Event, EventStream, INBOX_CAPACITY, QueueGroup};
 pub use opaque_id::{ClaimContinuation, ClaimId, Cursor, ExpiryId, OpaqueIdError, SessionId};
-pub use ostrel_proto::ostrel::internal::v1::{AuditEvent, StoredResult, WrappedDek};
+pub use ostrel_proto::ostrel::internal::v1::{AuditEvent, StoredResult, WrappedDek, audit_event};
 pub use quota::{QuotaTerms, QuotaTermsError, RateDecision, RateTerms, quota_key_hash};
 pub use report_id::ReportId;
+pub use retention::Retention;
+pub use sampled::{is_sampled, sampled_trace_id};
+pub use sampler::{ClusterCounts, SamplerLease};
 pub use span_id::{SpanId, SpanIdError};
 pub use streams::{AppendResult, StreamDirection, StreamItem, StreamRef, StreamState};

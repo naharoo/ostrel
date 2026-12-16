@@ -4,6 +4,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Value, json};
 use tracing_subscriber::layer::SubscriberExt as _;
 
+use ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS;
+use ostrel_core::call_log::MAX_LOGGED_LIST_ENTRIES;
+
 use super::*;
 
 #[derive(Clone, Default)]
@@ -218,4 +221,66 @@ fn a_boolean_and_an_integer_attribute_of_a_user_are_written_as_they_are() {
 
     assert_eq!(line["user.admin"], json!(true));
     assert_eq!(line["user.level"], json!(7));
+}
+
+const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01";
+
+fn attempt_context(
+    call_id: ostrel_proto::identifiers::CallId,
+) -> ostrel_core::call_log::CallLogContext {
+    let invocation = ostrel_proto::ostrel::gateway::v1::TraceContext {
+        traceparent: TRACEPARENT.to_owned(),
+        ..Default::default()
+    };
+    ostrel_core::call_log::CallLogContext::of(call_id)
+        .op(&"acme.orders.v1.Orders/Create".parse().expect("an op id"))
+        .client("orders-app", "acme")
+        .attempt(ostrel_proto::identifiers::AttemptNumber::FIRST)
+        .attempt_trace(&invocation)
+}
+
+#[test]
+fn a_payload_line_is_written_with_its_json_text_unredacted_under_the_context_of_its_call() {
+    let lines = lines_of(|| {
+        let context = attempt_context(ostrel_proto::identifiers::CallId::generate());
+        context.span().in_scope(|| {
+            let json = r#"{"sku":"A-1"}"#;
+            tracing::debug!(%json, bytes = 13_usize, "the response payload of a call");
+        });
+    });
+
+    let line = lines.first().expect("a line");
+    assert_eq!(line["json"], r#"{"sku":"A-1"}"#);
+    assert_eq!(line["bytes"], 13);
+    assert_eq!(line["msg"], "the response payload of a call");
+    assert_eq!(line["trace_id"], "0af7651916cd43dd8448eb211c80319c");
+    assert_eq!(line["span_id"], "00f067aa0ba902b7");
+    assert_eq!(line["op"], "acme.orders.v1.Orders/Create");
+    assert_eq!(line["client_id"], "orders-app");
+    assert_eq!(line["attempt"], 1);
+    assert_eq!(line["tenant"], "acme");
+}
+
+#[test]
+fn a_line_under_the_context_of_an_edge_and_the_context_of_its_attempt_carries_both_and_the_innermost_wins()
+ {
+    let attempt_call = ostrel_proto::identifiers::CallId::generate();
+    let lines = lines_of(|| {
+        let edge = ostrel_core::call_log::CallLogContext::of(
+            ostrel_proto::identifiers::CallId::generate(),
+        )
+        .client("orders-app", "acme");
+        edge.span().in_scope(|| {
+            attempt_context(attempt_call)
+                .span()
+                .in_scope(|| tracing::info!("inside both"));
+        });
+    });
+
+    let line = lines.first().expect("a line");
+    assert_eq!(line["client_id"], "orders-app");
+    assert_eq!(line["trace_id"], "0af7651916cd43dd8448eb211c80319c");
+    assert_eq!(line["op"], "acme.orders.v1.Orders/Create");
+    assert_eq!(line["attempt"], 1);
+    assert_eq!(line["call_id"], attempt_call.to_string());
 }

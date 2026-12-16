@@ -6,7 +6,7 @@ use ostrel_proto::identifiers::CallId;
 
 use super::*;
 use crate::test_backend::{FailingMethod, FakeBackend};
-use crate::test_support::backend_clock;
+use crate::test_support::{backend_clock, local_clock};
 
 const BOUND: Duration = Duration::from_secs(60);
 
@@ -25,7 +25,7 @@ async fn is_pending(watch: &mut CallWatch) -> bool {
 async fn a_watch_resolves_when_its_call_changes_and_not_before() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
-    let mut watch = CallWatch::open(&backend, call_id).await;
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id).await;
     assert!(is_pending(&mut watch).await, "nothing changed yet");
 
     backend
@@ -40,8 +40,8 @@ async fn a_watch_resolves_when_its_call_changes_and_not_before() {
 async fn a_change_of_another_call_does_not_resolve_it() {
     let backend = FakeBackend::new(backend_clock());
     let (call_id, other) = (CallId::generate(), CallId::generate());
-    let mut watch = CallWatch::open(&backend, call_id).await;
-    let _other_watch = CallWatch::open(&backend, other).await;
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id).await;
+    let _other_watch = CallWatch::open(&backend, &*local_clock(), other).await;
 
     backend
         .notify(Channel::Call(other), changed(other))
@@ -55,7 +55,7 @@ async fn a_change_of_another_call_does_not_resolve_it() {
 async fn each_change_resolves_it_once_whether_a_duplicate_or_out_of_order() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
-    let mut watch = CallWatch::open(&backend, call_id).await;
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id).await;
     for state in [
         CallState::Completed,
         CallState::Running,
@@ -82,7 +82,7 @@ async fn a_watch_the_backend_refused_never_resolves_and_leaves_the_call_to_its_p
     backend.fail(FailingMethod::Subscribe, 1);
     let call_id = CallId::generate();
 
-    let mut watch = CallWatch::open(&backend, call_id).await;
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id).await;
 
     assert_eq!(backend.open_subscriptions(), 0);
     assert!(is_pending(&mut watch).await);
@@ -92,7 +92,7 @@ async fn a_watch_the_backend_refused_never_resolves_and_leaves_the_call_to_its_p
 async fn a_watch_whose_subscription_ended_never_resolves_and_never_spins() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
-    let mut watch = CallWatch::open(&backend, call_id).await;
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id).await;
 
     backend.end_subscriptions();
 
@@ -104,8 +104,8 @@ async fn a_watch_whose_subscription_ended_never_resolves_and_never_spins() {
 async fn dropping_a_watch_closes_its_subscription_and_leaves_the_others() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
-    let dropped = CallWatch::open(&backend, call_id).await;
-    let mut kept = CallWatch::open(&backend, call_id).await;
+    let dropped = CallWatch::open(&backend, &*local_clock(), call_id).await;
+    let mut kept = CallWatch::open(&backend, &*local_clock(), call_id).await;
     assert_eq!(backend.open_subscriptions(), 2);
 
     drop(dropped);
@@ -119,21 +119,58 @@ async fn dropping_a_watch_closes_its_subscription_and_leaves_the_others() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_subscription_that_never_answers_leaves_a_watch_that_polls_instead_of_holding_the_party()
-{
+async fn a_subscription_held_longer_than_the_bound_in_real_time_is_waited_for_while_the_nodes_clock_stands_still()
+ {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
-    let _held = backend.hold_next_subscribe();
+    let clock = local_clock();
+    let gate = backend.hold_next_subscribe();
+    let opening = CallWatch::open(&backend, &*clock, call_id);
+    let mut opening = std::pin::pin!(opening);
+    tokio::select! {
+        biased;
+        _ = &mut opening => panic!("the watch opened while its subscription was held"),
+        () = gate.entered() => {}
+    }
 
-    let started = tokio::time::Instant::now();
+    let waited = tokio::time::timeout(CallWatch::OPEN_BOUND * 4, &mut opening).await;
+    assert!(
+        waited.is_err(),
+        "the bound is a time of the node's clock, which stood still"
+    );
+    gate.release();
 
-    let mut watch = tokio::time::timeout(BOUND, CallWatch::open(&backend, call_id))
+    let watch = tokio::time::timeout(BOUND, opening)
         .await
-        .expect("a watch that cannot be opened in time is given up, not waited for");
+        .expect("the open ended once the Backend subscribed");
+    assert!(watch.is_subscribed());
+}
 
-    assert_eq!(started.elapsed(), CallWatch::OPEN_BOUND);
+#[tokio::test(start_paused = true)]
+async fn a_subscription_the_backend_has_not_made_when_the_nodes_clock_reaches_the_bound_is_given_up()
+ {
+    let backend = FakeBackend::new(backend_clock());
+    let call_id = CallId::generate();
+    let clock = local_clock();
+    let gate = backend.hold_next_subscribe();
+    let opening = CallWatch::open(&backend, &*clock, call_id);
+    let mut opening = std::pin::pin!(opening);
+    tokio::select! {
+        biased;
+        _ = &mut opening => panic!("the watch opened while its subscription was held"),
+        () = gate.entered() => {}
+    }
 
+    clock
+        .advance(CallWatch::OPEN_BOUND)
+        .expect("test time stays in range");
+
+    let mut watch = tokio::time::timeout(BOUND, opening)
+        .await
+        .expect("the open ended once the clock reached the bound");
+    assert!(!watch.is_subscribed());
     assert!(is_pending(&mut watch).await, "an unwatched call only polls");
+    gate.release();
 }
 
 #[tokio::test(start_paused = true)]
@@ -141,7 +178,8 @@ async fn a_subscription_answered_just_inside_the_bound_is_a_watch_that_resolves(
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
     let gate = backend.hold_next_subscribe();
-    let opening = CallWatch::open(&backend, call_id);
+    let clock = local_clock();
+    let opening = CallWatch::open(&backend, &*clock, call_id);
     let mut opening = std::pin::pin!(opening);
     tokio::select! {
         biased;
@@ -169,7 +207,7 @@ async fn a_watch_with_a_subscription_holds_its_mark_until_it_is_dropped() {
     let backend = FakeBackend::new(backend_clock());
     let mark = Arc::new(());
 
-    let watch = CallWatch::open(&backend, CallId::generate())
+    let watch = CallWatch::open(&backend, &*local_clock(), CallId::generate())
         .await
         .marked_while_subscribed(|| Arc::clone(&mark));
 
@@ -185,7 +223,7 @@ async fn a_watch_the_backend_refused_holds_no_mark() {
     backend.fail(FailingMethod::Subscribe, 1);
     let mark = Arc::new(());
 
-    let watch = CallWatch::open(&backend, CallId::generate())
+    let watch = CallWatch::open(&backend, &*local_clock(), CallId::generate())
         .await
         .marked_while_subscribed(|| Arc::clone(&mark));
 
@@ -196,11 +234,23 @@ async fn a_watch_the_backend_refused_holds_no_mark() {
 #[tokio::test(start_paused = true)]
 async fn a_watch_the_backend_did_not_open_in_time_holds_no_mark() {
     let backend = FakeBackend::new(backend_clock());
-    let _held = backend.hold_next_subscribe();
+    let gate = backend.hold_next_subscribe();
     let mark = Arc::new(());
+    let clock = local_clock();
+    let opening = CallWatch::open(&backend, &*clock, CallId::generate());
+    let mut opening = std::pin::pin!(opening);
+    tokio::select! {
+        biased;
+        _ = &mut opening => panic!("the watch opened while its subscription was held"),
+        () = gate.entered() => {}
+    }
+    clock
+        .advance(CallWatch::OPEN_BOUND)
+        .expect("test time stays in range");
 
-    let watch = CallWatch::open(&backend, CallId::generate())
+    let watch = tokio::time::timeout(BOUND, opening)
         .await
+        .expect("the open ended once the clock reached the bound")
         .marked_while_subscribed(|| Arc::clone(&mark));
 
     assert!(!watch.is_subscribed());
@@ -222,7 +272,7 @@ async fn an_unwatched_call_holds_no_mark() {
 async fn a_watch_whose_subscription_ended_drops_its_mark_when_it_finds_out() {
     let backend = FakeBackend::new(backend_clock());
     let mark = Arc::new(());
-    let mut watch = CallWatch::open(&backend, CallId::generate())
+    let mut watch = CallWatch::open(&backend, &*local_clock(), CallId::generate())
         .await
         .marked_while_subscribed(|| Arc::clone(&mark));
 
@@ -238,7 +288,7 @@ async fn a_change_of_the_call_does_not_end_the_hold_of_the_mark() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
     let mark = Arc::new(());
-    let mut watch = CallWatch::open(&backend, call_id)
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id)
         .await
         .marked_while_subscribed(|| Arc::clone(&mark));
     backend
@@ -280,7 +330,7 @@ async fn woken_within_bound(watch: &mut CallWatch) -> Option<Woken> {
 async fn a_watch_says_a_call_changed_when_it_did() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
-    let mut watch = CallWatch::open(&backend, call_id).await;
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id).await;
     assert_eq!(woken_within_bound(&mut watch).await, None);
 
     backend
@@ -295,7 +345,7 @@ async fn a_watch_says_a_call_changed_when_it_did() {
 async fn a_watch_says_a_stream_had_activity_when_it_did() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
-    let mut watch = CallWatch::open(&backend, call_id).await;
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id).await;
 
     backend
         .notify(Channel::Call(call_id), activity(call_id))
@@ -309,8 +359,8 @@ async fn a_watch_says_a_stream_had_activity_when_it_did() {
 async fn the_activity_of_another_calls_stream_does_not_wake_it() {
     let backend = FakeBackend::new(backend_clock());
     let (call_id, other) = (CallId::generate(), CallId::generate());
-    let mut watch = CallWatch::open(&backend, call_id).await;
-    let _other_watch = CallWatch::open(&backend, other).await;
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id).await;
+    let _other_watch = CallWatch::open(&backend, &*local_clock(), other).await;
 
     backend
         .notify(Channel::Call(other), activity(other))
@@ -324,7 +374,7 @@ async fn the_activity_of_another_calls_stream_does_not_wake_it() {
 async fn stream_activity_and_a_change_are_told_in_the_order_they_came() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
-    let mut watch = CallWatch::open(&backend, call_id).await;
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id).await;
     for event in [activity(call_id), changed(call_id), activity(call_id)] {
         backend.notify(Channel::Call(call_id), event).await.unwrap();
     }
@@ -345,7 +395,7 @@ async fn stream_activity_and_a_change_are_told_in_the_order_they_came() {
 async fn waiting_for_a_change_passes_over_stream_activity() {
     let backend = FakeBackend::new(backend_clock());
     let call_id = CallId::generate();
-    let mut watch = CallWatch::open(&backend, call_id).await;
+    let mut watch = CallWatch::open(&backend, &*local_clock(), call_id).await;
     backend
         .notify(Channel::Call(call_id), activity(call_id))
         .await

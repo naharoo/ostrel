@@ -9,6 +9,7 @@
 
 mod admission;
 mod admission_codes;
+mod audit;
 mod broadcast;
 mod call_listing;
 mod cancel_by_key;
@@ -16,6 +17,7 @@ mod cancellation;
 mod claim;
 mod claim_bound;
 mod claim_passed_over;
+mod cluster_counts;
 mod completion;
 mod continuations;
 mod contracts;
@@ -40,6 +42,8 @@ mod membership;
 mod meta;
 mod move_identity;
 mod move_led_to;
+mod move_sampled;
+mod move_trace;
 mod moves;
 mod nodes;
 mod notifications;
@@ -48,19 +52,27 @@ mod progress_time;
 mod quotas;
 #[cfg(test)]
 mod recording_backend;
+mod redelivered;
 mod reselection;
 mod resolution;
 mod results;
 mod retrying;
+mod revision_retention;
+mod sampler_lease;
 mod samples;
 mod scenarios;
+mod scheduled_retries;
 mod span_ids;
 mod stale_continuations;
 mod streams;
+mod superseded_branch;
 mod superseding;
+mod trace_user_attributes;
+mod unclaimed_attempt_ends;
 mod unclaimed_failures;
 mod waiting;
 
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 pub use admission::{
@@ -68,6 +80,22 @@ pub use admission::{
     f72_admit_replayed_by_call_id_returns_the_same_admission,
     f74_call_deadline_completes_an_admitted_call_with_deadline_exceeded,
     f115_admit_rejects_a_call_its_record_contradicts_or_a_reused_call_id,
+};
+pub use audit::{
+    f70_appended_audit_events_are_listed_newest_first_with_every_field,
+    f359_an_audit_listing_by_action_returns_only_that_action,
+    f360_an_audit_listing_since_a_time_includes_that_time_and_nothing_before,
+    f361_an_audit_cursor_holds_across_an_append_and_the_last_page_has_no_next,
+    f362_an_audit_cursor_that_was_not_handed_out_is_invalid,
+    f363_an_audit_event_is_absent_once_its_retention_has_passed_without_a_sweep,
+    f364_the_audit_sweep_deletes_only_expired_events_up_to_its_batch,
+    f365_an_audit_append_deletes_what_retention_has_expired,
+    f367_an_audit_event_without_an_id_or_an_action_is_refused_and_nothing_is_kept,
+    f369_audit_events_are_listed_in_the_order_they_were_appended_whatever_time_they_carry,
+    f370_an_audit_event_dated_beyond_the_bound_past_backend_time_is_refused,
+    f371_an_audit_listing_examines_a_bounded_number_of_entries_and_hands_out_a_cursor_to_go_on,
+    f374_an_audit_event_dated_past_backend_time_is_kept_until_its_own_time_has_passed_retention,
+    f375_an_audit_listing_does_not_examine_entries_appended_before_the_oldest_it_could_return,
 };
 pub use broadcast::{
     f41_a_broadcast_collects_by_all_first_ok_and_quorum_with_their_early_exits,
@@ -116,6 +144,7 @@ pub use call_listing::{
     f130_a_non_terminal_listing_of_one_finds_a_live_call_of_the_op_among_completed_ones,
     f131_calls_pages_by_cursor_and_rejects_a_cursor_it_did_not_hand_out,
     f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
+    f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one,
 };
 pub use cancel_by_key::{
     f48_cancel_by_key_cancels_the_call_its_record_names_within_its_scope,
@@ -149,6 +178,19 @@ pub use claim_passed_over::{
     f328_a_claim_that_finds_nothing_for_anyone_says_it_passed_over_nothing,
     f329_a_claim_that_took_one_invocation_and_passed_over_another_says_both,
     f330_a_claim_sent_again_answers_what_the_first_answered_it_passed_over,
+};
+pub use cluster_counts::{
+    f394_the_counts_of_a_backend_that_holds_nothing_are_empty,
+    f395_a_call_is_in_flight_from_its_admission_until_every_way_it_can_end,
+    f396_a_call_whose_attempt_runs_stays_in_flight_until_its_result_or_the_loss_of_its_lease,
+    f397_a_queue_holds_an_invocation_from_its_dispatch_until_a_claim_a_cancel_the_deadline_or_its_queue_expiry,
+    f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
+    f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
+    f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_queue_of_each_branch,
+    f401_a_reselection_moves_the_count_of_its_invocation_to_the_queue_it_lands_in,
+    f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the_next_attempt,
+    f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties_the_queues_of_its_other_branches,
+    f406_a_claim_uses_the_credits_of_its_registration_and_a_renewal_sets_them_again,
 };
 pub use completion::{
     f34_the_first_result_of_an_attempt_wins, f36_a_result_after_the_final_one_is_already_completed,
@@ -216,7 +258,7 @@ pub use fault_tolerance::{
     f67_a_claim_whose_node_died_before_sending_it_ends_by_the_attempt_lease,
     f68_duplicated_method_invocations_have_no_double_effect,
 };
-pub use faults::{Faults, Hold, InjectedFault};
+pub use faults::{Block, Faults, Hold, InjectedFault, PassOf};
 pub use faulty_backend::FaultyBackend;
 pub use fixture::{ConformanceFixture, conformance_start};
 pub use group_concurrency::{
@@ -246,6 +288,8 @@ pub use membership::{
     f112_registrations_lists_live_registrations_by_filter_in_pages,
     f113_register_rejects_a_registration_without_ops_or_with_a_repeated_op,
     f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
+    f372_a_registrations_listing_filtered_by_node_lists_that_nodes_registrations_only,
+    f373_a_registration_keeps_the_sdk_its_session_declared,
 };
 pub use meta::{
     f1_now_is_monotonic_non_decreasing, f114_migrate_sets_the_layout_version_idempotently,
@@ -258,6 +302,8 @@ pub use move_led_to::{
     f250_a_move_says_whether_the_end_of_an_attempt_led_to_a_retry_or_a_redelivery,
     f251_a_move_of_a_broadcast_branch_says_what_the_end_of_its_attempt_led_to,
 };
+pub use move_sampled::f382_a_move_says_whether_the_trace_of_its_call_is_sampled;
+pub use move_trace::f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_another;
 pub use moves::{
     f132_admit_says_whether_it_made_the_call_or_replayed_its_admission,
     f133_dispatch_reports_the_call_moving_from_admitted_to_queued,
@@ -269,6 +315,7 @@ pub use nodes::{
     f9_node_heartbeat_keeps_a_node_listed_until_its_node_lease_expires,
     f108_node_leave_removes_the_node_and_makes_its_node_lease_due_now,
     f109_leases_a_backend_cannot_represent_are_rejected,
+    f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers_them_with_the_end_of_the_lease,
 };
 pub use notifications::{
     f64_every_documented_event_is_published,
@@ -306,6 +353,7 @@ pub use quotas::{
     f149_sweep_deletes_the_rate_state_that_cannot_throttle_any_more,
     f199_a_keyed_call_refused_by_a_full_concurrency_key_writes_no_call_no_record_and_no_answer,
 };
+pub use redelivered::f383_the_record_says_whether_the_end_of_an_attempt_led_to_a_redelivery;
 pub use reselection::{
     f319_a_reselected_invocation_leaves_the_queue_of_its_group_for_the_queue_of_another_whole,
     f320_a_reselection_is_stale_before_the_queue_expiry_at_the_deadline_after_a_claim_for_another_attempt_and_when_sent_again,
@@ -325,6 +373,26 @@ pub use resolution::{
     f122_a_failure_the_core_decides_completes_the_call_or_ends_the_attempt,
 };
 pub use results::f127_a_completed_call_keeps_its_result_for_its_result_retention;
+pub use revision_retention::{
+    f376_a_revision_within_the_retained_count_is_kept_whatever_its_age,
+    f377_a_revision_beyond_the_count_is_kept_until_the_bound_has_passed_since_it_stopped_being_the_latest,
+    f378_the_latest_revision_is_never_swept_however_old,
+    f379_the_revisions_of_two_contracts_are_swept_independently,
+    f380_a_revision_sweep_deletes_the_oldest_up_to_its_batch_and_a_second_finds_nothing_more,
+    f381_a_revision_sweep_leaves_the_contracts_sequence_and_the_revision_numbers_as_they_were,
+};
+pub use sampler_lease::{
+    f388_the_sampler_lease_is_granted_when_free_and_never_taken_from_a_live_holder,
+    f389_a_holder_that_acquires_again_renews_its_lease_from_now_for_the_ttl_it_names,
+    f390_a_sampler_lease_passes_on_exactly_when_its_ttl_has_passed,
+    f391_a_release_passes_the_lease_on_at_once_and_a_release_by_a_non_holder_changes_nothing,
+    f392_nodes_racing_for_the_sampler_lease_get_exactly_one_holder,
+    f393_a_sampler_ttl_the_backend_cannot_represent_is_invalid_and_changes_nothing,
+};
+pub use scheduled_retries::f384_the_record_dates_each_retry_a_branch_scheduled_and_when_it_is_due;
+pub use superseded_branch::f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded;
+pub use trace_user_attributes::f387_the_record_keeps_the_user_attributes_the_spans_show_as_they_were_admitted;
+pub use unclaimed_attempt_ends::f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed;
 pub use waiting::{
     f100_a_waiting_call_whose_node_died_is_dispatched_by_a_reaper_once_a_responder_appears,
     f150_wait_moves_an_admitted_call_to_waiting_and_reschedules_a_waiting_one,
@@ -500,7 +568,15 @@ pub use unclaimed_failures::{
     f331_a_failure_of_an_unclaimed_attempt_that_backs_off_is_stale_until_the_retry_is_due,
 };
 
+use crate::types::Retention;
 use crate::{BackendError, BoxError, ManualClockError};
+
+/// What every Backend the factory creates must keep, so the tests know when a record is past its retention.
+pub const CONFORMANCE_RETENTION: Retention = Retention {
+    audit: Duration::from_secs(3_600),
+    revisions: NonZeroU32::MIN.saturating_add(2),
+    revision_age: Duration::from_secs(7_200),
+};
 
 /// Why a conformance test failed other than by a failed assertion.
 #[derive(Debug, thiserror::Error)]
@@ -538,6 +614,26 @@ macro_rules! run_conformance {
         $crate::run_conformance!(
             $factory;
             f1_now_is_monotonic_non_decreasing,
+            f70_appended_audit_events_are_listed_newest_first_with_every_field,
+            f359_an_audit_listing_by_action_returns_only_that_action,
+            f360_an_audit_listing_since_a_time_includes_that_time_and_nothing_before,
+            f361_an_audit_cursor_holds_across_an_append_and_the_last_page_has_no_next,
+            f362_an_audit_cursor_that_was_not_handed_out_is_invalid,
+            f363_an_audit_event_is_absent_once_its_retention_has_passed_without_a_sweep,
+            f364_the_audit_sweep_deletes_only_expired_events_up_to_its_batch,
+            f365_an_audit_append_deletes_what_retention_has_expired,
+                    f367_an_audit_event_without_an_id_or_an_action_is_refused_and_nothing_is_kept,
+            f369_audit_events_are_listed_in_the_order_they_were_appended_whatever_time_they_carry,
+            f370_an_audit_event_dated_beyond_the_bound_past_backend_time_is_refused,
+            f371_an_audit_listing_examines_a_bounded_number_of_entries_and_hands_out_a_cursor_to_go_on,
+            f374_an_audit_event_dated_past_backend_time_is_kept_until_its_own_time_has_passed_retention,
+            f375_an_audit_listing_does_not_examine_entries_appended_before_the_oldest_it_could_return,
+            f376_a_revision_within_the_retained_count_is_kept_whatever_its_age,
+            f377_a_revision_beyond_the_count_is_kept_until_the_bound_has_passed_since_it_stopped_being_the_latest,
+            f378_the_latest_revision_is_never_swept_however_old,
+            f379_the_revisions_of_two_contracts_are_swept_independently,
+            f380_a_revision_sweep_deletes_the_oldest_up_to_its_batch_and_a_second_finds_nothing_more,
+            f381_a_revision_sweep_leaves_the_contracts_sequence_and_the_revision_numbers_as_they_were,
             f2_put_revision_first_write_is_revision_1_at_seq_1,
             f3_put_revision_with_the_latest_content_hash_is_unchanged,
             f4_put_revision_with_a_stale_expect_seq_is_a_seq_mismatch,
@@ -601,6 +697,8 @@ macro_rules! run_conformance {
             f108_node_leave_removes_the_node_and_makes_its_node_lease_due_now,
             f109_leases_a_backend_cannot_represent_are_rejected,
             f110_registering_a_live_reg_id_with_another_group_or_ops_is_a_conflict,
+            f372_a_registrations_listing_filtered_by_node_lists_that_nodes_registrations_only,
+            f373_a_registration_keeps_the_sdk_its_session_declared,
             f111_contract_changes_are_published_on_the_contracts_channel,
             f112_registrations_lists_live_registrations_by_filter_in_pages,
             f113_register_rejects_a_registration_without_ops_or_with_a_repeated_op,
@@ -637,6 +735,31 @@ macro_rules! run_conformance {
             f246_a_move_of_a_broadcast_names_the_group_of_the_branch_whose_attempt_it_names,
             f250_a_move_says_whether_the_end_of_an_attempt_led_to_a_retry_or_a_redelivery,
             f251_a_move_of_a_broadcast_branch_says_what_the_end_of_its_attempt_led_to,
+            f382_a_move_says_whether_the_trace_of_its_call_is_sampled,
+            f383_the_record_says_whether_the_end_of_an_attempt_led_to_a_redelivery,
+            f384_the_record_dates_each_retry_a_branch_scheduled_and_when_it_is_due,
+            f385_a_result_that_wins_a_branch_names_the_live_attempts_of_the_branch_it_superseded,
+            f386_the_record_dates_the_queueing_of_each_attempt_and_the_end_of_one_nobody_claimed,
+            f387_the_record_keeps_the_user_attributes_the_spans_show_as_they_were_admitted,
+            f388_the_sampler_lease_is_granted_when_free_and_never_taken_from_a_live_holder,
+            f389_a_holder_that_acquires_again_renews_its_lease_from_now_for_the_ttl_it_names,
+            f390_a_sampler_lease_passes_on_exactly_when_its_ttl_has_passed,
+            f391_a_release_passes_the_lease_on_at_once_and_a_release_by_a_non_holder_changes_nothing,
+            f392_nodes_racing_for_the_sampler_lease_get_exactly_one_holder,
+            f393_a_sampler_ttl_the_backend_cannot_represent_is_invalid_and_changes_nothing,
+            f394_the_counts_of_a_backend_that_holds_nothing_are_empty,
+            f395_a_call_is_in_flight_from_its_admission_until_every_way_it_can_end,
+            f396_a_call_whose_attempt_runs_stays_in_flight_until_its_result_or_the_loss_of_its_lease,
+            f397_a_queue_holds_an_invocation_from_its_dispatch_until_a_claim_a_cancel_the_deadline_or_its_queue_expiry,
+            f398_a_registration_counts_for_each_op_it_serves_until_it_ends_or_its_lease_has_passed,
+            f399_a_registration_whose_lease_has_passed_is_not_counted_with_or_without_a_sweep,
+            f400_a_broadcast_is_one_call_in_flight_and_one_invocation_in_the_queue_of_each_branch,
+            f401_a_reselection_moves_the_count_of_its_invocation_to_the_queue_it_lands_in,
+            f402_a_retry_and_a_redelivery_keep_the_call_in_flight_and_queue_the_next_attempt,
+            f403_a_broadcast_whose_collect_policy_is_satisfied_ends_and_empties_the_queues_of_its_other_branches,
+            f406_a_claim_uses_the_credits_of_its_registration_and_a_renewal_sets_them_again,
+            f405_a_heartbeat_publishes_the_counts_of_its_node_and_nodes_answers_them_with_the_end_of_the_lease,
+            f404_a_move_names_the_trace_id_of_a_sampled_call_and_none_of_another,
             f137_a_registration_records_its_owning_client_and_only_that_client_may_rebind_it,
             f22_dedup_admits_a_new_call_attaches_an_equal_request_and_conflicts_with_another,
             f24_an_expired_dedup_record_is_treated_absent,
@@ -768,6 +891,7 @@ macro_rules! run_conformance {
             f193_a_failure_of_an_attempt_that_is_not_the_current_one_is_stale,
             f194_a_failure_of_a_call_with_no_unclaimed_attempt_is_stale,
             f195_calls_lists_the_calls_waiting_for_the_responder_of_an_op_page_by_page,
+            f368_calls_since_a_time_lists_the_calls_admitted_at_or_after_it_and_no_earlier_one,
             f196_a_duplicate_of_a_call_in_backoff_or_waiting_for_a_responder_attaches_and_starts_nothing,
             f197_a_failure_of_a_waiting_call_is_stale_until_its_wait_has_ended,
             f198_a_failure_of_an_unclaimed_attempt_is_stale_for_a_call_in_any_other_state,

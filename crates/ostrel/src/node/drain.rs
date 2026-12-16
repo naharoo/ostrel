@@ -17,10 +17,14 @@ use tokio::time::Instant;
 use super::readiness::{Readiness, ReadinessCheck};
 use super::serving::Connections;
 use super::startup::leave;
+use crate::node::writes_end::writes_ended;
+use crate::telemetry::node_spans::NodeSpans;
+use crate::telemetry::span_export::Flushed;
 
 /// One group of a node's tasks, with the switch that asks them all to stop.
 pub struct Switch {
     stop: watch::Sender<bool>,
+    kinds: Arc<watch::Sender<KindTasks>>,
     tasks: JoinSet<()>,
     /// Told when a task of the group ends while the node serves.
     watcher: Option<Arc<Readiness>>,
@@ -30,6 +34,7 @@ impl Switch {
     pub fn new() -> Self {
         Self {
             stop: watch::Sender::new(false),
+            kinds: Arc::new(watch::Sender::new(KindTasks::Absent)),
             tasks: JoinSet::new(),
             watcher: None,
         }
@@ -52,6 +57,7 @@ impl Switch {
     pub fn stopper(&self) -> Stopper {
         Stopper {
             flipped: self.stop.subscribe(),
+            kinds: Arc::clone(&self.kinds),
         }
     }
 
@@ -146,21 +152,64 @@ fn withdraw_tasks_check(readiness: Option<&Readiness>) {
 }
 
 /// A spawned task that stops with whoever waits for it.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(super) struct AbortOnDrop<T>(pub(super) tokio::task::JoinHandle<T>);
 
-impl Drop for AbortOnDrop {
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         self.0.abort();
     }
+}
+
+/// Where the tasks of the reaper and sweeper kinds stand when the drain gives up on them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KindTasks {
+    /// No kind runs on this switch.
+    Absent,
+    Running,
+    /// The drain gave up waiting for them: they are to be aborted now.
+    Abandoned,
+    /// They were aborted and have ended.
+    Gone,
 }
 
 /// One switch as the loops it stops watch it. A loop whose switch is gone is gone with it, so it stops too.
 #[derive(Clone)]
 pub struct Stopper {
     flipped: watch::Receiver<bool>,
+    kinds: Arc<watch::Sender<KindTasks>>,
 }
 
 impl Stopper {
+    /// Whether the switch was flipped.
+    pub(super) fn is_flipped(&self) -> bool {
+        *self.flipped.borrow()
+    }
+
+    /// Resolves once the drain has given up on the tasks of the kinds, which then abort themselves.
+    pub(super) fn abandoned(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut kinds = self.kinds.subscribe();
+        async move {
+            while matches!(
+                *kinds.borrow_and_update(),
+                KindTasks::Absent | KindTasks::Running
+            ) {
+                if kinds.changed().await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Says that the tasks of the kinds are running.
+    pub(super) fn kinds_are_running(&self) {
+        let _was = self.kinds.send_replace(KindTasks::Running);
+    }
+
+    /// Says that the tasks of the kinds were aborted and have ended.
+    pub(super) fn kinds_are_gone(&self) {
+        let _was = self.kinds.send_replace(KindTasks::Gone);
+    }
+
     /// Resolves once the switch is flipped.
     pub fn signal(self) -> impl Future<Output = ()> + Send + 'static {
         let mut flipped = self.flipped;
@@ -219,7 +268,9 @@ impl<'a, L: Future<Output = ()>> Housekeeping<'a, L> {
         }
     }
 
-    /// Flips the switch and waits for the loops to end, until `deadline`; answers whether they did.
+    /// Flips the switch and waits for the loops to end, until `deadline`; answers whether they did. Loops
+    /// that did not are abandoned: the tasks of the reaper and sweeper kinds are aborted and awaited, so
+    /// that no pass of theirs goes on after this answers.
     async fn stopped_by(&mut self, deadline: Instant) -> bool {
         self.switch.flip();
         if self.ended {
@@ -229,9 +280,42 @@ impl<'a, L: Future<Output = ()>> Housekeeping<'a, L> {
             .await
             .is_ok();
         self.ended = ended;
+        if !ended {
+            self.abort_the_kinds().await;
+        }
         ended
     }
+
+    async fn abort_the_kinds(&mut self) {
+        if *self.switch.kinds.borrow() == KindTasks::Absent {
+            return;
+        }
+        let mut gone = self.switch.kinds.subscribe();
+        let _was = self.switch.kinds.send_replace(KindTasks::Abandoned);
+        let mut aborted = std::pin::pin!(async {
+            while *gone.borrow_and_update() != KindTasks::Gone {
+                if gone.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
+        let unfinished = tokio::time::timeout(KINDS_ABORT_GRACE, async {
+            tokio::select! {
+                () = &mut aborted => {}
+                () = self.loops.as_mut() => self.ended = true,
+            }
+        })
+        .await
+        .is_err();
+        if unfinished {
+            tracing::warn!("the tasks of the housekeeping kinds did not end once aborted");
+        }
+    }
 }
+
+/// How long the drain waits for the tasks of the kinds to end once they are aborted, which they do at their
+/// next await.
+const KINDS_ABORT_GRACE: Duration = Duration::from_secs(1);
 
 /// One step of a drain, in the order a drain takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,9 +330,14 @@ pub enum DrainStep {
     /// The reapers, sweepers and polling loops ended, after the connections had closed or the drain timeout
     /// had run out.
     StoppedHousekeeping,
-    /// The housekeeping loops were still running when the drain timeout ran out, so they are dropped where
-    /// they stood.
+    /// The housekeeping loops were still running when the drain timeout ran out, so the tasks of its reaper
+    /// and sweeper kinds were aborted and awaited before anything after this step, the lease's release included.
     AbandonedHousekeeping,
+    /// Exported the spans still queued, while the lease was given up; `timed_out` when the collector had not
+    /// taken them within the flush slice.
+    FlushedSpans {
+        timed_out: bool,
+    },
     /// Gave the node's lease up, so the cluster does not wait it out.
     LeftTheCluster {
         given_up: bool,
@@ -266,7 +355,7 @@ pub struct StreamsEnd<'a> {
 }
 
 /// The node that is draining: what it must stop, in the places it is held.
-pub struct DrainOf<'a, 'b, L> {
+pub struct DrainOf<'a, 'b, L, W> {
     pub readiness: &'a Readiness,
     /// The switch the call streams of the gRPC edge watch, which moves every one of them elsewhere.
     pub streams: &'a Drain,
@@ -280,6 +369,11 @@ pub struct DrainOf<'a, 'b, L> {
     pub lease: &'a NodeLease<'a>,
     /// What ends the streams this node holds once `node.stream_drain_grace` has passed.
     pub streams_end: StreamsEnd<'a>,
+    /// The spans of the calls that ended, which are exported before the node leaves.
+    pub spans: &'a NodeSpans,
+    /// Completes once no write of the control port is running: a write may end a call, whose span is queued
+    /// only then, so the drain waits for it (for at most half of the time left) before it flushes the spans.
+    pub writes_idle: W,
     /// `node.drain_timeout`: how long the drain waits for the connections.
     pub timeout: Duration,
     /// When the shutdown ends, `node.drain_timeout` plus `node.shutdown_grace` after it began: the housekeeping
@@ -329,8 +423,12 @@ async fn joined_while_streams_end(
 /// what it has. Housekeeping runs until the connections are gone, because a call still in flight needs its
 /// reapers and the lease must not lapse while the node serves; then it is stopped, and only then is the lease
 /// given up, so that nothing the node still did looks like the work of one that left. The connections and
-/// the housekeeping share one `node.drain_timeout`.
-pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<DrainStep> {
+/// the housekeeping share one `node.drain_timeout`. The writes of the control port that still run end next, then
+/// the spans their calls and the calls before them ended are exported while the lease is given up, and the audit
+/// log is finished by the node afterwards.
+pub async fn drain<L: Future<Output = ()>, W: Future<Output = ()>>(
+    node: DrainOf<'_, '_, L, W>,
+) -> Vec<DrainStep> {
     let DrainOf {
         readiness,
         streams,
@@ -339,6 +437,8 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         housekeeping,
         lease,
         streams_end,
+        spans,
+        writes_idle,
         timeout,
         ends_by,
     } = node;
@@ -375,7 +475,20 @@ pub async fn drain<L: Future<Output = ()>>(node: DrainOf<'_, '_, L>) -> Vec<Drai
         tracing::warn!("the housekeeping of a draining node did not stop in time");
         steps.push(DrainStep::AbandonedHousekeeping);
     }
-    let given_up = match tokio::time::timeout_at(ends_by, leave(lease)).await {
+    writes_ended(writes_idle, ends_by).await;
+    let (left, flushed) = tokio::join!(
+        tokio::time::timeout_at(ends_by, leave(lease)),
+        spans.flush_by(ends_by)
+    );
+    let timed_out = flushed == Flushed::TimedOut;
+    if flushed != Flushed::Done {
+        tracing::warn!(
+            lost = spans.unexported(),
+            "spans of this node were not exported before its flush ended; they are lost"
+        );
+    }
+    steps.push(DrainStep::FlushedSpans { timed_out });
+    let given_up = match left {
         Ok(given_up) => given_up,
         Err(_unanswered) => {
             tracing::warn!(

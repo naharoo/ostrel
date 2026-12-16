@@ -2,6 +2,7 @@
 
 mod admission;
 mod attempt_progress;
+mod audit;
 mod backend;
 mod call_listing;
 mod call_record;
@@ -15,6 +16,7 @@ mod container_name;
 mod container_name_test;
 mod continuation;
 mod contracts;
+mod counts;
 mod dedup;
 mod dispatch;
 mod error;
@@ -31,6 +33,7 @@ mod outcomes;
 mod quotas;
 mod reply;
 mod resolution;
+mod sampler;
 mod scripts;
 mod settings;
 mod stored_result;
@@ -44,6 +47,9 @@ mod ttl;
 mod waiting;
 
 pub use backend::RedisBackend;
+
+/// Whether this build of the crate has `test-clock` on, which a shipped binary never has.
+pub const COMPILED_WITH_TEST_CLOCK: bool = cfg!(feature = "test-clock");
 pub use error::{ConnectError, RedisBackendError, UnsupportedFeature};
 pub use keys::{KeyPrefix, KeyPrefixError};
 pub use settings::{RedisSettings, RedisTarget, SettingsError};

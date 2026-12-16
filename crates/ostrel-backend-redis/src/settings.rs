@@ -3,6 +3,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use ostrel_backend::types::Retention;
 use ostrel_config::{
     HostPort, RedisConfig, RedisMode, SecretResolutionError, SecretSource, SentinelConfig,
 };
@@ -24,6 +25,8 @@ pub struct RedisSettings {
     /// How many connections the node's subscriptions are spread over.
     pub(crate) pubsub_connections: NonZeroU32,
     pub(crate) command_timeout: Duration,
+    /// What the Backend keeps, which `sweep` is not told.
+    pub(crate) retention: Retention,
 }
 
 /// The Redis primary commands go to: one server, or the primary that Sentinel names.
@@ -118,6 +121,7 @@ impl RedisSettings {
             pool_size,
             pubsub_connections: NonZeroU32::MIN,
             command_timeout,
+            retention: Retention::default(),
         })
     }
 
@@ -128,6 +132,12 @@ impl RedisSettings {
             pubsub_connections: connections,
             ..self
         }
+    }
+
+    /// Keeps what `retention` says, where the settings keep what [`Retention::default`] says.
+    #[must_use]
+    pub fn with_retention(self, retention: Retention) -> Self {
+        Self { retention, ..self }
     }
 
     /// Settings from the `backend.redis` config section, reading its secrets from `secrets`.

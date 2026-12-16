@@ -1584,3 +1584,78 @@ async fn the_end_of_a_stream_counts_as_the_node_asking_for_the_stop_so_a_held_ca
         vec![(attempt(CALL, 1), Reported::Cancelled)]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_handler_runs_in_the_trace_the_invocation_names() {
+    use opentelemetry::Context;
+    use opentelemetry::trace::TraceContextExt as _;
+    use ostrel_proto::ostrel::gateway::v1::TraceContext;
+
+    let mut attempts = Attempts::new(Time::runtime());
+    let seeing_its_trace = handler(CREATE, |_ctx, _payload| async move {
+        let current = Context::current();
+        let span = current.span();
+        Handled::Response(span.span_context().trace_id().to_string().into_bytes())
+    });
+    let traced = Invoked {
+        trace: Some(TraceContext {
+            traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
+            ..TraceContext::default()
+        }),
+        ..invoked(CALL, 1)
+    };
+    attempts
+        .start(traced, seeing_its_trace)
+        .expect("the attempt starts");
+
+    let _finished = attempts.finish_next().await;
+
+    assert_eq!(
+        due(&mut attempts),
+        vec![(
+            attempt(CALL, 1),
+            Reported::Response(b"0af7651916cd43dd8448eb211c80319c".to_vec())
+        )]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_handler_does_before_its_future_is_returned_is_in_its_trace_and_its_span_is_an_error_when_it_was_cancelled()
+ {
+    use opentelemetry::Context;
+    use opentelemetry::trace::TraceContextExt as _;
+    use ostrel_proto::ostrel::gateway::v1::TraceContext;
+
+    let exporter = crate::test_support::recording();
+    let mut attempts = Attempts::new(Time::runtime());
+    let seen = Arc::new(Mutex::new(None));
+    let seeing = Arc::clone(&seen);
+    let cancelled = handler(CREATE, move |_ctx, _payload| {
+        *seeing.lock().unwrap() = Some(Context::current().span().span_context().trace_id());
+        async move { Handled::Cancelled }
+    });
+    let traced = Invoked {
+        trace: Some(TraceContext {
+            traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
+            ..TraceContext::default()
+        }),
+        ..invoked(CALL, 1)
+    };
+    attempts
+        .start(traced, cancelled)
+        .expect("the attempt starts");
+
+    let _finished = attempts.finish_next().await;
+
+    assert_eq!(
+        seen.lock().unwrap().map(|id| id.to_string()),
+        Some("0af7651916cd43dd8448eb211c80319c".to_owned()),
+        "built inside the context"
+    );
+    let spans = exporter.get_finished_spans().unwrap();
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].status,
+        opentelemetry::trace::Status::error("the handler stopped because its call was cancelled")
+    );
+}

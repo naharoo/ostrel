@@ -239,3 +239,30 @@ fn a_zero_stream_drain_grace_passes() {
     let config = drains(ConfigDuration::from_secs(0), ConfigDuration::from_secs(30));
     assert_eq!(violations(&config), []);
 }
+
+#[test]
+fn rejects_zero_audit_retention_and_zero_retained_revisions() {
+    let mut config = valid_config();
+    config.audit.retention = ConfigDuration::from_secs(0);
+    config.registry.retained_revisions = 0;
+
+    assert_eq!(
+        violations(&config),
+        [
+            ("audit.retention".to_owned(), ViolationKind::NotPositive),
+            (
+                "registry.retained_revisions".to_owned(),
+                ViolationKind::NotPositive
+            ),
+        ]
+    );
+}
+
+#[test]
+fn accepts_the_smallest_audit_retention_and_one_retained_revision() {
+    let mut config = valid_config();
+    config.audit.retention = ConfigDuration::from_secs(1);
+    config.registry.retained_revisions = 1;
+
+    assert_eq!(violations(&config), []);
+}

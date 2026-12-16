@@ -45,6 +45,7 @@ fn admitted(call_id: CallId, wait_for_responder: Duration) -> AdmittedCall {
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
         up_judge: None,
+        log_trace: None,
     }
 }
 
@@ -79,6 +80,7 @@ fn record(call_id: CallId, policy: Option<PolicySnapshot>) -> CallRecord {
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            scheduled_retries: Vec::new(),
             dispatched: Vec::new(),
             queued_group: None,
             passed_over: Vec::new(),
@@ -389,6 +391,7 @@ fn a_record_without_a_unicast_branch_is_refused() {
 
 fn claimed_by(attempt: u32, session: &str) -> AttemptRecord {
     AttemptRecord {
+        redelivered: false,
         client_id: "client-a".to_owned(),
         attempt: AttemptNumber::try_from(attempt).expect("a test attempt number is not zero"),
         group: "eu".parse().expect("the test group name is valid"),
@@ -492,6 +495,7 @@ fn a_first_attempt_has_no_session_to_avoid() {
 
 fn branch_on(group: &str, current: u32, attempts: Vec<AttemptRecord>) -> BranchRecord {
     BranchRecord {
+        scheduled_retries: Vec::new(),
         dispatched: Vec::new(),
         queued_group: None,
         passed_over: Vec::new(),

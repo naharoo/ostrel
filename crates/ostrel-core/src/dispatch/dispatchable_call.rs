@@ -16,6 +16,7 @@ use std::time::Duration;
 use super::group_selection::{GroupSelection, GroupSelectionError};
 use super::op_of;
 use crate::admission::AdmittedCall;
+use crate::call_log::{CallLogContext, LogTrace};
 
 /// What a dispatch is of: a unicast call, a Broadcast that has no branch yet, or one branch of a Broadcast that
 /// backed off for a retry, which goes to its own group alone.
@@ -71,6 +72,7 @@ pub struct DispatchableCall {
     already_waiting: bool,
     avoid_session: Option<SessionId>,
     retries_allowed: bool,
+    log_trace: Option<LogTrace>,
 }
 
 /// Why a call's attempt cannot be dispatched.
@@ -138,6 +140,7 @@ impl DispatchableCall {
             already_waiting: false,
             avoid_session: None,
             retries_allowed: call.effective_max_attempts > 1,
+            log_trace: call.log_trace,
         })
     }
 
@@ -237,6 +240,7 @@ impl DispatchableCall {
             already_waiting,
             avoid_session,
             retries_allowed,
+            log_trace: LogTrace::of_record(record),
         })
     }
 
@@ -254,6 +258,15 @@ impl DispatchableCall {
 
     pub fn call_id(&self) -> CallId {
         self.call_id
+    }
+
+    /// The context the lines about this call carry.
+    pub(crate) fn log_context(&self) -> CallLogContext {
+        let context = CallLogContext::of(self.call_id).op(&self.op);
+        match &self.log_trace {
+            Some(trace) => context.in_call_trace(trace),
+            None => context,
+        }
     }
 
     pub fn op(&self) -> &OpId {

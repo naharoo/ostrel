@@ -7,7 +7,7 @@ use super::access_token::{
 };
 use super::federation::{Federation, FederationError};
 use super::rate_limit::RateLimited;
-use super::registry::{ClientLookupError, ClientRegistry, RegisteredClient};
+use super::registry::{ClientLookupError, ClientRegistry, ClientSummary, RegisteredClient};
 use super::token_endpoint_limits::TokenEndpointLimits;
 use super::token_request::{ClientAuthentication, OAuthError, TokenRequest, TokenRequestError};
 
@@ -59,6 +59,14 @@ impl ClientAuth {
                 federation,
             },
             tokens,
+        }
+    }
+
+    /// The summary of every registered Client; an auth that admits anyone registers none.
+    pub fn client_summaries(&self) -> Vec<ClientSummary> {
+        match &self.clients {
+            Clients::Registered { registry, .. } => registry.summaries(),
+            Clients::Anyone => Vec::new(),
         }
     }
 

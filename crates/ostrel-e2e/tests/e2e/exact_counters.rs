@@ -10,10 +10,11 @@ use std::error::Error;
 use ostrel_backend::types::ExpiryKind;
 use ostrel_e2e::cluster::Cluster;
 use ostrel_e2e::metrics;
+use ostrel_e2e::responder_process::ResponderProcess;
 use ostrel_e2e::session_fence::Dead;
 use ostrel_e2e::wait::{GRACE, bounded, until};
 use ostrel_e2e::warehouse::Behaviour;
-use ostrel_sdk::OutcomeCode;
+use ostrel_sdk::{Client, OutcomeCode};
 use ostrel_testkit::example_contract::Orders;
 
 use crate::dedup::create_call_within;
@@ -153,6 +154,89 @@ fn total(counted: &BTreeMap<Series, f64>, name: &str) -> f64 {
         .sum()
 }
 
+/// What the known workload made the nodes answer, for the scenarios that run it to check.
+pub(crate) struct Answers {
+    pub(crate) moves: Vec<OutcomeCode>,
+    pub(crate) conflicting: OutcomeCode,
+}
+
+/// The workload whose counts [`expected`] states, on a cluster of retrying nodes with a rate quota on `Move`:
+/// moves a quota throttles, a key's four dedup answers, a retried call and a call redelivered after its
+/// responder was killed. Every call it makes has ended when it answers.
+pub(crate) async fn run_the_known_workload(
+    cluster: &Cluster,
+    responder: &mut ResponderProcess,
+    first: &Client,
+    second: &Client,
+) -> Result<Answers, Box<dyn Error>> {
+    // A quota of two admits two calls and throttles the third, which writes nothing.
+    let mut moves = Vec::new();
+    for tag in ["m0", "m1", "m2"] {
+        moves.push(ended(first, moved(tag)?, WHOLE).await?.0);
+    }
+
+    // A key's first call is new, its duplicate while it runs attaches, another request under it conflicts, and a
+    // duplicate after it ended reads its cached result.
+    let keyed = Behaviour::Gate("dedup".to_owned()).order_id("keyed");
+    let original = accepted(first, create_call(&keyed, LONGEST_CALL)?).await?;
+    responder
+        .event(
+            "the keyed handler starting",
+            &format!("started {keyed}"),
+            GRACE,
+        )
+        .await?;
+    let attached = accepted(second, create_call(&keyed, LONGEST_CALL)?).await?;
+    let conflicting = bounded(
+        "the conflicting call ending",
+        GRACE,
+        second.call(create_call_within(&keyed, "B-2", LONGEST_CALL)?),
+    )
+    .await?;
+    responder.release("dedup").await?;
+    bounded("the original ending", GRACE, original.result()).await?;
+    bounded("the attached duplicate ending", GRACE, attached.result()).await?;
+    let cached = accepted(first, create_call(&keyed, LONGEST_CALL)?).await?;
+    bounded("the cached duplicate ending", GRACE, cached.result()).await?;
+
+    // A handler that fails its first attempt is retried once its backoff is over.
+    let failing = Behaviour::PanicOnFirstAttempt("boom".to_owned()).order_id("failing");
+    let retried = accepted(first, create_call(&failing, LONGEST_CALL)?).await?;
+    until_backing_off(cluster, retried.call_id()).await?;
+    until_the_retry_timers_sleep(cluster).await?;
+    cluster
+        .advance_clock_renewing(PAST_THE_FIRST_BACKOFF, Orders::CREATE, 1)
+        .await?;
+    past_the_avoiding_of_the_retry(cluster, retried.call_id()).await?;
+    bounded("the retried call ending", GRACE, retried.result()).await?;
+
+    // A responder killed while it holds the call loses its lease, and the call is queued again.
+    let held = Behaviour::Gate("held".to_owned()).order_id("held");
+    let redelivered = accepted(first, create_call(&held, LONGEST_CALL)?).await?;
+    let started = format!("started {held}");
+    responder
+        .event("the first attempt starting", &started, GRACE)
+        .await?;
+    let session = cluster.session_serving(Orders::CREATE, GROUP).await?;
+    let mut standby = cluster.responder(0, GROUP, 1)?;
+    standby.until_ready(GRACE).await?;
+    let killed = cluster.kill_responder(responder, None, &session).await?;
+    let call = redelivered.call_id().to_string();
+    cluster
+        .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])
+        .await?;
+    standby
+        .event("the redelivered attempt starting", &started, GRACE)
+        .await?;
+    standby.release("held").await?;
+    bounded("the redelivered call ending", GRACE, redelivered.result()).await?;
+
+    Ok(Answers {
+        moves,
+        conflicting: failed(conflicting)?.code(),
+    })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_the_nodes() -> Test
 {
@@ -167,78 +251,12 @@ async fn a_workload_with_known_numbers_is_counted_exactly_by_every_counter_over_
     written_with_every_call_counted(&cluster).await?;
     let baseline = counted(&cluster).await?;
 
-    // A quota of two admits two calls and throttles the third, which writes nothing.
-    let mut moves = Vec::new();
-    for tag in ["m0", "m1", "m2"] {
-        moves.push(ended(&first, moved(tag)?, WHOLE).await?.0);
-    }
-
-    // A key's first call is new, its duplicate while it runs attaches, another request under it conflicts, and a
-    // duplicate after it ended reads its cached result.
-    let keyed = Behaviour::Gate("dedup".to_owned()).order_id("keyed");
-    let original = accepted(&first, create_call(&keyed, LONGEST_CALL)?).await?;
-    responder
-        .event(
-            "the keyed handler starting",
-            &format!("started {keyed}"),
-            GRACE,
-        )
-        .await?;
-    let attached = accepted(&second, create_call(&keyed, LONGEST_CALL)?).await?;
-    let conflicting = bounded(
-        "the conflicting call ending",
-        GRACE,
-        second.call(create_call_within(&keyed, "B-2", LONGEST_CALL)?),
-    )
-    .await?;
-    responder.release("dedup").await?;
-    bounded("the original ending", GRACE, original.result()).await?;
-    bounded("the attached duplicate ending", GRACE, attached.result()).await?;
-    let cached = accepted(&first, create_call(&keyed, LONGEST_CALL)?).await?;
-    bounded("the cached duplicate ending", GRACE, cached.result()).await?;
-
-    // A handler that fails its first attempt is retried once its backoff is over.
-    let failing = Behaviour::PanicOnFirstAttempt("boom".to_owned()).order_id("failing");
-    let retried = accepted(&first, create_call(&failing, LONGEST_CALL)?).await?;
-    until_backing_off(&cluster, retried.call_id()).await?;
-    until_the_retry_timers_sleep(&cluster).await?;
-    cluster
-        .advance_clock_renewing(PAST_THE_FIRST_BACKOFF, Orders::CREATE, 1)
-        .await?;
-    past_the_avoiding_of_the_retry(&cluster, retried.call_id()).await?;
-    bounded("the retried call ending", GRACE, retried.result()).await?;
-
-    // A responder killed while it holds the call loses its lease, and the call is queued again.
-    let held = Behaviour::Gate("held".to_owned()).order_id("held");
-    let redelivered = accepted(&first, create_call(&held, LONGEST_CALL)?).await?;
-    let started = format!("started {held}");
-    responder
-        .event("the first attempt starting", &started, GRACE)
-        .await?;
-    let session = cluster.session_serving(Orders::CREATE, GROUP).await?;
-    let mut standby = cluster.responder(0, GROUP, 1)?;
-    standby.until_ready(GRACE).await?;
-    let killed = cluster
-        .kill_responder(&mut responder, None, &session)
-        .await?;
-    let call = redelivered.call_id().to_string();
-    cluster
-        .advance_clock_past_the_lease(Orders::CREATE, 1, &[Dead::new(&killed, &call)])
-        .await?;
-    standby
-        .event("the redelivered attempt starting", &started, GRACE)
-        .await?;
-    standby.release("held").await?;
-    bounded("the redelivered call ending", GRACE, redelivered.result()).await?;
-
+    let answers = run_the_known_workload(&cluster, &mut responder, &first, &second).await?;
     assert_eq!(
-        moves,
+        answers.moves,
         [OutcomeCode::Ok, OutcomeCode::Ok, OutcomeCode::Throttled]
     );
-    assert_eq!(
-        failed(conflicting)?.code(),
-        OutcomeCode::IdempotencyConflict
-    );
+    assert_eq!(answers.conflicting, OutcomeCode::IdempotencyConflict);
     let wanted = expected();
     until(
         "every counter of the workload reaching its count",

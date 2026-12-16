@@ -242,3 +242,115 @@ async fn readyz_follows_the_clock_across_the_freshness_window_and_the_probe_that
     assert_eq!(held.body, r#"{"failing":["backend_reachable"]}"#);
     assert_eq!(released.body, "ok");
 }
+
+const OPENMETRICS: &str = "application/openmetrics-text; version=1.0.0; charset=utf-8";
+
+fn metrics_with_exemplars(on: bool) -> Arc<Metrics> {
+    Arc::new(
+        Metrics::new(
+            NodeId::generate(),
+            true,
+            &BuildInfo {
+                version: "test",
+                protocol: "test",
+            },
+        )
+        .with_exemplars(on),
+    )
+}
+
+/// What `/metrics` answered a scrape that sent each of `accepts` as an `Accept` header.
+async fn scraped_accepting(metrics: &Arc<Metrics>, accepts: &[&[u8]]) -> Answered {
+    let mut request = Request::builder().uri(METRICS_PATH);
+    for accept in accepts {
+        request = request.header(
+            header::ACCEPT,
+            header::HeaderValue::from_bytes(accept).expect("a header value"),
+        );
+    }
+    let response = router(ready(), scraping(metrics, 0))
+        .oneshot(request.body(Body::empty()).expect("the request builds"))
+        .await
+        .expect("the ops port answers");
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_owned();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the body reads");
+    Answered {
+        status,
+        content_type,
+        body: String::from_utf8(body.to_vec()).expect("the body is text"),
+    }
+}
+
+#[tokio::test]
+async fn a_scrape_gets_the_format_its_accept_header_ranks_highest_and_the_text_format_otherwise() {
+    let metrics = metrics_with_exemplars(true);
+    let asks: [(&[&[u8]], &str); 14] = [
+        (&[b"application/openmetrics-text"], OPENMETRICS),
+        (&[b"application/openmetrics-text; version=1.0.0"], OPENMETRICS),
+        (
+            &[b"application/openmetrics-text;version=1.0.0;q=0.6,text/plain;version=0.0.4;q=0.5,*/*;q=0.1"],
+            OPENMETRICS,
+        ),
+        (&[b"text/plain;q=0.2", b"application/openmetrics-text;q=0.3"], OPENMETRICS),
+        (&[b"APPLICATION/OpenMetrics-Text"], OPENMETRICS),
+        (&[b"application/openmetrics-text;q=0.4,text/plain;q=0.5"], METRICS_CONTENT_TYPE),
+        (&[b"application/openmetrics-text;q=0.5,text/plain;q=0.5"], METRICS_CONTENT_TYPE),
+        (&[b"text/plain, application/openmetrics-text"], METRICS_CONTENT_TYPE),
+        (&[b"application/openmetrics-text,*/*"], METRICS_CONTENT_TYPE),
+        (&[b"*/*"], METRICS_CONTENT_TYPE),
+        (&[b"application/json"], METRICS_CONTENT_TYPE),
+        (&[b"application/openmetrics-text;q=0"], METRICS_CONTENT_TYPE),
+        (&[b"application/openmetrics-text;q=abc"], METRICS_CONTENT_TYPE),
+        (&[b"application/openmetrics-text;q=1.5", b"\xff\xfe"], METRICS_CONTENT_TYPE),
+    ];
+
+    for (accepts, content_type) in asks {
+        let answered = scraped_accepting(&metrics, accepts).await;
+
+        assert_eq!(answered.status, StatusCode::OK, "{accepts:?}");
+        assert_eq!(answered.content_type, content_type, "{accepts:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_scrape_that_sends_no_accept_header_gets_the_text_format_byte_for_byte() {
+    let metrics = metrics_with_exemplars(true);
+
+    let answered = scraped_accepting(&metrics, &[]).await;
+
+    assert_eq!(answered.content_type, METRICS_CONTENT_TYPE);
+    assert_eq!(answered.body, metrics.render());
+}
+
+#[tokio::test]
+async fn a_scrape_that_asks_for_openmetrics_gets_one_document_of_both_registries() {
+    let metrics = metrics_with_exemplars(true);
+
+    let answered = scraped_accepting(&metrics, &[b"application/openmetrics-text"]).await;
+
+    assert_eq!(answered.body, metrics.render_openmetrics());
+    assert_eq!(
+        answered.body.matches("# EOF").count(),
+        1,
+        "{}",
+        answered.body
+    );
+}
+
+#[tokio::test]
+async fn with_exemplars_off_a_scrape_that_asks_for_openmetrics_gets_the_text_format() {
+    let metrics = metrics_with_exemplars(false);
+
+    let answered = scraped_accepting(&metrics, &[b"application/openmetrics-text"]).await;
+
+    assert_eq!(answered.content_type, METRICS_CONTENT_TYPE);
+    assert_eq!(answered.body, metrics.render());
+}

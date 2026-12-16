@@ -14,26 +14,29 @@ use ostrel_backend::types::{Invocation, RevisionNumber};
 use ostrel_backend::{Clock, ManualClock, SystemClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{
-    AuthzDefaults, ClientAuthConfig, ClusterConfig, ConfigDuration, SecretRef, SecretSource,
-    TenancyConfig,
+    AuthzDefaults, ClientAuthConfig, ClusterConfig, ConfigDuration, ListenerKind, SecretRef,
+    SecretSource, TenancyConfig,
 };
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::admission::rejection::Rejection;
 use ostrel_core::admission::{AdmissionRequest, PayloadForm};
 use ostrel_core::attachments::CallRefused;
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::CallRole;
 use ostrel_core::cancellation::CancelReason;
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::node_clock::NodeClock;
-use ostrel_core::responders::{SessionRegistrations, SessionToken};
+use ostrel_core::responders::{AskedHeartbeat, SessionRegistrations, SessionToken};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
 use ostrel_registry::op_policy::ClusterPolicy;
+
+use ostrel_core::open_count::OpenCount;
 
 use super::*;
 
@@ -125,6 +128,7 @@ fn client_auth() -> Arc<ClientAuth> {
 struct Node {
     calls: CallUseCases,
     responders: ResponderUseCases,
+    failures: AuthFailures,
 }
 
 async fn node() -> Node {
@@ -197,7 +201,9 @@ async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
         &config.caps,
         NodeId::generate(),
     )));
+    let failures = AuthFailures::default();
     Node {
+        failures: failures.clone(),
         calls: call_use_cases(CallParts {
             admission,
             attachments,
@@ -212,7 +218,13 @@ async fn node_reading(client: Arc<ClientAuth>, time: Arc<dyn Clock>) -> Node {
                 },
             )),
         }),
-        responders: responder_use_cases(sessions, &client, Arc::new(SystemTime::now)),
+        responders: responder_use_cases(
+            sessions,
+            &client,
+            Arc::new(SystemTime::now),
+            OpenCount::default(),
+            failures,
+        ),
     }
 }
 
@@ -258,6 +270,7 @@ async fn cancelling_a_call_that_does_not_exist_answers_that_it_is_not_there() {
             CallId::generate(),
             CancelReason::try_from("a test").expect("a reason"),
             role,
+            ListenerKind::Grpc,
         )
         .await;
 
@@ -350,7 +363,10 @@ async fn a_session_that_holds_no_registration_renews_nothing() {
 
     let mut session = session;
     let begun = (node.responders.begin_heartbeat)(&mut session, Vec::new());
-    let (begun, asked) = (node.responders.ask_heartbeat)(begun).await;
+    let asked = AskedHeartbeat {
+        leases: (node.responders.ask_to_renew)(begun.clone()).await,
+        states: (node.responders.ask_progress)(begun.clone()).await,
+    };
     let heartbeated = (node.responders.finish_heartbeat)(&mut session, &begun, asked);
 
     assert_eq!(
@@ -465,4 +481,37 @@ async fn the_time_left_of_a_claimed_invocation_is_what_the_node_reads_of_its_dea
             Some(Duration::ZERO)
         )
     );
+}
+
+fn session_refusals(node: &Node, reason: AuthFailureReason) -> u64 {
+    node.failures.total(AuthSurface::Grpc, reason)
+}
+
+#[tokio::test]
+async fn a_session_whose_token_is_refused_is_counted_and_one_that_authenticates_is_not() {
+    let node = node().await;
+
+    drop((node.responders.authenticate)(None).await);
+    assert_eq!(session_refusals(&node, AuthFailureReason::Missing), 1);
+
+    drop((node.responders.authenticate)(Some("not-a-token".to_owned())).await);
+    assert_eq!(session_refusals(&node, AuthFailureReason::Malformed), 1);
+    assert_eq!(session_refusals(&node, AuthFailureReason::Missing), 1);
+}
+
+#[tokio::test]
+async fn a_session_whose_renewing_token_is_refused_is_counted() {
+    let node = node().await;
+    let held = SessionToken::new(&ostrel_auth::client::AuthenticatedClient {
+        identity: ClientIdentity {
+            id: "legacy-batch".to_owned(),
+            labels: BTreeMap::new(),
+        },
+        expires_at: SystemTime::now() + Duration::from_mins(15),
+    });
+
+    let renewed = (node.responders.renew_token)(held, "not-a-token".to_owned()).await;
+
+    assert!(renewed.is_err());
+    assert_eq!(session_refusals(&node, AuthFailureReason::Malformed), 1);
 }

@@ -46,6 +46,8 @@ impl Cluster {
                 node_id,
                 version: "0.1.0".to_owned(),
                 started_at: Ts::UNIX_EPOCH,
+                counts: None,
+                lease_ends_at: None,
             },
         )));
         (lease, node_id)
@@ -567,4 +569,63 @@ fn a_start_whose_shutdown_was_asked_for_stops_at_every_step() {
         .collect();
 
     assert_eq!(stops, vec![true; StartStep::ALL.len()]);
+}
+
+const NOT_STORED: &str =
+    "the audit record was not stored in the Backend; its log line is its only copy";
+
+/// An audit log on the Backend of `cluster` whose first append waits at the returned gate, with one record
+/// queued and its append arrived there.
+async fn audit_held_mid_append(cluster: &'static Cluster) -> (Arc<AuditLog>, Arc<Hold>) {
+    let hold = cluster.backend.faults().hold_audit_appends();
+    let now: ostrel_core::audit::AuditClock = Arc::new(|| Some(Ts::UNIX_EPOCH));
+    let log = Arc::new(AuditLog::stored_in(&cluster.backend, now));
+    let config = ostrel_config::ClusterConfig::from_yaml(
+        "cluster:\n  name: test\nbackend:\n  kind: memory\nlisteners:\n  - name: internal\n    kind: grpc\n    bind: 0.0.0.0:7700\n",
+    )
+    .expect("the test config parses");
+    let canonical = ostrel_config::CanonicalConfig::of(&config).expect("it renders");
+    log.record(crate::node::node_started::node_started(
+        "1.2.3",
+        &canonical,
+        NodeId::generate(),
+    ));
+    arrived(&hold, 1).await;
+    (log, hold)
+}
+
+async fn not_stored_lines_after(outcome: Result<Started, StartupAbort>) -> Vec<String> {
+    use tracing::instrument::WithSubscriber as _;
+
+    let logs = Logs::default();
+    let finishing = async {
+        let cluster = Cluster::leaked();
+        let (log, _held) = audit_held_mid_append(cluster).await;
+        let mut taken = Taken::nothing();
+        taken.audit(log);
+        drop(ended(taken, outcome).await);
+    };
+    finishing.with_subscriber(logs.logger()).await;
+
+    logs.messages()
+        .into_iter()
+        .filter(|message| message == NOT_STORED)
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_that_was_stopped_finishes_the_audit_log_and_reports_the_record_it_could_not_append()
+ {
+    assert_eq!(
+        not_stored_lines_after(Ok(Started::Stopped)).await,
+        vec![NOT_STORED.to_owned()]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_that_aborted_finishes_the_audit_log_and_reports_the_record_it_could_not_append() {
+    assert_eq!(
+        not_stored_lines_after(Err(bind_failed())).await,
+        vec![NOT_STORED.to_owned()]
+    );
 }

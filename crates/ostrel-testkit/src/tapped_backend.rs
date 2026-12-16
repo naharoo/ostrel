@@ -7,12 +7,12 @@ use std::time::Duration;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, ReportId, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
-    Seq, SessionId, SpanId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target,
-    Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
+    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, ReportId, Resolve, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, SpanId, StoredResult, StreamItem, StreamRef,
+    StreamState, SweepKind, Target, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -122,6 +122,18 @@ impl Backend for TappedBackend {
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
         self.inner.nodes().await
+    }
+
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        self.inner.acquire_sampler(node, ttl).await
+    }
+
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.inner.release_sampler(node).await
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        self.inner.cluster_counts().await
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {

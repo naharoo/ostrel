@@ -205,6 +205,57 @@ async fn a_node_serves_its_probes_and_its_ports_and_drains_with_a_zero_exit() ->
     Ok(())
 }
 
+/// What the control port of a node on `yaml` answers to a request for the CLI login, which carries no token.
+async fn login_answered(yaml: &str) -> Result<(u16, String), Box<dyn Error>> {
+    let path = config_file("login", yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let probing = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let answer = answered(&format!("http://127.0.0.1:{}/api/v1/login", ports.control)).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(answer)
+    };
+    let (served, answer) = tokio::join!(Box::pin(serving), probing);
+    assert!(served.is_ok(), "a node that drained exits zero");
+    answer
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_control_port_tells_anyone_the_issuer_and_the_client_the_cli_logs_in_with() -> Ok {
+    let yaml = format!(
+        "{}    cli:\n      issuer: corporate\n      client_id: ostrel-cli\n",
+        config()
+    );
+
+    let (status, body) = login_answered(&yaml).await?;
+
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body)?,
+        serde_json::json!({"issuer": "https://login.acme.com", "clientId": "ostrel-cli", "scopes": ["openid"]})
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_control_port_without_a_cli_login_answers_the_discovery_not_found() -> Ok {
+    let (status, body) = login_answered(&config()).await?;
+
+    assert_eq!(status, 404);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body)?["detail"],
+        "this control plane configures no `auth.control.cli`: use `OSTREL_TOKEN`"
+    );
+    Ok(())
+}
+
 /// A migrated in-memory Backend for a node, whose subscriptions alone wait at the returned gate.
 async fn backend_holding_subscriptions()
 -> Result<(DecorateBackend, std::sync::Arc<Hold>), Box<dyn Error>> {
@@ -939,6 +990,74 @@ async fn a_node_names_itself_the_same_in_its_logs_and_in_its_metrics() -> Ok {
     Ok(())
 }
 
+/// A migrated in-memory Backend that already holds the live registration of a responder of `acme.orders.v1.Orders/Create`
+/// in the group `blue`, as a Backend that another node took it to does, and the decoration that gives it to a node.
+async fn backend_holding_a_registration() -> Result<DecorateBackend, Box<dyn Error>> {
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    memory
+        .register(ostrel_backend::types::Registration {
+            reg_id: ostrel_proto::identifiers::RegId::generate(),
+            client_id: "orders-app".to_owned(),
+            session_id: ostrel_backend::types::SessionId::try_from("session-1")?,
+            node_id: ostrel_proto::identifiers::NodeId::generate(),
+            group: "blue".parse()?,
+            ops: vec!["acme.orders.v1.Orders/Create".parse()?],
+            capacity: 4,
+            labels: std::collections::BTreeMap::new(),
+            lease_ttl: Duration::from_secs(3_600),
+            sdk: None,
+        })
+        .await?;
+    Ok(Box::new(move |_opened| Box::new(memory)))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_holds_the_sampler_lease_exposes_the_cluster_gauges_with_no_node_label_by_the_time_it_is_ready()
+-> Ok {
+    let path = config_file("serving-cluster-gauges", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let captured = Captured::default();
+    let serving = serve_decorated(
+        &cli,
+        &secrets,
+        backend_holding_a_registration().await?,
+        async move {
+            let _asked = stopped.await;
+        },
+    )
+    .with_subscriber(logger_of(&captured));
+    let scraping = async {
+        let ports = Ports::of_the_ready_node(&captured).await?;
+        let metrics = answered(&format!("http://127.0.0.1:{}/metrics", ports.ops)).await?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(metrics.1)
+    };
+    let (served, scraped) = tokio::join!(Box::pin(serving), scraping);
+    served?;
+    let exposition = scraped?;
+
+    for expected in [
+        "ostrel_registrations{op=\"acme.orders.v1.Orders/Create\",group=\"blue\"} 1",
+        "ostrel_responder_free_credits{op=\"acme.orders.v1.Orders/Create\",group=\"blue\"} 4",
+    ] {
+        assert!(
+            exposition.lines().any(|line| line == expected),
+            "the holder exposes {expected}: {exposition}"
+        );
+    }
+    assert!(
+        exposition
+            .lines()
+            .filter(|line| line.starts_with("ostrel_build_info{"))
+            .all(|line| line.contains("node=\"")),
+        "every other metric keeps its node label"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_metrics_of_a_node_count_the_requests_it_made_of_its_backend() -> Ok {
     let (exposition, _logged) = scraped_and_logged("serving-backend", "").await?;
@@ -954,29 +1073,29 @@ async fn the_metrics_of_a_node_count_the_requests_it_made_of_its_backend() -> Ok
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_configured_to_export_spans_says_that_this_release_does_not() -> Ok {
-    let (_exposition, logged) = scraped_and_logged(
+async fn a_node_configured_to_export_spans_serves_and_does_not_say_that_it_exports_none() -> Ok {
+    let (exposition, logged) = scraped_and_logged(
         "serving-otlp",
         "observability:\n  otlp:\n    endpoint: http://127.0.0.1:4317\n",
     )
     .await?;
 
-    let warned = logged
-        .iter()
-        .find(|line| {
-            line["level"] == "WARN"
-                && line["msg"]
-                    .as_str()
-                    .is_some_and(|msg| msg.starts_with("observability.otlp"))
-        })
-        .ok_or("the node warns about the endpoint")?;
-    assert_eq!(
-        warned["msg"],
-        "observability.otlp is configured, and this release exports no spans: nothing is sent to its endpoint"
+    assert!(
+        exposition.contains("ostrel_backend_requests_seconds"),
+        "the node served its metrics: {exposition}"
+    );
+    assert!(
+        !logged.iter().any(|line| line["msg"]
+            .as_str()
+            .is_some_and(|msg| msg.starts_with("observability.otlp"))),
+        "{logged:?}"
     );
     Ok(())
 }
 
+/// The record a TLS listener sends before it ends the connection of a client that opened with something
+/// other than a TLS handshake: a fatal alert, `decode_error`.
+const TLS_FATAL_ALERT: [u8; 7] = [0x15, 3, 3, 0, 2, 2, 50];
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 const FRAME_SETTINGS: u8 = 0x4;
 const FLAG_ACK: u8 = 0x1;
@@ -1046,6 +1165,292 @@ async fn each_data_listener_advertises_its_own_limit_of_concurrent_streams_and_t
     served?;
 
     assert_eq!(probed?, (Some(3), Some(1000)));
+    Ok(())
+}
+
+/// A connection to `address` that has been served its first frame and is kept open until it is dropped.
+async fn held_open(address: &str) -> Result<tokio::net::TcpStream, Box<dyn Error>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let held = async {
+        let mut client = tokio::net::TcpStream::connect(address).await?;
+        client.write_all(H2_PREFACE).await?;
+        client
+            .write_all(&[0, 0, 0, FRAME_SETTINGS, 0, 0, 0, 0, 0])
+            .await?;
+        let mut header = [0_u8; 9];
+        client.read_exact(&mut header).await?;
+        Ok::<_, Box<dyn Error>>(client)
+    };
+    tokio::time::timeout(FAILURE_BOUND, held)
+        .await
+        .map_err(|_elapsed| format!("{address} served no frame in time"))?
+}
+
+fn connections_gauge(exposition: &str, listener: &str) -> Option<String> {
+    let label = format!("listener=\"{listener}\"");
+    exposition
+        .lines()
+        .find(|line| line.starts_with("ostrel_connections{") && line.contains(&label))
+        .and_then(|line| line.rsplit_once(' '))
+        .map(|(_series, value)| value.to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_counts_the_connections_each_listener_and_the_control_port_hold_and_none_for_the_ops_port()
+-> Ok {
+    let path = config_file("serving-connections", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let scraping = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let ops = format!("http://127.0.0.1:{}/metrics", ports.ops);
+        let before = answered(&ops).await?.1;
+        let on = |port: u16| format!("127.0.0.1:{port}");
+        let data = held_open(&on(ports.data)).await?;
+        let other_data = held_open(&on(ports.data)).await?;
+        let control = held_open(&on(ports.control)).await?;
+        let during = answered(&ops).await?.1;
+        drop((data, other_data, control));
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((before, during))
+    };
+    let (served, scraped) = tokio::join!(Box::pin(serving), scraping);
+    served?;
+    let (before, during) = scraped?;
+
+    assert_eq!(
+        connections_gauge(&before, "internal").as_deref(),
+        Some("0"),
+        "{before}"
+    );
+    assert_eq!(
+        connections_gauge(&before, "control").as_deref(),
+        Some("0"),
+        "{before}"
+    );
+    assert_eq!(
+        connections_gauge(&during, "internal").as_deref(),
+        Some("2"),
+        "{during}"
+    );
+    assert_eq!(
+        connections_gauge(&during, "control").as_deref(),
+        Some("1"),
+        "{during}"
+    );
+    assert!(
+        before
+            .lines()
+            .any(|line| line.starts_with("ostrel_sessions{node=\"") && line.ends_with("} 0")),
+        "a node with no Session shows zero: {before}"
+    );
+    assert_eq!(
+        during
+            .lines()
+            .filter(|line| line.starts_with("ostrel_connections{"))
+            .count(),
+        2,
+        "the ops port has no series: {during}"
+    );
+    Ok(())
+}
+
+/// Sends one HTTP/1.1 request to `address` and answers the status line.
+async fn status_of(address: &str, request: &str) -> Result<String, Box<dyn Error>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let exchange = async {
+        let mut client = tokio::net::TcpStream::connect(address).await?;
+        client.write_all(request.as_bytes()).await?;
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).await?;
+        Ok::<_, Box<dyn Error>>(String::from_utf8_lossy(&answer).into_owned())
+    };
+    let answer = tokio::time::timeout(FAILURE_BOUND, exchange)
+        .await
+        .map_err(|_elapsed| format!("{address} did not answer in time"))??;
+    Ok(answer.lines().next().unwrap_or_default().to_owned())
+}
+
+fn failures_counted(exposition: &str, surface: &str, reason: &str) -> Option<String> {
+    let labels = [
+        format!("surface=\"{surface}\""),
+        format!("reason=\"{reason}\""),
+    ];
+    exposition
+        .lines()
+        .find(|line| {
+            line.starts_with("ostrel_auth_failures_total{")
+                && labels.iter().all(|label| line.contains(label))
+        })
+        .and_then(|line| line.rsplit_once(' '))
+        .map(|(_series, value)| value.to_owned())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_counts_the_credentials_its_control_port_and_token_endpoint_refuse() -> Ok {
+    let path = config_file("serving-auth-failures", &config())?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let scraping = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let ops = format!("http://127.0.0.1:{}/metrics", ports.ops);
+        let before = answered(&ops).await?.1;
+        let control = status_of(
+            &format!("127.0.0.1:{}", ports.control),
+            "GET /api/v1/contracts HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\r\n",
+        )
+        .await?;
+        let form = "grant_type=client_credentials";
+        let token = status_of(
+            &format!("127.0.0.1:{}", ports.data),
+            &format!(
+                "POST /oauth2/token HTTP/1.1\r\nHost: node\r\nConnection: close\r\n\
+                 Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+                form.len()
+            ),
+        )
+        .await?;
+        let after = answered(&ops).await?.1;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((before, control, token, after))
+    };
+    let (served, scraped) = tokio::join!(Box::pin(serving), scraping);
+    served?;
+    let (before, control, token, after) = scraped?;
+
+    assert!(control.contains("401"), "{control}");
+    assert!(token.contains("401"), "{token}");
+    assert_eq!(failures_counted(&before, "control", "missing"), None);
+    assert_eq!(
+        failures_counted(&after, "control", "missing").as_deref(),
+        Some("1"),
+        "{after}"
+    );
+    assert_eq!(
+        failures_counted(&after, "token", "missing").as_deref(),
+        Some("1"),
+        "{after}"
+    );
+    Ok(())
+}
+
+/// What the metrics of a node with the listener config `yaml` show before and after `refuse` sent a call without a
+/// credential to the port of its one data Listener.
+async fn scraped_around_a_call_without_a_credential<Refusing, Refused>(
+    name: &str,
+    yaml: &str,
+    refuse: Refusing,
+) -> Result<(String, String), Box<dyn Error>>
+where
+    Refusing: FnOnce(u16) -> Refused,
+    Refused: Future<Output = Result<(), Box<dyn Error>>>,
+{
+    let path = config_file(name, yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+    let serving = serve(&cli, &secrets, async move {
+        let _asked = stopped.await;
+    })
+    .with_subscriber(logger_of(&logs));
+    let scraping = async {
+        let ports = Ports::of_the_ready_node(&logs).await?;
+        let ops = format!("http://127.0.0.1:{}/metrics", ports.ops);
+        let before = answered(&ops).await?.1;
+        refuse(ports.data).await?;
+        let after = answered(&ops).await?.1;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>((before, after))
+    };
+    let (served, scraped) = tokio::join!(Box::pin(serving), scraping);
+    served?;
+    scraped
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grpc_listener_counts_a_call_credential_it_refuses_under_the_grpc_surface() -> Ok {
+    use ostrel_proto::ostrel::gateway::v1::GetCallRequest;
+    use ostrel_proto::ostrel::gateway::v1::gateway_client::GatewayClient;
+
+    let (before, after) = scraped_around_a_call_without_a_credential(
+        "serving-grpc-call-credential",
+        &config(),
+        |port| async move {
+            let channel =
+                tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{port}"))?
+                    .connect()
+                    .await?;
+            let refused = GatewayClient::new(channel)
+                .get_call(GetCallRequest::default())
+                .await
+                .err()
+                .ok_or("a call without a credential was served")?;
+            assert_eq!(refused.code(), tonic::Code::Unauthenticated, "{refused:?}");
+            Ok(())
+        },
+    )
+    .await?;
+
+    assert_eq!(
+        failures_counted(&before, "grpc", "missing"),
+        None,
+        "{before}"
+    );
+    assert_eq!(
+        failures_counted(&after, "grpc", "missing").as_deref(),
+        Some("1"),
+        "{after}"
+    );
+    assert_eq!(failures_counted(&after, "http", "missing"), None, "{after}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_http_listener_counts_a_call_credential_it_refuses_under_the_http_surface() -> Ok {
+    let yaml = config().replacen("    kind: grpc\n", "    kind: http\n", 1);
+
+    let (before, after) = scraped_around_a_call_without_a_credential(
+        "serving-http-call-credential",
+        &yaml,
+        |port| async move {
+            let status = status_of(
+                &format!("127.0.0.1:{port}"),
+                "POST /v1/ops/acme.orders.v1.Orders/Create HTTP/1.1\r\nHost: node\r\n\
+                 Connection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
+            )
+            .await?;
+            assert!(status.contains("401"), "{status}");
+            Ok(())
+        },
+    )
+    .await?;
+
+    assert_eq!(
+        failures_counted(&before, "http", "missing"),
+        None,
+        "{before}"
+    );
+    assert_eq!(
+        failures_counted(&after, "http", "missing").as_deref(),
+        Some("1"),
+        "{after}"
+    );
+    assert_eq!(failures_counted(&after, "grpc", "missing"), None, "{after}");
     Ok(())
 }
 
@@ -1133,21 +1538,22 @@ async fn a_node_whose_listener_names_tls_files_it_cannot_load_refuses_to_start_n
 }
 
 /// Everything the node at `address` sends to a client that opens a plaintext HTTP/2 connection, until it
-/// ends the connection.
+/// ends the connection. The client's bytes leave in one write, so the node has read every one of them when it
+/// closes and the close is orderly: bytes still unread at the close would make the kernel reset the connection
+/// and discard what the node had sent.
 async fn sent_to_a_plaintext_http2_client(address: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let mut client = tokio::net::TcpStream::connect(address).await?;
-    client.write_all(H2_PREFACE).await?;
-    client
-        .write_all(&[0, 0, 0, FRAME_SETTINGS, 0, 0, 0, 0, 0])
-        .await?;
+    let mut opening = H2_PREFACE.to_vec();
+    opening.extend_from_slice(&[0, 0, 0, FRAME_SETTINGS, 0, 0, 0, 0, 0]);
+    client.write_all(&opening).await?;
     let mut received = Vec::new();
     tokio::time::timeout(FAILURE_BOUND, client.read_to_end(&mut received))
         .await
-        .map_err(
-            |_elapsed| "the node never ended the connection of a client that spoke no TLS",
-        )??;
+        .map_err(|_elapsed| {
+            format!("the node never ended the connection of a client that spoke no TLS; it had sent {received:?}")
+        })??;
     Ok(received)
 }
 
@@ -1181,14 +1587,80 @@ async fn a_node_serves_tls_on_the_listener_that_names_it_and_plaintext_on_the_on
     served?;
 
     let (secured, plain) = probed?;
-    assert!(
-        secured.get(3) != Some(&FRAME_SETTINGS),
-        "the listener with TLS answered a plaintext client with HTTP/2: {secured:?}"
+    assert_eq!(
+        secured, TLS_FATAL_ALERT,
+        "the listener with TLS answers a plaintext client with a TLS alert and ends the connection"
     );
     assert_eq!(
         plain,
         Some(1000),
         "the listener without TLS serves plaintext"
+    );
+    Ok(())
+}
+
+/// What the audit log says of a record it gave up appending, and of which record.
+const NOT_STORED: &str =
+    "the audit record was not stored in the Backend; its log line is its only copy";
+
+/// Whether `logs` holds the line that says the record of `action` was not stored, with `why`.
+fn says_not_stored(logs: &Captured, action: &str, why: &str) -> bool {
+    logs.lines().iter().any(|line| {
+        says(line, NOT_STORED)
+            && line.get("action").and_then(serde_json::Value::as_str) == Some(action)
+            && line.get("error").and_then(serde_json::Value::as_str) == Some(why)
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_drains_waits_for_its_audit_log_and_reports_the_record_the_backend_never_appended()
+-> Ok {
+    let path = config_file(
+        "serving-audit-finish",
+        &format!(
+            "{}node:\n  drain_timeout: 2s\n  stream_drain_grace: 1s\n  shutdown_grace: 1s\n",
+            config()
+        ),
+    )?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let faulty = FaultyBackend::new(memory);
+    let appends = faulty.faults().hold_audit_appends();
+    let decorate: DecorateBackend = Box::new(move |_opened| Box::new(faulty));
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let logs = Captured::default();
+
+    let serving = tokio::time::timeout(
+        FAILURE_BOUND,
+        Box::pin(
+            serve_decorated(&cli, &secrets, decorate, async move {
+                let _asked = stopped.await;
+            })
+            .with_subscriber(logger_of(&logs)),
+        ),
+    );
+    let probing = async {
+        logs.until_logged("this node is ready").await?;
+        tokio::time::timeout(FAILURE_BOUND, appends.until_calls(1))
+            .await
+            .map_err(|_elapsed| "the node never appended its first record")?;
+        let _asked = stop.send(());
+        Ok::<_, Box<dyn Error>>(())
+    };
+    let (served, probed) = tokio::join!(serving, probing);
+
+    probed?;
+    served.map_err(|_elapsed| "the node did not end")??;
+    assert!(
+        says_not_stored(
+            &logs,
+            "node.started",
+            "the node stopped before the Backend answered"
+        ),
+        "{:?}",
+        logs.lines()
     );
     Ok(())
 }

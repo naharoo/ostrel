@@ -20,6 +20,7 @@ use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
 
 use crate::call_authz::CallAuthz;
+use crate::call_log::LogTrace;
 use crate::cancellation::Cancellations;
 use crate::node_clock::NodeClock;
 use crate::test_backend::{FailingMethod, FakeCall, TransitionReply};
@@ -138,7 +139,7 @@ fn ok(call_id: CallId) -> Outcome {
 async fn the_caller_of_an_admitted_call_waits_until_the_calls_own_deadline() {
     let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -162,7 +163,7 @@ async fn a_re_attach_that_asks_for_less_time_keeps_its_own_deadline() {
     node.advance(Duration::from_secs(10));
     let now = node.fixture.clock.now();
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -189,7 +190,7 @@ async fn a_re_attach_that_asks_for_more_time_than_the_op_allows_is_tightened() {
     let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
     let now = node.fixture.clock.now();
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -271,7 +272,7 @@ async fn attaching_to_a_finished_call_delivers_its_outcome_and_response() {
         .expect("the responder's result completes the call");
     node.fixture.backend.take_calls();
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -320,7 +321,7 @@ async fn a_client_of_the_scope_of_a_call_reads_the_result_another_client_made_it
         .expect("the responder's result completes the call");
     let colleague = caller("billing-app", "acme");
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &colleague,
@@ -393,6 +394,7 @@ async fn node_of_a_broadcast(decided: Option<DecidedOutcome>) -> Node {
         .dispatch = Dispatch::Broadcast.into();
     record.branches = ["east", "north"]
         .map(|group| BranchRecord {
+            scheduled_retries: Vec::new(),
             branch: Branch::Group(group.parse().expect("a group name")),
             ..record.branches[0].clone()
         })
@@ -1158,7 +1160,7 @@ async fn an_attachment_cannot_be_made_while_backend_time_is_out_of_range() {
 async fn the_client_that_made_the_call_may_attach_to_it() {
     let node = Node::running().await;
 
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -1705,7 +1707,7 @@ async fn a_call_of_an_invalid_op_the_listener_exposes_is_still_looked_up_and_att
         .look_up(&calling_client(), call_id, &listener("internal"))
         .await
         .expect("a call whose op can no longer be called is still seen");
-    let attached = node
+    let (attached, _trace) = node
         .attachments()
         .attach(
             &calling_client(),
@@ -2028,7 +2030,8 @@ async fn an_attach_expecting_the_op_the_call_is_of_waits_on_it_as_one_expecting_
             Some(&expected),
             &listener("internal"),
         )
-        .await;
+        .await
+        .map(|(attached, _trace)| attached);
     let expecting_nothing = node
         .attachments()
         .attach(
@@ -2038,7 +2041,8 @@ async fn an_attach_expecting_the_op_the_call_is_of_waits_on_it_as_one_expecting_
             None,
             &listener("internal"),
         )
-        .await;
+        .await
+        .map(|(attached, _trace)| attached);
 
     assert_eq!(expecting, expecting_nothing);
     assert!(matches!(expecting, Ok(Attached::Waiting(_))));
@@ -2135,7 +2139,8 @@ async fn an_attach_expecting_the_op_of_a_finished_call_delivers_its_result() {
             Some(&expected),
             &listener("internal"),
         )
-        .await;
+        .await
+        .map(|(attached, _trace)| attached);
 
     assert_eq!(
         attached,
@@ -2361,4 +2366,200 @@ async fn the_answer_to_a_cancel_of_a_streaming_call_is_still_given() {
         .expect("a stream is cancelled by the party that made it, and told how it stands");
 
     assert!(matches!(answer, CancelAnswer::Status(_)), "{answer:?}");
+}
+
+/// What a re-attach by call id handed the sink of a node that describes its spans.
+async fn attaching_described(
+    node: &Node,
+    party: &Caller,
+    call_id: CallId,
+) -> Vec<crate::spans::FinishedSpan> {
+    use crate::span_id_draw::SpanIdDraw;
+    use crate::spans::{AdmitSpans, RecordingSpans, SampleRatio, SpanDetail};
+
+    let spans = RecordingSpans::default();
+    let draw = |_bound: std::num::NonZeroU64| 6_u64;
+    let attachments = node.attachments().describing_attaches_by(
+        AdmitSpans::new(
+            Arc::new(spans.clone()),
+            SpanDetail::default(),
+            SampleRatio::try_from(1.0).expect("a ratio"),
+        ),
+        SpanIdDraw { below: &draw },
+    );
+    let _attached = attachments
+        .attach(party, call_id, None, None, &listener("internal"))
+        .await;
+    spans.taken()
+}
+
+#[tokio::test]
+async fn a_re_attach_has_an_admit_span_of_its_own_linked_to_the_call_span_of_the_call_it_joined() {
+    for finished in [false, true] {
+        let node = Node::running().await;
+        if finished {
+            node.fixture
+                .backend
+                .complete(
+                    &node.fixture.attempt,
+                    AttemptResult::Ok {
+                        result: Bytes::from_static(b"the order"),
+                    },
+                    Next::Final,
+                )
+                .await
+                .expect("the responder's result completes the call");
+        }
+        let record = node.fixture.record().await;
+
+        let described = attaching_described(&node, &calling_client(), node.call_id()).await;
+
+        assert_eq!(described.len(), 1, "finished: {finished}");
+        let span = &described[0];
+        assert_eq!(span.name, format!("ostrel.admit {CREATE}"));
+        assert_eq!(span.kind, crate::spans::SpanKind::Server);
+        assert_eq!(
+            span.parent_span_id, None,
+            "a re-attach sends no context: a root"
+        );
+        assert_ne!(span.span_id, record.span_id);
+        assert_ne!(
+            span.trace_id.to_string(),
+            crate::test_support::CALL_TRACE_ID
+        );
+        assert_eq!(
+            span.links,
+            vec![crate::spans::SpanLink {
+                trace_id: crate::trace_context::TraceId::from_traceparent(&format!(
+                    "00-{}-00f067aa0ba902b7-01",
+                    crate::test_support::CALL_TRACE_ID
+                ))
+                .unwrap(),
+                span_id: record.span_id,
+            }]
+        );
+        assert!(
+            span.attributes
+                .contains(&crate::spans::SpanAttribute::CallId(node.call_id()))
+        );
+        assert!(
+            span.attributes
+                .contains(&crate::spans::SpanAttribute::ClientId(
+                    crate::spans::ClientName::new(crate::test_support::CALLING_CLIENT)
+                ))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_re_attach_that_is_refused_or_finds_no_call_describes_no_span() {
+    let node = Node::running().await;
+    let stranger = caller("someone-else", "other");
+
+    assert_eq!(
+        attaching_described(&node, &stranger, node.call_id()).await,
+        Vec::new(),
+        "a party the rule refuses"
+    );
+    assert_eq!(
+        attaching_described(&node, &calling_client(), CallId::generate()).await,
+        Vec::new(),
+        "a call nobody holds"
+    );
+}
+
+fn the_calls_log_trace() -> LogTrace {
+    LogTrace {
+        trace_id: crate::trace_context::TraceId::from_traceparent(&format!(
+            "00-{}-00f067aa0ba902b7-01",
+            crate::test_support::CALL_TRACE_ID
+        ))
+        .expect("a trace id"),
+        call_span: ostrel_backend::types::SpanId::try_from([1; 8]).expect("a span id"),
+    }
+}
+
+#[tokio::test]
+async fn a_re_attach_to_a_call_in_progress_answers_the_trace_and_span_of_the_call_it_read() {
+    let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
+
+    let (attached, trace) = node
+        .attachments()
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            None,
+            &listener("internal"),
+        )
+        .await
+        .expect("the call takes an attachment");
+
+    assert!(matches!(attached, Attached::Waiting(_)), "{attached:?}");
+    assert_eq!(trace, Some(the_calls_log_trace()));
+    assert_eq!(node.reads_of_the_call(), 1, "the trace costs no read");
+}
+
+#[tokio::test]
+async fn a_re_attach_to_a_finished_call_answers_the_trace_and_span_of_the_call_it_read() {
+    let node = Node::running().await;
+    node.fixture
+        .backend
+        .complete(
+            &node.fixture.attempt,
+            AttemptResult::Ok {
+                result: Bytes::from_static(b"the order"),
+            },
+            Next::Final,
+        )
+        .await
+        .expect("the responder's result completes the call");
+
+    let (attached, trace) = node
+        .attachments()
+        .attach(
+            &calling_client(),
+            node.call_id(),
+            None,
+            None,
+            &listener("internal"),
+        )
+        .await
+        .expect("the finished call is attached");
+
+    assert!(matches!(attached, Attached::Finished(_)), "{attached:?}");
+    assert_eq!(trace, Some(the_calls_log_trace()));
+}
+
+#[tokio::test]
+async fn a_re_attach_to_a_call_whose_record_keeps_no_trace_answers_none() {
+    let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
+    let mut untraced = node
+        .fixture
+        .backend
+        .admitted_call(&node.call_id())
+        .expect("the fixture's call was admitted");
+    untraced.call_id = CallId::generate();
+    untraced.record.call_id = untraced.call_id.to_string();
+    untraced.record.trace = None;
+    node.fixture
+        .backend
+        .admit(untraced.clone())
+        .await
+        .expect("the copy is admitted");
+    node.fixture.backend.take_calls();
+
+    let (_attached, trace) = node
+        .attachments()
+        .attach(
+            &calling_client(),
+            untraced.call_id,
+            None,
+            None,
+            &listener("internal"),
+        )
+        .await
+        .expect("the call takes an attachment");
+
+    assert_eq!(trace, None);
 }

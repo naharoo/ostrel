@@ -2,6 +2,7 @@
 
 mod admission;
 mod attempt_progress;
+mod audit;
 mod call_deadline;
 mod call_effects;
 mod call_snapshot;
@@ -24,6 +25,7 @@ mod outcomes;
 mod queues;
 mod quotas;
 mod resolution;
+mod sampler;
 mod stored;
 mod stored_broadcast;
 mod stored_call;
@@ -34,6 +36,7 @@ pub(crate) mod test_support;
 mod time;
 mod waiting;
 
+use audit::AuditState;
 use calls::CallsState;
 use claim_replays::ClaimReplaysState;
 use contracts::ContractsState;
@@ -48,6 +51,7 @@ use nodes::NodesState;
 use notifications::NotificationsState;
 use queues::QueuesState;
 use quotas::QuotasState;
+use sampler::SamplerState;
 use streams::StreamsState;
 pub(crate) use time::{TimeState, expires_at};
 
@@ -59,6 +63,7 @@ pub(crate) struct State {
     pub(crate) layout: LayoutState,
     pub(crate) contracts: ContractsState,
     pub(crate) nodes: NodesState,
+    pub(crate) sampler: SamplerState,
     pub(crate) membership: MembershipState,
     pub(crate) calls: CallsState,
     pub(crate) dedup: DedupState,
@@ -69,4 +74,5 @@ pub(crate) struct State {
     pub(crate) expiry: ExpiryState,
     pub(crate) notifications: NotificationsState,
     pub(crate) streams: StreamsState,
+    pub(crate) audit: AuditState,
 }

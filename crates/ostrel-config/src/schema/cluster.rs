@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     AuditConfig, AuthConfig, BackendConfig, CapsConfig, ClientSecretHash, ControlConfig,
@@ -10,7 +10,7 @@ use crate::{ParseError, SecretRef};
 
 /// The cluster config file, with every default applied. Only what parsing must reject is rejected here;
 /// rules that span fields or sections belong to structural validation.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterConfig {
     pub cluster: ClusterIdentity,
@@ -53,7 +53,7 @@ pub struct ClusterConfig {
 }
 
 /// `cluster`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterIdentity {
     /// Appears in tokens (default `aud`), metrics and the UI.

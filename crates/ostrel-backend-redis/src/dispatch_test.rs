@@ -398,12 +398,16 @@ fn a_dispatch_is_applied_or_stale() {
                     Value::Array(Vec::new()),
                     Value::Array(Vec::new()),
                     Value::Array(vec![text("nothing")]),
+                    Value::Int(0),
+                    text(""),
                 ]),
             ]))
             .unwrap(),
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                sampled: false,
+                trace_id: None,
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern: ExchangePattern::RequestResponse,

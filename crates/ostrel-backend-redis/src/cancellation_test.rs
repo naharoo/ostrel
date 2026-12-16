@@ -147,6 +147,8 @@ fn moved_row(made: &str, left: &str, entered: &str, outcome: Value, attempts: Ve
         outcome,
         Value::Array(attempts),
         Value::Array(vec![text("nothing")]),
+        Value::Int(0),
+        text(""),
     ])
 }
 
@@ -171,6 +173,8 @@ fn moved(
     Moved {
         made,
         call: CallMove {
+            sampled: false,
+            trace_id: None,
             led_to: LedTo::Nothing,
             op: create(),
             exchange_pattern: ExchangePattern::RequestResponse,
@@ -279,6 +283,8 @@ fn a_finished_call_returns_its_outcome_naming_the_call() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,

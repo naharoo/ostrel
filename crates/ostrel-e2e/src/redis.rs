@@ -1,9 +1,13 @@
 //! The Redis server of a test cluster, in a container that goes when the value does.
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::time::Duration;
 
 use crate::node_records::{BranchRecord, branch_field, branch_record};
 use crate::registration_credits::{Registration, parse_number, registration_id, registration_key};
+use crate::replication;
+use crate::wait::{GRACE, Stalled, until};
 use testcontainers::core::{ExecCommand, IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt as _};
@@ -16,6 +20,28 @@ const READY: &str = "Ready to accept connections";
 pub enum RedisUnavailable {
     #[error("the end-to-end tests need Docker: start the daemon or mount its socket ({0})")]
     Docker(#[from] testcontainers::TestcontainersError),
+    #[error("the server's address does not resolve: {0}")]
+    Address(String),
+}
+
+/// Where a replica that gave up its primary points: nothing listens there.
+const NOWHERE: [&str; 2] = ["127.0.0.1", "1"];
+
+/// The key a replication marker is written to, outside the cluster's key prefix.
+const MARKER_KEY: &str = "e2e:replicated";
+
+/// How long Redis may hold a `WAIT` for its replica's acknowledgement before it answers what it has.
+const WAIT_BOUND: Duration = Duration::from_millis(500);
+
+/// Why a replica did not start, or did not do what a scenario asked of it.
+#[derive(Debug, thiserror::Error)]
+pub enum ReplicaFailure {
+    #[error(transparent)]
+    Redis(#[from] RedisUnavailable),
+    #[error(transparent)]
+    Docker(#[from] testcontainers::TestcontainersError),
+    #[error("{}", .0.describe(&crate::wait::Alarms::default()))]
+    Stalled(#[from] Stalled),
 }
 
 /// The server a cluster's nodes share.
@@ -33,6 +59,23 @@ impl Server {
             Self::Redis => ("redis", "7.0-alpine"),
             Self::Valkey => ("valkey/valkey", "7.2-alpine"),
         }
+    }
+
+    fn binary(self) -> &'static str {
+        match self {
+            Self::Redis => "redis-server",
+            Self::Valkey => "valkey-server",
+        }
+    }
+
+    /// The command a container runs its server by: the server is a child of a shell that outlives it, so that
+    /// killing the server leaves the container, and the address it holds, where they are.
+    fn serving(self, arguments: &str) -> [String; 3] {
+        [
+            "sh".to_owned(),
+            "-c".to_owned(),
+            format!("{} {arguments}; exec sleep 86400", self.binary()),
+        ]
     }
 
     fn cli(self) -> &'static str {
@@ -78,6 +121,7 @@ impl Redis {
             .with_exposed_port(PORT.tcp())
             .with_wait_for(WaitFor::message_on_stdout(READY))
             .with_container_name(crate::container_name::unique("redis"))
+            .with_cmd(server.serving(""))
             .with_host_config_modifier(move |host| {
                 if let Some(Limits { cpus, memory_bytes }) = limits {
                     host.nano_cpus = Some(i64::from(cpus) * 1_000_000_000);
@@ -94,6 +138,165 @@ impl Redis {
             server,
             container,
         })
+    }
+
+    /// A replica of this server, started in Docker and answering once its link to this server is up.
+    pub async fn start_replica(&self, within: Duration) -> Result<Self, ReplicaFailure> {
+        let container = self.replica_container().await?;
+        let host = container.get_host().await?;
+        let port = container.get_host_port_ipv4(PORT).await?;
+        let replica = Self {
+            url: format!("redis://{host}:{port}"),
+            server: self.server,
+            container,
+        };
+        until("the replica's link to its primary up", within, || async {
+            let info = replica.info("replication").await.ok()?;
+            replication::link_is_up(&info).then_some(())
+        })
+        .await?;
+        Ok(replica)
+    }
+
+    async fn replica_container(
+        &self,
+    ) -> Result<ContainerAsync<GenericImage>, testcontainers::TestcontainersError> {
+        let primary = self.container.get_bridge_ip_address().await?.to_string();
+        let (image, tag) = self.server.image();
+        GenericImage::new(image, tag)
+            .with_exposed_port(PORT.tcp())
+            .with_wait_for(WaitFor::message_on_stdout(READY))
+            .with_container_name(crate::container_name::unique("redis-replica"))
+            .with_cmd(self.server.serving(&format!("--replicaof {primary} 6379")))
+            .start()
+            .await
+    }
+
+    /// Answers once a write made now has reached the replica: a marker is written and `WAIT 1` sent on one
+    /// connection, which Redis answers with the replicas that acknowledged the marker, and the replication stream
+    /// is ordered, so every write before the marker has reached them too. `WAIT` alone is no such condition: a
+    /// connection that wrote nothing is told that every replica has acknowledged.
+    pub async fn until_replicated(&self, within: Duration) -> Result<(), ReplicaFailure> {
+        until("a write acknowledged by the replica", within, || async {
+            (self.acknowledged_replicas().await.ok()? == Some(1)).then_some(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn acknowledged_replicas(&self) -> Result<Option<u64>, RedisUnavailable> {
+        let commands = format!(
+            "printf 'SET {MARKER_KEY} 1\\nWAIT 1 {}\\n' | {}",
+            WAIT_BOUND.as_millis(),
+            self.server.cli()
+        );
+        let mut waited = self
+            .container
+            .exec(ExecCommand::new(["sh", "-c", commands.as_str()]))
+            .await?;
+        let stdout = waited.stdout_to_vec().await?;
+        Ok(replication::acknowledged(&String::from_utf8_lossy(&stdout)))
+    }
+
+    /// Whether the key written by [`Redis::until_replicated`] is here.
+    pub async fn holds_marker(&self) -> Result<bool, RedisUnavailable> {
+        Ok(self.keys(MARKER_KEY).await? == [MARKER_KEY])
+    }
+
+    /// Makes this replica give its primary up while it stays a replica: its link goes down and the primary has no
+    /// replica left, and answers once both are so.
+    pub async fn until_cut_off(
+        &self,
+        primary: &Self,
+        within: Duration,
+    ) -> Result<(), ReplicaFailure> {
+        let [host, port] = NOWHERE;
+        self.command(&["REPLICAOF", host, port]).await?;
+        until("the replica's link down", within, || async {
+            let info = self.info("replication").await.ok()?;
+            (!replication::link_is_up(&info)).then_some(())
+        })
+        .await?;
+        until("the primary without a replica", within, || async {
+            let info = primary.info("replication").await.ok()?;
+            (replication::connected_replicas(&info) == Some(0)).then_some(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Makes this replica a primary, and answers once it says so.
+    pub async fn promote(&self, within: Duration) -> Result<(), ReplicaFailure> {
+        self.command(&["REPLICAOF", "NO", "ONE"]).await?;
+        until("the replica a primary", within, || async {
+            let info = self.info("replication").await.ok()?;
+            replication::is_primary(&info).then_some(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Answers once this server is a replica: a primary a Sentinel failed over has been reconfigured, with the
+    /// connections of its clients closed in the same step.
+    pub async fn until_a_replica(&self, within: Duration) -> Result<(), ReplicaFailure> {
+        until("the old primary a replica", within, || async {
+            let info = self.info("replication").await.ok()?;
+            (!replication::is_primary(&info)).then_some(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Kills the server's process at once, as a node that is gone, and answers once it accepts no command. The
+    /// container stays, and holds its address: a stopped container gives the address up, and a container another
+    /// test starts then takes it while a replica, a Sentinel or a node of this one still points there.
+    pub async fn kill(&self) -> Result<(), ReplicaFailure> {
+        let binary = self.server.binary();
+        let mut killed = self
+            .container
+            .exec(ExecCommand::new(["pkill", "-9", binary]))
+            .await?;
+        killed.stdout_to_vec().await?;
+        until("the killed server refusing commands", GRACE, || async {
+            let mut pinged = self
+                .container
+                .exec(ExecCommand::new([self.server.cli(), "ping"]))
+                .await
+                .ok()?;
+            let stdout = pinged.stdout_to_vec().await.ok()?;
+            (!String::from_utf8_lossy(&stdout).contains("PONG")).then_some(())
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// The address nodes reach this server at.
+    pub async fn socket_address(&self) -> Result<SocketAddr, RedisUnavailable> {
+        let authority = self
+            .url
+            .strip_prefix("redis://")
+            .ok_or_else(|| RedisUnavailable::Address(self.url.clone()))?;
+        tokio::net::lookup_host(authority)
+            .await
+            .map_err(|error| RedisUnavailable::Address(error.to_string()))?
+            .next()
+            .ok_or_else(|| RedisUnavailable::Address(authority.to_owned()))
+    }
+
+    /// The address other containers reach this server at, which is what Sentinels name for it.
+    pub async fn bridge_address(&self) -> Result<SocketAddr, RedisUnavailable> {
+        Ok(SocketAddr::new(
+            self.container.get_bridge_ip_address().await?,
+            PORT,
+        ))
+    }
+
+    async fn command(&self, arguments: &[&str]) -> Result<(), RedisUnavailable> {
+        let mut command = vec![self.server.cli()];
+        command.extend_from_slice(arguments);
+        let mut sent = self.container.exec(ExecCommand::new(command)).await?;
+        sent.stdout_to_vec().await?;
+        Ok(())
     }
 
     /// What the container's cgroup says it may use: the CPU quota and period, then the memory limit.
@@ -140,6 +343,32 @@ impl Redis {
     /// sweep has passed.
     pub async fn node_ids(&self) -> Result<Vec<String>, RedisUnavailable> {
         Ok(crate::node_records::node_ids(&self.keys("*node:*").await?))
+    }
+
+    /// The action of each audit event the cluster keeps, in the order they were appended: none where the cluster
+    /// has appended none.
+    pub async fn audit_actions(&self) -> Result<Vec<String>, RedisUnavailable> {
+        let keys = self.keys("*audit").await?;
+        let [stream] = keys.as_slice() else {
+            return Ok(Vec::new());
+        };
+        let mut read = self
+            .container
+            .exec(ExecCommand::new([
+                self.server.cli(),
+                "EVAL",
+                "local actions = {} for _, entry in ipairs(redis.call('XRANGE', KEYS[1], '-', '+')) do \
+                 for i = 1, #entry[2], 2 do if entry[2][i] == 'a' then actions[#actions + 1] = entry[2][i + 1] end end end \
+                 return actions",
+                "1",
+                stream,
+            ]))
+            .await?;
+        let stdout = read.stdout_to_vec().await?;
+        Ok(String::from_utf8_lossy(&stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 
     /// The keys that match `pattern`, sorted.

@@ -10,7 +10,7 @@ use ostrel_backend::types::{
     Cursor, DispatchSpec, ForwardedToken, Invocation, Moved, NewCall, Page, Paged, QueueGroup,
     SpanId, StoredResult, Target, check_time_range,
 };
-use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, Ts};
+use ostrel_proto::identifiers::{AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, ExchangePattern, OutcomeCode};
 
 use super::call_effects::CallEffects;
@@ -263,6 +263,19 @@ impl CallsState {
         Ok(Paged { items, next })
     }
 
+    /// The calls that have not ended and not expired, by op.
+    pub(crate) fn in_flight_by_op(&self, now: Ts) -> BTreeMap<OpId, u64> {
+        let mut counts = BTreeMap::new();
+        for stored in self
+            .calls
+            .values()
+            .filter(|stored| !stored.is_expired(now) && !stored.state().is_terminal())
+        {
+            *counts.entry(stored.summary().op).or_insert(0) += 1;
+        }
+        counts
+    }
+
     /// The streaming calls that have not ended with a party on `node`: the node of the caller's stream, or the node
     /// a live attempt is leased to, by call id. The memory Backend keeps no index of them: a call holds each node
     /// it names for as long as it has not ended, so the answer is derived from the calls.
@@ -356,6 +369,7 @@ impl CallsState {
         &mut self,
         call_id: &CallId,
         spec: &DispatchSpec,
+        now: Ts,
     ) -> Result<Option<Vec<QueuedInvocation>>, QueueCallError> {
         let Some(stored) = self.calls.get_mut(call_id) else {
             check_expiry(*call_id, spec)?;
@@ -363,12 +377,16 @@ impl CallsState {
         };
         let plan = plan(stored, *call_id, spec)?;
         Ok(match (stored, plan) {
-            (Stored::Unicast(stored), Plan::One { group, span_id }) => stored
-                .accepts_dispatch_of(spec.attempt)
-                .then(|| vec![stored.queue(spec.attempt, group, spec.queue_expires_at, span_id)]),
-            (Stored::Broadcast(stored), Plan::Every { branches, rule }) => stored
-                .accepts_dispatch_of(spec.attempt)
-                .then(|| stored.dispatch(&branches, rule, spec.attempt, spec.queue_expires_at)),
+            (Stored::Unicast(stored), Plan::One { group, span_id }) => {
+                stored.accepts_dispatch_of(spec.attempt).then(|| {
+                    vec![stored.queue(spec.attempt, group, spec.queue_expires_at, span_id, now)]
+                })
+            }
+            (Stored::Broadcast(stored), Plan::Every { branches, rule }) => {
+                stored.accepts_dispatch_of(spec.attempt).then(|| {
+                    stored.dispatch(&branches, rule, spec.attempt, spec.queue_expires_at, now)
+                })
+            }
             (
                 Stored::Broadcast(stored),
                 Plan::Branch {
@@ -377,7 +395,14 @@ impl CallsState {
                     span_id,
                 },
             ) => stored
-                .dispatch_branch(&branch, spec.attempt, group, spec.queue_expires_at, span_id)
+                .dispatch_branch(
+                    &branch,
+                    spec.attempt,
+                    group,
+                    spec.queue_expires_at,
+                    span_id,
+                    now,
+                )
                 .map(|invocation| vec![invocation]),
             (Stored::Unicast(_), Plan::Every { .. } | Plan::Branch { .. })
             | (Stored::Broadcast(_), Plan::One { .. }) => None,
@@ -473,6 +498,9 @@ fn matches(filter: &CallFilter, summary: &CallSummary) -> bool {
         && filter
             .state
             .is_none_or(|state| state.matches(summary.state))
+        && filter
+            .since
+            .is_none_or(|since| summary.admitted_at >= since)
 }
 
 fn parse_cursor(cursor: &Cursor) -> Result<CallId, ListCallsError> {

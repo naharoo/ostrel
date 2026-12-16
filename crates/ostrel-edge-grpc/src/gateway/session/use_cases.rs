@@ -5,11 +5,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ostrel_core::admission::rejection::Rejection;
+use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendChannel, BackendError, BegunClaim,
     BegunHeartbeat, Claimed, FeedTicket, Heartbeated, Invocation, InvocationStream,
-    InvocationTypes, RegisterError, Registered, RegistrationError, RegistrationRequest, Reopened,
-    ReportId, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
+    InvocationTypes, LeaseState, RegisterError, Registered, RegistrationError, RegistrationRequest,
+    Reopened, ReportId, ReportedResult, ResponderInstance, ResultRefused, ResumeRequest, Resumed,
     RevisionNumber, SessionId, SessionRegistrations, SessionTerms, SessionToken, StreamUnreadable,
     Unauthenticated,
 };
@@ -27,7 +28,7 @@ pub struct Session {
 }
 
 /// What a use case answers once it has read the Backend.
-type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+pub(super) type Answer<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// What a use case of a Session answers, with the Session it was given back.
 type Answered<T> = Pin<Box<dyn Future<Output = (Session, T)> + Send>>;
 
@@ -80,9 +81,16 @@ pub type FinishClaim = Arc<
 /// What a heartbeat asks the Backend: the credits each registration advertises and the entries of the pass.
 pub type BeginHeartbeat =
     Arc<dyn Fn(&mut Session, Vec<AttemptHeartbeat>) -> BegunHeartbeat + Send + Sync>;
-/// The Backend's answers to a heartbeat: the renewal of the leases and the pass of the attempts.
-pub type AskForHeartbeat =
-    Arc<dyn Fn(BegunHeartbeat) -> Answer<(BegunHeartbeat, AskedHeartbeat)> + Send + Sync>;
+/// The Backend's answer to the renewal of the registrations' leases of a heartbeat.
+pub type AskToRenew = Arc<
+    dyn Fn(BegunHeartbeat) -> Answer<Result<Vec<(RegId, LeaseState)>, BackendError>> + Send + Sync,
+>;
+/// The Backend's answer to the pass of the attempts of a heartbeat, which renews their leases.
+pub type AskForProgress = Arc<
+    dyn Fn(BegunHeartbeat) -> Answer<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>
+        + Send
+        + Sync,
+>;
 /// Both answers of a heartbeat booked in the Session; an answer for the Responder only when both were had.
 pub type FinishHeartbeat = Arc<
     dyn Fn(&mut Session, &BegunHeartbeat, AskedHeartbeat) -> Result<Heartbeated, BackendError>
@@ -131,7 +139,8 @@ pub struct ResponderUseCases {
     pub resume: Resume,
     pub deregister: Deregister,
     pub begin_heartbeat: BeginHeartbeat,
-    pub ask_heartbeat: AskForHeartbeat,
+    pub ask_to_renew: AskToRenew,
+    pub ask_progress: AskForProgress,
     pub finish_heartbeat: FinishHeartbeat,
     pub stopped: StoppedAttempt,
     pub begin_claim: BeginClaim,
@@ -144,4 +153,6 @@ pub struct ResponderUseCases {
     pub book_result: BookResult,
     pub draw_report_id: DrawReportId,
     pub reopen: ReopenQueueWatch,
+    /// The Sessions this node holds open: a Session counts from the `Welcome` it is opened with until it ends.
+    pub sessions: OpenCount,
 }

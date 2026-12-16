@@ -6,7 +6,7 @@ use ostrel_backend::{Clock, instant_after};
 use ostrel_core::armed_waits::{
     ANNOUNCES_INSTANCES, ATTACHMENT_POLL_LABEL, CALL_WATCH_LABEL, HTTP_HOLD_LABEL,
     HTTP_KEEPALIVE_LABEL, HTTP_POLL_LABEL, Instance, KEEPALIVE_LABEL, SESSION_CLAIM_LABEL,
-    STREAM_POLL_LABEL, instance, instance_label,
+    SESSION_HEARTBEAT_DEADLINE_LABEL, STREAM_POLL_LABEL, instance, instance_label,
 };
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::waits::{Wait, Waits};
@@ -57,6 +57,7 @@ pub(super) fn edge_waits_on(clock: &'static NodeClock, announcing: bool) -> Wait
     Waits {
         keepalive: of(KEEPALIVE_LABEL),
         claim: of(SESSION_CLAIM_LABEL),
+        heartbeat_deadline: of(SESSION_HEARTBEAT_DEADLINE_LABEL),
         attachment_poll: of(ATTACHMENT_POLL_LABEL),
         stream_poll: of(STREAM_POLL_LABEL),
         call_watch: announcing.then(|| of_instances(clock, CALL_WATCH_LABEL)),

@@ -40,6 +40,8 @@ fn applied(made: &str, left: &str) -> Value {
             Value::Array(Vec::new()),
             Value::Array(Vec::new()),
             Value::Array(vec![text("nothing")]),
+            Value::Int(0),
+            text(""),
         ]),
     ])
 }
@@ -151,6 +153,8 @@ fn reads_what_the_script_made_or_that_the_call_has_moved_on() {
             Transition::Applied(Moved {
                 made,
                 call: CallMove {
+                    sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,

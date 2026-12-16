@@ -9,7 +9,7 @@ end
 redis.call('DEL', reg)
 local was_live = tonumber(stored[3]) > backend_now()
 for _, op in ipairs(cjson.decode(stored[2])) do
-  redis.call('ZREM', keys.members(op), registration_member(stored[1], reg_id))
+  remove_member(op, stored[1], reg_id)
   if was_live then
     publish(channel, {event = 'MembershipChanged', op = op})
   end

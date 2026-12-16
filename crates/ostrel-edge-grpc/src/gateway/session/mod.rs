@@ -8,6 +8,7 @@ pub mod hello;
 pub mod invocations;
 pub mod use_cases;
 
+use ostrel_core::open_count::Open;
 use ostrel_core::responders::{RegisterRefused, Registered, SessionRegistrations};
 use ostrel_core::sdk_support::SdkSupport;
 use ostrel_proto::identifiers::AttemptRef;
@@ -32,6 +33,8 @@ pub(crate) struct Opened {
     gone: Vec<AttemptRef>,
     /// Whether the `Hello` lists `drain_ack`, which is what makes the node answer a `Drain`.
     drain_ack: bool,
+    /// Counts the Session in the node's gauge of open Sessions until the Session is dropped, however it ends.
+    open: Open,
 }
 
 /// Serves one `Session` of a responder the node authenticated: it reads the `Hello`, opens the Session,
@@ -50,7 +53,7 @@ pub async fn serve(
     let hello = first_hello(&mut frames).await?;
     served_protocol(&hello).map_err(|unserved| unserved.status())?;
     agreed_sdk(&hello, &sdk).map_err(|disagreement| disagreement.status())?;
-    let opened = open(service, &authenticated, hello, sdk.support).await?;
+    let opened = open(service, &authenticated, hello, sdk).await?;
     // The `Welcome` is the first frame the node writes, so a frame already waiting here is one the responder
     // sent before it had one.
     match pending_frame(&mut frames).await {
@@ -70,13 +73,15 @@ async fn open(
     service: &GatewayService,
     authenticated: &AuthenticatedCaller,
     hello: wire::Hello,
-    sdk: SdkSupport,
+    declared: MetadataSdk,
 ) -> Result<Opened, Status> {
+    let sdk = declared.support;
     let token = (service.responders.authenticate)(authenticated.client_token().map(str::to_owned))
         .await
         .map_err(|rejection| rejection_status(&rejection))?;
     let session = Session {
-        instance: (service.responders.instance)(token),
+        instance: (service.responders.instance)(token)
+            .declaring(declared.named.map(|named| named.to_string())),
         registrations: SessionRegistrations::listing(streams_of(&hello)),
     };
     let drain_ack = hello.capabilities.iter().any(|listed| listed == DRAIN_ACK);
@@ -87,6 +92,7 @@ async fn open(
             registrations: Vec::new(),
             gone: Vec::new(),
             drain_ack,
+            open: service.responders.sessions.enter(),
         }),
         Some(resume) => resume_session(service, session, sdk, drain_ack, resume).await,
     }
@@ -123,6 +129,7 @@ async fn resume_session(
         registrations: references.into_iter().zip(rebound.registrations).collect(),
         gone: gone(&rebound.attempts),
         drain_ack,
+        open: service.responders.sessions.enter(),
     })
 }
 

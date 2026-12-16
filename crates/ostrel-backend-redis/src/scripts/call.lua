@@ -22,7 +22,7 @@ local function attempt_row(number, attempt)
   local stopping = optional(attempt.stopping, function(mark) return {mark.reason, tonumber(mark.since)} end)
   local ended_at = optional(attempt.ended_at, function(at) return {tonumber(at)} end)
   return {number, attempt.group, attempt.reg_id, attempt.session, attempt.node, labels, tonumber(attempt.claimed_at),
-    tonumber(attempt.lease_expires_at), stopping, outcome_row(attempt.outcome), ended_at, attempt.client, attempt.span}
+    tonumber(attempt.lease_expires_at), stopping, outcome_row(attempt.outcome), ended_at, attempt.client, attempt.span, attempt.redelivered and 1 or 0}
 end
 
 -- The row of the branch `name`: its state, current attempt, retries, redeliveries, outcome, attempts, pending outcome
@@ -44,8 +44,15 @@ local function branch_row(name)
   for number = 1, current_attempt do
     local span = redis.call('HGET', call, dispatched_field(name, number))
     if span then
-      table.insert(dispatched, {number, span})
+      local queued = tonumber(redis.call('HGET', call, queued_field(name, number))) or tonumber(stored[2])
+      local unclaimed = decoded(redis.call('HGET', call, unclaimed_end_field(name, number)))
+      table.insert(dispatched, {number, span, queued,
+        optional(unclaimed, function(end_of) return {tonumber(end_of.at), outcome_row(end_of.outcome), end_of.group or ''} end)})
     end
+  end
+  local scheduled = {}
+  for _, retry in ipairs(decoded(redis.call('HGET', call, branch_field(name, 'retry_log'))) or {}) do
+    table.insert(scheduled, {retry.attempt, tonumber(retry.scheduled_at), tonumber(retry.due_at)})
   end
   local passed = {}
   for _, group in ipairs(decoded(branch[8]) or {}) do
@@ -53,7 +60,7 @@ local function branch_row(name)
   end
   return {name, branch[1], current_attempt, tonumber(branch[3]), tonumber(branch[4]),
     outcome_row(decoded(branch[5])), attempts, outcome_row(decoded(branch[6])),
-    optional(branch[7] ~= '*' and branch[7], function(group) return {group} end), passed, dispatched}
+    optional(branch[7] ~= '*' and branch[7], function(group) return {group} end), passed, dispatched, scheduled}
 end
 local extra = redis.call('HMGET', call, 'outcome', 'branches', 'collect', 'decided', 'dispatch')
 local names = decoded(extra[2])

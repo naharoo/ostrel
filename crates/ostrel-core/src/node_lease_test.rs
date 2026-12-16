@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use ostrel_backend::ManualClock;
 use ostrel_backend::types::{
-    Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Next, NodeInfo, Registration,
-    Resolve, ResolveReason, ResolveTarget, SessionId,
+    Channel, Event, ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Next, NodeCounts, NodeInfo,
+    Registration, Resolve, ResolveReason, ResolveTarget, SessionId,
 };
 use ostrel_proto::identifiers::{OpId, RegId, Ts};
 
@@ -27,6 +27,8 @@ fn fixture() -> Fixture {
         node_id: NodeId::generate(),
         version: "0.1.0".to_owned(),
         started_at: clock.now(),
+        counts: None,
+        lease_ends_at: None,
     };
     Fixture {
         backend: FakeBackend::new(Arc::clone(&clock)),
@@ -64,6 +66,7 @@ impl Fixture {
                 capacity: 1,
                 labels: BTreeMap::new(),
                 lease_ttl: Duration::from_secs(30),
+                sdk: None,
             })
             .await
             .expect("the test registration is accepted");
@@ -464,5 +467,54 @@ async fn a_lease_whose_streams_could_not_all_be_interrupted_is_not_acknowledged(
         streaming.backend.take_calls().len(),
         2,
         "the listing and the failed resolve, and no acknowledgement"
+    );
+}
+
+#[tokio::test]
+async fn a_renewal_publishes_the_counts_the_node_has_at_that_renewal() {
+    let fixture = fixture();
+    let connections = std::sync::atomic::AtomicU64::new(3);
+    let counts = || NodeCounts {
+        connections: connections.load(std::sync::atomic::Ordering::SeqCst),
+        sessions: 0,
+    };
+    let lease = fixture.lease().with_counts(&counts);
+
+    lease.renew().await.expect("the lease is renewed");
+    let first = fixture.live_nodes().await;
+    connections.store(9, std::sync::atomic::Ordering::SeqCst);
+    lease.renew().await.expect("the lease is renewed");
+    let second = fixture.live_nodes().await;
+
+    assert_eq!(
+        first.iter().map(|node| node.counts).collect::<Vec<_>>(),
+        vec![Some(NodeCounts {
+            connections: 3,
+            sessions: 0
+        })]
+    );
+    assert_eq!(
+        second.iter().map(|node| node.counts).collect::<Vec<_>>(),
+        vec![Some(NodeCounts {
+            connections: 9,
+            sessions: 0
+        })]
+    );
+}
+
+#[tokio::test]
+async fn a_lease_that_has_no_source_of_counts_publishes_none() {
+    let fixture = fixture();
+
+    fixture.lease().renew().await.expect("the lease is renewed");
+
+    assert_eq!(
+        fixture
+            .live_nodes()
+            .await
+            .iter()
+            .map(|node| node.counts)
+            .collect::<Vec<_>>(),
+        vec![None]
     );
 }

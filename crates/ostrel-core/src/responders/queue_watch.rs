@@ -46,8 +46,9 @@ impl fmt::Debug for QueueWatch {
 }
 
 impl QueueWatch {
-    /// How long a registration waits for the Backend to subscribe it before it goes without: a hint is never
-    /// worth a stalled registration.
+    /// How long a registration waits for the Backend to subscribe it, on the node's clock, before it goes
+    /// without: a hint is never worth a stalled registration. Real time on a real node; a node whose clock is
+    /// moved by hand waits for the Backend until that clock reaches the bound.
     pub const OPEN_BOUND: Duration = Duration::from_millis(250);
 
     /// The watch of the queues of `ops` for `group`, which holds no subscription yet: nothing waits for the

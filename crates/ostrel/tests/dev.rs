@@ -578,7 +578,8 @@ async fn a_dev_node_whose_settings_file_names_a_public_listener_starts_and_acts_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_dev_control_port_accepts_any_bearer_token_and_refuses_a_request_with_none() -> Ok {
+async fn a_dev_control_port_asks_no_token_and_answers_a_request_with_none_as_it_does_one_with_any()
+-> Ok {
     let path = config_file("control", &production())?;
     let cli = dev_cli(&path)?;
     let secrets = recording!(Asked::new());
@@ -608,7 +609,7 @@ async fn a_dev_control_port_accepts_any_bearer_token_and_refuses_a_request_with_
     .await?;
 
     assert!(served.is_ok());
-    assert_eq!(none, 401);
+    assert_eq!(none, 415);
     assert_eq!(anything, 400);
     Ok(())
 }
@@ -1074,7 +1075,7 @@ const LINKED_BY_THE_NODE: [&str; 13] = [
 ];
 
 /// The crates the binary does not link: the HTTP edge the node does not serve yet, the client SDK, the benchmark harness and the
-/// test crates. They are scanned all the same, except the end-to-end harness, which binds on purpose.
+/// test crates. They are scanned all the same, except the end-to-end harness and the testkit, which bind on purpose.
 const NOT_LINKED_BY_THE_NODE: [&str; 5] = [
     "ostrel-bench",
     "ostrel-edge-http",
@@ -1088,7 +1089,10 @@ const NOT_LINKED_BY_THE_NODE: [&str; 5] = [
 fn unlogged_binds_of(files: &[(String, String)]) -> Vec<String> {
     let mut offenders = Vec::new();
     for (relative, text) in files {
-        if is_test_code(relative) || relative.starts_with("ostrel-e2e/") {
+        if is_test_code(relative)
+            || relative.starts_with("ostrel-e2e/")
+            || relative.starts_with("ostrel-testkit/")
+        {
             continue;
         }
         if relative != SOCKET_OWNER
@@ -1116,6 +1120,7 @@ fn a_file_that_binds_a_socket_outside_the_one_that_logs_it_is_an_offender() {
         ),
         file("ostrel-core/src/lib_test.rs", "TcpListener::bind(x)"),
         file("ostrel-e2e/src/proxy.rs", "TcpListener::bind(x)"),
+        file("ostrel-testkit/src/collector.rs", "TcpListener::bind(x)"),
     ];
 
     assert_eq!(

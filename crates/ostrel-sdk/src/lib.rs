@@ -31,6 +31,11 @@
 //! The one exception is a request the sdk proved never written (the connection could not be made, or the node
 //! reset its stream `REFUSED_STREAM`): no node could have read it, so it is sent once more on a connection of
 //! its own, whatever the call is, and that sending counts toward no submission of the four.
+//!
+//! A call runs under an `ostrel.call` span and a handler under an `ostrel.handle` span of the application's
+//! OpenTelemetry tracer provider, which this crate never sets. A handler's future is built and polled inside its
+//! span's context; **work it spawns on another task does not inherit that context**, so such a task carries it
+//! itself (`FutureExt::with_current_context`).
 
 pub mod backoff;
 pub mod call;
@@ -41,6 +46,7 @@ mod conversation;
 mod gateway;
 pub mod handle;
 pub mod outcome;
+mod propagation;
 pub mod responder;
 mod resubmission;
 mod rpc_code;

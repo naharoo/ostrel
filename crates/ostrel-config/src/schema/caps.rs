@@ -1,9 +1,9 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{ByteSize, ConfigDuration};
 
 /// `caps`: hard upper bounds on Op Policy and Responder settings. Exceeding one is rejected, never clamped.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CapsConfig {
     pub max_timeout: ConfigDuration,

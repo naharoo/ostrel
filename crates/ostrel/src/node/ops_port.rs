@@ -5,12 +5,12 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::extract::State;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::Serialize;
 
-use ostrel_core::metrics::Metrics;
+use ostrel_core::metrics::{Metrics, OPENMETRICS_CONTENT_TYPE};
 
 use super::readiness::{Readiness, ReadinessCheck};
 
@@ -75,17 +75,60 @@ async fn readyz(State(state): State<OpsState>) -> Response {
 }
 
 /// The metrics of this node, with the ones that are sampled here read as they are now.
-async fn metrics(State(state): State<OpsState>) -> Response {
+async fn metrics(State(state): State<OpsState>, headers: HeaderMap) -> Response {
     let Scrape {
         metrics,
         invalid_ops,
     } = &state.scrape;
     metrics.set_registry_invalid_ops(invalid_ops());
+    if metrics.exemplars_on() && asks_for_openmetrics(&headers) {
+        return (
+            [(header::CONTENT_TYPE, OPENMETRICS_CONTENT_TYPE)],
+            metrics.render_openmetrics(),
+        )
+            .into_response();
+    }
     (
         [(header::CONTENT_TYPE, METRICS_CONTENT_TYPE)],
         metrics.render(),
     )
         .into_response()
+}
+
+/// Whether the scrape ranks `application/openmetrics-text` above every media range that asks for the text
+/// format (`text/plain`, `text/*`, `*/*`). A range that cannot be read, or whose `q` is not a number from 0 to
+/// 1, asks for nothing; a tie is the text format.
+fn asks_for_openmetrics(headers: &HeaderMap) -> bool {
+    let mut openmetrics = 0.0_f32;
+    let mut text = 0.0_f32;
+    for range in headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+    {
+        let mut parts = range.split(';');
+        let media = parts.next().unwrap_or_default().trim().to_ascii_lowercase();
+        let Some(quality) = parts.try_fold(1.0_f32, |quality, parameter| {
+            let parameter = parameter.trim();
+            match parameter.split_once('=') {
+                Some((name, value)) if name.trim().eq_ignore_ascii_case("q") => value
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|q| (0.0..=1.0).contains(q)),
+                _ => Some(quality),
+            }
+        }) else {
+            continue;
+        };
+        match media.as_str() {
+            "application/openmetrics-text" => openmetrics = openmetrics.max(quality),
+            "text/plain" | "text/*" | "*/*" => text = text.max(quality),
+            _ => {}
+        }
+    }
+    openmetrics > text
 }
 
 #[cfg(test)]

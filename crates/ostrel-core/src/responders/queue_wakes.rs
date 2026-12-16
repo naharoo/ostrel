@@ -15,7 +15,7 @@ use ostrel_proto::identifiers::{GroupName, OpId, RegId, Ts};
 
 use super::queue_watch::{QueueWatch, Reopened};
 use crate::armed_waits::{QUEUE_WAKE_HOLD_LABEL, announced};
-use crate::node_clock::instant_after;
+use crate::node_clock::{instant_after, wait_on};
 
 /// What a claim of a registration came to, as far as waking the others goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,9 +245,11 @@ impl QueueWakes {
                 finished.await;
             }
         };
-        match tokio::time::timeout(QueueWatch::OPEN_BOUND, opening).await {
-            Ok(result) => result,
-            Err(_elapsed) => Err("the Backend did not subscribe it in time".to_owned()),
+        tokio::select! {
+            result = opening => result,
+            () = wait_on(self.clock.as_ref(), QueueWatch::OPEN_BOUND) => {
+                Err("the Backend did not subscribe it in time".to_owned())
+            }
         }
     }
 

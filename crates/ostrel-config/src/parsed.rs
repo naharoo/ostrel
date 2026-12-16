@@ -8,6 +8,7 @@ use std::str::FromStr;
 
 use ostrel_proto::identifiers::GroupName;
 use serde::de::{self, Deserialize, Deserializer, Visitor};
+use serde::ser::{Serialize, Serializer};
 
 /// A value read from config. Each type it can hold has its own `Deserialize` implementation.
 pub(crate) struct Parsed<T>(pub(crate) T);
@@ -91,6 +92,45 @@ impl<R: fmt::Display> de::Expected for Because<'_, R> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{} ({})", self.expected, self.reason)
     }
+}
+
+/// The text config writes a value read through [`Parsed`] with; reading it back gives the value.
+pub(crate) trait ConfigName {
+    fn config_name(&self) -> &str;
+}
+
+impl ConfigName for GroupName {
+    fn config_name(&self) -> &str {
+        self.as_str()
+    }
+}
+
+pub(crate) fn serialize_value<S: Serializer, T: ConfigName>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(value.config_name())
+}
+
+#[expect(
+    clippy::ref_option,
+    reason = "serde passes a field to `serialize_with` by reference"
+)]
+pub(crate) fn serialize_optional<S: Serializer, T: ConfigName>(
+    value: &Option<T>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    value
+        .as_ref()
+        .map(ConfigName::config_name)
+        .serialize(serializer)
+}
+
+pub(crate) fn serialize_list<S: Serializer, T: ConfigName>(
+    values: &[T],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(values.iter().map(ConfigName::config_name))
 }
 
 impl<'de> Deserialize<'de> for Parsed<GroupName> {

@@ -1,0 +1,101 @@
+//! The reads the Admin API answers from: closures the node binds over its Backend, so the control port never
+//! sees the Backend itself.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use ostrel_auth::client::ClientSummary;
+use ostrel_config::{CanonicalConfig, ListenerConfig};
+use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
+use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
+use ostrel_core::contract_diff::RevisionDiff;
+use ostrel_core::contract_listing::{ContractView, RevisionMeta, RevisionNumber};
+use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
+pub use ostrel_core::op_listing::OpView;
+use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
+
+/// What a read can fail with, as the Admin API reports it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReadError {
+    /// The request named something the read refuses, such as a cursor it did not issue. The text is the problem's
+    /// detail.
+    #[error("{0}")]
+    Invalid(String),
+    /// The read could not be answered now or by this node's configuration.
+    #[error("{0}")]
+    Unavailable(String),
+    /// The read cannot be answered while the state it asks of is as it is, so asking again changes nothing.
+    #[error("{0}")]
+    Conflict(String),
+    /// The read failed for a reason a caller is not told.
+    #[error("{0}")]
+    Internal(String),
+}
+
+/// The answer of a read.
+pub type ReadFuture<T> = Pin<Box<dyn Future<Output = Result<T, ReadError>> + Send>>;
+
+/// One read: a query in, an answer out.
+pub struct Read<Q, T> {
+    call: Arc<dyn Fn(Q) -> ReadFuture<T> + Send + Sync>,
+}
+
+impl<Q, T> Clone for Read<Q, T> {
+    fn clone(&self) -> Self {
+        Self {
+            call: Arc::clone(&self.call),
+        }
+    }
+}
+
+impl<Q, T> Read<Q, T> {
+    /// A read the given function answers.
+    pub fn new(call: impl Fn(Q) -> ReadFuture<T> + Send + Sync + 'static) -> Self {
+        Self {
+            call: Arc::new(call),
+        }
+    }
+
+    pub(super) async fn read(&self, query: Q) -> Result<T, ReadError> {
+        (self.call)(query).await
+    }
+}
+
+/// Every read of the Admin API.
+#[derive(Clone)]
+pub struct AdminReads {
+    /// The stored audit records the filter matches, newest first.
+    pub audit: Read<(AuditFilter, Page), Paged<AuditRecord>>,
+    /// The summaries of the calls the filter matches, by call id.
+    pub calls: Read<(CallFilter, Page), Paged<CallSummary>>,
+    /// The record of one call, if the Backend holds it.
+    pub call: Read<CallId, Option<CallRecord>>,
+    /// The canonical rendering of the config this node runs on.
+    pub config: Read<(), CanonicalConfig>,
+    /// The ops of the latest revisions, by op id.
+    pub ops: Read<Page, Paged<OpView>>,
+    /// One op of the latest revisions.
+    pub op: Read<OpId, Option<OpView>>,
+    /// The live registrations the filter matches, by registration id.
+    pub registrations: Read<(RegFilter, Page), Paged<RegistrationInfo>>,
+    /// The nodes the Backend lists, by node id.
+    pub nodes: Read<Page, NodesAt>,
+    /// The Listeners this node's config declares, by name.
+    pub listeners: Read<Page, Paged<ListenerConfig>>,
+    /// The Clients of the client registry, by id.
+    pub clients: Read<Page, Paged<ClientSummary>>,
+    /// The Dedup Record of an op, scope and idempotency key, if the Backend holds one.
+    pub dedup: Read<(OpId, String, String), Option<DedupRecord>>,
+    /// The latest revision of every contract the node holds, by package.
+    pub contracts: Read<Page, Paged<ContractView>>,
+    /// The latest revision of one contract, if the node holds it.
+    pub contract: Read<ContractPackage, Option<ContractView>>,
+    /// The revisions the Backend holds of a contract, by revision number; none when it holds none.
+    pub revisions: Read<(ContractPackage, Page), Option<Paged<RevisionMeta>>>,
+    /// One stored revision of a contract, if the node can read it.
+    pub revision: Read<(ContractPackage, RevisionNumber), Option<ContractView>>,
+    /// What differs between two revisions of a contract, the newer named first; none when the node cannot read
+    /// either.
+    pub diff: Read<(ContractPackage, RevisionNumber, RevisionNumber), Option<RevisionDiff>>,
+}

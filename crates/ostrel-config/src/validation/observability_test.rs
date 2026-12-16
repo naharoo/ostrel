@@ -97,3 +97,25 @@ fn accepts_logged_user_attributes_that_only_look_like_secrets() {
             .to_vec();
     assert_eq!(violations(&config), []);
 }
+
+#[test]
+fn rejects_a_traced_user_attribute_whose_name_is_never_logged_as_a_logged_one() {
+    let mut config = valid_config();
+    config.observability.trace_user_attributes = ["email", "api_key", "tokens_issued", "password"]
+        .map(str::to_owned)
+        .to_vec();
+    assert_eq!(
+        violations(&config),
+        [
+            (
+                "observability.trace_user_attributes[1]",
+                ViolationKind::NeverLogged
+            ),
+            (
+                "observability.trace_user_attributes[3]",
+                ViolationKind::NeverLogged
+            ),
+        ]
+        .map(|(key, kind)| (key.to_owned(), kind))
+    );
+}

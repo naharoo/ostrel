@@ -31,6 +31,8 @@ fn group(name: &str) -> GroupName {
 
 fn call_move(left: CallState, entered: CallState, ended: Option<Outcome>) -> CallMove {
     CallMove {
+        sampled: false,
+        trace_id: None,
         led_to: LedTo::Nothing,
         op: op(),
         exchange_pattern: ExchangePattern::RequestStream,
@@ -104,10 +106,31 @@ fn a_call_a_move_completed_is_finished_with_its_op_pattern_outcome_and_duration(
             exchange_pattern: ExchangePattern::RequestStream,
             outcome: OutcomeCode::Ok,
             duration: Duration::from_millis(2_500),
+            trace_id: None,
         })
     );
     assert_eq!(measured.attempts, Vec::new());
     assert_eq!(reasons(&measured), Vec::<String>::new());
+}
+
+#[test]
+fn a_call_a_move_completed_names_the_trace_id_its_move_carried() {
+    let mut moved = new(
+        call_move(
+            CallState::Running,
+            CallState::Completed,
+            Some(outcome(OutcomeCode::Ok)),
+        ),
+        Vec::new(),
+    );
+    moved.call.trace_id = Some("0af7651916cd43dd8448eb211c80319c".to_owned());
+
+    let measured = measure_moved(&moved, Ok(ts(ADMITTED_MICROS + 1)));
+
+    assert_eq!(
+        measured.call.and_then(|call| call.trace_id),
+        Some("0af7651916cd43dd8448eb211c80319c".to_owned())
+    );
 }
 
 #[test]
@@ -437,6 +460,8 @@ fn leading_to(led_to: LedTo, made: Made) -> Moved {
     Moved {
         made,
         call: CallMove {
+            sampled: false,
+            trace_id: None,
             led_to,
             ..call_move(CallState::Running, CallState::Running, None)
         },

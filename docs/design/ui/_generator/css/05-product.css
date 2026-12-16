@@ -1,0 +1,119 @@
+/* Ostrel admin UI — prototype 05 "Product": refined, soft depth, one distinctive accent.
+   Design tokens: change these, not the rules further down. */
+:root {
+  /* Type */
+  --font-ui: system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-display: system-ui, -apple-system, "Segoe UI Variable Display", "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Code", Menlo, Consolas, monospace;
+  --font-badge: var(--font-ui);
+  --font-stat: var(--font-display);
+  --fs-base: 14px; --fs-sm: 13.5px; --fs-xs: 12px; --fs-lg: 15.5px; --fs-xl: 26px; --fs-2xl: 26px;
+  --fs-mono: 12.5px; --fs-table: 13.5px; --fs-panel: 14.5px; --lh: 1.5;
+  --fw-head: 650; --fw-btn: 560; --fw-stat: 650; --track-head: -0.02em;
+
+  /* Space and shape */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px; --sp-8: 56px;
+  --radius-sm: 6px; --radius: 9px; --radius-lg: 14px; --radius-badge: 99px; --radius-avatar: 50%;
+  --bw: 1px; --control-h: 34px; --btn-px: 13px; --icon-stroke: 1.75;
+  --cell-py: 9px; --cell-px: 14px; --panel-py: 16px; --panel-px: 18px;
+  --badge-py: 1px; --badge-px: 8px; --bar-h: 6px; --callout-edge: 1px;
+  --th-case: none; --th-track: 0;
+  --rail-w: 244px; --rail-w-collapsed: 64px;
+
+  /* @theme */
+}
+
+/* @base */
+
+.p-product .app { display: grid; grid-template-columns: var(--rail-w) minmax(0, 1fr); min-height: 100dvh; }
+.p-product.rail-collapsed .app { grid-template-columns: var(--rail-w-collapsed) minmax(0, 1fr); }
+.p-product .rail { position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-3); background: var(--rail-bg); border-right: 1px solid var(--border); overflow: auto; }
+.p-product .rail-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }
+.p-product .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; min-width: 0; }
+.p-product .brand-mark { width: 30px; height: 30px; flex: none; filter: drop-shadow(0 2px 6px var(--brand-glow)); }
+.p-product .brand-text { display: grid; line-height: 1.15; }
+.p-product .brand-name { font-weight: 700; letter-spacing: -0.02em; }
+.p-product .brand-cluster { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); }
+.p-product .nav-groups { display: grid; gap: var(--sp-4); }
+.p-product .nav-group-title { display: block; padding: 0 10px var(--sp-1); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
+.p-product .nav { display: grid; gap: 2px; }
+.p-product .nav a { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: var(--radius); color: var(--text-muted); text-decoration: none; font-size: var(--fs-sm); font-weight: 500; }
+.p-product .nav a:hover { background: var(--surface-2); color: var(--text); }
+.p-product .nav a[aria-current="page"] { background: var(--surface); color: var(--text); box-shadow: var(--btn-shadow), 0 0 0 1px var(--border); }
+.p-product .nav a[aria-current="page"] .ico { color: var(--accent); }
+.p-product .nav .ico { width: 17px; height: 17px; }
+.p-product .nav-alert { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 99px; background: var(--nav-alert-bg); color: var(--nav-alert-text); font-size: 11px; font-weight: 700; text-align: center; line-height: 19px; border: 1px solid var(--nav-alert-line); }
+.p-product .rail-foot { margin-top: auto; padding-top: var(--sp-3); border-top: 1px solid var(--border); }
+.p-product .rail-foot .user-btn { width: 100%; justify-content: flex-start; }
+.p-product.rail-collapsed .nav-label, .p-product.rail-collapsed .brand-text, .p-product.rail-collapsed .nav-group-title,
+.p-product.rail-collapsed .user-name, .p-product.rail-collapsed .user-role { display: none; }
+.p-product.rail-collapsed .rail-head { flex-direction: column; }
+.p-product.rail-collapsed .nav a { justify-content: center; position: relative; }
+.p-product.rail-collapsed .nav-alert { position: absolute; top: 0; right: 0; min-width: 16px; line-height: 15px; font-size: 10px; padding: 0 3px; }
+.p-product.rail-collapsed .nav-groups { gap: var(--sp-2); }
+
+.p-product .stage { min-width: 0; display: flex; flex-direction: column; }
+.p-product .topline { position: sticky; top: 0; z-index: 9; display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-2) var(--sp-6); background: color-mix(in oklab, var(--bg) 85%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid transparent; }
+.p-product .search-btn { display: inline-flex; align-items: center; gap: var(--sp-2); width: min(26rem, 100%); min-height: 34px; padding: 0 6px 0 10px; font: inherit; font-size: var(--fs-sm); color: var(--text-muted); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--btn-shadow); cursor: pointer; text-align: left; }
+.p-product .search-btn span { flex: 1; }
+.p-product .search-btn:hover { border-color: var(--border-strong); }
+.p-product .env-pill { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; margin-left: auto; padding: 4px 10px; border-radius: 99px; font-size: var(--fs-xs); font-weight: 600; color: var(--bad-text); background: var(--bad-bg); border: 1px solid var(--bad-line); }
+.p-product .main { width: 100%; max-width: 1440px; padding: var(--sp-4) var(--sp-6) var(--sp-8); }
+.p-product .page-head h1 { font-size: var(--fs-2xl); }
+.p-product .page-head h1 .id, .p-product .page-head h1 .op, .p-product .page-head h1 .mono { font-size: 20px; letter-spacing: -0.01em; }
+.p-product .panel { border-color: var(--border); }
+.p-product .panel-head { border-bottom-color: var(--row-line); }
+.p-product .tbl thead th { font-weight: 550; }
+.p-product .badge { font-weight: 550; }
+.p-product .btn-primary { box-shadow: 0 1px 2px var(--accent-glow), inset 0 1px 0 rgb(255 255 255 / 0.18); }
+.p-product input:focus-visible, .p-product select:focus-visible, .p-product textarea:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 22%, transparent); }
+.p-product .copy { opacity: 0.55; }
+.p-product .copy:hover, .p-product .copy:focus-visible { opacity: 1; }
+.p-product .stat { padding: var(--sp-4); }
+.p-product .stat .spark { height: 36px; margin-top: 6px; }
+.p-product .stats-row { grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); }
+.p-product .stat-value { letter-spacing: -0.02em; }
+
+/* Overview */
+.p-product .cols-ov { grid-template-columns: minmax(0, 1fr) minmax(18rem, 22rem); }
+.p-product .issues { display: grid; }
+.p-product .issue { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: var(--sp-3); align-items: start; padding: var(--sp-3) 0; border-bottom: 1px solid var(--row-line); }
+.p-product .issue:first-child { padding-top: 0; } .p-product .issue:last-child { border-bottom: 0; padding-bottom: 0; }
+.p-product .issue-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--i-bg); color: var(--i-text); border: 1px solid var(--i-line); }
+.p-product .issue-bad { --i-bg: var(--bad-bg); --i-text: var(--bad-text); --i-line: var(--bad-line); }
+.p-product .issue-warn { --i-bg: var(--warn-bg); --i-text: var(--warn-text); --i-line: var(--warn-line); }
+.p-product .issue-info { --i-bg: var(--info-bg); --i-text: var(--info-text); --i-line: var(--info-line); }
+.p-product .issue-title { font-weight: 600; }
+.p-product .issue-text { font-size: var(--fs-sm); color: var(--text-muted); margin-top: 2px; }
+.p-product .node-rows, .p-product .cap-rows { display: grid; }
+.p-product .node-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 72px 3.5rem; gap: var(--sp-3); align-items: center; padding: var(--sp-2) 0; border-bottom: 1px solid var(--row-line); }
+.p-product .node-row:last-child, .p-product .cap-row:last-child { border-bottom: 0; }
+.p-product .node-row .num { text-align: right; }
+.p-product .node-row .spark { height: 22px; }
+.p-product .cap-row { display: grid; gap: 4px; padding: var(--sp-2) 0; border-bottom: 1px solid var(--row-line); font-size: var(--fs-sm); }
+.p-product .cap-row .bar { width: 100%; }
+
+/* Palette */
+.p-product .palette { width: min(36rem, calc(100vw - 2rem)); margin-top: 14vh; padding: var(--sp-2); }
+.p-product .palette-input { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) var(--sp-2) var(--sp-2); border-bottom: 1px solid var(--border); color: var(--text-muted); }
+.p-product .palette-input input { flex: 1; border: 0; background: transparent; font-size: var(--fs-lg); }
+.p-product .palette-input input:focus-visible { box-shadow: none; }
+.p-product .palette-list { padding-top: var(--sp-1); max-height: 50vh; overflow: auto; }
+.p-product .palette-list a { display: block; padding: 8px 10px; border-radius: var(--radius); color: var(--text); text-decoration: none; font-size: var(--fs-sm); }
+.p-product .palette-list a:hover, .p-product .palette-list a:focus-visible { background: var(--accent-soft); outline: none; }
+.p-product .palette-list li.is-first a { background: var(--surface-2); }
+
+@media (width < 70rem) { .p-product .cols-ov { grid-template-columns: minmax(0, 1fr); } }
+@media (width < 52rem) {
+  .p-product .app, .p-product.rail-collapsed .app { grid-template-columns: minmax(0, 1fr); }
+  .p-product .rail { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: var(--sp-2) var(--sp-3); border-right: 0; border-bottom: 1px solid var(--border); }
+  .p-product .rail > nav { order: 3; flex-basis: 100%; overflow-x: auto; }
+  .p-product .nav-groups { display: flex; gap: var(--sp-1); }
+  .p-product .nav-group-title, .p-product .rail-toggle { display: none; }
+  .p-product .nav { display: flex; gap: 2px; }
+  .p-product .nav a { white-space: nowrap; }
+  .p-product .rail-foot { margin: 0 0 0 auto; padding: 0; border: 0; }
+  .p-product .rail-foot .user-name, .p-product .rail-foot .user-role { display: none; }
+  .p-product .topline, .p-product .main { padding-inline: var(--sp-3); }
+  .p-product .search-btn kbd { display: none; }
+}

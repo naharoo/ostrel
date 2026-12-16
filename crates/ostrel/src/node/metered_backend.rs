@@ -8,30 +8,34 @@ use std::time::Duration;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState, Moved,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
+    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, Moved, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_core::metrics::Metrics;
-use ostrel_core::node_clock::NodeClock;
+use ostrel_core::node_clock::{BackendTimeOutOfRange, NodeClock};
 use ostrel_core::observation::{
     measure_moved, moved_by_cancel, moved_by_completion, moved_by_transition,
 };
+use ostrel_core::spans::{EndedSpans, SpanDetail};
 use ostrel_proto::identifiers::{
     AttemptRef, CallId, ContractPackage, DekId, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 use tokio::time::Instant;
 
+use crate::telemetry::node_spans::NodeSpans;
+
 /// A Backend that measures what passes through it.
 pub struct MeteredBackend {
     inner: &'static dyn Backend,
     clock: &'static NodeClock,
     metrics: Arc<Metrics>,
+    spans: Option<EndedSpans>,
 }
 
 impl MeteredBackend {
@@ -45,7 +49,30 @@ impl MeteredBackend {
             inner,
             clock,
             metrics,
+            spans: None,
         }
+    }
+
+    /// The call and attempt spans of the ends this Backend answers are described to `spans`.
+    #[must_use]
+    pub fn describing_ends_by(mut self, spans: EndedSpans) -> Self {
+        self.spans = Some(spans);
+        self
+    }
+
+    /// The call and attempt spans of the ends this Backend answers are described to `spans`, if the node
+    /// exports any: a node that does not never reads the record of a call that ended.
+    #[must_use]
+    pub fn describing_ends_of(self, spans: &NodeSpans, detail: SpanDetail) -> Self {
+        match spans.ended(detail) {
+            Some(ended) => self.describing_ends_by(ended),
+            None => self,
+        }
+    }
+
+    #[cfg(test)]
+    fn describes_ends(&self) -> bool {
+        self.spans.is_some()
     }
 
     /// Runs `call`, which is a call of the Backend method `method`, and records how long it took and why it
@@ -55,11 +82,37 @@ impl MeteredBackend {
         method: &'static str,
         call: impl Future<Output = Result<T>>,
     ) -> Result<T> {
-        let started = Instant::now();
-        let answered = call.await;
-        self.metrics
-            .backend_request(method, started.elapsed(), answered.as_ref().err());
-        answered
+        measured_by(&self.metrics, method, call).await
+    }
+
+    /// Describes the spans of the end `moved` made, in a unit of its own that the answer does not wait for: it
+    /// reads the record of the call, as a Backend request like the others, and hands the spans to the sink.
+    fn describe_ends_of(
+        &self,
+        moved: &Moved,
+        call_id: &CallId,
+        answered_at: Result<Ts, BackendTimeOutOfRange>,
+    ) {
+        let Some(spans) = &self.spans else {
+            return;
+        };
+        let Some(room) = spans.start(moved) else {
+            return;
+        };
+        let (spans, metrics, inner) = (spans.clone(), Arc::clone(&self.metrics), self.inner);
+        let (moved, call_id) = (moved.clone(), *call_id);
+        tokio::spawn(async move {
+            let mut room = room;
+            match measured_by(&metrics, "call", inner.call(&call_id)).await {
+                Ok(Some(record)) => {
+                    room.describing(|| spans.describe(&call_id, &record, &moved, answered_at));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%error, %call_id, "the record of a call that ended could not be read; its spans are not described");
+                }
+            }
+        });
     }
 
     /// Measures the ends the move a transition answered made of attempts and of its call. A transition that made
@@ -68,7 +121,9 @@ impl MeteredBackend {
         let Some(moved) = moved else {
             return;
         };
-        let measured = measure_moved(moved, self.clock.backend_now());
+        let answered_at = self.clock.backend_now();
+        self.describe_ends_of(moved, call_id, answered_at);
+        let measured = measure_moved(moved, answered_at);
         for ended in &measured.attempts {
             self.metrics.attempt_ended(ended);
         }
@@ -126,6 +181,19 @@ impl MeteredBackend {
         }
         Ok(cancelled)
     }
+}
+
+/// Runs `call`, which is a call of the Backend method `method`, and records how long it took and why it failed,
+/// if it did.
+async fn measured_by<T>(
+    metrics: &Metrics,
+    method: &'static str,
+    call: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let started = Instant::now();
+    let answered = call.await;
+    metrics.backend_request(method, started.elapsed(), answered.as_ref().err());
+    answered
 }
 
 #[async_trait::async_trait]
@@ -195,6 +263,21 @@ impl Backend for MeteredBackend {
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
         self.measured("nodes", self.inner.nodes()).await
+    }
+
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        self.measured("acquire_sampler", self.inner.acquire_sampler(node, ttl))
+            .await
+    }
+
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.measured("release_sampler", self.inner.release_sampler(node))
+            .await
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        self.measured("cluster_counts", self.inner.cluster_counts())
+            .await
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {

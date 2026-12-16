@@ -13,7 +13,7 @@ use crate::config_check::{self, ConfigProblems};
 
 /// The config a dev node runs on when it is given none: one gRPC Listener, one `http` Listener, the control port and the ops port,
 /// on the loopback ports the deployment defaults name.
-const BUILT_IN: &str = "\
+pub(crate) const BUILT_IN: &str = "\
 cluster:
   name: dev
 backend:

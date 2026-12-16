@@ -21,8 +21,10 @@ use prost::Message as _;
 use prost_types::FileDescriptorSet;
 use serde_json::{Value, json};
 
-use crate::cli::ContractArgs;
 use crate::config_check::{self, ConfigProblems, Secrets};
+use crate::control_client::{ClientError, ControlClient, Method, server_from};
+use crate::terminal;
+use crate::token::{SERVER_VAR, TOKEN_VAR};
 
 /// Which of the two contract endpoints a run addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,18 +73,34 @@ pub enum ContractRefused {
     Rejected(#[from] PipelineError),
     #[error("{0}")]
     Reported(Problems),
-    #[error("the control plane at `{url}` cannot be reached")]
-    Unreachable { url: String },
-    #[error("the control plane answered {status}: {body}")]
+    #[error(transparent)]
+    Client(ClientError),
+    #[error("the control plane answered {status}: {}", terminal::safe(body))]
     Unexpected { status: u16, body: String },
-    #[error("a contract push needs a bearer token in the `{var}` environment variable")]
-    NoToken { var: &'static str },
+    #[error("a contract push needs a bearer token in the `{TOKEN_VAR}` environment variable")]
+    NoToken,
     #[error("registry.ownership: {0}")]
     Ownership(#[from] OwnershipRuleError),
     #[error(
-        "a contract is checked against a cluster with --control, or against the config alone with --offline"
+        "a contract is checked against a cluster with --server or {SERVER_VAR}, or against the config alone with --offline"
     )]
     NoControl,
+}
+
+impl From<ClientError> for ContractRefused {
+    fn from(error: ClientError) -> Self {
+        match error {
+            ClientError::NotJson { status, body } => Self::Unexpected {
+                status,
+                body: terminal::bounded(&body),
+            },
+            unreached @ (ClientError::BadServer { .. }
+            | ClientError::Insecure { .. }
+            | ClientError::Redirected { .. }
+            | ClientError::TooLarge { .. }
+            | ClientError::Unreachable { .. }) => Self::Client(unreached),
+        }
+    }
 }
 
 /// What a cluster, or the config alone, made of a contract it accepted.
@@ -138,7 +156,7 @@ impl std::error::Error for Problems {}
 /// The whole dependency closure of the contract the files hold.
 ///
 /// A file that decodes as a `FileDescriptorSet` is one; anything else is compiled as a `.proto` source,
-/// against the `--proto-path` directories, so that a contract can be checked without a `protoc`.
+/// against the `-I` directories, so that a contract can be checked without a `protoc`.
 pub fn descriptor_set(
     files: &[PathBuf],
     proto_paths: &[PathBuf],
@@ -207,13 +225,12 @@ fn accepted(status: u16, answered: &Value) -> Result<ContractAcceptance, Contrac
         .filter(|hash| !hash.is_empty());
     if let (Some(true), true, Some(hash)) = (ok, (200..300).contains(&status), hash) {
         return Ok(ContractAcceptance {
-            content_hash: hash.to_owned(),
+            content_hash: terminal::safe(hash),
             revision: answered.get("revision").and_then(Value::as_u64),
             diff_summary: answered
                 .get("diff_summary")
                 .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
+                .map_or_default(terminal::safe),
             warnings: warnings_of(answered),
         });
     }
@@ -227,7 +244,7 @@ fn accepted(status: u16, answered: &Value) -> Result<ContractAcceptance, Contrac
     if problems.is_empty() {
         return Err(ContractRefused::Unexpected {
             status,
-            body: answered.to_string(),
+            body: terminal::json_text(answered, false),
         });
     }
     Err(ContractRefused::Reported(Problems(problems)))
@@ -250,8 +267,7 @@ fn problem(reported: &Value) -> String {
         reported
             .get(name)
             .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
+            .map_or_default(terminal::safe)
     };
     format!("{}: {}: {}", field("path"), field("code"), field("message"))
 }
@@ -321,38 +337,31 @@ pub async fn offline(
     })
 }
 
-/// The cluster a run reaches.
-pub fn control_url(args: &ContractArgs) -> Result<&str, ContractRefused> {
-    args.control.as_deref().ok_or(ContractRefused::NoControl)
+/// The cluster a run reaches: the `--server` flag, or else what the environment names.
+pub fn control_url(
+    flag: Option<&str>,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<String, ContractRefused> {
+    server_from(flag, env).ok_or(ContractRefused::NoControl)
 }
 
-/// Calls the Admin API of the cluster at `url`.
+/// Calls the Admin API of the cluster `client` reaches.
 pub async fn through_control(
-    url: &str,
+    client: &ControlClient,
     endpoint: ContractEndpoint,
     package: &str,
     descriptor_set: &Bytes,
     mode: PushMode,
-    token: &str,
 ) -> Result<ContractAcceptance, ContractRefused> {
-    let endpoint_url = format!("{}{}", url.trim_end_matches('/'), endpoint.path());
-    let answered = reqwest::Client::new()
-        .post(&endpoint_url)
-        .bearer_auth(token)
-        .json(&upload(package, descriptor_set, mode))
-        .send()
-        .await
-        .map_err(|_unreachable| ContractRefused::Unreachable {
-            url: endpoint_url.clone(),
-        })?;
-    let status = answered.status().as_u16();
-    let body = answered
-        .text()
-        .await
-        .map_err(|_unreadable| ContractRefused::Unreachable { url: endpoint_url })?;
-    let answered: Value = serde_json::from_str(&body)
-        .map_err(|_not_json| ContractRefused::Unexpected { status, body })?;
-    accepted(status, &answered)
+    let answered = client
+        .send(
+            Method::Post,
+            endpoint.path(),
+            &[],
+            Some(&upload(package, descriptor_set, mode)),
+        )
+        .await?;
+    accepted(answered.status, &answered.body)
 }
 
 #[cfg(test)]

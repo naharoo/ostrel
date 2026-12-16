@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use ostrel_backend::Result;
-use ostrel_backend::types::{ExpiryKind, ExpirySubject, NodeInfo};
+use ostrel_backend::types::{ExpiryKind, ExpirySubject, NodeCounts, NodeInfo};
 use ostrel_proto::identifiers::NodeId;
 use redis::Value;
 
@@ -33,6 +33,16 @@ impl<'node> Heartbeat<'node> {
             .text(self.ttl.micros())
             .text(ExpiryKind::NodeLease.name())
             .text(node_lease_id(self.node.node_id))
+            .text(
+                self.node
+                    .counts
+                    .map_or(String::new(), |counts| counts.connections.to_string()),
+            )
+            .text(
+                self.node
+                    .counts
+                    .map_or(String::new(), |counts| counts.sessions.to_string()),
+            )
     }
 
     pub(crate) fn outcome(&self, reply: Value) -> Result<()> {
@@ -57,6 +67,25 @@ fn node_lease_id(node_id: NodeId) -> String {
     expiry_id(&ExpirySubject::Node(node_id)).to_string()
 }
 
+/// Reads the connections and the Sessions a node published, both empty for a node that published none.
+fn counts(row: &mut Fields) -> Result<Option<NodeCounts>> {
+    let connections = row.text()?;
+    let sessions = row.text()?;
+    if connections.is_empty() && sessions.is_empty() {
+        return Ok(None);
+    }
+    let read = |count: &str, row: &Fields| {
+        count
+            .parse::<u64>()
+            .ok()
+            .ok_or_else(|| row.unexpected("a count of connections or Sessions", &Value::Nil))
+    };
+    Ok(Some(NodeCounts {
+        connections: read(&connections, row)?,
+        sessions: read(&sessions, row)?,
+    }))
+}
+
 /// The live nodes, by node id.
 pub(crate) fn live_nodes(reply: Value) -> Result<Vec<NodeInfo>> {
     let mut nodes = Fields::new(ScriptName::Nodes, reply)?
@@ -67,6 +96,8 @@ pub(crate) fn live_nodes(reply: Value) -> Result<Vec<NodeInfo>> {
                 node_id: row.parse()?,
                 version: row.text()?,
                 started_at: row.ts()?,
+                lease_ends_at: Some(row.ts()?),
+                counts: counts(&mut row)?,
             };
             row.finish()?;
             Ok(node)

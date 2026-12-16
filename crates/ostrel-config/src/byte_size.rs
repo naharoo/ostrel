@@ -121,6 +121,12 @@ impl Visitor<'_> for ByteSizeVisitor {
     }
 }
 
+impl serde::Serialize for ByteSize {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(self.0)
+    }
+}
+
 #[cfg(test)]
 #[path = "byte_size_test.rs"]
 mod byte_size_test;

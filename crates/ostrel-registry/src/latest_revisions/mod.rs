@@ -16,6 +16,7 @@ use ostrel_backend::{Backend, BackendError, Clock, instant_after};
 use ostrel_proto::identifiers::{ContractPackage, OpId};
 
 use crate::ContractRules;
+use crate::breaking_changes::{ContractDescriptors, ReadContractError};
 use older::{CAPACITY, OlderRevisions};
 
 pub use loaded::{
@@ -69,6 +70,23 @@ impl LatestRevisions {
 
     pub fn contract(&self, package: &ContractPackage) -> Option<Arc<LoadedRevision>> {
         self.snapshot().contracts.get(package).cloned()
+    }
+
+    /// The latest revision of every contract the node holds, in package order.
+    pub fn contracts(&self) -> Vec<Arc<LoadedRevision>> {
+        self.snapshot().contracts.values().cloned().collect()
+    }
+
+    /// `revision` read for the breaking-change rules, with the ops' policies resolved under the node's config.
+    pub fn descriptors_of(
+        &self,
+        revision: &LoadedRevision,
+    ) -> Result<ContractDescriptors, ReadContractError> {
+        ContractDescriptors::read(
+            revision.pool().clone(),
+            &revision.meta().package,
+            self.rules.policy(),
+        )
     }
 
     /// The INVALID ops of all latest revisions, as the `ostrel_registry_invalid_ops` gauge reports them.

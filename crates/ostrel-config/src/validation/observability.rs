@@ -14,18 +14,29 @@ pub(super) fn check_metadata(metadata: &MetadataConfig, report: &mut Report) {
 }
 
 pub(super) fn check_observability(observability: &ObservabilityConfig, report: &mut Report) {
-    for (index, name) in observability.log_user_attributes.iter().enumerate() {
-        if is_never_logged(name) {
-            report.push(
-                format!("observability.log_user_attributes[{index}]"),
-                ViolationKind::NeverLogged,
-            );
-        }
-    }
+    check_never_logged_names(
+        "observability.log_user_attributes",
+        &observability.log_user_attributes,
+        report,
+    );
+    check_never_logged_names(
+        "observability.trace_user_attributes",
+        &observability.trace_user_attributes,
+        report,
+    );
     if let Some(otlp) = &observability.otlp {
         report.http_url("observability.otlp.endpoint", &otlp.endpoint);
         if !(0.0..=1.0).contains(&otlp.sample_ratio) {
             report.push("observability.otlp.sample_ratio", ViolationKind::NotARatio);
+        }
+    }
+}
+
+/// Refuses a name the node never shows, which `key` lists as one it should.
+fn check_never_logged_names(key: &str, names: &[String], report: &mut Report) {
+    for (index, name) in names.iter().enumerate() {
+        if is_never_logged(name) {
+            report.push(format!("{key}[{index}]"), ViolationKind::NeverLogged);
         }
     }
 }

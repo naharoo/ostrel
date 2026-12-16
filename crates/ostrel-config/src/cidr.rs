@@ -107,6 +107,12 @@ impl<'de> Deserialize<'de> for Cidr {
     }
 }
 
+impl serde::Serialize for Cidr {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 #[cfg(test)]
 #[path = "cidr_test.rs"]
 mod cidr_test;

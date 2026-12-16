@@ -1,4 +1,4 @@
-use super::{Report, UniqueNames, Violation, ViolationKind};
+use super::{OPERATOR_BY_PREFIX, Report, UniqueNames, Violation, ViolationKind};
 use crate::{AuthConfig, ClientAuthConfig, ControlAuthConfig, TokenIssuer};
 
 pub(super) fn check(auth: &AuthConfig, report: &mut Report) {
@@ -59,8 +59,18 @@ fn check_client(client: &ClientAuthConfig, report: &mut Report) {
         client.token_rate_per_second,
         client.token_burst,
     ));
+    report.no_credentials("auth.client.issuer", &client.issuer);
+    report.no_credentials_if_set("auth.client.token_endpoint", client.token_endpoint.as_ref());
     let mut federation_names = UniqueNames::default();
     for (index, entry) in client.federation.iter().enumerate() {
+        report.no_credentials(
+            format!("auth.client.federation[{index}].issuer"),
+            &entry.issuer,
+        );
+        report.no_credentials_if_set(
+            format!("auth.client.federation[{index}].jwks_uri"),
+            entry.jwks_uri.as_ref(),
+        );
         federation_names.check(
             report,
             format!("auth.client.federation[{index}].name"),
@@ -71,6 +81,20 @@ fn check_client(client: &ClientAuthConfig, report: &mut Report) {
     for (index, entry) in client.clients.iter().enumerate() {
         let key = format!("auth.client.clients[{index}]");
         client_ids.check(report, format!("{key}.id"), &entry.id);
+        if entry.id.starts_with(OPERATOR_BY_PREFIX) {
+            report.push(
+                format!("{key}.id"),
+                ViolationKind::ReservedPrefix {
+                    prefix: OPERATOR_BY_PREFIX,
+                },
+            );
+        }
+        if let Some(method) = &entry.methods.private_key_jwt {
+            report.no_credentials(
+                format!("{key}.methods.private_key_jwt.jwks_uri"),
+                &method.jwks_uri,
+            );
+        }
         for (position, name) in entry.methods.federation.iter().enumerate() {
             if !federation_names.contains(name) {
                 report.push(
@@ -111,6 +135,8 @@ fn check_issuer_names<'a>(
     let mut names = UniqueNames::default();
     for (index, issuer) in issuers.iter().enumerate() {
         names.check(report, format!("{key}[{index}].name"), &issuer.name);
+        report.no_credentials(format!("{key}[{index}].issuer"), &issuer.issuer);
+        report.no_credentials_if_set(format!("{key}[{index}].jwks_uri"), issuer.jwks_uri.as_ref());
     }
     names
 }

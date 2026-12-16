@@ -10,15 +10,16 @@ use ostrel_proto::identifiers::{
 };
 use ostrel_proto::ostrel::gateway::v1::BranchResult;
 
-use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery};
+use super::faults::{ClaimFate, Delivery, Faults, InjectedFault, NotificationDelivery, PassOf};
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
-    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
+    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 use crate::{Backend, BackendError, Result};
 
@@ -63,6 +64,20 @@ impl<B: Backend> FaultyBackend<B> {
                 let _lost_reply = call().await;
                 call().await
             }
+        }
+    }
+
+    /// Where a pass of `pass` begins: it panics, stops its thread or waits at a gate, as the faults say.
+    async fn begin_pass(&self, pass: PassOf) {
+        assert!(
+            !self.faults.take_panic(pass),
+            "a pass of {pass:?} panicked (injected fault)"
+        );
+        if let Some(block) = self.faults.blocking(pass) {
+            block.enter();
+        }
+        if let Some(hold) = self.faults.pass_hold(pass) {
+            hold.pass().await;
         }
     }
 
@@ -160,6 +175,18 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         self.deliver(|| self.inner.nodes()).await
     }
 
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        self.deliver(|| self.inner.acquire_sampler(node, ttl)).await
+    }
+
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.deliver(|| self.inner.release_sampler(node)).await
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        self.deliver(|| self.inner.cluster_counts()).await
+    }
+
     async fn register(&self, r: Registration) -> Result<RegId> {
         self.deliver(|| self.inner.register(r.clone())).await
     }
@@ -218,6 +245,9 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     }
 
     async fn call(&self, id: &CallId) -> Result<Option<CallRecord>> {
+        if let Some(hold) = self.faults.record_read_hold() {
+            hold.pass().await;
+        }
         self.deliver(|| self.inner.call(id)).await
     }
 
@@ -273,11 +303,19 @@ impl<B: Backend> Backend for FaultyBackend<B> {
         batch: u32,
         claim_ttl: Duration,
     ) -> Result<Vec<Expired>> {
-        self.deliver_claim(|| {
-            self.inner
-                .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
-        })
-        .await
+        self.begin_pass(PassOf::Reaper(kind)).await;
+        let claimed = self
+            .deliver_claim(|| {
+                self.inner
+                    .claim_expired(claim_id.clone(), kind, batch, claim_ttl)
+            })
+            .await;
+        let took_entries = claimed.as_ref().is_ok_and(|due| !due.is_empty());
+        assert!(
+            !(took_entries && self.faults.take_panic_after_claim(kind)),
+            "a claim of {kind:?} panicked after it took entries (injected fault)"
+        );
+        claimed
     }
 
     async fn release_expired(&self, kind: ExpiryKind, claim_id: &ClaimId) -> Result<()> {
@@ -296,6 +334,7 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
+        self.begin_pass(PassOf::Sweeper(kind)).await;
         self.deliver(|| self.inner.sweep(kind, batch)).await
     }
 
@@ -328,6 +367,9 @@ impl<B: Backend> Backend for FaultyBackend<B> {
     }
 
     async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        if let Some(hold) = self.faults.audit_hold() {
+            hold.pass().await;
+        }
         self.deliver(|| self.inner.append_audit(e.clone())).await
     }
 

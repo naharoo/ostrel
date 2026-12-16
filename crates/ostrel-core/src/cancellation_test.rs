@@ -9,23 +9,25 @@ use ostrel_backend::types::{
 use ostrel_backend::{BackendError, ManualClock};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, RejectReason};
+use prost_types::value::Kind;
 
 use ostrel_auth::authz::AuthzDefaultRules;
 use ostrel_auth::cel::CelCompiler;
-use ostrel_config::{AuthzDefaults, CelExpression};
+use ostrel_config::{AuthzDefaults, CelExpression, ListenerKind};
 
 use super::*;
 use crate::admission::caller::Caller;
 use crate::admission::idempotency_key::KeyError;
 use crate::admission::rejection::Rejection;
 use crate::attachments::CallRefused;
+use crate::audit::{AuditClock, AuditLog};
 use crate::call_authz::CallAuthz;
 use crate::call_deadline::reach_deadline;
 use crate::test_backend::{FailingMethod, FakeBackend, FakeCall};
 use crate::test_support::{
-    CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings, KEYED_CONTRACT,
-    authz_defaults, backend_clock, caller, calling_client, cel_compiler, config, listener,
-    new_call, op, orders_revision, synced_revisions,
+    CALL_TRACE_ID, CALLING_CLIENT, CALLING_SCOPE, CREATE, CallFixture, CallSettings,
+    KEYED_CONTRACT, authz_defaults, backend_clock, caller, calling_client, cel_compiler, config,
+    listener, new_call, op, orders_revision, synced_revisions,
 };
 
 const WENT_AWAY: &str = "the caller went away";
@@ -512,7 +514,13 @@ async fn the_party_that_made_a_call_cancels_it_from_its_own_stream_where_the_can
         let fixture = CallFixture::running(CallSettings::default()).await;
 
         let stopped = cancellations(&fixture, &cel, &defaults)
-            .cancel_from_stream(&party, fixture.call_id, &reason(), CallRole::MadeTheCall)
+            .cancel_from_stream(
+                &party,
+                fixture.call_id,
+                &reason(),
+                CallRole::MadeTheCall,
+                ListenerKind::Grpc,
+            )
             .await
             .expect("the maker of a call cancels it");
 
@@ -548,7 +556,13 @@ async fn a_party_attached_to_a_call_is_judged_by_the_cancel_rule_when_it_cancels
         let defaults = authz_defaults();
 
         let refused = cancellations(&fixture, &cel, &defaults)
-            .cancel_from_stream(&party, fixture.call_id, &reason(), CallRole::Attached)
+            .cancel_from_stream(
+                &party,
+                fixture.call_id,
+                &reason(),
+                CallRole::Attached,
+                ListenerKind::Grpc,
+            )
             .await
             .expect("a party the rules refuse cancels nothing");
 
@@ -604,6 +618,7 @@ async fn the_maker_of_a_call_nobody_holds_cancels_nothing_from_its_stream() {
             CallId::generate(),
             &reason(),
             CallRole::MadeTheCall,
+            ListenerKind::Grpc,
         )
         .await
         .expect("a call nobody holds is no failure");
@@ -1692,4 +1707,527 @@ fn a_refusal_of_the_op_keeps_the_detail_code_of_its_rejection() {
 
     assert_eq!(outcome.reject_reason(), RejectReason::Unauthenticated);
     assert_eq!(outcome.detail_code, "USER_AUTH_NOT_ACCEPTED");
+}
+
+/// The records a node's audit queue appended, in the shape an operator reads them.
+struct Audited {
+    log: Arc<AuditLog>,
+    backend: &'static FakeBackend,
+}
+
+impl Audited {
+    fn new() -> Self {
+        Self::with_room_for(8)
+    }
+
+    fn with_room_for(room: usize) -> Self {
+        let clock = Arc::new(ManualClock::new(
+            Ts::try_from(1_767_225_600_000_000).expect("the instant is valid"),
+        ));
+        let backend: &'static FakeBackend = Box::leak(Box::new(FakeBackend::new(clock)));
+        let now: AuditClock = Arc::new(|| Some(Ts::try_from(1_767_225_600_000_000).unwrap()));
+        Self {
+            log: Arc::new(AuditLog::stored_in(backend, now).reading_calls_from(backend, room)),
+            backend,
+        }
+    }
+
+    /// The record of the fixture's call, as the Backend this log reads traces from holds it.
+    async fn knows(&self, fixture: &CallFixture) {
+        self.backend
+            .set_record(fixture.call_id, fixture.record().await);
+    }
+
+    /// How many reads of a call's record the fixture's Backend and this log's Backend were asked for.
+    fn record_reads(&self, fixture: &CallFixture) -> (usize, usize) {
+        let reads = |calls: Vec<FakeCall>| {
+            calls
+                .iter()
+                .filter(|call| matches!(call, FakeCall::Call { .. }))
+                .count()
+        };
+        (
+            reads(fixture.backend.take_calls()),
+            reads(self.backend.take_calls()),
+        )
+    }
+
+    /// The trace id of every record the queue took, once the queue has drained.
+    async fn trace_ids(&self) -> Vec<String> {
+        self.log.finish(std::future::pending()).await;
+        self.backend
+            .appended_audit()
+            .into_iter()
+            .map(|event| event.trace_id)
+            .collect()
+    }
+
+    fn cancelling<'a>(
+        &self,
+        fixture: &'a CallFixture,
+        cel: &'a CelCompiler,
+        defaults: &'a AuthzDefaultRules,
+    ) -> Cancellations<'a> {
+        cancellations(fixture, cel, defaults).audited_by(Arc::clone(&self.log))
+    }
+
+    /// Every record the queue took, once the queue has drained.
+    async fn records(&self) -> Vec<(String, String, String, String, String, String)> {
+        self.log.finish(std::future::pending()).await;
+        self.backend
+            .appended_audit()
+            .into_iter()
+            .map(|event| {
+                let actor = event.actor.expect("a record names its actor");
+                let reason = event
+                    .details
+                    .expect("a record has details")
+                    .fields
+                    .get("reason")
+                    .and_then(|value| match &value.kind {
+                        Some(Kind::StringValue(text)) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                (
+                    event.action,
+                    actor.surface,
+                    actor.client_id,
+                    event.target,
+                    event.outcome,
+                    reason,
+                )
+            })
+            .collect()
+    }
+}
+
+fn recorded(surface: &str, call_id: CallId) -> (String, String, String, String, String, String) {
+    (
+        "call.cancelled".to_owned(),
+        surface.to_owned(),
+        CALLING_CLIENT.to_owned(),
+        call_id.to_string(),
+        "accepted".to_owned(),
+        WENT_AWAY.to_owned(),
+    )
+}
+
+#[tokio::test]
+async fn a_cancel_a_party_makes_from_its_stream_is_audited_with_the_surface_of_its_listener() {
+    for (kind, surface) in [(ListenerKind::Grpc, "grpc"), (ListenerKind::Http, "http")] {
+        for role in [CallRole::MadeTheCall, CallRole::Attached] {
+            let fixture = CallFixture::running(CallSettings::default()).await;
+            let (cel, defaults) = (cel_compiler(), authz_defaults());
+            let audit = Audited::new();
+
+            audit
+                .cancelling(&fixture, &cel, &defaults)
+                .cancel_from_stream(&calling_client(), fixture.call_id, &reason(), role, kind)
+                .await
+                .expect("the cancel is answered");
+
+            assert_eq!(
+                audit.records().await,
+                vec![recorded(surface, fixture.call_id)],
+                "{surface} {role:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_standalone_cancel_by_id_is_audited_with_the_surface_of_its_listener() {
+    for (name, surface) in [("internal", "grpc"), ("internal-http", "http")] {
+        let fixture = CallFixture::running(CallSettings::default()).await;
+        let (cel, defaults) = (cel_compiler(), authz_defaults());
+        let audit = Audited::new();
+
+        audit
+            .cancelling(&fixture, &cel, &defaults)
+            .cancel_on(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                &listener(name),
+            )
+            .await
+            .expect("the cancel is answered");
+
+        assert_eq!(
+            audit.records().await,
+            vec![recorded(surface, fixture.call_id)],
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_by_key_is_audited_with_the_call_the_key_named() {
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    let call = keyed(&fixture).await;
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let audit = Audited::new();
+
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_by_key(
+            &calling_client(),
+            &op(CREATE),
+            KEY,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(audit.records().await, vec![recorded("grpc", call.call_id)]);
+}
+
+#[tokio::test]
+async fn a_party_repeating_a_cancel_is_not_a_second_record() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let audit = Audited::new();
+    let cancelling = audit.cancelling(&fixture, &cel, &defaults);
+
+    for _ in 0..2 {
+        cancelling
+            .cancel_on(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                &listener("internal"),
+            )
+            .await
+            .expect("the cancel is answered");
+    }
+
+    assert_eq!(
+        audit.records().await,
+        vec![recorded("grpc", fixture.call_id)],
+        "the cancel that made nothing records nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_that_found_no_call_or_was_refused_or_failed_is_not_audited() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let (_, denying) = no_cancels();
+    let audit = Audited::new();
+    let cancelling = audit.cancelling(&fixture, &cel, &defaults);
+    let refusing = audit.cancelling(&fixture, &cel, &denying);
+    let grpc = listener("internal");
+
+    let unknown = cancelling
+        .cancel_on(&calling_client(), CallId::generate(), &reason(), &grpc)
+        .await;
+    let refused = refusing
+        .cancel_on(&calling_client(), fixture.call_id, &reason(), &grpc)
+        .await;
+    fixture.backend.fail(FailingMethod::Cancel, 1);
+    let failed = cancelling
+        .cancel_on(&calling_client(), fixture.call_id, &reason(), &grpc)
+        .await;
+
+    assert_eq!(unknown, Ok(CancelResult::NotFound));
+    assert_eq!(refused, Ok(CancelResult::NotFound));
+    assert!(
+        matches!(
+            failed,
+            Err(CallRefused::Backend(BackendError::NotExecuted { .. }))
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(audit.records().await, vec![]);
+}
+
+#[tokio::test]
+async fn a_cancel_the_node_makes_because_the_caller_left_is_not_a_partys_cancel_and_is_not_audited()
+{
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let audit = Audited::new();
+
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_unruled(fixture.call_id, CALLING_CLIENT, &reason())
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(audit.records().await, vec![]);
+}
+
+#[tokio::test]
+async fn a_cancel_whose_record_the_log_cannot_keep_is_still_answered() {
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let log = Arc::new(AuditLog::log_only(Arc::new(|| None)));
+
+    let answered = cancellations(&fixture, &cel, &defaults)
+        .audited_by(log)
+        .cancel_on(
+            &calling_client(),
+            fixture.call_id,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered");
+
+    assert!(
+        matches!(answered, CancelResult::Stopping { call_id, .. } if call_id == fixture.call_id),
+        "{answered:?}"
+    );
+}
+
+#[tokio::test]
+async fn every_cancel_a_party_makes_is_audited_in_the_trace_of_the_call() {
+    for role in [CallRole::MadeTheCall, CallRole::Attached] {
+        let fixture = CallFixture::running(CallSettings::default()).await;
+        let (cel, defaults) = (cel_compiler(), authz_defaults());
+        let audit = Audited::new();
+        audit.knows(&fixture).await;
+
+        audit
+            .cancelling(&fixture, &cel, &defaults)
+            .cancel_from_stream(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                role,
+                ListenerKind::Grpc,
+            )
+            .await
+            .expect("the cancel is answered");
+
+        assert_eq!(
+            audit.trace_ids().await,
+            vec![CALL_TRACE_ID.to_owned()],
+            "from its stream, {role:?}"
+        );
+    }
+
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let audit = Audited::new();
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_on(
+            &calling_client(),
+            fixture.call_id,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(
+        audit.trace_ids().await,
+        vec![CALL_TRACE_ID.to_owned()],
+        "by call id"
+    );
+
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed(&fixture).await;
+    let audit = Audited::new();
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_by_key(
+            &calling_client(),
+            &op(CREATE),
+            KEY,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(
+        audit.trace_ids().await,
+        vec![CALL_TRACE_ID.to_owned()],
+        "by key"
+    );
+}
+
+#[tokio::test]
+async fn a_party_that_read_the_call_to_cancel_it_reads_it_no_more_for_the_trace_of_the_audit_record()
+ {
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let audit = Audited::new();
+    fixture.backend.take_calls();
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_from_stream(
+            &calling_client(),
+            fixture.call_id,
+            &reason(),
+            CallRole::Attached,
+            ListenerKind::Grpc,
+        )
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
+    assert_eq!(audit.record_reads(&fixture), (1, 0), "attached, by stream");
+
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let audit = Audited::new();
+    fixture.backend.take_calls();
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_on(
+            &calling_client(),
+            fixture.call_id,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
+    assert_eq!(audit.record_reads(&fixture), (1, 0), "by call id");
+
+    let fixture = CallFixture::admitted(CallSettings::default()).await;
+    keyed(&fixture).await;
+    let audit = Audited::new();
+    fixture.backend.take_calls();
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_by_key(
+            &calling_client(),
+            &op(CREATE),
+            KEY,
+            &reason(),
+            &listener("internal"),
+        )
+        .await
+        .expect("the cancel is answered");
+    assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
+    assert_eq!(audit.record_reads(&fixture), (1, 0), "by key");
+}
+
+#[tokio::test]
+async fn the_cancel_of_the_maker_of_a_call_answers_while_the_read_of_its_trace_is_still_held() {
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let audit = Audited::new();
+    audit.knows(&fixture).await;
+    let read = audit.backend.hold_next_call_read();
+
+    let answered = tokio::time::timeout(
+        Duration::from_secs(20),
+        audit
+            .cancelling(&fixture, &cel, &defaults)
+            .cancel_from_stream(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                CallRole::MadeTheCall,
+                ListenerKind::Grpc,
+            ),
+    )
+    .await
+    .expect("the answer does not wait for the read of the trace")
+    .expect("the cancel is answered");
+
+    assert!(
+        matches!(answered, CancelResult::Stopping { call_id, .. } if call_id == fixture.call_id),
+        "{answered:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(20), read.entered())
+        .await
+        .expect("the read of the trace is made");
+    assert_eq!(
+        audit.backend.appended_audit(),
+        Vec::new(),
+        "not recorded yet"
+    );
+    read.release();
+    assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
+}
+
+#[tokio::test]
+async fn a_repeat_of_the_makers_cancel_reads_nothing_and_records_nothing() {
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let audit = Audited::new();
+    audit.knows(&fixture).await;
+    for _cancel in 0..2 {
+        audit
+            .cancelling(&fixture, &cel, &defaults)
+            .cancel_from_stream(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                CallRole::MadeTheCall,
+                ListenerKind::Grpc,
+            )
+            .await
+            .expect("the cancel is answered");
+    }
+
+    assert_eq!(audit.trace_ids().await, vec![CALL_TRACE_ID.to_owned()]);
+    assert_eq!(
+        audit.record_reads(&fixture).1,
+        1,
+        "one read, for the cancel that took effect"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_whose_record_cannot_be_read_is_recorded_with_no_trace() {
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let fixture = CallFixture::running(CallSettings::default()).await;
+    let audit = Audited::new();
+    audit.backend.lose_record(fixture.call_id);
+
+    audit
+        .cancelling(&fixture, &cel, &defaults)
+        .cancel_from_stream(
+            &calling_client(),
+            fixture.call_id,
+            &reason(),
+            CallRole::MadeTheCall,
+            ListenerKind::Grpc,
+        )
+        .await
+        .expect("the cancel is answered");
+
+    assert_eq!(audit.trace_ids().await, vec![String::new()]);
+}
+
+#[tokio::test]
+async fn a_record_that_finds_the_limit_of_late_reads_reached_is_made_at_once_with_no_trace() {
+    let (cel, defaults) = (cel_compiler(), authz_defaults());
+    let audit = Audited::with_room_for(1);
+    let held = CallFixture::running(CallSettings::default()).await;
+    let other = CallFixture::running(CallSettings::default()).await;
+    audit.knows(&held).await;
+    audit.knows(&other).await;
+    let read = audit.backend.hold_next_call_read();
+    for (index, fixture) in [&held, &other].into_iter().enumerate() {
+        audit
+            .cancelling(fixture, &cel, &defaults)
+            .cancel_from_stream(
+                &calling_client(),
+                fixture.call_id,
+                &reason(),
+                CallRole::MadeTheCall,
+                ListenerKind::Grpc,
+            )
+            .await
+            .expect("the cancel is answered");
+        if index == 0 {
+            tokio::time::timeout(Duration::from_secs(20), read.entered())
+                .await
+                .expect("the first read is made");
+        }
+    }
+
+    read.release();
+
+    assert_eq!(
+        audit.trace_ids().await,
+        vec![String::new(), CALL_TRACE_ID.to_owned()],
+        "the second was recorded at once, the first when its read answered"
+    );
 }

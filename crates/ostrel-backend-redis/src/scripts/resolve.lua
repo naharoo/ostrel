@@ -36,7 +36,7 @@ local function retry_unclaimed()
   if call.state ~= 'ADMITTED' and call.state ~= 'WAITING' and call.state ~= 'BACKOFF' then
     return {'stale'}
   end
-  back_off(call, upon.at, source)
+  back_off(call, upon.at, source, now)
   return {'applied', moved()}
 end
 
@@ -164,8 +164,8 @@ if kind == 'queue_expired' then
     return {'stale'}
   end
   if upon.kind == 'retry' then
-    dequeue(call)
-    back_off(call, upon.at, source)
+    dequeue(call, source, now)
+    back_off(call, upon.at, source, now)
     return {'applied', moved()}
   end
   return end_call(false)
@@ -197,6 +197,7 @@ if kind == 'reselect' then
   redis.call('HSET', keys.inv(inv_id), 'call_id', call.id, 'branch', call.branch, 'attempt', digits(number),
     'enqueued_at', digits(now), 'expires_at', queue_expires_at, 'avoid_session', '')
   redis.call('ZADD', keys.queue(call.op, to), now, inv_id)
+  index_queue(call.op, to)
   schedule_expiry('Queue', queue_expires_at, attempt_id(call.id, call.branch, number))
   redis.call('HSET', call.key, branch_field(call.branch, 'inv'), inv_id, branch_field(call.branch, 'group'), to,
     branch_field(call.branch, 'passed'), cjson.encode(passed))
@@ -262,7 +263,7 @@ if kind == 'attempt_timed_out' or kind == 'progress_missed' then
   end
   if upon.kind == 'stop_retry' then
     stop_one(call, attempt, reason, now)
-    back_off(call, upon.at, stop_grace_outcome(reason))
+    back_off(call, upon.at, stop_grace_outcome(reason), now)
     return {'applied', moved()}
   end
   return end_call(true)

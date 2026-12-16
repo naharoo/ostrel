@@ -28,7 +28,7 @@ fn admitted(calls: &mut CallsState, deadline: Ts) -> NewCall {
 fn queued(calls: &mut CallsState, deadline: Ts) -> NewCall {
     let call = admitted(calls, deadline);
     calls
-        .queue(&call.call_id, &dispatch_to("default", deadline))
+        .queue(&call.call_id, &dispatch_to("default", deadline), ts(0))
         .unwrap();
     call
 }
@@ -39,6 +39,7 @@ fn assignment(number: u32, claimed_at: Ts) -> impl FnOnce(SpanId) -> AttemptReco
 
 fn assigned(number: u32, claimed_at: Ts, span_id: SpanId) -> AttemptRecord {
     AttemptRecord {
+        redelivered: false,
         client_id: "client-a".to_owned(),
         attempt: AttemptNumber::try_from(number).unwrap(),
         group: group("default"),
@@ -85,6 +86,7 @@ fn an_admitted_call_is_stored_admitted_with_one_undispatched_unicast_branch() {
             cancel: None,
             collect: None,
             branches: vec![BranchRecord {
+                scheduled_retries: Vec::new(),
                 dispatched: Vec::new(),
                 queued_group: None,
                 passed_over: Vec::new(),
@@ -200,7 +202,7 @@ fn queueing_an_admitted_call_makes_it_and_its_branch_queued_at_the_dispatched_at
         ..dispatch_to("default", ts(300))
     };
 
-    let queued = calls.queue(&call.call_id, &spec).unwrap();
+    let queued = calls.queue(&call.call_id, &spec, ts(0)).unwrap();
 
     assert_eq!(
         queued,
@@ -228,11 +230,11 @@ fn only_an_admitted_call_is_queued() {
     let call = queued(&mut calls, ts(500));
 
     assert_eq!(
-        calls.queue(&call.call_id, &dispatch_to("default", ts(300))),
+        calls.queue(&call.call_id, &dispatch_to("default", ts(300)), ts(0)),
         Ok(None)
     );
     assert_eq!(
-        calls.queue(&CallId::generate(), &dispatch_to("default", ts(300))),
+        calls.queue(&CallId::generate(), &dispatch_to("default", ts(300)), ts(0)),
         Ok(None)
     );
 }
@@ -283,7 +285,7 @@ fn a_dispatch_a_unicast_call_cannot_take_is_rejected_before_anything_changes() {
     ];
 
     for (spec, expected, message) in rejected {
-        let error = calls.queue(&call_id, &spec).unwrap_err();
+        let error = calls.queue(&call_id, &spec, ts(0)).unwrap_err();
 
         assert_eq!(error, expected);
         assert_eq!(error.to_string(), message);
@@ -310,7 +312,7 @@ fn a_dispatch_to_the_unassigned_queue_queues_the_call_there() {
     };
 
     assert_eq!(
-        calls.queue(&call.call_id, &spec),
+        calls.queue(&call.call_id, &spec, ts(0)),
         Ok(Some(vec![QueuedInvocation {
             op: create(),
             group: QueueGroup::Unassigned,
@@ -331,7 +333,7 @@ fn a_queue_expiry_beyond_the_time_range_is_invalid_and_leaves_the_call_admitted(
     let beyond = ts(MAX_BACKEND_TIME_MICROS + 1);
     let spec = dispatch_to("default", beyond);
 
-    let error = calls.queue(&call_id, &spec).unwrap_err();
+    let error = calls.queue(&call_id, &spec, ts(0)).unwrap_err();
 
     assert_eq!(
         error,
@@ -350,7 +352,7 @@ fn a_queue_expiry_beyond_the_time_range_is_invalid_and_leaves_the_call_admitted(
     ));
     let unknown = CallId::generate();
     assert_eq!(
-        calls.queue(&unknown, &spec),
+        calls.queue(&unknown, &spec, ts(0)),
         Err(QueueCallError::QueueExpiryBeyondRange {
             call_id: unknown,
             queue_expires_at: beyond
@@ -374,7 +376,7 @@ fn starting_the_queued_attempt_runs_the_call_and_builds_its_invocation() {
     }
     calls.admit(call.clone(), ts(0)).unwrap();
     calls
-        .queue(&call.call_id, &dispatch_to("default", ts(300)))
+        .queue(&call.call_id, &dispatch_to("default", ts(300)), ts(0))
         .unwrap();
     let running = assigned(1, ts(40), crate::state::test_support::span());
 
@@ -428,7 +430,7 @@ fn a_call_without_a_trace_is_delivered_with_an_empty_trace_context() {
     call.record.trace = None;
     calls.admit(call.clone(), ts(0)).unwrap();
     calls
-        .queue(&call.call_id, &dispatch_to("default", ts(300)))
+        .queue(&call.call_id, &dispatch_to("default", ts(300)), ts(0))
         .unwrap();
 
     let started = calls
@@ -462,6 +464,21 @@ fn only_the_current_attempt_of_a_queued_call_starts() {
     assert_eq!(
         state_of(&calls, &queued_call.call_id),
         Some((CallState::Queued, vec![CallState::Queued]))
+    );
+}
+
+#[test]
+fn a_call_is_in_flight_by_its_op_from_admission_until_it_is_terminal_or_expired() {
+    let mut calls = CallsState::default();
+    let first = admitted(&mut calls, ts(500));
+    admitted(&mut calls, ts(500));
+    let other = new_call(&op("acme.orders.v1.Orders/Ship"), ts(500));
+    calls.admit(other, ts(0)).unwrap();
+    calls.complete_at_deadline(&first.call_id, ts(500));
+
+    assert_eq!(
+        calls.in_flight_by_op(ts(500)),
+        BTreeMap::from([(create(), 1), (op("acme.orders.v1.Orders/Ship"), 1)])
     );
 }
 

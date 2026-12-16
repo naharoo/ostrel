@@ -9,10 +9,12 @@
 mod config_enum;
 
 mod byte_size;
+mod canonical;
 mod cel_expression;
 mod cidr;
 mod duration;
 mod host_port;
+mod inert;
 mod key_prefix;
 mod load;
 mod never_logged;
@@ -27,10 +29,12 @@ mod validation;
 mod yaml;
 
 pub use byte_size::{ByteSize, ByteSizeError};
+pub use canonical::{CanonicalConfig, CanonicalConfigError};
 pub use cel_expression::CelExpression;
 pub use cidr::{Cidr, CidrError};
 pub use duration::{ConfigDuration, DurationError, format_duration, parse_duration};
 pub use host_port::{HostPort, HostPortError};
+pub use inert::inert_sections_set;
 pub use key_prefix::{KeyPrefix, KeyPrefixError};
 pub use load::{LoadError, load_cluster_config};
 pub use never_logged::is_never_logged;
@@ -41,6 +45,7 @@ pub use secret::{
 };
 pub use validation::{
     Condition, ConfigViolations, MAX_TOKEN_BURST, MAX_TOKEN_BURST_SECONDS,
-    MAX_TOKEN_RATE_PER_SECOND, UserTokens, Violation, ViolationKind, token_limit_violations,
+    MAX_TOKEN_RATE_PER_SECOND, OPERATOR_BY_PREFIX, UserTokens, Violation, ViolationKind,
+    token_limit_violations,
 };
 pub use yaml::{Location, ParseError};

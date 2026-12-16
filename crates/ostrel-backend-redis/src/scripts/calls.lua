@@ -1,10 +1,11 @@
 local after, wanted, index, op = ARGV[1], tonumber(ARGV[2]), ARGV[3], ARGV[4]
 local filters_client, client_id = ARGV[5] == '1', ARGV[6]
 local filters_tenant, tenant = ARGV[7] == '1', ARGV[8]
-local state_count = tonumber(ARGV[9])
+local filters_since, since = ARGV[9] == '1', tonumber(ARGV[10])
+local state_count = tonumber(ARGV[11])
 local states = {}
 for i = 1, state_count do
-  states[ARGV[9 + i]] = true
+  states[ARGV[11 + i]] = true
 end
 local now = backend_now()
 local CHUNK = 100
@@ -17,7 +18,7 @@ local function listed(call_id)
     return nil
   end
   if (op ~= '' and f[1] ~= op) or (filters_client and f[5] ~= client_id) or (filters_tenant and f[3] ~= tenant)
-    or (state_count > 0 and not states[f[2]]) then
+    or (filters_since and tonumber(f[6]) < since) or (state_count > 0 and not states[f[2]]) then
     return nil
   end
   return {call_id, f[1], f[2], f[3], f[4], f[5], tonumber(f[6]), tonumber(f[7]), outcome_row(decoded(f[8]))}

@@ -5,7 +5,7 @@ use bytes::Bytes;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::cli::ContractArgs;
+use crate::token::Token;
 
 const PACKAGE: &str = "acme.orders.v1";
 
@@ -323,15 +323,15 @@ async fn a_cluster_that_answers_not_ok_with_a_success_status_is_refused_through_
     let url = format!("http://{}", listener.local_addr().expect("a bound address"));
     tokio::spawn(async move { axum::serve(listener, app).await });
 
+    let client = ControlClient::new(&url, Token::new("token".to_owned())).expect("a client");
     let refused = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         through_control(
-            &url,
+            &client,
             ContractEndpoint::Check,
             PACKAGE,
             &Bytes::new(),
             PushMode::Normal,
-            "token",
         ),
     )
     .await
@@ -428,19 +428,43 @@ async fn the_warnings_of_an_offline_check_are_answered_apart_from_its_summary() 
     );
 }
 
+const NO_CLUSTER: &str = "a contract is checked against a cluster with --server or OSTREL_CONTROL_URL, or against the config alone with --offline";
+
+fn url_from_environment(name: &str) -> Option<std::ffi::OsString> {
+    (name == "OSTREL_CONTROL_URL").then(|| std::ffi::OsString::from("http://from-env:1"))
+}
+
 #[test]
 fn a_cluster_url_is_required_to_reach_a_cluster() {
-    let args = ContractArgs {
-        package: PACKAGE.to_owned(),
-        files: vec![orders_proto()],
-        proto_paths: vec![],
-        offline: false,
-        control: None,
-    };
-
     assert_eq!(
-        control_url(&args).map_err(|refusal| refusal.to_string()),
-        Err("a contract is checked against a cluster with --control, or against the config alone with --offline".to_owned())
+        control_url(None, &|_| None).map_err(|refusal| refusal.to_string()),
+        Err(NO_CLUSTER.to_owned())
+    );
+}
+
+#[test]
+fn an_empty_cluster_url_is_no_cluster_url() {
+    assert_eq!(
+        control_url(Some(""), &|_| Some(std::ffi::OsString::new()))
+            .map_err(|refusal| refusal.to_string()),
+        Err(NO_CLUSTER.to_owned())
+    );
+}
+
+#[test]
+fn the_cluster_url_is_read_from_the_environment_when_no_flag_gives_one() {
+    assert_eq!(
+        control_url(None, &url_from_environment).map_err(|refusal| refusal.to_string()),
+        Ok("http://from-env:1".to_owned())
+    );
+}
+
+#[test]
+fn the_server_flag_wins_over_the_environment() {
+    assert_eq!(
+        control_url(Some("http://flag:2"), &url_from_environment)
+            .map_err(|refusal| refusal.to_string()),
+        Ok("http://flag:2".to_owned())
     );
 }
 

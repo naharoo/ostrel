@@ -1,56 +1,31 @@
 use std::num::NonZeroU32;
 
-use ostrel_backend::BackendError;
 use ostrel_backend::types::{Channel, Event, SweepKind};
 use ostrel_proto::identifiers::Ts;
 
 use super::State;
-use crate::error::{MemoryBackendError, UnsupportedFeature};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum SweepError {
-    #[error("sweeping needs {feature}, which the memory backend does not support yet")]
-    Unsupported { feature: UnsupportedFeature },
-}
-
-impl From<SweepError> for BackendError {
-    fn from(error: SweepError) -> Self {
-        match error {
-            SweepError::Unsupported { feature } => {
-                MemoryBackendError::Unsupported { feature }.into()
-            }
-        }
-    }
-}
 
 impl State {
     /// Deletes up to `batch` records of `kind` that have expired by `now`; how many it deleted. Deleting is only
     /// an optimisation, as every read already treats an expired record as absent.
     ///
-    /// The in-memory Backend does not store DEKs or audit events yet, so those kinds have nothing to delete. Revision retention is a registry setting it is never given, so it refuses to sweep revisions.
-    pub(crate) fn sweep(
-        &mut self,
-        kind: SweepKind,
-        batch: NonZeroU32,
-        now: Ts,
-    ) -> Result<u64, SweepError> {
+    /// The in-memory Backend does not store DEKs yet, so that kind has nothing to delete.
+    pub(crate) fn sweep(&mut self, kind: SweepKind, batch: NonZeroU32, now: Ts) -> u64 {
         match kind {
-            SweepKind::Calls => Ok(self.calls.sweep(now, batch)),
-            SweepKind::Results => Ok(self.calls.sweep_results(now, batch)),
-            SweepKind::Registrations => Ok(self.sweep_registrations(batch, now)),
-            SweepKind::Nodes => Ok(self.nodes.sweep(now, batch)),
-            SweepKind::Revisions => Err(SweepError::Unsupported {
-                feature: UnsupportedFeature::RevisionRetention,
-            }),
-            SweepKind::Dedup => Ok(self.dedup.sweep(now, batch)),
+            SweepKind::Calls => self.calls.sweep(now, batch),
+            SweepKind::Results => self.calls.sweep_results(now, batch),
+            SweepKind::Registrations => self.sweep_registrations(batch, now),
+            SweepKind::Nodes => self.nodes.sweep(now, batch),
+            SweepKind::Revisions => count(self.contracts.sweep(now, batch_size(batch))),
+            SweepKind::Dedup => self.dedup.sweep(now, batch),
             SweepKind::Quotas => {
                 let calls = &self.calls;
-                Ok(self
-                    .quotas
-                    .sweep(now, batch, |call_id| calls.holds_slot(call_id, now)))
+                self.quotas
+                    .sweep(now, batch, |call_id| calls.holds_slot(call_id, now))
             }
-            SweepKind::Streams => Ok(self.sweep_streams(now, batch)),
-            SweepKind::Deks | SweepKind::Audit => Ok(0),
+            SweepKind::Streams => self.sweep_streams(now, batch),
+            SweepKind::Audit => self.audit.sweep(now, batch),
+            SweepKind::Deks => 0,
         }
     }
 

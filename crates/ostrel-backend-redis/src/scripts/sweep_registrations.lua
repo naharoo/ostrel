@@ -9,7 +9,7 @@ for _, reg_id in ipairs(due) do
   if membership then
     local group, ops = unpack(cjson.decode(membership))
     for _, op in ipairs(ops) do
-      redis.call('ZREM', keys.members(op), registration_member(group, reg_id))
+      remove_member(op, group, reg_id)
       publish(channel, {event = 'MembershipChanged', op = op})
     end
   end

@@ -1,7 +1,6 @@
 use std::num::NonZeroU32;
 
 use bytes::Bytes;
-use ostrel_backend::BackendError;
 use ostrel_backend::types::{
     AttemptResult, CallSelector, CallState, CancelRequest, Channel, DedupSpec, Event, NewCall,
     Next, NodeInfo, SweepKind,
@@ -9,8 +8,6 @@ use ostrel_backend::types::{
 use ostrel_proto::identifiers::{NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
 
-use super::*;
-use crate::error::{MemoryBackendError, UnsupportedFeature};
 use crate::state::State;
 use crate::state::test_support::{
     BEFORE_EXPIRY, RESULT_RETENTION_MS, attempt, create, drain, idempotent_call, new_call, op,
@@ -50,8 +47,8 @@ fn sweeping_results_then_calls_removes_the_expired_calls() {
     let kept = cancelled(&mut state, 20);
     let now = expiry_after(10);
 
-    assert_eq!(state.sweep(SweepKind::Results, batch(10), now), Ok(1));
-    assert_eq!(state.sweep(SweepKind::Calls, batch(10), now), Ok(1));
+    assert_eq!(state.sweep(SweepKind::Results, batch(10), now), 1);
+    assert_eq!(state.sweep(SweepKind::Calls, batch(10), now), 1);
     assert_eq!(state.calls.record(&expired, BEFORE_EXPIRY), None);
     assert_eq!(
         state.calls.record(&kept, now).map(|record| record.state),
@@ -79,7 +76,7 @@ fn sweeping_registrations_publishes_a_membership_change_for_every_op_of_each_one
 
     let swept = state.sweep(SweepKind::Registrations, batch(10), ts(1_000));
 
-    assert_eq!(swept, Ok(1));
+    assert_eq!(swept, 1);
     assert_eq!(
         drain(&mut events),
         vec![
@@ -97,12 +94,14 @@ fn sweeping_nodes_removes_the_dead_ones() {
             node_id: NodeId::generate(),
             version: "1.0.0".to_owned(),
             started_at: ts(0),
+            counts: None,
+            lease_ends_at: None,
         },
         ts(10),
     );
 
-    assert_eq!(state.sweep(SweepKind::Nodes, batch(10), ts(10)), Ok(1));
-    assert_eq!(state.sweep(SweepKind::Nodes, batch(10), ts(10)), Ok(0));
+    assert_eq!(state.sweep(SweepKind::Nodes, batch(10), ts(10)), 1);
+    assert_eq!(state.sweep(SweepKind::Nodes, batch(10), ts(10)), 0);
 }
 
 #[test]
@@ -110,37 +109,8 @@ fn kinds_the_memory_backend_keeps_no_records_of_sweep_nothing() {
     let mut state = State::default();
 
     for kind in [SweepKind::Streams, SweepKind::Deks, SweepKind::Audit] {
-        assert_eq!(state.sweep(kind, batch(10), ts(0)), Ok(0), "{kind:?}");
+        assert_eq!(state.sweep(kind, batch(10), ts(0)), 0, "{kind:?}");
     }
-}
-
-#[test]
-fn revisions_are_not_swept_as_the_memory_backend_knows_no_revision_retention() {
-    let mut state = State::default();
-
-    let error = state
-        .sweep(SweepKind::Revisions, batch(10), ts(0))
-        .unwrap_err();
-
-    assert_eq!(
-        error,
-        SweepError::Unsupported {
-            feature: UnsupportedFeature::RevisionRetention
-        }
-    );
-    assert_eq!(
-        error.to_string(),
-        "sweeping needs revision retention, which the memory backend does not support yet"
-    );
-    let BackendError::Internal { source } = BackendError::from(error) else {
-        panic!("expected an internal error");
-    };
-    assert_eq!(
-        source.downcast_ref::<MemoryBackendError>().copied(),
-        Some(MemoryBackendError::Unsupported {
-            feature: UnsupportedFeature::RevisionRetention
-        })
-    );
 }
 
 #[test]
@@ -168,16 +138,13 @@ fn sweeping_dedup_deletes_expired_completed_records_and_answers_and_nothing_else
         .unwrap();
     let window_ends = 1_000_000;
 
-    assert_eq!(state.sweep(SweepKind::Dedup, batch(10), ts(899)), Ok(0));
+    assert_eq!(state.sweep(SweepKind::Dedup, batch(10), ts(899)), 0);
     assert_eq!(
         state.sweep(SweepKind::Dedup, batch(10), ts(window_ends)),
-        Ok(2),
+        2,
         "the completed record and the answer of the attach"
     );
-    assert_eq!(
-        state.sweep(SweepKind::Dedup, batch(10), ts(window_ends)),
-        Ok(0)
-    );
+    assert_eq!(state.sweep(SweepKind::Dedup, batch(10), ts(window_ends)), 0);
 }
 
 #[test]
@@ -196,13 +163,7 @@ fn a_quotas_sweep_deletes_the_rate_states_and_slots_that_cannot_throttle_any_mor
     state.admit(call.clone(), ts(0)).unwrap();
     state.calls.complete_at_deadline(&call.call_id, ts(500));
 
-    assert_eq!(state.sweep(SweepKind::Quotas, batch(10), ts(500)), Ok(1));
-    assert_eq!(
-        state.sweep(SweepKind::Quotas, batch(10), ts(1_000_000)),
-        Ok(1)
-    );
-    assert_eq!(
-        state.sweep(SweepKind::Quotas, batch(10), ts(1_000_000)),
-        Ok(0)
-    );
+    assert_eq!(state.sweep(SweepKind::Quotas, batch(10), ts(500)), 1);
+    assert_eq!(state.sweep(SweepKind::Quotas, batch(10), ts(1_000_000)), 1);
+    assert_eq!(state.sweep(SweepKind::Quotas, batch(10), ts(1_000_000)), 0);
 }

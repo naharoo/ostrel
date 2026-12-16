@@ -31,11 +31,11 @@ fn create() -> ostrel_proto::identifiers::OpId {
     op("acme.orders.v1.Orders/Create")
 }
 
-fn first_expiry() -> Ts {
+pub(super) fn first_expiry() -> Ts {
     later(conformance_start(), DISPATCH_GRACE)
 }
 
-fn reselect(attempt: AttemptRef, to: &str, queue_expires_at: Ts) -> Resolve {
+pub(super) fn reselect(attempt: AttemptRef, to: &str, queue_expires_at: Ts) -> Resolve {
     Resolve {
         reason: ResolveReason::QueueReselected {
             group: group(to),
@@ -47,7 +47,7 @@ fn reselect(attempt: AttemptRef, to: &str, queue_expires_at: Ts) -> Resolve {
 }
 
 /// A call admitted now and queued for `queued_in` until `first_expiry`, with a registration of each of `groups`.
-async fn queued_for<B: Backend>(
+pub(super) async fn queued_for<B: Backend>(
     backend: &FaultyBackend<B>,
     queued_in: &str,
     groups: &[&str],
@@ -103,7 +103,7 @@ fn where_it_waits(
     Ok((queued_in(record)?, passed_over(record)?))
 }
 
-fn first_attempt(call_id: CallId) -> AttemptRef {
+pub(super) fn first_attempt(call_id: CallId) -> AttemptRef {
     unicast_attempt(call_id, 1)
 }
 

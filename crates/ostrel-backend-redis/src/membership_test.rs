@@ -38,6 +38,7 @@ fn registration(reg_id: &str, ops: &[&str]) -> Registration {
             ("rack".to_owned(), "7".to_owned()),
         ]),
         lease_ttl: Duration::from_secs(30),
+        sdk: None,
     }
 }
 
@@ -55,6 +56,7 @@ fn listed_row(reg_id: &str, labels: &[&str]) -> Value {
         Value::Array(labels.iter().map(|label| text(label)).collect()),
         Value::Int(30_000_000),
         Value::Int(1_000),
+        text(""),
     ])
 }
 
@@ -105,6 +107,7 @@ fn register_sends_the_registration_its_owning_client_its_ops_and_its_labels() {
             .text("7")
             .text("zone")
             .text("a")
+            .text("")
     );
 }
 
@@ -167,6 +170,7 @@ fn taking_a_live_registration_of_another_client_is_a_conflict() {
 fn a_registration_with_a_lease_the_backend_cannot_represent_is_invalid() {
     let r = Registration {
         lease_ttl: Duration::ZERO,
+        sdk: None,
         ..registration(REG_A, &[CREATE])
     };
 
@@ -386,6 +390,7 @@ fn a_listing_asks_for_one_item_more_than_the_page_with_its_filters() {
     let filter = RegFilter {
         op: Some(op(CREATE)),
         group: Some("blue".parse().unwrap()),
+        node: None,
     };
 
     let listing = Listing::new(filter, page(Some(REG_A), 2)).unwrap();
@@ -397,6 +402,7 @@ fn a_listing_asks_for_one_item_more_than_the_page_with_its_filters() {
             .text("3")
             .text(CREATE)
             .text("blue")
+            .text("")
     );
 }
 
@@ -411,6 +417,74 @@ fn an_unfiltered_first_page_sends_empty_text_for_what_it_leaves_open() {
             .text("4294967296")
             .text("")
             .text("")
+            .text("")
+    );
+}
+
+#[test]
+fn a_listing_of_one_node_sends_that_node() {
+    let filter = RegFilter {
+        node: Some(NODE.parse().unwrap()),
+        ..RegFilter::default()
+    };
+
+    let listing = Listing::new(filter, page(None, 2)).unwrap();
+
+    assert_eq!(
+        listing.args(),
+        ScriptArgs::new()
+            .text("")
+            .text("3")
+            .text("")
+            .text("")
+            .text(NODE)
+    );
+}
+
+#[test]
+fn a_registration_declaring_an_sdk_sends_it_after_its_labels() {
+    let r = Registration {
+        sdk: Some("ostrel-rust/1.4.2".to_owned()),
+        ..registration(REG_A, &[CREATE])
+    };
+
+    let args = Registering::new(&r).unwrap().args("ostrel:membership");
+
+    assert_eq!(
+        args,
+        ScriptArgs::new()
+            .text(REG_A)
+            .text("client-a")
+            .text("s1")
+            .text(NODE)
+            .text("blue")
+            .text("4")
+            .text("30000000")
+            .text("ostrel:membership")
+            .text("1")
+            .text(CREATE)
+            .text("2")
+            .text("rack")
+            .text("7")
+            .text("zone")
+            .text("a")
+            .text("ostrel-rust/1.4.2")
+    );
+}
+
+#[test]
+fn a_listed_registration_declaring_an_sdk_carries_it() {
+    let listing = Listing::new(RegFilter::default(), page(None, 1)).unwrap();
+    let Value::Array(mut row) = listed_row(REG_A, &[]) else {
+        unreachable!()
+    };
+    row[11] = text("ostrel-rust/1.4.2");
+
+    let listed = listing.page(Value::Array(vec![Value::Array(row)])).unwrap();
+
+    assert_eq!(
+        listed.items[0].registration.sdk,
+        Some("ostrel-rust/1.4.2".to_owned())
     );
 }
 

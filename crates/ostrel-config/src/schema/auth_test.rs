@@ -231,9 +231,34 @@ fn control_cli_login_is_read() {
         cli,
         ControlCliLogin {
             issuer: "corp".to_owned(),
-            client_id: "ostrel-cli".to_owned()
+            client_id: "ostrel-cli".to_owned(),
+            scopes: vec!["openid".to_owned()],
         }
     );
+}
+
+#[test]
+fn control_cli_login_reads_its_scopes() {
+    let cli: ControlCliLogin =
+        parse_section("issuer: corp\nclient_id: ostrel-cli\nscopes: [openid, offline_access]\n");
+
+    assert_eq!(cli.scopes, ["openid", "offline_access"]);
+}
+
+#[test]
+fn control_cli_login_survives_a_round_trip_through_its_canonical_form() {
+    for text in [
+        "issuer: corp\nclient_id: ostrel-cli\n",
+        "issuer: corp\nclient_id: ostrel-cli\nscopes: [openid, offline_access]\n",
+    ] {
+        let cli: ControlCliLogin = parse_section(text);
+
+        let written = serde_json::to_value(&cli).unwrap();
+        let again: ControlCliLogin = serde_json::from_value(written.clone()).unwrap();
+
+        assert_eq!(again, cli, "{written}");
+        assert!(written.get("scopes").is_some(), "{written}");
+    }
 }
 
 #[test]

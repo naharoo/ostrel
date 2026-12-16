@@ -11,6 +11,17 @@ use ostrel_auth::cel::Attributes as UserAttributes;
 use super::*;
 use crate::test_support::caller;
 
+fn span(number: u64) -> SpanId {
+    SpanId::from_nonzero(std::num::NonZeroU64::new(number).expect("a span number"))
+}
+
+fn logged_trace(call_span: u64) -> LogTrace {
+    LogTrace {
+        trace_id: TraceId::from_traceparent(TRACEPARENT).expect("a trace id"),
+        call_span: span(call_span),
+    }
+}
+
 const TRACEPARENT: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
 
 /// What a layer saw of one span: the name and fields it was declared with, and the values recorded on it.
@@ -119,6 +130,7 @@ fn a_call_span_declares_exactly_the_fields_a_log_line_may_carry() {
             "group",
             "op",
             "outcome",
+            "span_id",
             "tenant",
             "trace_id",
             "user_attributes",
@@ -150,7 +162,7 @@ fn a_full_context_records_every_field_it_knows() {
         CallLogContext::of(id)
             .op(&op())
             .caller(&caller("orders-app", "acme"))
-            .trace(&trace(TRACEPARENT))
+            .in_call_trace(&logged_trace(0xa1))
             .group(&group())
             .attempt(attempt)
             .span()
@@ -164,6 +176,7 @@ fn a_full_context_records_every_field_it_knows() {
             ("client_id".to_owned(), "orders-app".to_owned()),
             ("group".to_owned(), "payments".to_owned()),
             ("op".to_owned(), "acme.orders.v1.Orders/Create".to_owned()),
+            ("span_id".to_owned(), "00000000000000a1".to_owned()),
             ("tenant".to_owned(), "acme".to_owned()),
             (
                 "trace_id".to_owned(),
@@ -174,14 +187,14 @@ fn a_full_context_records_every_field_it_knows() {
 }
 
 #[test]
-fn a_call_of_no_tenant_records_the_empty_tenant_rather_than_none() {
+fn a_call_of_no_tenant_records_no_tenant_field() {
     let seen = seen_span(|| {
         CallLogContext::of(call_id())
             .caller(&caller("orders-app", ""))
             .span()
     });
 
-    assert_eq!(seen.values.get("tenant").map(String::as_str), Some(""));
+    assert_eq!(seen.values.get("tenant"), None);
 }
 
 #[test]
@@ -189,7 +202,7 @@ fn a_traceparent_that_is_not_valid_leaves_the_trace_id_out() {
     for traceparent in ["", "00-abc-def-01", "garbage"] {
         let seen = seen_span(|| {
             CallLogContext::of(call_id())
-                .trace(&trace(traceparent))
+                .attempt_trace(&trace(traceparent))
                 .span()
         });
 
@@ -228,7 +241,7 @@ fn no_value_is_ever_recorded_under_a_name_outside_the_standard_fields() {
         let span = CallLogContext::of(call_id())
             .op(&op())
             .caller(&caller("orders-app", "acme"))
-            .trace(&trace(TRACEPARENT))
+            .in_call_trace(&logged_trace(0xa1))
             .group(&group())
             .attempt(AttemptNumber::FIRST)
             .span();
@@ -338,4 +351,181 @@ fn an_attribute_keeps_its_type_in_the_span() {
         seen.values.get("user_attributes").map(String::as_str),
         Some(r#"{"admin":true,"groups":["a","b"],"level":7}"#)
     );
+}
+
+#[test]
+fn a_list_shows_its_first_entries_each_cut_and_a_mark_where_it_left_entries_out() {
+    let short: Vec<String> = (0..MAX_LOGGED_LIST_ENTRIES)
+        .map(|n| n.to_string())
+        .collect();
+    let long: Vec<String> = (0..=MAX_LOGGED_LIST_ENTRIES)
+        .map(|n| n.to_string())
+        .collect();
+    let marked = |entries: &[String]| {
+        cut_list(
+            entries.iter(),
+            |entry| entry.to_uppercase(),
+            || CUT_MARK.to_owned(),
+        )
+    };
+
+    assert_eq!(
+        marked(&short),
+        short,
+        "exactly at the limit nothing is left out"
+    );
+    let mut shown = short;
+    shown.push(CUT_MARK.to_owned());
+    assert_eq!(marked(&long), shown, "one over the limit");
+    assert_eq!(marked(&[]), Vec::<String>::new());
+    assert_eq!(
+        cut_list(
+            ["a".repeat(ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS + 1)].iter(),
+            |entry| cut_text(entry),
+            || CUT_MARK.to_owned()
+        ),
+        vec![format!(
+            "{}{CUT_MARK}",
+            "a".repeat(ostrel_auth::untrusted::MAX_SHOWN_CHARACTERS)
+        )]
+    );
+}
+
+#[test]
+fn a_line_of_the_call_itself_carries_the_call_span() {
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .in_call_trace(&logged_trace(0xa1))
+            .span()
+    });
+
+    assert_eq!(
+        seen.values.get("trace_id").map(String::as_str),
+        Some("0af7651916cd43dd8448eb211c80319c")
+    );
+    assert_eq!(
+        seen.values.get("span_id").map(String::as_str),
+        Some("00000000000000a1")
+    );
+}
+
+#[test]
+fn a_line_of_an_attempt_carries_the_attempt_span_and_not_the_call_span() {
+    let attempt = AttemptNumber::try_from(1).expect("an attempt number");
+
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .in_call_trace(&logged_trace(0xa1))
+            .attempt(attempt)
+            .attempt_span(span(0xb2))
+            .span()
+    });
+
+    assert_eq!(
+        seen.values.get("span_id").map(String::as_str),
+        Some("00000000000000b2")
+    );
+}
+
+#[test]
+fn an_attempt_span_without_a_trace_leaves_the_span_id_out() {
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .attempt_span(span(0xb2))
+            .span()
+    });
+
+    assert_eq!(seen.values.get("span_id"), None);
+    assert_eq!(seen.values.get("trace_id"), None);
+}
+
+#[test]
+fn the_trace_of_an_invocation_gives_the_trace_and_the_attempt_span() {
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .attempt_trace(&trace(
+                "00-0af7651916cd43dd8448eb211c80319c-00000000000000c3-01",
+            ))
+            .span()
+    });
+
+    assert_eq!(
+        seen.values.get("trace_id").map(String::as_str),
+        Some("0af7651916cd43dd8448eb211c80319c")
+    );
+    assert_eq!(
+        seen.values.get("span_id").map(String::as_str),
+        Some("00000000000000c3")
+    );
+}
+
+#[test]
+fn the_trace_of_an_invocation_that_is_not_valid_gives_neither() {
+    let seen = seen_span(|| {
+        CallLogContext::of(call_id())
+            .attempt_trace(&trace("garbage"))
+            .span()
+    });
+
+    assert_eq!(seen.values.get("trace_id"), None);
+    assert_eq!(seen.values.get("span_id"), None);
+}
+
+#[test]
+fn the_context_of_an_admitted_call_has_its_op_and_its_trace() {
+    let mut admitted = admitted_call();
+    admitted.log_trace = Some(logged_trace(0xa1));
+
+    let seen = seen_span(|| CallLogContext::of_admitted(&admitted).span());
+
+    assert_eq!(
+        seen.values,
+        BTreeMap::from([
+            ("call_id".to_owned(), admitted.call_id.to_string()),
+            ("op".to_owned(), admitted.op.to_string()),
+            ("span_id".to_owned(), "00000000000000a1".to_owned()),
+            (
+                "trace_id".to_owned(),
+                "0af7651916cd43dd8448eb211c80319c".to_owned()
+            ),
+        ])
+    );
+}
+
+#[test]
+fn the_context_of_an_admitted_call_without_a_trace_has_neither_id() {
+    let mut admitted = admitted_call();
+    admitted.log_trace = None;
+
+    let seen = seen_span(|| CallLogContext::of_admitted(&admitted).span());
+
+    assert_eq!(seen.values.get("trace_id"), None);
+    assert_eq!(seen.values.get("span_id"), None);
+}
+
+fn admitted_call() -> AdmittedCall {
+    AdmittedCall {
+        plan: crate::dispatch::DispatchPlan::Unicast,
+        call_id: call_id(),
+        op: op(),
+        revision: 1,
+        admitted_at: ts(1),
+        deadline: ts(2),
+        effective_timeout: std::time::Duration::from_secs(30),
+        effective_wait_for_responder: std::time::Duration::ZERO,
+        effective_max_attempts: 1,
+        effective_attempt_timeout: None,
+        attached: false,
+        deprecated: false,
+        selection: crate::dispatch::GroupSelection::Any,
+        group_limits: ostrel_backend::types::GroupLimits::default(),
+        exchange_pattern: ostrel_proto::ostrel::gateway::v1::ExchangePattern::RequestResponse,
+        up_window: None,
+        up_judge: None,
+        log_trace: None,
+    }
+}
+
+fn ts(micros: i64) -> ostrel_proto::identifiers::Ts {
+    ostrel_proto::identifiers::Ts::try_from(micros).expect("a timestamp")
 }

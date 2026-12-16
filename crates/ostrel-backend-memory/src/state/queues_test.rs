@@ -37,6 +37,43 @@ fn enqueued(queues: &mut QueuesState, of: &[(&OpId, &str)]) -> Vec<QueuedInvocat
 }
 
 #[test]
+fn the_depth_of_a_queue_is_the_invocations_it_holds_and_an_emptied_queue_has_none() {
+    let mut queues = QueuesState::default();
+    let (create, ship) = (create(), ship());
+    let added = enqueued(
+        &mut queues,
+        &[(&create, "default"), (&create, "default"), (&ship, "other")],
+    );
+    queues.enqueue(
+        QueuedInvocation {
+            group: QueueGroup::Unassigned,
+            ..invocation(&create, "default")
+        },
+        ts(100),
+        None,
+        None,
+        ts(0),
+    );
+
+    assert_eq!(
+        queues.depths(),
+        BTreeMap::from([
+            ((create.clone(), QueueGroup::Group(group("default"))), 2),
+            ((create.clone(), QueueGroup::Unassigned), 1),
+            ((ship.clone(), QueueGroup::Group(group("other"))), 1),
+        ])
+    );
+
+    queues.remove(&added[2]);
+    assert_eq!(
+        queues
+            .depths()
+            .get(&(ship, QueueGroup::Group(group("other")))),
+        None
+    );
+}
+
+#[test]
 fn an_empty_queue_yields_nothing() {
     let mut queues = QueuesState::default();
 

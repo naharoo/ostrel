@@ -3,6 +3,8 @@
 pub mod billing_contract;
 pub mod broadcast_contract;
 pub mod call_log;
+#[cfg(feature = "collector")]
+pub mod collector;
 pub mod drive;
 pub mod example_contract;
 pub mod forms_contract;

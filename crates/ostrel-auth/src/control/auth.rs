@@ -61,6 +61,11 @@ impl ControlAuth {
         Self { who: Who::Anyone }
     }
 
+    /// Whether a request needs no bearer token: an open control auth admits every request as an admin.
+    pub fn asks_no_token(&self) -> bool {
+        matches!(self.who, Who::Anyone)
+    }
+
     /// The key-set caches of the control issuers, named by the issuer, for a warm-up.
     pub fn warmup_targets(&self) -> Vec<(String, Arc<JwksCache>)> {
         match &self.who {

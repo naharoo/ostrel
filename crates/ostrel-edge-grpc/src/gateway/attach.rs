@@ -5,7 +5,7 @@ use std::time::Duration;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
 use ostrel_core::attachments::Attached;
-use ostrel_core::call_log::CallLogContext;
+use ostrel_core::call_log::{CallLogContext, LogTrace};
 use ostrel_core::cancellation::CallRole;
 use ostrel_proto::identifiers::{CallId, OpId};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -137,7 +137,7 @@ async fn wait(
     )
     .await
     {
-        Ok(Attached::Finished(finished)) => {
+        Ok((Attached::Finished(finished), _trace)) => {
             let mut given = Given::of(branches);
             let owed = given.owed_by(&finished);
             if let Open::No = ostrel_core::call_conversation::send_branches(
@@ -151,7 +151,7 @@ async fn wait(
             }
             sink.end_with(finished_frame(finished)).await;
         }
-        Ok(Attached::Waiting(attachment)) => {
+        Ok((Attached::Waiting(attachment), trace)) => {
             if sink
                 .send(attached(&attachment, service.keepalive_interval))
                 .await
@@ -172,10 +172,19 @@ async fn wait(
                 (branches, progress),
                 sink,
             )
-            .instrument(CallLogContext::of(call_id).caller(&party).span())
+            .instrument(of_the_call(call_id, &party, trace.as_ref()).span())
             .await;
         }
         Err(refused) => sink.end_with(final_outcome(refused.outcome(), &[])).await,
+    }
+}
+
+/// The context of the lines written for a party waiting on a call, in the call's trace where its record kept one.
+fn of_the_call(call_id: CallId, party: &Caller, trace: Option<&LogTrace>) -> CallLogContext {
+    let context = CallLogContext::of(call_id).caller(party);
+    match trace {
+        Some(trace) => context.in_call_trace(trace),
+        None => context,
     }
 }
 

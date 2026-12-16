@@ -80,6 +80,9 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
             SweepKind::Nodes,
             SweepKind::Dedup,
             SweepKind::Quotas,
+            SweepKind::Streams,
+            SweepKind::Audit,
+            SweepKind::Revisions,
         ]
     );
     assert_eq!(
@@ -87,14 +90,8 @@ fn the_core_loop_sweeps_every_record_family_its_calls_leave_behind() {
             .into_iter()
             .filter(|kind| !SWEPT.contains(kind))
             .collect::<Vec<_>>(),
-        vec![
-            SweepKind::Streams,
-            SweepKind::Revisions,
-            SweepKind::Deks,
-            SweepKind::Audit,
-        ],
-        "stream channels, DEKs and audit events arrive with the milestones that create them, \
-         and no sweep is given the retention revisions would be measured against"
+        vec![SweepKind::Deks],
+        "DEKs arrive with the milestone that creates them"
     );
 }
 
@@ -365,6 +362,9 @@ async fn a_pass_sweeps_the_dedup_records_and_answers_after_the_calls_and_their_l
             (SweepKind::Nodes, batch),
             (SweepKind::Dedup, batch),
             (SweepKind::Quotas, batch),
+            (SweepKind::Streams, batch),
+            (SweepKind::Audit, batch),
+            (SweepKind::Revisions, batch),
         ]
     );
 }
@@ -400,4 +400,102 @@ async fn a_quotas_sweep_that_fails_does_not_keep_the_other_families_from_being_s
         pass.failed,
         SWEPT.to_vec().into_iter().take(5).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn sweepers_can_be_shared_between_the_tasks_of_a_runtime() {
+    fn shared<T: Send + Sync>() {}
+
+    shared::<Sweepers<'static>>();
+}
+
+/// The families the Backend was asked to sweep, in order.
+fn swept_kinds(backend: &FakeBackend) -> Vec<SweepKind> {
+    backend
+        .take_calls()
+        .iter()
+        .filter_map(|call| {
+            if let FakeCall::Sweep { kind, .. } = call {
+                Some(*kind)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_sweeper_of_one_family_sweeps_that_family_and_no_other() {
+    let fixture = swept().await;
+    let clock = local_clock();
+    let sweepers = sweepers(&fixture.backend, &clock, shortest());
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&clock, "the sweeper of one family").await;
+        clock.advance(Duration::from_secs(24)).unwrap();
+        until_waiting_on(&clock, "the sweeper of one family after its pass").await;
+        stop.notify_one();
+    };
+
+    let ((), ()) = tokio::join!(
+        sweepers.run_kind_until(SweepKind::Quotas, stop.notified()),
+        scenario
+    );
+
+    assert_eq!(swept_kinds(&fixture.backend), vec![SweepKind::Quotas]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sweep_of_one_family_the_backend_does_not_execute_answers_that_error() {
+    let fixture = swept().await;
+    fixture.backend.fail(FailingMethod::Sweep, 1);
+    let clock = local_clock();
+
+    let pass = sweepers(&fixture.backend, &clock, shortest())
+        .sweep(SweepKind::Calls)
+        .await;
+
+    assert_eq!(
+        pass.map_err(|error| error.to_string()),
+        Err("backend operation not executed".to_owned())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_sweeper_of_one_family_whose_pass_fails_waits_for_its_next_pass_and_sweeps_again() {
+    let fixture = swept().await;
+    fixture.backend.fail(FailingMethod::Sweep, 1);
+    let clock = local_clock();
+    let sweepers = sweepers(&fixture.backend, &clock, shortest());
+    let stop = tokio::sync::Notify::new();
+    let scenario = async {
+        until_waiting_on(&clock, "the sweeper of one family").await;
+        clock.advance(Duration::from_secs(24)).unwrap();
+        until_waiting_on(&clock, "the sweeper of one family after its failed pass").await;
+        let after_the_failed_pass = swept_kinds(&fixture.backend);
+        clock.advance(Duration::from_secs(24)).unwrap();
+        until_waiting_on(&clock, "the sweeper of one family after its next pass").await;
+        stop.notify_one();
+        after_the_failed_pass
+    };
+
+    let ((), after_the_failed_pass) = tokio::join!(
+        sweepers.run_kind_until(SweepKind::Calls, stop.notified()),
+        scenario
+    );
+
+    assert_eq!(after_the_failed_pass, vec![SweepKind::Calls]);
+    assert_eq!(swept_kinds(&fixture.backend), vec![SweepKind::Calls]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_of_one_family_answers_how_many_records_it_deleted() {
+    let fixture = swept().await;
+    let clock = local_clock();
+
+    let pass = sweepers(&fixture.backend, &clock, shortest())
+        .sweep(SweepKind::Calls)
+        .await;
+
+    assert_eq!(pass.expect("the sweep answers"), 1);
 }

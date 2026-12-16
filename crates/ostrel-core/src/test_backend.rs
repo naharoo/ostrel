@@ -34,14 +34,15 @@ use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptRecord, AttemptResult, AttemptState,
     AuditEvent, AuditFilter, BranchRecord, CallFilter, CallMove, CallRecord, CallSelector,
     CallState, CallSummary, CancelMark, CancelReason, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, CollectRule, Completion,
-    ContractChange, ContractChanges, Cursor, DecidedOutcome, DedupRecord, DedupRecordState,
-    DedupTerms, DispatchSpec, DispatchedAttempt, Event, EventStream, Expired, ExpiryId, ExpiryKind,
-    ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved, NewCall, Next, NodeInfo,
-    Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal, Registration, RegistrationInfo,
-    ReportId, Resolve, ResolveReason, ResolveTarget, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, Seq, SessionId, SpanId, StoppingMark, StoredResult, StreamItem, StreamRef,
-    StreamState, SweepKind, Target, Transition, WrappedDek, dedup_hash, expires_at,
+    Channel, ClaimContinuation, ClaimId, ClaimRequest, Claimed, ClusterCounts, CollectRule,
+    Completion, ContractChange, ContractChanges, Cursor, DecidedOutcome, DedupRecord,
+    DedupRecordState, DedupTerms, DispatchSpec, DispatchedAttempt, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, ExpirySubject, GroupInfo, Invocation, LeaseState, LedTo, Made, Moved,
+    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RecordEffect, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, ReportId, Resolve, ResolveReason, ResolveTarget, Revision,
+    RevisionMeta, RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, SpanId,
+    StoppingMark, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Target, Transition,
+    WrappedDek, dedup_hash, expires_at,
 };
 use ostrel_backend::{Backend, BackendError, CLAIM_PASS_BOUND, Clock, ManualClock, Result};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -97,6 +98,14 @@ pub(crate) enum FakeCall {
         node_id: NodeId,
     },
     Nodes,
+    AcquireSampler {
+        node: NodeId,
+        ttl: Duration,
+    },
+    ReleaseSampler {
+        node: NodeId,
+    },
+    ClusterCounts,
     Admit(NewCall),
     Members {
         op: OpId,
@@ -200,7 +209,12 @@ pub(crate) enum FakeCall {
 pub(crate) enum FailingMethod {
     Subscribe,
     NodeHeartbeat,
+    AcquireSampler,
+    ReleaseSampler,
+    ClusterCounts,
     Members,
+    /// The listing of the live registrations fails as never sent.
+    Registrations,
     Register,
     /// The registration stays: the call fails as never sent.
     Deregister,
@@ -217,6 +231,7 @@ pub(crate) enum FailingMethod {
     Cancel,
     Call,
     Revision,
+    Revisions,
     BranchResults,
     Calls,
     ClaimExpired,
@@ -471,8 +486,15 @@ impl StoredAttempt {
 impl StoredCall {
     /// Keeps the span id the dispatch or redelivery of `attempt` carried.
     fn keep_span_id(&mut self, branch: &Branch, attempt: AttemptNumber, span_id: SpanId) {
-        self.dispatched
-            .push((branch.clone(), DispatchedAttempt { attempt, span_id }));
+        self.dispatched.push((
+            branch.clone(),
+            DispatchedAttempt {
+                attempt,
+                span_id,
+                queued_at: Ts::UNIX_EPOCH,
+                unclaimed_end: None,
+            },
+        ));
     }
 
     fn progress_id_of(&self, branch: &Branch) -> Option<(AttemptNumber, ReportId)> {
@@ -504,7 +526,7 @@ impl StoredCall {
         self.dispatched
             .iter()
             .filter(|(kept, _)| kept == branch)
-            .map(|(_, dispatched)| *dispatched)
+            .map(|(_, dispatched)| dispatched.clone())
             .collect()
     }
 
@@ -644,11 +666,17 @@ struct FakeExpiryClaim {
 #[derive(Default)]
 struct FakeState {
     calls: Vec<FakeCall>,
+    /// The audit events appended, oldest first.
+    audit: Vec<AuditEvent>,
     seq: Seq,
     /// Every stored revision of each contract, oldest first, with the change sequence of its contract.
     contracts: BTreeMap<ContractPackage, (Seq, Vec<Revision>)>,
     /// The nodes that heartbeated, with their leases.
     nodes: BTreeMap<NodeId, StoredNode>,
+    /// The holder of the sampler lease and when its lease ends.
+    sampler: Option<(NodeId, Ts)>,
+    /// What `cluster_counts` answers.
+    cluster_counts: ClusterCounts,
     admitted: BTreeMap<CallId, StoredCall>,
     /// The record each claimed key holds, by op, scope hash and key hash, which outlives the call it names as a
     /// real record may outlive a call a sweep deleted.
@@ -668,6 +696,10 @@ struct FakeState {
     wait_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `subscribe` calls wait on, before they subscribe, one gate per call.
     subscribe_holds: VecDeque<Arc<AdmitGate>>,
+    /// The gates the next `acquire_sampler` calls wait on, after they were recorded, one gate per call.
+    sampler_holds: VecDeque<Arc<AdmitGate>>,
+    /// The gates the next `cluster_counts` reads wait on, after they were recorded, one gate per read.
+    counts_holds: VecDeque<Arc<AdmitGate>>,
     /// The gates the next `claim_invocations` calls wait on, before they apply, one entry per call; a call with
     /// no gate passes.
     claim_holds: VecDeque<Option<Arc<AdmitGate>>>,
@@ -793,6 +825,11 @@ impl FakeBackend {
             calls_gate: Mutex::new(None),
             notifying: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// The audit events appended so far, oldest first.
+    pub(crate) fn appended_audit(&self) -> Vec<AuditEvent> {
+        self.state().audit.clone()
     }
 
     /// From now on the fake says it publishes notifications, so nodes subscribe to channels.
@@ -939,6 +976,22 @@ impl FakeBackend {
         gate
     }
 
+    /// The next `acquire_sampler` waits, after it was recorded and before it answers, until the returned gate is
+    /// released.
+    pub(crate) fn hold_next_acquire_sampler(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state().sampler_holds.push_back(Arc::clone(&gate));
+        gate
+    }
+
+    /// The next `cluster_counts` waits, after it was recorded and before it reads, until the returned gate is
+    /// released.
+    pub(crate) fn hold_next_cluster_counts(&self) -> Arc<AdmitGate> {
+        let gate = Arc::new(AdmitGate::default());
+        self.state().counts_holds.push_back(Arc::clone(&gate));
+        gate
+    }
+
     /// The `claim_invocations` call after the next `passing` ones waits, after it was recorded and before it
     /// applies, until the returned gate is released.
     pub(crate) fn hold_claim_after(&self, passing: u32) -> Arc<AdmitGate> {
@@ -952,6 +1005,11 @@ impl FakeBackend {
     }
 
     /// The next `calls` calls of `method` fail as never sent; later calls answer normally.
+    /// What `cluster_counts` answers from now on.
+    pub(crate) fn set_cluster_counts(&self, counts: ClusterCounts) {
+        self.state().cluster_counts = counts;
+    }
+
     pub(crate) fn fail(&self, method: FailingMethod, calls: u32) {
         self.state().failures.insert(method, calls);
     }
@@ -1381,12 +1439,12 @@ impl FakeBackend {
             SweepKind::Results => sweep_results(&mut state, now, limit),
             SweepKind::Registrations => sweep_registrations(&mut state, now, limit),
             SweepKind::Nodes => sweep_nodes(&mut state, now, limit),
-            SweepKind::Revisions => {
-                drop(state);
-                return self.refused("sweep of revisions beyond a retention it is not given");
-            }
             SweepKind::Streams => streams::sweep(&mut state, now, limit),
-            SweepKind::Dedup | SweepKind::Deks | SweepKind::Audit | SweepKind::Quotas => 0,
+            SweepKind::Dedup
+            | SweepKind::Deks
+            | SweepKind::Audit
+            | SweepKind::Quotas
+            | SweepKind::Revisions => 0,
         };
         Ok(u64::try_from(swept).unwrap_or(u64::MAX))
     }
@@ -2135,6 +2193,7 @@ impl FakeBackend {
             collect: stored.collect,
             branches: if stored.branches.is_empty() {
                 vec![BranchRecord {
+                    scheduled_retries: Vec::new(),
                     dispatched: stored.dispatched_of(&Branch::Unicast),
                     queued_group: stored.queued_in.as_ref().map(|(group, _)| group.clone()),
                     passed_over: stored.passed_over.clone(),
@@ -2156,6 +2215,7 @@ impl FakeBackend {
                     .branches
                     .iter()
                     .map(|(group, branch)| BranchRecord {
+                        scheduled_retries: Vec::new(),
                         dispatched: stored.dispatched_of(&Branch::Group(group.clone())),
                         queued_group: branch.queued_until.map(|_| group.clone()),
                         passed_over: Vec::new(),
@@ -3628,6 +3688,7 @@ fn start_attempt(
     };
     let made = StoredAttempt {
         record: AttemptRecord {
+            redelivered: false,
             client_id: "client-a".to_owned(),
             attempt: attempt.attempt,
             group,
@@ -4153,8 +4214,20 @@ impl Backend for FakeBackend {
             }))
     }
 
-    async fn revisions(&self, _package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
-        self.refused("revisions")
+    async fn revisions(&self, package: &ContractPackage) -> Result<Vec<RevisionMeta>> {
+        if failing(&mut self.state(), FailingMethod::Revisions) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        Ok(self
+            .state()
+            .contracts
+            .get(package)
+            .map_or_else(Vec::new, |(_, revisions)| {
+                revisions
+                    .iter()
+                    .map(|revision| revision.meta.clone())
+                    .collect()
+            }))
     }
 
     async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()> {
@@ -4186,6 +4259,58 @@ impl Backend for FakeBackend {
             .collect())
     }
 
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        self.record(FakeCall::AcquireSampler { node: *node, ttl });
+        let hold = self.state().sampler_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+        let now = self.clock.now();
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::AcquireSampler) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let lease_ends = expires_at(now, ttl).map_err(|error| BackendError::Invalid {
+            detail: error.to_string(),
+        })?;
+        match state.sampler {
+            Some((holder, ends)) if ends > now && holder != *node => {
+                Ok(SamplerLease::HeldBy(holder))
+            }
+            _ => {
+                state.sampler = Some((*node, lease_ends));
+                Ok(SamplerLease::Held)
+            }
+        }
+    }
+
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.record(FakeCall::ReleaseSampler { node: *node });
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::ReleaseSampler) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        if state.sampler.is_some_and(|(holder, _)| holder == *node) {
+            state.sampler = None;
+        }
+        Ok(())
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        self.record(FakeCall::ClusterCounts);
+        let hold = self.state().counts_holds.pop_front();
+        if let Some(gate) = hold {
+            gate.entered.notify_one();
+            gate.release.notified().await;
+        }
+        let mut state = self.state();
+        if failing(&mut state, FailingMethod::ClusterCounts) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        Ok(state.cluster_counts.clone())
+    }
+
     async fn register(&self, r: Registration) -> Result<RegId> {
         self.record(FakeCall::Register(r.clone()));
         self.apply_register(r)
@@ -4214,8 +4339,46 @@ impl Backend for FakeBackend {
         self.apply_members(op)
     }
 
-    async fn registrations(&self, _f: RegFilter, _page: Page) -> Result<Paged<RegistrationInfo>> {
-        self.refused("registrations")
+    async fn registrations(&self, f: RegFilter, page: Page) -> Result<Paged<RegistrationInfo>> {
+        if failing(&mut self.state(), FailingMethod::Registrations) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
+        let now = self.clock.now();
+        let after = page.after.as_ref().map(|cursor| cursor.as_str().to_owned());
+        let state = self.state();
+        let mut items: Vec<RegistrationInfo> = state
+            .registrations
+            .values()
+            .filter(|stored| stored.expires_at > now)
+            .filter(|stored| {
+                f.op.as_ref()
+                    .is_none_or(|op| stored.registration.ops.contains(op))
+                    && f.group
+                        .as_ref()
+                        .is_none_or(|group| stored.registration.group == *group)
+                    && f.node
+                        .as_ref()
+                        .is_none_or(|node| stored.registration.node_id == *node)
+            })
+            .filter(|stored| {
+                after
+                    .as_ref()
+                    .is_none_or(|after| stored.registration.reg_id.to_string() > *after)
+            })
+            .map(|stored| RegistrationInfo {
+                registration: stored.registration.clone(),
+                advertised_credits: stored.advertised_credits,
+                expires_at: stored.expires_at,
+            })
+            .collect();
+        items.sort_by_key(|info| info.registration.reg_id.to_string());
+        let limit = usize::try_from(page.limit.get()).unwrap_or(usize::MAX);
+        let next = (items.len() > limit)
+            .then(|| items.get(limit - 1))
+            .flatten()
+            .and_then(|last| Cursor::try_from(last.registration.reg_id.to_string()).ok());
+        items.truncate(limit);
+        Ok(Paged { items, next })
     }
 
     async fn admit(&self, c: NewCall) -> Result<Admission> {
@@ -4690,8 +4853,27 @@ impl Backend for FakeBackend {
         self.refused("dek")
     }
 
-    async fn append_audit(&self, _e: AuditEvent) -> Result<()> {
-        self.refused("append_audit")
+    async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        let bound = i64::try_from(ostrel_backend::types::AUDIT_FUTURE_BOUND.as_micros())
+            .unwrap_or(i64::MAX);
+        let refusal = if e.id.is_empty() {
+            Some("an audit event needs an id")
+        } else if e.action.is_empty() {
+            Some("an audit event needs an action")
+        } else if e.at_unix_us < 0 {
+            Some("an audit event is dated before the Unix epoch")
+        } else if e.at_unix_us > self.clock.now().unix_micros().saturating_add(bound) {
+            Some("an audit event is dated beyond the bound past the Backend's time")
+        } else {
+            None
+        };
+        if let Some(detail) = refusal {
+            return Err(BackendError::Invalid {
+                detail: detail.to_owned(),
+            });
+        }
+        self.state().audit.push(e);
+        Ok(())
     }
 
     async fn audit(&self, _f: AuditFilter, _page: Page) -> Result<Paged<AuditEvent>> {
@@ -4705,6 +4887,8 @@ fn moved(left: CallState, entered: CallState, outcome: Option<Outcome>) -> Moved
     Moved {
         made: Made::New,
         call: CallMove {
+            sampled: false,
+            trace_id: None,
             led_to: LedTo::Nothing,
             op: "acme.fake.v1.Fake/Do"
                 .parse()

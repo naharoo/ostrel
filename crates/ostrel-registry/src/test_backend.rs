@@ -15,12 +15,12 @@ use futures_core::Stream;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallState, CallSummary, CancelRequest, CancelResult,
-    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChange,
-    ContractChanges, DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind,
-    GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter,
-    RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber,
-    RevisionWrite, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
-    Transition, WrappedDek,
+    Capabilities, Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion,
+    ContractChange, ContractChanges, DedupRecord, DispatchSpec, Event, EventStream, Expired,
+    ExpiryId, ExpiryKind, GroupInfo, LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision,
+    RegFilter, RegRenewal, Registration, RegistrationInfo, Resolve, Revision, RevisionMeta,
+    RevisionNumber, RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem,
+    StreamRef, StreamState, SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Result};
 use ostrel_proto::canonical_descriptor_set::canonicalize;
@@ -74,6 +74,9 @@ struct FakeState {
     interleaved_writes: Vec<RevisionWrite>,
     put_revision_calls: u32,
     next_put_revision: NextPutRevision,
+    refuse_next_delete: bool,
+    /// How many of the next `delete_contract` calls find the contract deleted by another node just before.
+    deletions_by_another_node: u32,
     calls_queries: Vec<(CallFilter, Page)>,
     contracts_calls: u32,
     revision_reads: u32,
@@ -112,6 +115,16 @@ impl FakeBackend {
     /// does.
     pub(crate) fn lose_the_answer_of_the_next_put_revision(&self) {
         self.state.lock().unwrap().next_put_revision = NextPutRevision::AnswerLost;
+    }
+
+    /// Another node deletes the contract just before the next `delete_contract`, so that one finds it gone.
+    pub(crate) fn delete_before_the_next_delete_contract(&self) {
+        self.state.lock().unwrap().deletions_by_another_node += 1;
+    }
+
+    /// The next `delete_contract` fails as `NotExecuted` and deletes nothing.
+    pub(crate) fn refuse_next_delete_contract(&self) {
+        self.state.lock().unwrap().refuse_next_delete = true;
     }
 
     pub(crate) fn delete(&self, package: &ContractPackage) {
@@ -337,12 +350,16 @@ impl FakeState {
 
     fn delete(&mut self, package: &ContractPackage, expect_seq: Seq) -> PutRevision {
         let Some(revisions) = self.revisions.remove(package) else {
-            panic!("the fake deletes only stored contracts");
+            let revision = *self
+                .last_numbers
+                .get(package)
+                .expect("the fake deletes only contracts it stored");
+            return PutRevision::Unchanged { revision };
         };
-        assert_eq!(
-            expect_seq, self.seq,
-            "the fake deletes at the current sequence"
-        );
+        if expect_seq != self.seq {
+            self.revisions.insert(package.clone(), revisions);
+            return PutRevision::SeqMismatch { current: self.seq };
+        }
         let seq = self.seq.next().unwrap();
         self.seq = seq;
         self.changed_at.insert(package.clone(), seq);
@@ -459,7 +476,28 @@ impl Backend for FakeBackend {
         package: &ContractPackage,
         expect_seq: Seq,
     ) -> Result<PutRevision> {
-        Ok(self.state.lock().unwrap().delete(package, expect_seq))
+        let mut state = self.state.lock().unwrap();
+        if std::mem::take(&mut state.refuse_next_delete) {
+            return Err(BackendError::NotExecuted {
+                source: "the fake Backend refuses the deletion".into(),
+            });
+        }
+        if !state.interleaved_writes.is_empty() {
+            let interleaved = state.interleaved_writes.remove(0);
+            let current = state.seq;
+            state.put(interleaved, current);
+        }
+        if state.deletions_by_another_node > 0 {
+            state.deletions_by_another_node -= 1;
+            let current = state.seq;
+            state.delete(package, current);
+        }
+        let deleted = state.delete(package, expect_seq);
+        if matches!(deleted, PutRevision::Written { .. }) {
+            state.unavailable_contracts_reads = state.unavailable_reads_after_a_write;
+            state.unavailable_reads_after_a_write = 0;
+        }
+        Ok(deleted)
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -516,6 +554,18 @@ impl Backend for FakeBackend {
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
         refused("nodes")
+    }
+
+    async fn acquire_sampler(&self, _node: &NodeId, _ttl: Duration) -> Result<SamplerLease> {
+        refused("acquire_sampler")
+    }
+
+    async fn release_sampler(&self, _node: &NodeId) -> Result<()> {
+        refused("release_sampler")
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        refused("cluster_counts")
     }
 
     async fn register(&self, _r: Registration) -> Result<RegId> {

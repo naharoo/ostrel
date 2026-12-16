@@ -55,6 +55,9 @@ fn every_script_has_a_distinct_name() {
             "node_heartbeat",
             "node_leave",
             "nodes",
+            "acquire_sampler",
+            "release_sampler",
+            "cluster_counts",
             "register",
             "renew",
             "deregister",
@@ -87,6 +90,10 @@ fn every_script_has_a_distinct_name() {
             "append",
             "stream_read",
             "sweep_streams",
+            "append_audit",
+            "audit",
+            "sweep_audit",
+            "sweep_revisions",
         ]
     );
 }

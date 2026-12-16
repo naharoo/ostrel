@@ -13,6 +13,7 @@ use ostrel_core::attachments::{
     Attached, CallLookup, CallRefused, CallState, CallWatch, CancelAnswer, Finished, InProgress,
     Polled, Waiting,
 };
+use ostrel_core::call_log::LogTrace;
 use ostrel_core::call_revision::{CallTelling, RevisionUnread};
 use ostrel_core::call_use_cases::{
     AttachToCall, CallUseCases, CancelUnruled, LookUpAfterCancel, LookUpCall,
@@ -172,7 +173,7 @@ pub(crate) fn unused_calls() -> CallUseCases {
         look_up_after_cancel: Arc::new(|_, _, _| {
             unreachable!("the look up after a cancel is programmed")
         }),
-        cancel: Arc::new(|_, _, _, _| unreachable!("no stream cancel")),
+        cancel: Arc::new(|_, _, _, _, _| unreachable!("no stream cancel")),
         cancel_unruled: Arc::new(|_, _, _| unreachable!("no unruled cancel")),
         cancel_on: Arc::new(|_, _, _, _| unreachable!("the cancel is programmed")),
         cancel_by_key: Arc::new(|_, _, _, _, _| unreachable!("the cancel by key is programmed")),
@@ -307,6 +308,7 @@ pub(crate) fn rig(node: &Node, calls: CallUseCases, telling: ReadTelling) -> Rig
             max_sync_wait: MAX_SYNC_WAIT,
             poll_interval: POLL_INTERVAL,
             sse_keepalive_interval: SSE_KEEPALIVE_INTERVAL,
+            logged_user_attributes: Vec::new(),
         },
         drain.signal(),
     );
@@ -437,7 +439,21 @@ fn next_answer<T: Clone, E>(answers: &mut VecDeque<Result<T, E>>) -> Result<T, E
 /// What each attach answers in turn, and the last answer again after that. It logs the caller, the call and the
 /// listener it was asked for.
 pub(crate) fn attaching(answers: Vec<Result<Attached, CallRefused>>, log: &Log) -> AttachToCall {
-    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    attaching_in(None, answers, log)
+}
+
+/// [`attaching`], where the record of the call kept `trace`.
+pub(crate) fn attaching_in(
+    trace: Option<LogTrace>,
+    answers: Vec<Result<Attached, CallRefused>>,
+    log: &Log,
+) -> AttachToCall {
+    let answers = Arc::new(Mutex::new(VecDeque::from(
+        answers
+            .into_iter()
+            .map(|answer| answer.map(|attached| (attached, trace)))
+            .collect::<Vec<_>>(),
+    )));
     let log = log.clone();
     Arc::new(move |party, call_id, timeout, expected_op, listener| {
         log.add(&format!(

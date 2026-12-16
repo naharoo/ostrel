@@ -926,6 +926,8 @@ async fn the_node_lease_reaper_gives_up_the_lease_of_a_node_that_stopped_heartbe
         node_id: NodeId::generate(),
         version: "0.1.0".to_owned(),
         started_at: node.fixture.clock.now(),
+        counts: None,
+        lease_ends_at: None,
     };
     NodeLease::new(&node.fixture.backend, &*node.local, dead.clone())
         .renew()
@@ -958,6 +960,8 @@ async fn the_loss_of_a_node_is_logged_under_a_field_the_node_id_of_the_log_line_
         node_id: NodeId::generate(),
         version: "0.1.0".to_owned(),
         started_at: node.fixture.clock.now(),
+        counts: None,
+        lease_ends_at: None,
     };
     NodeLease::new(&node.fixture.backend, &*node.local, dead.clone())
         .renew()
@@ -2237,4 +2241,11 @@ async fn a_release_that_fails_when_the_reaper_stops_leaves_the_entries_to_the_ho
     assert_eq!(released_by(&node.fixture.backend.take_calls()).len(), 1);
     assert_eq!(hidden, Vec::new(), "the failed release freed nothing");
     assert_eq!(after_the_hold.len(), 1, "the hold's end brings it back");
+}
+
+#[test]
+fn reapers_can_be_shared_between_the_tasks_of_a_runtime() {
+    fn shared<T: Send + Sync>() {}
+
+    shared::<Reapers<'static>>();
 }

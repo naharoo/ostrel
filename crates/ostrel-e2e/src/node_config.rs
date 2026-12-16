@@ -117,11 +117,22 @@ pub struct Extra {
     pub redis_command_timeout: Option<Duration>,
     /// Whether each node reaches Redis through a relay of its own that the scenario can hold.
     pub redis_relay: bool,
+    /// How many command connections each node opens to Redis; unset leaves the node's default.
+    pub redis_pool_size: Option<u32>,
+    /// The Sentinels the nodes find their Redis primary through; unset leaves them on the one server they are given.
+    pub redis_sentinels: Option<RedisSentinels>,
     /// Whether the nodes honour the arm files of a scenario that drops their notifications or holds their Backend
     /// calls; only a scenario that arms one asks.
     pub interference: bool,
     /// The file the node writes its profile to when it ends, for a node built to profile; unset takes none.
     pub profile_output: Option<std::path::PathBuf>,
+}
+
+/// `backend.redis.sentinel`: the name Sentinels know the primary by, and where they are, each as `host:port`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RedisSentinels {
+    pub master_name: String,
+    pub nodes: Vec<String>,
 }
 
 /// Long enough that no delay of a machine reaches it: no scenario has a node give up on a Backend command by the
@@ -163,8 +174,7 @@ backend:
   kind: redis
   redis:
     url_env: {REDIS_URL_VAR}
-    command_timeout: {redis_command_timeout}
-listeners:
+{redis_lines}listeners:
   - name: internal
     kind: grpc
     bind: 127.0.0.1:{data}
@@ -210,11 +220,7 @@ housekeeping:
             claim = millis(claim_grace),
             sweep = millis(sweep_interval),
             keepalive = millis(invoke_keepalive_interval),
-            redis_command_timeout = millis(
-                self.extra
-                    .redis_command_timeout
-                    .unwrap_or(REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES)
-            ),
+            redis_lines = redis_lines(&self.extra),
             listener_lines = listener_lines(&self.extra),
             housekeeping_extra = housekeeping_extra(wait_recheck_interval, stop_grace),
             client_lines = self.extra.options.client_lines(SIGNING_KEYS_VAR),
@@ -223,14 +229,43 @@ housekeeping:
             issuer = self.control_issuer,
             jwks = self.control_jwks_uri,
         );
+        for line in &self.extra.auth_lines {
+            yaml.push_str(line);
+            yaml.push('\n');
+        }
         yaml.push_str(&self.extra.options.defaults_section());
         yaml.push_str(&self.extra.options.caps_section());
-        for line in self.extra.auth_lines.iter().chain(&self.extra.sections) {
+        for line in &self.extra.sections {
             yaml.push_str(line);
             yaml.push('\n');
         }
         yaml
     }
+}
+
+/// The keys of the `backend.redis` section a scenario sets, each ending its line: the command timeout always, the
+/// pool size and the Sentinels where a scenario names them.
+fn redis_lines(extra: &Extra) -> String {
+    let timeout = extra
+        .redis_command_timeout
+        .unwrap_or(REDIS_COMMAND_TIMEOUT_NO_DELAY_REACHES);
+    let pool = extra
+        .redis_pool_size
+        .map_or_else(String::new, |size| format!("    pool_size: {size}\n"));
+    let sentinels = extra
+        .redis_sentinels
+        .as_ref()
+        .map_or_else(String::new, |sentinels| {
+            format!(
+                "    mode: sentinel\n    sentinel:\n      master_name: {}\n      nodes: [{}]\n",
+                sentinels.master_name,
+                sentinels.nodes.join(", ")
+            )
+        });
+    format!(
+        "    command_timeout: {}\n{pool}{sentinels}",
+        millis(timeout)
+    )
 }
 
 /// The keys of the data listener a scenario sets, each ending its line; none leaves the listener's defaults.

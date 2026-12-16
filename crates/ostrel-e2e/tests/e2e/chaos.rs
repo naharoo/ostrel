@@ -236,7 +236,7 @@ mod no_call_is_lost {
 
     async fn run(case: usize) -> Test {
         let (schedule, chaos) = seeded_schedule(case, &LOST_CALL_SEEDS, schedule_of)?;
-        play(schedule)
+        Box::pin(play(schedule))
             .await
             .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
     }
@@ -733,7 +733,7 @@ mod no_second_execution {
 
     async fn run(case: usize) -> Test {
         let (schedule, chaos) = seeded_schedule(case, &PLAIN_SEEDS, schedule_of)?;
-        play(schedule)
+        Box::pin(play(schedule))
             .await
             .map_err(|failed| format!("{failed}; {} => {schedule:?}", chaos.schedule()).into())
     }

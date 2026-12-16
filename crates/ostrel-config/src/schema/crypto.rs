@@ -2,20 +2,21 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Deserializer};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::secret::{SecretKeys, deserialize_checked};
+use crate::secret::{SecretKeys, deserialize_checked, serialize_secret};
 use crate::{ConfigDuration, SecretRef, SecretReferenceError};
 
 /// `crypto`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CryptoConfig {
     pub payload_encryption: PayloadEncryptionConfig,
 }
 
 /// `crypto.payload_encryption`. Which provider section must be present is checked by structural validation.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PayloadEncryptionConfig {
     pub provider: KeyProviderKind,
@@ -64,7 +65,7 @@ impl TryFrom<StaticKeysKeys> for StaticKeysConfig {
 }
 
 /// `crypto.payload_encryption.aws_kms`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AwsKmsConfig {
     /// Key ARN or alias.
@@ -89,7 +90,7 @@ config_enum! {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DekRotationConfig {
     pub max_age: ConfigDuration,
@@ -105,7 +106,7 @@ impl Default for DekRotationConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DekCacheConfig {
     pub max_entries: u32,
@@ -124,6 +125,15 @@ impl Default for DekCacheConfig {
 impl<'de> Deserialize<'de> for StaticKeysConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserialize_checked::<D, StaticKeysKeys, Self>(deserializer)
+    }
+}
+
+impl Serialize for StaticKeysConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self { keys } = self;
+        let mut map = serializer.serialize_map(None)?;
+        serialize_secret(&mut map, "keys", keys)?;
+        map.end()
     }
 }
 

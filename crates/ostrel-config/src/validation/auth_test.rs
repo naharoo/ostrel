@@ -302,3 +302,20 @@ fn the_message_of_a_rate_over_the_ceiling_names_the_ceiling() {
         "must be at most 1000000"
     );
 }
+
+#[test]
+fn rejects_a_client_id_that_begins_with_the_prefix_naming_an_operator() {
+    let config = with_auth(&format!(
+        "{CLIENT_AUTH}  clients:
+    - {{ id: billing }}
+    - {{ id: \"control:olga\" }}
+"
+    ));
+    assert_eq!(
+        violations(&config),
+        violation(
+            "auth.client.clients[1].id",
+            ViolationKind::ReservedPrefix { prefix: "control:" }
+        )
+    );
+}

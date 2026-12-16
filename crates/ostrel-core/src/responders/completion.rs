@@ -1,7 +1,7 @@
 //! What a node does with the result a responder reports: check it, record it, and answer the responder.
 
 use ostrel_backend::types::{
-    AttemptRecord, AttemptResult, BranchRecord, CallRecord, Completion, Next, RevisionNumber,
+    AttemptRecord, AttemptResult, BranchRecord, CallRecord, Completion, Made, Next, RevisionNumber,
     SessionId,
 };
 use ostrel_backend::{Backend, BackendError};
@@ -13,11 +13,14 @@ use ostrel_registry::schema_validation::PayloadSchema;
 use prost_reflect::DescriptorPool;
 
 use crate::attempt_end::{allows_retries, next_after};
+use crate::call_log::{CallLogContext, LogTrace};
 use crate::dispatch::retry_timers::RetryTimers;
+use crate::payload_log::{PayloadLine, log_payload, rendered};
 use crate::retry_decision::BackoffDraw;
 
 use super::result::{
-    CheckableResult, ReportedResult, ResultSchema, unchecked_result, validated_result,
+    CheckableResult, PayloadResult, ReportedResult, ResultSchema, unchecked_result,
+    validated_result,
 };
 
 /// What a node answers a responder's `Result`.
@@ -137,11 +140,13 @@ pub async fn complete_attempt(
         .ok_or(ResultRefused::Unreadable(
             UnreadableRecord::NoPolicySnapshot { call_id },
         ))?;
+    let mut to_log = None;
     let result = match reported.checkable() {
         CheckableResult::OnItsOwn(payloadless) => unchecked_result(payloadless),
         CheckableResult::AgainstContract(with_payload) => {
             let contract = contract_of(backend, latest, &record, call_id).await?;
-            validated_result(
+            let logged = snapshot.log_payloads.then(|| with_payload.clone());
+            let result = validated_result(
                 with_payload,
                 &ResultSchema {
                     response: &contract.response,
@@ -149,7 +154,9 @@ pub async fn complete_attempt(
                     declared_errors: &snapshot.errors,
                     max_response_bytes: ByteSize::from_bytes(snapshot.max_response_bytes),
                 },
-            )
+            );
+            to_log = logged.map(|payload| (payload, contract));
+            result
         }
     };
     let next = match retryable_outcome(&result).filter(|_| allows_retries(&record)) {
@@ -163,7 +170,59 @@ pub async fn complete_attempt(
         ),
         None => Next::Final,
     };
-    record_result(backend, attempt, result, next, retries).await
+    let made = record_result(backend, attempt, result, next, retries).await?;
+    if let (Some((payload, contract)), Made::New) = (&to_log, made) {
+        log_result_payload(&record, attempt, payload, contract);
+    }
+    Ok(())
+}
+
+/// The payload a responder reported, written for an op that logs payloads, in the context of its attempt.
+fn log_result_payload(
+    record: &CallRecord,
+    attempt: &AttemptRef,
+    reported: &PayloadResult,
+    contract: &CallContract,
+) {
+    let mut context = CallLogContext::of(attempt.call_id)
+        .attempt(attempt.attempt)
+        .client(&record.init.client_id, &record.init.tenant);
+    if let Ok(op) = record.init.op_id.parse::<OpId>() {
+        context = context.op(&op);
+    }
+    if let Some(trace) = LogTrace::of_record(record) {
+        context = context.in_call_trace(&trace);
+        if let Some(span) = record
+            .branches
+            .iter()
+            .find(|branch| branch.branch == attempt.branch)
+            .and_then(|branch| branch.span_id_of(attempt.attempt))
+        {
+            context = context.attempt_span(span);
+        }
+    }
+    match reported {
+        PayloadResult::Response(payload) => {
+            log_payload(&context, PayloadLine::Response, payload.len(), || {
+                rendered(contract.response.message(), payload)
+            });
+        }
+        PayloadResult::AppError {
+            r#type, payload, ..
+        } => {
+            log_payload(&context, PayloadLine::DeclaredError, payload.len(), || {
+                contract.pool.get_message_by_name(r#type).map_or_else(
+                    || {
+                        format!(
+                            "[a payload of {} bytes of an error type this contract does not have]",
+                            payload.len()
+                        )
+                    },
+                    |descriptor| rendered(&descriptor, payload),
+                )
+            });
+        }
+    }
 }
 
 /// The outcome of an attempt whose result the policy may retry: a declared error the handler marked retryable,
@@ -261,14 +320,14 @@ async fn record_result(
     result: AttemptResult,
     next: Next,
     retries: &RetryTimers,
-) -> Result<(), ResultRefused> {
+) -> Result<Made, ResultRefused> {
     let completion = backend
         .complete(attempt, result, next)
         .await
         .map_err(ResultRefused::Backend)?;
     retries.after_completion(attempt, &completion);
     match completion {
-        Completion::Accepted { .. } => Ok(()),
+        Completion::Accepted { moved, .. } => Ok(moved.made),
         Completion::AlreadyCompleted => Err(ResultRefused::AlreadyCompleted),
         Completion::Gone => Err(ResultRefused::UnknownAttempt),
     }

@@ -13,6 +13,7 @@ use ostrel_proto::identifiers::AttemptRef;
 use tokio::sync::{Notify, watch};
 use tokio::task::{AbortHandle, Id, JoinSet};
 
+use crate::propagation::{handling, in_handling};
 use crate::responder::ctx::{Cancelled, Ctx, Progress, ProgressSlot};
 use crate::responder::frames::Invoked;
 use crate::responder::handlers::{Handled, Handler, HandlerFuture, Start};
@@ -109,6 +110,18 @@ fn stop_with(stop: &watch::Sender<Option<Cancelled>>, why: Cancelled) {
 /// passed on this runtime's monotonic clock. Without a time left the handler is left to the node's stop
 /// notice. A handler is never stopped by force for its deadline: the node ends the call, and the handler
 /// decides how to wind down.
+/// Why the span of a handler that answered is an error, if it is one.
+fn failure_of(handled: &Handled) -> Option<&'static str> {
+    match handled {
+        Handled::Response(_) => None,
+        Handled::Declared(_) => Some("the handler answered with a declared error"),
+        Handled::Undeclared { .. } => {
+            Some("the handler failed with an error the op does not declare")
+        }
+        Handled::Cancelled => Some("the handler stopped because its call was cancelled"),
+    }
+}
+
 async fn run_until_deadline(
     mut running: HandlerFuture,
     stop: Stop,
@@ -179,11 +192,12 @@ impl Attempts {
     ) -> Result<(), AttemptsError> {
         let Invoked {
             reg_id: _,
-            op: _,
+            op,
             payload,
             details,
             time_left,
             stream,
+            trace,
         } = invoked;
         let attempt = details.attempt.clone();
         if self.running.contains_key(&attempt) {
@@ -217,8 +231,13 @@ impl Attempts {
             }
         };
         let ctx = Ctx::of(details, entry.stop.subscribe(), Arc::clone(&entry.progress));
+        let handling = handling(&op, attempt.call_id, trace.as_ref());
         let task = self.tasks.spawn(run_until_deadline(
-            handler.call(ctx, start),
+            Box::pin(in_handling(
+                handling,
+                move || handler.call(ctx, start),
+                failure_of,
+            )),
             Arc::clone(&entry.stop),
             time_left,
             self.time.clone(),

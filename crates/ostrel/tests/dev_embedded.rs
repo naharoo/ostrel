@@ -10,7 +10,7 @@ use ostrel::dev::settings::DevSettings;
 use ostrel::node::embedding::{BoundPorts, Embedding, dev_embedded};
 use ostrel::node::serving::BindFailed;
 use ostrel::node::{StartStep, StartupAbort};
-use ostrel_backend::ManualClock;
+use ostrel_backend::{Backend as _, ManualClock};
 use ostrel_proto::identifiers::Ts;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
@@ -407,5 +407,40 @@ async fn a_shutdown_asked_for_once_the_ops_port_is_bound_stops_the_start_at_the_
     assert_eq!(count_of(&lines, BOUND), 1, "only the ops port was bound");
     assert_eq!(count_of(&lines, GAVE_UP), 1);
     assert_eq!(count_of(&lines, STOPPED), 1);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_embedded_node_that_is_stopped_while_it_starts_reports_the_audit_record_the_backend_never_appended()
+-> Ok {
+    let memory = ostrel_backend_memory::MemoryBackend::new(Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let faulty = ostrel_backend::conformance::FaultyBackend::new(memory);
+    let appends = faulty.faults().hold_audit_appends();
+    let (embedding, _bound) = Embedding::on(Arc::new(ManualClock::new(Ts::UNIX_EPOCH)));
+    let embedding = embedding
+        .stopping_at(StartStep::Contracts)
+        .decorating(Box::new(move |_opened| Box::new(faulty)));
+    let logs = Captured::default();
+    let settings = DevSettings::built_in().on_free_ports();
+
+    let ended = dev_embedded(&settings, embedding, std::future::pending())
+        .with_subscriber(logger_of(&logs))
+        .await;
+
+    assert_eq!(ended.map_err(|abort| abort.to_string()), Ok(()));
+    assert_eq!(appends.calls(), 1);
+    assert!(
+        logs.lines().iter().any(|line| {
+            ports::says(
+                line,
+                "the audit record was not stored in the Backend; its log line is its only copy",
+            ) && line.get("action").and_then(serde_json::Value::as_str) == Some("node.started")
+                && line.get("error").and_then(serde_json::Value::as_str)
+                    == Some("the node stopped before the Backend answered")
+        }),
+        "{:?}",
+        logs.lines()
+    );
     Ok(())
 }

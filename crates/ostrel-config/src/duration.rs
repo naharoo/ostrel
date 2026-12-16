@@ -289,6 +289,12 @@ fn unexpected(input: &str, character: char) -> DurationError {
     }
 }
 
+impl serde::Serialize for ConfigDuration {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&format_duration(*self))
+    }
+}
+
 #[cfg(test)]
 #[path = "duration_test.rs"]
 mod duration_test;

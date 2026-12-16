@@ -29,16 +29,18 @@ use crate::file_time::FileTime;
 use crate::issuer::{Issuer, IssuerError};
 use crate::node::{ExitError, Launch, Node, StartError};
 use crate::node_config::{
-    CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, SIGNING_KEYS_VAR, Timing,
+    CLIENT_ID, CLIENT_SECRET, Extra, NodeConfig, REDIS_URL_VAR, RedisSentinels, SIGNING_KEYS_VAR,
+    Timing,
 };
 use crate::ports::Ports;
 use crate::proxy::Proxy;
 use crate::raw_client::{RawClient, RawError};
 use crate::reaper_passes::{longest_reaper_wait, longest_sweeper_wait, passes_over, sweeps_over};
-use crate::redis::{Limits, Redis, RedisUnavailable, Server};
+use crate::redis::{Limits, Redis, RedisUnavailable, ReplicaFailure, Server};
 use crate::registration_credits::{renewed, served};
 use crate::responder_args::{FollowedClock, ResponderArgs};
 use crate::responder_process::{Liveness, ResponderProcess};
+use crate::sentinel::{MASTER_NAME, Sentinels};
 use crate::session_fence::{Dead, Ended, LiveSession, Surviving, the_one_live_session};
 use crate::shared_clock::{
     CLOCK_FILE_NAME, CLOCK_FILE_VAR, CLOCK_TOKEN_VAR, ClockFile, ClockFileError, FileClock,
@@ -47,7 +49,14 @@ use crate::wait::{GRACE, Stalled, bounded, until};
 use ostrel_proto::identifiers::Ts;
 
 /// The environment variable the CLI reads its control token from.
-const CONTROL_TOKEN_VAR: &str = "OSTREL_CONTROL_TOKEN";
+const CONTROL_TOKEN_VAR: &str = "OSTREL_TOKEN";
+
+/// A replica of `redis`, and three Sentinels over both.
+async fn watched_by_sentinels(redis: &Redis) -> Result<(Redis, Sentinels), ClusterError> {
+    let replica = redis.start_replica(GRACE).await?;
+    let sentinels = Sentinels::start(redis, GRACE * 3).await?;
+    Ok((replica, sentinels))
+}
 
 /// What a cluster is made of.
 #[derive(Debug, Clone)]
@@ -78,6 +87,8 @@ impl ClusterOptions {
 pub enum ClusterError {
     #[error(transparent)]
     Redis(#[from] RedisUnavailable),
+    #[error(transparent)]
+    Replica(#[from] ReplicaFailure),
     #[error(transparent)]
     Options(#[from] OptionsError),
     #[error(transparent)]
@@ -165,6 +176,10 @@ struct FollowedResponder {
 /// Nodes, Redis and the issuer of a test, and the directory the config files live in.
 pub struct Cluster {
     pub redis: Redis,
+    /// The replica of `redis` that three Sentinels watch with it, when the cluster was started behind Sentinels.
+    pub replica: Option<Box<Redis>>,
+    /// The Sentinels the nodes find the primary through, when the cluster was started behind them.
+    pub sentinels: Option<Box<Sentinels>>,
     pub issuer: Issuer,
     /// The issuer of the client assertions, when the options name a federation.
     pub federated_issuer: Option<Issuer>,
@@ -190,6 +205,20 @@ impl Cluster {
         options: ClusterOptions,
         limits: Option<Limits>,
     ) -> Result<Self, ClusterError> {
+        Box::pin(Self::start_on(options, limits, false)).await
+    }
+
+    /// As [`Cluster::start`], with a replica of the Redis and three Sentinels over both that the nodes reach the
+    /// primary through, in `backend.redis.mode: sentinel`.
+    pub async fn start_behind_sentinels(options: ClusterOptions) -> Result<Self, ClusterError> {
+        Box::pin(Self::start_on(options, None, true)).await
+    }
+
+    async fn start_on(
+        options: ClusterOptions,
+        limits: Option<Limits>,
+        behind_sentinels: bool,
+    ) -> Result<Self, ClusterError> {
         let mut options = options;
         let federated_issuer = match options.extra.options.federation.as_mut() {
             Some(federation) => {
@@ -201,6 +230,16 @@ impl Cluster {
         };
         options.extra.options.validate(&options.timing)?;
         let redis = Redis::start_limited(options.server, limits).await?;
+        let (replica, sentinels) = if behind_sentinels {
+            let (replica, sentinels) = Box::pin(watched_by_sentinels(&redis)).await?;
+            options.extra.redis_sentinels = Some(RedisSentinels {
+                master_name: MASTER_NAME.to_owned(),
+                nodes: sentinels.nodes(),
+            });
+            (Some(Box::new(replica)), Some(Box::new(sentinels)))
+        } else {
+            (None, None)
+        };
         let issuer = Issuer::start().await?;
         let dir = std::env::temp_dir().join(format!("ostrel-e2e-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir_all(&dir).map_err(ClusterError::Directory)?;
@@ -223,6 +262,8 @@ impl Cluster {
         let nodes = started_together(&launch, redis.url(), options.nodes).await?;
         Ok(Self {
             redis,
+            replica,
+            sentinels,
             issuer,
             federated_issuer,
             clock,
@@ -713,15 +754,37 @@ impl Cluster {
         group: &str,
         capacity: u32,
     ) -> Result<ResponderProcess, ClusterError> {
-        let file = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
-        let launch = format!("responder-{}", uuid::Uuid::now_v7().simple());
         let mut args = Self::responder_args(endpoint, group, capacity, false);
         args.token_endpoint = Some(format!("{token_server}/oauth2/token"));
+        self.start_following_the_manual_clock(&args)
+    }
+
+    /// As [`Cluster::responder_on_the_manual_clock`], of a responder that also serves the `Feed` streaming ops of
+    /// the orders contract: its heartbeat renews its registrations only when a scenario moves the clock, so the
+    /// credits it advertises change only then.
+    pub fn feed_responder_on_the_manual_clock(
+        &self,
+        node: usize,
+        group: &str,
+        capacity: u32,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let mut args =
+            Self::responder_args(&self.node(node).data_endpoint(), group, capacity, false);
+        args.feed = true;
+        self.start_following_the_manual_clock(&args)
+    }
+
+    fn start_following_the_manual_clock(
+        &self,
+        args: &ResponderArgs,
+    ) -> Result<ResponderProcess, ClusterError> {
+        let file = self.clock.as_ref().ok_or(ClusterError::NoManualClock)?;
+        let launch = format!("responder-{}", uuid::Uuid::now_v7().simple());
         let clock = FollowedClock {
             file: file.path().display().to_string(),
             token: launch.clone(),
         };
-        let process = ResponderProcess::start_following(&self.responder_binary, &args, &clock)?;
+        let process = ResponderProcess::start_following(&self.responder_binary, args, &clock)?;
         lock(&self.responders).push(FollowedResponder {
             launch,
             liveness: process.liveness(),
@@ -1101,12 +1164,12 @@ impl Cluster {
         .await
     }
 
-    /// As [`Cluster::until_reapers_passed`] for the sweeper of `kind`. The Backend expires its own records, so
+    /// As [`Cluster::until_reapers_passed`] for the sweeper of the record family `kind`. The Backend expires its own records, so
     /// a sweeper waits ten intervals and time moves by the longest of them (12 s at the default interval).
     pub async fn until_sweeps_passed(&self, kind: SweepKind) -> Result<(), ClusterError> {
         let counted = ostrel_core::metrics::sweep_kind_label(kind);
         self.moving_until_passed(
-            ostrel_core::armed_waits::SWEEPER_LABEL,
+            &ostrel_core::armed_waits::sweeper_label(kind).to_string(),
             longest_sweeper_wait(self.launch.timing.sweep_interval),
             |text| sweeps_over(text, counted),
         )
@@ -1679,6 +1742,40 @@ impl Cluster {
             force,
         )
         .await
+    }
+
+    /// A request to the Admin API of `node` as the holder of `token`, answering what the control port said.
+    pub async fn admin_request(
+        &self,
+        node: usize,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> Result<ControlAnswer, ClusterError> {
+        let mut request = self
+            .http
+            .request(
+                method,
+                format!("{}/api/v1{path}", self.node(node).control_url()),
+            )
+            .bearer_auth(token)
+            .timeout(GRACE);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let answer = request.send().await?;
+        let status = answer.status().as_u16();
+        let text = answer.text().await?;
+        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        Ok(ControlAnswer { status, body })
+    }
+
+    /// A read of the Admin API of `node` as the admin.
+    pub async fn admin_get(&self, node: usize, path: &str) -> Result<ControlAnswer, ClusterError> {
+        let token = self.admin_token()?;
+        self.admin_request(node, reqwest::Method::GET, path, &token, None)
+            .await
     }
 
     /// Pushes the orders contract as the admin.

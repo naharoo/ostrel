@@ -21,6 +21,10 @@ use serde_json::{Value, json};
 use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 
+use crate::admin_api::{AdminReads, AdminWrites, Read, ReadError, WriteError, WriteTasks};
+
+type AdminWrite<Q, T> = crate::admin_api::Write<Q, T>;
+
 pub(crate) const NOW: u64 = 1_800_000_000;
 pub(crate) const CORP: &str = "https://login.acme.com";
 pub(crate) const AUDIENCE: &str = "ostrel-control";
@@ -140,6 +144,11 @@ pub(crate) fn admin_token() -> BearerToken {
     )
 }
 
+/// A token whose subject holds the operator role and no more.
+pub(crate) fn operator_token() -> BearerToken {
+    token("olga", Some("olga@acme.com"), Some(&["ostrel-operators"]))
+}
+
 /// A token whose subject holds the viewer role only.
 pub(crate) fn viewer_token() -> BearerToken {
     token("ann", Some("ann@acme.com"), Some(&[]))
@@ -246,6 +255,135 @@ pub(crate) fn scripted_push(
     (push, calls)
 }
 
+/// The queries a scripted read received.
+pub(crate) struct Queries<Q>(Arc<Mutex<Vec<Q>>>);
+
+impl<Q> Clone for Queries<Q> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<Q: Clone> Queries<Q> {
+    pub(crate) fn received(&self) -> Vec<Q> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// A read that answers `answer` and records what it was asked.
+pub(crate) fn scripted_read<Q: Clone + Send + 'static, T: Send + 'static>(
+    answer: impl Fn() -> Result<T, ReadError> + Send + Sync + 'static,
+) -> (Read<Q, T>, Queries<Q>) {
+    let queries = Queries(Arc::new(Mutex::new(Vec::new())));
+    let recorded = queries.clone();
+    let read = Read::new(move |query: Q| {
+        recorded.0.lock().unwrap().push(query);
+        let answer = answer();
+        Box::pin(async move { answer })
+    });
+    (read, queries)
+}
+
+/// Every read of the Admin API, none of which the test using it may reach; a test replaces the ones it scripts.
+pub(crate) fn unreachable_reads() -> AdminReads {
+    AdminReads {
+        audit: unreachable_read(),
+        calls: unreachable_read(),
+        call: unreachable_read(),
+        config: unreachable_read(),
+        ops: unreachable_read(),
+        op: unreachable_read(),
+        registrations: unreachable_read(),
+        nodes: unreachable_read(),
+        listeners: unreachable_read(),
+        clients: unreachable_read(),
+        dedup: unreachable_read(),
+        contracts: unreachable_read(),
+        contract: unreachable_read(),
+        revisions: unreachable_read(),
+        revision: unreachable_read(),
+        diff: unreachable_read(),
+    }
+}
+
+/// The commands a scripted write received.
+pub(crate) type Commands<Q> = Queries<Q>;
+
+/// A write that answers `answer` and records what it was commanded.
+pub(crate) fn scripted_write<Q: Clone + Send + 'static, T: Send + 'static>(
+    answer: impl Fn() -> Result<T, WriteError> + Send + Sync + 'static,
+) -> (AdminWrite<Q, T>, Commands<Q>) {
+    let commands = Queries(Arc::new(Mutex::new(Vec::new())));
+    let recorded = commands.clone();
+    let write = AdminWrite::new(move |command: Q| {
+        recorded.0.lock().unwrap().push(command);
+        let answer = answer();
+        Box::pin(async move { answer })
+    });
+    (write, commands)
+}
+
+/// The gate of a held write: the test learns that the write has begun, and decides when it ends.
+pub(crate) struct Hold {
+    entered: Arc<tokio::sync::Semaphore>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+impl Hold {
+    /// Completes once the write has begun.
+    pub(crate) async fn entered(&self) {
+        self.entered.acquire().await.unwrap().forget();
+    }
+
+    /// Lets the write answer.
+    pub(crate) fn release(&self) {
+        self.release.add_permits(1);
+    }
+}
+
+/// A write that answers `answer` once its `Hold` releases it, however long the request that asked for it lives.
+pub(crate) fn held_write<Q: Send + 'static, T: Send + 'static>(
+    answer: impl Fn() -> Result<T, WriteError> + Send + Sync + 'static,
+) -> (AdminWrite<Q, T>, Hold) {
+    let entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let hold = Hold {
+        entered: Arc::clone(&entered),
+        release: Arc::clone(&release),
+    };
+    let write = AdminWrite::new(move |_command: Q| {
+        entered.add_permits(1);
+        let release = Arc::clone(&release);
+        let answer = answer();
+        Box::pin(async move {
+            release.acquire().await.unwrap().forget();
+            answer
+        })
+    });
+    (write, hold)
+}
+
+/// Every write of the Admin API, none of which the test using it may reach; a test replaces the ones it scripts.
+pub(crate) fn unreachable_writes() -> AdminWrites {
+    AdminWrites {
+        tasks: WriteTasks::default(),
+        cancel: unreachable_write(),
+        cancel_matching: unreachable_write(),
+        remove_registration: unreachable_write(),
+        delete_contract: unreachable_write(),
+    }
+}
+
+/// A write no test of the route using it may reach.
+pub(crate) fn unreachable_write<Q: Send + 'static, T: Send + 'static>() -> AdminWrite<Q, T> {
+    AdminWrite::new(|_command: Q| panic!("the route did not ask for this write"))
+}
+
+/// A read no test of the route using it may reach.
+pub(crate) fn unreachable_read<Q: Send + 'static, T: Send + 'static>() -> Read<Q, T> {
+    Read::new(|_query: Q| panic!("the route did not ask for this read"))
+}
+
 /// The log output a tracing subscriber writes for the current thread.
 #[derive(Clone)]
 pub(crate) struct CapturedLog {
@@ -320,3 +458,143 @@ impl Write for LogWriter {
 #[cfg(test)]
 #[path = "test_support_test.rs"]
 mod test_support_test;
+
+/// The Admin API over `reads`, with no contract pipeline and an audit log that only logs.
+pub(crate) fn app_over(reads: AdminReads) -> axum::Router {
+    app_over_all(reads, unreachable_writes())
+}
+
+/// The Admin API over `writes`, whose reads no test using it may reach.
+pub(crate) fn app_writing(writes: AdminWrites) -> axum::Router {
+    app_over_all(unreachable_reads(), writes)
+}
+
+fn app_over_all(reads: AdminReads, writes: AdminWrites) -> axum::Router {
+    let (check, _) = scripted_check(|| unreachable!("no check is asked"));
+    let (push, _) = scripted_push(|| unreachable!("no push is asked"));
+    crate::admin_api::router(crate::admin_api::AdminApiState {
+        failures: ostrel_core::auth_failures::AuthFailures::default(),
+        auth: Arc::new(control_auth()),
+        check,
+        push,
+        now: Arc::new(now),
+        audit: Arc::new(ostrel_core::audit::AuditLog::log_only(Arc::new(|| {
+            Some(ostrel_proto::identifiers::Ts::try_from(1_800_000_000_000_000).unwrap())
+        }))),
+        reads,
+        writes,
+    })
+}
+
+/// A GET of `path` bearing `token`: the status and the body as text.
+pub(crate) async fn get_text(
+    app: axum::Router,
+    path: &str,
+    token: &BearerToken,
+) -> (axum::http::StatusCode, String) {
+    send_text(app, axum::http::Method::GET, path, token, None).await
+}
+
+/// A POST of the JSON `body` to `path` bearing `token`: the status and the body as JSON.
+pub(crate) async fn post_json(
+    app: axum::Router,
+    path: &str,
+    token: &BearerToken,
+    body: &str,
+) -> (axum::http::StatusCode, Value) {
+    let (status, text) = send_text(
+        app,
+        axum::http::Method::POST,
+        path,
+        token,
+        Some(body.to_owned()),
+    )
+    .await;
+    (status, serde_json::from_str(&text).unwrap())
+}
+
+/// A DELETE of `path` bearing `token`: the status and the body as JSON.
+pub(crate) async fn delete_json(
+    app: axum::Router,
+    path: &str,
+    token: &BearerToken,
+) -> (axum::http::StatusCode, Value) {
+    let (status, text) = send_text(app, axum::http::Method::DELETE, path, token, None).await;
+    (status, serde_json::from_str(&text).unwrap())
+}
+
+async fn send_text(
+    app: axum::Router,
+    method: axum::http::Method,
+    path: &str,
+    token: &BearerToken,
+    body: Option<String>,
+) -> (axum::http::StatusCode, String) {
+    let content_type = body.as_ref().map(|_| "application/json");
+    let (status, _content_type, text) = send_full(
+        app,
+        method,
+        path,
+        token,
+        content_type,
+        body.map(String::into_bytes),
+    )
+    .await;
+    (status, text)
+}
+
+/// A request of `method` to `path` bearing `token`, with the content type and the body given: the status, the
+/// content type of the answer and its body as text.
+pub(crate) async fn send_full(
+    app: axum::Router,
+    method: axum::http::Method,
+    path: &str,
+    token: &BearerToken,
+    content_type: Option<&str>,
+    body: Option<Vec<u8>>,
+) -> (axum::http::StatusCode, Option<String>, String) {
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(
+            axum::http::header::AUTHORIZATION,
+            format!("Bearer {}", token.expose()),
+        );
+    if let Some(content_type) = content_type {
+        request = request.header(axum::http::header::CONTENT_TYPE, content_type);
+    }
+    let mut request = request
+        .body(axum::body::Body::from(body.unwrap_or_default()))
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [10, 0, 0, 1],
+            40_000,
+        ))));
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .map(|value| value.to_str().unwrap().to_owned());
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        content_type,
+        String::from_utf8(body.to_vec()).unwrap(),
+    )
+}
+
+/// A GET of `path` bearing `token`: the status and the body as JSON.
+pub(crate) async fn get_json(
+    app: axum::Router,
+    path: &str,
+    token: &BearerToken,
+) -> (axum::http::StatusCode, Value) {
+    let (status, text) = get_text(app, path, token).await;
+    (status, serde_json::from_str(&text).unwrap())
+}

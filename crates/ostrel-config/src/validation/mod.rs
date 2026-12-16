@@ -18,6 +18,10 @@ pub use auth::{
 use std::collections::HashMap;
 use std::fmt;
 
+/// What the `by` of a call's cancel begins with when an operator of the control plane made the cancel, and so
+/// what no Client id may begin with.
+pub const OPERATOR_BY_PREFIX: &str = "control:";
+
 use crate::{
     BackendKind, ClusterConfig, ConfigDuration, DekScope, KeyProviderKind, ListenerKind, QuotaKind,
     RedisMode,
@@ -88,9 +92,17 @@ pub enum ViolationKind {
     #[error("must be an absolute http:// or https:// URL")]
     InvalidUrl,
     #[error(
+        "must not carry credentials (`user:password@`): a secret is read from an `_env` or `_file` key, and a URL that is not one is shown in the effective config"
+    )]
+    CarriesCredentials,
+    #[error(
         "names a value that is never logged: a name ending in payload, token, secret, password, authorization, bearer, credentials, api_key or private_key"
     )]
     NeverLogged,
+    #[error(
+        "must not begin with `{prefix}`, which names an operator of the control plane in the `by` of a call's cancel"
+    )]
+    ReservedPrefix { prefix: &'static str },
     #[error("duplicates `{first_key}`")]
     Duplicate { first_key: String },
     #[error("overlaps the address of `{other_key}`")]
@@ -198,6 +210,7 @@ impl ClusterConfig {
         crypto::check(&self.crypto.payload_encryption, &mut report);
         observability::check_observability(&self.observability, &mut report);
         timing::check_housekeeping(&self.housekeeping, &mut report);
+        timing::check_retention(&self.audit, &self.registry, &mut report);
         report.into_result()
     }
 }
@@ -232,8 +245,23 @@ impl Report {
     }
 
     fn http_url(&mut self, key: impl Into<String>, value: &str) {
-        if !is_http_url(value) {
+        let key = key.into();
+        if is_http_url(value) {
+            self.no_credentials(key, value);
+        } else {
             self.push(key, ViolationKind::InvalidUrl);
+        }
+    }
+
+    fn no_credentials(&mut self, key: impl Into<String>, value: &str) {
+        if carries_credentials(value) {
+            self.push(key, ViolationKind::CarriesCredentials);
+        }
+    }
+
+    fn no_credentials_if_set(&mut self, key: impl Into<String>, value: Option<&String>) {
+        if let Some(value) = value {
+            self.no_credentials(key, value);
         }
     }
 
@@ -280,6 +308,15 @@ impl<'a> UniqueNames<'a> {
     }
 }
 
+/// Whether the authority of a URL holds `userinfo@`; a value without `://` has no authority.
+fn carries_credentials(value: &str) -> bool {
+    value.split_once("://").is_some_and(|(_, rest)| {
+        rest.split(['/', '?', '#'])
+            .next()
+            .is_some_and(|authority| authority.contains('@'))
+    })
+}
+
 /// An absolute `http://` or `https://` URL with a non-empty authority and no whitespace.
 fn is_http_url(value: &str) -> bool {
     let Some(rest) = value
@@ -291,6 +328,10 @@ fn is_http_url(value: &str) -> bool {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     !authority.is_empty() && !value.chars().any(|c| c.is_whitespace() || c.is_control())
 }
+
+#[cfg(test)]
+#[path = "credentials_test.rs"]
+mod credentials_test;
 
 #[cfg(test)]
 #[path = "mod_test.rs"]

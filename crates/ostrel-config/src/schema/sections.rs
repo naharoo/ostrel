@@ -1,12 +1,12 @@
 //! Small top-level sections that each hold a handful of plain settings.
 
 use ostrel_proto::identifiers::GroupName;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{ByteSize, CelExpression, ConfigDuration, OpGlob};
 
 /// `responders`: Registration leases and limits.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RespondersConfig {
     pub lease_ttl: ConfigDuration,
@@ -25,24 +25,27 @@ impl Default for RespondersConfig {
 }
 
 /// `groups`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GroupsConfig {
     pub overrides: Vec<GroupOverride>,
 }
 
 /// A per-Group `group_max_in_flight` for the ops matching `ops`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroupOverride {
     pub ops: Vec<OpGlob>,
-    #[serde(deserialize_with = "crate::parsed::value")]
+    #[serde(
+        deserialize_with = "crate::parsed::value",
+        serialize_with = "crate::parsed::serialize_value"
+    )]
     pub group: GroupName,
     pub group_max_in_flight: u32,
 }
 
 /// `tenancy`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TenancyConfig {
     /// CEL string expression over `client` and `user`.
@@ -60,7 +63,7 @@ impl Default for TenancyConfig {
 }
 
 /// `metadata`: custom Caller-to-Responder metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetadataConfig {
     pub allowed_prefixes: Vec<String>,
@@ -79,7 +82,7 @@ impl Default for MetadataConfig {
 }
 
 /// `registry`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RegistryConfig {
     pub retained_revisions: u32,
@@ -96,7 +99,7 @@ impl Default for RegistryConfig {
 }
 
 /// Who may push Contracts whose package starts with `prefix`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnershipRule {
     pub prefix: String,
@@ -105,7 +108,7 @@ pub struct OwnershipRule {
 }
 
 /// One entry of `quotas`. Which fields a kind needs is checked by structural validation.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuotaConfig {
     pub name: String,
@@ -140,7 +143,7 @@ config_enum! {
 }
 
 /// `audit`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AuditConfig {
     pub store_in_backend: bool,
@@ -157,7 +160,7 @@ impl Default for AuditConfig {
 }
 
 /// `sdk`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SdkConfig {
     pub supported_minor_window: u32,

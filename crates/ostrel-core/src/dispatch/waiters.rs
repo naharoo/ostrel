@@ -168,7 +168,9 @@ impl<'a> Dispatcher<'a> {
         let members = match self.backend.members(call.op()).await {
             Ok(members) => members,
             Err(error) => {
-                tracing::warn!(call_id = %call.call_id(), %error, "a waiter did not read the membership; the next wake or the reaper does");
+                call.log_context().span().in_scope(|| {
+                    tracing::warn!(%error, "a waiter did not read the membership; the next wake or the reaper does");
+                });
                 return Ok(dispatched);
             }
         };

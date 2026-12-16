@@ -30,6 +30,14 @@ impl CallerAuthentication {
         }
     }
 
+    /// The same authentication, counting each credential it refuses into `failures`.
+    #[must_use]
+    pub fn counting(self, failures: ostrel_core::auth_failures::AuthFailures) -> Self {
+        Self {
+            identification: self.identification.counting(failures),
+        }
+    }
+
     /// The Listener the callers reach this node on, which the admission of every call reads.
     pub fn listener(&self) -> &ListenerConfig {
         self.identification.listener()
@@ -44,7 +52,7 @@ impl CallerAuthentication {
     /// is read.
     pub fn authenticate(&self, metadata: &MetadataMap) -> Result<AuthenticatedCaller, Status> {
         self.identification
-            .authenticate(authorization(metadata)?)
+            .authenticate(self.authorization(metadata)?)
             .map_err(|rejection| rejection_status(&rejection))
     }
 
@@ -54,8 +62,24 @@ impl CallerAuthentication {
         metadata: &MetadataMap,
     ) -> Result<AuthenticatedCaller, Status> {
         self.identification
-            .authenticate_session(authorization(metadata)?)
+            .authenticate_session(self.authorization(metadata)?)
             .map_err(|rejection| rejection_status(&rejection))
+    }
+
+    /// The `authorization` value of the RPC's metadata, or the refusal of one that is not text.
+    fn authorization<'a>(&self, metadata: &'a MetadataMap) -> Result<Option<&'a str>, Status> {
+        metadata
+            .get(AUTHORIZATION)
+            .map(|value| {
+                value.to_str().map_err(|_not_text| {
+                    rejection_status(
+                        &self
+                            .identification
+                            .counted_refusal(Rejection::AuthorizationNotText),
+                    )
+                })
+            })
+            .transpose()
     }
 
     /// The party the RPC acts for: the Client it authenticated as, with the user the request names.
@@ -66,18 +90,6 @@ impl CallerAuthentication {
     ) -> Result<Caller, Rejection> {
         self.identification.party(authenticated, on_behalf_of).await
     }
-}
-
-/// The `authorization` value of the RPC's metadata, or the refusal of one that is not text.
-fn authorization(metadata: &MetadataMap) -> Result<Option<&str>, Status> {
-    metadata
-        .get(AUTHORIZATION)
-        .map(|value| {
-            value
-                .to_str()
-                .map_err(|_not_text| rejection_status(&Rejection::AuthorizationNotText))
-        })
-        .transpose()
 }
 
 #[cfg(test)]

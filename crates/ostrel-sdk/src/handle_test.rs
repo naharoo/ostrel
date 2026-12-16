@@ -508,11 +508,30 @@ async fn a_handle_reports_an_attachment_and_a_deprecated_op() {
     );
 }
 
+/// A gateway whose wall clock moves with the paused clock of the test, as the wall clock of a real process moves
+/// with time, so that what is left of a call's deadline shrinks while attempts are waited out.
+fn ticking(fake: &Arc<FakeGateway>) -> Arc<Gateway> {
+    let start = tokio::time::Instant::now();
+    Arc::new(Gateway::new(
+        fake.rpcs(),
+        tokens(),
+        no_wait(),
+        Time::runtime().with_wall(move || at(NOW) + start.elapsed()),
+    ))
+}
+
+/// `count` attaches no node ever answers.
+fn silent_attaches(count: usize) -> Vec<Answer> {
+    (0..count).map(|_| Answer::NeverAnswers).collect()
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_re_attach_the_gateway_never_answers_ends_at_the_call_s_deadline() {
-    let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::NeverAnswers]);
-    let gateway = gateway(&fake, no_wait(), tokens());
+async fn a_re_attach_nobody_answers_is_tried_again_after_each_attempt_s_own_bound_and_ends_at_the_call_s_deadline()
+ {
+    let fake = FakeGateway::answering(Vec::new()).attaching(silent_attaches(3));
+    let gateway = ticking(&fake);
     let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+    let started = tokio::time::Instant::now();
 
     let completion = within_real_time("the call ends", handle.result()).await;
 
@@ -521,6 +540,92 @@ async fn a_re_attach_the_gateway_never_answers_ends_at_the_call_s_deadline() {
     };
     assert_eq!(failure.code(), OutcomeCode::DeadlineExceeded);
     assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
+    assert_eq!(
+        fake.attachments().len(),
+        3,
+        "an attempt of 10 seconds, three times in the 30 seconds the call has"
+    );
+    assert_eq!(started.elapsed(), Duration::from_secs(30));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_re_attach_nobody_answers_does_not_spend_the_deadline_the_next_attach_answers_in() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![
+        Answer::NeverAnswers,
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"the response"),
+        ]),
+    ]);
+    let gateway = ticking(&fake);
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+    let started = tokio::time::Instant::now();
+
+    assert_eq!(
+        within_real_time("the call ends", handle.result()).await,
+        Completion::Response(b"the response".to_vec())
+    );
+    assert_eq!(fake.attachments().len(), 2);
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_re_attach_nobody_answers_gives_the_shared_connection_up_so_the_next_one_uses_a_new_connection()
+ {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![
+        Answer::NeverAnswers,
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"the response"),
+        ]),
+    ]);
+    let gateway = ticking(&fake);
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    within_real_time("the call ends", handle.result()).await;
+
+    assert_eq!(fake.abandonments(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_re_attach_the_gateway_refused_does_not_give_the_connection_up() {
+    let fake = FakeGateway::answering(Vec::new()).attaching(vec![
+        Answer::Refused(Code::Unavailable, "tcp connect error"),
+        Answer::Closing(vec![
+            accepted(call_id(), at(DEADLINE)),
+            responded(b"the response"),
+        ]),
+    ]);
+    let gateway = ticking(&fake);
+    let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
+
+    within_real_time("the call ends", handle.result()).await;
+
+    assert_eq!(fake.attachments().len(), 2);
+    assert_eq!(fake.abandonments(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_re_attach_nobody_answers_for_a_call_with_less_time_than_an_attempt_ends_at_its_deadline()
+{
+    let fake = FakeGateway::answering(Vec::new()).attaching(silent_attaches(2));
+    let gateway = ticking(&fake);
+    let (detach, _signals) = channel(1);
+    let handle = CallHandle::accepted(
+        gateway,
+        accepted_call(call_id(), at(NOW + 4)),
+        Conversation::new(carrying(Vec::new()), detach, Time::runtime()),
+    );
+    let started = tokio::time::Instant::now();
+
+    let completion = within_real_time("the call ends", handle.result()).await;
+
+    let Completion::Failed(failure) = completion else {
+        panic!("a call with no time left ended, got {completion:?}");
+    };
+    assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
+    assert_eq!(fake.attachments().len(), 1);
+    assert_eq!(started.elapsed(), Duration::from_secs(4));
 }
 
 #[test]
@@ -1571,23 +1676,47 @@ mod on_a_time_source {
     }
 
     #[tokio::test]
-    async fn a_re_attach_nobody_answers_ends_when_the_source_reaches_the_deadline_of_the_call() {
+    async fn a_re_attach_nobody_answers_is_given_up_when_the_source_reaches_its_attempt_bound_and_the_call_ends_at_its_deadline()
+     {
         let manual = ManualTime::new();
-        let fake = FakeGateway::answering(Vec::new()).attaching(vec![Answer::NeverAnswers]);
+        let fake = FakeGateway::answering(Vec::new()).attaching(silent_attaches(3));
         let gateway = gateway_on(&fake, no_wait(), manual.time());
         let (handle, _signals) = waiting_on(gateway, carrying(Vec::new()));
         let mut result = pin!(handle.result());
         manual
-            .driven_until_asleep(&mut result, waits::REATTACH_DEADLINE, 1)
+            .driven_until_asleep(&mut result, waits::REATTACH_ATTEMPT, 1)
             .await;
+        assert_eq!(
+            manual.due(waits::REATTACH_ATTEMPT),
+            vec![Moment::START + Duration::from_secs(10)]
+        );
         assert_eq!(
             manual.due(waits::REATTACH_DEADLINE),
             vec![Moment::START + Duration::from_secs(30)]
         );
 
-        manual.advance(Duration::from_secs(30).saturating_sub(Duration::from_nanos(1)));
+        manual.advance(Duration::from_secs(10).saturating_sub(Duration::from_nanos(1)));
         assert!(poll_now(&mut result).is_pending());
+        assert_eq!(
+            fake.attachments().len(),
+            1,
+            "no second attach before the bound"
+        );
         manual.advance(Duration::from_nanos(1));
+        assert!(poll_now(&mut result).is_pending());
+        assert_eq!(fake.attachments().len(), 2, "attached again at the bound");
+        assert_eq!(
+            manual.due(waits::REATTACH_ATTEMPT),
+            vec![Moment::START + Duration::from_secs(20)]
+        );
+        manual.advance(Duration::from_secs(10));
+        assert!(poll_now(&mut result).is_pending());
+        assert_eq!(fake.attachments().len(), 3);
+        assert_eq!(
+            manual.due(waits::REATTACH_ATTEMPT),
+            vec![Moment::START + Duration::from_secs(30)]
+        );
+        manual.advance(Duration::from_secs(10));
 
         let Poll::Ready(Completion::Failed(failure)) = poll_now(&mut result) else {
             panic!("the deadline passed on a re-attach nobody answered");

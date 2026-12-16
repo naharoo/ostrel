@@ -11,17 +11,19 @@ use ostrel_auth::client::ClientAuth;
 use ostrel_backend::Backend;
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::attachments::Attachments;
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::call_use_cases::{
     CallUseCases, CountStreamItem, EndStreamViolating, InterruptStream, ItemDirection,
 };
 use ostrel_core::cancellation::Cancellations;
+use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
 use ostrel_core::stream_writer::WriteRefused;
 use ostrel_edge_grpc::gateway::session::use_cases::{
-    AskForClaim, AskForHeartbeat, BeginClaim, BeginHeartbeat, BookResult, DeclareInvocationStream,
-    DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance, RecordResult,
-    ReopenQueueWatch, ResponderUseCases, Session,
+    AskForClaim, AskForProgress, AskToRenew, BeginClaim, BeginHeartbeat, BookResult,
+    DeclareInvocationStream, DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance,
+    RecordResult, ReopenQueueWatch, ResponderUseCases, Session,
 };
 
 /// The parts of a node the call use cases read, which live as long as the process.
@@ -107,10 +109,10 @@ pub fn call_use_cases(parts: CallParts) -> CallUseCases {
                     .await
             })
         }),
-        cancel: Arc::new(move |party, call_id, reason, role| {
+        cancel: Arc::new(move |party, call_id, reason, role, surface| {
             Box::pin(async move {
                 cancellations
-                    .cancel_from_stream(&party, call_id, &reason, role)
+                    .cancel_from_stream(&party, call_id, &reason, role, surface)
                     .await
             })
         }),
@@ -233,23 +235,27 @@ fn claiming(
     (begin, ask, finish)
 }
 
-/// The three steps of a heartbeat: what it asks, the Backend's answers, and what it booked.
+/// The steps of a heartbeat: what it asks, the Backend's two answers, and what it booked.
 fn heartbeating(
     sessions: &'static ResponderSessions<'static>,
-) -> (BeginHeartbeat, AskForHeartbeat, FinishHeartbeat) {
+) -> (BeginHeartbeat, AskToRenew, AskForProgress, FinishHeartbeat) {
     let begin: BeginHeartbeat = Arc::new(|session: &mut Session, attempts| {
         ResponderSessions::begin_heartbeat(&session.instance, &mut session.registrations, &attempts)
     });
-    let ask: AskForHeartbeat = Arc::new(move |begun| {
+    let ask_to_renew: AskToRenew = Arc::new(move |begun| {
         Box::pin(async move {
-            let asked = sessions.ask_heartbeat(&begun).await;
-            (begun, asked)
+            sessions
+                .ask_to_renew(&begun.session_id, &begun.renewals)
+                .await
         })
+    });
+    let ask_progress: AskForProgress = Arc::new(move |begun| {
+        Box::pin(async move { sessions.ask_progress(&begun.session_id, &begun.sent).await })
     });
     let finish: FinishHeartbeat = Arc::new(|session: &mut Session, begun, asked| {
         ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
     });
-    (begin, ask, finish)
+    (begin, ask_to_renew, ask_progress, finish)
 }
 
 /// The instance of a Session, named when its `Hello` is read.
@@ -262,24 +268,37 @@ pub fn responder_use_cases(
     sessions: &'static ResponderSessions<'static>,
     client_auth: &Arc<ClientAuth>,
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    open_sessions: OpenCount,
+    failures: AuthFailures,
 ) -> ResponderUseCases {
     let authenticating = Arc::clone(client_auth);
     let authenticating_now = Arc::clone(&now);
+    let authenticating_failures = failures.clone();
     let renewing = Arc::clone(client_auth);
     let (begin_claim, ask_claim, finish_claim) = claiming(sessions);
-    let (begin_heartbeat, ask_heartbeat, finish_heartbeat) = heartbeating(sessions);
+    let (begin_heartbeat, ask_to_renew, ask_progress, finish_heartbeat) = heartbeating(sessions);
     ResponderUseCases {
         terms: sessions.terms(),
         authenticate: Arc::new(move |token| {
             let auth = Arc::clone(&authenticating);
             let now = Arc::clone(&authenticating_now);
-            Box::pin(async move { SessionToken::authenticate(token.as_deref(), &auth, now()) })
+            let failures = authenticating_failures.clone();
+            Box::pin(async move {
+                SessionToken::authenticate(token.as_deref(), &auth, now())
+                    .map_err(|rejection| failures.rejected(AuthSurface::Grpc, rejection))
+            })
         }),
         instance: naming_instances(),
         renew_token: Arc::new(move |held, renewing_token| {
             let auth = Arc::clone(&renewing);
             let now = Arc::clone(&now);
-            Box::pin(async move { held.renew(&renewing_token, &auth, now()) })
+            let failures = failures.clone();
+            Box::pin(async move {
+                held.renew(&renewing_token, &auth, now())
+                    .inspect_err(|refusal| {
+                        failures.refused(AuthSurface::Grpc, AuthFailureReason::of_renewal(refusal));
+                    })
+            })
         }),
         register: Arc::new(move |mut session: Session, request| {
             Box::pin(async move {
@@ -318,13 +337,15 @@ pub fn responder_use_cases(
         time_left: Arc::new(move |claimed| sessions.time_left(claimed)),
         reopen: reopening_queue_watches(sessions),
         draw_report_id: Arc::new(move || sessions.draw_report_id()),
+        sessions: open_sessions,
         record_result: recording_results(sessions),
         book_result: booking_results(),
         begin_claim,
         ask_claim,
         finish_claim,
         begin_heartbeat,
-        ask_heartbeat,
+        ask_to_renew,
+        ask_progress,
         finish_heartbeat,
     }
 }

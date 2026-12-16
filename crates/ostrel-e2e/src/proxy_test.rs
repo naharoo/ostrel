@@ -122,6 +122,26 @@ async fn pointing_the_relay_elsewhere_moves_only_the_connections_made_afterwards
 }
 
 #[tokio::test]
+async fn the_relay_names_the_backends_it_goes_to_and_a_relay_with_none_closes_what_it_accepts() {
+    let backend = named_backend("a").await;
+    let proxy = Proxy::start(vec![backend]).await.expect("the proxy starts");
+    assert_eq!(proxy.backends(), vec![backend]);
+
+    proxy.point_at(Vec::new());
+    assert_eq!(proxy.backends(), Vec::<SocketAddr>::new());
+    let mut stream = TcpStream::connect(proxy.address()).await.expect("accepted");
+    let mut buffer = [0_u8; 8];
+    let read = bounded("the close", GRACE, stream.read(&mut buffer))
+        .await
+        .expect("the relay closes the connection");
+    assert_eq!(read.expect("a clean close"), 0);
+
+    proxy.point_at(vec![backend]);
+    let mut again = TcpStream::connect(proxy.address()).await.expect("accepted");
+    assert_eq!(exchange(&mut again, "x").await, "a:x");
+}
+
+#[tokio::test]
 async fn cutting_closes_the_connections_that_are_open() {
     let proxy = Proxy::start(vec![named_backend("a").await])
         .await
@@ -163,6 +183,29 @@ async fn swallowing_keeps_the_connection_open_and_answers_nothing_until_it_forwa
         "a:back",
         "the first answer is the one to the message sent after the swallowed one"
     );
+}
+
+#[tokio::test]
+async fn swallowing_the_open_connections_leaves_the_ones_made_after_it_relayed() {
+    let proxy = Proxy::start(vec![named_backend("a").await])
+        .await
+        .expect("the proxy starts");
+    let mut old = TcpStream::connect(proxy.address()).await.expect("accepted");
+    assert_eq!(exchange(&mut old, "x").await, "a:x");
+
+    proxy.swallow_open_connections();
+    let mut new = TcpStream::connect(proxy.address()).await.expect("accepted");
+
+    assert_eq!(exchange(&mut new, "fresh").await, "a:fresh");
+    old.write_all(b"lost").await.expect("the relay takes bytes");
+    until(
+        "the message of the old connection swallowed",
+        GRACE,
+        || async { (proxy.swallowed() == 1).then_some(()) },
+    )
+    .await
+    .expect("the relay reads the message and drops it");
+    assert_eq!(exchange(&mut new, "again").await, "a:again");
 }
 
 #[tokio::test]

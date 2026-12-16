@@ -3,9 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
 
-use ostrel_backend::types::StreamDirection;
+use ostrel_backend::types::{QueueGroup, StreamDirection};
 
 use super::*;
+use crate::admission::rejection::Rejection;
+use crate::auth_failures::{AuthFailureReason, AuthSurface};
 
 const OP: &str = "acme.orders.v1.Orders/Create";
 
@@ -48,14 +50,14 @@ const TABLE: [(&str, &str, &[&str], bool); 24] = [
         &["op", "outcome", "node"],
         true,
     ),
-    ("ostrel_calls_in_flight", "gauge", &["op"], false),
-    ("ostrel_queue_depth", "gauge", &["op", "group"], false),
-    ("ostrel_registrations", "gauge", &["op", "group"], false),
+    ("ostrel_calls_in_flight", "gauge", &["op"], true),
+    ("ostrel_queue_depth", "gauge", &["op", "group"], true),
+    ("ostrel_registrations", "gauge", &["op", "group"], true),
     (
         "ostrel_responder_free_credits",
         "gauge",
         &["op", "group"],
-        false,
+        true,
     ),
     (
         "ostrel_stream_items_total",
@@ -81,13 +83,13 @@ const TABLE: [(&str, &str, &[&str], bool); 24] = [
         &["op", "node"],
         true,
     ),
-    ("ostrel_connections", "gauge", &["listener", "node"], false),
-    ("ostrel_sessions", "gauge", &["node"], false),
+    ("ostrel_connections", "gauge", &["listener", "node"], true),
+    ("ostrel_sessions", "gauge", &["node"], true),
     (
         "ostrel_auth_failures_total",
         "counter",
         &["surface", "reason", "node"],
-        false,
+        true,
     ),
     (
         "ostrel_backend_requests_seconds",
@@ -279,6 +281,7 @@ fn finished(outcome: OutcomeCode) -> CallFinished {
         exchange_pattern: ExchangePattern::RequestResponse,
         outcome,
         duration: Duration::from_millis(250),
+        trace_id: None,
     }
 }
 
@@ -325,6 +328,17 @@ fn measured() -> (Metrics, NodeId) {
         Some(&failing("ambiguous")),
     );
     metrics.set_registry_invalid_ops(1);
+    drop(metrics.connections_on("public").enter());
+    drop(metrics.sessions().enter());
+    metrics
+        .auth_failures()
+        .refused(AuthSurface::Grpc, AuthFailureReason::Missing);
+    metrics.show_cluster_counts(&ClusterCounts {
+        calls_in_flight: BTreeMap::from([(op(), 3)]),
+        queue_depth: BTreeMap::from([((op(), QueueGroup::Unassigned), 2)]),
+        registrations: BTreeMap::from([((op(), group_named("payments")), 1)]),
+        free_credits: BTreeMap::from([((op(), group_named("payments")), 4)]),
+    });
     (metrics, node)
 }
 
@@ -397,6 +411,69 @@ fn no_metric_carries_a_label_outside_the_allowed_set_or_one_that_identifies_a_ca
     }
 }
 
+/// The four gauges that are facts of the cluster, which carry no node.
+const CLUSTER_GAUGES: [&str; 4] = [
+    "ostrel_calls_in_flight",
+    "ostrel_queue_depth",
+    "ostrel_registrations",
+    "ostrel_responder_free_credits",
+];
+
+fn group_named(name: &str) -> GroupName {
+    GroupName::try_from(name).expect("a group name")
+}
+
+#[test]
+fn the_four_gauges_of_the_cluster_carry_no_node_and_every_other_sample_does() {
+    let (metrics, node) = measured();
+
+    let read = exposed(&metrics.render());
+
+    for name in CLUSTER_GAUGES {
+        assert_ne!(
+            read.samples
+                .iter()
+                .filter(|sample| sample.name == name)
+                .count(),
+            0,
+            "{name} has a series"
+        );
+    }
+    for sample in &read.samples {
+        let node_label = sample.labels.get("node").map(String::as_str);
+        if CLUSTER_GAUGES.contains(&sample.name.as_str()) {
+            assert_eq!(node_label, None, "{} carries no node", sample.name);
+        } else {
+            assert_eq!(
+                node_label,
+                Some(node.to_string().as_str()),
+                "{} carries its node",
+                sample.name
+            );
+        }
+    }
+}
+
+#[test]
+fn a_node_that_shows_nothing_exposes_none_of_the_four_gauges_and_keeps_its_other_metrics() {
+    let (metrics, _node) = measured();
+
+    metrics.hide_cluster_counts();
+
+    let read = exposed(&metrics.render());
+    for name in CLUSTER_GAUGES {
+        assert_eq!(
+            read.samples
+                .iter()
+                .filter(|sample| sample.name == name)
+                .count(),
+            0,
+            "{name} has no series, which is not a series of zero"
+        );
+    }
+    assert_ne!(read.value("ostrel_registry_invalid_ops", &[]), None);
+}
+
 #[test]
 fn every_sample_carries_the_node_it_was_measured_on() {
     let (metrics, node) = measured();
@@ -404,7 +481,11 @@ fn every_sample_carries_the_node_it_was_measured_on() {
     let read = exposed(&metrics.render());
 
     assert_ne!(read.samples.len(), 0, "the node measured something");
-    for sample in &read.samples {
+    for sample in read
+        .samples
+        .iter()
+        .filter(|sample| !CLUSTER_GAUGES.contains(&sample.name.as_str()))
+    {
         assert_eq!(
             sample.labels.get("node").map(String::as_str),
             Some(node.to_string().as_str()),
@@ -928,4 +1009,260 @@ fn the_group_label_of_a_redelivery_is_left_out_where_the_config_turns_it_off() {
         Some(2.0),
         "both groups count under the one series"
     );
+}
+
+#[test]
+fn a_listener_with_no_connection_yet_shows_a_connection_count_of_zero() {
+    let node = node();
+    let metrics = metrics_of(node);
+
+    let _count = metrics.connections_on("public");
+
+    let read = exposed(&metrics.render());
+    assert_eq!(
+        read.value(
+            "ostrel_connections",
+            &[("listener", "public"), ("node", &node.to_string())]
+        ),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn the_connections_of_each_listener_are_counted_apart_and_fall_as_they_end() {
+    let node = node();
+    let metrics = metrics_of(node);
+    let public = metrics.connections_on("public");
+    let internal = metrics.connections_on("internal");
+    let first = public.enter();
+    let second = public.enter();
+    let third = internal.enter();
+    let node_label = node.to_string();
+    let count = |listener: &str| {
+        exposed(&metrics.render()).value(
+            "ostrel_connections",
+            &[("listener", listener), ("node", &node_label)],
+        )
+    };
+
+    assert_eq!(count("public"), Some(2.0));
+    assert_eq!(count("internal"), Some(1.0));
+    drop(first);
+    assert_eq!(count("public"), Some(1.0));
+    drop((second, third));
+    assert_eq!(count("public"), Some(0.0));
+    assert_eq!(count("internal"), Some(0.0));
+}
+
+#[test]
+fn two_handles_of_one_listener_count_into_the_same_series() {
+    let metrics = metrics_of(node());
+    let first = metrics.connections_on("public");
+    let second = metrics.connections_on("public");
+
+    let held = first.enter();
+
+    assert_eq!(second.current(), 1);
+    drop(held);
+    assert_eq!(second.current(), 0);
+}
+
+#[test]
+fn the_sessions_of_the_node_are_counted_and_fall_as_they_end() {
+    let node = node();
+    let metrics = metrics_of(node);
+    let sessions = metrics.sessions();
+    let node_label = node.to_string();
+    let count = || exposed(&metrics.render()).value("ostrel_sessions", &[("node", &node_label)]);
+    assert_eq!(count(), Some(0.0));
+
+    let first = sessions.enter();
+    let second = sessions.enter();
+    assert_eq!(count(), Some(2.0));
+
+    drop(first);
+    assert_eq!(count(), Some(1.0));
+    drop(second);
+    assert_eq!(count(), Some(0.0));
+}
+
+#[test]
+fn a_refused_credential_is_counted_by_surface_and_reason_on_the_node_that_refused_it() {
+    let node = node();
+    let metrics = metrics_of(node);
+    let failures = metrics.auth_failures();
+
+    failures.refused(AuthSurface::Grpc, AuthFailureReason::Expired);
+    failures.refused(AuthSurface::Grpc, AuthFailureReason::Expired);
+    failures.refused(AuthSurface::Token, AuthFailureReason::Invalid);
+
+    let read = exposed(&metrics.render());
+    let node_label = node.to_string();
+    let count = |surface: &str, reason: &str| {
+        read.value(
+            "ostrel_auth_failures_total",
+            &[
+                ("surface", surface),
+                ("reason", reason),
+                ("node", &node_label),
+            ],
+        )
+    };
+    assert_eq!(count("grpc", "expired"), Some(2.0));
+    assert_eq!(count("token", "invalid"), Some(1.0));
+    assert_eq!(count("http", "expired"), None);
+}
+
+#[test]
+fn a_node_that_refused_no_credential_exposes_no_failure_series() {
+    let metrics = metrics_of(node());
+
+    let read = exposed(&metrics.render());
+
+    assert!(
+        read.samples
+            .iter()
+            .all(|sample| sample.name != "ostrel_auth_failures_total"),
+        "no series before the first refusal"
+    );
+}
+
+#[test]
+fn a_call_refused_for_its_credential_is_counted_once_under_the_reason_it_was_decided() {
+    let metrics = metrics_of(node());
+    let failures = metrics.auth_failures();
+
+    let answered = failures.rejected(AuthSurface::Http, Rejection::AuthorizationNotText);
+    let untouched = failures.rejected(AuthSurface::Http, Rejection::UnknownOp);
+
+    assert_eq!(answered, Rejection::AuthorizationNotText);
+    assert_eq!(untouched, Rejection::UnknownOp);
+    let read = exposed(&metrics.render());
+    let total: f64 = read
+        .samples
+        .iter()
+        .filter(|sample| sample.name == "ostrel_auth_failures_total")
+        .map(|sample| sample.value)
+        .sum();
+    assert_eq!(total, 1.0);
+}
+
+const TRACE: &str = "0af7651916cd43dd8448eb211c80319c";
+
+fn finished_in_trace(trace_id: Option<&str>) -> CallFinished {
+    CallFinished {
+        trace_id: trace_id.map(str::to_owned),
+        ..finished(OutcomeCode::Ok)
+    }
+}
+
+fn exemplar_lines(exposition: &str) -> Vec<&str> {
+    exposition
+        .lines()
+        .filter(|line| line.contains(" # {"))
+        .collect()
+}
+
+#[test]
+fn a_sampled_call_that_finished_attaches_its_trace_id_to_the_bucket_its_duration_fell_in() {
+    let metrics = metrics_of(node()).with_exemplars(true);
+    metrics.call_finished(&finished_in_trace(Some(TRACE)));
+
+    let exposition = metrics.render_openmetrics();
+
+    let lines = exemplar_lines(&exposition);
+    assert_eq!(lines.len(), 1, "{exposition}");
+    assert!(
+        lines[0].starts_with("ostrel_call_duration_seconds_bucket{node="),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[0].ends_with(
+            "le=\"0.48828125\",op=\"acme.orders.v1.Orders/Create\",outcome=\"OK\"} 1 # {trace_id=\"0af7651916cd43dd8448eb211c80319c\"} 0.25"
+        ),
+        "{}",
+        lines[0]
+    );
+}
+
+#[test]
+fn a_call_whose_trace_is_not_sampled_attaches_no_exemplar() {
+    let metrics = metrics_of(node()).with_exemplars(true);
+    metrics.call_finished(&finished_in_trace(None));
+
+    let exposition = metrics.render_openmetrics();
+
+    assert_eq!(exemplar_lines(&exposition), Vec::<&str>::new());
+    assert!(
+        exposition.contains("ostrel_call_duration_seconds_count{"),
+        "the call was still observed"
+    );
+}
+
+#[test]
+fn with_exemplars_off_a_sampled_call_attaches_none() {
+    let metrics = metrics_of(node()).with_exemplars(false);
+    metrics.call_finished(&finished_in_trace(Some(TRACE)));
+
+    assert_eq!(
+        exemplar_lines(&metrics.render_openmetrics()),
+        Vec::<&str>::new()
+    );
+}
+
+#[test]
+fn the_text_format_is_the_same_bytes_with_exemplars_on_or_off() {
+    let node = node();
+    let on = metrics_of(node).with_exemplars(true);
+    let off = metrics_of(node).with_exemplars(false);
+    for metrics in [&on, &off] {
+        metrics.call_finished(&finished_in_trace(Some(TRACE)));
+    }
+
+    let text = on.render();
+
+    assert_eq!(text, off.render());
+    assert!(!text.contains("trace_id"), "{text}");
+    assert!(!text.contains("# EOF"), "{text}");
+}
+
+#[test]
+fn the_openmetrics_document_has_one_end_marker_and_the_cluster_gauges_before_it() {
+    let (metrics, _node) = measured();
+    let metrics = metrics.with_exemplars(true);
+
+    let document = metrics.render_openmetrics();
+
+    assert_eq!(document.matches("# EOF").count(), 1, "{document}");
+    assert!(document.ends_with("# EOF\n"), "{document}");
+    let eof = document.find("# EOF").unwrap_or_default();
+    for name in [
+        "ostrel_calls_in_flight{",
+        "ostrel_queue_depth{",
+        "ostrel_registrations{",
+        "ostrel_responder_free_credits{",
+        "ostrel_calls_total{",
+    ] {
+        let at = document.find(name);
+        assert!(at.is_some_and(|at| at < eof), "{name} in {document}");
+    }
+}
+
+#[test]
+fn the_connections_of_every_listener_are_counted_in_all_and_a_dropped_one_is_counted_out() {
+    let metrics = metrics_of(node());
+    let public = metrics.connections_on("public");
+    let control = metrics.connections_on("control");
+    assert_eq!(metrics.open_connections(), 0);
+
+    let first = public.enter();
+    let second = public.enter();
+    let third = control.enter();
+    assert_eq!(metrics.open_connections(), 3);
+
+    drop((first, third));
+    assert_eq!(metrics.open_connections(), 1);
+    drop(second);
+    assert_eq!(metrics.open_connections(), 0);
 }

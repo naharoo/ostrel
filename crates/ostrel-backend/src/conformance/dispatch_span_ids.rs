@@ -40,6 +40,7 @@ fn given(what: &str) -> SpanId {
 fn responder_in(name: &str, lease_ttl: Duration, op: &OpId) -> Registration {
     Registration {
         lease_ttl,
+        sdk: None,
         ..registration(
             &session(&format!("{name}-session")),
             NodeId::generate(),

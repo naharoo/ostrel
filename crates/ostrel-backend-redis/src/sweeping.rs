@@ -1,10 +1,9 @@
 use std::num::NonZeroU32;
 
-use ostrel_backend::types::{Channel, SweepKind};
+use ostrel_backend::types::{Channel, Retention, SweepKind};
 use ostrel_backend::{BackendError, Result};
 use redis::Value;
 
-use crate::error::{RedisBackendError, UnsupportedFeature};
 use crate::keys::Keys;
 use crate::reply::Fields;
 use crate::scripts::{ScriptArgs, ScriptName};
@@ -14,8 +13,6 @@ use crate::scripts::{ScriptArgs, ScriptName};
 pub(crate) enum SweepError {
     #[error("a sweep needs a batch of at least one")]
     NoBatch,
-    #[error("sweeping needs {feature}, which the Redis backend does not support yet")]
-    Unsupported { feature: UnsupportedFeature },
 }
 
 impl From<SweepError> for BackendError {
@@ -24,9 +21,6 @@ impl From<SweepError> for BackendError {
             SweepError::NoBatch => Self::Invalid {
                 detail: error.to_string(),
             },
-            SweepError::Unsupported { feature } => {
-                RedisBackendError::Unsupported { feature }.into()
-            }
         }
     }
 }
@@ -39,12 +33,13 @@ pub(crate) struct Sweeping {
 }
 
 impl Sweeping {
-    /// None for a kind the Redis Backend does not store yet: DEKs and audit events. Revision retention is a
-    /// registry setting `sweep` is not given, so sweeping revisions is unsupported.
+    /// None for a kind the Redis Backend does not store yet: DEKs. `retention` says how long an audit event is
+    /// kept, how many revisions of a contract are retained and for how long after being replaced.
     pub(crate) fn new(
         kind: SweepKind,
         batch: u32,
         keys: &Keys,
+        retention: &Retention,
     ) -> Result<Option<Self>, SweepError> {
         let batch = NonZeroU32::new(batch).ok_or(SweepError::NoBatch)?;
         let args = ScriptArgs::new().text(batch);
@@ -57,13 +52,19 @@ impl Sweeping {
                 ScriptName::SweepRegistrations,
                 args.text(keys.channel(&Channel::Membership)),
             ),
-            SweepKind::Revisions => Err(SweepError::Unsupported {
-                feature: UnsupportedFeature::RevisionRetention,
-            }),
+            SweepKind::Revisions => sweeping(
+                ScriptName::SweepRevisions,
+                args.text(retention.revisions)
+                    .text(retention.revision_age.as_micros()),
+            ),
             SweepKind::Dedup => sweeping(ScriptName::SweepDedup, args),
             SweepKind::Quotas => sweeping(ScriptName::SweepQuotas, args),
             SweepKind::Streams => sweeping(ScriptName::SweepStreams, args),
-            SweepKind::Deks | SweepKind::Audit => Ok(None),
+            SweepKind::Audit => sweeping(
+                ScriptName::SweepAudit,
+                args.text(retention.audit.as_micros()),
+            ),
+            SweepKind::Deks => Ok(None),
         }
     }
 

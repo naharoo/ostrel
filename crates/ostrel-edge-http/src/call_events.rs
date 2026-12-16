@@ -4,6 +4,7 @@
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
+use ostrel_config::ListenerKind;
 use ostrel_core::admission::AdmittedCall;
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::attachments::{Attached, Attachment, CallRefused, Finished};
@@ -21,7 +22,7 @@ use ostrel_proto::detail_code::ACCEPT_UNSUPPORTED;
 use ostrel_proto::identifiers::CallId;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, RejectReason};
 use serde_json::json;
-use tracing::Instrument as _;
+use tracing::{Instrument as _, Span};
 
 use crate::call_document::instant;
 use crate::call_resource::unknown_call;
@@ -68,10 +69,12 @@ impl HttpCalls {
         };
         let attached =
             (self.calls.attach)(caller.clone(), call_id, None, None, self.listener.clone()).await;
-        let start = match attached {
-            Ok(Attached::Finished(finished)) => Start::Ended(finished),
-            Ok(Attached::Waiting(attachment)) => Start::Going { attachment },
-            Err(expired @ CallRefused::ResultExpired { .. }) => Start::Expired(expired.outcome()),
+        let (start, trace) = match attached {
+            Ok((Attached::Finished(finished), trace)) => (Start::Ended(finished), trace),
+            Ok((Attached::Waiting(attachment), trace)) => (Start::Going { attachment }, trace),
+            Err(expired @ CallRefused::ResultExpired { .. }) => {
+                (Start::Expired(expired.outcome()), None)
+            }
             Err(refused) => return problem(&refused.outcome(), &ProblemExtras::default()),
         };
         let telling = match &start {
@@ -80,7 +83,13 @@ impl HttpCalls {
                 self.read_telling(TellingOf::Call(call_id)).await.ok()
             }
         };
-        self.follow(caller, call_id, telling, start, None)
+        let context = CallLogContext::of(call_id).caller(&caller);
+        let span = match &trace {
+            Some(trace) => context.in_call_trace(trace),
+            None => context,
+        }
+        .span();
+        self.follow(caller, call_id, telling, start, None, span)
     }
 
     /// An invoke that asked for an event stream, whose call was admitted: its `accepted` event, then what
@@ -89,6 +98,7 @@ impl HttpCalls {
         &self,
         caller: Caller,
         admitted: &AdmittedCall,
+        span: Span,
     ) -> Response {
         let telling = self
             .read_telling(TellingOf::Op {
@@ -105,6 +115,7 @@ impl HttpCalls {
                 attachment: Attachment::of_caller(admitted),
             },
             CallerStream::of(admitted),
+            span,
         )
     }
 
@@ -117,6 +128,7 @@ impl HttpCalls {
         telling: Option<CallTelling>,
         start: Start,
         stream: Option<CallerStream>,
+        span: Span,
     ) -> Response {
         let (writer, body) = sse_channel();
         let mut response = Response::new(body);
@@ -128,7 +140,6 @@ impl HttpCalls {
             headers.insert(DEPRECATION, HeaderValue::from_static("true"));
         }
         let answers = self.clone();
-        let span = CallLogContext::of(call_id).caller(&caller).span();
         let mut link = EventLink::new(writer, call_id, telling);
         if let Some(stream) = stream {
             link = link.streaming(self.calls.clone(), stream);
@@ -161,6 +172,7 @@ impl HttpCalls {
                     drain: &self.drain,
                     keepalive_interval: self.settings.sse_keepalive_interval,
                     departure: Departure::CancelsUnlessDraining,
+                    surface: ListenerKind::Http,
                 };
                 let accepted = json!({
                     "callId": attachment.call_id().to_string(),
@@ -191,6 +203,7 @@ impl HttpCalls {
         Waits {
             keepalive: self.waits.keepalive.clone(),
             claim: self.waits.poll.clone(),
+            heartbeat_deadline: self.waits.poll.clone(),
             attachment_poll: self.waits.poll.clone(),
             stream_poll: self.waits.poll.clone(),
             call_watch: self.waits.call_watch.clone(),

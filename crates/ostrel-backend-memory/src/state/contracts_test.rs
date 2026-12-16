@@ -350,3 +350,90 @@ fn hex_of(content: &str) -> String {
         digits
     })
 }
+
+fn keeping(revisions: u32, age_micros: u64) -> ContractsState {
+    let mut contracts = ContractsState::default();
+    contracts.keep(Retention {
+        revisions: NonZeroU32::new(revisions).unwrap(),
+        revision_age: Duration::from_micros(age_micros),
+        ..Retention::default()
+    });
+    contracts
+}
+
+fn pushed(contracts: &mut ContractsState, package_text: &str, contents: &[&'static str]) {
+    for (at, content) in contents.iter().enumerate() {
+        let expect = contracts.changes(Seq::ZERO).seq;
+        contracts
+            .put_revision(
+                write(package_text, content),
+                expect,
+                ts(1_000 * (i64::try_from(at).unwrap() + 1)),
+            )
+            .unwrap();
+    }
+}
+
+fn numbers(contracts: &ContractsState, package_text: &str) -> Vec<RevisionNumber> {
+    contracts
+        .revisions(&package(package_text))
+        .into_iter()
+        .map(|meta| meta.revision)
+        .collect()
+}
+
+#[test]
+fn a_sweep_keeps_the_latest_revision_where_one_revision_is_retained() {
+    let mut contracts = keeping(1, 0);
+    pushed(&mut contracts, "acme.orders.v1", &["one", "two", "three"]);
+
+    assert_eq!(contracts.sweep(ts(i64::MAX / 2), 10), 2);
+
+    assert_eq!(numbers(&contracts, "acme.orders.v1"), vec![rev(3)]);
+    assert_eq!(contracts.sweep(ts(i64::MAX / 2), 10), 0);
+}
+
+#[test]
+fn a_revision_is_swept_from_the_moment_its_bound_has_passed_since_the_next_was_pushed() {
+    let mut contracts = keeping(1, 500);
+    pushed(&mut contracts, "acme.orders.v1", &["one", "two"]);
+    let replaced_at = 2_000;
+
+    assert_eq!(contracts.sweep(ts(replaced_at + 499), 10), 0);
+    assert_eq!(contracts.sweep(ts(replaced_at + 500), 10), 1);
+}
+
+#[test]
+fn a_sweep_deletes_the_revisions_replaced_earliest_first_across_contracts_up_to_its_batch() {
+    let mut contracts = keeping(1, 0);
+    pushed(&mut contracts, "acme.orders.v1", &["one", "two"]);
+    pushed(&mut contracts, "acme.billing.v1", &["uno"]);
+    contracts
+        .put_revision(
+            write("acme.billing.v1", "dos"),
+            contracts.changes(Seq::ZERO).seq,
+            ts(1_500),
+        )
+        .unwrap();
+
+    assert_eq!(contracts.sweep(ts(10_000), 1), 1);
+
+    assert_eq!(
+        numbers(&contracts, "acme.billing.v1"),
+        vec![rev(2)],
+        "billing's first revision was replaced at 1500, before orders' at 2000"
+    );
+    assert_eq!(numbers(&contracts, "acme.orders.v1"), vec![rev(1), rev(2)]);
+}
+
+#[test]
+fn a_sweep_of_a_deleted_contract_deletes_nothing() {
+    let mut contracts = keeping(1, 0);
+    pushed(&mut contracts, "acme.orders.v1", &["one", "two"]);
+    let current = contracts.changes(Seq::ZERO).seq;
+    contracts
+        .delete(&package("acme.orders.v1"), current)
+        .unwrap();
+
+    assert_eq!(contracts.sweep(ts(10_000), 10), 0);
+}

@@ -341,6 +341,27 @@ async fn a_registration_is_judged_with_the_streams_capability_the_hello_listed()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_registration_is_made_by_a_session_declaring_the_sdk_of_its_hello() {
+    let node = FakeNode::new();
+    node.will_register(Ok(registration()));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+
+    session
+        .send(session_frame(Client::Register(register())))
+        .await;
+
+    assert!(matches!(
+        session.next_frame().await.frame,
+        Some(Server::Registered(_))
+    ));
+    assert_eq!(
+        node.asked().registered_sdks,
+        [Some("ostrel-rust/1.9.0".to_owned())]
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_resume_is_judged_with_the_streams_capability_the_hello_listed() {
     for (capabilities, expected) in [
         (vec!["resume"], StreamsCapability::NotListed),
@@ -545,4 +566,126 @@ async fn a_session_whose_responder_never_read_its_welcome_is_over() {
         Vec::new(),
         "a session whose welcome reached nobody claims nothing"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_is_counted_from_its_welcome_and_not_after_its_responder_hangs_up() {
+    let node = FakeNode::new();
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+
+    assert_eq!(node.sessions_open(), 1);
+
+    session.hang_up();
+    assert!(session.ended().await);
+    assert_eq!(node.sessions_open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_open_session_is_counted() {
+    let node = FakeNode::new();
+    let mut first = open_session(&node, hello(), &[]).await;
+    first.welcome().await;
+    let mut second = open_session(&node, hello(), &[]).await;
+    second.welcome().await;
+
+    assert_eq!(node.sessions_open(), 2);
+
+    first.hang_up();
+    assert!(first.ended().await);
+    assert_eq!(node.sessions_open(), 1);
+    second.hang_up();
+    assert!(second.ended().await);
+    assert_eq!(node.sessions_open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_stream_breaks_is_counted_out() {
+    let node = FakeNode::new();
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+    assert_eq!(node.sessions_open(), 1);
+
+    session
+        .break_stream(Status::unavailable("the connection broke"))
+        .await;
+
+    assert!(session.ended().await);
+    assert_eq!(node.sessions_open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_the_node_closes_for_a_second_hello_is_counted_out() {
+    let node = FakeNode::new();
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+    assert_eq!(node.sessions_open(), 1);
+
+    session.send(hello()).await;
+
+    let status = session.closed().await;
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert!(session.ended().await);
+    assert_eq!(node.sessions_open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_that_was_never_opened_is_never_counted() {
+    let node = FakeNode::new();
+    node.will_authenticate(Err(Rejection::ClientTokenMissing));
+
+    let refusal = open_session(&node, hello(), &[]).await.refusal();
+    assert_eq!(refusal.code(), Code::Unauthenticated);
+    assert_eq!(node.sessions_open(), 0);
+
+    let refusal = open_session(&node, session_frame(Client::Drain(wire::Drain {})), &[])
+        .await
+        .refusal();
+    assert_eq!(refusal.code(), Code::InvalidArgument);
+    assert_eq!(node.sessions_open(), 0);
+
+    let broken = open_broken_session(&node, Status::unavailable("the connection broke"))
+        .await
+        .refusal();
+    assert_eq!(broken.code(), Code::Unavailable);
+    assert_eq!(node.sessions_open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_the_node_refuses_for_a_frame_before_its_welcome_is_not_left_counted() {
+    let node = FakeNode::new();
+
+    let refusal = open_session(
+        &node,
+        hello(),
+        &[session_frame(Client::Drain(wire::Drain {}))],
+    )
+    .await
+    .refusal();
+
+    assert_eq!(refusal.code(), Code::InvalidArgument);
+    assert_eq!(node.sessions_open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_the_node_could_not_write_leaves_no_session_counted() {
+    let node = FakeNode::new();
+    node.will_resume(Err(RegisterError::Backend(BackendError::Conflict {
+        detail: "the backend is out of step".to_owned(),
+    })));
+
+    let refusal = open_session(
+        &node,
+        hello_resuming(Resume {
+            previous_session_id: "s_before".to_owned(),
+            registrations: vec![register()],
+            in_flight: Vec::new(),
+        }),
+        &[],
+    )
+    .await
+    .refusal();
+
+    assert_eq!(refusal.code(), Code::Internal);
+    assert_eq!(node.sessions_open(), 0);
 }

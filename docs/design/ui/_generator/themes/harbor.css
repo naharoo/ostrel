@@ -1,0 +1,66 @@
+/* Harbor: cool slate neutrals, deep indigo accent; info is sky blue so it never reads as the accent. */
+  /* Surfaces and text */
+  --bg: light-dark(#f3f5f9, #0a0f1c);
+  --surface: light-dark(#ffffff, #10172a);
+  --surface-2: light-dark(#e9edf4, #182136);
+  --rail-bg: light-dark(#f8fafc, #0c1222);
+  --text: light-dark(#0f172a, #e4e9f3);
+  --text-muted: light-dark(#4b5669, #9ba6ba);
+  --text-disabled: light-dark(#6f7a8c, #76829a);
+  --border: light-dark(#dde3ec, #222c43);
+  --border-strong: light-dark(#c4cddb, #334059);
+  --control-border: light-dark(#7b889e, #64728e);
+  --row-line: light-dark(#edf0f5, #1a2237);
+  --row-hover: light-dark(#f7f9fc, #141c30);
+  --row-cursor: light-dark(#eef0fd, #1b2146);
+  --table-head-bg: light-dark(#fafbfd, #121a2e);
+  /* Accent */
+  --accent: light-dark(#3d4fd0, #8e9cff);
+  --accent-hover: light-dark(#2f3fae, #aab5ff);
+  --accent-soft: light-dark(#eef0fe, #1c2250);
+  --on-accent: light-dark(#ffffff, #0a0f33);
+  --link: light-dark(#3546c4, #9eabff);
+  --link-hover: light-dark(#26339a, #c0c8ff);
+  --focus: light-dark(#3d4fd0, #a3afff);
+  --selection: light-dark(#d6dcfb, #2c3778);
+  /* Depth and chrome */
+  --toast-bg: light-dark(#0f172a, #e4e9f3);
+  --toast-text: light-dark(#ffffff, #0a0f1c);
+  --code-bg: light-dark(#f8fafc, #0c1222);
+  --bar-track: light-dark(#e3e8ef, #232c42);
+  --on-solid: light-dark(#ffffff, #0a0f1c);
+  /* States */
+  --ok-text: light-dark(#146c3a, #5fd690);
+  --ok-bg: light-dark(#eaf7ef, #0f2619);
+  --ok-line: light-dark(#bfe5cd, #1d4a31);
+  --ok-solid: light-dark(#177a45, #3cc27c);
+  --warn-text: light-dark(#8a4a00, #f5b94e);
+  --warn-bg: light-dark(#fff6e3, #2a200d);
+  --warn-line: light-dark(#f3d79b, #5c4416);
+  --warn-solid: light-dark(#a15c00, #e8a438);
+  --bad-text: light-dark(#b4182c, #ff8a94);
+  --bad-bg: light-dark(#fff0f1, #2f1219);
+  --bad-line: light-dark(#f7c5cb, #66232e);
+  --bad-solid: light-dark(#cf2338, #f0566a);
+  --bad-solid-hover: light-dark(#aa1a2d, #ff7083);
+  --on-bad: light-dark(#ffffff, #22060b);
+  --info-text: light-dark(#0b5f8a, #5fd0e3);
+  --info-bg: light-dark(#e8f5fc, #0b252c);
+  --info-line: light-dark(#bde0f2, #1a4a55);
+  --info-solid: light-dark(#0b6f9e, #33bfd4);
+  /* Policy layers */
+  --ly-builtin: light-dark(#6b7486, #9ba6ba);
+  --ly-cluster: light-dark(#0e7490, #4cc3e0);
+  --ly-service: light-dark(#b45309, #f0a24a);
+  --ly-op: light-dark(#3d4fd0, #8e9cff);
+  --ly-group: light-dark(#be185d, #f472b6);
+  /* Depth: shadows tinted with the neutrals, the accent's glow */
+  --btn-shadow: 0 1px 2px light-dark(rgb(15 23 42 / 0.06), rgb(0 0 0 / 0.4)), inset 0 -1px 0 light-dark(rgb(15 23 42 / 0.04), transparent);
+  --shadow: 0 1px 2px light-dark(rgb(15 23 42 / 0.05), rgb(0 0 0 / 0.35)), 0 4px 14px light-dark(rgb(15 23 42 / 0.05), rgb(0 0 0 / 0.25));
+  --shadow-pop: 0 2px 6px light-dark(rgb(15 23 42 / 0.07), rgb(0 0 0 / 0.4)), 0 24px 60px light-dark(rgb(15 23 42 / 0.18), rgb(0 0 0 / 0.6));
+  --backdrop: light-dark(rgb(15 23 42 / 0.3), rgb(0 0 0 / 0.62));
+  --accent-glow: rgb(61 79 208 / 0.3); --brand-glow: light-dark(rgb(61 79 208 / 0.3), rgb(0 0 0 / 0.5));
+  --avatar-bg: linear-gradient(135deg, #4f60e6, #2f3db0); --avatar-text: #ffffff;
+  --btn-bg: var(--surface); --btn-bg-hover: var(--surface-2); --input-bg: var(--surface);
+  --code-text: var(--text); --scroll-thumb: var(--border-strong); --spark: var(--accent);
+  --nav-alert-text: var(--bad-text); --nav-alert-bg: var(--bad-bg); --nav-alert-line: var(--bad-line);

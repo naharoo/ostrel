@@ -2,7 +2,7 @@
 //! cut every connection, or swallow what crosses it.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -27,6 +27,9 @@ struct State {
     backends: Mutex<Vec<SocketAddr>>,
     next: AtomicUsize,
     swallowing: AtomicBool,
+    /// Connections accepted at an epoch up to this one are swallowed whatever `swallowing` says.
+    swallowing_through: AtomicU64,
+    epoch: AtomicU64,
     holding: watch::Sender<bool>,
     /// Taken for reading by a chunk from the moment it finds the relay not holding until it is written, and
     /// for writing by [`Proxy::hold`] once, so that no chunk is half way past the check when it returns.
@@ -91,6 +94,8 @@ impl Proxy {
             backends: Mutex::new(backends),
             next: AtomicUsize::new(0),
             swallowing: AtomicBool::new(false),
+            swallowing_through: AtomicU64::new(0),
+            epoch: AtomicU64::new(1),
             holding: watch::channel(false).0,
             passing: RwLock::new(()),
             held_commands: AtomicUsize::new(0),
@@ -129,6 +134,15 @@ impl Proxy {
             .unwrap_or_else(PoisonError::into_inner) = backends;
     }
 
+    /// The backends new connections go to now.
+    pub fn backends(&self) -> Vec<SocketAddr> {
+        self.state
+            .backends
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Closes every connection that is open, as a network that drops them does.
     pub fn cut_connections(&self) {
         self.state.cut.send_modify(|generation| *generation += 1);
@@ -138,6 +152,13 @@ impl Proxy {
     /// keeps them open: a link that is half open.
     pub fn swallow(&self) {
         self.state.swallowing.store(true, Ordering::SeqCst);
+    }
+
+    /// As [`Proxy::swallow`] for the connections open now alone: the peer of each has gone silent and nothing has
+    /// closed them. The connections accepted after this call are relayed as usual.
+    pub fn swallow_open_connections(&self) {
+        let epoch = self.state.epoch.fetch_add(1, Ordering::SeqCst);
+        self.state.swallowing_through.store(epoch, Ordering::SeqCst);
     }
 
     /// Forwards again.
@@ -301,11 +322,12 @@ async fn accept(listener: TcpListener, state: Arc<State>) {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .map(|(wanted, bound)| Arc::new(StreamGate::new(wanted, bound)));
-        tokio::spawn(relay(client, Arc::clone(&state), gate));
+        let born = state.epoch.load(Ordering::SeqCst);
+        tokio::spawn(relay(client, Arc::clone(&state), gate, born));
     }
 }
 
-async fn relay(client: TcpStream, state: Arc<State>, gate: Option<Arc<StreamGate>>) {
+async fn relay(client: TcpStream, state: Arc<State>, gate: Option<Arc<StreamGate>>, born: u64) {
     let Some(backend) = connect_to_a_backend(&state).await else {
         return;
     };
@@ -313,8 +335,8 @@ async fn relay(client: TcpStream, state: Arc<State>, gate: Option<Arc<StreamGate
     let (from_backend, to_backend) = backend.into_split();
     let mut cut = state.cut.subscribe();
     tokio::select! {
-        () = pump(from_client, to_backend, Toward::Backend, Arc::clone(&state), gate.clone()) => {}
-        () = pump(from_backend, to_client, Toward::Client, Arc::clone(&state), gate) => {}
+        () = pump(from_client, to_backend, Toward::Backend, Arc::clone(&state), gate.clone(), born) => {}
+        () = pump(from_backend, to_client, Toward::Client, Arc::clone(&state), gate, born) => {}
         _changed = cut.changed() => {}
     }
 }
@@ -440,6 +462,7 @@ async fn pump(
     toward: Toward,
     state: Arc<State>,
     gate: Option<Arc<StreamGate>>,
+    born: u64,
 ) {
     let mut buffer = vec![0_u8; CHUNK];
     loop {
@@ -477,7 +500,9 @@ async fn pump(
             drop(passing);
             wait_while_held(&state, toward).await;
         };
-        if state.swallowing.load(Ordering::SeqCst) {
+        if state.swallowing.load(Ordering::SeqCst)
+            || born <= state.swallowing_through.load(Ordering::SeqCst)
+        {
             state.swallowed.fetch_add(1, Ordering::SeqCst);
             continue;
         }

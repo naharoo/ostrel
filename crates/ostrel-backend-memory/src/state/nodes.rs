@@ -48,7 +48,10 @@ impl NodesState {
         self.nodes
             .values()
             .filter(|lease| lease.expires_at > now)
-            .map(|lease| lease.info.clone())
+            .map(|lease| NodeInfo {
+                lease_ends_at: Some(lease.expires_at),
+                ..lease.info.clone()
+            })
             .collect()
     }
 }

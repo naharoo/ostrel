@@ -75,10 +75,7 @@ fn an_unsupported_feature_is_an_internal_backend_error_that_is_not_retried() {
 
 #[test]
 fn unsupported_names_the_feature() {
-    let named = [
-        (UnsupportedFeature::Streams, "streams"),
-        (UnsupportedFeature::RevisionRetention, "revision retention"),
-    ];
+    let named = [(UnsupportedFeature::Streams, "streams")];
 
     for (feature, name) in named {
         assert_eq!(

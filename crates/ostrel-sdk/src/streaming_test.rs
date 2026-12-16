@@ -846,3 +846,50 @@ fn the_end_of_a_stream_is_the_completion_the_node_decided() {
         Completion::Failed(Failure::interrupted(Interruption::DeadlinePassed))
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_call_sends_its_span_in_the_header_and_ends_it_when_the_node_accepted_the_call()
+{
+    let exporter = crate::test_support::recording();
+    let (server, fake, client) = gateway();
+    server.writes(accepted(call_id(), at(NOW + 30))).await;
+
+    let stream = client.request_stream(watch()).await.expect("accepted");
+
+    let spans = exporter.get_finished_spans().expect("readable");
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].name, format!("ostrel.call {OP}"));
+    assert_eq!(
+        crate::test_support::attribute(&spans[0], "ostrel.call_id").as_deref(),
+        Some(CALL)
+    );
+    let trace = fake.stream_headers()[0].trace.clone().expect("a context");
+    assert_eq!(
+        trace.traceparent,
+        format!(
+            "00-{}-{}-01",
+            spans[0].span_context.trace_id(),
+            spans[0].span_context.span_id()
+        )
+    );
+    drop(stream);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_call_the_rpc_refuses_ends_its_span_as_an_error_after_sending_it_in_the_header()
+{
+    let exporter = crate::test_support::recording();
+    let fake = FakeGateway::streaming(vec![StreamAnswer::Refused(Code::Unavailable, "draining")]);
+    let client = issuing_client(&fake);
+
+    let _failure = client.request_stream(watch()).await.expect_err("refused");
+
+    let spans = exporter.get_finished_spans().expect("readable");
+    assert_eq!(spans.len(), 1);
+    assert!(
+        matches!(spans[0].status, opentelemetry::trace::Status::Error { .. }),
+        "{:?}",
+        spans[0].status
+    );
+    assert!(fake.stream_headers()[0].trace.is_some());
+}

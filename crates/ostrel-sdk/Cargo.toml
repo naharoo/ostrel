@@ -10,6 +10,7 @@ publish.workspace = true
 futures-core = { workspace = true }
 h2 = { workspace = true }
 http = { workspace = true }
+opentelemetry = { workspace = true }
 ostrel-proto = { path = "../ostrel-proto" }
 prost-types = { workspace = true }
 rand = { workspace = true }
@@ -24,6 +25,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 proptest = { workspace = true }
 prost = { workspace = true }

@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use ostrel_backend::BackendError;
@@ -8,7 +7,7 @@ use ostrel_backend::BackendError;
 use super::*;
 use crate::error::ConnectError;
 use crate::settings::RedisTarget;
-use crate::test_support::TestRedis;
+use crate::test_support::{MutableRelay, TestRedis};
 
 /// The failure bound of a wait on a push; the pool itself runs with a command timeout no delay reaches.
 const FAILURE_BOUND: Duration = Duration::from_secs(60);
@@ -156,7 +155,7 @@ async fn re_establishes_a_connection_redis_dropped() {
     };
     assert!(
         source
-            .downcast_ref::<redis::RedisError>()
+            .downcast_ref::<RedisError>()
             .unwrap()
             .is_connection_dropped(),
         "{source}"
@@ -177,52 +176,11 @@ async fn a_connection_that_cannot_be_re_established_did_not_execute_the_command(
     };
     assert!(
         source
-            .downcast_ref::<redis::RedisError>()
+            .downcast_ref::<RedisError>()
             .unwrap()
             .is_connection_refusal(),
         "{source}"
     );
-}
-
-/// A relay between a pool and a Redis that, once muted, reads what the pool sends and forwards none of it, so
-/// the peer is connected and never answers.
-struct MutableRelay {
-    address: std::net::SocketAddr,
-    muted: Arc<AtomicBool>,
-}
-
-impl MutableRelay {
-    fn to(redis: &TestRedis) -> Self {
-        use std::io::{Read as _, Write as _};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let upstream = redis.url.trim_start_matches("redis://").to_owned();
-        let muted = Arc::new(AtomicBool::new(false));
-        let relayed = Arc::clone(&muted);
-        std::thread::spawn(move || {
-            let (mut client, _) = listener.accept().unwrap();
-            let mut server = std::net::TcpStream::connect(upstream).unwrap();
-            let mut replies = server.try_clone().unwrap();
-            let mut to_client = client.try_clone().unwrap();
-            std::thread::spawn(move || {
-                let _until_either_side_closes = std::io::copy(&mut replies, &mut to_client);
-            });
-            let mut chunk = [0_u8; 4096];
-            while let Ok(read) = client.read(&mut chunk) {
-                if read == 0 {
-                    break;
-                }
-                if !relayed.load(Ordering::SeqCst) {
-                    server.write_all(&chunk[..read]).unwrap();
-                }
-            }
-        });
-        Self { address, muted }
-    }
-
-    fn mute(&self) {
-        self.muted.store(true, Ordering::SeqCst);
-    }
 }
 
 /// Time is paused once the pool is open, so the command timeout is crossed by the runtime idling on a peer that
@@ -299,4 +257,270 @@ async fn a_push_connection_hands_published_messages_to_its_sender_outside_the_po
     assert_eq!(message.get_payload_bytes(), b"hello");
     let pooled = pool_client_ids(&pool, 1).await;
     assert_eq!(pooled.len(), 1, "the pool keeps its own connection");
+}
+
+async fn marker_through(pool: &CommandPool) -> Result<String, RedisError> {
+    let mut connection = pool.connection().await.unwrap();
+    connection.query(redis::cmd("GET").arg("marker")).await
+}
+
+async fn mark(redis: &TestRedis, value: &str) {
+    redis::cmd("SET")
+        .arg("marker")
+        .arg(value)
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+}
+
+/// The peer goes silent without closing anything, then the address moves to another Redis: the pool must not
+/// keep the connection the timed-out command ran on. Time is paused only while the command waits for its timeout;
+/// connecting runs in real time.
+#[tokio::test]
+async fn a_connection_whose_command_timed_out_is_replaced_and_reaches_the_moved_address() {
+    let (old, new) = (TestRedis::start().await, TestRedis::start().await);
+    mark(&old, "old").await;
+    mark(&new, "new").await;
+    let relay = MutableRelay::to(&old);
+    let url = format!("redis://{}", relay.address);
+    let pool = CommandPool::open(RedisTarget::standalone(&url).unwrap(), size(1), TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(marker_through(&pool).await.unwrap(), "old");
+    relay.mute();
+    relay.point_at(&new);
+    tokio::time::pause();
+
+    let timed_out = tokio::time::timeout(TIMEOUT * 6, marker_through(&pool))
+        .await
+        .expect("the command was neither answered nor given up on by its timeout");
+    tokio::time::resume();
+
+    assert!(timed_out.unwrap_err().is_timeout());
+    let next = tokio::time::timeout(FAILURE_BOUND, marker_through(&pool))
+        .await
+        .expect("the command after the timeout kept waiting on the silent connection");
+    assert_eq!(next.unwrap(), "new");
+}
+
+#[tokio::test]
+async fn a_connection_whose_command_the_server_refused_is_kept() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, TIMEOUT).await;
+    let before = pool_client_ids(&pool, 1).await;
+    redis::cmd("SET")
+        .arg("text")
+        .arg("x")
+        .query_async::<()>(&mut redis.admin().await)
+        .await
+        .unwrap();
+    let mut connection = pool.connection().await.unwrap();
+
+    let refused = connection
+        .query::<()>(redis::cmd("LPUSH").arg("text").arg("y"))
+        .await
+        .unwrap_err();
+
+    assert_eq!(refused.code(), Some("WRONGTYPE"), "{refused}");
+    assert_eq!(pool_client_ids(&pool, 1).await, before);
+}
+
+/// The failure of a command that ran on a connection the pool already replaced says nothing about the new one.
+#[tokio::test]
+async fn a_late_failure_on_a_replaced_connection_leaves_its_successor() {
+    let redis = TestRedis::start().await;
+    let pool = open(&redis, 1, TIMEOUT).await;
+    let first_ids = pool_client_ids(&pool, 1).await;
+    let (first, late) = (
+        pool.connection().await.unwrap(),
+        pool.connection().await.unwrap(),
+    );
+    pool.discard(first.slot, first.generation).await;
+    let successor_ids = pool_client_ids(&pool, 1).await;
+
+    pool.discard(late.slot, late.generation).await;
+
+    assert_ne!(successor_ids, first_ids);
+    assert_eq!(pool_client_ids(&pool, 1).await, successor_ids);
+}
+
+/// What a lent connection does with the timeout of a command depends on which connection the command ran on, not
+/// on which one the slot holds by then: the connection lent before the slot was replaced is discarded as it was.
+#[tokio::test]
+async fn a_command_that_times_out_through_a_connection_lent_before_the_slot_was_replaced_leaves_its_successor()
+ {
+    let (old, new) = (TestRedis::start().await, TestRedis::start().await);
+    let relay = MutableRelay::to(&old);
+    let url = format!("redis://{}", relay.address);
+    let pool = CommandPool::open(RedisTarget::standalone(&url).unwrap(), size(1), TIMEOUT)
+        .await
+        .unwrap();
+    let (mut early, mut late) = (
+        pool.connection().await.unwrap(),
+        pool.connection().await.unwrap(),
+    );
+    relay.mute();
+    relay.point_at(&new);
+    late.answer_within(SHORT);
+    tokio::time::pause();
+    let first = tokio::time::timeout(FAILURE_BOUND, late.query::<String>(&redis::cmd("PING")))
+        .await
+        .expect("the command was neither answered nor given up on by its timeout");
+    tokio::time::resume();
+    assert!(first.unwrap_err().is_timeout());
+    let successor_ids = pool_client_ids(&pool, 1).await;
+    early.answer_within(SHORT);
+    tokio::time::pause();
+
+    let second = tokio::time::timeout(FAILURE_BOUND, early.query::<String>(&redis::cmd("PING")))
+        .await
+        .expect("the command was neither answered nor given up on by its timeout");
+    tokio::time::resume();
+
+    assert!(second.unwrap_err().is_timeout());
+    assert_eq!(
+        pool_client_ids(&pool, 1).await,
+        successor_ids,
+        "the connection that replaced the one the command ran on is kept"
+    );
+}
+
+/// A Sentinel that accepts every connection and never answers, so a resolve through it waits for its own bounds.
+struct SilentSentinel {
+    address: std::net::SocketAddr,
+    accepted: tokio::sync::watch::Receiver<usize>,
+}
+
+impl SilentSentinel {
+    async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (count, accepted) = tokio::sync::watch::channel(0);
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+                count.send_replace(held.len());
+            }
+        });
+        Self { address, accepted }
+    }
+
+    async fn until_accepted(&self, connections: usize) {
+        let mut accepted = self.accepted.clone();
+        tokio::time::timeout(
+            FAILURE_BOUND,
+            accepted.wait_for(|accepted| *accepted >= connections),
+        )
+        .await
+        .expect("the Sentinel was never connected to")
+        .expect("the Sentinel stays up");
+    }
+}
+
+/// How long the pool in these tests waits for the reply of a command, and so for a connection.
+const SHORT: Duration = Duration::from_millis(100);
+
+/// A pool whose every slot is empty, behind a Sentinel that never answers: the state after command timeouts
+/// discarded every connection.
+fn pool_behind(sentinel: &SilentSentinel, slots: usize) -> CommandPool {
+    let sentinels = [sentinel.address.to_string().parse().unwrap()];
+    let target =
+        RedisTarget::sentinel("ostrel-master", &sentinels, None, "redis://ignored", None).unwrap();
+    CommandPool {
+        connector: Arc::new(Connector::new(target, SHORT).unwrap()),
+        timeout: SHORT,
+        slots: (0..slots).map(|_| Mutex::new(Slot::default())).collect(),
+        next: AtomicUsize::new(0),
+    }
+}
+
+/// What a caller of the pool got, and how long it waited for it on the paused clock.
+async fn connection_outcome(pool: &CommandPool) -> (Result<(), BackendError>, Duration) {
+    let started = tokio::time::Instant::now();
+    let connection = pool.connection().await.map(|_connection| ());
+    (connection, started.elapsed())
+}
+
+/// The paused clock ends a wait on its next millisecond, so a wait of the command timeout reads at most one more;
+/// the Sentinel's own bounds, which the command timeout must come before, are a response timeout of 500 ms and a
+/// connect timeout of 1 s.
+fn given_up_at_the_command_timeout(waited: Duration) {
+    assert!(
+        (SHORT..=SHORT + Duration::from_millis(1)).contains(&waited),
+        "the connect was given up after {waited:?}, not at the command timeout {SHORT:?}"
+    );
+}
+
+fn a_connect_that_timed_out(outcome: &(Result<(), BackendError>, Duration)) {
+    let (result, waited) = outcome;
+    let Err(BackendError::NotExecuted { source }) = result else {
+        panic!("a connection that was never made did not execute the command, not {result:?}");
+    };
+    let timed_out = source
+        .downcast_ref::<RedisError>()
+        .is_some_and(RedisError::is_timeout);
+    assert!(timed_out, "{source}");
+    given_up_at_the_command_timeout(*waited);
+}
+
+#[tokio::test]
+async fn a_reconnect_through_a_sentinel_that_never_answers_is_given_up_at_the_command_timeout_as_not_executed()
+ {
+    let sentinel = SilentSentinel::start().await;
+    let pool = pool_behind(&sentinel, 1);
+    tokio::time::pause();
+
+    let outcome = connection_outcome(&pool).await;
+    tokio::time::resume();
+
+    a_connect_that_timed_out(&outcome);
+    sentinel.until_accepted(1).await;
+}
+
+#[tokio::test]
+async fn reconnects_of_two_slots_behind_one_sentinel_are_each_given_up_at_the_command_timeout() {
+    let sentinel = SilentSentinel::start().await;
+    let pool = pool_behind(&sentinel, 2);
+    tokio::time::pause();
+
+    let (first, second) = tokio::join!(connection_outcome(&pool), connection_outcome(&pool));
+    tokio::time::resume();
+
+    a_connect_that_timed_out(&first);
+    a_connect_that_timed_out(&second);
+    sentinel.until_accepted(1).await;
+}
+
+#[tokio::test]
+async fn a_caller_waiting_for_a_slot_that_is_reconnecting_gives_up_at_the_command_timeout_too() {
+    let sentinel = SilentSentinel::start().await;
+    let pool = pool_behind(&sentinel, 1);
+    tokio::time::pause();
+
+    let (first, second) = tokio::join!(connection_outcome(&pool), connection_outcome(&pool));
+    tokio::time::resume();
+
+    a_connect_that_timed_out(&first);
+    a_connect_that_timed_out(&second);
+    sentinel.until_accepted(1).await;
+}
+
+#[tokio::test]
+async fn a_pub_sub_connection_opened_through_a_sentinel_that_never_answers_is_given_up_at_the_command_timeout()
+ {
+    let sentinel = SilentSentinel::start().await;
+    let pool = pool_behind(&sentinel, 1);
+    let (sender, _received) = tokio::sync::mpsc::unbounded_channel();
+    tokio::time::pause();
+
+    let started = tokio::time::Instant::now();
+    let opened = pool.push_connector().open(sender).await;
+    let waited = started.elapsed();
+    tokio::time::resume();
+
+    let error = opened.expect_err("the Sentinel never answers");
+    assert!(error.is_timeout(), "{error}");
+    given_up_at_the_command_timeout(waited);
+    sentinel.until_accepted(1).await;
 }

@@ -20,7 +20,7 @@ impl State {
             return Ok(Transition::Stale);
         }
         let before = self.calls.observe(call_id);
-        let Some(invocations) = self.calls.queue(call_id, spec)? else {
+        let Some(invocations) = self.calls.queue(call_id, spec, now)? else {
             return Ok(Transition::Stale);
         };
         self.expiry

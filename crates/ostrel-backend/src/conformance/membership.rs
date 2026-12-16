@@ -211,6 +211,7 @@ pub async fn f13_an_expired_registration_is_absent_from_members_without_a_sweep<
     );
     let long = Registration {
         lease_ttl: LEASE_TTL * 2,
+        sdk: None,
         ..registration(
             &s1,
             node_id,
@@ -537,7 +538,11 @@ pub async fn f112_registrations_lists_live_registrations_by_filter_in_pages<F: B
             .map(|info| info.registration.reg_id)
             .collect::<Vec<_>>()
     };
-    let listing = |op, group| RegFilter { op, group };
+    let listing = |op, group| RegFilter {
+        op,
+        group,
+        node: None,
+    };
 
     let by_op = backend
         .registrations(listing(Some(create.clone()), None), first_page(TEN))
@@ -755,6 +760,126 @@ pub async fn f137_a_registration_records_its_owning_client_and_only_that_client_
         backend.members(&create).await?.len(),
         1,
         "a rejected registration stores nothing"
+    );
+    Ok(())
+}
+
+pub async fn f372_a_registrations_listing_filtered_by_node_lists_that_nodes_registrations_only<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let create = op("acme.orders.v1.Orders/Create");
+    let (first_node, second_node) = (NodeId::generate(), NodeId::generate());
+    let on_first = registration(
+        &session("s1"),
+        first_node,
+        &group("default"),
+        std::slice::from_ref(&create),
+    );
+    let on_second = registration(
+        &session("s2"),
+        second_node,
+        &group("default"),
+        std::slice::from_ref(&create),
+    );
+    backend.register(on_first.clone()).await?;
+    backend.register(on_second.clone()).await?;
+
+    let reg_ids_on = |node: Option<NodeId>| {
+        let backend = &backend;
+        async move {
+            backend
+                .registrations(
+                    RegFilter {
+                        node,
+                        ..RegFilter::default()
+                    },
+                    first_page(TEN),
+                )
+                .await
+                .map(|listed| {
+                    let mut ids: Vec<_> = listed
+                        .items
+                        .iter()
+                        .map(|info| info.registration.reg_id)
+                        .collect();
+                    ids.sort();
+                    ids
+                })
+        }
+    };
+
+    assert_eq!(
+        reg_ids_on(Some(first_node)).await?,
+        vec![on_first.reg_id],
+        "a node's filter lists its own registration only"
+    );
+    assert_eq!(
+        reg_ids_on(Some(second_node)).await?,
+        vec![on_second.reg_id],
+        "the other node's filter lists the other registration only"
+    );
+    assert_eq!(
+        reg_ids_on(Some(NodeId::generate())).await?,
+        Vec::<RegId>::new(),
+        "a node without registrations lists none"
+    );
+    let mut both = vec![on_first.reg_id, on_second.reg_id];
+    both.sort();
+    assert_eq!(
+        reg_ids_on(None).await?,
+        both,
+        "no node filter lists every registration"
+    );
+    Ok(())
+}
+
+pub async fn f373_a_registration_keeps_the_sdk_its_session_declared<F: BackendFactory>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let create = op("acme.orders.v1.Orders/Create");
+    let declared = Registration {
+        sdk: Some("ostrel-rust/1.4.2".to_owned()),
+        ..registration(
+            &session("s1"),
+            NodeId::generate(),
+            &group("default"),
+            std::slice::from_ref(&create),
+        )
+    };
+    let undeclared = registration(
+        &session("s2"),
+        NodeId::generate(),
+        &group("canary"),
+        std::slice::from_ref(&create),
+    );
+    backend.register(declared.clone()).await?;
+    backend.register(undeclared.clone()).await?;
+
+    let listed = backend
+        .registrations(RegFilter::default(), first_page(TEN))
+        .await?;
+    let sdk_of = |reg_id: RegId| {
+        listed
+            .items
+            .iter()
+            .find(|info| info.registration.reg_id == reg_id)
+            .map(|info| info.registration.sdk.clone())
+    };
+    assert_eq!(
+        sdk_of(declared.reg_id),
+        Some(Some("ostrel-rust/1.4.2".to_owned())),
+        "the listing shows the SDK a Session declared"
+    );
+    assert_eq!(
+        sdk_of(undeclared.reg_id),
+        Some(None),
+        "a Session that declared none leaves none"
     );
     Ok(())
 }

@@ -32,6 +32,7 @@ fn queued() -> StoredCall {
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
         crate::state::test_support::span(),
+        ts(0),
     );
     stored
 }
@@ -39,6 +40,7 @@ fn queued() -> StoredCall {
 /// A call whose first attempt was claimed at 100 on `node_id`, leased until 200.
 fn claimed(node_id: NodeId) -> AttemptRecord {
     AttemptRecord {
+        redelivered: false,
         client_id: "client-a".to_owned(),
         attempt: AttemptNumber::FIRST,
         group: group("default"),
@@ -62,6 +64,7 @@ fn running_with(change: impl FnOnce(&mut NewCall)) -> (StoredCall, NodeId) {
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
         crate::state::test_support::span(),
+        ts(0),
     );
     let node_id = NodeId::generate();
     stored.start(claimed(node_id));
@@ -246,6 +249,7 @@ fn an_ok_completes_the_call_and_ends_its_attempt() {
     assert_eq!(
         only_attempt(&stored),
         AttemptRecord {
+            redelivered: false,
             client_id: "client-a".to_owned(),
             outcome: Some(of(OutcomeCode::Ok, Executed::Yes)),
             ended_at: Some(ts(150)),
@@ -395,6 +399,8 @@ fn an_exact_replay_returns_the_original_completion_and_changes_nothing() {
                 moved: Moved {
                     made: Made::Replay,
                     call: CallMove {
+                        sampled: false,
+                        trace_id: None,
                         led_to: LedTo::Nothing,
                         op: create(),
                         exchange_pattern: ExchangePattern::RequestResponse,
@@ -1207,6 +1213,7 @@ fn renewing_a_live_attempt_moves_its_lease_session_and_node() {
     assert_eq!(
         only_attempt(&stored),
         AttemptRecord {
+            redelivered: false,
             client_id: "client-a".to_owned(),
             session_id: session("s9"),
             node_id: resumed_on,
@@ -1667,6 +1674,8 @@ fn an_ok_reports_the_call_and_attempt_it_ended() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
@@ -1703,6 +1712,8 @@ fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
@@ -1729,6 +1740,8 @@ fn cancelling_a_running_call_reports_its_attempt_starting_to_stop_and_a_repeat_a
             moved: Moved {
                 made: Made::Replay,
                 call: CallMove {
+                    sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
@@ -1767,6 +1780,8 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
             moved: Moved {
                 made: Made::New,
                 call: CallMove {
+                    sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
@@ -1787,6 +1802,8 @@ fn cancelling_a_queued_call_reports_it_finishing_and_a_repeat_a_replay() {
             moved: Moved {
                 made: Made::Replay,
                 call: CallMove {
+                    sampled: false,
+                    trace_id: None,
                     led_to: LedTo::Nothing,
                     op: create(),
                     exchange_pattern: ExchangePattern::RequestResponse,
@@ -2076,8 +2093,10 @@ fn retried_and_running() -> (StoredCall, NodeId, NodeId) {
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
         crate::state::test_support::span(),
+        ts(0),
     );
     stored.start(AttemptRecord {
+        redelivered: false,
         client_id: "client-a".to_owned(),
         attempt: number(2),
         claimed_at: ts(61_000),
@@ -2362,6 +2381,7 @@ fn the_attempts_a_call_made_are_the_last_attempt_dispatched() {
         QueueGroup::Group(group("default")),
         ts(QUEUE_EXPIRES_AT),
         crate::state::test_support::span(),
+        ts(0),
     );
     assert_eq!(attempts_of(&mut stored), 3);
 }

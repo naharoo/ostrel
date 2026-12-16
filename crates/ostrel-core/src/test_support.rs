@@ -29,7 +29,7 @@ use ostrel_proto::identifiers::{
     AttemptNumber, AttemptRef, Branch, CallId, GroupName, NodeId, OpId, RegId, Ts,
 };
 use ostrel_proto::ostrel::FILE_DESCRIPTOR_SET;
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_proto::ostrel::group_selection;
 use ostrel_proto::ostrel::internal::v1::{CallRecordInit, PolicySnapshot, policy_snapshot};
 use ostrel_proto::ostrel::{Delivery, Dispatch, Jitter, RetryOn};
@@ -754,6 +754,9 @@ impl Default for CallSettings {
 /// The op every call of the lifecycle fixtures invokes.
 pub(crate) const CREATE: &str = "acme.orders.v1.Orders/Create";
 
+/// The trace the lifecycle fixtures' call belongs to, as its record stores it.
+pub(crate) const CALL_TRACE_ID: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
+
 /// The Client the lifecycle fixtures admit their call for.
 pub(crate) const CALLING_CLIENT: &str = "orders-app";
 
@@ -928,7 +931,8 @@ impl CallFixture {
         let claimed = self
             .backend
             .claim_invocations(ClaimRequest {
-                claim_id: ClaimId::try_from("claim-other").expect("the test claim id is not empty"),
+                claim_id: ClaimId::try_from(format!("claim-other-{call_id}"))
+                    .expect("the test claim id is not empty"),
                 reg_id: self.reg_id,
                 session_id: self.session.clone(),
                 node_id: self.node_id,
@@ -968,6 +972,7 @@ impl CallFixture {
                 capacity: 1,
                 labels: BTreeMap::new(),
                 lease_ttl: Duration::from_secs(600),
+                sdk: None,
             })
             .await
             .expect("the completing registration is accepted");
@@ -1118,6 +1123,7 @@ impl CallFixture {
                 capacity: 1,
                 labels: BTreeMap::new(),
                 lease_ttl: Duration::from_secs(600),
+                sdk: None,
             })
             .await
             .expect("the test registration is accepted");
@@ -1242,6 +1248,7 @@ impl BroadcastFixture {
                     capacity: 1,
                     labels: BTreeMap::new(),
                     lease_ttl: Duration::from_secs(600),
+                    sdk: None,
                 })
                 .await
                 .expect("the test registration is accepted");
@@ -1432,6 +1439,10 @@ pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
                 ..PolicySnapshot::default()
             }),
             stop_grace_ms: settings.stop_grace.map_or(0, milliseconds),
+            trace: Some(TraceContext {
+                traceparent: format!("00-{CALL_TRACE_ID}-00f067aa0ba902b7-01"),
+                ..TraceContext::default()
+            }),
             ..CallRecordInit::default()
         },
         deadline: Ts::try_from(

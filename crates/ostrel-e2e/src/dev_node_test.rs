@@ -59,6 +59,20 @@ fn the_config_of_a_dev_node_with_an_op_timeout_sets_it_for_every_op_in_milliseco
 }
 
 #[test]
+fn the_config_of_a_dev_node_serialises_and_parses_back_to_the_same_config() {
+    let loaded =
+        ostrel_config::ClusterConfig::from_yaml(&config(ports(), Some(Duration::from_hours(1))))
+            .expect("the config loads");
+
+    let written = serde_json::to_string(&loaded).expect("the config serialises");
+
+    assert_eq!(
+        ostrel_config::ClusterConfig::from_yaml(&written),
+        Ok(loaded)
+    );
+}
+
+#[test]
 fn the_config_of_a_dev_node_with_an_op_timeout_loads_as_a_config() {
     let loaded =
         ostrel_config::ClusterConfig::from_yaml(&config(ports(), Some(Duration::from_hours(1))));

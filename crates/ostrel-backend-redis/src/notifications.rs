@@ -86,6 +86,22 @@ impl PubSubConnection {
             .clone()
     }
 
+    /// Returns once a `PING` on the current connection has failed, which a connection that is not open never does.
+    /// Pings every `timeout`, the time a ping waits for its reply.
+    async fn until_silent(&self, timeout: Duration) {
+        loop {
+            tokio::time::sleep(timeout).await;
+            if let Some(mut connection) = self.current()
+                && redis::cmd("PING")
+                    .query_async::<()>(&mut connection)
+                    .await
+                    .is_err()
+            {
+                return;
+            }
+        }
+    }
+
     fn replace(&self, connection: Option<MultiplexedConnection>) {
         *self
             .connection
@@ -283,7 +299,9 @@ impl Drop for Notifications {
 }
 
 /// Reopens `connection` each time it drops, trying again after a growing delay until it opens, and subscribes it to
-/// every channel an open subscription holds.
+/// every channel an open subscription holds. A peer that goes silent without closing the connection (a lost host,
+/// a partition) is never reported as a drop, since a subscribed connection sends nothing; so the connection is
+/// also reopened once a `PING` has gone unanswered for the command timeout, which is checked every command timeout.
 async fn keep_open(
     connection: Arc<PubSubConnection>,
     connector: PushConnector,
@@ -291,12 +309,17 @@ async fn keep_open(
     changes: Arc<tokio::sync::Mutex<()>>,
 ) {
     loop {
-        connection.dropped.notified().await;
+        tokio::select! {
+            () = connection.dropped.notified() => tracing::warn!(
+                connection = connection.index,
+                "the Redis pub/sub connection dropped; reopening it"
+            ),
+            () = connection.until_silent(connector.command_timeout()) => tracing::warn!(
+                connection = connection.index,
+                "the Redis pub/sub connection stopped answering; reopening it"
+            ),
+        }
         connection.replace(None);
-        tracing::warn!(
-            connection = connection.index,
-            "the Redis pub/sub connection dropped; reopening it"
-        );
         let mut delay = FIRST_REOPEN_DELAY;
         loop {
             let reopened = async {

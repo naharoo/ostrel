@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use super::*;
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
+
 use crate::oauth::test_support::{NOW, at, client_auth, client_auth_config, expected_jwks};
 
 const FORM: &str = "application/x-www-form-urlencoded";
@@ -25,6 +27,7 @@ struct Node {
     router: Router,
     client_auth: Arc<ClientAuth>,
     clock: Arc<Mutex<SystemTime>>,
+    failures: AuthFailures,
 }
 
 struct Answer {
@@ -50,18 +53,26 @@ impl Node {
         let client_auth = Arc::new(client_auth());
         let clock = Arc::new(Mutex::new(at(NOW)));
         let reading = Arc::clone(&clock);
+        let failures = AuthFailures::default();
         let routes = limit(OAuthRoutes::new(
             Arc::clone(&client_auth),
             Arc::new(TokenEndpointLimits::default()),
             &AuthorizationServerMetadata::from_config(&client_auth_config()),
             trusted_proxies,
             Arc::new(move || *reading.lock().unwrap()),
-        ));
+        ))
+        .counting(failures.clone());
         Self {
             router: routes.into_router(),
             client_auth,
             clock,
+            failures,
         }
+    }
+
+    /// The credentials the token endpoint refused for `reason`.
+    fn refused(&self, reason: AuthFailureReason) -> u64 {
+        self.failures.total(AuthSurface::Token, reason)
     }
 
     fn advance(&self, by: Duration) {
@@ -600,4 +611,67 @@ async fn the_limits_refill_on_the_clock_they_are_given_when_the_wall_clock_steps
         node.post_form("", source(1)).await.status,
         StatusCode::BAD_REQUEST
     );
+}
+
+#[tokio::test]
+async fn a_refused_client_is_counted_as_invalid_once_and_a_served_one_counts_nothing() {
+    let node = Node::new();
+
+    let served = node
+        .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(1))
+        .await;
+    assert_eq!(served.status, StatusCode::OK);
+    for reason in AuthFailureReason::ALL {
+        assert_eq!(node.refused(reason), 0, "{reason:?}");
+    }
+
+    node.post_basic("legacy-batch:guess", CLIENT_CREDENTIALS, source(1))
+        .await;
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 1);
+    node.post_basic("nobody:s3cr3t", CLIENT_CREDENTIALS, source(1))
+        .await;
+    node.post_basic("retired-batch:s3cr3t", CLIENT_CREDENTIALS, source(1))
+        .await;
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 3);
+    assert_eq!(node.refused(AuthFailureReason::Missing), 0);
+}
+
+#[tokio::test]
+async fn a_request_that_authenticates_no_client_is_counted_as_missing() {
+    let node = Node::new();
+
+    node.post_form(
+        "grant_type=client_credentials&client_id=legacy-batch",
+        source(1),
+    )
+    .await;
+
+    assert_eq!(node.refused(AuthFailureReason::Missing), 1);
+    assert_eq!(node.refused(AuthFailureReason::Invalid), 0);
+}
+
+#[tokio::test]
+async fn a_request_refused_for_no_credential_counts_no_failure() {
+    let node = Node::new();
+
+    let unsupported = node
+        .post_basic("legacy-batch:s3cr3t", "grant_type=password", source(1))
+        .await;
+    let missing_grant = node.post_form("client_id=legacy-batch", source(2)).await;
+    let json = node
+        .send(
+            Request::post("/oauth2/token")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+            source(3),
+        )
+        .await;
+
+    assert_eq!(unsupported.status, StatusCode::BAD_REQUEST);
+    assert_eq!(missing_grant.status, StatusCode::BAD_REQUEST);
+    assert_eq!(json.status, StatusCode::BAD_REQUEST);
+    for reason in AuthFailureReason::ALL {
+        assert_eq!(node.refused(reason), 0, "{reason:?}");
+    }
 }

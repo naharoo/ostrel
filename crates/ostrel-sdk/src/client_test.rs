@@ -2342,3 +2342,197 @@ mod on_a_time_source {
         assert_eq!(failure.interruption(), Some(&Interruption::DeadlinePassed));
     }
 }
+
+fn call_spans(
+    exporter: &opentelemetry_sdk::trace::InMemorySpanExporter,
+) -> Vec<opentelemetry_sdk::trace::SpanData> {
+    exporter
+        .get_finished_spans()
+        .expect("the exporter is readable")
+}
+
+/// What the header of the call a client sent says its context is: the ids of the one span of the call.
+fn names_the_span_of(
+    header: &ostrel_proto::ostrel::gateway::v1::CallHeader,
+    span: &opentelemetry_sdk::trace::SpanData,
+) {
+    let trace = header.trace.as_ref().expect("the header carries a context");
+    assert_eq!(
+        trace.traceparent,
+        format!(
+            "00-{}-{}-01",
+            span.span_context.trace_id(),
+            span.span_context.span_id()
+        )
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_sends_its_span_in_the_header_and_the_span_ends_when_the_node_accepted_the_call() {
+    let exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![Answer::Silent(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])]);
+    let client = client(&fake, issuing());
+
+    let attachment = client.start(create()).await.expect("the call is accepted");
+
+    let spans = call_spans(&exporter);
+    assert_eq!(
+        spans.len(),
+        1,
+        "the span ended with the acceptance, the handle still held"
+    );
+    assert_eq!(spans[0].name, format!("ostrel.call {OP}"));
+    names_the_span_of(&fake.headers()[0], &spans[0]);
+    assert_eq!(
+        crate::test_support::attribute(&spans[0], "ostrel.call_id").as_deref(),
+        Some(CALL)
+    );
+    drop(attachment);
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_ends_its_span_as_an_error_when_the_node_refused_the_call() {
+    let exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![failed(
+        OutcomeCode::Rejected,
+        Executed::No,
+    )])]);
+    let client = client(&fake, issuing());
+
+    let _ended = client
+        .start(create())
+        .await
+        .expect("the refusal is an answer");
+
+    let spans = call_spans(&exporter);
+    assert_eq!(spans.len(), 1);
+    names_the_span_of(&fake.headers()[0], &spans[0]);
+    assert!(
+        matches!(spans[0].status, opentelemetry::trace::Status::Error { .. }),
+        "{:?}",
+        spans[0].status
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_sends_its_span_in_the_header_and_the_span_lasts_until_the_result() {
+    let exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![Answer::Silent(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])]);
+    let client = client(&fake, issuing());
+    let mut waiting = Box::pin(client.call(create()));
+
+    let still_waiting = timeout(Duration::from_secs(5), &mut waiting).await;
+
+    assert!(still_waiting.is_err(), "no result came");
+    assert_eq!(
+        call_spans(&exporter),
+        vec![],
+        "the span lasts while the call is waited on"
+    );
+    names_the_span_of_the_running_call(&fake);
+    drop(waiting);
+    assert_eq!(
+        call_spans(&exporter).len(),
+        1,
+        "a dropped call future ends its span"
+    );
+}
+
+fn names_the_span_of_the_running_call(fake: &Arc<FakeGateway>) {
+    let trace = fake.headers()[0]
+        .trace
+        .clone()
+        .expect("the header carries a context");
+    assert!(trace.traceparent.starts_with("00-"), "{trace:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_ends_its_span_with_the_result_and_marks_a_failed_call_an_error() {
+    let exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        failed(OutcomeCode::Unavailable, Executed::No),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let completion = client.call(create()).await;
+
+    assert!(
+        matches!(completion, Completion::Failed(_)),
+        "{completion:?}"
+    );
+    let spans = call_spans(&exporter);
+    assert_eq!(spans.len(), 1);
+    names_the_span_of(&fake.headers()[0], &spans[0]);
+    assert!(
+        matches!(spans[0].status, opentelemetry::trace::Status::Error { .. }),
+        "{:?}",
+        spans[0].status
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_ends_its_span_unset_when_the_op_answered() {
+    let exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![
+        accepted(call_id(), at(DEADLINE)),
+        responded(b"done"),
+    ])]);
+    let client = client(&fake, issuing());
+
+    let completion = client.call(create()).await;
+
+    assert_eq!(completion, Completion::Response(b"done".to_vec()));
+    let spans = call_spans(&exporter);
+    assert_eq!(spans[0].status, opentelemetry::trace::Status::Unset);
+    names_the_span_of(&fake.headers()[0], &spans[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_broadcast_sends_its_span_in_the_header_and_ends_it_when_the_node_accepted_the_broadcast()
+ {
+    let exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![Answer::Silent(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])]);
+    let client = client(&fake, issuing());
+
+    let handle = client.start_broadcast(announce()).await.expect("accepted");
+
+    let spans = call_spans(&exporter);
+    assert_eq!(spans.len(), 1);
+    assert_eq!(
+        spans[0].name,
+        "ostrel.call acme.broadcast.v1.Notices/Announce"
+    );
+    names_the_span_of(&fake.headers()[0], &spans[0]);
+    drop(handle);
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_broadcast_marks_a_refused_broadcast_an_error() {
+    let exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![failed(
+        OutcomeCode::NoResponders,
+        Executed::No,
+    )])]);
+    let client = client(&fake, issuing());
+
+    let _refused = client
+        .start_broadcast(announce())
+        .await
+        .expect_err("refused");
+
+    let spans = call_spans(&exporter);
+    assert!(matches!(
+        spans[0].status,
+        opentelemetry::trace::Status::Error { .. }
+    ));
+}

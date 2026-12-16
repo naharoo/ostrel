@@ -38,9 +38,10 @@ use ostrel_core::call_use_cases::{
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::drain::{Drain, DrainSignal};
+use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
-    AskedHeartbeat, Claimed, InvocationTypes, RegisterError, RegisterRefused, ReportId,
-    ResponderInstance, ResponderSessions, Resumed, SessionId, SessionTerms, SessionToken,
+    Claimed, InvocationTypes, RegisterError, RegisterRefused, ReportId, ResponderInstance,
+    ResponderSessions, Resumed, SessionId, SessionTerms, SessionToken,
 };
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::stream_reader::{Batch, Forward};
@@ -299,7 +300,11 @@ impl Node {
                 }),
                 attach: Arc::new(move |_party, call_id, _timeout, _expected_op, _listener| {
                     let answer = attach.clone();
-                    Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
+                    Box::pin(async move {
+                        answer
+                            .map(|attached| (attached, None))
+                            .ok_or(CallRefused::NotFound { call_id })
+                    })
                 }),
                 watch: Arc::new(|call_id| Box::pin(async move { CallWatch::unwatched(call_id) })),
                 poll: Arc::new(move |_attachment| {
@@ -356,7 +361,7 @@ impl Node {
                     Box::pin(async move { answer.ok_or(CallRefused::NotFound { call_id }) })
                 }),
                 look_up_after_cancel: nothing_to_look_up_after_a_cancel(),
-                cancel: Arc::new(|_party, _call_id, _reason, _role| {
+                cancel: Arc::new(|_party, _call_id, _reason, _role, _surface| {
                     Box::pin(async move { Ok(CancelResult::NotFound) })
                 }),
                 cancel_unruled: Arc::new(|_call_id, _by, _reason| {
@@ -465,15 +470,8 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
                 &attempts,
             )
         }),
-        ask_heartbeat: Arc::new(|begun| {
-            Box::pin(async move {
-                let asked = AskedHeartbeat {
-                    leases: Ok(Vec::new()),
-                    states: Ok(Vec::new()),
-                };
-                (begun, asked)
-            })
-        }),
+        ask_to_renew: Arc::new(|_begun| Box::pin(async { Ok(Vec::new()) })),
+        ask_progress: Arc::new(|_begun| Box::pin(async { Ok(Vec::new()) })),
         finish_heartbeat: Arc::new(|session, begun, asked| {
             ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
         }),
@@ -490,6 +488,7 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
             Box::pin(async { Err("these tests hold no queue watch".to_owned()) })
         }),
         draw_report_id: Arc::new(|| ReportId::from_nonzero(NonZeroU64::MIN)),
+        sessions: OpenCount::default(),
     })
 }
 
@@ -521,6 +520,7 @@ fn admitted_call(call_id: CallId) -> Fixture<AdmittedCall> {
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
         up_judge: None,
+        log_trace: None,
     })
 }
 

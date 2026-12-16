@@ -40,6 +40,8 @@ fn the_deadline_completes_an_admitted_call_removes_its_entries_and_publishes() {
         Transition::Applied(Moved {
             made: Made::New,
             call: CallMove {
+                sampled: false,
+                trace_id: None,
                 led_to: LedTo::Nothing,
                 op: create(),
                 exchange_pattern:

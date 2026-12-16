@@ -34,6 +34,11 @@ fn version_prints_one_json_line_and_exits_zero() -> Ok {
     assert_eq!(printed.lines().count(), 1, "{printed} is one line");
     let report: serde_json::Value = serde_json::from_str(printed.trim_end())?;
     assert_eq!(report["gateway_protocols"][0], "ostrel.gateway.v1");
+    assert_eq!(
+        report["features"]["profiling"],
+        serde_json::Value::Bool(cfg!(feature = "profiling"))
+    );
+    assert!(report["features"]["test_clock"].is_boolean(), "{report}");
     assert_eq!(String::from_utf8(ran.stderr)?, "");
     Ok(())
 }
@@ -430,14 +435,14 @@ fn a_node_keeps_answering_after_a_contract_is_pushed_to_it() -> Ok {
     );
 
     let mut push = Command::new(OSTREL)
-        .args(["--config", &config, "contract", "push", "--control"])
+        .args(["--config", &config, "contract", "push", "--server"])
         .arg(format!("http://127.0.0.1:{control}"))
-        .args(["--package", "acme.orders.v1", "--proto-path"])
+        .args(["--package", "acme.orders.v1", "-I"])
         .arg(&contracts)
-        .arg("--proto-path")
+        .arg("-I")
         .arg(&protos)
         .arg(contracts.join("acme/orders/v1/orders.proto"))
-        .env("OSTREL_CONTROL_TOKEN", "dev")
+        .env("OSTREL_TOKEN", "dev")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;

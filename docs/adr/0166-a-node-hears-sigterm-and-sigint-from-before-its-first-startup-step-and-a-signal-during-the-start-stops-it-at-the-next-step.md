@@ -1,6 +1,6 @@
 # 0166. A node hears SIGTERM and SIGINT from before its first startup step, and a signal during the start stops it at the next step
 
-- Status: Accepted
+- Status: Accepted. Amended by [0544](0544-a-signal-before-the-handlers-are-installed-does-nothing-to-a-node-that-is-the-first-process-of-its-container.md)
 - Date: 2026-12-07
 
 ## Context

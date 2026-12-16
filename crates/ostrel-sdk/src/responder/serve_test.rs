@@ -19,7 +19,8 @@ use crate::responder::test_support::{
     CALL, CONTENT_HASH, CREATE, DESCRIPTOR_SET, FakeNode, ISSUE, REG, REG_BILLING, SESSION, TRACK,
     attempt, billing_handlers, captured, client_of, echoing, go_away, gone_state, handler,
     handlers, heartbeat_ack, invocation, issued, issuing_tokens, registered, registered_as,
-    result_ack, running, serving, settled, tokens_that_answer, welcome, wire_attempt,
+    result_ack, running, serving, settled, tokens_that_answer, tokens_that_answer_after, welcome,
+    wire_attempt,
 };
 use crate::rpc_code::RpcCode;
 use crate::test_support::within_real_time;
@@ -301,6 +302,98 @@ async fn a_go_away_that_names_no_wait_sends_the_responder_to_another_node_at_onc
     node.session().await;
 
     assert_eq!(told.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_no_node_answers_is_given_up_after_two_seconds_and_opened_again_on_a_new_connection()
+ {
+    let node = FakeNode::new();
+    node.ignores_the_next_open();
+    let started = Instant::now();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+
+    node.session().await;
+
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(2) + Duration::from_millis(100),
+        "the first attempt's two seconds, then the first backoff window"
+    );
+    assert_eq!(node.abandonments(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_session_no_node_answers_in_a_row_is_given_up_after_twice_the_bound_of_the_one_before_up_to_ten_seconds()
+ {
+    let node = FakeNode::new();
+    node.ignores_the_next_opens(4);
+    let started = Instant::now();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+
+    node.session().await;
+
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(2 + 4 + 8 + 10) + Duration::from_millis(100 + 200 + 400 + 800),
+        "bounds of 2, 4, 8 and 10 seconds (the fourth held at the cap), and the four backoff windows between"
+    );
+    assert_eq!(node.abandonments(), 4);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_bound_of_a_session_no_node_answers_starts_over_once_a_node_answered() {
+    let node = FakeNode::new();
+    node.ignores_the_next_open();
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+    let mut first = node.session().await;
+    first.established().await;
+    node.ignores_the_next_open();
+    let told = Instant::now();
+
+    first.send(go_away(None)).await;
+    node.session().await;
+
+    assert_eq!(
+        told.elapsed(),
+        Duration::from_secs(2) + Duration::from_millis(100),
+        "two seconds again, not the four that the attempt after one that went unanswered would have"
+    );
+    assert_eq!(node.abandonments(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_token_endpoint_slower_than_the_session_bound_does_not_make_the_session_unanswered() {
+    let node = FakeNode::new();
+    let serve = client_of(
+        &node,
+        tokens_that_answer_after(Duration::from_secs(3), "at-1"),
+    )
+    .serve(handlers(vec![echoing(CREATE)]))
+    .group("billing")
+    .capacity(2);
+    let started = Instant::now();
+    let _running = running(serve);
+
+    node.session().await;
+
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(3),
+        "the token's three seconds, then a session opened at once"
+    );
+    assert_eq!(node.abandonments(), 0);
+    assert_eq!(node.tokens(), ["at-1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_a_node_refused_does_not_give_the_connection_up() {
+    let node = FakeNode::new();
+    node.refuses(Status::unavailable("the node is down"));
+    let _running = running(serving(&node, handlers(vec![echoing(CREATE)])));
+
+    node.session().await;
+
+    assert_eq!(node.abandonments(), 0);
 }
 
 #[tokio::test(start_paused = true)]

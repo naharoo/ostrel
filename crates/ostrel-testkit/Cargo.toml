@@ -8,9 +8,11 @@ publish.workspace = true
 
 [features]
 node = ["dep:ostrel", "dep:ostrel-registry", "dep:bytes"]
+collector = ["dep:opentelemetry-proto", "dep:tonic"]
 
 [dependencies]
 bytes = { workspace = true, optional = true }
+opentelemetry-proto = { workspace = true, optional = true }
 ostrel = { path = "../ostrel", optional = true }
 ostrel-backend = { path = "../ostrel-backend" }
 ostrel-proto = { path = "../ostrel-proto" }
@@ -19,7 +21,8 @@ ostrel-sdk = { path = "../ostrel-sdk" }
 prost = { workspace = true }
 prost-types = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["net", "rt", "rt-multi-thread", "sync", "time"] }
+tonic = { workspace = true, optional = true, features = ["channel", "codegen", "router", "server"] }
 
 [dev-dependencies]
 async-trait = { workspace = true }

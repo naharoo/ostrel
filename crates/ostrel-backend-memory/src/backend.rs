@@ -1,16 +1,17 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
-    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
+    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, BackendError, Clock, Result};
 use ostrel_proto::identifiers::{
@@ -38,12 +39,21 @@ pub struct MemoryBackend {
 }
 
 impl MemoryBackend {
-    /// A Backend without state whose time comes from `clock`.
+    /// A Backend without state whose time comes from `clock`, keeping what [`Retention::default`] says.
     pub fn new(clock: Arc<dyn Clock>) -> Self {
         Self {
             clock,
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// The same Backend keeping what `retention` says.
+    #[must_use]
+    pub fn with_retention(mut self, retention: Retention) -> Self {
+        let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+        state.audit.keep_for(retention.audit);
+        state.contracts.keep(retention);
+        self
     }
 
     /// A transition that panicked while holding the lock may have left the state half-changed, so the state is
@@ -163,6 +173,28 @@ impl Backend for MemoryBackend {
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
         let (state, now) = self.lock_at_now()?;
         Ok(state.nodes.live(now))
+    }
+
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        let (mut state, now) = self.lock_at_now()?;
+        let lease_ends = expires_at(now, ttl)?;
+        Ok(state.sampler.acquire(*node, now, lease_ends))
+    }
+
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.lock()?.sampler.release(node);
+        Ok(())
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        let (state, now) = self.lock_at_now()?;
+        let (registrations, free_credits) = state.membership.live_counts(now);
+        Ok(ClusterCounts {
+            calls_in_flight: state.calls.in_flight_by_op(now),
+            queue_depth: state.queues.depths(),
+            registrations,
+            free_credits,
+        })
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
@@ -333,7 +365,7 @@ impl Backend for MemoryBackend {
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
         let batch = positive_batch(batch, "a sweep")?;
         let (mut state, now) = self.lock_at_now()?;
-        Ok(state.sweep(kind, batch, now)?)
+        Ok(state.sweep(kind, batch, now))
     }
 
     async fn subscribe(&self, channels: &[Channel]) -> Result<EventStream> {
@@ -356,12 +388,14 @@ impl Backend for MemoryBackend {
         not_implemented("dek")
     }
 
-    async fn append_audit(&self, _e: AuditEvent) -> Result<()> {
-        not_implemented("append_audit")
+    async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        let (mut state, now) = self.lock_at_now()?;
+        Ok(state.audit.append(e, now)?)
     }
 
-    async fn audit(&self, _f: AuditFilter, _page: Page) -> Result<Paged<AuditEvent>> {
-        not_implemented("audit")
+    async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>> {
+        let (state, now) = self.lock_at_now()?;
+        Ok(state.audit.list(&f, &page, now)?)
     }
 }
 

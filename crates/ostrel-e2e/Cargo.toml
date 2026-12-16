@@ -18,7 +18,7 @@ ostrel-backend-redis = { path = "../ostrel-backend-redis", features = ["test-clo
 ostrel-core = { path = "../ostrel-core", features = ["test-clock"] }
 ostrel-proto = { path = "../ostrel-proto" }
 ostrel-sdk = { path = "../ostrel-sdk" }
-ostrel-testkit = { path = "../ostrel-testkit" }
+ostrel-testkit = { path = "../ostrel-testkit", features = ["collector"] }
 prost = { workspace = true }
 prost-reflect = { workspace = true }
 prost-types = { workspace = true }
@@ -29,6 +29,7 @@ testcontainers = { workspace = true }
 thiserror = { workspace = true }
 tonic = { workspace = true, features = ["channel", "codegen", "router", "server", "tls-ring"] }
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
@@ -38,6 +39,10 @@ futures-util = { workspace = true }
 rcgen = { workspace = true }
 ostrel-backend-memory = { path = "../ostrel-backend-memory" }
 ostrel-config = { path = "../ostrel-config" }
+opentelemetry = { workspace = true }
+opentelemetry-otlp = { workspace = true }
+opentelemetry-proto = { workspace = true }
+opentelemetry_sdk = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [[bin]]
@@ -47,6 +52,10 @@ path = "src/bin/node.rs"
 [[bin]]
 name = "ostrel-e2e-responder"
 path = "src/bin/responder.rs"
+
+[[bin]]
+name = "ostrel-e2e-kind-caller"
+path = "src/bin/kind_caller.rs"
 
 [[example]]
 name = "m1_demo"
@@ -67,6 +76,10 @@ path = "../../examples/m4/demo.rs"
 [[example]]
 name = "m5_demo"
 path = "../../examples/m5/demo.rs"
+
+[[example]]
+name = "m6_demo"
+path = "../../examples/m6/demo.rs"
 
 [[test]]
 name = "e2e"

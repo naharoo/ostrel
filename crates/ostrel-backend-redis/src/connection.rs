@@ -1,3 +1,5 @@
+use std::future::Future;
+use std::io;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5,7 +7,7 @@ use std::time::Duration;
 
 use ostrel_backend::BackendError;
 use redis::aio::{AsyncPushSender, MultiplexedConnection};
-use redis::{AsyncConnectionConfig, Client, Cmd, FromRedisValue, RedisResult};
+use redis::{AsyncConnectionConfig, Client, Cmd, FromRedisValue, RedisError, RedisResult};
 use tokio::sync::Mutex;
 
 use crate::error::{ConnectError, connection_unavailable};
@@ -13,12 +15,30 @@ use crate::settings::RedisTarget;
 use crate::tls::connect_error;
 
 /// The node's command connections: `pool_size` multiplexed connections, used in turn. A connection Redis
-/// dropped is replaced on its next use; behind Sentinel the replacement goes to the primary Sentinel names
-/// then, which follows a failover.
+/// dropped, or on which a command gave up waiting for its reply, is replaced on its next use; behind Sentinel the
+/// replacement goes to the primary Sentinel names then, which follows a failover.
 pub(crate) struct CommandPool {
     connector: Arc<Connector>,
-    slots: Box<[Mutex<Option<MultiplexedConnection>>]>,
+    timeout: Duration,
+    slots: Box<[Mutex<Slot>]>,
     next: AtomicUsize,
+}
+
+/// A pool slot: the connection and which one of the slot's connections it is, so the late failure of a command that
+/// ran on a connection already replaced does not discard its successor.
+#[derive(Default)]
+struct Slot {
+    generation: u64,
+    connection: Option<MultiplexedConnection>,
+}
+
+impl Slot {
+    fn holding(connection: MultiplexedConnection) -> Self {
+        Self {
+            generation: 1,
+            connection: Some(connection),
+        }
+    }
 }
 
 enum Connector {
@@ -100,10 +120,11 @@ impl CommandPool {
         let connector = Connector::new(target, timeout)?;
         let mut slots = Vec::new();
         for _ in 0..size.get() {
-            slots.push(Mutex::new(Some(connector.connect().await?)));
+            slots.push(Mutex::new(Slot::holding(connector.connect().await?)));
         }
         Ok(Self {
             connector: Arc::new(connector),
+            timeout,
             slots: slots.into_boxed_slice(),
             next: AtomicUsize::new(0),
         })
@@ -111,26 +132,35 @@ impl CommandPool {
 
     /// Opens connections outside the pool that hand every message Redis pushes to them to a sender, for pub/sub.
     pub(crate) fn push_connector(&self) -> PushConnector {
-        PushConnector(Arc::clone(&self.connector))
+        PushConnector {
+            connector: Arc::clone(&self.connector),
+            timeout: self.timeout,
+        }
     }
 
-    /// The next connection in turn, re-established first if Redis dropped it.
+    /// The next connection in turn, re-established first if Redis dropped it. The whole of it, waiting for the slot
+    /// and a connect that resolves the primary through the Sentinels included, is bounded by the command timeout,
+    /// so a caller never waits longer for a connection than for the reply of a command.
     pub(crate) async fn connection(&self) -> Result<PooledConnection<'_>, BackendError> {
         let slot = self.next.fetch_add(1, Ordering::Relaxed) % self.slots.len();
+        within(self.timeout, self.in_slot(slot))
+            .await
+            .map_err(connection_unavailable)
+    }
+
+    async fn in_slot(&self, slot: usize) -> RedisResult<PooledConnection<'_>> {
         let mut held = self.slot(slot).lock().await;
-        let connection = if let Some(connection) = held.as_ref() {
+        let connection = if let Some(connection) = held.connection.as_ref() {
             connection.clone()
         } else {
-            let connection = self
-                .connector
-                .connect()
-                .await
-                .map_err(connection_unavailable)?;
-            held.insert(connection).clone()
+            let connection = self.connector.connect().await?;
+            held.generation += 1;
+            held.connection.insert(connection).clone()
         };
         Ok(PooledConnection {
             pool: self,
             slot,
+            generation: held.generation,
             connection,
         })
     }
@@ -139,33 +169,62 @@ impl CommandPool {
         clippy::indexing_slicing,
         reason = "slot numbers are taken modulo the number of slots"
     )]
-    fn slot(&self, slot: usize) -> &Mutex<Option<MultiplexedConnection>> {
+    fn slot(&self, slot: usize) -> &Mutex<Slot> {
         &self.slots[slot]
     }
 
-    async fn discard(&self, slot: usize) {
-        self.slot(slot).lock().await.take();
+    /// Drops the connection of `generation` in `slot`, unless the slot holds a later one already.
+    async fn discard(&self, slot: usize, generation: u64) {
+        let mut held = self.slot(slot).lock().await;
+        if held.generation == generation {
+            held.connection.take();
+        }
     }
 }
 
 /// Opens pub/sub connections to the server the pool's connections go to; behind Sentinel, to the current primary.
 #[derive(Clone)]
-pub(crate) struct PushConnector(Arc<Connector>);
+pub(crate) struct PushConnector {
+    connector: Arc<Connector>,
+    timeout: Duration,
+}
 
 impl PushConnector {
     pub(crate) async fn open(
         &self,
         sender: impl AsyncPushSender,
     ) -> RedisResult<MultiplexedConnection> {
-        let config = self.0.config().clone().set_push_sender(sender);
-        self.0.connect_with(&config).await
+        let config = self.connector.config().clone().set_push_sender(sender);
+        within(self.timeout, self.connector.connect_with(&config)).await
     }
+
+    /// How long a command on a connection this opens waits for its reply.
+    pub(crate) fn command_timeout(&self) -> Duration {
+        self.timeout
+    }
+}
+
+/// `connecting`, given up as a timeout once `timeout` has passed. A connect that is given up is dropped, so it
+/// holds neither the lock of the Sentinel client nor a slot any longer.
+async fn within<T>(
+    timeout: Duration,
+    connecting: impl Future<Output = RedisResult<T>>,
+) -> RedisResult<T> {
+    tokio::time::timeout(timeout, connecting)
+        .await
+        .unwrap_or_else(|_elapsed| {
+            Err(RedisError::from(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "no connection was made within the command timeout",
+            )))
+        })
 }
 
 /// One of the pool's connections, lent for a few commands.
 pub(crate) struct PooledConnection<'pool> {
     pool: &'pool CommandPool,
     slot: usize,
+    generation: u64,
     connection: MultiplexedConnection,
 }
 
@@ -178,13 +237,16 @@ impl PooledConnection<'_> {
         self.connection.set_response_timeout(timeout);
     }
 
-    /// Runs `command`; a failure that leaves the connection unusable makes the pool replace it.
+    /// Runs `command`; a failure that leaves the connection unusable makes the pool replace it. A command that
+    /// gave up waiting leaves the connection's state unknown, and a peer that went silent without closing it
+    /// (a lost host, a partition) would answer nothing on it ever after, so the pool replaces it too. Nothing is
+    /// repeated: the command's outcome stays unknown to its caller.
     pub(crate) async fn query<T: FromRedisValue>(&mut self, command: &Cmd) -> RedisResult<T> {
         let result = command.query_async(&mut self.connection).await;
         if let Err(error) = &result
-            && error.is_unrecoverable_error()
+            && (error.is_unrecoverable_error() || error.is_timeout())
         {
-            self.pool.discard(self.slot).await;
+            self.pool.discard(self.slot, self.generation).await;
         }
         result
     }

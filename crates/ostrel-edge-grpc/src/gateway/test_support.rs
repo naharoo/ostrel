@@ -23,18 +23,20 @@ use ostrel_core::attachments::{
     Attached, Attachment, CallLookup, CallRefused, CallState, CallWatch, CancelAnswer, Polled,
     Waiting,
 };
+use ostrel_core::call_log::LogTrace;
 use ostrel_core::cancellation::{
     CallMove, CallRole, CancelReason, CancelResult, KeyCancelRefused, LedTo, Made, Moved,
 };
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
+use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
-    AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity,
-    ClaimContinuation, ClaimOutcome, Claimed, GivenUpClaim, HandFedWakes, Invocation,
-    InvocationStream, InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered,
-    RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance,
-    ResponderSessions, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
-    SessionTerms, SessionToken, SpanId, StreamUnreadable, Unauthenticated, UnknownRegistration,
+    AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity, ClaimContinuation,
+    ClaimOutcome, Claimed, GivenUpClaim, HandFedWakes, Invocation, InvocationStream,
+    InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
+    RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions,
+    ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
+    SpanId, StreamUnreadable, Unauthenticated, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -60,11 +62,11 @@ use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_f
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
-    AskForClaim, AskForHeartbeat, AuthenticateSession, BeginClaim, BeginHeartbeat, BookResult,
-    DeclareInvocationStream, DeclareInvocationTypes, Deregister as DeregisterUseCase, DrawReportId,
-    FinishClaim, NameInstance, RecordResult, Register as RegisterUseCase, RenewSessionToken,
-    ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
-    TimeLeftOfInvocation,
+    AskForClaim, AskForProgress, AskToRenew, AuthenticateSession, BeginClaim, BeginHeartbeat,
+    BookResult, DeclareInvocationStream, DeclareInvocationTypes, Deregister as DeregisterUseCase,
+    DrawReportId, FinishClaim, NameInstance, RecordResult, Register as RegisterUseCase,
+    RenewSessionToken, ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session,
+    StoppedAttempt, TimeLeftOfInvocation,
 };
 use crate::oauth::test_support::{NOW, at, client_auth};
 use ostrel_core::call_use_cases::{
@@ -301,6 +303,7 @@ pub(crate) fn admitted_call(call_id: CallId) -> AdmittedCall {
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
         up_judge: None,
+        log_trace: None,
     }
 }
 
@@ -504,7 +507,7 @@ struct Programmed {
     now: Option<Ts>,
     time_unreadable: bool,
     admits: VecDeque<Result<(Caller, AdmittedCall), AdmissionError>>,
-    attaches: VecDeque<Result<Attached, CallRefused>>,
+    attaches: VecDeque<Result<(Attached, Option<LogTrace>), CallRefused>>,
     polls: VecDeque<Result<Waiting, CallRefused>>,
     branch_polls: VecDeque<Result<Polled, CallRefused>>,
     progress_polls: VecDeque<Result<Polled, CallRefused>>,
@@ -546,6 +549,7 @@ struct Programmed {
     /// What the next reads of a grant find, in order; a read past them finds nothing to tell.
     tells: VecDeque<Result<Forward, ReadFailed>>,
     heartbeat_gate: Option<Arc<tokio::sync::Semaphore>>,
+    renewal_gate: Option<Arc<tokio::sync::Semaphore>>,
     completion_panics: usize,
     /// The registrations that get a queue watch when the node accepts them, with the group and op it watches.
     watched: BTreeMap<RegId, (GroupName, OpId)>,
@@ -594,6 +598,8 @@ pub(crate) struct Asked {
     pub(crate) registered: Vec<RegistrationRequest>,
     /// What the Session the node registered through listed of `streams`, at each registration, in order.
     pub(crate) registered_streams: Vec<StreamsCapability>,
+    /// The SDK the Session the node registered through declared, at each registration, in order.
+    pub(crate) registered_sdks: Vec<Option<String>>,
     pub(crate) resumed: Vec<ResumeRequest>,
     /// What the Session the node resumed listed of `streams`, at each resume, in order.
     pub(crate) resumed_streams: Vec<StreamsCapability>,
@@ -602,6 +608,10 @@ pub(crate) struct Asked {
     /// The credits each registration of the Session advertised at each renewal, in order.
     pub(crate) advertised: Vec<Vec<(RegId, u32)>>,
     pub(crate) rebound: Vec<Vec<AttemptHeartbeat>>,
+    /// The renewals of leases a heartbeat step asked the Backend, whether or not it answered yet.
+    pub(crate) lease_renewals: usize,
+    /// The entries of each pass a heartbeat step asked the Backend, in order, whether or not it answered yet.
+    pub(crate) passes: Vec<Vec<AttemptHeartbeat>>,
     pub(crate) claimed: Vec<RegId>,
     /// The registrations a reopen gave the feed of the node's wakes, in order.
     pub(crate) fed: Vec<RegId>,
@@ -668,6 +678,8 @@ fn cancel_moved(state: CallState, outcome: Option<Outcome>) -> Moved {
     Moved {
         made: Made::Replay,
         call: CallMove {
+            sampled: false,
+            trace_id: None,
             led_to: LedTo::Nothing,
             op: "acme.orders.v1.Orders/Create"
                 .parse()
@@ -697,6 +709,7 @@ pub(crate) struct FakeNode {
     logged_user_attributes: Vec<String>,
     first_reading: Arc<std::sync::OnceLock<tokio::time::Instant>>,
     writes_in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    sessions: OpenCount,
 }
 
 impl Default for FakeNode {
@@ -717,6 +730,7 @@ impl Default for FakeNode {
             logged_user_attributes: Vec::new(),
             first_reading: Arc::default(),
             writes_in_flight: Arc::default(),
+            sessions: OpenCount::default(),
         }
     }
 }
@@ -724,6 +738,11 @@ impl Default for FakeNode {
 impl FakeNode {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// How many Sessions this node holds open.
+    pub(crate) fn sessions_open(&self) -> i64 {
+        self.sessions.current()
     }
 
     /// The reading the claims of this node are timed by: the runtime's time since this node's first reading,
@@ -773,7 +792,21 @@ impl FakeNode {
     }
 
     pub(crate) fn will_attach(&self, answer: Result<Attached, CallRefused>) -> &Self {
-        self.programmed().attaches.push_back(answer);
+        self.programmed()
+            .attaches
+            .push_back(answer.map(|attached| (attached, None)));
+        self
+    }
+
+    /// An attach whose call's record kept `trace`.
+    pub(crate) fn will_attach_in(
+        &self,
+        trace: LogTrace,
+        answer: Result<Attached, CallRefused>,
+    ) -> &Self {
+        self.programmed()
+            .attaches
+            .push_back(answer.map(|attached| (attached, Some(trace))));
         self
     }
 
@@ -1161,7 +1194,16 @@ impl FakeNode {
         }
     }
 
-    /// Every heartbeat's questions to the Backend are held, once asked, until the returned gate lets one through.
+    /// The renewal of the leases every heartbeat asks the Backend is held, once asked, until the returned gate
+    /// lets one through.
+    pub(crate) fn will_hold_the_renewals(&self) -> HeartbeatGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().renewal_gate = Some(Arc::clone(&gate));
+        HeartbeatGate(gate)
+    }
+
+    /// The pass of the attempts every heartbeat asks the Backend is held, once asked, until the returned gate
+    /// lets one through.
     pub(crate) fn will_hold_the_heartbeats(&self) -> HeartbeatGate {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         self.programmed().heartbeat_gate = Some(Arc::clone(&gate));
@@ -1331,7 +1373,8 @@ impl FakeNode {
             resume: self.resuming(),
             deregister: self.deregistering(),
             begin_heartbeat: self.beginning_heartbeats(),
-            ask_heartbeat: self.asking_for_heartbeats(),
+            ask_to_renew: self.asking_to_renew(),
+            ask_progress: self.asking_for_progress(),
             finish_heartbeat: Arc::new(|session, begun, asked| {
                 ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
             }),
@@ -1346,6 +1389,7 @@ impl FakeNode {
             book_result: self.booking_results(),
             reopen: self.reopening(),
             draw_report_id: Self::drawing_report_ids(),
+            sessions: self.sessions.clone(),
         }
     }
 
@@ -1419,6 +1463,9 @@ impl FakeNode {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().registered.push(request);
+                node.asked()
+                    .registered_sdks
+                    .push(session.instance.sdk.clone());
                 node.asked()
                     .registered_streams
                     .push(session.registrations.streams());
@@ -1497,28 +1544,38 @@ impl FakeNode {
         })
     }
 
-    fn asking_for_heartbeats(&self) -> AskForHeartbeat {
+    fn asking_to_renew(&self) -> AskToRenew {
+        let node = self.clone();
+        Arc::new(move |_begun| {
+            let node = node.clone();
+            Box::pin(async move {
+                node.asked().lease_renewals += 1;
+                let gate = node.programmed().renewal_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
+                node.programmed()
+                    .renewals
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(Vec::new()))
+            })
+        })
+    }
+
+    fn asking_for_progress(&self) -> AskForProgress {
         let node = self.clone();
         Arc::new(move |begun| {
             let node = node.clone();
             Box::pin(async move {
+                node.asked().passes.push(begun.sent);
                 let gate = node.programmed().heartbeat_gate.clone();
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
                 }
-                let mut programmed = node.programmed();
-                let asked = AskedHeartbeat {
-                    leases: programmed
-                        .renewals
-                        .pop_front()
-                        .unwrap_or_else(|| Ok(Vec::new())),
-                    states: programmed
-                        .rebindings
-                        .pop_front()
-                        .unwrap_or_else(|| Ok(Vec::new())),
-                };
-                drop(programmed);
-                (begun, asked)
+                node.programmed()
+                    .rebindings
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(Vec::new()))
             })
         })
     }
@@ -2016,7 +2073,7 @@ impl FakeNode {
     /// The cancel the call's own stream sends, with what its party is to the call.
     fn cancelling_from_stream(&self) -> RequestCancel {
         let node = self.clone();
-        Arc::new(move |party, call_id, reason, role| {
+        Arc::new(move |party, call_id, reason, role, _surface| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked()
@@ -2451,6 +2508,15 @@ impl Logs {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// Every line of the log that carries `message`, in the order written.
+    pub(crate) fn lines_with(&self, message: &str) -> Vec<String> {
+        self.text()
+            .lines()
+            .filter(|line| line.contains(message))
+            .map(str::to_owned)
+            .collect()
     }
 
     /// The line of the log that carries `message`.

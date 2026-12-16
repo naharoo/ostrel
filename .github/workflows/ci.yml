@@ -66,6 +66,51 @@ jobs:
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
 
+  # The release build of release.yml, without publishing: both static binaries, the feature check, and the image
+  # for amd64 built into the local Docker and run as a container.
+  release-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install # reads rust-toolchain.toml, which lists the musl targets
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - run: just release-check
+      - run: just dist
+      - run: just image
+
+  # Clause 6 of M6: deploy/examples/ on a kind cluster with the image built from this commit, a call through three
+  # nodes from outside, and every node restarted under a stream of calls. kind and kubectl are pinned with their checksums.
+  kind-acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-zigbuild@0.25.0
+      - name: Install zig
+        run: scripts/install-zig.sh "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - name: Install kind
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kind" https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  $RUNNER_TEMP/kind" | sha256sum --check
+          sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
+      - name: Install kubectl
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/kubectl" https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubectl
+          echo "8b8f088da2dab964f853b38464033b1be15ede2839eca751482357c45abdd05a  $RUNNER_TEMP/kubectl" | sha256sum --check
+          sudo install -m 0755 "$RUNNER_TEMP/kubectl" /usr/local/bin/kubectl
+      - run: just dist
+      - run: just image
+      - run: just kind-helpers
+      - run: just kind-acceptance
+
   coverage:
     runs-on: ubuntu-latest
     continue-on-error: true

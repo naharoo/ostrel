@@ -9,7 +9,7 @@
 use std::fmt::Display;
 use std::future::Future;
 
-use ostrel_backend::types::ExpiryKind;
+use ostrel_backend::types::{ExpiryKind, SweepKind};
 
 #[cfg(feature = "test-clock")]
 pub use announcing::{Armed, Instance, Slot, Waits};
@@ -82,11 +82,38 @@ impl Display for ReaperLabel {
     }
 }
 
-/// The label of the loop that sweeps the records the core loop leaves behind.
-pub const SWEEPER_LABEL: &str = "sweeper";
+/// The label of the loop that sweeps every record family the core loop leaves behind, which only tests run.
+#[cfg(test)]
+pub(crate) const SWEEPER_LABEL: &str = "sweeper";
+
+/// The label of the loop that sweeps one record family.
+pub fn sweeper_label(kind: SweepKind) -> impl Display {
+    SweeperLabel(kind)
+}
+
+struct SweeperLabel(SweepKind);
+
+impl Display for SweeperLabel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "sweeper:{}",
+            crate::metrics::sweep_kind_label(self.0)
+        )
+    }
+}
 
 /// The label of the loop that renews the lease of the node.
 pub const NODE_LEASE_HEARTBEAT_LABEL: &str = "node-lease-heartbeat";
+
+/// The label of the loop that samples the counts of the cluster.
+pub const CLUSTER_SAMPLER_LABEL: &str = "cluster-sampler";
+
+/// The label of the wait that hides what the sampler shows once its deadline passes.
+pub const CLUSTER_SAMPLER_DEADLINE_LABEL: &str = "cluster-sampler-deadline";
+
+/// The label of the wait that ends a sampler turn the Backend has not answered by the deadline of its ask.
+pub const CLUSTER_SAMPLER_TURN_LABEL: &str = "cluster-sampler-turn";
 
 /// The label of the loop that probes the Backend to keep the readiness of the node current.
 pub const BACKEND_PROBE_LABEL: &str = "backend-probe";
@@ -105,6 +132,10 @@ pub const KEEPALIVE_LABEL: &str = "keepalive";
 
 /// The label of the loops that claim for an open Session.
 pub const SESSION_CLAIM_LABEL: &str = "session-claim";
+
+/// The label of the waits that give up a heartbeat step of a Session the Backend has not answered by the time the
+/// next heartbeat is due: an instance is `session-heartbeat-deadline:<session id>`.
+pub const SESSION_HEARTBEAT_DEADLINE_LABEL: &str = "session-heartbeat-deadline";
 
 /// The label of the loops that read again a call a stream waits on.
 pub const ATTACHMENT_POLL_LABEL: &str = "attachment-poll";

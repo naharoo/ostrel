@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use tokio::sync::{Notify, watch};
+
+use crate::types::{ExpiryKind, SweepKind};
 
 /// The faults a [`FaultyBackend`](super::FaultyBackend) injects into the calls passing through it. Each count
 /// set here replaces the remaining one; `capabilities` is never affected.
@@ -18,6 +21,89 @@ struct FaultPlan {
     notifications: NotificationDelivery,
     hold: Option<Arc<Hold>>,
     subscription_hold: Option<Arc<Hold>>,
+    audit_hold: Option<Arc<Hold>>,
+    record_read_hold: Option<Arc<Hold>>,
+    pass_holds: BTreeMap<PassOf, Arc<Hold>>,
+    pass_blocks: BTreeMap<PassOf, Arc<Block>>,
+    pass_panics: BTreeMap<PassOf, u32>,
+    claim_panics: BTreeMap<ExpiryKind, u32>,
+}
+
+/// One pass of a node's housekeeping as the Backend sees it: the claim of a reaper kind or the sweep of a family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PassOf {
+    Reaper(ExpiryKind),
+    Sweeper(SweepKind),
+}
+
+/// A gate that stops the thread of whoever enters it, as a slow section that never awaits would, until the test
+/// releases it. It counts the entries, so that a test reads that a pass is inside instead of guessing.
+#[derive(Debug)]
+pub struct Block {
+    state: Mutex<BlockState>,
+    released: Condvar,
+    entry: Notify,
+}
+
+#[derive(Debug)]
+struct BlockState {
+    entered: usize,
+    open: bool,
+}
+
+impl Block {
+    pub(crate) fn closed() -> Self {
+        Self {
+            state: Mutex::new(BlockState {
+                entered: 0,
+                open: false,
+            }),
+            released: Condvar::new(),
+            entry: Notify::new(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, BlockState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many entries reached the gate since it was installed.
+    pub fn entered(&self) -> usize {
+        self.state().entered
+    }
+
+    /// Waits until `entries` entries have reached the gate.
+    pub async fn until_entered(&self, entries: usize) {
+        loop {
+            let entry = self.entry.notified();
+            let mut entry = std::pin::pin!(entry);
+            entry.as_mut().enable();
+            if self.entered() >= entries {
+                return;
+            }
+            entry.await;
+        }
+    }
+
+    /// Lets every entry that waits at the gate, and every later one, through.
+    pub fn release(&self) {
+        self.state().open = true;
+        self.released.notify_all();
+    }
+
+    /// Stops the calling thread here until the gate is released. Only a runtime with a worker to spare can
+    /// carry a task that enters it.
+    pub(crate) fn enter(&self) {
+        let mut state = self.state();
+        state.entered += 1;
+        self.entry.notify_waiters();
+        while !state.open {
+            state = self
+                .released
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
 }
 
 /// A gate in front of every call that reaches a [`FaultyBackend`](super::FaultyBackend): a call waits at it
@@ -27,6 +113,8 @@ struct FaultPlan {
 pub struct Hold {
     arrived: AtomicUsize,
     arrival: Notify,
+    abandoned: AtomicUsize,
+    abandonment: Notify,
     open: watch::Sender<bool>,
 }
 
@@ -35,6 +123,8 @@ impl Hold {
         Self {
             arrived: AtomicUsize::new(0),
             arrival: Notify::new(),
+            abandoned: AtomicUsize::new(0),
+            abandonment: Notify::new(),
             open: watch::Sender::new(false),
         }
     }
@@ -57,6 +147,24 @@ impl Hold {
         }
     }
 
+    /// How many calls were dropped while they waited at the gate, as a task that was aborted drops its call.
+    pub fn abandoned(&self) -> usize {
+        self.abandoned.load(Ordering::SeqCst)
+    }
+
+    /// Waits until `calls` calls have been dropped while they waited at the gate.
+    pub async fn until_abandoned(&self, calls: usize) {
+        loop {
+            let abandonment = self.abandonment.notified();
+            let mut abandonment = std::pin::pin!(abandonment);
+            abandonment.as_mut().enable();
+            if self.abandoned() >= calls {
+                return;
+            }
+            abandonment.await;
+        }
+    }
+
     /// Lets every call that waits at the gate, and every later one, through.
     pub fn release(&self) {
         self.open.send_replace(true);
@@ -65,8 +173,22 @@ impl Hold {
     pub(crate) async fn pass(&self) {
         self.arrived.fetch_add(1, Ordering::SeqCst);
         self.arrival.notify_waiters();
+        let mut waiting = Waiting(Some(self));
         let mut open = self.open.subscribe();
         drop(open.wait_for(|open| *open).await);
+        waiting.0 = None;
+    }
+}
+
+/// A call at the gate that is still waiting: dropped so, it counts as abandoned.
+struct Waiting<'hold>(Option<&'hold Hold>);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        if let Some(hold) = self.0 {
+            hold.abandoned.fetch_add(1, Ordering::SeqCst);
+            hold.abandonment.notify_waiters();
+        }
     }
 }
 
@@ -142,6 +264,81 @@ impl Faults {
         let hold = Arc::new(Hold::closed());
         self.plan().subscription_hold = Some(Arc::clone(&hold));
         hold
+    }
+
+    /// Closes a gate in front of every later `append_audit`, which alone waits there until the returned [`Hold`]
+    /// is released; every other call passes.
+    pub fn hold_audit_appends(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().audit_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// Closes a gate in front of every later `call`, which alone waits there until the returned [`Hold`] is
+    /// released; every other call passes.
+    pub fn hold_record_reads(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        self.plan().record_read_hold = Some(Arc::clone(&hold));
+        hold
+    }
+
+    /// Closes a gate in front of every later pass of `pass`, which alone waits there until the returned [`Hold`] is
+    /// released; every other call passes. A reaper pass is its `claim_expired`, a sweeper pass its `sweep`.
+    pub fn hold_pass_of(&self, pass: PassOf) -> Arc<Hold> {
+        let hold = Arc::new(Hold::closed());
+        let _replaced = self.plan().pass_holds.insert(pass, Arc::clone(&hold));
+        hold
+    }
+
+    /// Stops the thread of every later pass of `pass` at a gate until the returned [`Block`] is released, as a
+    /// section of a pass that never awaits would. Every other call passes.
+    pub fn block_pass_of(&self, pass: PassOf) -> Arc<Block> {
+        let block = Arc::new(Block::closed());
+        let _replaced = self.plan().pass_blocks.insert(pass, Arc::clone(&block));
+        block
+    }
+
+    /// The next `passes` passes of `pass` panic as they begin, which replaces the remaining count of `pass`.
+    pub fn panic_pass_of(&self, pass: PassOf, passes: u32) {
+        let _replaced = self.plan().pass_panics.insert(pass, passes);
+    }
+
+    /// The next `claims` claims of `kind` that take entries panic once the Backend has made them, so that the
+    /// entries are held and the claimer never read the answer, which replaces the remaining count of `kind`.
+    pub fn panic_after_claim_of(&self, kind: ExpiryKind, claims: u32) {
+        let _replaced = self.plan().claim_panics.insert(kind, claims);
+    }
+
+    /// How many claims of `kind` are still to panic after they were made.
+    pub fn claims_to_panic_of(&self, kind: ExpiryKind) -> u32 {
+        self.plan().claim_panics.get(&kind).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn take_panic_after_claim(&self, kind: ExpiryKind) -> bool {
+        self.plan()
+            .claim_panics
+            .get_mut(&kind)
+            .is_some_and(take_one)
+    }
+
+    pub(crate) fn pass_hold(&self, pass: PassOf) -> Option<Arc<Hold>> {
+        self.plan().pass_holds.get(&pass).cloned()
+    }
+
+    pub(crate) fn blocking(&self, pass: PassOf) -> Option<Arc<Block>> {
+        self.plan().pass_blocks.get(&pass).cloned()
+    }
+
+    pub(crate) fn take_panic(&self, pass: PassOf) -> bool {
+        self.plan().pass_panics.get_mut(&pass).is_some_and(take_one)
+    }
+
+    pub(crate) fn record_read_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().record_read_hold.clone()
+    }
+
+    pub(crate) fn audit_hold(&self) -> Option<Arc<Hold>> {
+        self.plan().audit_hold.clone()
     }
 
     pub(crate) fn subscription_hold(&self) -> Option<Arc<Hold>> {

@@ -1,6 +1,6 @@
 # 0066. Expiry, sweeping, results and notifications in the Backend
 
-- Status: Accepted; amended by [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md)
+- Status: Accepted; amended by [0069](0069-redis-expiry-sweeping-results-notifications-and-calls.md). Amended by [0409](0409-the-adapters-are-given-the-retained-count-and-the-one-summed-age-at-construction.md)
 - Date: 2026-12-03
 
 ## Context

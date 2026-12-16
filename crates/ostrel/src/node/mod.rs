@@ -1,5 +1,6 @@
 //! A node: the sequence it starts in, the ports it serves, the loops it runs and the drain it ends with.
 
+mod audit_log;
 pub mod auth;
 pub mod control_port;
 pub mod drain;
@@ -7,9 +8,14 @@ pub mod draws;
 pub mod edge_waits;
 pub mod embedding;
 pub mod housekeeping;
+#[cfg(test)]
+#[path = "housekeeping_tasks_test.rs"]
+mod housekeeping_tasks_test;
 mod http_edge;
 mod key_sets;
+mod kind_tasks;
 pub mod metered_backend;
+mod node_started;
 pub mod ops_port;
 pub mod readiness;
 pub mod serving;
@@ -18,37 +24,47 @@ mod startup;
 pub mod tls;
 pub mod use_cases;
 mod wall_clock;
+mod writes_end;
 
 use std::future::Future;
 use std::io::Write;
 use std::sync::Arc;
 
 use axum::Router;
+use kind_tasks::{KindLoop, run_kinds};
 use ostrel_auth::cel::CelCompiler;
 use ostrel_auth::client::{AuthorizationServerMetadata, JwksWarmup, TrustedProxies};
-use ostrel_backend::types::NodeInfo;
+use ostrel_backend::types::{NodeCounts, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock, LayoutCheckError, check_layout};
 use ostrel_config::{
-    BackendKind, Cidr, ClientAuthConfig, ClusterConfig, ListenerConfig, ListenerKind, SecretSource,
+    BackendKind, CanonicalConfig, CanonicalConfigError, Cidr, ClientAuthConfig, ClusterConfig,
+    ListenerConfig, ListenerKind, SecretSource,
 };
+use ostrel_control::admin_api::{WriteTasks, login_route};
 use ostrel_core::admission::AdmissionPipeline;
 use ostrel_core::admission::caller::CallerAuth;
 use ostrel_core::attachments::Attachments;
+use ostrel_core::auth_failures::AuthFailures;
 use ostrel_core::call_authz::CallAuthz;
 use ostrel_core::cancellation::Cancellations;
+use ostrel_core::cluster_sampler::ClusterSampler;
 use ostrel_core::dispatch::group_selection::GroupDraw;
 use ostrel_core::dispatch::retry_timers::{RetryTimerQueue, RetryTimers, retry_timers};
 use ostrel_core::dispatch::{Dispatcher, WAITER_CAP, Waiters};
 use ostrel_core::drain::Drain;
 use ostrel_core::jitter::IntervalJitter;
 use ostrel_core::metrics::{BuildInfo, Metrics};
+
+/// The `listener` label of the connections of the control port, which is no data Listener and has no name.
+const CONTROL_LISTENER: &str = "control";
 use ostrel_core::node_clock::{BACKEND_TIME_REFRESH_INTERVAL, NodeClock};
 use ostrel_core::node_lease::NodeLease;
 use ostrel_core::reapers::Reapers;
 use ostrel_core::responders::{ResponderSessions, wake_channel};
 use ostrel_core::sdk_support::SupportWindow;
+use ostrel_core::spans::{AdmitSpans, SpanSink};
 use ostrel_core::stop_notices::{StopNotices, follow_stops};
-use ostrel_core::sweepers::Sweepers;
+use ostrel_core::sweepers::{SWEPT, Sweepers};
 use ostrel_edge_grpc::gateway::authentication::CallerAuthentication;
 use ostrel_edge_grpc::gateway::{GatewayService, server};
 use ostrel_edge_http::oauth::OAuthRoutes;
@@ -79,7 +95,7 @@ use crate::cli::Cli;
 use crate::config_check::{self, ConfigProblems};
 use crate::dev::auth::DevAuthUnavailable;
 use crate::dev::settings::{DevRefused, DevSettings};
-use crate::telemetry;
+use crate::telemetry::{self, node_spans::NodeSpansError};
 use crate::version;
 
 /// Why a node did not start. The steps of the startup sequence are taken in order, and the first one that
@@ -108,6 +124,10 @@ pub enum StartupAbort {
     Dev(#[from] DevRefused),
     #[error("{0}")]
     DevAuth(#[from] DevAuthUnavailable),
+    #[error("{0}")]
+    CanonicalConfig(#[from] CanonicalConfigError),
+    #[error("{0}")]
+    Spans(#[from] NodeSpansError),
     #[error("the dev banner cannot be written, so the node does not start: {0}")]
     Banner(std::io::Error),
 }
@@ -213,6 +233,7 @@ async fn starting(
         &users,
     ));
     let config = checked.config;
+    let canonical_config = Arc::new(CanonicalConfig::of(&config)?);
     let served_listeners: Vec<ListenerConfig> = config.listeners.clone();
     let tls_acceptors = tls::acceptors(&served_listeners)?;
     unless_asked_to_stop!(checkpoints, StartStep::ClientAuth);
@@ -220,7 +241,9 @@ async fn starting(
     let client = start.client_auth(&config, secrets, checked.federation)?;
     unless_asked_to_stop!(checkpoints, StartStep::Backend);
 
-    let opened = start.open_backend(&config.backend, secrets).await?;
+    let opened = start
+        .open_backend(&config.backend, node_started::retention(&config), secrets)
+        .await?;
     let unmeasured: &'static dyn Backend = Box::leak(decorate(opened.backend));
     check_layout(unmeasured.layout_version().await?)?;
     unless_asked_to_stop!(checkpoints, StartStep::Lease);
@@ -233,35 +256,75 @@ async fn starting(
     readiness.satisfy(ReadinessCheck::SigningKeysLoaded);
     let node_id = NodeId::generate();
     telemetry::announce_node(node_id, &config.observability.logs);
-    telemetry::warn_about_unsupported(&config.observability);
-    let metrics = Arc::new(Metrics::new(
-        node_id,
-        config.observability.metrics.group_label,
-        &BuildInfo {
-            version: version::BINARY_VERSION,
-            protocol: version::gateway_protocol(),
-        },
-    ));
+    let metrics = Arc::new(
+        Metrics::new(
+            node_id,
+            config.observability.metrics.group_label,
+            &BuildInfo {
+                version: version::BINARY_VERSION,
+                protocol: version::gateway_protocol(),
+            },
+        )
+        .with_exemplars(config.observability.metrics.exemplars),
+    );
     let draws = start.draws();
     let (timers, retry_queue) = retry_timers();
     let retry_timers = timers.clone();
-    let backend: &'static dyn Backend = Box::leak(Box::new(MeteredBackend::new(
-        unmeasured,
-        clock,
-        Arc::clone(&metrics),
-    )));
-    let lease: &'static NodeLease<'static> = Box::leak(Box::new(NodeLease::new(
-        backend,
-        clock.local(),
-        NodeInfo {
-            node_id,
-            version: version::BINARY_VERSION.to_owned(),
-            started_at: clock.local_now(),
-        },
-    )));
+    let spans = Arc::new(telemetry::node_spans::start(
+        &config.observability,
+        node_id,
+        secrets,
+    )?);
+    let span_sink: Arc<dyn SpanSink> = spans.sink();
+    let span_detail = spans.detail(
+        config.observability.logs.include_tenant,
+        &config.observability.trace_user_attributes,
+    );
+    let sampling = spans.sampling();
+    let measured = MeteredBackend::new(unmeasured, clock, Arc::clone(&metrics));
+    let measured = measured.describing_ends_of(&spans, span_detail.clone());
+    let backend: &'static dyn Backend = Box::leak(Box::new(measured));
+    let audit = Arc::new(audit_log::audit_log(&config, backend, clock));
+    taken.audit(Arc::clone(&audit));
+    let write_tasks = WriteTasks::default();
+    let published: &'static (dyn Fn() -> NodeCounts + Send + Sync) = Box::leak(Box::new({
+        let metrics = Arc::clone(&metrics);
+        move || NodeCounts {
+            connections: metrics.open_connections(),
+            sessions: u64::try_from(metrics.sessions().current()).unwrap_or_default(),
+        }
+    }));
+    let lease: &'static NodeLease<'static> = Box::leak(Box::new(
+        NodeLease::new(
+            backend,
+            clock.local(),
+            NodeInfo {
+                node_id,
+                version: version::BINARY_VERSION.to_owned(),
+                started_at: clock.local_now(),
+                counts: None,
+                lease_ends_at: None,
+            },
+        )
+        .with_counts(published),
+    ));
     taken.lease(lease);
     lease.renew().await?;
     housekeeping::probe_once(backend, &readiness).await?;
+    let sampled_metrics: &'static Metrics = Box::leak(Box::new(Arc::clone(&metrics)));
+    let cluster_sampler: &'static ClusterSampler<'static> = Box::leak(Box::new(
+        ClusterSampler::new(backend, clock.local(), node_id, sampled_metrics),
+    ));
+    cluster_sampler.sample().await;
+    // The loops that keep the deadline of what the sample showed start only once the node has bound its ports.
+    let _deadline_until_the_loops_start = drain::AbortOnDrop(tokio::spawn(async move {
+        match cluster_sampler.keep_the_deadline().await {}
+    }));
+    audit.record(node_started::node_started(
+        version::BINARY_VERSION,
+        &canonical_config,
+        node_id,
+    ));
     unless_asked_to_stop!(checkpoints, StartStep::Contracts);
 
     let policy = checked.policy.clone();
@@ -275,6 +338,7 @@ async fn starting(
         tracing::error!(%failed, "a contract revision this node holds no longer loads");
     }
     telemetry::warn_about_unencrypted_token_forwarding(&latest.unencrypted_token_forwarders());
+    telemetry::warn_about_inert_sections(&ostrel_config::inert_sections_set(&config));
     unless_asked_to_stop!(checkpoints, StartStep::Housekeeping);
 
     let cel: &'static CelCompiler = rules.cel();
@@ -303,6 +367,7 @@ async fn starting(
         kind: opened.kind,
         stop: switch.stopper(),
         metrics: Arc::clone(&metrics),
+        cluster_sampler,
         retry_queue,
         retry_timers: timers,
         draws,
@@ -355,11 +420,24 @@ async fn starting(
             },
             Arc::new(control_auth),
             wall_clock(clock),
+            control_port::Recording {
+                audit: Arc::clone(&audit),
+                tasks: write_tasks.clone(),
+                failures: metrics.auth_failures(),
+            },
+            Arc::clone(&canonical_config),
+            config.listeners.clone().into(),
+            client.as_ref().map(|client| Arc::clone(&client.auth)),
         );
+        let admin_api = admin_api.merge(login_route(control_port::login_discovery(&config.auth)));
         let admin_api = match (&client, config.auth.client.as_ref()) {
-            (Some(client), Some(client_config)) => {
-                admin_api.merge(oauth_routes(client, clock, client_config, Vec::new()))
-            }
+            (Some(client), Some(client_config)) => admin_api.merge(oauth_routes(
+                client,
+                clock,
+                client_config,
+                Vec::new(),
+                metrics.auth_failures(),
+            )),
             _ => admin_api,
         };
         Some((control_listener, admin_api))
@@ -386,6 +464,11 @@ async fn starting(
                 node_id,
             )
             .measured_by(Arc::clone(&metrics))
+            .describing_admissions_by(AdmitSpans::new(
+                Arc::clone(&span_sink),
+                span_detail.clone(),
+                sampling,
+            ))
             .backing_off_by(draws.backoff)
             .drawing_span_ids_by(draws.span_ids)
             .arming_retries_on(retry_timers.clone())
@@ -404,18 +487,26 @@ async fn starting(
                 () = waiters_stop => {}
             }
         });
-        let attachments: &'static Attachments<'static> = Box::leak(Box::new(Attachments::new(
-            backend,
-            clock,
-            CallAuthz::new(latest, cel, authz_defaults),
-            &config.housekeeping,
-        )));
-        let cancellations: &'static Cancellations<'static> =
-            Box::leak(Box::new(Cancellations::new(
+        let attachments: &'static Attachments<'static> = Box::leak(Box::new(
+            Attachments::new(
+                backend,
+                clock,
+                CallAuthz::new(latest, cel, authz_defaults),
+                &config.housekeeping,
+            )
+            .describing_attaches_by(
+                AdmitSpans::new(Arc::clone(&span_sink), span_detail.clone(), sampling),
+                draws.span_ids,
+            ),
+        ));
+        let cancellations: &'static Cancellations<'static> = Box::leak(Box::new(
+            Cancellations::new(
                 backend,
                 clock.local(),
                 CallAuthz::new(latest, cel, authz_defaults),
-            )));
+            )
+            .audited_by(Arc::clone(&audit)),
+        ));
         let (wake_requests, wake_queue) = wake_channel();
         let sessions: &'static ResponderSessions<'static> = Box::leak(Box::new(
             ResponderSessions::new(
@@ -449,7 +540,13 @@ async fn starting(
             backend,
             metrics: Arc::clone(&metrics),
         });
-        let responders = use_cases::responder_use_cases(sessions, &client.auth, wall_clock(clock));
+        let responders = use_cases::responder_use_cases(
+            sessions,
+            &client.auth,
+            wall_clock(clock),
+            metrics.sessions(),
+            metrics.auth_failures(),
+        );
         let sdks = SupportWindow::new(version::binary_release(), &config.sdk);
         for (listener, tls) in served_listeners.iter().zip(tls_acceptors) {
             unless_asked_to_stop!(checkpoints, StartStep::Listener);
@@ -464,7 +561,8 @@ async fn starting(
                         listener.clone(),
                         caller_auth.clone(),
                         wall_clock(clock),
-                    ),
+                    )
+                    .counting(metrics.auth_failures()),
                     drain: streams.signal(),
                     sdks: sdks.clone(),
                     node_id,
@@ -485,6 +583,7 @@ async fn starting(
                         clock,
                         node_id,
                         config: &config,
+                        failures: metrics.auth_failures(),
                     },
                 ),
             };
@@ -499,13 +598,15 @@ async fn starting(
                     clock,
                     client_config,
                     listener.trusted_proxies.clone(),
+                    metrics.auth_failures(),
                 )),
                 None => routes,
             };
             data_ports.push((
                 bound_listener,
                 routes,
-                Transport::of_listener(listener, tls),
+                Transport::of_listener(listener, tls)
+                    .counted(metrics.connections_on(&listener.name)),
             ));
         }
     }
@@ -532,7 +633,8 @@ async fn starting(
             &served,
             clock.local(),
             admin_api,
-            CONTROL_AND_OPS_STREAM_LIMIT,
+            Transport::from(CONTROL_AND_OPS_STREAM_LIMIT)
+                .counted(metrics.connections_on(CONTROL_LISTENER)),
         );
     }
     for (listener, router, transport) in data_ports {
@@ -580,6 +682,8 @@ async fn starting(
             node_id,
             grace: config.node.stream_drain_grace.as_duration(),
         },
+        spans: &spans,
+        writes_idle: write_tasks.idle(),
         timeout: drain_timeout,
         ends_by,
     })
@@ -587,6 +691,7 @@ async fn starting(
     tracing::info!(steps = ?taken_steps, "this node drained");
     ops.stopped_within(shutdown_grace, ends_by, &ops_connections)
         .await;
+    writes_end::finish_audit(&audit, ends_by).await;
     Ok(Started::Ran)
 }
 
@@ -602,6 +707,8 @@ struct Loops<'a> {
     kind: BackendKind,
     stop: Stopper,
     metrics: Arc<Metrics>,
+    /// The sampler the node's first sample was taken by, so that the deadline of what it showed is kept.
+    cluster_sampler: &'a ClusterSampler<'a>,
     retry_queue: RetryTimerQueue,
     retry_timers: RetryTimers,
     draws: Draws,
@@ -631,9 +738,9 @@ async fn follow_stop_notices(
 /// Every loop a node runs while it serves, driven together until the housekeeping switch is flipped. The
 /// node's run polls them until it shuts down and its drain polls them until the connections are gone.
 ///
-/// They interleave on the node's own task rather than running in tasks of their own: the reapers and the
-/// sweepers borrow a jitter and a draw the port does not require to be `Sync`, so neither of them can be
-/// sent anywhere, and what each loop does between its waits is one Backend call.
+/// Each reaper kind and each sweeper family runs on a task of its own, so a pass of one that stalls delays no
+/// other; the rest interleave on the task that polls this future, which also owns the tasks: dropping it
+/// aborts them.
 async fn housekeeping_loops(loops: Loops<'_>) {
     let Loops {
         backend,
@@ -646,62 +753,62 @@ async fn housekeeping_loops(loops: Loops<'_>) {
         kind,
         stop,
         metrics,
+        cluster_sampler,
         retry_queue,
         retry_timers,
         draws,
         stops,
     } = loops;
-    let reapers = Reapers::new(
-        backend,
-        Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
-            .backing_off_by(draws.backoff)
-            .drawing_span_ids_by(draws.span_ids)
-            .arming_retries_on(retry_timers.clone()),
-        &config.housekeeping,
-        IntervalJitter::UNIFORM,
-    )
-    .measured_by(metrics);
+    let reapers = Arc::new(
+        Reapers::new(
+            backend,
+            Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
+                .backing_off_by(draws.backoff)
+                .drawing_span_ids_by(draws.span_ids)
+                .arming_retries_on(retry_timers.clone()),
+            &config.housekeeping,
+            IntervalJitter::UNIFORM,
+        )
+        .measured_by(Arc::clone(&metrics)),
+    );
     let timing_retries = Dispatcher::new(backend, clock, &config.housekeeping, GroupDraw::UNIFORM)
         .backing_off_by(draws.backoff)
         .drawing_span_ids_by(draws.span_ids)
         .arming_retries_on(retry_timers);
-    let sweepers = Sweepers::new(
+    let sweepers = Arc::new(Sweepers::new(
         backend,
         clock.local(),
         &config.housekeeping,
         IntervalJitter::UNIFORM,
-    );
-    let [
-        node_lease,
-        dispatch,
-        wait,
-        attempt_lease,
-        attempt_timeout,
-        progress,
-        stop_grace,
-        queue,
-        call_deadline,
-        retry_due,
-        stream_idle,
-    ] = Reapers::KINDS;
-    let reaping = async {
-        tokio::join!(
-            reapers.run_until(node_lease, stop.clone().signal()),
-            reapers.run_until(dispatch, stop.clone().signal()),
-            reapers.run_until(wait, stop.clone().signal()),
-            reapers.run_until(attempt_lease, stop.clone().signal()),
-            reapers.run_until(attempt_timeout, stop.clone().signal()),
-            reapers.run_until(progress, stop.clone().signal()),
-            reapers.run_until(stop_grace, stop.clone().signal()),
-            reapers.run_until(queue, stop.clone().signal()),
-            reapers.run_until(call_deadline, stop.clone().signal()),
-            reapers.run_until(retry_due, stop.clone().signal()),
-            reapers.run_until(stream_idle, stop.clone().signal()),
-        );
-    };
+    ));
+    let reaping = Reapers::KINDS.into_iter().map(|expiry| {
+        let reapers = Arc::clone(&reapers);
+        let stop = stop.clone();
+        KindLoop::new(
+            format!("reaper:{}", ostrel_core::metrics::expiry_kind_label(expiry)),
+            move || {
+                let reapers = Arc::clone(&reapers);
+                let stop = stop.clone().signal();
+                async move { reapers.run_until(expiry, stop).await }
+            },
+        )
+    });
+    let sweeping = SWEPT.into_iter().map(|family| {
+        let sweepers = Arc::clone(&sweepers);
+        let stop = stop.clone();
+        KindLoop::new(
+            format!("sweeper:{}", ostrel_core::metrics::sweep_kind_label(family)),
+            move || {
+                let sweepers = Arc::clone(&sweepers);
+                let stop = stop.clone().signal();
+                async move { sweepers.run_kind_until(family, stop).await }
+            },
+        )
+    });
+    let kinds = reaping.chain(sweeping).collect();
     tokio::join!(
-        reaping,
-        sweepers.run_until(stop.clone().signal()),
+        run_kinds(kinds, stop.clone(), Arc::clone(&readiness), clock.local()),
+        cluster_sampler.run_until(stop.clone().signal()),
         lease.hold(stop.clone().signal()),
         stopped(
             housekeeping::follow_contracts(
@@ -765,6 +872,7 @@ fn oauth_routes(
     clock: &'static NodeClock,
     client_config: &ClientAuthConfig,
     trusted_proxies: Vec<Cidr>,
+    failures: AuthFailures,
 ) -> Router {
     OAuthRoutes::new(
         Arc::clone(&client.auth),
@@ -774,5 +882,6 @@ fn oauth_routes(
         wall_clock(clock),
     )
     .limited_at(steady_clock(clock))
+    .counting(failures)
     .into_router()
 }

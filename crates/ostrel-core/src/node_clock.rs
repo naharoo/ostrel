@@ -8,6 +8,9 @@ pub use ostrel_backend::{instant_after, system_time, wait_on};
 use ostrel_proto::identifiers::Ts;
 use tokio::time::Instant;
 
+/// Whether this build of the crate has `test-clock` on, which a shipped binary never has.
+pub const COMPILED_WITH_TEST_CLOCK: bool = cfg!(feature = "test-clock");
+
 /// How often the node refreshes the offset between its local time and Backend time.
 pub const BACKEND_TIME_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 

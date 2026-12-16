@@ -148,7 +148,7 @@ async fn an_attempt_that_outlives_its_timeout_is_retried_after_the_backoff_and_t
     })
     .await?;
     let dispatches_before = dispatches_of(&cluster, 0).await?;
-    let serving = cluster.responder(0, "warehouse", 1)?;
+    let serving = cluster.responder_on_the_manual_clock(0, "warehouse", 1)?;
     serving.until_ready(GRACE).await?;
     until_the_wake_left_the_calls_alone(&cluster, 0, dispatches_before).await?;
     cluster.until_credits_advertised(Orders::CREATE, 2).await?;

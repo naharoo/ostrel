@@ -122,6 +122,32 @@ async fn sync_loads_the_latest_revision_of_every_contract() {
 }
 
 #[tokio::test]
+async fn the_latest_revisions_are_listed_in_package_order_whatever_the_order_they_were_pushed_in() {
+    let backend = FakeBackend::new();
+    let shipping = shared_package("acme.shipping.v1");
+    let billing = shared_package("acme.billing.v1");
+    backend.store(revision_write(
+        &shipping,
+        &contract_with_money("shipping", "int64 units = 1;"),
+    ));
+    backend.store(revision_write(
+        &billing,
+        &contract_with_money("billing", "int64 units = 1;"),
+    ));
+    let revisions = LatestRevisions::new(rules());
+    assert!(revisions.contracts().is_empty());
+
+    revisions.sync(&backend).await.unwrap();
+
+    let packages: Vec<String> = revisions
+        .contracts()
+        .iter()
+        .map(|loaded| loaded.meta().package.to_string())
+        .collect();
+    assert_eq!(packages, ["acme.billing.v1", "acme.shipping.v1"]);
+}
+
+#[tokio::test]
 async fn each_revision_has_its_own_descriptor_pool() {
     let backend = FakeBackend::new();
     let billing = shared_package("acme.billing.v1");

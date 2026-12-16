@@ -76,11 +76,23 @@ pub use ostrel_backend::types::{
 pub struct ResponderInstance {
     pub session_id: SessionId,
     pub token: SessionToken,
+    /// The SDK the Session's `Hello` declared, as `<name>/<version>`; none when it named none.
+    pub sdk: Option<String>,
 }
 
 impl ResponderInstance {
     pub fn new(session_id: SessionId, token: SessionToken) -> Self {
-        Self { session_id, token }
+        Self {
+            session_id,
+            token,
+            sdk: None,
+        }
+    }
+
+    /// The instance of a Session that declared `sdk`.
+    #[must_use]
+    pub fn declaring(self, sdk: Option<String>) -> Self {
+        Self { sdk, ..self }
     }
 }
 
@@ -174,6 +186,20 @@ pub struct BegunHeartbeat {
 pub struct AskedHeartbeat {
     pub leases: Result<Vec<(RegId, LeaseState)>, BackendError>,
     pub states: Result<Vec<(AttemptRef, AttemptState)>, BackendError>,
+}
+
+impl AskedHeartbeat {
+    /// What a heartbeat step that was given up before the Backend answered comes to: both parts are lost
+    /// answers, so the reports of the pass are kept to go again and no lease is told gone.
+    pub fn unanswered() -> Self {
+        let lost = || BackendError::Ambiguous {
+            source: "the heartbeat was given up before the Backend answered".into(),
+        };
+        Self {
+            leases: Err(lost()),
+            states: Err(lost()),
+        }
+    }
 }
 
 /// What a heartbeat answers its Responder once both parts were booked.
@@ -425,6 +451,7 @@ impl<'a> ResponderSessions<'a> {
                 capacity: accepted.capacity.get(),
                 labels: labels.as_map().clone(),
                 lease_ttl: self.lease_ttl(),
+                sdk: instance.sdk.clone(),
             })
             .await
             .map_err(|error| match error {
@@ -522,7 +549,7 @@ impl<'a> ResponderSessions<'a> {
             .map_err(RegistrationError::Backend)
     }
 
-    async fn ask_to_renew(
+    pub async fn ask_to_renew(
         &self,
         session_id: &SessionId,
         renewals: &[RegRenewal],
@@ -564,15 +591,6 @@ impl<'a> ResponderSessions<'a> {
             session_id: instance.session_id.clone(),
             renewals: held.renewals(),
             sent: Self::begin_progress(held, reported),
-        }
-    }
-
-    /// Asks the Backend to renew the leases and to take the pass: the two answers are kept apart, because a
-    /// failure of one is not a failure of the other.
-    pub async fn ask_heartbeat(&self, begun: &BegunHeartbeat) -> AskedHeartbeat {
-        AskedHeartbeat {
-            leases: self.ask_to_renew(&begun.session_id, &begun.renewals).await,
-            states: self.ask_progress(&begun.session_id, &begun.sent).await,
         }
     }
 
@@ -629,7 +647,7 @@ impl<'a> ResponderSessions<'a> {
         held.entries_of_pass(reported)
     }
 
-    async fn ask_progress(
+    pub async fn ask_progress(
         &self,
         session_id: &SessionId,
         sent: &[AttemptHeartbeat],
@@ -933,16 +951,19 @@ impl<'a> ResponderSessions<'a> {
         .await
     }
 
-    /// Frees the capacity of an attempt whose result the Backend answered as it does an attempt that is over.
+    /// Frees the capacity of an attempt whose result the Backend answered as it does an attempt that is over, and
+    /// of one whose result was refused for good: its Responder forgets the attempt, so only a result to be
+    /// delivered again keeps it.
     pub fn book_result(
         held: &mut SessionRegistrations,
         attempt: &AttemptRef,
         recorded: &Result<(), ResultRefused>,
     ) {
-        if matches!(
-            recorded,
-            Ok(()) | Err(ResultRefused::UnknownAttempt | ResultRefused::AlreadyCompleted)
-        ) {
+        let delivered_again = recorded
+            .as_ref()
+            .err()
+            .is_some_and(|refused| refused.ack().retry);
+        if !delivered_again {
             held.ended(attempt);
         }
     }

@@ -40,6 +40,12 @@ macro_rules! config_enum {
             }
         }
 
+        impl ::serde::Serialize for $enumeration {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.name())
+            }
+        }
+
         impl<'de> ::serde::Deserialize<'de> for $enumeration {
             fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 $crate::config_enum::read(deserializer, Self::ALL, Self::name)

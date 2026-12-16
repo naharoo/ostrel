@@ -49,6 +49,7 @@ demo:
     cargo run --package ostrel-e2e --example m3_demo --locked
     cargo run --package ostrel-e2e --example m4_demo --locked
     cargo run --package ostrel-e2e --example m5_demo --locked
+    cargo run --package ostrel-e2e --example m6_demo --locked
 
 # API docs, rustdoc warnings denied
 doc:
@@ -69,6 +70,72 @@ bench *args:
     cargo build --release --locked --package ostrel --features profiling
     cargo build --release --locked --package ostrel-e2e --bin ostrel-e2e-responder
     cargo run --release --locked --package ostrel-bench -- {{args}}
+
+# The binary a release ships, built the way the release builds it (the one package, no workspace, so that no
+# test-only feature of another member is unified in), and asserted to report `test-clock` and `profiling` off.
+# The argument is what cargo is told to build; `just release-check --workspace` is the build the check must refuse.
+release-check *build="-p ostrel":
+    #!/usr/bin/env sh
+    set -eu
+    cargo build --release --locked {{build}}
+    reported=$("${CARGO_TARGET_DIR:-target}/release/ostrel" version)
+    echo "$reported"
+    for feature in test_clock profiling; do
+        case "$reported" in
+            *"\"$feature\":false"*) ;;
+            *) echo "release-check: the binary does not report $feature off" >&2; exit 1 ;;
+        esac
+    done
+
+# The two static binaries a release ships, in dist/, each named by its target, with SHA-256 sums in dist/SHA256SUMS.
+# Prerequisites: `zig` and `cargo-zigbuild` on the PATH (CI installs both; the targets come from rust-toolchain.toml).
+# Runs the release check against the binary of this machine's own architecture, which the other cannot be run as here.
+dist:
+    #!/usr/bin/env sh
+    set -eu
+    rm -rf dist
+    mkdir dist
+    for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+        cargo zigbuild --release --locked --package ostrel --target "$target"
+        cp "${CARGO_TARGET_DIR:-target}/$target/release/ostrel" "dist/ostrel-$target"
+    done
+    scripts/assert-allocator.sh dist/ostrel-*
+    (cd dist && sha256sum ostrel-* > SHA256SUMS && cat SHA256SUMS)
+    for binary in dist/ostrel-*; do
+        file "$binary"
+        file "$binary" | grep -Eq 'statically linked|static-pie linked'
+        if file "$binary" | grep -q "$(uname -m | sed 's/arm64/ARM aarch64/;s/^aarch64$/ARM aarch64/;s/^x86_64$/x86-64/')"; then
+            "$binary" --version
+            "$binary" version | tee /dev/stderr | grep -q '"test_clock":false'
+            "$binary" version | grep -q '"profiling":false'
+        fi
+    done
+
+# The release image for this machine's architecture, built from dist/ (run `just dist` first) and tested as a
+# container: not root, no shell, ready on its ops port, drained to exit 0 by SIGTERM. Runs where Docker is: the
+# host of the build container locally (the binaries come from `just dist` in the container), the one runner in CI.
+image:
+    scripts/image.sh
+
+# The Responder and the caller that scripts/kind-acceptance.sh runs outside the cluster, as static binaries of this
+# machine's architecture in dist/kind/. Same prerequisites as `just dist`.
+kind-helpers:
+    #!/usr/bin/env sh
+    set -eu
+    case "$(uname -m)" in
+        x86_64) target=x86_64-unknown-linux-musl ;;
+        arm64 | aarch64) target=aarch64-unknown-linux-musl ;;
+        *) echo "kind-helpers: no target for $(uname -m)" >&2; exit 1 ;;
+    esac
+    cargo zigbuild --release --locked --package ostrel-e2e --bin ostrel-e2e-kind-caller --bin ostrel-e2e-responder --target "$target"
+    rm -rf dist/kind
+    mkdir -p dist/kind
+    cp "${CARGO_TARGET_DIR:-target}/$target/release/ostrel-e2e-kind-caller" "${CARGO_TARGET_DIR:-target}/$target/release/ostrel-e2e-responder" dist/kind/
+
+# Clause 6 of M6: the example manifests on a `kind` cluster with the release image (run `just image` and
+# `just kind-helpers` first). Needs docker, kind and kubectl; runs where Docker is.
+kind-acceptance:
+    scripts/kind-acceptance.sh
 
 # Dependencies a crate declares and never uses; installs the pinned tool when the machine lacks it
 machete:

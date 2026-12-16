@@ -2,6 +2,7 @@ use axum::http::{Method, StatusCode};
 use ostrel_core::admission::PayloadForm;
 use ostrel_core::admission::caller_options::CallOptions;
 use ostrel_core::admission::rejection::{AdmissionError, Rejection};
+use ostrel_core::auth_failures::AuthFailureReason;
 use ostrel_core::capabilities::{Party, StreamsCapability, StreamsNotListed};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use serde_json::json;
@@ -949,4 +950,66 @@ async fn every_response_of_a_listener_with_cors_varies_by_origin_and_an_allowed_
     }
     assert_eq!(header(&elsewhere, "vary").as_deref(), Some("Origin"));
     assert_eq!(header(&elsewhere, "access-control-allow-origin"), None);
+}
+
+#[tokio::test]
+async fn a_credential_the_edge_refuses_is_counted_once_under_the_reason_it_was_decided() {
+    let node = Node::default();
+    let mut not_text = request(Method::POST, CREATE, &[], b"{}");
+    not_text.headers_mut().insert(
+        "authorization",
+        axum::http::HeaderValue::from_bytes(&[0xff]).unwrap(),
+    );
+    send(&node.router(true, false), not_text).await;
+    assert_eq!(node.refused(AuthFailureReason::Malformed), 1);
+
+    send(
+        &node.router(true, false),
+        request(Method::POST, CREATE, &[], b"{}"),
+    )
+    .await;
+    assert_eq!(node.refused(AuthFailureReason::Missing), 1);
+
+    send(
+        &node.router(true, false),
+        request(
+            Method::POST,
+            CREATE,
+            &[("authorization", "Basic abc")],
+            b"{}",
+        ),
+    )
+    .await;
+    assert_eq!(node.refused(AuthFailureReason::Malformed), 2);
+}
+
+#[tokio::test]
+async fn a_user_token_that_is_no_bearer_token_is_counted_on_a_listener_without_client_auth() {
+    let node = Node::default();
+
+    let response = send(
+        &node.router(false, false),
+        request(
+            Method::POST,
+            CREATE,
+            &[("authorization", "Basic abc")],
+            b"{}",
+        ),
+    )
+    .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(node.refused(AuthFailureReason::Malformed), 1);
+}
+
+#[tokio::test]
+async fn a_request_that_authenticates_counts_no_failure() {
+    let node = Node::default();
+
+    let response = call(&node, &[], b"{}").await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    for reason in AuthFailureReason::ALL {
+        assert_eq!(node.refused(reason), 0, "{reason:?}");
+    }
 }

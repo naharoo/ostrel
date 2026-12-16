@@ -4,7 +4,7 @@ use std::time::Duration;
 use ostrel_backend::types::{
     AttemptRecord, BranchTarget, CallMove, CallRecord, CallState, CallSummary, CancelMark,
     CancelResult, CollectRule, Completion, DecidedOutcome, DedupTerms, LedTo, Made, Moved, NewCall,
-    Next, QueueGroup, RecordEffect, SpanId, StoredResult,
+    Next, QueueGroup, RecordEffect, SpanId, StoredResult, is_sampled, sampled_trace_id,
 };
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{
@@ -293,6 +293,7 @@ impl StoredBroadcast {
         rule: CollectRule,
         attempt: AttemptNumber,
         queue_expires_at: Ts,
+        now: Ts,
     ) -> Vec<QueuedInvocation> {
         let Phase::Head(head) = &self.phase else {
             return Vec::new();
@@ -303,9 +304,11 @@ impl StoredBroadcast {
         base.collect = Some(rule);
         base.branches = Vec::new();
         let mut invocations = Vec::new();
+        let head_retries = head.scheduled_retries();
         let branches = targets
             .iter()
-            .map(|target| {
+            .enumerate()
+            .map(|(index, target)| {
                 let group = &target.group;
                 let mut branch = StoredCall::new_branch(
                     NewCall {
@@ -317,11 +320,15 @@ impl StoredBroadcast {
                     attempt.get() - 1,
                     base.admitted_at,
                 );
+                if index == 0 {
+                    branch.keep_scheduled_retries(head_retries.clone());
+                }
                 invocations.push(branch.queue(
                     attempt,
                     QueueGroup::Group(group.clone()),
                     queue_expires_at,
                     target.span_id,
+                    now,
                 ));
                 branch
             })
@@ -354,6 +361,7 @@ impl StoredBroadcast {
         group: GroupName,
         queue_expires_at: Ts,
         span_id: SpanId,
+        now: Ts,
     ) -> Option<QueuedInvocation> {
         let Phase::Dispatched(dispatched) = &mut self.phase else {
             return None;
@@ -366,7 +374,13 @@ impl StoredBroadcast {
             .iter_mut()
             .find(|stored| stored.branch() == branch)
             .filter(|stored| stored.accepts_dispatch_of(attempt))?;
-        Some(stored.queue(attempt, QueueGroup::Group(group), queue_expires_at, span_id))
+        Some(stored.queue(
+            attempt,
+            QueueGroup::Group(group),
+            queue_expires_at,
+            span_id,
+            now,
+        ))
     }
 
     pub(crate) fn wait(&mut self, until: Ts, due: Ts) -> Waited {
@@ -620,6 +634,8 @@ impl Dispatched {
     fn call_move(&self, left: CallState, entered: CallState, outcome: Option<Outcome>) -> CallMove {
         CallMove {
             led_to: LedTo::Nothing,
+            sampled: is_sampled(self.base.init.trace.as_ref()),
+            trace_id: sampled_trace_id(self.base.init.trace.as_ref()),
             op: self.op.clone(),
             exchange_pattern: self.exchange_pattern,
             admitted_at: self.admitted_at,

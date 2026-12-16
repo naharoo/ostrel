@@ -113,9 +113,9 @@ async fn contract_check_offline_answers_what_the_config_makes_of_the_contract() 
             "--offline",
             "--package",
             PACKAGE,
-            "--proto-path",
+            "-I",
             &contracts(),
-            "--proto-path",
+            "-I",
             &protos(),
             &orders_proto(),
         ],
@@ -154,9 +154,9 @@ async fn contract_check_offline_writes_its_warnings_to_the_error_stream_and_keep
             "--offline",
             "--package",
             "acme.warned.v1",
-            "--proto-path",
+            "-I",
             &contracts(),
-            "--proto-path",
+            "-I",
             &protos(),
             &warned_proto(),
         ],
@@ -187,9 +187,9 @@ async fn contract_check_offline_refuses_a_contract_the_files_do_not_hold() -> Ok
             "--offline",
             "--package",
             "acme.shipping.v1",
-            "--proto-path",
+            "-I",
             &contracts(),
-            "--proto-path",
+            "-I",
             &protos(),
             &orders_proto(),
         ],
@@ -213,13 +213,13 @@ async fn a_contract_push_without_a_token_says_which_variable_it_is_read_from() -
         &[
             "contract",
             "push",
-            "--control",
+            "--server",
             "http://127.0.0.1:7790",
             "--package",
             PACKAGE,
-            "--proto-path",
+            "-I",
             &contracts(),
-            "--proto-path",
+            "-I",
             &protos(),
             &orders_proto(),
         ],
@@ -230,7 +230,7 @@ async fn a_contract_push_without_a_token_says_which_variable_it_is_read_from() -
     assert_eq!(ran.exit, Exit::Failed);
     assert_eq!(
         ran.err,
-        "a contract push needs a bearer token in the `OSTREL_CONTROL_TOKEN` environment variable\n"
+        "a contract push needs a bearer token in the `OSTREL_TOKEN` environment variable\n"
     );
     Ok(())
 }
@@ -243,17 +243,68 @@ async fn a_contract_push_to_a_control_plane_that_is_not_there_names_the_endpoint
         &[
             "contract",
             "push",
-            "--control",
+            "--server",
             &control,
             "--package",
             PACKAGE,
-            "--proto-path",
+            "-I",
             &contracts(),
-            "--proto-path",
+            "-I",
             &protos(),
             &orders_proto(),
         ],
-        &|name| (name == "OSTREL_CONTROL_TOKEN").then(|| OsString::from("a-bearer-token")),
+        &|name| (name == "OSTREL_TOKEN").then(|| OsString::from("a-bearer-token")),
+    )
+    .await?;
+
+    assert_eq!(ran.exit, Exit::Failed);
+    assert_eq!(
+        ran.err,
+        format!("the control plane at `{control}/api/v1/contracts:push` cannot be reached\n")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_contract_subcommand_that_is_neither_offline_nor_given_a_cluster_says_how_to_name_one()
+-> Ok {
+    let ran = ostrel(
+        &["contract", "check", "--package", PACKAGE, &orders_proto()],
+        &nothing_set,
+    )
+    .await?;
+
+    assert_eq!(ran.exit, Exit::Failed);
+    assert_eq!(ran.out, "");
+    assert_eq!(
+        ran.err,
+        "a contract is checked against a cluster with --server or OSTREL_CONTROL_URL, or against the config alone with --offline\n"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_contract_push_reaches_the_cluster_the_environment_names() -> Ok {
+    let (_held, address) = refusing::refusing()?;
+    let control = format!("http://{address}");
+    let named = control.clone();
+    let ran = ostrel(
+        &[
+            "contract",
+            "push",
+            "--package",
+            PACKAGE,
+            "-I",
+            &contracts(),
+            "-I",
+            &protos(),
+            &orders_proto(),
+        ],
+        &move |name| match name {
+            "OSTREL_CONTROL_URL" => Some(OsString::from(&named)),
+            "OSTREL_TOKEN" => Some(OsString::from("a-bearer-token")),
+            _ => None,
+        },
     )
     .await?;
 
@@ -266,18 +317,50 @@ async fn a_contract_push_to_a_control_plane_that_is_not_there_names_the_endpoint
 }
 
 #[test]
-fn a_contract_subcommand_that_is_neither_offline_nor_given_a_cluster_is_a_usage_error() {
-    let error = Cli::try_parse_from([
+fn the_names_contract_had_before_the_spec_s_are_refused() {
+    for old in [["--control", "http://h"], ["--proto-path", "dir"]] {
+        let error = Cli::try_parse_from([
+            "ostrel",
+            "contract",
+            "check",
+            "--package",
+            PACKAGE,
+            old[0],
+            old[1],
+            "x.proto",
+        ])
+        .expect_err("an old name");
+
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{old:?}"
+        );
+    }
+}
+
+#[test]
+fn a_prebuilt_descriptor_set_is_named_by_its_flag_and_needs_no_positional_file() {
+    let cli = Cli::try_parse_from([
         "ostrel",
         "contract",
         "check",
+        "--offline",
         "--package",
         PACKAGE,
-        &orders_proto(),
+        "--descriptor-set",
+        "orders.binpb",
     ])
-    .expect_err("a check reaches a cluster or is offline");
+    .expect("a descriptor set is a contract");
 
-    assert_eq!(error.exit_code(), 2);
+    let ostrel::cli::Command::Contract {
+        command: ostrel::cli::ContractCommand::Check { contract },
+    } = cli.command
+    else {
+        panic!("a contract check");
+    };
+    assert_eq!(contract.descriptor_set, Some(PathBuf::from("orders.binpb")));
+    assert_eq!(contract.files, Vec::<PathBuf>::new());
 }
 
 #[test]

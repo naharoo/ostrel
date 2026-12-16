@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
-    AttemptRecord, BranchRecord, CancelMark, CollectRule, DedupRef, DispatchedAttempt, SessionId,
-    StoppingMark,
+    AttemptRecord, BranchRecord, CancelMark, CollectRule, DedupRef, DispatchedAttempt,
+    ScheduledRetry, SessionId, StoppingMark,
 };
 use ostrel_proto::identifiers::{AttemptNumber, Branch};
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode, Progress};
@@ -79,6 +79,7 @@ fn attempt_row_with(stopping: Value, outcome: Value, ended_at: Value) -> Value {
         ended_at,
         text("client-a"),
         text(ATTEMPT_SPAN),
+        Value::Int(0),
     ])
 }
 
@@ -99,6 +100,7 @@ fn branch_row_pending(state: &str, outcome: Value, attempts: Vec<Value>, pending
         no_outcome(),
         Value::Array(Vec::new()),
         Value::Array(Vec::new()),
+        Value::Array(Vec::new()),
     ])
 }
 
@@ -109,7 +111,9 @@ fn queued_branch_row(group: &str) -> Value {
     fields.pop();
     fields.pop();
     fields.pop();
+    fields.pop();
     fields.push(texts(&[group]));
+    fields.push(Value::Array(Vec::new()));
     fields.push(Value::Array(Vec::new()));
     fields.push(Value::Array(Vec::new()));
     Value::Array(fields)
@@ -196,6 +200,7 @@ fn record_of(record: &CallRecordInit, state: CallState, branch: BranchRecord) ->
 
 fn unicast_branch(state: CallState) -> BranchRecord {
     BranchRecord {
+        scheduled_retries: Vec::new(),
         dispatched: Vec::new(),
         queued_group: None,
         passed_over: Vec::new(),
@@ -246,10 +251,12 @@ fn reads_the_groups_a_queued_invocation_was_moved_out_of_in_the_order_it_left_th
     let Value::Array(mut fields) = queued_branch_row("gamma") else {
         unreachable!("a branch row is an array")
     };
+    let scheduled = fields.pop().unwrap();
     let dispatched = fields.pop().unwrap();
     fields.pop();
     fields.push(Value::Array(vec![texts(&["beta"]), texts(&["alpha"])]));
     fields.push(dispatched);
+    fields.push(scheduled);
 
     let stored = stored_call(call_reply(
         &record,
@@ -265,6 +272,7 @@ fn reads_the_groups_a_queued_invocation_was_moved_out_of_in_the_order_it_left_th
             &record,
             CallState::Queued,
             BranchRecord {
+                scheduled_retries: Vec::new(),
                 queued_group: Some("gamma".parse().expect("the group name is valid")),
                 passed_over: vec![
                     "beta".parse().expect("the group name is valid"),
@@ -294,6 +302,7 @@ fn reads_the_group_whose_queue_holds_the_invocation_of_a_queued_branch() {
             &record,
             CallState::Queued,
             BranchRecord {
+                scheduled_retries: Vec::new(),
                 queued_group: Some("eu".parse().expect("the group name is valid")),
                 passed_over: Vec::new(),
                 ..unicast_branch(CallState::Queued)
@@ -334,6 +343,7 @@ fn reads_the_claimed_attempts_of_a_branch() {
     .unwrap();
 
     let attempt = AttemptRecord {
+        redelivered: false,
         client_id: "client-a".to_owned(),
         attempt: AttemptNumber::FIRST,
         group: "default".parse().unwrap(),
@@ -357,6 +367,7 @@ fn reads_the_claimed_attempts_of_a_branch() {
             &record,
             CallState::Running,
             BranchRecord {
+                scheduled_retries: Vec::new(),
                 attempts: vec![attempt],
                 ..unicast_branch(CallState::Running)
             }
@@ -391,6 +402,7 @@ fn reads_the_outcome_of_a_completed_call_and_its_branch_naming_the_call() {
                 &record,
                 CallState::Completed,
                 BranchRecord {
+                    scheduled_retries: Vec::new(),
                     outcome: Some(outcome),
                     ..unicast_branch(CallState::Completed)
                 }
@@ -1099,7 +1111,9 @@ fn a_span_id_that_is_not_one_is_unexpected_on_a_call_and_on_an_attempt() {
         unreachable!("an attempt row is an array");
     };
     attempt.pop();
+    attempt.pop();
     attempt.push(text("zz"));
+    attempt.push(Value::Int(0));
     let error = stored_call(call_reply(
         &record,
         "RUNNING",
@@ -1108,6 +1122,39 @@ fn a_span_id_that_is_not_one_is_unexpected_on_a_call_and_on_an_attempt() {
     ))
     .unwrap_err();
     assert_unexpected(&error, "a span id", found);
+}
+
+fn redelivered_by(flag: Value) -> Result<Option<CallRecord>, BackendError> {
+    let Value::Array(mut attempt) = attempt_row() else {
+        unreachable!("an attempt row is an array");
+    };
+    attempt.pop();
+    attempt.push(flag);
+    stored_call(call_reply(
+        &sample_call().record,
+        "RUNNING",
+        no_outcome(),
+        branch_row("RUNNING", no_outcome(), vec![Value::Array(attempt)]),
+    ))
+}
+
+#[test]
+fn reads_whether_the_end_of_an_attempt_led_to_a_redelivery() {
+    for (flag, expected) in [(0, false), (1, true)] {
+        let record = redelivered_by(Value::Int(flag)).unwrap().unwrap();
+
+        assert_eq!(
+            record.branches[0].attempts[0].redelivered, expected,
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn another_number_for_redelivered_is_unexpected() {
+    let error = redelivered_by(Value::Int(2)).unwrap_err();
+
+    assert_unexpected(&error, "whether the attempt led to a redelivery", "int(2)");
 }
 
 #[test]
@@ -1159,15 +1206,33 @@ fn a_report_that_has_a_time_but_no_text_is_a_report_with_that_time() {
 }
 
 #[test]
-fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
+fn reads_the_span_id_when_queued_and_how_it_ended_unclaimed_of_each_attempt_a_dispatch_created() {
     let Value::Array(mut fields) = branch_row("QUEUED", no_outcome(), Vec::new()) else {
         unreachable!("a branch row is an array")
     };
     fields.pop();
+    fields.pop();
     fields.push(Value::Array(vec![
-        Value::Array(vec![Value::Int(1), text("00f067aa0ba902b7")]),
-        Value::Array(vec![Value::Int(2), text("0000000000000001")]),
+        Value::Array(vec![
+            Value::Int(1),
+            text("00f067aa0ba902b7"),
+            Value::Int(1_000),
+            no_outcome(),
+        ]),
+        Value::Array(vec![
+            Value::Int(2),
+            text("0000000000000001"),
+            Value::Int(3_000),
+            Value::Array(vec![Value::Int(4_000), deadline_exceeded(0), text("eu")]),
+        ]),
+        Value::Array(vec![
+            Value::Int(3),
+            text("0000000000000002"),
+            Value::Int(5_000),
+            Value::Array(vec![Value::Int(6_000), deadline_exceeded(0), text("")]),
+        ]),
     ]));
+    fields.push(Value::Array(Vec::new()));
 
     let record = stored_call(call_reply(
         &sample_call().record,
@@ -1178,19 +1243,112 @@ fn reads_the_span_id_of_each_attempt_a_dispatch_created_claimed_or_not() {
     .unwrap()
     .unwrap();
 
+    let ts = |micros: i64| Ts::try_from(micros).unwrap();
     assert_eq!(
         record.branches[0].dispatched,
         vec![
             DispatchedAttempt {
                 attempt: AttemptNumber::try_from(1).unwrap(),
                 span_id: "00f067aa0ba902b7".parse().unwrap(),
+                queued_at: ts(1_000),
+                unclaimed_end: None,
             },
             DispatchedAttempt {
                 attempt: AttemptNumber::try_from(2).unwrap(),
                 span_id: "0000000000000001".parse().unwrap(),
+                queued_at: ts(3_000),
+                unclaimed_end: Some(UnclaimedEnd {
+                    at: ts(4_000),
+                    outcome: Outcome {
+                        code: OutcomeCode::DeadlineExceeded.into(),
+                        executed: Executed::No.into(),
+                        ..Default::default()
+                    },
+                    group: Some("eu".parse().unwrap()),
+                }),
+            },
+            DispatchedAttempt {
+                attempt: AttemptNumber::try_from(3).unwrap(),
+                span_id: "0000000000000002".parse().unwrap(),
+                queued_at: ts(5_000),
+                unclaimed_end: Some(UnclaimedEnd {
+                    at: ts(6_000),
+                    outcome: Outcome {
+                        code: OutcomeCode::DeadlineExceeded.into(),
+                        executed: Executed::No.into(),
+                        ..Default::default()
+                    },
+                    group: None,
+                }),
             },
         ]
     );
+}
+
+fn branch_with_scheduled(scheduled: Vec<Value>) -> Value {
+    let Value::Array(mut fields) = branch_row("BACKOFF", no_outcome(), Vec::new()) else {
+        unreachable!("a branch row is an array")
+    };
+    fields.pop();
+    fields.push(Value::Array(scheduled));
+    Value::Array(fields)
+}
+
+#[test]
+fn reads_each_retry_a_branch_scheduled_in_order() {
+    let record = stored_call(call_reply(
+        &sample_call().record,
+        "BACKOFF",
+        no_outcome(),
+        branch_with_scheduled(vec![
+            Value::Array(vec![Value::Int(2), Value::Int(1_000), Value::Int(3_000)]),
+            Value::Array(vec![Value::Int(3), Value::Int(8_000), Value::Int(9_500)]),
+        ]),
+    ))
+    .unwrap()
+    .unwrap();
+
+    assert_eq!(
+        record.branches[0].scheduled_retries,
+        vec![
+            ScheduledRetry {
+                attempt: AttemptNumber::try_from(2).unwrap(),
+                scheduled_at: ts(1_000),
+                due_at: ts(3_000),
+            },
+            ScheduledRetry {
+                attempt: AttemptNumber::try_from(3).unwrap(),
+                scheduled_at: ts(8_000),
+                due_at: ts(9_500),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_scheduled_retry_with_a_field_more_or_less_is_unexpected() {
+    let more = stored_call(call_reply(
+        &sample_call().record,
+        "BACKOFF",
+        no_outcome(),
+        branch_with_scheduled(vec![Value::Array(vec![
+            Value::Int(2),
+            Value::Int(1_000),
+            Value::Int(3_000),
+            Value::Int(4),
+        ])]),
+    ))
+    .unwrap_err();
+    assert_unexpected(&more, "no more fields", "int(4)");
+
+    let less = stored_call(call_reply(
+        &sample_call().record,
+        "BACKOFF",
+        no_outcome(),
+        branch_with_scheduled(vec![Value::Array(vec![Value::Int(2), Value::Int(1_000)])]),
+    ))
+    .unwrap_err();
+    assert!(matches!(less, BackendError::Internal { .. }), "{less:?}");
 }
 
 #[test]

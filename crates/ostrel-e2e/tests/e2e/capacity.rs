@@ -38,9 +38,9 @@ use crate::waiting::until_in;
 const CLAIM_GRACE: Duration = Duration::from_mins(5);
 /// How long a call waits for a responder in a cluster of `waiting_for_a_credit`: longer than the claim grace.
 const WAIT: Duration = Duration::from_mins(10);
-const UNDER_THE_GRACE: Duration = Duration::from_mins(4);
-const PAST_THE_GRACE: Duration = Duration::from_mins(2);
-const UNDER_THE_WAIT: Duration = Duration::from_mins(9);
+pub(crate) const UNDER_THE_GRACE: Duration = Duration::from_mins(4);
+pub(crate) const PAST_THE_GRACE: Duration = Duration::from_mins(2);
+pub(crate) const UNDER_THE_WAIT: Duration = Duration::from_mins(9);
 const PAST_THE_WAIT: Duration = Duration::from_mins(2);
 const LONG_GRACE: Duration = Duration::from_mins(30);
 const TEN_MINUTES: Duration = Duration::from_mins(10);
@@ -48,7 +48,7 @@ const PAST_THE_LONG_GRACE: Duration = Duration::from_mins(11);
 const PAST_THE_LEASE: Duration = Duration::from_mins(16);
 const OTHER_CLIENT: &str = "e2e-other";
 
-fn capacity(group_limit: Option<u32>) -> Result<ClusterOptions, Box<dyn Error>> {
+pub(crate) fn capacity(group_limit: Option<u32>) -> Result<ClusterOptions, Box<dyn Error>> {
     Ok(ClusterOptions {
         extra: Extra {
             options: ConfigOptions {
@@ -74,13 +74,13 @@ fn capacity(group_limit: Option<u32>) -> Result<ClusterOptions, Box<dyn Error>> 
     })
 }
 
-async fn cluster_of(options: ClusterOptions) -> Result<Cluster, Box<dyn Error>> {
+pub(crate) async fn cluster_of(options: ClusterOptions) -> Result<Cluster, Box<dyn Error>> {
     crate::support::cluster_with(options).await
 }
 
 /// A Session with one registration of `Invoices/Issue` that has been given no credit, whose heartbeat has been
 /// acknowledged: the node advertises zero credits for it from then on.
-async fn registered_without_credit(
+pub(crate) async fn registered_without_credit(
     cluster: &Cluster,
     group: &str,
     capacity: u32,
@@ -99,7 +99,7 @@ async fn registered_without_credit(
     Ok((session, registered.reg_id, welcome))
 }
 
-async fn call_of(
+pub(crate) async fn call_of(
     cluster: &Cluster,
     caller: &Client,
     order: &str,
@@ -110,7 +110,7 @@ async fn call_of(
     Ok((handle, call_id))
 }
 
-async fn invocation(session: &mut Session) -> Result<AttemptRef, Box<dyn Error>> {
+pub(crate) async fn invocation(session: &mut Session) -> Result<AttemptRef, Box<dyn Error>> {
     let frame = next_frame(session).await?;
     let session_server_frame::Frame::Invocation(invocation) = frame else {
         return Err(format!("the session was given {frame:?}, not an invocation").into());
@@ -152,7 +152,7 @@ async fn ended_and_read_again_at_a_poll(
 }
 
 /// A cluster whose calls wait for a responder, so that a call to a group without credit is queued.
-fn waiting_for_a_credit() -> Result<ClusterOptions, Box<dyn Error>> {
+pub(crate) fn waiting_for_a_credit() -> Result<ClusterOptions, Box<dyn Error>> {
     let mut options = capacity(None)?;
     options.extra.options.wait_for_responder = Some(WAIT);
     Ok(options)

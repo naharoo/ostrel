@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use ostrel_backend::types::{
     AttemptRecord, BranchRecord, CallRecord, CallState, CancelMark, CollectRule, DecidedOutcome,
-    DedupRef, DispatchedAttempt, SessionId, StoppingMark,
+    DedupRef, DispatchedAttempt, ScheduledRetry, SessionId, StoppingMark, UnclaimedEnd,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::Ts;
@@ -212,8 +212,15 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
         .into_iter()
         .map(dispatched_attempt)
         .collect::<Result<_>>()?;
+    let scheduled_retries = row
+        .nested()?
+        .rows()?
+        .into_iter()
+        .map(scheduled_retry)
+        .collect::<Result<_>>()?;
     row.finish()?;
     Ok(BranchRecord {
+        scheduled_retries,
         dispatched,
         branch,
         state,
@@ -228,19 +235,69 @@ fn branch(mut row: Fields, call_id: &str) -> Result<BranchRecord> {
     })
 }
 
-/// Reads `attempt, span id` of an attempt a dispatch or a redelivery created.
+/// Reads `attempt, scheduled_at, due_at` of a retry a transition scheduled.
+fn scheduled_retry(mut row: Fields) -> Result<ScheduledRetry> {
+    let retry = ScheduledRetry {
+        attempt: row.attempt_number()?,
+        scheduled_at: row.ts()?,
+        due_at: row.ts()?,
+    };
+    row.finish()?;
+    Ok(retry)
+}
+
+/// Reads `attempt, span id, queued at` and nothing or `ended at, outcome` of an attempt a dispatch or a
+/// redelivery created.
 fn dispatched_attempt(mut row: Fields) -> Result<DispatchedAttempt> {
     let attempt = row.attempt_number()?;
     let text = row.text()?;
     let span_id = text
         .parse()
         .map_err(|_malformed| row.unexpected_word("a span id", &text))?;
+    let queued_at = row.ts()?;
+    let unclaimed_end = unclaimed_end(row.nested()?)?;
     row.finish()?;
-    Ok(DispatchedAttempt { attempt, span_id })
+    Ok(DispatchedAttempt {
+        attempt,
+        span_id,
+        queued_at,
+        unclaimed_end,
+    })
+}
+
+/// Reads nothing or `ended at, outcome`.
+fn unclaimed_end(mut fields: Fields) -> Result<Option<UnclaimedEnd>> {
+    if fields.is_empty() {
+        return Ok(None);
+    }
+    let at = fields.ts()?;
+    let outcome = read_outcome(fields.nested()?)?
+        .ok_or_else(|| fields.unexpected_word("an outcome", "nothing"))?;
+    let named = fields.text()?;
+    let group = if named.is_empty() {
+        None
+    } else {
+        Some(
+            named
+                .parse()
+                .map_err(|_malformed| fields.unexpected_word("a group name", &named))?,
+        )
+    };
+    fields.finish()?;
+    Ok(Some(UnclaimedEnd { at, outcome, group }))
+}
+
+/// Reads `1` or `0`, naming `what` when it is another number.
+fn flag(row: &mut Fields, what: &'static str) -> Result<bool> {
+    match row.int()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(row.unexpected(what, &Value::Int(other))),
+    }
 }
 
 /// Reads `attempt, group, reg_id, session, node, [label, value, …], claimed_at, lease_expires_at, [stopping],
-/// [outcome], [ended_at], client, span id`.
+/// [outcome], [ended_at], client, span id, redelivered`.
 fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let attempt = row.attempt_number()?;
     let group = row.parse()?;
@@ -261,8 +318,10 @@ fn attempt(mut row: Fields) -> Result<AttemptRecord> {
     let ended_at = optional_ts(row.nested()?)?;
     let client_id = row.text()?;
     let span_id = row.span_id()?;
+    let redelivered = flag(&mut row, "whether the attempt led to a redelivery")?;
     row.finish()?;
     Ok(AttemptRecord {
+        redelivered,
         attempt,
         group,
         reg_id,

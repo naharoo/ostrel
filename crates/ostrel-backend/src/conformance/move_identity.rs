@@ -143,7 +143,7 @@ pub(super) fn accepted(completion: Completion) -> Result<Moved, ConformanceError
     }
 }
 
-fn moved_by_cancel(result: CancelResult) -> Result<Moved, ConformanceError> {
+pub(super) fn moved_by_cancel(result: CancelResult) -> Result<Moved, ConformanceError> {
     match result {
         CancelResult::Stopping { moved, .. } | CancelResult::Finished { moved, .. } => Ok(moved),
         CancelResult::NotFound => Err(ConformanceError::Setup {
@@ -152,7 +152,7 @@ fn moved_by_cancel(result: CancelResult) -> Result<Moved, ConformanceError> {
     }
 }
 
-fn invoices() -> OpId {
+pub(super) fn invoices() -> OpId {
     op("acme.billing.v1.Invoices/Issue")
 }
 

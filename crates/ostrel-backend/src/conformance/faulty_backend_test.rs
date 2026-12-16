@@ -6,8 +6,8 @@ use ostrel_proto::identifiers::{NodeId, RegId, Ts};
 
 use super::*;
 use crate::conformance::recording_backend::{RECORDING_CAPABILITIES, RecordingBackend};
-use crate::conformance::{Hold, call_every_method};
-use crate::types::{ClaimId, ClaimRequest, ExpiryKind, SessionId};
+use crate::conformance::{Hold, PassOf, call_every_method};
+use crate::types::{AuditEvent, ClaimId, ClaimRequest, ExpiryKind, SessionId, SweepKind};
 use crate::{Clock, ManualClock};
 
 fn faulty() -> FaultyBackend<RecordingBackend> {
@@ -438,4 +438,311 @@ async fn the_subscription_gate_counts_only_subscriptions() {
     let _second = backend.subscribe(&[Channel::Contracts]).await.unwrap();
 
     assert_eq!(hold.calls(), 2);
+}
+
+#[tokio::test]
+async fn an_audit_append_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass()
+ {
+    let backend = Arc::new(faulty());
+    let hold = backend.faults().hold_audit_appends();
+    let appending = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move { backend.append_audit(AuditEvent::default()).await }
+    });
+
+    arrived(&hold, 1).await;
+    claim_expired(&backend).await.unwrap();
+
+    assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
+    hold.release();
+    assert!(
+        appending.await.unwrap().is_err(),
+        "the recording Backend refuses every call it is not scripted for"
+    );
+    assert_eq!(
+        backend.inner().calls(),
+        vec!["claim_expired", "append_audit"]
+    );
+    assert_eq!(hold.calls(), 1);
+}
+
+#[tokio::test]
+async fn the_audit_gate_counts_only_audit_appends() {
+    let backend = faulty();
+    let hold = backend.faults().hold_audit_appends();
+    hold.release();
+
+    claim_expired(&backend).await.unwrap();
+    assert_eq!(hold.calls(), 0);
+    drop(backend.append_audit(AuditEvent::default()).await);
+    drop(backend.append_audit(AuditEvent::default()).await);
+
+    assert_eq!(hold.calls(), 2);
+}
+
+#[tokio::test]
+async fn a_record_read_held_at_its_gate_reaches_the_backend_only_once_released_and_other_calls_pass()
+ {
+    let backend = Arc::new(faulty());
+    let hold = backend.faults().hold_record_reads();
+    let reading = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move { backend.call(&CallId::generate()).await }
+    });
+
+    arrived(&hold, 1).await;
+    claim_expired(&backend).await.unwrap();
+
+    assert_eq!(backend.inner().calls(), vec!["claim_expired"]);
+    hold.release();
+    assert!(matches!(
+        reading.await.unwrap(),
+        Err(BackendError::Invalid { .. })
+    ));
+    assert_eq!(backend.inner().calls(), vec!["claim_expired", "call"]);
+    assert_eq!(hold.calls(), 1);
+}
+
+#[tokio::test]
+async fn the_record_read_gate_counts_only_record_reads() {
+    let backend = faulty();
+    let hold = backend.faults().hold_record_reads();
+    hold.release();
+
+    claim_expired(&backend).await.unwrap();
+    assert_eq!(hold.calls(), 0);
+    assert!(matches!(
+        backend.call(&CallId::generate()).await,
+        Err(BackendError::Invalid { .. })
+    ));
+
+    assert_eq!(hold.calls(), 1);
+}
+
+/// What the recording Backend answers a sweep it was not scripted for, which is what reaching it looks like.
+const NOT_SCRIPTED: &str = "backend rejected the request as invalid: sweep is not scripted";
+
+#[tokio::test]
+async fn a_panic_set_on_a_reaper_kind_panics_its_claim_and_no_other_kind() {
+    let backend = Arc::new(faulty());
+    backend
+        .faults()
+        .panic_pass_of(PassOf::Reaper(ExpiryKind::Queue), 1);
+    let claim = |kind| {
+        let backend = Arc::clone(&backend);
+        tokio::spawn(async move {
+            backend
+                .claim_expired(ClaimId::generate(), kind, 1, Duration::from_secs(30))
+                .await
+        })
+    };
+
+    let other = claim(ExpiryKind::Dispatch).await;
+    let panicked = claim(ExpiryKind::Queue).await;
+    let after = claim(ExpiryKind::Queue).await;
+
+    assert_eq!(
+        other.expect("the other kind ran").expect("answered").len(),
+        1
+    );
+    assert!(panicked.expect_err("the claim panicked").is_panic());
+    assert_eq!(
+        after.expect("the panic was spent").expect("answered").len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_panic_set_after_the_claim_of_a_reaper_kind_leaves_the_entries_claimed() {
+    let backend = Arc::new(faulty());
+    backend.faults().panic_after_claim_of(ExpiryKind::Queue, 1);
+    let claim = |kind| {
+        let backend = Arc::clone(&backend);
+        tokio::spawn(async move {
+            backend
+                .claim_expired(ClaimId::generate(), kind, 1, Duration::from_secs(30))
+                .await
+        })
+    };
+
+    let other = claim(ExpiryKind::Dispatch).await;
+    let panicked = claim(ExpiryKind::Queue).await;
+    let hidden = claim(ExpiryKind::Queue).await;
+
+    assert_eq!(
+        other.expect("the other kind ran").expect("answered").len(),
+        1
+    );
+    assert!(panicked.expect_err("the claim panicked").is_panic());
+    assert_eq!(
+        hidden
+            .expect("the panic was spent")
+            .expect("answered")
+            .len(),
+        1
+    );
+    assert_eq!(
+        backend.inner().calls(),
+        vec!["claim_expired"; 3],
+        "the claim that panicked reached the Backend first, which a panic at the start of the pass never does"
+    );
+    assert_eq!(backend.faults().claims_to_panic_of(ExpiryKind::Queue), 0);
+}
+
+#[tokio::test]
+async fn a_panic_set_on_a_sweeper_kind_panics_its_sweep_and_no_other_kind() {
+    let backend = Arc::new(faulty());
+    backend
+        .faults()
+        .panic_pass_of(PassOf::Sweeper(SweepKind::Calls), 1);
+    let sweep = |kind| {
+        let backend = Arc::clone(&backend);
+        tokio::spawn(async move { backend.sweep(kind, 10).await })
+    };
+
+    let other = sweep(SweepKind::Nodes).await;
+    let panicked = sweep(SweepKind::Calls).await;
+
+    assert_eq!(
+        other
+            .expect("the other kind ran")
+            .map_err(|error| error.to_string()),
+        Err(NOT_SCRIPTED.to_owned())
+    );
+    assert!(panicked.expect_err("the sweep panicked").is_panic());
+}
+
+#[tokio::test]
+async fn a_block_set_on_one_reaper_kind_holds_that_claim_and_lets_the_others_through() {
+    let backend = Arc::new(faulty());
+    let block = backend
+        .faults()
+        .block_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+    let blocked = tokio::task::spawn_blocking({
+        let backend = Arc::clone(&backend);
+        let runtime = tokio::runtime::Handle::current();
+        move || {
+            runtime.block_on(backend.claim_expired(
+                ClaimId::generate(),
+                ExpiryKind::Queue,
+                1,
+                Duration::from_secs(30),
+            ))
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(20), block.until_entered(1))
+        .await
+        .expect("the claim entered the block");
+
+    let other = backend
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            1,
+            Duration::from_secs(30),
+        )
+        .await;
+
+    assert_eq!(other.expect("the other kind passed").len(), 1);
+    assert!(!blocked.is_finished());
+    block.release();
+    assert_eq!(blocked.await.expect("joined").expect("answered").len(), 1);
+}
+
+#[tokio::test]
+async fn a_block_set_on_a_sweeper_kind_holds_that_sweep_only() {
+    let backend = Arc::new(faulty());
+    let block = backend
+        .faults()
+        .block_pass_of(PassOf::Sweeper(SweepKind::Calls));
+    let blocked = tokio::task::spawn_blocking({
+        let backend = Arc::clone(&backend);
+        let runtime = tokio::runtime::Handle::current();
+        move || runtime.block_on(backend.sweep(SweepKind::Calls, 10))
+    });
+    tokio::time::timeout(Duration::from_secs(20), block.until_entered(1))
+        .await
+        .expect("the sweep entered the block");
+
+    let other = backend.sweep(SweepKind::Nodes, 10).await;
+
+    assert_eq!(
+        other.map_err(|error| error.to_string()),
+        Err(NOT_SCRIPTED.to_owned())
+    );
+    assert!(!blocked.is_finished());
+    block.release();
+    assert_eq!(
+        blocked
+            .await
+            .expect("joined")
+            .map_err(|error| error.to_string()),
+        Err(NOT_SCRIPTED.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn a_hold_set_on_one_reaper_kind_holds_that_claim_only_until_released() {
+    let backend = Arc::new(faulty());
+    let hold = backend
+        .faults()
+        .hold_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+    let delayed = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move {
+            backend
+                .claim_expired(
+                    ClaimId::generate(),
+                    ExpiryKind::Queue,
+                    1,
+                    Duration::from_secs(30),
+                )
+                .await
+        }
+    });
+    arrived(&hold, 1).await;
+
+    let other = backend
+        .claim_expired(
+            ClaimId::generate(),
+            ExpiryKind::Dispatch,
+            1,
+            Duration::from_secs(30),
+        )
+        .await;
+
+    assert_eq!(other.expect("the other kind passed").len(), 1);
+    assert_eq!(hold.calls(), 1);
+    assert!(!delayed.is_finished());
+    hold.release();
+    assert_eq!(delayed.await.expect("joined").expect("answered").len(), 1);
+}
+
+#[tokio::test]
+async fn a_hold_set_on_one_sweeper_kind_holds_that_sweep_only_until_released() {
+    let backend = Arc::new(faulty());
+    let hold = backend
+        .faults()
+        .hold_pass_of(PassOf::Sweeper(SweepKind::Calls));
+    let delayed = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        async move { backend.sweep(SweepKind::Calls, 10).await }
+    });
+    arrived(&hold, 1).await;
+
+    let other = backend.sweep(SweepKind::Nodes, 10).await;
+
+    assert_eq!(
+        other.map_err(|error| error.to_string()),
+        Err(NOT_SCRIPTED.to_owned())
+    );
+    assert!(!delayed.is_finished());
+    hold.release();
+    assert_eq!(
+        delayed
+            .await
+            .expect("joined")
+            .map_err(|error| error.to_string()),
+        Err(NOT_SCRIPTED.to_owned())
+    );
 }

@@ -737,6 +737,7 @@ fn two_branches(record: &mut CallRecord) {
     record.branches = ["east", "west"]
         .into_iter()
         .map(|name| BranchRecord {
+            scheduled_retries: Vec::new(),
             branch: Branch::Group(name.parse().expect("the test group name is valid")),
             ..template.clone()
         })

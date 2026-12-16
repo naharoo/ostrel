@@ -1,6 +1,6 @@
 //! The logs a node and every subcommand write.
 
-use ostrel_config::{LogsConfig, ObservabilityConfig};
+use ostrel_config::LogsConfig;
 use ostrel_proto::identifiers::{NodeId, OpId};
 use tracing::Subscriber;
 use tracing::subscriber::SetGlobalDefaultError;
@@ -12,6 +12,9 @@ use self::json_lines::{JsonLines, Naming};
 use crate::cli::{LogFormat, LogLevel};
 
 mod json_lines;
+pub mod node_spans;
+pub mod otlp;
+pub mod span_export;
 
 /// Installs the logger for this process, in the format and at the level the command line asks for.
 ///
@@ -56,20 +59,6 @@ pub fn announce_node(node_id: NodeId, logs: &LogsConfig) -> bool {
     })
 }
 
-/// Says in the log what the config asks for that this release does not do, so that nobody waits for it.
-pub fn warn_about_unsupported(observability: &ObservabilityConfig) {
-    if observability.otlp.is_some() {
-        tracing::warn!(
-            "observability.otlp is configured, and this release exports no spans: nothing is sent to its endpoint"
-        );
-    }
-    if observability.metrics.exemplars {
-        tracing::warn!(
-            "observability.metrics.exemplars is on, and this release attaches no exemplars to its metrics"
-        );
-    }
-}
-
 /// Says in the log, once for each op, that the user token it forwards is kept unencrypted in the Backend until
 /// the call ends, because the cluster has no payload encryption provider.
 pub fn warn_about_unencrypted_token_forwarding(ops: &[OpId]) {
@@ -77,6 +66,17 @@ pub fn warn_about_unencrypted_token_forwarding(ops: &[OpId]) {
         tracing::warn!(
             %op,
             "this op forwards the user token of each call and the cluster has no crypto.payload_encryption provider, so the token is kept unencrypted in the Backend until the call ends"
+        );
+    }
+}
+
+/// Says in the log, once for each section, that the file sets a section of the config this release accepts and
+/// does nothing with.
+pub fn warn_about_inert_sections(sections: &[&'static str]) {
+    for section in sections {
+        tracing::warn!(
+            section,
+            "this release accepts this section of the config and does nothing with it"
         );
     }
 }

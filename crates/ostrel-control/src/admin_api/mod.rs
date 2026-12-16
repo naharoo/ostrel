@@ -1,8 +1,32 @@
-//! The Admin API of the control port: the contract check and push endpoints.
+//! The Admin API of the control port: the contract check and push endpoints and the reads.
 
 mod audit;
+mod audit_events;
+mod bulk_cancel;
+mod call_cancel;
+mod call_detail;
+mod calls;
+mod clients;
+mod command_body;
+mod config;
+mod contract_deletion;
+mod contracts;
+mod dedup;
+mod diff;
+mod identity;
+mod listeners;
+mod login;
+mod nodes;
+mod ops;
+mod path;
+mod query;
+mod reads;
+mod registration_removal;
+mod registrations;
 mod request;
 mod response;
+mod revisions;
+mod writes;
 
 #[cfg(test)]
 mod test_support;
@@ -17,18 +41,46 @@ use axum::Json;
 use axum::Router;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
-use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal};
+use axum::routing::{MethodRouter, delete, get, post};
+use ostrel_auth::control::{ControlAuth, ControlAuthError, ControlPrincipal, ControlRole};
 use ostrel_auth::token_issuers::BearerToken;
+use ostrel_core::audit::AuditLog;
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface, UnreadableBearer};
 use ostrel_registry::pipeline::{CheckReport, PipelineError, PushMode, PushReport, PushRequest};
 
 use self::audit::Actor;
 use self::response::{ContractResponse, ProblemResponse};
 
+pub use self::login::{LoginDiscovery, login_route};
+pub use self::reads::{AdminReads, OpView, Read, ReadError, ReadFuture};
+pub use self::writes::{
+    AdminWrites, BulkCancelled, BulkProgress, CancelAnswer, ContractDeletion, RemovedRegistration,
+    Write, WriteError, WriteFuture, WriteTasks,
+};
+
 pub const CONTRACT_CHECK_PATH: &str = "/api/v1/contracts:check";
 pub const CONTRACT_PUSH_PATH: &str = "/api/v1/contracts:push";
+const ME_PATH: &str = "/api/v1/me";
+const AUDIT_PATH: &str = "/api/v1/audit";
+const CALLS_PATH: &str = "/api/v1/calls";
+const CALLS_CANCEL_PATH: &str = "/api/v1/calls:cancel";
+const CALL_PATH: &str = "/api/v1/calls/{id}";
+const CONFIG_PATH: &str = "/api/v1/config";
+const NODES_PATH: &str = "/api/v1/nodes";
+const LISTENERS_PATH: &str = "/api/v1/listeners";
+const CLIENTS_PATH: &str = "/api/v1/clients";
+const DEDUP_PATH: &str = "/api/v1/dedup";
+const CONTRACTS_PATH: &str = "/api/v1/contracts";
+const CONTRACT_PATH: &str = "/api/v1/contracts/{pkg}";
+const REVISIONS_PATH: &str = "/api/v1/contracts/{pkg}/revisions";
+const REVISION_PATH: &str = "/api/v1/contracts/{pkg}/revisions/{n}";
+const DIFF_PATH: &str = "/api/v1/contracts/{pkg}/revisions/{n}/diff";
+const OPS_PATH: &str = "/api/v1/ops";
+const OP_PATH: &str = "/api/v1/ops/{op}";
+const REGISTRATIONS_PATH: &str = "/api/v1/registrations";
+const REGISTRATION_PATH: &str = "/api/v1/registrations/{reg_id}";
 
 /// Reads the current time; `SystemTime::now` in production.
 pub type WallClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -103,16 +155,272 @@ pub struct AdminApiState {
     pub push: ContractPush,
     /// The clock the token's claims are checked against.
     pub now: WallClock,
+    /// Where the control port's audit records go.
+    pub audit: Arc<AuditLog>,
+    pub reads: AdminReads,
+    pub writes: AdminWrites,
+    /// Counts the tokens the port refuses.
+    pub failures: AuthFailures,
 }
 
-/// The Admin API's routes.
+/// The method a route answers.
+#[derive(Clone, Copy)]
+enum Verb {
+    Get,
+    Post,
+    Delete,
+}
+
+/// A route that answers a request once its principal holds the role the route declares.
+fn gated<H, Fut>(verb: Verb, required: ControlRole, handler: H) -> MethodRouter<AdminApiState>
+where
+    H: Fn(AdminApiState, Caller, Request) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Response> + Send + 'static,
+{
+    let serve = move |State(state): State<AdminApiState>, request: Request| {
+        let handler = handler.clone();
+        let method = request.method().clone();
+        let path = request.uri().path().to_owned();
+        let token = bearer_token(&request);
+        let ip = peer_address(&request);
+        async move {
+            match authorize(&state, token, ip, required, &method, &path).await {
+                Ok(caller) => handler(state, caller, request).await,
+                Err(refusal) => refusal,
+            }
+        }
+    };
+    match verb {
+        Verb::Get => get(serve),
+        Verb::Post => post(serve),
+        Verb::Delete => delete(serve),
+    }
+}
+
+/// The Admin API's routes. Every route declares the role it needs, through `gated`.
 pub fn router(state: AdminApiState) -> Router {
     Router::new()
-        .route(CONTRACT_CHECK_PATH, post(check_contract))
-        .route(CONTRACT_PUSH_PATH, post(push_contract))
+        .route(
+            CONTRACT_CHECK_PATH,
+            gated(Verb::Post, ControlRole::Viewer, check_contract),
+        )
+        .route(
+            CONTRACT_PUSH_PATH,
+            gated(Verb::Post, ControlRole::Viewer, push_contract),
+        )
+        .route(
+            ME_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |_state, caller, _request| std::future::ready(identity::me(&caller)),
+            ),
+        )
+        .route(
+            CALLS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { calls::calls(&state, request.uri()).await },
+            ),
+        )
+        .route(
+            CALL_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    call_detail::call_detail(&state, request).await
+                },
+            ),
+        )
+        .route(
+            OPS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { ops::ops(&state, request.uri()).await },
+            ),
+        )
+        .route(
+            OP_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { ops::op_detail(&state, request).await },
+            ),
+        )
+        .route(
+            CONFIG_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Admin,
+                |state, _caller, _request| async move { config::config(&state).await },
+            ),
+        )
+        .route(
+            AUDIT_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Admin,
+                |state, _caller, request| async move {
+                    audit_events::audit_events(&state, request.uri()).await
+                },
+            ),
+        )
+        .merge(listing_routes())
+        .merge(contract_routes())
+        .merge(write_routes())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(state)
+}
+
+/// The routes that list what the Backend, the config or the client registry hold.
+fn listing_routes() -> Router<AdminApiState> {
+    Router::new()
+        .route(
+            REGISTRATIONS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    registrations::registrations(&state, request.uri()).await
+                },
+            ),
+        )
+        .route(
+            NODES_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { nodes::nodes(&state, request.uri()).await },
+            ),
+        )
+        .route(
+            LISTENERS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    listeners::listeners(&state, request.uri()).await
+                },
+            ),
+        )
+        .route(
+            CLIENTS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { clients::clients(&state, request.uri()).await },
+            ),
+        )
+        .route(
+            DEDUP_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Operator,
+                |state, _caller, request| async move { dedup::dedup(&state, request.uri()).await },
+            ),
+        )
+}
+
+/// The routes that read the contracts and their revisions.
+fn contract_routes() -> Router<AdminApiState> {
+    Router::new()
+        .route(
+            CONTRACTS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    contracts::contracts(&state, request.uri()).await
+                },
+            ),
+        )
+        .route(
+            CONTRACT_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    contracts::contract_detail(&state, request).await
+                },
+            ),
+        )
+        .route(
+            REVISIONS_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    revisions::revisions(&state, request).await
+                },
+            ),
+        )
+        .route(
+            REVISION_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move {
+                    revisions::revision_detail(&state, request).await
+                },
+            ),
+        )
+        .route(
+            DIFF_PATH,
+            gated(
+                Verb::Get,
+                ControlRole::Viewer,
+                |state, _caller, request| async move { diff::diff(&state, request).await },
+            ),
+        )
+}
+
+/// The routes that change what the Backend holds, each audited whether it is allowed or refused.
+fn write_routes() -> Router<AdminApiState> {
+    Router::new()
+        .route(
+            CALLS_CANCEL_PATH,
+            gated(
+                Verb::Post,
+                ControlRole::Operator,
+                |state, caller, request| async move {
+                    bulk_cancel::bulk_cancel(&state, &caller, request).await
+                },
+            ),
+        )
+        .route(
+            CONTRACT_PATH,
+            gated(
+                Verb::Delete,
+                ControlRole::Admin,
+                |state, caller, request| async move {
+                    contract_deletion::delete_contract(&state, &caller, request).await
+                },
+            ),
+        )
+        .route(
+            REGISTRATION_PATH,
+            gated(
+                Verb::Delete,
+                ControlRole::Operator,
+                |state, caller, request| async move {
+                    registration_removal::remove_registration(&state, &caller, request).await
+                },
+            ),
+        )
+        .route(
+            CALL_PATH,
+            gated(
+                Verb::Post,
+                ControlRole::Operator,
+                |state, caller, request| async move {
+                    call_cancel::cancel_call(&state, &caller, request).await
+                },
+            ),
+        )
 }
 
 /// Which of the two contract endpoints a request addresses.
@@ -121,25 +429,20 @@ enum Operation {
     Push,
 }
 
-async fn check_contract(State(state): State<AdminApiState>, request: Request) -> Response {
-    contract_endpoint(state, request, Operation::Check).await
+async fn check_contract(state: AdminApiState, caller: Caller, request: Request) -> Response {
+    contract_endpoint(state, caller, request, Operation::Check).await
 }
 
-async fn push_contract(State(state): State<AdminApiState>, request: Request) -> Response {
-    contract_endpoint(state, request, Operation::Push).await
+async fn push_contract(state: AdminApiState, caller: Caller, request: Request) -> Response {
+    contract_endpoint(state, caller, request, Operation::Push).await
 }
 
 async fn contract_endpoint(
     state: AdminApiState,
+    caller: Caller,
     request: Request,
     operation: Operation,
 ) -> Response {
-    let token = bearer_token(&request);
-    let ip = peer_address(&request);
-    let caller = match authenticate(&state, token, ip).await {
-        Ok(caller) => caller,
-        Err(refusal) => return refusal,
-    };
     let upload = match request::read(request).await {
         Ok(upload) => upload,
         Err(refused) => return response::upload_problem(&refused).into_response(),
@@ -156,19 +459,24 @@ async fn contract_endpoint(
     match operation {
         Operation::Check => match state.check.check(caller.principal, pipeline_request).await {
             Ok(report) => Json(ContractResponse::checked(&report)).into_response(),
-            Err(error) => failure(&error, &caller.actor, &upload.package),
+            Err(error) => failure(&state, &error, &caller.actor, &upload.package),
         },
         Operation::Push => match state.push.push(caller.principal, pipeline_request).await {
             Ok(report) => {
                 let details = report.checked.change_summary();
                 if upload.force {
-                    audit::record_forced_push(&caller.actor, &upload.package, &details);
+                    audit::record_forced_push(
+                        &state.audit,
+                        &caller.actor,
+                        &upload.package,
+                        &details,
+                    );
                 } else {
-                    audit::record_push(&caller.actor, &upload.package, &details);
+                    audit::record_push(&state.audit, &caller.actor, &upload.package, &details);
                 }
                 Json(ContractResponse::pushed(&report)).into_response()
             }
-            Err(error) => failure(&error, &caller.actor, &upload.package),
+            Err(error) => failure(&state, &error, &caller.actor, &upload.package),
         },
     }
 }
@@ -179,32 +487,69 @@ struct Caller {
     actor: Actor,
 }
 
+/// The caller of a request whose principal holds `required`, or the refusal to answer with.
+async fn authorize(
+    state: &AdminApiState,
+    token: Result<BearerToken, Unreadable>,
+    ip: Option<String>,
+    required: ControlRole,
+    method: &Method,
+    path: &str,
+) -> Result<Caller, Response> {
+    let caller = authenticate(state, token, ip).await?;
+    let held = caller.principal.role;
+    if held.holds(required) {
+        return Ok(caller);
+    }
+    let reason = format!("the `{required}` role is required and the bearer token grants `{held}`");
+    let detail =
+        format!("{method} {path} needs the `{required}` role and the bearer token grants `{held}`");
+    audit::record_control_denied(&state.audit, &caller.actor, &detail);
+    Err(forbidden(reason))
+}
+
 async fn authenticate(
     state: &AdminApiState,
-    token: Result<BearerToken, String>,
+    token: Result<BearerToken, Unreadable>,
     ip: Option<String>,
 ) -> Result<Caller, Response> {
     let token = match token {
         Ok(token) => token,
-        Err(detail) => return Err(unauthorized(detail)),
+        Err(_unread) if state.auth.asks_no_token() => BearerToken::new(String::new()),
+        Err(unreadable) => {
+            state
+                .failures
+                .refused(AuthSurface::Control, unreadable.kind.reason());
+            let actor = Actor::unauthenticated(ip);
+            audit::record_control_denied(&state.audit, &actor, unreadable.detail);
+            return Err(unauthorized(unreadable.detail.to_owned()));
+        }
     };
     match state.auth.authenticate(&token, (state.now)()).await {
         Ok(principal) => Ok(Caller {
             actor: Actor {
                 subject: principal.subject.clone(),
                 ip,
+                verified: true,
             },
             principal,
         }),
         Err(error) => Err(match error {
             ControlAuthError::NoRole { subject } => {
-                let actor = Actor { subject, ip };
-                audit::record_control_denied(&actor, NO_ROLE_DETAIL);
+                let actor = Actor {
+                    subject,
+                    ip,
+                    verified: true,
+                };
+                audit::record_control_denied(&state.audit, &actor, NO_ROLE_DETAIL);
                 forbidden(NO_ROLE_DETAIL.to_owned())
             }
             ControlAuthError::Token(_) | ControlAuthError::MissingSubject => {
+                if let Some(reason) = AuthFailureReason::of_control(&error) {
+                    state.failures.refused(AuthSurface::Control, reason);
+                }
                 let actor = Actor::unauthenticated(ip);
-                audit::record_control_denied(&actor, &error.to_string());
+                audit::record_control_denied(&state.audit, &actor, &error.to_string());
                 unauthorized(INVALID_TOKEN_DETAIL.to_owned())
             }
         }),
@@ -219,22 +564,43 @@ const NO_ROLE_DETAIL: &str = "the bearer token grants no control role";
 /// whether a token merely expired, so the cause reaches the audit log alone.
 const INVALID_TOKEN_DETAIL: &str = "the bearer token is not valid";
 
-fn bearer_token(request: &Request) -> Result<BearerToken, String> {
+/// Why a request carries no bearer token to verify, and what the caller is told of it.
+struct Unreadable {
+    kind: UnreadableBearer,
+    detail: &'static str,
+}
+
+fn bearer_token(request: &Request) -> Result<BearerToken, Unreadable> {
     let Some(header) = request.headers().get(AUTHORIZATION) else {
-        return Err("the request has no bearer token".to_owned());
+        return Err(Unreadable {
+            kind: UnreadableBearer::Absent,
+            detail: "the request has no bearer token",
+        });
     };
     let Ok(header) = header.to_str() else {
-        return Err("the Authorization header is not text".to_owned());
+        return Err(Unreadable {
+            kind: UnreadableBearer::NotText,
+            detail: "the Authorization header is not text",
+        });
     };
     let Some((scheme, token)) = header.split_once(' ') else {
-        return Err("the Authorization header carries no bearer token".to_owned());
+        return Err(Unreadable {
+            kind: UnreadableBearer::NoToken,
+            detail: "the Authorization header carries no bearer token",
+        });
     };
     if !scheme.eq_ignore_ascii_case("Bearer") {
-        return Err("the Authorization header does not carry a bearer token".to_owned());
+        return Err(Unreadable {
+            kind: UnreadableBearer::NotBearer,
+            detail: "the Authorization header does not carry a bearer token",
+        });
     }
     let token = token.trim();
     if token.is_empty() {
-        return Err("the Authorization header carries no bearer token".to_owned());
+        return Err(Unreadable {
+            kind: UnreadableBearer::EmptyToken,
+            detail: "the Authorization header carries no bearer token",
+        });
     }
     Ok(BearerToken::new(token.to_owned()))
 }
@@ -246,10 +612,10 @@ fn peer_address(request: &Request) -> Option<String> {
         .map(|ConnectInfo(peer)| peer.ip().to_string())
 }
 
-fn failure(error: &PipelineError, actor: &Actor, package: &str) -> Response {
+fn failure(state: &AdminApiState, error: &PipelineError, actor: &Actor, package: &str) -> Response {
     let failure = response::pipeline_failure(error, package);
     if failure.ownership_denied {
-        audit::record_ownership_denied(actor, package, &failure.detail);
+        audit::record_ownership_denied(&state.audit, actor, package, &failure.detail);
     }
     failure.problem.into_response()
 }
@@ -288,7 +654,7 @@ async fn not_found() -> Response {
     .into_response()
 }
 
-async fn method_not_allowed() -> Response {
+pub(super) async fn method_not_allowed() -> Response {
     ProblemResponse::new(
         response::METHOD_NOT_ALLOWED,
         "Method not allowed",
@@ -301,3 +667,82 @@ async fn method_not_allowed() -> Response {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "reads_test.rs"]
+mod reads_test;
+
+#[cfg(test)]
+#[path = "calls_test.rs"]
+mod calls_test;
+
+#[cfg(test)]
+#[path = "call_detail_test.rs"]
+mod call_detail_test;
+
+#[cfg(test)]
+#[path = "ops_test.rs"]
+mod ops_test;
+
+#[cfg(test)]
+#[path = "dedup_test.rs"]
+mod dedup_test;
+
+#[cfg(test)]
+#[path = "clients_test.rs"]
+mod clients_test;
+
+#[cfg(test)]
+#[path = "listeners_test.rs"]
+mod listeners_test;
+
+#[cfg(test)]
+#[path = "nodes_test.rs"]
+mod nodes_test;
+
+#[cfg(test)]
+#[path = "registrations_test.rs"]
+mod registrations_test;
+
+#[cfg(test)]
+#[path = "contracts_test.rs"]
+mod contracts_test;
+
+#[cfg(test)]
+#[path = "revisions_test.rs"]
+mod revisions_test;
+
+#[cfg(test)]
+#[path = "diff_test.rs"]
+mod diff_test;
+
+#[cfg(test)]
+#[path = "call_cancel_test.rs"]
+mod call_cancel_test;
+
+#[cfg(test)]
+#[path = "abandoned_request_test.rs"]
+mod abandoned_request_test;
+#[cfg(test)]
+#[path = "body_limits_test.rs"]
+mod body_limits_test;
+#[cfg(test)]
+#[path = "bulk_cancel_test.rs"]
+mod bulk_cancel_test;
+#[cfg(test)]
+#[path = "no_effect_test.rs"]
+mod no_effect_test;
+#[cfg(test)]
+#[path = "refusal_records_test.rs"]
+mod refusal_records_test;
+#[cfg(test)]
+#[path = "unconfirmed_write_test.rs"]
+mod unconfirmed_write_test;
+
+#[cfg(test)]
+#[path = "registration_removal_test.rs"]
+mod registration_removal_test;
+
+#[cfg(test)]
+#[path = "contract_deletion_test.rs"]
+mod contract_deletion_test;

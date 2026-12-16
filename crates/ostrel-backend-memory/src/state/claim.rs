@@ -85,6 +85,8 @@ impl State {
             }
             None => Claimed::default(),
         };
+        self.membership
+            .use_credits(&request.reg_id, claimed.invocations.len());
         self.claim_replays.remember(request, claimed.clone(), now);
         Ok(claimed)
     }
@@ -148,6 +150,7 @@ impl State {
     fn start_attempt(&mut self, claimer: &Claimer<'_>, queued: QueuedInvocation) -> Invocation {
         let attempt_ref = queued.attempt_ref;
         let attempt = |span_id| AttemptRecord {
+            redelivered: false,
             attempt: attempt_ref.attempt,
             group: claimer.registration.group.clone(),
             reg_id: claimer.registration.reg_id,

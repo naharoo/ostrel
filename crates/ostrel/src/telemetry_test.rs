@@ -3,7 +3,6 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ostrel_auth::cel::{Attributes, ClientIdentity};
-use ostrel_config::{MetricsConfig, OtlpConfig, OtlpProtocol};
 use ostrel_core::admission::caller::Caller;
 use ostrel_core::call_log::{CallLogContext, record_outcome};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, OpId};
@@ -83,7 +82,7 @@ fn call_span(call_id: CallId) -> tracing::Span {
     CallLogContext::of(call_id)
         .op(&op())
         .caller(&orders_app())
-        .trace(&TraceContext {
+        .attempt_trace(&TraceContext {
             traceparent: TRACEPARENT.to_owned(),
             ..TraceContext::default()
         })
@@ -200,6 +199,7 @@ fn a_line_in_call_context_carries_every_field_of_the_call() {
             "msg",
             "op",
             "outcome",
+            "span_id",
             "target",
             "tenant",
             "trace_id",
@@ -213,6 +213,7 @@ fn a_line_in_call_context_carries_every_field_of_the_call() {
     assert_eq!(line["client_id"], "orders-app");
     assert_eq!(line["tenant"], "acme");
     assert_eq!(line["trace_id"], "0af7651916cd43dd8448eb211c80319c");
+    assert_eq!(line["span_id"], "b7ad6b7169203331");
     assert_eq!(line["outcome"], "OK");
 }
 
@@ -323,61 +324,6 @@ fn an_event_cannot_overwrite_a_standard_field() {
         None,
         "no node is named, and an event cannot name one"
     );
-}
-
-fn otlp() -> OtlpConfig {
-    OtlpConfig {
-        endpoint: "http://collector:4317".to_owned(),
-        protocol: OtlpProtocol::Grpc,
-        headers: None,
-        sample_ratio: 1.0,
-    }
-}
-
-#[test]
-fn a_configured_otlp_endpoint_is_warned_about_because_nothing_is_exported() {
-    let lines = logged(|| {
-        warn_about_unsupported(&ObservabilityConfig {
-            otlp: Some(otlp()),
-            ..ObservabilityConfig::default()
-        });
-    });
-
-    assert_eq!(lines.len(), 1);
-    let line = lines.first().expect("a line");
-    assert_eq!(line["level"], "WARN");
-    assert_eq!(
-        line["msg"],
-        "observability.otlp is configured, and this release exports no spans: nothing is sent to its endpoint"
-    );
-}
-
-#[test]
-fn exemplars_that_are_turned_on_are_warned_about_because_none_are_attached() {
-    let lines = logged(|| {
-        warn_about_unsupported(&ObservabilityConfig {
-            metrics: MetricsConfig {
-                exemplars: true,
-                ..MetricsConfig::default()
-            },
-            ..ObservabilityConfig::default()
-        });
-    });
-
-    assert_eq!(lines.len(), 1);
-    assert_eq!(
-        lines.first().map(|line| line["msg"].clone()),
-        Some(json!(
-            "observability.metrics.exemplars is on, and this release attaches no exemplars to its metrics"
-        ))
-    );
-}
-
-#[test]
-fn a_config_that_asks_for_nothing_unsupported_is_not_warned_about() {
-    let lines = logged(|| warn_about_unsupported(&ObservabilityConfig::default()));
-
-    assert_eq!(lines.len(), 0);
 }
 
 fn user(attributes: &[(&str, &str)]) -> Caller {
@@ -530,4 +476,43 @@ fn no_op_that_forwards_its_token_means_no_warning() {
             .collect::<Vec<_>>(),
         [json!("the logger is live")]
     );
+}
+
+#[test]
+fn each_inert_section_a_file_sets_is_warned_of_once_by_name() {
+    let lines = logged(|| warn_about_inert_sections(&["control.session", "auth.control.ui"]));
+
+    assert_eq!(
+        lines
+            .iter()
+            .map(|line| (
+                line["level"].clone(),
+                line["section"].clone(),
+                line["msg"].clone()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (
+                json!("WARN"),
+                json!("control.session"),
+                json!("this release accepts this section of the config and does nothing with it")
+            ),
+            (
+                json!("WARN"),
+                json!("auth.control.ui"),
+                json!("this release accepts this section of the config and does nothing with it")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn no_inert_section_set_means_no_warning() {
+    let lines = logged(|| {
+        warn_about_inert_sections(&[]);
+        tracing::info!("the logger is live");
+    });
+
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["msg"], "the logger is live");
 }

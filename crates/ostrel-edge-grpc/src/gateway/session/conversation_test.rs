@@ -758,6 +758,50 @@ async fn an_invocation_of_a_call_this_node_cannot_read_is_not_delivered() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_credit_of_an_invocation_this_node_cannot_read_is_given_back_for_the_responder_never_heard_of_it()
+ {
+    let node = FakeNode::new();
+    let unreadable = Invocation {
+        metadata: b"not an encoded message".to_vec().into(),
+        ..claimed(attempt_of(CallId::generate()))
+    };
+    node.will_claim(Ok(vec![unreadable]));
+    let mut session = registered_session(&node).await;
+
+    session.send(grant(2)).await;
+    until_the_session_waits().await;
+    renewed(&mut session).await;
+
+    assert_eq!(
+        node.asked().advertised,
+        vec![vec![(reg_id(), 2)]],
+        "the claim spent a credit that no result will ever return"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_credit_of_a_streaming_call_whose_streams_the_node_cannot_read_is_given_back() {
+    let node = FakeNode::new();
+    let unreadable = CallId::generate();
+    node.will_claim(Ok(vec![streaming_claim(
+        unreadable,
+        ExchangePattern::RequestStream,
+    )]));
+    node.will_not_read_the_streams_of(unreadable);
+    let mut session = session_listing(&node, &["streams"]).await;
+
+    session.send(grant(2)).await;
+    until_the_session_waits().await;
+    renewed(&mut session).await;
+
+    assert_eq!(
+        node.asked().advertised,
+        vec![vec![(reg_id(), 2)]],
+        "the claim spent a credit that no result will ever return"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_session_whose_responder_stopped_reading_is_over() {
     let node = FakeNode::new();
     node.will_claim(Ok(vec![claimed(attempt_of(CallId::generate()))]));
@@ -956,6 +1000,196 @@ async fn a_result_the_node_did_not_record_is_logged_in_the_context_of_its_attemp
         !logs.text().contains("the response"),
         "the response of a call is never logged"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_result_the_node_did_not_record_is_logged_in_the_trace_and_span_of_the_invocation_sent_for_its_attempt()
+ {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    node.will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = registered_session(&node).await;
+    session.send(grant(1)).await;
+    session.next_frame().await;
+
+    session
+        .send(session_frame_of_result(&attempt, b"the response".to_vec()))
+        .await;
+    session.next_frame().await;
+
+    let line = logs
+        .line_with("a result a responder reported was not recorded")
+        .expect("the refusal is logged");
+    for field in [
+        "trace_id=0af7651916cd43dd8448eb211c80319c",
+        "span_id=0000000000000001",
+    ] {
+        assert!(line.contains(field), "{field} is not in {line}");
+    }
+}
+
+const REFUSED_RESULT: &str = "a result a responder reported was not recorded";
+
+/// A Session that was sent the invocation of `attempt`.
+async fn a_session_sent(node: &FakeNode, attempt: &AttemptRef) -> ResponderSession {
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    let mut session = registered_session(node).await;
+    session.send(grant(1)).await;
+    session.next_frame().await;
+    session
+}
+
+/// Reports a result of `attempt` that the node refuses, and returns the line the refusal was logged on.
+async fn the_refusal_of_a_result(
+    session: &mut ResponderSession,
+    logs: &crate::gateway::test_support::Logs,
+    attempt: &AttemptRef,
+) -> String {
+    session
+        .send(session_frame_of_result(attempt, b"the response".to_vec()))
+        .await;
+    session.next_frame().await;
+    logs.lines_with(REFUSED_RESULT)
+        .pop()
+        .expect("the refusal is logged")
+}
+
+const SENT_TRACE: &str = "trace_id=0af7651916cd43dd8448eb211c80319c";
+
+#[tokio::test(start_paused = true)]
+async fn a_session_forgets_the_trace_of_an_attempt_whose_result_was_recorded() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_complete(Ok(()))
+        .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    session
+        .send(session_frame_of_result(&attempt, b"the response".to_vec()))
+        .await;
+    session.next_frame().await;
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(!line.contains("trace_id"), "{line}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_forgets_the_trace_of_an_attempt_whose_result_was_refused_for_good() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_complete(Err(ResultRefused::AlreadyCompleted))
+        .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    let first = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+    assert!(first.contains(SENT_TRACE), "{first}");
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(!line.contains("trace_id"), "{line}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_keeps_the_trace_of_an_attempt_whose_result_the_responder_is_asked_to_deliver_again()
+ {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_complete(Err(ResultRefused::SchemaUnavailable {
+        call_id: attempt.call_id,
+    }))
+    .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(line.contains(SENT_TRACE), "{line}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_forgets_the_trace_of_an_attempt_a_heartbeat_answered_gone() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_renew(Ok(vec![(
+        reg_id(),
+        LeaseState::Ok {
+            expires_at: deadline(),
+        },
+    )]))
+    .will_rebind(Ok(vec![(attempt.clone(), AttemptState::Gone)]))
+    .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: vec![AttemptHeartbeat {
+                r#ref: Some(wire_attempt(&attempt)),
+                progress: None,
+            }],
+        })))
+        .await;
+    session.next_frame().await;
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(!line.contains("trace_id"), "{line}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_keeps_the_trace_of_an_attempt_a_heartbeat_answered_cancel_requested() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_renew(Ok(vec![(
+        reg_id(),
+        LeaseState::Ok {
+            expires_at: deadline(),
+        },
+    )]))
+    .will_rebind(Ok(vec![(
+        attempt.clone(),
+        AttemptState::CancelRequested {
+            reason: "CANCEL".to_owned(),
+        },
+    )]))
+    .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: vec![AttemptHeartbeat {
+                r#ref: Some(wire_attempt(&attempt)),
+                progress: None,
+            }],
+        })))
+        .await;
+    session.next_frame().await;
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(
+        line.contains(SENT_TRACE),
+        "a stopping attempt still reports its result: {line}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_forgets_the_trace_of_an_attempt_a_stop_found_gone() {
+    let (logs, _logger) = capturing_logs();
+    let node = FakeNode::new();
+    let attempt = attempt_of(CallId::generate());
+    node.will_stop(Ok(Some((attempt.clone(), AttemptState::Gone))))
+        .will_complete(Err(ResultRefused::UnknownAttempt));
+    let mut session = a_session_sent(&node, &attempt).await;
+    node.stop_notices().publish(stop_notice(&attempt, "CANCEL"));
+    session.next_frame().await;
+
+    let line = the_refusal_of_a_result(&mut session, &logs, &attempt).await;
+
+    assert!(!line.contains("trace_id"), "{line}");
 }
 
 fn stop_notice(attempt: &AttemptRef, reason: &str) -> ostrel_core::stop_notices::StopNotice {
@@ -3334,6 +3568,275 @@ async fn one_heartbeat_is_in_flight_at_a_time_and_is_answered_in_the_order_sent(
     );
 }
 
+fn node_with_heartbeat_deadlines() -> (FakeNode, HandedWait) {
+    let deadlines = HandedWait::new();
+    let node = FakeNode::new().waiting_on(Waits {
+        heartbeat_deadline: deadlines.wait(),
+        ..Waits::on_runtime()
+    });
+    (node, deadlines)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_the_backend_does_not_answer_is_given_up_when_the_next_one_is_due_and_that_one_reaches_the_backend()
+ {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let first = attempt_of(CallId::generate());
+    let second = attempt_of(CallId::generate());
+    node.will_rebind(Ok(vec![running(&second)]));
+    let heartbeats = node.will_hold_the_heartbeats();
+    let mut session = registered_session(&node).await;
+
+    session.send(heartbeat_naming(&first)).await;
+    session.send(heartbeat_naming(&second)).await;
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().rebound.len(),
+        1,
+        "the second heartbeat waits for the first, which the Backend has not answered"
+    );
+    assert_eq!(
+        deadlines.asked_at_least(1).await,
+        vec![Duration::from_secs(10)],
+        "the step waits one heartbeat interval for the Backend"
+    );
+
+    deadlines.end(0);
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().rebound.len(),
+        2,
+        "the first step was given up, so the second heartbeat reaches the Backend"
+    );
+    heartbeats.open_one();
+    assert_eq!(
+        the_attempts_a_heartbeat_ack_names(&session.next_frame().await),
+        vec![Some(wire_attempt(&second))],
+        "the given-up heartbeat is answered with nothing"
+    );
+}
+
+fn heartbeat_reporting(attempt: &AttemptRef, message: &str) -> wire::SessionClientFrame {
+    session_frame(Client::Heartbeat(Heartbeat {
+        in_flight: vec![AttemptHeartbeat {
+            r#ref: Some(wire_attempt(attempt)),
+            progress: Some(Progress {
+                percent: Some(60),
+                message: message.to_owned(),
+                at: None,
+            }),
+        }],
+    }))
+}
+
+fn the_report_drawn_first(message: &str) -> ProgressReport {
+    ProgressReport::new(
+        Some(60),
+        message.to_owned(),
+        ReportId::from_nonzero(std::num::NonZeroU64::MIN),
+    )
+    .expect("a valid report")
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_renewal_the_backend_holds_does_not_keep_the_pass_of_the_attempts_from_it() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    let renewals = node.will_hold_the_renewals();
+    let session = registered_session(&node).await;
+
+    session.send(heartbeat_naming(&attempt)).await;
+    deadlines.asked_at_least(1).await;
+    until_the_session_waits().await;
+
+    assert_eq!(node.asked().lease_renewals, 1);
+    assert_eq!(
+        node.asked().passes,
+        vec![vec![ReportedAttempt {
+            attempt: attempt.clone(),
+            progress: None
+        }]],
+        "the pass that renews the leases of the attempts is asked while the renewal is held"
+    );
+
+    deadlines.end(0);
+    until_the_session_waits().await;
+    session.send(heartbeat_naming(&attempt)).await;
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().passes.len(),
+        2,
+        "the step was given up at its deadline, so the next heartbeat reaches the Backend"
+    );
+    renewals.open_one();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_the_backend_holds_does_not_keep_the_renewal_of_the_leases_from_it() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    let passes = node.will_hold_the_heartbeats();
+    let session = registered_session(&node).await;
+
+    session.send(heartbeat_naming(&attempt)).await;
+    deadlines.asked_at_least(1).await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().lease_renewals,
+        1,
+        "the renewal is asked while the pass is held"
+    );
+    assert_eq!(node.asked().passes.len(), 1);
+    passes.open_one();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_reports_of_a_pass_given_up_before_the_backend_answered_go_again_with_the_next_one() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    let passes = node.will_hold_the_heartbeats();
+    let session = registered_session(&node).await;
+    session
+        .send(heartbeat_reporting(&attempt, "most of it"))
+        .await;
+    deadlines.asked_at_least(1).await;
+    until_the_session_waits().await;
+
+    deadlines.end(0);
+    until_the_session_waits().await;
+    session.send(heartbeat_naming(&attempt)).await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().passes,
+        vec![
+            vec![ReportedAttempt {
+                attempt: attempt.clone(),
+                progress: Some(the_report_drawn_first("most of it")),
+            }],
+            vec![ReportedAttempt {
+                attempt,
+                progress: Some(the_report_drawn_first("most of it")),
+            }],
+        ],
+        "the second pass sends the report of the first again, with its id"
+    );
+    passes.open_one();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_step_given_up_part_way_books_what_the_backend_answered_and_keeps_the_rest_to_go_again() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    node.will_renew(Ok(vec![(reg_id(), LeaseState::Gone)]));
+    let passes = node.will_hold_the_heartbeats();
+    let session = registered_session(&node).await;
+    session
+        .send(heartbeat_reporting(&attempt, "most of it"))
+        .await;
+    deadlines.asked_at_least(1).await;
+    until_the_session_waits().await;
+    assert_eq!(node.asked().lease_renewals, 1, "the renewal was answered");
+
+    deadlines.end(0);
+    until_the_session_waits().await;
+    session.send(heartbeat_naming(&attempt)).await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().advertised,
+        vec![vec![(reg_id(), 0)], Vec::new()],
+        "the lease the Backend answered gone is booked although the pass was given up"
+    );
+    assert_eq!(
+        node.asked().passes[1],
+        vec![ReportedAttempt {
+            attempt,
+            progress: Some(the_report_drawn_first("most of it")),
+        }],
+        "the pass that was given up goes again"
+    );
+    passes.open_one();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pass_the_backend_answered_is_booked_when_the_renewal_is_given_up_and_its_reports_do_not_go_again()
+ {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    node.will_rebind(Ok(vec![running(&attempt)]));
+    let renewals = node.will_hold_the_renewals();
+    let session = registered_session(&node).await;
+    session
+        .send(heartbeat_reporting(&attempt, "most of it"))
+        .await;
+    deadlines.asked_at_least(1).await;
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().passes,
+        vec![vec![ReportedAttempt {
+            attempt: attempt.clone(),
+            progress: Some(the_report_drawn_first("most of it")),
+        }]],
+        "the pass reached the Backend while the renewal was held"
+    );
+
+    deadlines.end(0);
+    until_the_session_waits().await;
+    session.send(heartbeat_naming(&attempt)).await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().passes[1],
+        vec![ReportedAttempt {
+            attempt,
+            progress: None
+        }],
+        "the Backend answered the pass, so its report is not sent again"
+    );
+    renewals.open_one();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_deadline_of_a_heartbeat_step_is_a_wait_of_the_session_that_asked_for_it() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let mut session = registered_session(&node).await;
+
+    session
+        .send(heartbeat_naming(&attempt_of(CallId::generate())))
+        .await;
+    deadlines.asked_at_least(1).await;
+    a_heartbeat_ack(&session.next_frame().await);
+
+    assert_eq!(
+        deadlines.instances(),
+        vec![responder_instance().session_id.to_string()]
+    );
+    session.hang_up();
+    assert!(session.ended().await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_heartbeat_the_backend_answers_as_its_deadline_comes_is_acknowledged_not_given_up() {
+    let (node, deadlines) = node_with_heartbeat_deadlines();
+    let attempt = attempt_of(CallId::generate());
+    node.will_rebind(Ok(vec![running(&attempt)]));
+    let heartbeats = node.will_hold_the_heartbeats();
+    let mut session = registered_session(&node).await;
+    session.send(heartbeat_naming(&attempt)).await;
+    deadlines.asked_at_least(1).await;
+
+    heartbeats.open_one();
+    deadlines.end(0);
+
+    assert_eq!(
+        the_attempts_a_heartbeat_ack_names(&session.next_frame().await),
+        vec![Some(wire_attempt(&attempt))],
+        "an answer the step has in hand when the deadline comes is the answer of the step"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_heartbeat_that_names_an_attempt_waits_for_the_result_of_it_read_before() {
     let node = FakeNode::new();
@@ -5236,4 +5739,53 @@ async fn the_stop_that_follows_the_end_of_a_stream_the_session_ended_is_told_aft
         ),
         "no second end of the stream"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_a_draining_node_sent_away_is_counted_out() {
+    let node = FakeNode::new();
+    let mut session = registered_session(&node).await;
+    assert_eq!(node.sessions_open(), 1);
+
+    node.drain();
+
+    assert_eq!(session.next_frame().await, go_away());
+    assert!(session.ended().await);
+    assert_eq!(node.sessions_open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_access_token_has_run_out_is_counted_out_with_its_close() {
+    let node = FakeNode::new();
+    node.will_authenticate(Ok(spent_token()));
+    let mut session = open_session(&node, hello(), &[]).await;
+    session.welcome().await;
+
+    let status = session.closed().await;
+
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert!(session.ended().await);
+    assert_eq!(node.sessions_open(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_renewed_token_does_not_validate_is_counted_out() {
+    let node = FakeNode::new();
+    node.will_renew_token(Err(Unauthenticated::TokenExpired {
+        expires_at: session_token().expires_at(),
+    }));
+    let mut session = registered_session(&node).await;
+    assert_eq!(node.sessions_open(), 1);
+
+    session
+        .send(session_frame(Client::Reauth(ReAuth {
+            access_token: "the-stale-token".to_owned(),
+        })))
+        .await;
+
+    let status = session.closed().await;
+
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert!(session.ended().await);
+    assert_eq!(node.sessions_open(), 0);
 }

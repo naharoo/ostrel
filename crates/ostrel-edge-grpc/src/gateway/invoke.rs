@@ -121,7 +121,6 @@ async fn converse(
     frames: ClientFrames<InvokeClientFrame>,
     sink: &FrameSink<InvokeServerFrame>,
 ) {
-    let trace = header.trace.clone().unwrap_or_default();
     let (party, admitted) =
         match (service.calls.admit)(admission(service, authenticated, header, streams)).await {
             Ok(admitted) => admitted,
@@ -134,11 +133,9 @@ async fn converse(
     {
         return;
     }
-    let context = CallLogContext::of(admitted.call_id)
-        .op(&admitted.op)
+    let context = CallLogContext::of_admitted(&admitted)
         .caller(&party)
-        .user_attributes(&party.user, &service.logged_user_attributes)
-        .trace(&trace);
+        .user_attributes(&party.user, &service.logged_user_attributes);
     accepted_call::serve(
         service,
         &party,

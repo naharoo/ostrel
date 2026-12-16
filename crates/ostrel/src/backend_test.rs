@@ -189,9 +189,14 @@ async fn a_memory_backend_opened_on_a_clock_reads_backend_time_from_it() {
     let start = Ts::try_from(1_700_000_000_000_000_i64).expect("the start is a backend time");
     let clock = Arc::new(ManualClock::new(start));
 
-    let opened = open_on(&memory(), &NOTHING, Arc::clone(&clock) as Arc<dyn Clock>)
-        .await
-        .expect("a memory backend opens");
+    let opened = open_on(
+        &memory(),
+        &NOTHING,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Retention::default(),
+    )
+    .await
+    .expect("a memory backend opens");
 
     assert_eq!(
         opened.backend.now().await.expect("it tells the time"),

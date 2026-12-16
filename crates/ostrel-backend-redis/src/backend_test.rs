@@ -5,11 +5,11 @@ use bytes::Bytes;
 use ostrel_backend::conformance::call_every_method;
 use ostrel_backend::types::{
     Admission, AppErrorBlob, AppendResult, AttemptProgress, AttemptState, CallFilter, CallSelector,
-    CallState, CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, Made, NewCall,
-    Page, Paged, ResolveReason, ResolveTarget, StateFilter, StreamDirection, StreamItem, StreamRef,
-    Transition,
+    CallState, CallSummary, CancelRequest, CancelResult, Capabilities, Claimed, ClusterCounts,
+    Made, NewCall, Page, Paged, ResolveReason, ResolveTarget, StateFilter, StreamDirection,
+    StreamItem, StreamRef, Transition,
 };
-use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, check_layout};
+use ostrel_backend::{BackendError, LAYOUT_VERSION, LayoutCheckError, ManualClock, check_layout};
 use ostrel_proto::identifiers::{AttemptNumber, CallId, GroupName, NodeId};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, Outcome, OutcomeCode};
 use redis::AsyncCommands;
@@ -366,6 +366,9 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "node_heartbeat",
         "node_leave",
         "nodes",
+        "acquire_sampler",
+        "release_sampler",
+        "cluster_counts",
         "register",
         "renew",
         "deregister",
@@ -396,6 +399,8 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
         "subscribe",
         "unsubscribe",
         "notify",
+        "append_audit",
+        "audit",
     ];
 
     let called = call_every_method(&backend).await;
@@ -412,7 +417,7 @@ async fn every_method_not_implemented_yet_fails_as_an_internal_error_naming_it()
             }
         );
     }
-    assert_eq!(called.len() - implemented.len(), 4);
+    assert_eq!(called.len() - implemented.len(), 2);
 }
 
 const ORDERS: &str = "acme.orders.v1";
@@ -443,6 +448,8 @@ fn node_info() -> NodeInfo {
         node_id: NodeId::generate(),
         version: "1.0.0".to_owned(),
         started_at: Ts::try_from(5).unwrap(),
+        counts: None,
+        lease_ends_at: None,
     }
 }
 
@@ -457,6 +464,7 @@ fn registration(group: &str) -> Registration {
         capacity: 4,
         labels: BTreeMap::from([("zone".to_owned(), "a".to_owned())]),
         lease_ttl: Duration::from_secs(30),
+        sdk: None,
     }
 }
 
@@ -627,6 +635,30 @@ async fn a_contract_at_the_last_revision_number_cannot_be_pushed_again() {
 }
 
 #[tokio::test]
+async fn acquire_sampler_stores_its_holder_and_the_end_of_its_lease_expiring_natively() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let holder = NodeId::generate();
+
+    backend
+        .acquire_sampler(&holder, Duration::from_secs(10))
+        .await
+        .unwrap();
+
+    let stored = text_hash(&redis, "test:sampler").await;
+    assert_eq!(stored.get("node"), Some(&holder.to_string()));
+    let expires_at: i64 = stored["expires_at"].parse().unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(
+        expire_time_millis(&redis, "test:sampler").await,
+        (expires_at + 999) / 1_000
+    );
+
+    backend.release_sampler(&holder).await.unwrap();
+    assert_eq!(text_hash(&redis, "test:sampler").await, BTreeMap::new());
+}
+
+#[tokio::test]
 async fn node_heartbeat_stores_the_node_its_lease_and_its_node_lease_entry_expiring_natively() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
@@ -675,12 +707,14 @@ async fn register_stores_the_registration_its_members_entries_and_its_listing_en
         stored,
         BTreeMap::from([
             ("advertised_credits".to_owned(), "4".to_owned()),
+            ("claimed".to_owned(), "0".to_owned()),
             ("capacity".to_owned(), "4".to_owned()),
             ("client".to_owned(), "client-a".to_owned()),
             ("expires_at".to_owned(), expires_at.to_string()),
             ("group".to_owned(), "blue".to_owned()),
             ("labels".to_owned(), r#"{"zone":"a"}"#.to_owned()),
             ("lease_ttl".to_owned(), "30000000".to_owned()),
+            ("sdk".to_owned(), String::new()),
             ("node".to_owned(), r.node_id.to_string()),
             (
                 "ops".to_owned(),
@@ -753,6 +787,7 @@ async fn the_registrations_listing_reads_past_its_first_chunk() {
             RegFilter {
                 op: None,
                 group: Some(GroupName::try_from("green").unwrap()),
+                node: None,
             },
             Page {
                 after: None,
@@ -1198,10 +1233,12 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
             "op",
             "pattern",
             "result_retention",
+            "sampled",
             "scope",
             "span",
             "state",
             "tenant",
+            "trace_id",
         ]
     );
     let stored_init: Vec<u8> = redis.admin().await.hget(&call_key, "init").await.unwrap();
@@ -1214,6 +1251,8 @@ async fn admit_stores_the_call_its_watchdog_and_deadline_entries_and_lists_it_ac
     for (field, value) in [
         ("op", CREATE.to_owned()),
         ("pattern", "1".to_owned()),
+        ("sampled", "0".to_owned()),
+        ("trace_id", String::new()),
         ("state", "ADMITTED".to_owned()),
         ("br::state", "ADMITTED".to_owned()),
         ("br::current_attempt", "1".to_owned()),
@@ -1492,6 +1531,288 @@ async fn admitting_a_broadcast_call_stores_its_dispatch() {
 }
 
 #[tokio::test]
+async fn the_counts_of_the_cluster_rest_on_an_index_of_calls_in_flight_and_an_index_of_queues() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    let in_flight = || async {
+        let members: Vec<String> = redis
+            .admin()
+            .await
+            .zrange("test:calls:by_op", 0, -1)
+            .await
+            .unwrap();
+        members
+    };
+    let queues = || async {
+        let members: Vec<String> = redis
+            .admin()
+            .await
+            .smembers("test:index:queues")
+            .await
+            .unwrap();
+        members
+    };
+
+    backend.admit(call.clone()).await.unwrap();
+    backend.admit(call.clone()).await.unwrap();
+    assert_eq!(
+        in_flight().await,
+        [format!("{CREATE}\u{1f}{}", call.call_id)],
+        "an admission indexes its call once, however often it is sent"
+    );
+    assert_eq!(queues().await, Vec::<String>::new());
+
+    let queue_expires_at = Ts::try_from(redis_time_micros(&redis).await + 10_000_000).unwrap();
+    backend
+        .dispatch(&call.call_id, to_default(queue_expires_at))
+        .await
+        .unwrap();
+    assert_eq!(queues().await, [format!("{CREATE}\u{1f}default")]);
+
+    backend
+        .cancel(
+            CallSelector::CallId(call.call_id),
+            CancelRequest {
+                reason: "caller gave up".to_owned(),
+                by: "client-a".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        in_flight().await,
+        Vec::<String>::new(),
+        "the end of the call takes it out of the index"
+    );
+    assert_eq!(
+        backend.cluster_counts().await.unwrap(),
+        ClusterCounts::default(),
+        "a queue the call left holds nothing, so the counts find none"
+    );
+    assert_eq!(
+        queues().await,
+        Vec::<String>::new(),
+        "and the read that found it empty drops it from the index"
+    );
+}
+
+const RECONCILE_BATCH: usize = 100;
+
+async fn plant_stale_index_members(redis: &TestRedis, how_many: usize) {
+    let mut connection = redis.admin().await;
+    for number in 0..how_many {
+        let _: () = connection
+            .zadd(
+                "test:calls:by_op",
+                format!("{CREATE}\u{1f}ghost-{number:04}"),
+                0,
+            )
+            .await
+            .unwrap();
+    }
+}
+
+async fn in_flight_of_create(backend: &RedisBackend) -> u64 {
+    backend
+        .cluster_counts()
+        .await
+        .unwrap()
+        .calls_in_flight
+        .get(&create())
+        .copied()
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn a_call_the_index_holds_though_it_ended_is_dropped_by_the_reads_a_batch_at_a_time() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    plant_stale_index_members(&redis, 2 * RECONCILE_BATCH + 50).await;
+
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.push(in_flight_of_create(&backend).await);
+    }
+
+    assert_eq!(
+        seen,
+        [150, 50, 0],
+        "each read drops one batch of members no active call stands behind"
+    );
+}
+
+#[tokio::test]
+async fn a_stale_member_among_calls_in_flight_is_dropped_and_the_real_calls_stay() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let call = sample_call();
+    backend.admit(call.clone()).await.unwrap();
+    plant_stale_index_members(&redis, 1).await;
+
+    assert_eq!(in_flight_of_create(&backend).await, 1);
+    assert_eq!(in_flight_of_create(&backend).await, 1);
+}
+
+#[tokio::test]
+async fn the_check_of_stale_members_resumes_after_the_batch_it_ended_on() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut connection = redis.admin().await;
+    for number in 0..(RECONCILE_BATCH + 20) {
+        let call_id = format!("real-{number:04}");
+        let _: () = connection
+            .zadd("test:calls:active", &call_id, 1)
+            .await
+            .unwrap();
+        let _: () = connection
+            .hset(format!("test:call:{call_id}"), "op", CREATE)
+            .await
+            .unwrap();
+        let _: () = connection
+            .zadd("test:calls:by_op", format!("{CREATE}\u{1f}{call_id}"), 0)
+            .await
+            .unwrap();
+    }
+    let _: () = connection
+        .zadd("test:calls:by_op", format!("{CREATE}\u{1f}zghost"), 0)
+        .await
+        .unwrap();
+
+    let first = in_flight_of_create(&backend).await;
+    let second = in_flight_of_create(&backend).await;
+
+    assert_eq!(
+        (first, second),
+        (121, 120),
+        "the batch of the first read holds only calls in flight; the ghost lies past it"
+    );
+}
+
+#[tokio::test]
+async fn a_member_of_the_index_without_its_separator_is_skipped_by_every_read_and_removed_once_the_check_reaches_it()
+ {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let mut connection = redis.admin().await;
+    for number in 0..(RECONCILE_BATCH + 20) {
+        let call_id = format!("real-{number:04}");
+        let _: () = connection
+            .zadd("test:calls:active", &call_id, 1)
+            .await
+            .unwrap();
+        let _: () = connection
+            .hset(format!("test:call:{call_id}"), "op", CREATE)
+            .await
+            .unwrap();
+        let _: () = connection
+            .zadd("test:calls:by_op", format!("{CREATE}\u{1f}{call_id}"), 0)
+            .await
+            .unwrap();
+    }
+    let moving = "acme.orders.v1.Orders/Move";
+    for (key, member) in [
+        ("test:calls:by_op", format!("{moving}\u{1f}moving-0001")),
+        ("test:calls:active", "moving-0001".to_owned()),
+    ] {
+        let score = i32::from(key.ends_with("active"));
+        let _: () = connection.zadd(key, member, score).await.unwrap();
+    }
+    let _: () = connection
+        .hset("test:call:moving-0001", "op", moving)
+        .await
+        .unwrap();
+    let foreign = format!("{CREATE}zz-foreign-member");
+    let _: () = connection
+        .zadd("test:calls:by_op", &foreign, 0)
+        .await
+        .unwrap();
+
+    let in_flight = || async {
+        let counts = backend.cluster_counts().await.unwrap().calls_in_flight;
+        (
+            counts.get(&create()).copied().unwrap_or(0),
+            counts.get(&moving.parse().unwrap()).copied().unwrap_or(0),
+        )
+    };
+    let first = in_flight().await;
+    let kept: Option<f64> = connection
+        .zscore("test:calls:by_op", &foreign)
+        .await
+        .unwrap();
+    let second = in_flight().await;
+    let removed: Option<f64> = connection
+        .zscore("test:calls:by_op", &foreign)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        (first, second),
+        ((120, 1), (120, 1)),
+        "a member that is not of the index's shape is no call and no error of the read"
+    );
+    assert_eq!(
+        kept,
+        Some(0.0),
+        "the first check ended before the member, so the read only skipped it"
+    );
+    assert_eq!(removed, None, "the check that reached it removed it");
+}
+
+#[tokio::test]
+async fn an_active_call_the_index_lacks_is_found_by_the_reads_within_a_bounded_number_of_them() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let planted = 10 * RECONCILE_BATCH;
+    let mut connection = redis.admin().await;
+    for number in 0..planted {
+        let call_id = format!("lost-{number:04}");
+        let _: () = connection
+            .zadd("test:calls:active", &call_id, 1)
+            .await
+            .unwrap();
+        let _: () = connection
+            .hset(format!("test:call:{call_id}"), "op", CREATE)
+            .await
+            .unwrap();
+    }
+
+    let first = in_flight_of_create(&backend).await;
+    assert!(
+        first < planted as u64,
+        "one read finds a batch, not all: {first}"
+    );
+    let mut reads = 1;
+    let mut last = first;
+    while last < planted as u64 && reads < 40 {
+        last = in_flight_of_create(&backend).await;
+        reads += 1;
+    }
+    assert_eq!(last, planted as u64, "found after {reads} reads");
+}
+
+#[tokio::test]
+async fn an_active_call_whose_record_is_gone_is_not_indexed() {
+    let redis = TestRedis::start().await;
+    let backend = connect(&redis).await;
+    let _: () = redis
+        .admin()
+        .await
+        .zadd("test:calls:active", "recordless", 1)
+        .await
+        .unwrap();
+
+    assert_eq!(in_flight_of_create(&backend).await, 0);
+    let members: Vec<String> = redis
+        .admin()
+        .await
+        .zrange("test:calls:by_op", 0, -1)
+        .await
+        .unwrap();
+    assert_eq!(members, Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn dispatch_enqueues_the_invocation_in_its_group_queue_with_its_queue_entry() {
     let redis = TestRedis::start().await;
     let backend = connect(&redis).await;
@@ -1639,9 +1960,7 @@ async fn claim_drops_an_invocation_whose_call_has_moved_on() {
 async fn the_deadline_of_a_queued_call_deletes_its_invocation_and_moves_it_to_the_completed_calls()
 {
     let redis = TestRedis::start().await;
-    let clock = Arc::new(ostrel_backend::ManualClock::new(
-        Ts::try_from(5_000_000).unwrap(),
-    ));
+    let clock = Arc::new(ManualClock::new(Ts::try_from(5_000_000).unwrap()));
     let backend = RedisBackend::connect_with_clock(redis.settings(PREFIX), Arc::clone(&clock))
         .await
         .unwrap();
@@ -2101,10 +2420,12 @@ mod test_clock {
         let (backend, clock) = connect_at(&redis, LIMIT - 6_000_000).await;
         let first = Registration {
             lease_ttl: Duration::from_secs(2),
+            sdk: None,
             ..registration("blue")
         };
         let second = Registration {
             lease_ttl: Duration::from_secs(5),
+            sdk: None,
             ..registration("blue")
         };
         backend.register(first.clone()).await.unwrap();
@@ -2298,6 +2619,7 @@ mod test_clock {
         let (backend, _clock) = connect_at(&redis, now).await;
         let r = Registration {
             lease_ttl: Duration::from_secs(5),
+            sdk: None,
             ..registration("default")
         };
         backend.register(r.clone()).await.unwrap();
@@ -3587,4 +3909,47 @@ async fn a_read_trims_the_entries_before_its_seq_and_the_last_entry_stays_a_dupl
         backend.append(&up(&call), item(4, "other")).await.unwrap(),
         AppendResult::SeqConflict
     );
+}
+
+#[tokio::test]
+async fn a_revision_sweep_leaves_the_latest_revision_where_one_revision_is_retained_whatever_the_age()
+ {
+    let redis = TestRedis::start().await;
+    let clock = Arc::new(ManualClock::new(Ts::try_from(1_000_000).unwrap()));
+    let backend = RedisBackend::connect_with_clock(
+        redis.settings(PREFIX).with_retention(Retention {
+            revisions: NonZeroU32::MIN,
+            revision_age: Duration::ZERO,
+            ..Retention::default()
+        }),
+        Arc::clone(&clock),
+    )
+    .await
+    .unwrap();
+    let orders: ContractPackage = "acme.orders.v1".parse().unwrap();
+    for (expect, digit) in [(0_u64, "1"), (1, "2"), (2, "3")] {
+        let write = RevisionWrite {
+            package: orders.clone(),
+            content_hash: format!("sha256:{digit:0>64}").parse().unwrap(),
+            descriptor_set: Bytes::from_static(b"x"),
+            pushed_by: "admin".to_owned(),
+            forced: false,
+            change_summary: String::new(),
+        };
+        backend
+            .put_revision(write, Seq::from(expect))
+            .await
+            .unwrap();
+        clock.advance(Duration::from_micros(10)).unwrap();
+    }
+
+    assert_eq!(backend.sweep(SweepKind::Revisions, 10).await.unwrap(), 2);
+    let kept: Vec<u32> = backend
+        .revisions(&orders)
+        .await
+        .unwrap()
+        .iter()
+        .map(|meta| meta.revision.get())
+        .collect();
+    assert_eq!(kept, vec![3]);
 }

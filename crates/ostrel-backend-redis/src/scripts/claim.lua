@@ -358,6 +358,9 @@ if registration[1] == session and tonumber(registration[2]) > now then
   end
 end
 
+if #rows > 0 then
+  redis.call('HINCRBY', keys.reg(reg_id), 'claimed', #rows)
+end
 redis.call('SET', claim_key, cjson.encode({request = request, claimed_at = digits(now),
   lease_expires_at = digits(lease_expires_at), attempts = claimed, continuation = next_continuation,
   passed_over = kept_from_the_session}))

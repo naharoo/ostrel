@@ -1047,6 +1047,68 @@ fn subscribes(node: &Node) -> usize {
         .count()
 }
 
+fn opening_feed_of(node: &Node, id: &str) -> tokio::task::JoinHandle<Result<(), String>> {
+    let enrollment = node.wakes.enroll(reg(id), &group("eu"), &[op(CREATE)]);
+    let wakes = Arc::clone(&node.wakes);
+    let backend = Arc::clone(&node.backend);
+    tokio::spawn(async move {
+        wakes
+            .open_feed(&*backend, enrollment.feed_ticket(), &channels_of(CREATE))
+            .await
+            .map(|_feed| ())
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_the_backend_has_not_opened_when_the_nodes_clock_reaches_the_bound_is_given_up()
+ {
+    let node = Node::new();
+    let gate = node.backend.hold_next_subscribe();
+    let opening = opening_feed_of(&node, R1);
+    tokio::time::timeout(BOUND, gate.entered())
+        .await
+        .expect("the subscription was asked for");
+
+    node.clock
+        .advance(QueueWatch::OPEN_BOUND)
+        .expect("test time stays in range");
+
+    assert_eq!(
+        tokio::time::timeout(BOUND, opening)
+            .await
+            .expect("the open ended once the clock reached the bound")
+            .expect("the task ended"),
+        Err("the Backend did not subscribe it in time".to_owned())
+    );
+    gate.release();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subscription_held_longer_than_the_bound_in_real_time_is_waited_for_while_the_nodes_clock_stands_still()
+ {
+    let node = Node::new();
+    let gate = node.backend.hold_next_subscribe();
+    let opening = opening_feed_of(&node, R1);
+    tokio::time::timeout(BOUND, gate.entered())
+        .await
+        .expect("the subscription was asked for");
+
+    tokio::time::sleep(QueueWatch::OPEN_BOUND * 4).await;
+    assert!(
+        !opening.is_finished(),
+        "the bound is a time of the node's clock, which stood still"
+    );
+    gate.release();
+
+    assert_eq!(
+        tokio::time::timeout(BOUND, opening)
+            .await
+            .expect("the open ended once the Backend opened the subscription")
+            .expect("the task ended"),
+        Ok(())
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_subscription_held_open_for_one_channel_does_not_delay_the_feed_of_a_registration_whose_channels_are_open()
  {

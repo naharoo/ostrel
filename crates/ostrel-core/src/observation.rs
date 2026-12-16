@@ -9,8 +9,7 @@
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    AttemptMove, AttemptPhase, CallMove, CallState, CancelResult, Completion, LedTo, Made, Moved,
-    Transition,
+    AttemptMove, CallMove, CancelResult, Completion, LedTo, Made, Moved, Transition,
 };
 use ostrel_proto::identifiers::{CallId, GroupName, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, OutcomeCode};
@@ -25,6 +24,8 @@ pub struct CallFinished {
     /// From admission to the instant the call finished, both in Backend time; zero where the finishing
     /// node's estimate of Backend time is behind the admission.
     pub duration: Duration,
+    /// The trace id of the call when its trace is sampled: what its duration's exemplar names.
+    pub trace_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,7 +137,7 @@ pub fn measure_moved(moved: &Moved, finished_at: Result<Ts, BackendTimeOutOfRang
         }
     }
     for attempt in &moved.attempts {
-        if attempt.entered != AttemptPhase::Ended || attempt.left == AttemptPhase::Ended {
+        if !attempt.ended_it() {
             continue;
         }
         match attempt_ended(attempt) {
@@ -144,7 +145,7 @@ pub fn measure_moved(moved: &Moved, finished_at: Result<Ts, BackendTimeOutOfRang
             Err(error) => measured.unmeasured.push(Unmeasured::Record(error)),
         }
     }
-    if moved.call.entered == CallState::Completed && moved.call.left != CallState::Completed {
+    if moved.call.completed_it() {
         match finished_at {
             Ok(finished_at) => match call_finished(&moved.call, finished_at) {
                 Ok(finished) => measured.call = Some(finished),
@@ -171,6 +172,7 @@ fn call_finished(call: &CallMove, finished_at: Ts) -> Result<CallFinished, Unobs
                 .saturating_sub(call.admitted_at.unix_micros()),
         )
         .map_or(Duration::ZERO, Duration::from_micros),
+        trace_id: call.trace_id.clone(),
     })
 }
 

@@ -91,11 +91,16 @@ Rules:
 | **Declared error** | An application error message type listed in an op's `errors` option. |
 | **Undeclared error** | An application error a responder returns whose type the op does not declare; it ends the attempt `RESPONDER_FAILED/UNDECLARED_ERROR`. |
 | **Breaking change** | A difference from one revision of a contract to the next that a breaking-change rule (`FIELD_DELETED`, `RPC_TYPES_CHANGED`, …) forbids within a major version; reported with its rule code and element path. |
+| **Structural diff** | Every message, field, enum, enum value, service, op and option that one revision of a contract has and another has not, or has differently, as the Admin API lists them beside the breaking changes. |
 | **Reachable type** | A message or enum reached from an op's request, response or declared errors, directly or through fields; only reachable types are compared for breaking changes. |
 | **Element path** | Where in a contract something is, written with descriptor element names: `acme.orders.v1.Order.id`, `acme.orders.v1.State.STATE_OPEN`, `acme.orders.v1.Orders/Create`, `acme.orders.v1.Orders/Create#ostrel.op.retry.retry_on`. |
 | **Contract pipeline** | The steps a contract check or push runs in order (parse and link, ownership, naming, options, semantic rules, CEL, caps, servability, breaking-change check, then the write for a push), stopping at the first that fails. |
 | **Ownership rule** | An entry of `registry.ownership`: a package prefix and a CEL `allow` over the `control` identity; the rule of the longest prefix a package starts with decides who besides an admin may push it. |
 | **Control role** | A control-plane principal's role (`viewer`, `operator`, `admin`), resolved from `auth.control.roles`; only an admin pushes without an ownership rule, forces a push or deletes a contract. |
+| **Audit record** | One entry of the audit log: what happened (`action`), the actor (surface, subject, client id, address), the target, the details, the outcome (`accepted`, `denied` or `unconfirmed`) and the trace id; written for every write of the Admin API whether it was allowed or refused, kept for `audit.retention`, then removed by the `Audit` sweep. |
+| **Operator** | The holder of the `operator` control role, or a control principal acting as one; an operator's cancel ends a call with `by` `control:<subject>`, needs no `authz.cancel`, and is recorded with its reason. |
+| **Unconfirmed write** | A write of the Admin API after which the Backend failed in a way that may have applied it: answered 503, recorded `unconfirmed` (never `denied`), and `ostrel ctl` leaves with 3. |
+| **Discovery route** | `GET /api/v1/login` on the control port: it tells anyone the issuer and client id of `auth.control.cli` (and its scopes), asks no token and is not audited, so that `ostrel ctl login` learns where to log in. |
 | **Forced push** | A push by an admin with `force: true` that overrides the breaking changes of the new revision, except removing an op in use; stored with the revision's `forced` flag. |
 | **Servability** | Whether an op can be called through a visibility label it exposes: some Listener serving the label supports the op's exchange pattern and dispatch; an unservable label rejects a push (`NOT_SERVABLE`) and makes a loaded op unusable through that label. |
 | **Loaded revision** | A revision as a node holds it: its own descriptor pool and every op re-validated against the node's config, valid or INVALID with its reasons. |
@@ -120,7 +125,7 @@ Rules:
 | Term | Definition |
 |---|---|
 | **Group** | A named set of responder registrations for an op. Calls are load-balanced within a group. Different groups are independent. |
-| **Registration** | A responder's declaration "this session serves ops {X, Y…} in group G with capacity C". Identified by `reg_id`. |
+| **Registration** | A responder's declaration "this session serves ops {X, Y…} in group G with capacity C". Identified by `reg_id`; it keeps the SDK its Session declared. |
 | **Lease** | Time-bounded liveness of a registration or an attempt, renewed by heartbeats. |
 | **Heartbeat** | Periodic Session frame renewing leases and reporting in-flight attempts. |
 | **Credits** | Number of additional invocations (or stream items) a receiver is willing to accept. |
@@ -276,6 +281,23 @@ Rules:
 | Term | Definition |
 |---|---|
 | **Call context** | The fields a node's log line carries while the node works on a call (`trace_id`, `call_id`, `op`, `group`, `attempt`, `client_id`, `tenant`, `outcome`), set by the `call` span; `CallLogContext` in code. |
+| **Span** | What a node or an SDK says of a finished piece of a call, in OpenTelemetry's terms: the admission, the call, an attempt, a handler. A node's call and attempt spans are made by whichever node ends the call or the attempt, from the span ids stored in the call's record and the Backend's times. |
+| **Span sink** | Where a node hands each span it finishes: the core describes a span as plain data and gives it to the sink the composition root fills, so that the core knows no telemetry library and a node with no collector drops every span. |
+| **Sampler lease** | The one lease of the Backend that makes one node at a time read the cluster's counts and expose the four sampled gauges (`ostrel_calls_in_flight`, `ostrel_queue_depth`, `ostrel_registrations`, `ostrel_responder_free_credits`). A node that does not hold it exposes none of the four. |
+| **Sampled trace** | A trace whose spans are exported: a call inherits the decision of the caller's trace flags, and a trace a node starts is sampled when its id falls under `observability.otlp.sample_ratio`. A call whose trace is not sampled exports nothing from any node or SDK. |
+| **Span exporter** | The part of a node that queues finished spans, drops and counts what does not fit, and sends the rest to the collector over OTLP; a drain flushes it within a slice. |
+| **Collector** | The OpenTelemetry endpoint named by `observability.otlp.endpoint`, which receives the spans over OTLP, gRPC or HTTP. |
+| **Exemplar** | The trace id a sampled call's `ostrel_call_duration_seconds` observation carries as the label `trace_id` when `observability.metrics.exemplars` is on; it is served only in the OpenMetrics exposition, which a scrape gets when its `Accept` asks for it. |
+| **Cluster counts** | What the Backend answers to `cluster_counts()` in one step: the calls in flight by op, the invocations each queue holds, and by op and group the live registrations and the credits they last advertised. The holder of the **Sampler lease** reads them and exposes the four **sampled gauges** (`ostrel_calls_in_flight`, `ostrel_queue_depth`, `ostrel_registrations`, `ostrel_responder_free_credits`), which carry no `node` label. |
+| **Audit log** | The one writer of **Audit records**: a log line with `target = "ostrel::audit"`, always, and the Backend's audit stream when `audit.store_in_backend` is on. A record the Backend cannot store is reported on the log and refuses nothing. |
+| **Forced removal** | An operator's `DELETE` of a registration: the registration makes no new claim and its attempts in flight finish under their leases. It bars nothing, so the Session may register again. |
+| **Bulk cancel** | An operator's cancel of the calls a filter names, at most 1,000 cancels over at most 10,000 calls looked at; its record says how many it cancelled and whether there were `more`. |
+| **Canonical config** | The one rendering of a node's effective config (every default applied): JSON with sorted keys and no whitespace, each secret as the `*_env` or `*_file` key that references it. Its **Config hash** is `sha256:` and the SHA-256 of it in hex, which `node.started` records and `GET /config` serves. |
+| **Credentials cache** | The file of `ostrel ctl login` (`~/.config/ostrel/credentials.json`, mode 0600 in a directory of 0700) that keeps one login per control plane URL, with the issuer that issued it. `OSTREL_TOKEN` wins over it. |
+| **Inert section** | A config section a node accepts and does nothing with in this release (`control.session`, `control.mcp`, `auth.control.ui`, the KMS keys), listed once in `INERT_SECTIONS` in `ostrel-config`: a node warns once at start for each one the file sets, and `ostrel config check` prints `SECTION_INERT`. |
+| **Reaper kind**, **Sweeper family** | A reaper (one of the eleven kinds) or a sweeper (one of the nine families, labelled `sweeper:<family>`) that runs on a task of its own with its own interval and jitter, so a slow pass of one stops no other; a node withdraws `TasksRunning` for a kind that cannot be kept running. |
+| **Release image** | The image `ghcr.io/naharoo/ostrel:<version>`: distroless static, user 65532, `serve` as its command, built for linux/amd64 and linux/arm64 from the two static musl binaries when the maintainer pushes the tag `v<version>`. |
+| **Release check** | `just release-check`: builds `-p ostrel` for release and fails unless `ostrel version` reports `test_clock` and `profiling` off. |
 | **Metered Backend** | The Backend of a node wrapped so that every method call is timed and counted and the end of an attempt or of a call is measured once the transition that made it applied; `MeteredBackend` in code. |
 | **Moved** | (Not the **Moved frame**.) What a Backend transition reports it made: whether it made the change itself or an earlier send of the same request had (`Made`), the states the call and its attempts left and entered, and the outcomes they ended with; a node counts an outcome once, when it reads one that is new. |
 | **Fence** | In a test harness, a line a test sends a Responder process that the process answers with the same line once it has handled every line before it, so the test knows the process has seen them. |

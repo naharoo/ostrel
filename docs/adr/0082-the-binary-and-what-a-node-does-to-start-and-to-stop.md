@@ -1,6 +1,6 @@
 # 0082. The binary: its subcommands, what a node does to start and to stop, and what it refuses
 
-- Status: Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md)
+- Status: Accepted. Amended by [0092](0092-contract-answers-config-check-no-secrets-and-the-reach-of-the-dev-scan.md), [0414](0414-the-contract-subcommands-take-the-specs-names-and-share-one-control-client-and-one-token-source.md)
 - Date: 2026-12-04
 
 ## Context

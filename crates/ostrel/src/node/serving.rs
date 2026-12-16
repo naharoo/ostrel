@@ -18,6 +18,7 @@ use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::GracefulShutdown;
 use ostrel_backend::{Clock, wait_on};
 use ostrel_config::HostPort;
+use ostrel_core::open_count::{Open, OpenCount};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tower::Service as _;
@@ -157,6 +158,7 @@ impl Connections {
         Tracked {
             io,
             slot: None,
+            counted: None,
             shared: Arc::clone(&self.shared),
             cut_seen: false,
             cut: Box::pin(async move {
@@ -187,12 +189,32 @@ pub(super) struct Tracked<Io> {
     /// The place the connection holds under its port's `max_connections`, given back before it stops counting
     /// as open, so that a port with nothing open has every place free.
     slot: Option<OwnedSemaphorePermit>,
+    /// The connection's place in its port's gauge of open connections, given back with the place, before the
+    /// connection stops counting as open, so that whoever sees the last connection gone sees the gauge at zero.
+    counted: Option<Open>,
     shared: Arc<Shared>,
     cut_seen: bool,
     cut: Pin<Box<dyn Future<Output = ()> + Send + Sync>>,
 }
 
 impl<Io> Tracked<Io> {
+    /// Takes a place of the port, if it has a limit and one is free, and counts the connection in the port's
+    /// gauge; answers false, counting nothing, for a connection the port is too full to hold.
+    fn given_a_place(
+        &mut self,
+        places: Option<&Arc<Semaphore>>,
+        count: Option<&OpenCount>,
+    ) -> bool {
+        if let Some(places) = places {
+            let Ok(place) = Arc::clone(places).try_acquire_owned() else {
+                return false;
+            };
+            self.slot = Some(place);
+        }
+        self.counted = count.map(OpenCount::enter);
+        true
+    }
+
     fn is_cut(&mut self, cx: &mut Context<'_>) -> bool {
         if !self.cut_seen && self.cut.as_mut().poll(cx).is_ready() {
             self.cut_seen = true;
@@ -204,6 +226,7 @@ impl<Io> Tracked<Io> {
 impl<Io> Drop for Tracked<Io> {
     fn drop(&mut self) {
         drop(self.slot.take());
+        drop(self.counted.take());
         self.shared.open.send_modify(|open| *open -= 1);
     }
 }
@@ -338,6 +361,8 @@ pub(super) struct Transport {
     http1_idle_bound: Option<Duration>,
     /// Absent: the port sends no PING.
     keepalive: Option<Keepalive>,
+    /// Absent: the open connections of the port are not counted in a metric.
+    open_count: Option<OpenCount>,
 }
 
 /// The HTTP/2 PING of a port: one after `interval` of silence, and a peer that has not answered `timeout`
@@ -367,6 +392,15 @@ impl Transport {
                 interval: listener.keepalive.interval.as_duration(),
                 timeout: listener.keepalive.timeout.as_duration(),
             }),
+            open_count: None,
+        }
+    }
+
+    /// The same transport, whose connections `count` counts for as long as each holds a place of the port.
+    pub(super) fn counted(self, count: OpenCount) -> Self {
+        Self {
+            open_count: Some(count),
+            ..self
         }
     }
 }
@@ -382,6 +416,7 @@ impl From<u32> for Transport {
             first_request_bound: None,
             http1_idle_bound: None,
             keepalive: None,
+            open_count: None,
         }
     }
 }
@@ -470,12 +505,9 @@ pub(super) async fn serving(
                 continue;
             }
         };
-        if let Some(places) = &places {
-            let Ok(place) = Arc::clone(places).try_acquire_owned() else {
-                refusals.refused(peer);
-                continue;
-            };
-            io.slot = Some(place);
+        if !io.given_a_place(places.as_ref(), transport.open_count.as_ref()) {
+            refusals.refused(peer);
+            continue;
         }
         let first_request = Arc::new(Notify::new());
         let service = service_fn({

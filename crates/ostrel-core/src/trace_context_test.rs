@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::{CallFixture, CallSettings};
 
 const TRACE_ID: &str = "0af7651916cd43dd8448eb211c80319c";
 const PARENT_ID: &str = "b7ad6b7169203331";
@@ -170,4 +171,49 @@ fn a_later_version_with_exactly_four_fields_is_accepted() {
         parsed(&format!("01-{TRACE_ID}-{PARENT_ID}-01")),
         Ok(TRACE_ID.to_owned())
     );
+}
+
+#[test]
+fn a_trace_id_shows_its_sixteen_bytes() {
+    let trace_id = TraceId::from_traceparent(&format!("00-{TRACE_ID}-{PARENT_ID}-01")).unwrap();
+    assert_eq!(
+        trace_id.as_bytes(),
+        &[
+            0x0a, 0xf7, 0x65, 0x19, 0x16, 0xcd, 0x43, 0xdd, 0x84, 0x48, 0xeb, 0x21, 0x1c, 0x80,
+            0x31, 0x9c
+        ]
+    );
+}
+
+async fn record_with(traceparent: Option<&str>) -> CallRecord {
+    let mut record = CallFixture::admitted(CallSettings::default())
+        .await
+        .record()
+        .await;
+    record.init.trace = traceparent.map(|traceparent| TraceContext {
+        traceparent: traceparent.to_owned(),
+        ..TraceContext::default()
+    });
+    record
+}
+
+#[tokio::test]
+async fn the_trace_of_a_call_is_the_one_its_record_keeps_and_none_where_the_caller_sent_no_usable_one()
+ {
+    let usable = record_with(Some(
+        "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+    ))
+    .await;
+
+    assert_eq!(
+        TraceId::of_call(&usable).map(|trace| trace.to_string()),
+        Some("0af7651916cd43dd8448eb211c80319c".to_owned())
+    );
+    for unusable in [None, Some(""), Some("garbage")] {
+        assert_eq!(
+            TraceId::of_call(&record_with(unusable).await),
+            None,
+            "{unusable:?}"
+        );
+    }
 }

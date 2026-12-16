@@ -232,6 +232,7 @@ pub(crate) fn completed_record(
             .branches
             .iter()
             .map(|branch| BranchRecord {
+                scheduled_retries: Vec::new(),
                 state: CallState::Completed,
                 pending_outcome: None,
                 outcome: Some(outcome.clone()),
@@ -239,6 +240,7 @@ pub(crate) fn completed_record(
                     .attempts
                     .iter()
                     .map(|attempt| AttemptRecord {
+                        redelivered: false,
                         outcome: Some(attempt_ended.clone()),
                         ended_at: Some(ended_at),
                         ..attempt.clone()
@@ -264,11 +266,13 @@ pub(crate) fn stopping_record(
             .branches
             .iter()
             .map(|branch| BranchRecord {
+                scheduled_retries: Vec::new(),
                 pending_outcome: Some(pending.clone()),
                 attempts: branch
                     .attempts
                     .iter()
                     .map(|attempt| AttemptRecord {
+                        redelivered: false,
                         stopping: Some(StoppingMark {
                             reason: reason.to_owned(),
                             since,

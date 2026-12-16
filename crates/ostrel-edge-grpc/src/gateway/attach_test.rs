@@ -896,3 +896,57 @@ async fn an_attach_to_a_call_that_streams_is_answered_with_the_final_of_the_refu
     );
     assert!(attach.ended().await);
 }
+
+#[tokio::test(start_paused = true)]
+async fn what_an_attach_logs_carries_the_trace_and_span_of_the_call_it_waits_on() {
+    let (logs, _logger) = capturing_logs();
+    let call_id = CallId::generate();
+    let node = FakeNode::new();
+    node.will_attach_in(
+        LogTrace {
+            trace_id: ostrel_core::trace_context::TraceId::from_traceparent(
+                "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+            )
+            .expect("a trace id"),
+            call_span: ostrel_core::responders::SpanId::from_nonzero(
+                std::num::NonZeroU64::new(0xa1).expect("a span number"),
+            ),
+        },
+        Ok(Attached::Waiting(Attachment::new(call_id, deadline()))),
+    )
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_poll(Ok(Waiting::Poll {
+        after: Duration::from_secs(1),
+    }))
+    .will_cancel(Err(CallRefused::NotFound { call_id }))
+    .will_poll(Ok(Waiting::Answered(Finished {
+        outcome: ok_outcome(),
+        response: "".into(),
+        branches: Vec::new(),
+    })));
+    let mut attach = attach(&node, header(to_call(call_id))).await;
+    attach.next_frame().await;
+
+    attach
+        .client
+        .send(AttachClientFrame {
+            frame: Some(attach_client_frame::Frame::Cancel(CancelCall {
+                reason: "no longer needed".to_owned(),
+            })),
+        })
+        .await
+        .expect("the conversation reads");
+    attach.next_frame().await;
+
+    let line = logs
+        .line_with("a cancel from a call's own stream failed")
+        .expect("the failed cancel is logged");
+    for field in [
+        "trace_id=0af7651916cd43dd8448eb211c80319c",
+        "span_id=00000000000000a1",
+    ] {
+        assert!(line.contains(field), "{field} is not in {line}");
+    }
+}

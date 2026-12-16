@@ -1,5 +1,6 @@
 //! The sweepers of one node: the deletions that keep a Backend from holding records nothing reads any more.
 
+use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
 
@@ -7,24 +8,28 @@ use ostrel_backend::types::{Capabilities, SweepKind};
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_config::HousekeepingConfig;
 
-use crate::armed_waits::{SWEEPER_LABEL, announced};
+#[cfg(test)]
+use crate::armed_waits::SWEEPER_LABEL;
+use crate::armed_waits::{announced, sweeper_label};
 use crate::jitter::{IntervalJitter, wait_a_jittered};
 
 /// The record families the core loop's calls leave behind: a terminal call and the result it kept once their
 /// retention has passed, the registrations and nodes whose leases ran out, the Dedup Records and the answers to
 /// duplicates whose window or deadline has passed, and the rate keys that can no longer throttle and the
-/// concurrency slots of calls that ended.
+/// concurrency slots of calls that ended, the stream channels of calls that ended, the audit events whose
+/// retention has passed, and the contract revisions beyond the retained count whose bound has passed.
 ///
-/// Stream channels, DEKs and audit events arrive with the milestones that create them. Revisions are not
-/// swept at all: `sweep` is not given the retention they would be measured against, and both Backends refuse
-/// the kind.
-pub const SWEPT: [SweepKind; 6] = [
+/// DEKs arrive with the milestone that creates them.
+pub const SWEPT: [SweepKind; 9] = [
     SweepKind::Calls,
     SweepKind::Results,
     SweepKind::Registrations,
     SweepKind::Nodes,
     SweepKind::Dedup,
     SweepKind::Quotas,
+    SweepKind::Streams,
+    SweepKind::Audit,
+    SweepKind::Revisions,
 ];
 
 /// How much longer a node waits between sweeps on a Backend that expires its own records.
@@ -78,25 +83,48 @@ impl<'a> Sweepers<'a> {
         }
     }
 
-    /// Sweeps every record family of the core loop until `stop` resolves. The first wait comes before the
-    /// first pass, so the nodes of a cluster that started together do not all sweep at once.
-    pub async fn run_until(&self, stop: impl Future<Output = ()>) {
+    /// Sweeps every record family of the core loop, one after another, until `stop` resolves. The first wait
+    /// comes before the first pass, so the nodes of a cluster that started together do not all sweep at once.
+    /// A node runs [`Self::run_kind_until`] for each family instead; this is the loop the sweeper tests drive.
+    #[cfg(test)]
+    pub(crate) async fn run_until(&self, stop: impl Future<Output = ()>) {
+        self.run_families_until(&SWEEPER_LABEL, &SWEPT, stop).await;
+    }
+
+    /// Sweeps one record family, on its own interval and jitter draw, until `stop` resolves. A node runs one of
+    /// these for each family on a task of its own, so a family whose sweep is slow keeps no other from being
+    /// swept.
+    pub async fn run_kind_until(&self, kind: SweepKind, stop: impl Future<Output = ()>) {
+        self.run_families_until(&sweeper_label(kind), &[kind], stop)
+            .await;
+    }
+
+    async fn run_families_until(
+        &self,
+        label: &(dyn Display + Sync),
+        families: &[SweepKind],
+        stop: impl Future<Output = ()>,
+    ) {
         let mut stop = std::pin::pin!(stop);
         loop {
             tokio::select! {
                 () = &mut stop => return,
-                () = announced(&SWEEPER_LABEL, wait_a_jittered(self.clock, self.interval, &self.jitter)) => {}
+                () = announced(label, wait_a_jittered(self.clock, self.interval, &self.jitter)) => {}
             }
-            let pass = self.pass().await;
+            let pass = self.sweep_all(families).await;
             tracing::debug!(?pass, "a sweep deleted what nothing reads any more");
         }
     }
 
     /// Deletes up to a batch of expired records of every family the core loop leaves behind.
     pub async fn pass(&self) -> SweepPass {
+        self.sweep_all(&SWEPT).await
+    }
+
+    async fn sweep_all(&self, families: &[SweepKind]) -> SweepPass {
         let mut deleted = 0_u64;
         let mut failed = Vec::new();
-        for kind in SWEPT {
+        for kind in families.iter().copied() {
             match self.sweep(kind).await {
                 Ok(swept) => deleted = deleted.saturating_add(swept),
                 Err(error) => {

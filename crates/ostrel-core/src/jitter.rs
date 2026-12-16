@@ -11,9 +11,10 @@ use crate::node_clock::wait_on;
 const JITTER_PERCENT: u128 = 20;
 
 /// Which wait of an interval's jitter a housekeeping loop takes: a draw answering a number below the bound it
-/// is given, in microseconds. A number at or above the bound wraps, so no draw leaves the jitter.
+/// is given, in microseconds. A number at or above the bound wraps, so no draw leaves the jitter. The draw is
+/// shared by the tasks of a node's loops, so it is `Sync`.
 pub struct IntervalJitter<'a> {
-    pub below: &'a dyn Fn(NonZeroU64) -> u64,
+    pub below: &'a (dyn Fn(NonZeroU64) -> u64 + Sync),
 }
 
 impl IntervalJitter<'static> {

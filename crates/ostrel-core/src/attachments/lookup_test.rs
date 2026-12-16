@@ -47,6 +47,7 @@ fn record(call_id: CallId, state: CallState) -> CallRecord {
         cancel: None,
         collect: None,
         branches: vec![BranchRecord {
+            scheduled_retries: Vec::new(),
             dispatched: Vec::new(),
             queued_group: None,
             passed_over: Vec::new(),
@@ -108,6 +109,7 @@ fn a_call_in_progress_reports_what_a_status_read_shows() {
         }),
         progress: Some(progress.clone()),
         branches: vec![BranchRecord {
+            scheduled_retries: Vec::new(),
             pending_outcome: Some(pending.clone()),
             ..record(call_id, CallState::Running).branches.remove(0)
         }],
@@ -167,6 +169,8 @@ fn a_call_in_progress_reports_the_attempts_it_has_made_as_the_last_attempt_dispa
         .map(|number| DispatchedAttempt {
             attempt: AttemptNumber::try_from(number).expect("a valid attempt number"),
             span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+            queued_at: Ts::UNIX_EPOCH,
+            unclaimed_end: None,
         })
         .to_vec();
     retried.branches[0].current_attempt = AttemptNumber::try_from(4).expect("valid");
@@ -216,6 +220,7 @@ fn group(name: &str) -> Branch {
 
 fn branch_of(name: &str, state: CallState) -> BranchRecord {
     BranchRecord {
+        scheduled_retries: Vec::new(),
         branch: group(name),
         ..record(CallId::generate(), state).branches.remove(0)
     }
@@ -277,6 +282,8 @@ fn a_broadcast_in_progress_reports_the_attempts_of_all_its_branches() {
             .map(|number| DispatchedAttempt {
                 attempt: AttemptNumber::try_from(*number).expect("a valid attempt number"),
                 span_id: SpanId::from_nonzero(std::num::NonZeroU64::MIN),
+                queued_at: Ts::UNIX_EPOCH,
+                unclaimed_end: None,
             })
             .collect()
     };

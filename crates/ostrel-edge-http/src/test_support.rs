@@ -20,6 +20,7 @@ use ostrel_core::admission::authentication::CallerAuthentication;
 use ostrel_core::admission::caller::{Caller, CallerAuth};
 use ostrel_core::admission::rejection::AdmissionError;
 use ostrel_core::admission::{AdmissionRequest, AdmittedCall, GroupLimits};
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::call_use_cases::Admit;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_proto::identifiers::{CallId, NodeId, Ts};
@@ -161,6 +162,7 @@ pub(crate) fn admitted_call() -> AdmittedCall {
         exchange_pattern: ExchangePattern::RequestResponse,
         up_window: None,
         up_judge: None,
+        log_trace: None,
     }
 }
 
@@ -181,9 +183,15 @@ pub(crate) struct Node {
     asked: Arc<Mutex<Asked>>,
     admits: Arc<Mutex<VecDeque<Admission>>>,
     body_limit: Option<usize>,
+    failures: AuthFailures,
 }
 
 impl Node {
+    /// The credentials this node's edge refused, by surface and reason.
+    pub(crate) fn refused(&self, reason: AuthFailureReason) -> u64 {
+        self.failures.total(AuthSurface::Http, reason)
+    }
+
     /// This node, whose listener takes bodies of up to `bytes` rather than [`MAX_BODY`].
     pub(crate) fn with_body_limit(mut self, bytes: usize) -> Self {
         self.body_limit = Some(bytes);
@@ -229,7 +237,8 @@ impl Node {
             listener(require_client_auth),
             caller_auth().with_user_auth(trusting_the_fixture_issuer()),
             Arc::new(|| at(NOW)),
-        );
+        )
+        .counting(self.failures.clone());
         let cors = cors.then(|| {
             Cors::new(
                 &CorsConfig {

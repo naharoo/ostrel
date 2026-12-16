@@ -1,4 +1,4 @@
-use ostrel_config::ClusterConfig;
+use ostrel_config::{ClientEntry, ClientSecretHash, ClientSecretMethod, ClusterConfig, RedisMode};
 
 use super::*;
 
@@ -185,6 +185,26 @@ fn extra_sections_are_appended_to_the_file() {
 }
 
 #[test]
+fn an_auth_line_stays_under_auth_whatever_defaults_the_options_give() {
+    let extra = Extra {
+        options: ConfigOptions {
+            op_timeout: Some(Duration::from_secs(90)),
+            ..ConfigOptions::default()
+        },
+        auth_lines: vec![
+            "  user:\n    issuers:\n      - name: idp\n        issuer: https://idp.test\n        audiences: [ostrel-api]"
+                .to_owned(),
+        ],
+        ..Extra::default()
+    };
+
+    let rendered = NodeConfig { extra, ..config() }.render();
+
+    let parsed = ClusterConfig::from_yaml(&rendered);
+    assert!(parsed.is_ok(), "{parsed:?}\n{rendered}");
+}
+
+#[test]
 fn the_signing_keys_are_one_active_key() {
     let keys: serde_json::Value =
         serde_json::from_str(&signing_keys()).expect("the signing keys are JSON");
@@ -281,5 +301,96 @@ fn the_rendered_config_carries_the_redis_command_timeout_the_extra_names_and_one
                 .command_timeout
         ),
         Duration::from_secs(600)
+    );
+}
+
+#[test]
+fn the_rendered_config_serialises_and_parses_back_to_the_same_config_but_for_its_inline_hashes() {
+    let loaded = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+
+    let written = serde_json::to_string(&loaded).expect("the config serialises");
+    let mut reread = ClusterConfig::from_yaml(&written).expect("the serialised config parses");
+
+    let shown = clients_of(&mut reread);
+    let given = clients_of_loaded(&loaded);
+    assert_eq!(shown.len(), given.len());
+    for (shown, given) in shown.iter_mut().zip(given) {
+        let Some(ClientSecretMethod {
+            hash: ClientSecretHash::Inline(digest),
+        }) = &shown.methods.client_secret
+        else {
+            panic!("the template's client has an inline hash: {shown:?}");
+        };
+        assert!(digest.starts_with("inline:sha256:"), "{digest}");
+        shown
+            .methods
+            .client_secret
+            .clone_from(&given.methods.client_secret);
+    }
+    assert_eq!(reread, loaded);
+}
+
+fn clients_of(config: &mut ClusterConfig) -> &mut Vec<ClientEntry> {
+    &mut config
+        .auth
+        .client
+        .as_mut()
+        .expect("the template has client auth")
+        .clients
+}
+
+fn clients_of_loaded(config: &ClusterConfig) -> &[ClientEntry] {
+    &config
+        .auth
+        .client
+        .as_ref()
+        .expect("the template has client auth")
+        .clients
+}
+
+#[test]
+fn the_rendered_config_names_the_sentinels_and_the_master_the_extra_names_and_is_standalone_otherwise()
+ {
+    let none = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+    let extra = Extra {
+        redis_sentinels: Some(RedisSentinels {
+            master_name: "ostrel-e2e".to_owned(),
+            nodes: vec!["172.17.0.4:26379".to_owned(), "172.17.0.5:26379".to_owned()],
+        }),
+        ..Extra::default()
+    };
+    let set = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+
+    let none = none.backend.redis.expect("redis is configured");
+    let set = set.backend.redis.expect("redis is configured");
+    assert_eq!((none.mode, none.sentinel), (RedisMode::Standalone, None));
+    assert_eq!(set.mode, RedisMode::Sentinel);
+    let sentinel = set.sentinel.expect("the sentinel section is rendered");
+    assert_eq!(sentinel.master_name, "ostrel-e2e");
+    assert_eq!(
+        sentinel
+            .nodes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["172.17.0.4:26379", "172.17.0.5:26379"]
+    );
+}
+
+#[test]
+fn the_rendered_config_carries_the_redis_pool_size_the_extra_names_and_the_nodes_own_otherwise() {
+    let none = ClusterConfig::from_yaml(&config().render()).expect("the rendered config parses");
+    let extra = Extra {
+        redis_pool_size: Some(1),
+        ..Extra::default()
+    };
+    let set = ClusterConfig::from_yaml(&NodeConfig { extra, ..config() }.render())
+        .expect("the rendered config parses");
+
+    assert_eq!(set.backend.redis.expect("redis is configured").pool_size, 1);
+    assert_eq!(
+        none.backend.redis.expect("redis is configured").pool_size,
+        16
     );
 }

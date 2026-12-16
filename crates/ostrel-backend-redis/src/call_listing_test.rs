@@ -1,3 +1,4 @@
+use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 
 use super::*;
@@ -34,14 +35,13 @@ fn internal(error: &BackendError) -> &RedisBackendError {
 }
 
 /// The arguments of a listing up to `wanted` calls after `after`, from `index`, of every call when `op`, client
-/// and tenant are absent, in any state when `states` is empty.
+/// tenant and `since` are absent, in any state when `states` is empty.
 fn expected_args(
     after: &str,
     wanted: u64,
     index: &str,
     op: &str,
-    client_id: Option<&str>,
-    tenant: Option<&str>,
+    client_tenant_since: [Option<&str>; 3],
     states: &[&str],
 ) -> ScriptArgs {
     let optional = |args: ScriptArgs, value: Option<&str>| match value {
@@ -53,7 +53,8 @@ fn expected_args(
         .text(wanted)
         .text(index)
         .text(op);
-    let args = optional(optional(args, client_id), tenant);
+    let [client_id, tenant, since] = client_tenant_since;
+    let args = optional(optional(optional(args, client_id), tenant), since);
     args.list(states.iter())
 }
 
@@ -61,7 +62,7 @@ fn expected_args(
 fn an_unfiltered_listing_reads_every_call_from_the_first_and_asks_for_one_more_than_its_page() {
     assert_eq!(
         listing(CallFilter::default(), 10).args(),
-        expected_args("", 11, "all", "", None, None, &[])
+        expected_args("", 11, "all", "", [None, None, None], &[])
     );
 }
 
@@ -72,11 +73,19 @@ fn a_listing_filters_by_op_client_and_tenant_an_empty_tenant_included() {
         client_id: Some("client-a".to_owned()),
         tenant: Some(String::new()),
         state: None,
+        since: None,
     };
 
     assert_eq!(
         listing(filter, 1).args(),
-        expected_args("", 2, "all", CREATE, Some("client-a"), Some(""), &[])
+        expected_args(
+            "",
+            2,
+            "all",
+            CREATE,
+            [Some("client-a"), Some(""), None],
+            &[]
+        )
     );
 }
 
@@ -98,7 +107,7 @@ fn a_listing_of_states_no_terminal_one_among_them_reads_only_the_active_calls() 
 
         assert_eq!(
             listing(filter, 1).args(),
-            expected_args("", 2, "active", "", None, None, &names),
+            expected_args("", 2, "active", "", [None, None, None], &names),
             "{state:?}"
         );
     }
@@ -114,7 +123,7 @@ fn a_listing_of_the_waiting_calls_of_an_op_reads_the_waiting_index_of_that_op() 
 
     assert_eq!(
         listing(filter, 100).args(),
-        expected_args("", 101, "waiting", CREATE, None, None, &["WAITING"])
+        expected_args("", 101, "waiting", CREATE, [None, None, None], &["WAITING"])
     );
 }
 
@@ -150,7 +159,7 @@ fn a_listing_of_completed_calls_reads_every_call() {
 
     assert_eq!(
         listing(filter, 1).args(),
-        expected_args("", 2, "all", "", None, None, &["COMPLETED"])
+        expected_args("", 2, "all", "", [None, None, None], &["COMPLETED"])
     );
 }
 
@@ -160,7 +169,7 @@ fn a_listing_resumes_after_the_call_id_its_cursor_names() {
 
     assert_eq!(
         listing.args(),
-        expected_args(FIRST, 4, "all", "", None, None, &[])
+        expected_args(FIRST, 4, "all", "", [None, None, None], &[])
     );
 }
 
@@ -297,4 +306,24 @@ fn a_listing_reply_the_adapter_does_not_know_is_unexpected() {
             }
         );
     }
+}
+
+#[test]
+fn a_listing_since_a_time_passes_it_in_microseconds() {
+    let filter = CallFilter {
+        since: Some(Ts::try_from(1_767_225_600_000_123).unwrap()),
+        ..CallFilter::default()
+    };
+
+    assert_eq!(
+        listing(filter, 1).args(),
+        expected_args(
+            "",
+            2,
+            "all",
+            "",
+            [None, None, Some("1767225600000123")],
+            &[]
+        )
+    );
 }

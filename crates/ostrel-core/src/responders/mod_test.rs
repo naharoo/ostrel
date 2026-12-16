@@ -640,6 +640,48 @@ async fn a_registration_reaches_the_backend_bound_to_the_session_and_its_node() 
 }
 
 #[tokio::test]
+async fn a_registration_reaches_the_backend_with_the_sdk_its_session_declared() {
+    let fixture = fixture().await;
+    let declaring = fixture
+        .instance
+        .clone()
+        .declaring(Some("ostrel-rust/1.4.2".to_owned()));
+    let mut held = SessionRegistrations::default();
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&declaring, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+
+    let (stored, _credits, _expires_at) = fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds the registration");
+    assert_eq!(stored.sdk, Some("ostrel-rust/1.4.2".to_owned()));
+}
+
+#[tokio::test]
+async fn a_registration_of_a_session_that_declared_no_sdk_reaches_the_backend_without_one() {
+    let fixture = fixture().await;
+    let mut held = SessionRegistrations::default();
+
+    let registered = with_sessions!(&fixture, |sessions| {
+        sessions
+            .register(&fixture.instance, &mut held, request(&[CREATE]))
+            .await
+            .expect("the registration is accepted")
+    });
+
+    let (stored, _credits, _expires_at) = fixture
+        .backend
+        .registration(&registered.reg_id)
+        .expect("the Backend holds the registration");
+    assert_eq!(stored.sdk, None);
+}
+
+#[tokio::test]
 async fn a_registration_looks_for_the_calls_waiting_for_each_of_its_ops_once_the_backend_holds_it()
 {
     let fixture = fixture().await;
@@ -2425,6 +2467,38 @@ async fn a_report_whose_progress_call_was_not_executed_is_sent_again_with_its_id
     assert!(
         progress_stamp(&running).await.is_some(),
         "the second pass recorded it"
+    );
+}
+
+#[tokio::test]
+async fn a_heartbeat_given_up_keeps_its_reports_to_go_again_and_tells_no_lease_gone() {
+    let mut running = running().await;
+    running.fixture.backend.take_calls();
+    let report = reporting(&running, Some(report_of(40, "four tenths", 501)));
+    let silent = reporting(&running, None);
+    let begun = ResponderSessions::begin_heartbeat(
+        &running.fixture.instance,
+        &mut running.held,
+        std::slice::from_ref(&report),
+    );
+
+    let booked = ResponderSessions::finish_heartbeat(
+        &mut running.held,
+        &begun,
+        AskedHeartbeat::unanswered(),
+    );
+
+    assert!(
+        matches!(booked, Err(BackendError::Ambiguous { .. })),
+        "{booked:?}"
+    );
+    beat(&mut running, &[silent])
+        .await
+        .expect("the next pass is answered");
+    assert_eq!(
+        sent_ids(&running),
+        vec![Some(report_id(501))],
+        "the report of the given-up pass goes again with its id"
     );
 }
 
@@ -4607,13 +4681,23 @@ mod queue_wakes {
     #[tokio::test(start_paused = true)]
     async fn a_registration_is_accepted_while_the_backend_holds_its_subscription_and_waits_for_its_poll()
      {
-        let fixture = notifying_fixture().await;
+        let local = local_clock();
+        let fixture = fixture_reading(backend_clock(), Arc::<ManualClock>::clone(&local)).await;
+        fixture.backend.notifying();
         let _bounded = Watchdog::watch("a registration that waits for its subscription");
         let gate = fixture.backend.hold_next_subscribe();
         let mut held = SessionRegistrations::default();
 
-        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
-        let entered = tokio::time::timeout(REGISTER_BOUND, gate.entered()).await;
+        let ((), entered) = tokio::join!(
+            register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]),
+            async {
+                let entered = tokio::time::timeout(REGISTER_BOUND, gate.entered()).await;
+                local
+                    .advance(QueueWatch::OPEN_BOUND)
+                    .expect("test time stays in range");
+                entered
+            }
+        );
 
         assert!(entered.is_ok(), "the registration tried to subscribe");
         assert!(held.holds(&reg(FIRST)));
@@ -4726,10 +4810,22 @@ mod queue_wakes {
 
     #[tokio::test(start_paused = true)]
     async fn a_registration_whose_subscription_timed_out_is_subscribed_again_by_the_next_reopen() {
-        let fixture = notifying_fixture().await;
+        let local = local_clock();
+        let fixture = fixture_reading(backend_clock(), Arc::<ManualClock>::clone(&local)).await;
+        fixture.backend.notifying();
         let gate = fixture.backend.hold_next_subscribe();
         let mut held = SessionRegistrations::default();
-        register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]).await;
+        tokio::join!(
+            register_all(&fixture, &mut held, &[(FIRST, "eu", &[CREATE])]),
+            async {
+                tokio::time::timeout(REGISTER_BOUND, gate.entered())
+                    .await
+                    .expect("the registration tried to subscribe");
+                local
+                    .advance(QueueWatch::OPEN_BOUND)
+                    .expect("test time stays in range");
+            }
+        );
         held.grant_more(&reg(FIRST), 1)
             .expect("the Session holds it");
         drop(gate);
@@ -6236,6 +6332,59 @@ async fn a_claim_for_a_registration_the_session_does_not_hold_is_refused_as_unkn
             Err(RegistrationError::UnknownRegistration(UnknownRegistration { reg_id })) if reg_id == unknown
         ),
         "{begun:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_result_refused_as_final_frees_its_attempt_in_the_session_as_the_responder_forgets_it() {
+    let call_id = CallId::generate();
+    let refusals = [
+        (
+            "a Backend refusal that repeating cannot change",
+            ResultRefused::Backend(BackendError::Invalid {
+                detail: "the result is malformed".to_owned(),
+            }),
+        ),
+        (
+            "a Backend failure that is no one's to repeat",
+            ResultRefused::Backend(BackendError::Internal {
+                source: "a script failed".into(),
+            }),
+        ),
+        (
+            "a record no node can complete",
+            ResultRefused::Unreadable(UnreadableRecord::NoPolicySnapshot { call_id }),
+        ),
+    ];
+    for (case, refusal) in refusals {
+        let mut running = running().await;
+        assert_eq!(
+            refusal.ack(),
+            ResultAck::FINAL,
+            "{case}: the responder forgets the attempt"
+        );
+
+        ResponderSessions::book_result(&mut running.held, &running.attempt, &Err(refusal));
+
+        assert!(
+            !running.held.holds_attempt(&running.attempt),
+            "{case}: the attempt is not the Session's any more"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_result_the_node_could_not_check_leaves_its_attempt_running_in_the_session() {
+    let mut running = running().await;
+    let recorded = Err(ResultRefused::SchemaUnavailable {
+        call_id: running.call_id,
+    });
+
+    ResponderSessions::book_result(&mut running.held, &running.attempt, &recorded);
+
+    assert!(
+        running.held.holds_attempt(&running.attempt),
+        "a result to be delivered again is still the Session's attempt"
     );
 }
 

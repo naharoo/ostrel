@@ -1,0 +1,68 @@
+cluster:
+  name: test
+backend:
+  kind: redis
+  redis:
+    url_file: /etc/ostrel/redis-url
+    mode: sentinel
+    sentinel:
+      master_name: primary
+      nodes: ["sentinel-0:26379"]
+      password_file: /etc/ostrel/sentinel-password
+    tls:
+      enabled: true
+      client_cert:
+        cert_file: /etc/ostrel/redis-client.pem
+        key_file: /etc/ostrel/redis-client-key.pem
+listeners:
+  - name: internal
+    kind: grpc
+    bind: 0.0.0.0:7700
+control:
+  public_url: https://ostrel.example.com
+  session:
+    cookie_key_file: /etc/ostrel/cookie-key
+auth:
+  client:
+    issuer: https://ostrel.example.com
+    token_endpoint: https://ostrel.example.com/token
+    signing_keys_file: /etc/ostrel/signing-keys
+    federation:
+      - { name: k8s, issuer: https://k8s.example.com, jwks_uri: https://k8s.example.com/jwks, audience: ostrel, client_id: claims.sub }
+    clients:
+      - id: with-secret
+        labels: { team: payments }
+        methods:
+          client_secret:
+            hash: '$argon2id$v=19$m=65536,t=2,p=1$gZiV/M1gPc22ElAH/Jh1Hw$CWOrkoo7oJBQ/iyh7uJ0LO2aLEfrHwTWllSAxT0zRno'
+      - id: with-referenced-secret
+        enabled: false
+        methods:
+          client_secret:
+            hash_file: /etc/ostrel/client-hash
+      - id: with-key
+        methods:
+          private_key_jwt:
+            jwks_uri: https://signer.example.com/jwks
+      - id: federated
+        methods:
+          federation: [k8s]
+    clients_files: ["/etc/ostrel/clients/*.yaml"]
+  control:
+    issuers:
+      - name: corp
+        issuer: https://idp.example.com
+        audiences: [ostrel]
+    ui:
+      issuer: corp
+      client_id: ostrel-ui
+      client_secret_file: /etc/ostrel/ui-secret
+crypto:
+  payload_encryption:
+    provider: static
+    static:
+      keys_file: /etc/ostrel/static-keys
+observability:
+  otlp:
+    endpoint: https://otel.example.com
+    headers_file: /etc/ostrel/otlp-headers

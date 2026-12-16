@@ -8,11 +8,12 @@ use ostrel_backend::Clock;
 use ostrel_backend::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
-    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
+    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, Retention, Revision, RevisionMeta, RevisionNumber,
+    RevisionWrite, SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState,
+    SweepKind, Transition, WrappedDek,
 };
 use ostrel_backend::{Backend, Result};
 use ostrel_proto::identifiers::{
@@ -24,6 +25,7 @@ use redis::Value;
 
 use crate::admission::Admitting;
 use crate::attempt_progress::Renewing;
+use crate::audit::{AuditAppending, AuditListing};
 use crate::call_listing::CallListing;
 use crate::call_record::stored_call;
 use crate::cancellation::Cancelling;
@@ -34,6 +36,7 @@ use crate::contracts::{
     contract_changes, delete_contract_args, put_outcome, put_revision_args, revision_history,
     stored_revision,
 };
+use crate::counts::cluster_counts;
 use crate::dedup::DedupLookup;
 use crate::dispatch::Dispatching;
 use crate::error::{ConnectError, RedisBackendError, command_failed};
@@ -45,6 +48,7 @@ use crate::membership::{Listing, Registering, deregister_args, group_members, le
 use crate::nodes::{Heartbeat, live_nodes, node_leave_args};
 use crate::notifications::{Notifications, published};
 use crate::resolution::Resolving;
+use crate::sampler::{Acquiring, release_args};
 use crate::scripts::{ScriptArgs, ScriptName, Scripts};
 use crate::settings::RedisSettings;
 use crate::stored_result::{stored_branch_results, stored_result};
@@ -70,6 +74,7 @@ pub struct RedisBackend {
     notifications: Notifications,
     keys: Keys,
     time: NonDecreasing,
+    retention: Retention,
 }
 
 impl RedisBackend {
@@ -116,6 +121,7 @@ impl RedisBackend {
             notifications,
             keys,
             time: NonDecreasing::default(),
+            retention: settings.retention,
         })
     }
 
@@ -257,6 +263,27 @@ impl Backend for RedisBackend {
 
     async fn nodes(&self) -> Result<Vec<NodeInfo>> {
         live_nodes(self.run(ScriptName::Nodes, &ScriptArgs::new()).await?)
+    }
+
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease> {
+        let acquiring = Acquiring::new(*node, ttl)?;
+        let reply = self
+            .run(ScriptName::AcquireSampler, &acquiring.args())
+            .await?;
+        acquiring.outcome(reply)
+    }
+
+    async fn release_sampler(&self, node: &NodeId) -> Result<()> {
+        self.run(ScriptName::ReleaseSampler, &release_args(*node))
+            .await?;
+        Ok(())
+    }
+
+    async fn cluster_counts(&self) -> Result<ClusterCounts> {
+        let reply = self
+            .run(ScriptName::ClusterCounts, &ScriptArgs::new())
+            .await?;
+        cluster_counts(reply)
     }
 
     async fn register(&self, r: Registration) -> Result<RegId> {
@@ -436,7 +463,7 @@ impl Backend for RedisBackend {
     }
 
     async fn sweep(&self, kind: SweepKind, batch: u32) -> Result<u64> {
-        let Some(sweeping) = Sweeping::new(kind, batch, &self.keys)? else {
+        let Some(sweeping) = Sweeping::new(kind, batch, &self.keys, &self.retention)? else {
             return Ok(0);
         };
         sweeping.swept(self.run(sweeping.script(), sweeping.args()).await?)
@@ -471,12 +498,14 @@ impl Backend for RedisBackend {
         not_implemented("dek")
     }
 
-    async fn append_audit(&self, _e: AuditEvent) -> Result<()> {
-        not_implemented("append_audit")
+    async fn append_audit(&self, e: AuditEvent) -> Result<()> {
+        let appending = AuditAppending::new(&e, self.retention.audit)?;
+        appending.outcome(self.run(ScriptName::AppendAudit, appending.args()).await?)
     }
 
-    async fn audit(&self, _f: AuditFilter, _page: Page) -> Result<Paged<AuditEvent>> {
-        not_implemented("audit")
+    async fn audit(&self, f: AuditFilter, page: Page) -> Result<Paged<AuditEvent>> {
+        let listing = AuditListing::new(&f, &page, self.retention.audit)?;
+        listing.page(self.run(ScriptName::Audit, listing.args()).await?)
     }
 }
 

@@ -294,3 +294,37 @@ fn an_rpc_of_a_pattern_in_a_service_the_contract_lacks_is_refused() {
 
     assert!(matches!(refused, ContractError::NoService(service) if service == "Missing"));
 }
+
+#[test]
+fn a_contract_whose_service_declares_default_options_reads_them_back_and_changes_its_hash() {
+    let original = orders();
+    assert_eq!(
+        original.service_defaults("Orders").expect("Orders exists"),
+        OpOptions::default()
+    );
+
+    let changed = original
+        .clone()
+        .with_service_defaults("Orders", |options| {
+            options.progress_interval = Some("7s".to_owned());
+        })
+        .expect("Orders exists");
+
+    assert_eq!(
+        changed
+            .service_defaults("Orders")
+            .expect("read back")
+            .progress_interval,
+        Some("7s".to_owned())
+    );
+    assert_ne!(changed.content_hash, original.content_hash);
+    assert_eq!(
+        changed.op_options("Orders", "Create").expect("read back"),
+        original.op_options("Orders", "Create").expect("read back"),
+        "an rpc keeps its own options"
+    );
+    assert!(matches!(
+        original.with_service_defaults("Nobody", |_| ()),
+        Err(ContractError::NoService(name)) if name == "Nobody"
+    ));
+}

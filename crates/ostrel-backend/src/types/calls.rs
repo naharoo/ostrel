@@ -674,6 +674,17 @@ pub struct BranchRecord {
     /// The id of the span of every attempt a dispatch or a redelivery created for the branch, claimed or not, in
     /// the order of the attempts.
     pub dispatched: Vec<DispatchedAttempt>,
+    /// Every retry the branch scheduled, in the order they were scheduled.
+    pub scheduled_retries: Vec<ScheduledRetry>,
+}
+
+/// A retry a transition scheduled: the attempt it will make, the Backend time of the transition that scheduled it
+/// and the time it is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScheduledRetry {
+    pub attempt: AttemptNumber,
+    pub scheduled_at: Ts,
+    pub due_at: Ts,
 }
 
 impl BranchRecord {
@@ -687,11 +698,29 @@ impl BranchRecord {
     }
 }
 
-/// An attempt a dispatch or a redelivery created, with the id of its span.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An attempt a dispatch or a redelivery created, with the id of its span, when its invocation was queued and,
+/// for an attempt that left the queue unclaimed, how it ended.
+#[derive(Debug, Clone, PartialEq)]
 pub struct DispatchedAttempt {
     pub attempt: AttemptNumber,
     pub span_id: SpanId,
+    /// The Backend time of the dispatch or redelivery that queued the invocation. A move to another group's
+    /// queue keeps it.
+    pub queued_at: Ts,
+    /// How the attempt ended when its invocation left the queue with nobody having claimed it: a queue expiry
+    /// that retried or ended the call, or the end of the call itself. `None` while it is queued and for an attempt
+    /// that was claimed, which its [`AttemptRecord`] dates.
+    pub unclaimed_end: Option<UnclaimedEnd>,
+}
+
+/// When an attempt that was never claimed ended, and with what outcome.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnclaimedEnd {
+    pub at: Ts,
+    pub outcome: Outcome,
+    /// The group whose queue held the invocation, which is the group the attempt was for; `None` for an
+    /// invocation in the op's unassigned queue, which is for no group.
+    pub group: Option<GroupName>,
 }
 
 /// A claimed attempt.
@@ -715,6 +744,9 @@ pub struct AttemptRecord {
     pub ended_at: Option<Ts>,
     /// The id of the attempt's span, the one its dispatch carried.
     pub span_id: SpanId,
+    /// Whether the end of the attempt led to the redelivery of its invocation, which the call span of the attempt's
+    /// end dates by `ended_at`.
+    pub redelivered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -750,6 +782,8 @@ pub struct CallFilter {
     pub client_id: Option<String>,
     pub tenant: Option<String>,
     pub state: Option<StateFilter>,
+    /// Matches the calls admitted at or after this time.
+    pub since: Option<Ts>,
 }
 
 /// Which call states a calls listing matches.

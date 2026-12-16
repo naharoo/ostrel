@@ -6,3 +6,5 @@ lcov.info
 .vscode/
 *.swp
 *~
+/dist
+/.brief

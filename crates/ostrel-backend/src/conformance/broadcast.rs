@@ -75,7 +75,7 @@ use crate::{Backend, BackendError};
 const SECOND: Duration = Duration::from_secs(1);
 const COLLECT_SATISFIED: &str = "COLLECT_SATISFIED";
 
-fn alerts() -> OpId {
+pub(super) fn alerts() -> OpId {
     op("acme.alerts.v1.Alerts/Raise")
 }
 
@@ -147,7 +147,7 @@ pub(super) fn broadcast_to(
 }
 
 /// A branch retried in its own group.
-fn retry_branch(name: &str, attempt: u32, queue_expires_at: Ts) -> DispatchSpec {
+pub(super) fn retry_branch(name: &str, attempt: u32, queue_expires_at: Ts) -> DispatchSpec {
     DispatchSpec {
         target: Target::Group {
             span_id: attempt_span_id(),
@@ -734,6 +734,7 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         call: call.clone(),
         responders,
     };
+    let dispatched_at = backend.now().await?;
     let dispatched = backend
         .dispatch(
             &call.call_id,
@@ -751,9 +752,12 @@ pub async fn f172_a_broadcast_dispatch_makes_one_branch_per_group_each_claimed_i
         call_moved(CallState::Admitted, CallState::Queued, None)
     );
     let queued = |name: &str| BranchRecord {
+        scheduled_retries: Vec::new(),
         dispatched: vec![crate::types::DispatchedAttempt {
             attempt: number(1),
             span_id: first_branch_span_id(&group(name)),
+            queued_at: dispatched_at,
+            unclaimed_end: None,
         }],
         branch: branch_of_group(name),
         state: CallState::Queued,

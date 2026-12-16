@@ -91,6 +91,10 @@ struct Parts {
     endpoint: tonic::transport::Endpoint,
 }
 
+/// How long one attempt to connect to a node may take before it fails, so that a node that never answers the
+/// connection's first packet cannot hold every rpc of a client for as long as the system's own timeout.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How often a client that verifies its gateway against a named authority reads the file of that authority
 /// again.
 pub(crate) const AUTHORITY_RELOAD_INTERVAL: Duration = Duration::from_secs(30);
@@ -101,6 +105,18 @@ impl Current {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    #[cfg(test)]
+    fn endpoint(&self) -> tonic::transport::Endpoint {
+        self.parts().endpoint
+    }
+
+    /// Replaces the channel the rpcs that start from now on use with a new one, which connects to whatever node
+    /// the endpoint resolves to then.
+    fn replace_channel(&self) {
+        let mut parts = self.parts.write().unwrap_or_else(PoisonError::into_inner);
+        parts.shared = parts.endpoint.connect_lazy();
     }
 
     fn channel(&self) -> Channel {
@@ -151,7 +167,8 @@ impl Connection {
             endpoint: endpoint.clone(),
         };
         let mut channel = tonic::transport::Endpoint::from_shared(endpoint.as_str().to_owned())
-            .map_err(|_no_endpoint| unusable())?;
+            .map_err(|_no_endpoint| unusable())?
+            .connect_timeout(CONNECT_TIMEOUT);
         let mut loaded = Vec::new();
         let mut named = None;
         if endpoint.is_tls() {
@@ -174,6 +191,11 @@ impl Connection {
             }),
             authority: named,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn endpoint(&self) -> tonic::transport::Endpoint {
+        self.current.endpoint()
     }
 
     /// Reads the authority again every [`AUTHORITY_RELOAD_INTERVAL`] for as long as the rpcs live.
@@ -214,7 +236,8 @@ impl Connection {
         let streaming = Arc::clone(&self.current);
         let cancelling = Arc::clone(&self.current);
         let sessioning = Arc::clone(&self.current);
-        let reading = self.current;
+        let reading = Arc::clone(&self.current);
+        let abandoning = self.current;
         GatewayRpcs {
             invoke: Arc::new(move |header, token, following, link| {
                 let time = invoke_time.clone();
@@ -283,6 +306,7 @@ impl Connection {
                     Ok(answer.into_inner())
                 })
             }),
+            abandon: Arc::new(move || abandoning.replace_channel()),
             session: Arc::new(move |hello, token| {
                 let mut client = GatewayClient::new(sessioning.channel());
                 Box::pin(async move {

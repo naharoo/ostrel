@@ -29,6 +29,7 @@ use self::forwarded_for::forwarded_for;
 use self::response::{OAuthErrorResponse, token_response};
 use self::token_form::{TOKEN_REQUEST_BODY_LIMIT, TokenFormError, parse_token_request};
 
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::wall_clock::WallClock;
 
 /// The OAuth routes of one listener: the node's client auth, its token endpoint limits (one set for every listener
@@ -41,6 +42,7 @@ pub struct OAuthRoutes {
     trusted_proxies: Arc<TrustedProxies>,
     now: WallClock,
     limited_at: WallClock,
+    failures: AuthFailures,
 }
 
 impl OAuthRoutes {
@@ -58,7 +60,14 @@ impl OAuthRoutes {
             trusted_proxies: Arc::new(trusted_proxies),
             limited_at: Arc::clone(&now),
             now,
+            failures: AuthFailures::default(),
         }
+    }
+
+    /// These routes, counting each credential the token endpoint refuses into `failures`.
+    #[must_use]
+    pub fn counting(self, failures: AuthFailures) -> Self {
+        Self { failures, ..self }
     }
 
     /// These routes, whose limits are decided at the reading of `limited_at`, a clock that never steps back, instead
@@ -109,7 +118,12 @@ async fn token(
         .await
     {
         Ok(issued) => token_response(&issued),
-        Err(refusal) => OAuthErrorResponse::from(&refusal).into_response(),
+        Err(refusal) => {
+            if let Some(reason) = AuthFailureReason::of_token_endpoint(&refusal) {
+                routes.failures.refused(AuthSurface::Token, reason);
+            }
+            OAuthErrorResponse::from(&refusal).into_response()
+        }
     }
 }
 

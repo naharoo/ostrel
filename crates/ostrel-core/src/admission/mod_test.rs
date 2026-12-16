@@ -20,6 +20,7 @@ use prost_reflect::{DynamicMessage, Value};
 
 use super::*;
 use crate::admission::request_hash::request_hash;
+use crate::auth_failures::{AuthFailureReason, AuthSurface};
 use crate::capabilities::StreamsCapability;
 use crate::dispatch::{DispatchableCall, Dispatched, Dispatcher, GroupDraw};
 use crate::metrics::{BuildInfo, Metrics};
@@ -47,17 +48,17 @@ fn spent_since(fixture: &Fixture, started: Ts) -> Duration {
     Duration::from_micros(u64::try_from(spent).unwrap())
 }
 
-struct Fixture {
-    backend: FakeBackend,
+pub(super) struct Fixture {
+    pub(super) backend: FakeBackend,
     local: Arc<crate::test_support::AutoClock>,
     latest: Arc<LatestRevisions>,
     clock: NodeClock,
     cel: CelCompiler,
-    request: AdmissionRequest,
+    pub(super) request: AdmissionRequest,
     user_auth: Arc<ostrel_auth::user_auth::UserAuth>,
 }
 
-async fn fixture() -> Fixture {
+pub(super) async fn fixture() -> Fixture {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(ORDERS_CONTRACT, 1));
     let latest = synced_revisions(&backend).await;
@@ -90,7 +91,7 @@ async fn fixture() -> Fixture {
     }
 }
 
-fn start() -> Ts {
+pub(super) fn start() -> Ts {
     Ts::try_from(LOCAL_START_MICROS).unwrap()
 }
 
@@ -98,13 +99,23 @@ fn valid_payload() -> Vec<u8> {
     create_order_payload(2)
 }
 
-fn pipeline(fixture: &Fixture) -> AdmissionPipeline<'_> {
+pub(super) fn pipeline(fixture: &Fixture) -> AdmissionPipeline<'_> {
+    pipeline_authenticating_by(
+        fixture,
+        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
+            .with_user_auth(Arc::clone(&fixture.user_auth)),
+    )
+}
+
+pub(super) fn pipeline_authenticating_by<'a>(
+    fixture: &'a Fixture,
+    auth: &CallerAuth,
+) -> AdmissionPipeline<'a> {
     AdmissionPipeline::new(
         &fixture.backend,
         &fixture.latest,
         &fixture.clock,
-        &CallerAuth::new(client_auth(), tenant_expression(), authz_defaults())
-            .with_user_auth(Arc::clone(&fixture.user_auth)),
+        auth,
         &fixture.cel,
         &config().metadata,
         &housekeeping(),
@@ -536,6 +547,9 @@ async fn the_call_id_is_generated_before_the_call_is_admitted_and_kept_across_re
             | FakeCall::Append { .. }
             | FakeCall::Read { .. }
             | FakeCall::StreamingCallsOf { .. }
+            | FakeCall::AcquireSampler { .. }
+            | FakeCall::ReleaseSampler { .. }
+            | FakeCall::ClusterCounts
             | FakeCall::Refused(_) => None,
         })
         .collect::<Vec<_>>();
@@ -1486,9 +1500,7 @@ async fn an_admitted_call_is_dispatched_at_once_to_the_group_that_has_responders
                     call_id: admitted.call_id,
                     spec: DispatchSpec {
                         target: Target::Group {
-                            span_id: ostrel_backend::types::SpanId::from_nonzero(
-                                std::num::NonZeroU64::new(42).unwrap()
-                            ),
+                            span_id: SpanId::from_nonzero(std::num::NonZeroU64::new(42).unwrap()),
                             branch: Branch::Unicast,
                             group: "eu".parse().unwrap(),
                         },
@@ -1748,7 +1760,7 @@ async fn keyed_fixture(name: &str, payload: Vec<u8>) -> Fixture {
     keyed_fixture_of(KEYED_CONTRACT, name, payload).await
 }
 
-async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixture {
+pub(super) async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixture {
     let backend = FakeBackend::new(backend_clock());
     backend.store_revision(orders_revision(contract, 1));
     let latest = synced_revisions(&backend).await;
@@ -1781,7 +1793,7 @@ async fn keyed_fixture_of(contract: &str, name: &str, payload: Vec<u8>) -> Fixtu
     }
 }
 
-fn reservation_message(id: &str) -> DynamicMessage {
+pub(super) fn reservation_message(id: &str) -> DynamicMessage {
     let mut request = keyed_message("Reservation");
     request.set_field_by_name("reservation_id", Value::String(id.to_owned()));
     request.set_field_by_name("sku", Value::String("A-1".to_owned()));
@@ -1798,7 +1810,7 @@ fn stamped() -> Vec<u8> {
     prost::Message::encode_to_vec(&request)
 }
 
-fn header_key(fixture: &mut Fixture, key: &str) {
+pub(super) fn header_key(fixture: &mut Fixture, key: &str) {
     fixture.request.options.idempotency_key = Some(key.to_owned());
 }
 
@@ -2087,7 +2099,7 @@ async fn original_call(fixture: &Fixture) -> CallId {
     first.call_id
 }
 
-fn script_admission(fixture: &Fixture, admission: Admission) {
+pub(super) fn script_admission(fixture: &Fixture, admission: Admission) {
     fixture
         .backend
         .script_admits([crate::test_backend::AdmitReply::Answer(admission)]);
@@ -2254,7 +2266,7 @@ async fn call_and_a_push(
 }
 
 /// The Backend answers the next admission by attaching it to the call `original` while it runs.
-fn script_attach_to_running(fixture: &Fixture, original: CallId) {
+pub(super) fn script_attach_to_running(fixture: &Fixture, original: CallId) {
     script_admission(
         fixture,
         Admission::Attached {
@@ -2745,7 +2757,7 @@ async fn another_request_under_the_same_key_is_an_idempotency_conflict_naming_th
 }
 
 /// A request for the op `SharedOpen`, whose keys are the cluster's, from `client_id` with the key `stamp-1`.
-async fn shared_request(client_id: &str) -> (Fixture, AdmissionRequest) {
+pub(super) async fn shared_request(client_id: &str) -> (Fixture, AdmissionRequest) {
     let mut fixture = keyed_fixture("SharedOpen", stamped()).await;
     header_key(&mut fixture, "stamp-1");
     let request = AdmissionRequest {
@@ -3382,6 +3394,8 @@ async fn a_local_share_the_node_cannot_enforce_ends_the_call_policy_invalid_and_
                     node_id: ostrel_proto::identifiers::NodeId::generate(),
                     version: "test".to_owned(),
                     started_at: fixture.clock.backend_now().unwrap(),
+                    counts: None,
+                    lease_ends_at: None,
                 },
                 Duration::from_hours(1),
             )
@@ -4188,11 +4202,11 @@ async fn each_admission_gives_its_call_the_next_span_id_the_nodes_draw_answers()
     };
     assert_eq!(
         span_of(first.call_id),
-        Some(ostrel_backend::types::SpanId::try_from(41_u64.to_be_bytes()).unwrap())
+        Some(SpanId::try_from(41_u64.to_be_bytes()).unwrap())
     );
     assert_eq!(
         span_of(second.call_id),
-        Some(ostrel_backend::types::SpanId::try_from(42_u64.to_be_bytes()).unwrap())
+        Some(SpanId::try_from(42_u64.to_be_bytes()).unwrap())
     );
 }
 
@@ -5077,7 +5091,7 @@ fn judge_schema(
 
 // User tokens at admission.
 
-async fn user_fixture(user_token: &str) -> Fixture {
+pub(super) async fn user_fixture(user_token: &str) -> Fixture {
     let mut fixture = fixture().await;
     fixture.user_auth = crate::test_support::user_auth();
     fixture.request.user_token = Some(user_token.to_owned());
@@ -5205,6 +5219,110 @@ async fn every_refusal_of_a_user_token_is_unauthenticated_and_writes_nothing() {
             "{what} creates no call record"
         );
     }
+}
+
+/// One refusal of a user token: what the token is, what changes the node, and the reason it is counted under.
+type CountedUserTokenCase = (
+    &'static str,
+    String,
+    Box<dyn Fn(&mut Fixture)>,
+    AuthFailureReason,
+);
+
+fn auth_failures_counted(metrics: &Metrics) -> Vec<(AuthSurface, AuthFailureReason, u64)> {
+    let failures = metrics.auth_failures();
+    let mut counted = Vec::new();
+    for surface in AuthSurface::ALL {
+        for reason in AuthFailureReason::ALL {
+            let total = failures.total(surface, reason);
+            if total > 0 {
+                counted.push((surface, reason, total));
+            }
+        }
+    }
+    counted
+}
+
+#[tokio::test]
+async fn a_user_token_the_admission_refuses_is_counted_once_under_the_surface_of_its_listener() {
+    use ostrel_config::ListenerKind;
+    let an_hour_ago = Ts::try_from(LOCAL_START_MICROS - 3_600_000_000).unwrap();
+    let genuine = access_token("billing-app", system_time(start()));
+    let forged = format!("{}.{}", genuine.rsplit_once('.').unwrap().0, "A".repeat(86));
+    let cases: Vec<CountedUserTokenCase> = vec![
+        (
+            "an expired token",
+            access_token("billing-app", system_time(an_hour_ago)),
+            Box::new(|_| {}),
+            AuthFailureReason::Expired,
+        ),
+        (
+            "a token of an issuer nobody trusts",
+            genuine.clone(),
+            Box::new(|fixture: &mut Fixture| {
+                fixture.user_auth = crate::test_support::no_user_auth();
+            }),
+            AuthFailureReason::UnknownIssuer,
+        ),
+        (
+            "a token that is not a jwt",
+            "not-a-jwt".to_owned(),
+            Box::new(|_| {}),
+            AuthFailureReason::Malformed,
+        ),
+        (
+            "a token whose signature does not verify",
+            forged,
+            Box::new(|_| {}),
+            AuthFailureReason::Invalid,
+        ),
+        (
+            "a token on a listener that accepts no user auth",
+            genuine,
+            Box::new(|fixture: &mut Fixture| {
+                fixture.request.listener.accept_user_auth = false;
+            }),
+            AuthFailureReason::NotAccepted,
+        ),
+    ];
+
+    for (kind, surface) in [
+        (ListenerKind::Grpc, AuthSurface::Grpc),
+        (ListenerKind::Http, AuthSurface::Http),
+    ] {
+        for (what, user_token, change, reason) in &cases {
+            let mut fixture = user_fixture(user_token).await;
+            change(&mut fixture);
+            fixture.request.listener.kind = kind;
+            let metrics = metrics_of(&fixture);
+
+            pipeline(&fixture)
+                .measured_by(Arc::clone(&metrics))
+                .admit(fixture.request.clone())
+                .await
+                .expect_err("the call is refused");
+
+            assert_eq!(
+                auth_failures_counted(&metrics),
+                vec![(surface, *reason, 1)],
+                "{what} on {kind:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_call_whose_user_token_is_verified_counts_no_refusal() {
+    let fixture = user_fixture(&access_token("billing-app", system_time(start()))).await;
+    let metrics = metrics_of(&fixture);
+
+    pipeline(&fixture)
+        .measured_by(Arc::clone(&metrics))
+        .admit(fixture.request.clone())
+        .await
+        .expect("the call is admitted");
+
+    assert_eq!(auth_failures_counted(&metrics), Vec::new());
 }
 
 #[tokio::test]

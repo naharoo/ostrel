@@ -20,6 +20,8 @@ pub struct Registration {
     /// Instance labels.
     pub labels: BTreeMap<String, String>,
     pub lease_ttl: Duration,
+    /// The SDK the responder's Session declared, as `<name>/<version>`; none when the Session named none.
+    pub sdk: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +56,7 @@ pub struct GroupInfo {
 pub struct RegFilter {
     pub op: Option<OpId>,
     pub group: Option<GroupName>,
+    pub node: Option<NodeId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

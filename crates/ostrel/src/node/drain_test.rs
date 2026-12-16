@@ -1,10 +1,14 @@
 use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ostrel_backend::conformance::FaultyBackend;
-use ostrel_backend::types::NodeInfo;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::trace::{SpanData, SpanExporter};
+use ostrel_backend::conformance::{FaultyBackend, PassOf};
+use ostrel_backend::types::{ExpiryKind, NodeInfo};
 use ostrel_backend::{Backend, Clock, ManualClock};
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::{BackendKind, ClusterConfig, SecretSource};
@@ -12,6 +16,8 @@ use ostrel_core::drain::Drain;
 use ostrel_core::metrics::{BuildInfo, Metrics};
 use ostrel_core::node_clock::NodeClock;
 use ostrel_core::node_lease::{LEASE_TTL, NodeLease};
+use ostrel_core::spans::{FinishedSpan, SampleRatio, SpanKind, SpanStatus};
+use ostrel_core::trace_context::TraceId;
 use ostrel_proto::identifiers::{NodeId, Ts};
 use ostrel_registry::ContractRules;
 use ostrel_registry::latest_revisions::LatestRevisions;
@@ -22,6 +28,7 @@ use crate::dev::settings::DevSettings;
 use crate::node::readiness::{Readiness, ReadinessCheck};
 use crate::node::serving::Connections;
 use crate::node::{Loops, housekeeping_loops};
+use crate::telemetry::node_spans::{DRAIN_FLUSH_SLICE, NodeSpans};
 
 const SECOND: Duration = Duration::from_secs(1);
 const GRACE: Duration = Duration::from_secs(5);
@@ -75,6 +82,12 @@ struct Node {
     lease: &'static NodeLease<'static>,
     synced: &'static NodeClock,
     latest: &'static LatestRevisions,
+    spans: NodeSpans,
+    /// Completes when the writes of the control port the drain waits for have ended.
+    writes_idle: Pin<Box<dyn Future<Output = ()>>>,
+    /// Runs once the drain has answered and its housekeeping loops are still held, which is where a loop the
+    /// drain gave up on would show that it goes on.
+    after_the_drain: Option<Pin<Box<dyn Future<Output = ()>>>>,
 }
 
 impl Node {
@@ -96,6 +109,8 @@ impl Node {
                 node_id,
                 version: "0.1.0".to_owned(),
                 started_at: start(),
+                counts: None,
+                lease_ends_at: None,
             },
         )));
         lease.renew().await.expect("the lease is taken");
@@ -126,12 +141,41 @@ impl Node {
             lease,
             synced: node_clock,
             latest,
+            spans: no_spans(),
+            writes_idle: Box::pin(std::future::ready(())),
+            after_the_drain: None,
         }
+    }
+
+    /// A node that runs `check` after its drain has answered, with its housekeeping loops not yet dropped.
+    fn checked_after_the_drain(mut self, check: impl Future<Output = ()> + 'static) -> Self {
+        self.after_the_drain = Some(Box::pin(check));
+        self
+    }
+
+    /// A node whose control port still runs a write that ends when `writes_idle` completes.
+    fn with_writes_until(mut self, writes_idle: impl Future<Output = ()> + 'static) -> Self {
+        self.writes_idle = Box::pin(writes_idle);
+        self
+    }
+
+    /// A node that exports its spans through `exporter`.
+    fn exporting_through(mut self, exporter: impl SpanExporter + 'static) -> Self {
+        self.spans = NodeSpans::exporting(exporter, self.id, SampleRatio::NEVER);
+        self
     }
 
     /// Holds a connection open that never closes by itself, which is what a drain waits on.
     fn with_a_connection_that_stays_open(mut self) -> Self {
         self.listeners.run("a connection", std::future::pending());
+        self
+    }
+
+    /// Holds a connection open for `lasting`, which is how long a drain waits for it.
+    fn with_a_connection_that_closes_after(mut self, lasting: Duration) -> Self {
+        self.listeners.run("a connection", async move {
+            tokio::time::sleep(lasting).await;
+        });
         self
     }
 
@@ -143,6 +187,20 @@ impl Node {
     }
 
     async fn drain_to_the_end(self, timeout: Duration) -> Drained {
+        let metrics = Arc::new(Metrics::new(
+            self.id,
+            false,
+            &BuildInfo {
+                version: "test",
+                protocol: "ostrel.gateway.v1",
+            },
+        ));
+        let cluster_sampler = ostrel_core::cluster_sampler::ClusterSampler::new(
+            self.backend,
+            self.synced.local(),
+            self.id,
+            &metrics,
+        );
         let loops = housekeeping_loops(Loops {
             backend: self.backend,
             clock: self.synced,
@@ -153,14 +211,8 @@ impl Node {
             node_id: self.id,
             kind: BackendKind::Memory,
             stop: self.housekeeping.stopper(),
-            metrics: Arc::new(Metrics::new(
-                self.id,
-                false,
-                &BuildInfo {
-                    version: "test",
-                    protocol: "ostrel.gateway.v1",
-                },
-            )),
+            metrics: Arc::clone(&metrics),
+            cluster_sampler: &cluster_sampler,
             retry_queue: ostrel_core::dispatch::retry_timers::retry_timers().1,
             retry_timers: ostrel_core::dispatch::retry_timers::RetryTimers::disconnected(),
             draws: crate::node::draws::Draws::RANDOM,
@@ -192,11 +244,16 @@ impl Node {
                 housekeeping: &mut housekeeping,
                 lease: self.lease,
                 streams_end: streams_end(self.backend, self.synced, self.id),
+                spans: &self.spans,
+                writes_idle: self.writes_idle,
                 timeout,
                 ends_by: ends_after(timeout),
             }) => steps,
             () = watching => unreachable!("the watch ends with the test"),
         };
+        if let Some(check) = self.after_the_drain {
+            check.await;
+        }
         Drained {
             steps,
             absent_at,
@@ -241,6 +298,7 @@ async fn a_drain_takes_its_steps_in_the_order_the_cluster_needs_them() {
             DrainStep::MovedCallStreams,
             DrainStep::WaitedForConnections { timed_out: false },
             DrainStep::StoppedHousekeeping,
+            DrainStep::FlushedSpans { timed_out: false },
             DrainStep::LeftTheCluster { given_up: true },
         ]
     );
@@ -304,6 +362,8 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
         housekeeping: &mut housekeeping,
         lease: node.lease,
         streams_end: streams_end(node.backend, node.synced, node.id),
+        spans: &node.spans,
+        writes_idle: std::future::ready(()),
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -317,6 +377,7 @@ async fn housekeeping_that_does_not_stop_in_time_is_abandoned_and_said_so() {
             DrainStep::MovedCallStreams,
             DrainStep::WaitedForConnections { timed_out: false },
             DrainStep::AbandonedHousekeeping,
+            DrainStep::FlushedSpans { timed_out: false },
             DrainStep::LeftTheCluster { given_up: true },
         ]
     );
@@ -348,6 +409,8 @@ async fn a_lease_that_cannot_be_given_up_is_said_so_and_does_not_keep_the_node_r
         housekeeping: &mut housekeeping,
         lease: node.lease,
         streams_end: streams_end(node.backend, node.synced, node.id),
+        spans: &node.spans,
+        writes_idle: std::future::ready(()),
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -584,6 +647,8 @@ async fn a_drain_whose_lease_cannot_be_given_up_says_so_once_and_never_that_it_w
         housekeeping: &mut housekeeping,
         lease: node.lease,
         streams_end: streams_end(node.backend, node.synced, node.id),
+        spans: &node.spans,
+        writes_idle: std::future::ready(()),
         timeout: Duration::from_secs(30),
         ends_by: ends_after(Duration::from_secs(30)),
     })
@@ -864,6 +929,8 @@ async fn drained_with<L: Future<Output = ()>>(
             housekeeping,
             lease: node.lease,
             streams_end: streams_end(node.backend, node.synced, node.id),
+            spans: &node.spans,
+            writes_idle: std::future::ready(()),
             timeout: Duration::from_secs(30),
             ends_by: ends_after(Duration::from_secs(30)),
         }),
@@ -1052,4 +1119,332 @@ async fn a_connection_that_never_closes_after_the_cut_is_given_up_on_at_the_end_
         .collect();
     assert_eq!(said.len(), 1, "{lines:?}");
     assert!(said[0].contains("open=1"), "{}", said[0]);
+}
+
+fn no_spans() -> NodeSpans {
+    NodeSpans::none()
+}
+
+/// An exporter that keeps every span it is handed, or never answers.
+#[derive(Debug, Clone, Default)]
+struct Kept {
+    names: Arc<std::sync::Mutex<Vec<String>>>,
+    silent: bool,
+}
+
+impl SpanExporter for Kept {
+    async fn export(&self, batch: Vec<SpanData>) -> OTelSdkResult {
+        if self.silent {
+            std::future::pending::<()>().await;
+        }
+        self.names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(batch.iter().map(|span| span.name.to_string()));
+        Ok(())
+    }
+}
+
+fn sampled(name: &str) -> FinishedSpan {
+    FinishedSpan {
+        trace_id: TraceId::from_traceparent(
+            "00-0af7651916cd43dd8448eb211c80319c-00f067aa0ba902b7-01",
+        )
+        .unwrap(),
+        span_id: ostrel_backend::types::SpanId::try_from([0, 0, 0, 0, 0, 0, 0, 2]).unwrap(),
+        parent_span_id: None,
+        trace_flags: 1,
+        trace_state: String::new(),
+        name: name.to_owned(),
+        kind: SpanKind::Internal,
+        start: Ts::try_from(1).unwrap(),
+        end: Ts::try_from(2).unwrap(),
+        attributes: Vec::new(),
+        events: Vec::new(),
+        links: Vec::new(),
+        status: SpanStatus::Unset,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_drain_exports_the_spans_still_queued_before_the_node_leaves() {
+    let exporter = Kept::default();
+    let node = Node::new().await.exporting_through(exporter.clone());
+    node.spans
+        .sink()
+        .finished(sampled("ostrel.call acme/Create"));
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(
+        drained.steps,
+        vec![
+            DrainStep::MarkedNotReady,
+            DrainStep::StoppedAcceptingConnections,
+            DrainStep::MovedCallStreams,
+            DrainStep::WaitedForConnections { timed_out: false },
+            DrainStep::StoppedHousekeeping,
+            DrainStep::FlushedSpans { timed_out: false },
+            DrainStep::LeftTheCluster { given_up: true },
+        ]
+    );
+    assert_eq!(
+        *exporter.names.lock().unwrap(),
+        vec!["ostrel.call acme/Create".to_owned()]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_collector_that_never_answers_holds_the_drain_for_the_flush_slice_and_no_longer() {
+    let exporter = Kept {
+        silent: true,
+        ..Kept::default()
+    };
+    let node = Node::new().await.exporting_through(exporter);
+    node.spans.sink().finished(sampled("never answered"));
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::FlushedSpans { timed_out: true }),
+        "{:?}",
+        drained.steps
+    );
+    assert_eq!(drained.took, DRAIN_FLUSH_SLICE);
+    assert_eq!(
+        drained.steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: true }),
+        "the lease is given up while the flush waits, not after it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_that_ends_a_call_while_the_node_drains_has_its_span_exported_before_the_flush() {
+    let exporter = Kept::default();
+    let node = Node::new().await.exporting_through(exporter.clone());
+    let sink = node.spans.sink();
+    let (ended, gate) = tokio::sync::oneshot::channel::<()>();
+    let node = node.with_writes_until(async move {
+        let _opened = gate.await;
+        sink.finished(sampled("ostrel.call acme/Cancelled"));
+    });
+
+    let (drained, ()) = tokio::join!(node.drained(Duration::from_secs(30)), async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let _sent = ended.send(());
+    });
+
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::FlushedSpans { timed_out: false }),
+        "{:?}",
+        drained.steps
+    );
+    assert_eq!(
+        *exporter.names.lock().unwrap(),
+        vec!["ostrel.call acme/Cancelled".to_owned()]
+    );
+    assert_eq!(drained.took, Duration::from_secs(3));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_that_never_ends_holds_the_flush_for_half_the_time_left_and_the_spans_queued_are_still_exported()
+ {
+    let (logs, _logger) = logging();
+    let exporter = Kept::default();
+    let node = Node::new()
+        .await
+        .exporting_through(exporter.clone())
+        .with_writes_until(std::future::pending());
+    node.spans
+        .sink()
+        .finished(sampled("ostrel.call acme/Create"));
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert_eq!(drained.took, (Duration::from_secs(30) + GRACE) / 2);
+    assert_eq!(
+        *exporter.names.lock().unwrap(),
+        vec!["ostrel.call acme/Create".to_owned()]
+    );
+    assert_eq!(
+        drained.steps.last(),
+        Some(&DrainStep::LeftTheCluster { given_up: true })
+    );
+    let lines = logs.lines();
+    let said = lines
+        .iter()
+        .filter(|line| line.contains("a write of the control port was still running"))
+        .count();
+    assert_eq!(said, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_lease_is_given_up_while_the_flush_waits_for_a_collector_that_never_answers() {
+    let exporter = Kept {
+        silent: true,
+        ..Kept::default()
+    };
+    let node = Node::new().await.exporting_through(exporter);
+    let sink = node.spans.sink();
+    let (ended, gate) = tokio::sync::oneshot::channel::<()>();
+    let node = node.with_writes_until(async move {
+        let _opened = gate.await;
+        sink.finished(sampled("never answered"));
+    });
+    let write_ends_at = Duration::from_secs(3);
+
+    let (drained, ()) = tokio::join!(node.drained(Duration::from_secs(30)), async {
+        tokio::time::sleep(write_ends_at).await;
+        let _sent = ended.send(());
+    });
+
+    assert_eq!(drained.took, write_ends_at + DRAIN_FLUSH_SLICE);
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::FlushedSpans { timed_out: true }),
+        "{:?}",
+        drained.steps
+    );
+    let left_at = drained
+        .absent_at
+        .first()
+        .copied()
+        .expect("the lease was given up");
+    assert!(
+        left_at <= write_ends_at + SECOND,
+        "the lease was found missing at {left_at:?}, after the flush had run for its slice"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_warning_about_the_spans_a_flush_lost_gives_their_number() {
+    let (logs, _logger) = logging();
+    let exporter = Kept {
+        silent: true,
+        ..Kept::default()
+    };
+    let node = Node::new().await.exporting_through(exporter);
+    for name in ["one", "two", "three"] {
+        node.spans.sink().finished(sampled(name));
+    }
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert!(
+        drained
+            .steps
+            .contains(&DrainStep::FlushedSpans { timed_out: true })
+    );
+    let lines = logs.lines();
+    let said: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("were not exported before its flush ended"))
+        .collect();
+    assert_eq!(said.len(), 1, "{lines:?}");
+    assert!(said[0].contains("lost=3"), "{}", said[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_pass_in_flight_when_housekeeping_is_told_to_stop_is_waited_for_until_it_ends() {
+    let node = Node::new()
+        .await
+        .with_a_connection_that_closes_after(Duration::from_secs(10));
+    let hold = node
+        .backend
+        .faults()
+        .hold_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+    let housekeeping_told_to_stop = node.housekeeping.stopper();
+    let backend = node.backend;
+    let node_id = node.id;
+    let releasing = tokio::spawn({
+        let hold = Arc::clone(&hold);
+        async move {
+            hold.until_calls(1).await;
+            housekeeping_told_to_stop.signal().await;
+            let live = backend.nodes().await.expect("the nodes read");
+            hold.release();
+            live.iter().any(|node| node.node_id == node_id)
+        }
+    });
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    let lease_held_at_release = releasing.await.expect("the hold was released");
+    assert_eq!(
+        hold.calls(),
+        1,
+        "one pass was in flight when the drain began to stop it"
+    );
+    assert!(
+        lease_held_at_release,
+        "the drain waited for the pass in flight: the node was still in the cluster when the pass was released"
+    );
+    assert_eq!(
+        drained.steps,
+        vec![
+            DrainStep::MarkedNotReady,
+            DrainStep::StoppedAcceptingConnections,
+            DrainStep::MovedCallStreams,
+            DrainStep::WaitedForConnections { timed_out: false },
+            DrainStep::StoppedHousekeeping,
+            DrainStep::FlushedSpans { timed_out: false },
+            DrainStep::LeftTheCluster { given_up: true },
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reaper_pass_that_outlasts_the_drain_timeout_makes_no_backend_call_once_the_drain_has_ended()
+ {
+    let node = Node::new()
+        .await
+        .with_a_connection_that_closes_after(Duration::from_secs(10));
+    let backend = node.backend;
+    let pass = backend
+        .faults()
+        .hold_pass_of(PassOf::Reaper(ExpiryKind::Queue));
+    let calls_after_release = Arc::new(AtomicUsize::new(usize::MAX));
+    let node = node.checked_after_the_drain({
+        let pass = Arc::clone(&pass);
+        let calls_after_release = Arc::clone(&calls_after_release);
+        async move {
+            let calls = backend.faults().hold_calls();
+            pass.release();
+            tokio::time::timeout(Duration::from_secs(30), async {
+                tokio::select! {
+                    () = pass.until_abandoned(1) => {}
+                    () = calls.until_calls(1) => {}
+                }
+            })
+            .await
+            .expect(
+                "the pass in flight was either aborted at its hold or made a call once released",
+            );
+            calls_after_release.store(calls.calls(), Ordering::SeqCst);
+            calls.release();
+        }
+    });
+
+    let drained = node.drained(Duration::from_secs(30)).await;
+
+    assert!(
+        drained.steps.contains(&DrainStep::AbandonedHousekeeping),
+        "{:?}",
+        drained.steps
+    );
+    assert_eq!(
+        pass.calls(),
+        1,
+        "the pass was in flight when it was abandoned"
+    );
+    assert_eq!(
+        calls_after_release.load(Ordering::SeqCst),
+        0,
+        "the abandoned pass went on to call the Backend after the drain had given the node's lease up"
+    );
 }

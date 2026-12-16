@@ -252,6 +252,8 @@ pub(crate) struct Invoked {
     pub(crate) time_left: Option<Duration>,
     /// What the invocation says about the channels of a streaming call; none for a unary one.
     pub(crate) stream: Option<StreamStart>,
+    /// The context of the attempt span, which the handler's span is a child of.
+    pub(crate) trace: Option<wire::TraceContext>,
 }
 
 /// An invocation the runtime cannot run, and the attempt it can still report as failed when it can tell which
@@ -604,6 +606,7 @@ fn invoked(invocation: wire::Invocation) -> Served {
         payload: invocation.payload.unwrap_or_default(),
         time_left,
         stream,
+        trace: invocation.trace,
         details: CallDetails {
             attempt,
             deadline,

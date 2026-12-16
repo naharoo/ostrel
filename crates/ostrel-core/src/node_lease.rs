@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use ostrel_backend::types::{ClaimId, ExpiryId, ExpiryKind, NodeInfo};
+use ostrel_backend::types::{ClaimId, ExpiryId, ExpiryKind, NodeCounts, NodeInfo};
 use ostrel_backend::{Backend, BackendError, Clock};
 use ostrel_proto::identifiers::NodeId;
 
@@ -22,6 +22,7 @@ pub struct NodeLease<'a> {
     backend: &'a dyn Backend,
     clock: &'a dyn Clock,
     node: NodeInfo,
+    counts: Option<&'a (dyn Fn() -> NodeCounts + Send + Sync)>,
 }
 
 impl<'a> NodeLease<'a> {
@@ -31,13 +32,25 @@ impl<'a> NodeLease<'a> {
             backend,
             clock,
             node,
+            counts: None,
         }
+    }
+
+    /// Publishes with every renewal what `counts` answers at that renewal. A lease without it publishes none.
+    #[must_use]
+    pub fn with_counts(mut self, counts: &'a (dyn Fn() -> NodeCounts + Send + Sync)) -> Self {
+        self.counts = Some(counts);
+        self
     }
 
     /// Renews the lease for another `LEASE_TTL`, which also moves the `NodeLease` expiry entry the Backend
     /// keeps for the node.
     pub async fn renew(&self) -> Result<(), BackendError> {
-        self.backend.node_heartbeat(&self.node, LEASE_TTL).await
+        let node = NodeInfo {
+            counts: self.counts.map(|counts| counts()),
+            ..self.node.clone()
+        };
+        self.backend.node_heartbeat(&node, LEASE_TTL).await
     }
 
     /// Gives the lease up, so the cluster never waits out the lease of a node that drained.

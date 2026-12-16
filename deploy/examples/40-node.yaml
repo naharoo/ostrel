@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ostrel
+  namespace: ostrel
+spec:
+  # No `replicas`: the autoscaler of 60-disruption-and-scaling.yaml owns the count, and an apply that names one resets it.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: ostrel }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: ostrel }
+    spec:
+      # The preStop sleep (5s), node.drain_timeout (30s) and node.shutdown_grace (5s) of the config, with room.
+      terminationGracePeriodSeconds: 45
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: ostrel
+          image: ghcr.io/naharoo/ostrel:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["serve", "--config", "/etc/ostrel/ostrel.yaml"]
+          lifecycle:
+            # A node with nothing to drain stops within milliseconds, while the Service still sends it new
+            # connections for a moment after it is not ready. Waiting here keeps the node serving until the Service
+            # has withdrawn it, which spares callers a reconnect. It is not what keeps their calls: the SDK
+            # attaches to an accepted call again on a new connection when the one it used is gone.
+            # The native `sleep` action needs Kubernetes 1.30 or later (beta and on by default from there).
+            preStop:
+              sleep: { seconds: 5 }
+          ports:
+            - { name: grpc, containerPort: 7700 }
+            - { name: http, containerPort: 7710 }
+            - { name: control, containerPort: 7790 }
+            - { name: ops, containerPort: 9090 }
+          envFrom:
+            - secretRef: { name: ostrel-secrets }
+          readinessProbe:
+            httpGet: { path: /readyz, port: 9090 }
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: { path: /livez, port: 9090 }
+            periodSeconds: 10
+          volumeMounts:
+            - { name: config, mountPath: /etc/ostrel, readOnly: true }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 250m, memory: 128Mi }
+            limits: { memory: 512Mi }
+      volumes:
+        - name: config
+          configMap: { name: ostrel-config }

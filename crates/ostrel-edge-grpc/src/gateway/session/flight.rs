@@ -1,25 +1,25 @@
 //! The Backend steps a Session has in flight, and the work that waits for a step to end.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use ostrel_core::attachments::{CallWatch, Woken};
 use ostrel_core::call_log::CallLogContext;
 use ostrel_core::responders::{
-    AskedHeartbeat, AttemptHeartbeat, BackendError, BegunClaim, BegunHeartbeat, Claimed,
-    RegistrationError, ReportedResult, ResultRefused,
+    AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, BegunHeartbeat,
+    Claimed, LeaseState, RegistrationError, ReportedResult, ResultRefused,
 };
 use ostrel_core::stream_items::ItemJudge;
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, STREAM_POLL_INTERVAL};
 use ostrel_core::stream_writer::{ChannelGrants, ChannelWriter, WriteRefused};
 use ostrel_proto::identifiers::{AttemptRef, CallId, OpId, RegId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use ostrel_proto::ostrel::gateway::v1::Outcome;
+use ostrel_proto::ostrel::gateway::v1::{Outcome, TraceContext};
 use tokio::task::{JoinError, JoinSet};
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
-use crate::gateway::session::use_cases::Session;
+use crate::gateway::session::use_cases::{Answer, Session};
 use crate::gateway::status::ProtocolViolation;
 use ostrel_core::stream_forward::{Cause, Passed, StreamForward};
 use ostrel_core::waits::{Sleeping, Wait};
@@ -41,6 +41,10 @@ pub(crate) const STREAM_FRAMES_PARKED: usize = 32;
 /// reads no further frame. Once an item is judged it is no larger than the op's `max_item_bytes`, and this is
 /// 32 frames of a quarter of a MiB; chosen, not measured.
 pub(crate) const PARKED_BYTES_PER_SESSION: usize = 8 * 1024 * 1024;
+
+/// The most attempts whose trace a Session keeps for its log lines at once: past it the oldest is dropped, and
+/// its later lines carry no trace.
+pub(crate) const SENT_TRACES_KEPT: usize = 1024;
 
 /// Which claims the Session may begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +205,8 @@ pub(crate) struct StreamStart {
 }
 
 /// The steps of one Session and the work that waits for them: a claim per registration, a recording per attempt
-/// and one heartbeat at a time are in flight. A report or a heartbeat that must wait for a step ahead of it
+/// and one heartbeat at a time are in flight. A heartbeat step the Backend has not answered when the next
+/// heartbeat is due is given up, so one lost answer never stops the renewals of the Session. A report or a heartbeat that must wait for a step ahead of it
 /// (an earlier report or heartbeat that names one of its attempts) is kept in the order it was read, so the
 /// frames of one attempt are handled in the order they were sent.
 #[derive(Default)]
@@ -221,9 +226,51 @@ pub(crate) struct Flight {
     /// Stops of attempts the Session did not hold, each with the registrations whose claims were in flight when it
     /// arrived: the attempt can only come from one of those.
     kept_stops: Vec<(AttemptRef, BTreeSet<RegId>)>,
+    /// The `traceparent` each invocation the Session sent carried, with the order it was kept in, until the
+    /// Session learns the attempt is over: the lines about the attempt are logged under it. At most
+    /// [`SENT_TRACES_KEPT`].
+    sent: HashMap<AttemptRef, (u64, String)>,
+    /// The attempts of `sent` by the order they were kept in, oldest first.
+    sent_order: BTreeMap<u64, AttemptRef>,
+    kept_so_far: u64,
 }
 
 impl Flight {
+    /// Keeps the trace context of the invocation sent for `attempt`.
+    pub(crate) fn keep_sent(&mut self, attempt: AttemptRef, trace: TraceContext) {
+        self.forget_sent(&attempt);
+        while self.sent.len() >= SENT_TRACES_KEPT {
+            let Some((_oldest, dropped)) = self.sent_order.pop_first() else {
+                break;
+            };
+            self.sent.remove(&dropped);
+        }
+        self.kept_so_far += 1;
+        self.sent_order.insert(self.kept_so_far, attempt.clone());
+        self.sent
+            .insert(attempt, (self.kept_so_far, trace.traceparent));
+    }
+
+    /// Forgets the trace of `attempt`, which the Session learned is over.
+    pub(crate) fn forget_sent(&mut self, attempt: &AttemptRef) {
+        if let Some((order, _traceparent)) = self.sent.remove(attempt) {
+            self.sent_order.remove(&order);
+        }
+    }
+
+    /// What the lines about `attempt` carry: its call and number, and the trace and span of the invocation sent for
+    /// it where the Session sent one.
+    pub(crate) fn log_context(&self, attempt: &AttemptRef) -> CallLogContext {
+        let context = CallLogContext::of(attempt.call_id).attempt(attempt.attempt);
+        match self.sent.get(attempt) {
+            Some((_order, traceparent)) => context.attempt_trace(&TraceContext {
+                traceparent: traceparent.clone(),
+                ..TraceContext::default()
+            }),
+            None => context,
+        }
+    }
+
     /// Whether the Session may read another frame: the steps of results, claims and heartbeats that are in flight
     /// and wait are below their bound, and no stream has as many frames waiting as it may.
     pub(crate) fn has_room(&self) -> bool {
@@ -794,9 +841,7 @@ impl Flight {
     ) {
         let record = Arc::clone(&service.responders.record_result);
         let session_id = session.instance.session_id.clone();
-        let span = CallLogContext::of(attempt.call_id)
-            .attempt(attempt.attempt)
-            .span();
+        let span = self.log_context(&attempt).span();
         self.recording.push(attempt.clone());
         self.steps.spawn(
             async move {
@@ -815,10 +860,21 @@ impl Flight {
         named: Vec<AttemptRef>,
     ) {
         let begun = (service.responders.begin_heartbeat)(session, attempts);
-        let ask = Arc::clone(&service.responders.ask_heartbeat);
+        let ask_to_renew = Arc::clone(&service.responders.ask_to_renew);
+        let ask_progress = Arc::clone(&service.responders.ask_progress);
+        let deadline = service
+            .waits
+            .heartbeat_deadline
+            .for_instance(&session.instance.session_id)
+            .sleep(service.responders.terms.heartbeat_interval);
         self.heartbeating = Some(named);
         self.steps.spawn(async move {
-            let (begun, asked) = ask(begun).await;
+            let asked = ask_before_the_deadline(
+                ask_to_renew(begun.clone()),
+                ask_progress(begun.clone()),
+                deadline,
+            )
+            .await;
             Done::Heartbeat(begun, asked)
         });
     }
@@ -854,6 +910,32 @@ impl Flight {
                 }
             }
         }
+    }
+}
+
+/// Asks the Backend to renew the leases and to take the pass at once, each given the whole of the step's
+/// deadline: a slow renewal never keeps the pass, which renews the leases of the attempts, from the Backend, and
+/// the other way round. What the Backend answered in time is kept; the part it did not is a lost answer, with
+/// which the reports of the pass are kept to go again.
+async fn ask_before_the_deadline(
+    mut renewing: Answer<Result<Vec<(RegId, LeaseState)>, BackendError>>,
+    mut passing: Answer<Result<Vec<(AttemptRef, AttemptState)>, BackendError>>,
+    mut deadline: Sleeping,
+) -> AskedHeartbeat {
+    let mut leases = None;
+    let mut states = None;
+    while leases.is_none() || states.is_none() {
+        tokio::select! {
+            biased;
+            answer = &mut renewing, if leases.is_none() => leases = Some(answer),
+            answer = &mut passing, if states.is_none() => states = Some(answer),
+            () = &mut deadline => break,
+        }
+    }
+    let unanswered = AskedHeartbeat::unanswered();
+    AskedHeartbeat {
+        leases: leases.unwrap_or(unanswered.leases),
+        states: states.unwrap_or(unanswered.states),
     }
 }
 

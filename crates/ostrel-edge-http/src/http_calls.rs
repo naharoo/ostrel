@@ -12,6 +12,7 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::Response;
 use ostrel_config::ListenerConfig;
 use ostrel_core::attachments::{Attachment, CallRefused, Finished, Waiting};
+use ostrel_core::call_log::CallLogContext;
 use ostrel_core::call_revision::{CallTelling, RevisionUnread};
 use ostrel_core::call_use_cases::CallUseCases;
 use ostrel_core::drain::DrainSignal;
@@ -22,6 +23,7 @@ use ostrel_proto::ostrel::gateway::v1::{
 };
 use prost::Message as _;
 use serde_json::json;
+use tracing::Instrument as _;
 
 use crate::call_document::{
     DocumentRefused, answer_needs_telling, app_error_payload, branches_document, broadcast_document,
@@ -64,7 +66,7 @@ pub struct HttpWaits {
 }
 
 /// How long the call answers wait.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct HttpCallsSettings {
     /// The longest a synchronous request waits for its call (`http.max_sync_wait`).
     pub max_sync_wait: Duration,
@@ -74,6 +76,8 @@ pub struct HttpCallsSettings {
     /// How often an event stream that has nothing to say is told the node is still answering
     /// (`http.sse_keepalive_interval`).
     pub sse_keepalive_interval: Duration,
+    /// The user attributes a log line of a call carries (`observability.log_user_attributes`).
+    pub logged_user_attributes: Vec<String>,
 }
 
 /// The answers of the HTTP edge of one listener.
@@ -138,24 +142,34 @@ impl HttpCalls {
             response_form,
             headers,
         } = call;
-        let mut response = match (response_form, Prefer::of(&headers).respond_async) {
-            (ResponseForm::EventStream, _) => self.follow_accepted(caller, &admitted).await,
-            (form @ (ResponseForm::Json | ResponseForm::Protobuf), true) => accepted(
-                admitted.call_id,
-                form,
-                Some(CallState::Queued),
-                Some(applied_respond_async()),
-            ),
-            (form @ (ResponseForm::Json | ResponseForm::Protobuf), false) => {
-                match self.await_call(&admitted).await {
-                    Awaited::Finished(finished) => {
-                        self.finished_response(&admitted, form, finished).await
+        let context = CallLogContext::of_admitted(&admitted)
+            .caller(&caller)
+            .user_attributes(&caller.user, &self.settings.logged_user_attributes);
+        let mut response = async {
+            match (response_form, Prefer::of(&headers).respond_async) {
+                (ResponseForm::EventStream, _) => {
+                    self.follow_accepted(caller, &admitted, context.span())
+                        .await
+                }
+                (form @ (ResponseForm::Json | ResponseForm::Protobuf), true) => accepted(
+                    admitted.call_id,
+                    form,
+                    Some(CallState::Queued),
+                    Some(applied_respond_async()),
+                ),
+                (form @ (ResponseForm::Json | ResponseForm::Protobuf), false) => {
+                    match self.await_call(&admitted).await {
+                        Awaited::Finished(finished) => {
+                            self.finished_response(&admitted, form, finished).await
+                        }
+                        Awaited::Refused(refused) => refused_response(&refused),
+                        Awaited::Pending => accepted(admitted.call_id, form, None, None),
                     }
-                    Awaited::Refused(refused) => refused_response(&refused),
-                    Awaited::Pending => accepted(admitted.call_id, form, None, None),
                 }
             }
-        };
+        }
+        .instrument(context.span())
+        .await;
         if admitted.deprecated {
             response
                 .headers_mut()
@@ -241,7 +255,7 @@ impl HttpCalls {
         match told_response(&outcome, &response, &branches, form, telling.as_ref()) {
             Ok(response) => response,
             Err(refused) => {
-                tracing::warn!(call_id = %admitted.call_id, reason = %refused, "the result of a call cannot be told");
+                tracing::warn!(reason = %refused, "the result of a call cannot be told");
                 internal_response(&outcome)
             }
         }

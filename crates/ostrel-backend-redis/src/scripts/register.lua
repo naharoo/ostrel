@@ -10,6 +10,7 @@ local labels = {}
 for i = 1, tonumber(ARGV[labels_at]) do
   labels[ARGV[labels_at + 2 * i - 1]] = ARGV[labels_at + 2 * i]
 end
+local sdk = ARGV[labels_at + 2 * tonumber(ARGV[labels_at]) + 1]
 
 local now = backend_now()
 local expires_at = lease_end(now, tonumber(lease_ttl))
@@ -18,8 +19,8 @@ if not expires_at then
 end
 local reg = keys.reg(reg_id)
 local ops_json = cjson.encode(ops)
-local stored = redis.call('HMGET', reg, 'group', 'ops', 'advertised_credits', 'expires_at', 'client')
-local advertised_credits = capacity
+local stored = redis.call('HMGET', reg, 'group', 'ops', 'advertised_credits', 'expires_at', 'client', 'claimed')
+local advertised_credits, claimed = capacity, 0
 if stored[1] then
   if tonumber(stored[4]) > now then
     if stored[5] ~= client then
@@ -28,15 +29,15 @@ if stored[1] then
     if stored[1] ~= group or stored[2] ~= ops_json then
       return {'redefined'}
     end
-    advertised_credits = stored[3]
+    advertised_credits, claimed = stored[3], stored[6] or 0
   end
   for _, op in ipairs(cjson.decode(stored[2])) do
-    redis.call('ZREM', keys.members(op), registration_member(stored[1], reg_id))
+    remove_member(op, stored[1], reg_id)
   end
 end
 redis.call('HSET', reg, 'client', client, 'session', session, 'node', node_id, 'group', group, 'ops', ops_json,
-  'capacity', capacity, 'advertised_credits', advertised_credits, 'labels', cjson.encode(labels),
-  'lease_ttl', lease_ttl, 'expires_at', digits(expires_at))
+  'capacity', capacity, 'advertised_credits', advertised_credits, 'claimed', claimed, 'labels', cjson.encode(labels),
+  'lease_ttl', lease_ttl, 'sdk', sdk, 'expires_at', digits(expires_at))
 set_native_expiry(reg, expires_at)
 redis.call('ZADD', keys.regs(), 0, reg_id)
 index_registration(reg_id, group, ops, expires_at)

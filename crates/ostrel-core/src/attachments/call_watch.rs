@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use ostrel_backend::Backend;
 use ostrel_backend::types::{Channel, Event, EventStream};
+use ostrel_backend::{Backend, Clock, wait_on};
 use ostrel_proto::identifiers::CallId;
 
 /// What woke a watch of a call.
@@ -25,28 +25,29 @@ pub struct CallWatch {
 }
 
 impl CallWatch {
-    /// How long a party waits for the Backend to subscribe it before it polls instead: a hint is never worth a
-    /// stalled call.
+    /// How long a party waits for the Backend to subscribe it, on the node's clock, before it polls instead: a
+    /// hint is never worth a stalled call. Real time on a real node; a node whose clock is moved by hand waits
+    /// for the Backend until that clock reaches the bound.
     pub const OPEN_BOUND: Duration = Duration::from_millis(250);
 
-    /// Subscribes to the call's channel, for at most [`Self::OPEN_BOUND`]. Open it before the first read of the
-    /// call, so a change between the read and the subscription cannot be missed.
-    pub async fn open(backend: &dyn Backend, call_id: CallId) -> Self {
-        let subscribed = tokio::time::timeout(
-            Self::OPEN_BOUND,
-            backend.subscribe(&[Channel::Call(call_id)]),
-        )
-        .await;
+    /// Subscribes to the call's channel, for at most [`Self::OPEN_BOUND`] of `clock`. Open it before the first read
+    /// of the call, so a change between the read and the subscription cannot be missed.
+    pub async fn open(backend: &dyn Backend, clock: &dyn Clock, call_id: CallId) -> Self {
+        let channels = [Channel::Call(call_id)];
+        let subscribed = tokio::select! {
+            result = backend.subscribe(&channels) => Some(result),
+            () = wait_on(clock, Self::OPEN_BOUND) => None,
+        };
         let events = match subscribed {
-            Ok(Ok(events)) => {
+            Some(Ok(events)) => {
                 tracing::debug!(%call_id, "a call watch is open");
                 Some(events)
             }
-            Ok(Err(error)) => {
+            Some(Err(error)) => {
                 tracing::debug!(%error, %call_id, "no notifications for a call a party waits on; it polls");
                 None
             }
-            Err(_elapsed) => {
+            None => {
                 tracing::debug!(%call_id, "the Backend did not subscribe a party in time; it polls");
                 None
             }

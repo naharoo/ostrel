@@ -39,6 +39,7 @@ fn registration(session_text: &str, group_text: &str, ops: &[OpId]) -> Registrat
         capacity: 3,
         labels: BTreeMap::new(),
         lease_ttl: TTL,
+        sdk: None,
     }
 }
 
@@ -61,6 +62,39 @@ fn listed(membership: &MembershipState, now: Ts) -> Vec<RegistrationInfo> {
         .registrations(&RegFilter::default(), &all(100), now)
         .unwrap()
         .items
+}
+
+#[test]
+fn live_registrations_count_for_each_op_they_serve_with_the_credits_they_last_advertised() {
+    let mut membership = MembershipState::default();
+    let (create, ship) = (create(), op("acme.orders.v1.Orders/Ship"));
+    let both = registration("s1", "blue", &[create.clone(), ship.clone()]);
+    let twin = registration("s2", "blue", std::slice::from_ref(&create));
+    let lapsing = registration("s3", "green", std::slice::from_ref(&create));
+    membership.register(both.clone(), ts(0)).unwrap();
+    membership.register(twin.clone(), ts(0)).unwrap();
+    membership.register(lapsing, ts(0)).unwrap();
+    membership
+        .renew(&session("s1"), &[renewal(&both, 1)], ts(50))
+        .unwrap();
+    membership
+        .renew(&session("s2"), &[renewal(&twin, 3)], ts(50))
+        .unwrap();
+
+    let (registrations, credits) = membership.live_counts(ts(100));
+
+    assert_eq!(
+        registrations,
+        BTreeMap::from([
+            ((create.clone(), group("blue")), 2),
+            ((ship.clone(), group("blue")), 1),
+        ]),
+        "a registration whose lease ended at 100 is not counted"
+    );
+    assert_eq!(
+        credits,
+        BTreeMap::from([((create, group("blue")), 4), ((ship, group("blue")), 1)])
+    );
 }
 
 #[test]
@@ -112,6 +146,7 @@ fn a_registration_with_an_unrepresentable_ttl_is_rejected() {
     let mut membership = MembershipState::default();
     let r = Registration {
         lease_ttl: Duration::ZERO,
+        sdk: None,
         ..registration("s1", "default", &[create()])
     };
 
@@ -271,6 +306,7 @@ fn renewing_from_another_session_an_expired_or_an_unknown_registration_is_gone()
     let held = registration("s1", "default", &[create()]);
     let expired = Registration {
         lease_ttl: Duration::from_micros(5),
+        sdk: None,
         ..registration("s1", "default", &[create()])
     };
     let other_session = registration("s2", "default", &[create()]);
@@ -407,6 +443,7 @@ fn registrations_filter_by_op_and_group() {
     let filter = RegFilter {
         op: Some(cancel),
         group: Some(group("green")),
+        node: None,
     };
 
     let page = membership.registrations(&filter, &all(10), ts(10)).unwrap();

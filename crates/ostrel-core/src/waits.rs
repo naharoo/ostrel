@@ -65,6 +65,8 @@ pub struct Waits {
     pub keepalive: Wait,
     /// Between the claims of an open Session.
     pub claim: Wait,
+    /// The longest a Session lets one heartbeat step wait for the Backend, one wait for each step.
+    pub heartbeat_deadline: Wait,
     /// Between the reads of a call a stream waits on, when the call said when to look again.
     pub attachment_poll: Wait,
     /// Between the reads of the channels of a stream, by the conversation that forwards them, which the
@@ -81,6 +83,7 @@ impl Waits {
         Self {
             keepalive: Wait::on_runtime(),
             claim: Wait::on_runtime(),
+            heartbeat_deadline: Wait::on_runtime(),
             attachment_poll: Wait::on_runtime(),
             stream_poll: Wait::on_runtime(),
             call_watch: Some(Wait::on_runtime()),

@@ -31,6 +31,7 @@ fn main() -> ExitCode {
         Ok(parsed) => parsed,
         Err(unusable) => return failed(&unusable),
     };
+    log_to_stderr_at_the_level_named_by_the_environment();
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(unbuildable) => return failed(&unbuildable),
@@ -43,6 +44,22 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => failed(&failure),
     }
+}
+
+/// Writes the tracing events of the SDK and of the transport under it to standard error at the level that
+/// `OSTREL_E2E_LOG` names (`error` to `trace`); with the variable unset or not a level, nothing is written.
+fn log_to_stderr_at_the_level_named_by_the_environment() {
+    let Some(level) = std::env::var("OSTREL_E2E_LOG").ok().and_then(|named| {
+        named
+            .parse::<tracing_subscriber::filter::LevelFilter>()
+            .ok()
+    }) else {
+        return;
+    };
+    tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .init();
 }
 
 async fn run(

@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Deserializer};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::secret::{SecretKeys, deserialize_checked};
+use crate::secret::{SecretKeys, deserialize_checked, serialize_optional_secret, serialize_secret};
 use crate::{ConfigDuration, HostPort, KeyPrefix, SecretRef, SecretReferenceError};
 
 /// `backend`: which Backend adapter holds the cluster's shared state.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackendConfig {
     pub kind: BackendKind,
@@ -53,7 +54,7 @@ pub struct SentinelConfig {
 }
 
 /// `backend.redis.tls`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RedisTlsConfig {
     pub enabled: bool,
@@ -182,6 +183,56 @@ impl<'de> Deserialize<'de> for RedisConfig {
 impl<'de> Deserialize<'de> for SentinelConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserialize_checked::<D, SentinelKeys, Self>(deserializer)
+    }
+}
+
+impl Serialize for RedisConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            url,
+            mode,
+            sentinel,
+            tls,
+            key_prefix,
+            pool_size,
+            pubsub_connections,
+            command_timeout,
+        } = self;
+        let mut map = serializer.serialize_map(None)?;
+        serialize_secret(&mut map, "url", url)?;
+        map.serialize_entry("mode", mode)?;
+        map.serialize_entry("sentinel", sentinel)?;
+        map.serialize_entry("tls", tls)?;
+        map.serialize_entry("key_prefix", key_prefix)?;
+        map.serialize_entry("pool_size", pool_size)?;
+        map.serialize_entry("pubsub_connections", pubsub_connections)?;
+        map.serialize_entry("command_timeout", command_timeout)?;
+        map.end()
+    }
+}
+
+impl Serialize for SentinelConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            master_name,
+            nodes,
+            password,
+        } = self;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("master_name", master_name)?;
+        map.serialize_entry("nodes", nodes)?;
+        serialize_optional_secret(&mut map, "password", password.as_ref())?;
+        map.end()
+    }
+}
+
+impl Serialize for RedisClientCertConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Self { cert_file, key } = self;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("cert_file", cert_file)?;
+        serialize_secret(&mut map, "key", key)?;
+        map.end()
     }
 }
 

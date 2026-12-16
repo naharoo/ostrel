@@ -9,6 +9,8 @@ use axum::extract::ConnectInfo;
 use axum::http::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode};
 use bytes::Bytes;
+use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
+use ostrel_proto::identifiers::Ts;
 use ostrel_registry::pipeline::{
     ControlRole, LinkError, OwnershipError, PipelineError, PushMode, Seq,
 };
@@ -19,7 +21,8 @@ use super::*;
 use crate::admin_api::request::MAX_BODY_BYTES;
 use crate::admin_api::test_support::{
     CONTENT_HASH, CapturedLog, admin_token, check_report, control_auth, foreign_issuer_token,
-    forged_token, now, push_report, roleless_token, scripted_check, scripted_push, viewer_token,
+    forged_token, now, push_report, roleless_token, scripted_check, scripted_push,
+    unreachable_reads, unreachable_writes, viewer_token,
 };
 
 const CHECK_PATH: &str = "/api/v1/contracts:check";
@@ -44,11 +47,23 @@ struct Answer {
 }
 
 fn app(check: ContractCheck, push: ContractPush) -> Router {
+    app_counting(check, push, &AuthFailures::default())
+}
+
+fn app_counting(check: ContractCheck, push: ContractPush, failures: &AuthFailures) -> Router {
     router(AdminApiState {
+        failures: failures.clone(),
         auth: Arc::new(control_auth()),
         check,
         push,
         now: Arc::new(now),
+        audit: Arc::new(AuditLog::log_only(Arc::new(|| {
+            Some(Ts::try_from(1_800_000_000_000_000).unwrap())
+        }))),
+        writes: unreachable_writes(),
+        reads: AdminReads {
+            ..unreachable_reads()
+        },
     })
 }
 
@@ -192,14 +207,14 @@ async fn an_invalid_bearer_token_is_audited_as_denied_with_the_cause_the_answer_
 
     assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     let audited = log.text();
-    assert!(audited.contains("action=\"control.denied\""), "{audited}");
-    assert!(audited.contains("outcome=\"denied\""), "{audited}");
+    assert!(audited.contains("action=control.denied"), "{audited}");
+    assert!(audited.contains("outcome=denied"), "{audited}");
     assert!(
-        audited.contains(r#"no token issuer trusts issuer \"https://login.other.example\""#),
+        audited.contains(r#"no token issuer trusts issuer "https://login.other.example""#),
         "{audited}"
     );
-    assert!(audited.contains("subject=\"\""), "{audited}");
-    assert!(audited.contains("ip=Some(\"10.0.0.1\")"), "{audited}");
+    assert!(audited.contains("subject= "), "{audited}");
+    assert!(audited.contains("ip=10.0.0.1"), "{audited}");
 }
 
 #[tokio::test]
@@ -221,7 +236,7 @@ async fn a_check_with_a_token_that_grants_no_role_is_forbidden() {
     assert_eq!(answer.status, StatusCode::FORBIDDEN);
     assert_eq!(answer.body["type"], "urn:ostrel:control:forbidden");
     assert_eq!(answer.body["status"], 403);
-    assert!(log.text().contains("action=\"control.denied\""));
+    assert!(log.text().contains("action=control.denied"));
     assert_eq!(calls.calls().len(), 0);
 }
 
@@ -285,7 +300,7 @@ async fn a_check_the_ownership_rule_denies_is_forbidden() {
             "message": "the registry.ownership rule of prefix `acme.` does not allow pushing acme.orders.v1",
         }])
     );
-    assert!(log.text().contains("action=\"contract.ownership_denied\""));
+    assert!(log.text().contains("action=contract.ownership_denied"));
 }
 
 #[tokio::test]
@@ -378,8 +393,8 @@ async fn a_push_reports_the_revision_it_wrote() {
             "diff_summary": "first revision",
         })
     );
-    assert!(log.text().contains("action=\"contract.pushed\""));
-    assert!(log.text().contains("subject=\"root\""));
+    assert!(log.text().contains("action=contract.pushed"));
+    assert!(log.text().contains("subject=root"));
     let recorded = calls.calls();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].0.role, ControlRole::Admin);
@@ -402,7 +417,7 @@ async fn a_forced_push_is_audited_as_forced_and_asked_of_the_pipeline() {
     };
 
     assert_eq!(answer.status, StatusCode::OK);
-    assert!(log.text().contains("action=\"contract.pushed_forced\""));
+    assert!(log.text().contains("action=contract.pushed_forced"));
     let recorded = calls.calls();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].1.mode, PushMode::Force);
@@ -477,7 +492,11 @@ async fn an_unknown_path_is_not_found() {
     let (check, _check_calls) = scripted_check(|| Ok(check_report()));
     let (push, _push_calls) = scripted_push(|| Ok(push_report()));
 
-    let answer = send(app(check, push), post("/api/v1/contracts", &json_body())).await;
+    let answer = send(
+        app(check, push),
+        post("/api/v1/no-such-route", &json_body()),
+    )
+    .await;
 
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
     assert_eq!(answer.body["type"], "urn:ostrel:control:not-found");
@@ -498,6 +517,17 @@ async fn a_contract_path_with_another_method_is_not_allowed() {
         .unwrap();
 
     let answer = send(app(check, push), request).await;
+
+    assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(answer.body["type"], "urn:ostrel:control:method-not-allowed");
+}
+
+#[tokio::test]
+async fn the_contracts_listing_is_read_with_get_and_a_post_of_it_is_not_allowed() {
+    let (check, _check_calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+
+    let answer = send(app(check, push), post("/api/v1/contracts", &json_body())).await;
 
     assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(answer.body["type"], "urn:ostrel:control:method-not-allowed");
@@ -717,4 +747,144 @@ async fn a_push_with_a_content_length_that_is_not_text_is_read_without_one() {
 
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(calls.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn an_authorization_header_that_carries_no_bearer_token_is_audited_as_a_control_denial() {
+    let variants: [(Option<HeaderValue>, &str); 5] = [
+        (None, "the request has no bearer token"),
+        (
+            Some(HeaderValue::from_bytes(&[0xff]).unwrap()),
+            "the Authorization header is not text",
+        ),
+        (
+            Some(HeaderValue::from_static("Bearer")),
+            "the Authorization header carries no bearer token",
+        ),
+        (
+            Some(HeaderValue::from_static("Basic dXNlcjpwYXNz")),
+            "the Authorization header does not carry a bearer token",
+        ),
+        (
+            Some(HeaderValue::from_static("Bearer    ")),
+            "the Authorization header carries no bearer token",
+        ),
+    ];
+    for (header, detail) in variants {
+        let (check, calls) = scripted_check(|| Ok(check_report()));
+        let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(CHECK_PATH)
+            .header(CONTENT_TYPE, "application/json");
+        if let Some(header) = header {
+            request = request.header(AUTHORIZATION, header);
+        }
+        let request = request.body(Body::from(json_body())).unwrap();
+        let log = CapturedLog::default();
+
+        let answer = {
+            let _guard = log.guard();
+            send(app(check, push), request).await
+        };
+
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{detail}");
+        let audited = log.text();
+        assert!(
+            audited.contains(&format!(
+                "surface=admin_api subject= client_id= ip=10.0.0.1 action=control.denied target= \
+                 outcome=denied trace_id= span_id= details=detail={detail}\n"
+            )),
+            "{detail}: {audited}"
+        );
+        assert!(
+            !audited.contains("dXNlcjpwYXNz"),
+            "the content of the header is not recorded: {audited}"
+        );
+        assert_eq!(calls.calls().len(), 0);
+    }
+}
+
+fn refused_by_control(failures: &AuthFailures, reason: AuthFailureReason) -> u64 {
+    failures.total(AuthSurface::Control, reason)
+}
+
+fn nothing_else_counted(failures: &AuthFailures, counted: &[AuthFailureReason]) {
+    for reason in AuthFailureReason::ALL {
+        if !counted.contains(&reason) {
+            assert_eq!(refused_by_control(failures, reason), 0, "{reason:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_token_the_control_port_cannot_read_or_verify_is_counted_once_under_its_reason() {
+    let failures = AuthFailures::default();
+    let tokens = [
+        (None, AuthFailureReason::Missing),
+        (Some("Basic abc".to_owned()), AuthFailureReason::Malformed),
+        (Some("Bearer ".to_owned()), AuthFailureReason::Malformed),
+        (
+            Some(format!("Bearer {}", forged_token().expose())),
+            AuthFailureReason::Invalid,
+        ),
+        (
+            Some(format!("Bearer {}", foreign_issuer_token().expose())),
+            AuthFailureReason::UnknownIssuer,
+        ),
+    ];
+    let mut expected = std::collections::BTreeMap::new();
+    for (authorization, reason) in tokens {
+        let (check, _calls) = scripted_check(|| Ok(check_report()));
+        let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+        let mut request = post(CHECK_PATH, &json_body());
+        if let Some(authorization) = authorization {
+            request.headers_mut().insert(
+                AUTHORIZATION,
+                HeaderValue::from_str(&authorization).unwrap(),
+            );
+        }
+
+        let answer = send(app_counting(check, push, &failures), request).await;
+
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+        *expected.entry(reason.label()).or_insert(0_u64) += 1;
+        assert_eq!(
+            refused_by_control(&failures, reason),
+            expected[reason.label()],
+            "{reason:?}"
+        );
+    }
+    nothing_else_counted(
+        &failures,
+        &[
+            AuthFailureReason::Missing,
+            AuthFailureReason::Malformed,
+            AuthFailureReason::Invalid,
+            AuthFailureReason::UnknownIssuer,
+        ],
+    );
+}
+
+#[tokio::test]
+async fn a_valid_token_without_a_role_and_a_valid_token_count_no_failure() {
+    let failures = AuthFailures::default();
+    let (check, _calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let roleless = send(
+        app_counting(check, push, &failures),
+        authorized(CHECK_PATH, &json_body(), roleless_token().expose()),
+    )
+    .await;
+    let (check, _calls) = scripted_check(|| Ok(check_report()));
+    let (push, _push_calls) = scripted_push(|| Ok(push_report()));
+    let served = send(
+        app_counting(check, push, &failures),
+        authorized(CHECK_PATH, &json_body(), admin_token().expose()),
+    )
+    .await;
+
+    assert_eq!(roleless.status, StatusCode::FORBIDDEN);
+    assert_eq!(served.status, StatusCode::OK);
+    nothing_else_counted(&failures, &[]);
 }

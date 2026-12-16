@@ -7,6 +7,10 @@ local span, stream_idle, caller_node = ARGV[20], ARGV[21], ARGV[22]
 local quotas = parse_quotas(23)
 -- The user token of a call whose op forwards it follows the quotas: empty for none.
 local forwarded_token = ARGV[24 + 5 * #quotas]
+-- Whether the trace of the call is sampled, as `1` or `0`.
+local sampled = ARGV[25 + 5 * #quotas]
+-- The trace id of a sampled call, empty for a call that is not sampled.
+local trace_id = ARGV[26 + 5 * #quotas]
 local call = keys.call(call_id)
 local now = backend_now()
 local admitted = redis.call('HMGET', call, 'init', 'deadline', 'dispatch_grace', 'expires_at', 'dedup', 'request_hash')
@@ -64,7 +68,7 @@ redis.call('HSET', call, 'op', op, 'init', init, 'admitted_at', digits(now), 'de
   'dispatch_grace', dispatch_grace, 'result_retention', result_retention, 'state', 'ADMITTED',
   branch_field(unicast, 'state'), 'ADMITTED', branch_field(unicast, 'current_attempt'), '1', branch_field(unicast, 'begun'), '0',
   branch_field(unicast, 'retries'), '0', branch_field(unicast, 'redeliveries'), '0',
-  'tenant', tenant, 'scope', scope, 'client_id', client_id, 'pattern', exchange_pattern, 'span', span)
+  'tenant', tenant, 'scope', scope, 'client_id', client_id, 'pattern', exchange_pattern, 'span', span, 'sampled', sampled, 'trace_id', trace_id)
 if attempt_timeout ~= '' then
   redis.call('HSET', call, 'attempt_timeout', attempt_timeout)
 end
@@ -100,7 +104,8 @@ if dedup ~= '' then
 end
 redis.call('ZADD', keys.expiry('Dispatch'), dispatch_due, call_id)
 redis.call('ZADD', keys.expiry('CallDeadline'), deadline, call_id)
-redis.call('ZADD', keys.calls_active(), now, call_id)
+redis.call('ZADD', keys.calls_active(), 'NX', now, call_id)
+redis.call('ZADD', keys.calls_by_op(), 'NX', 0, in_flight_member(op, call_id))
 redis.call('ZADD', keys.calls(), 0, call_id)
 consume_rates(rates)
 take_slots(quotas, call_id, now)

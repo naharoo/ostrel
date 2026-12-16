@@ -79,6 +79,7 @@ impl Liveness {
 }
 
 /// A responder process, killed when this value is dropped.
+#[must_use = "a responder process is killed when its handle is dropped, so a scenario that relies on it keeps the handle"]
 pub struct ResponderProcess {
     child: Arc<Mutex<Child>>,
     stdin: Mutex<Option<ChildStdin>>,

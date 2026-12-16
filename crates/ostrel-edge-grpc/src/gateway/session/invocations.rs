@@ -1,6 +1,7 @@
 //! A claimed invocation as its responder reads it.
 
 use ostrel_core::responders::{Invocation, InvocationStream, InvocationTypes};
+use ostrel_core::trace_context::attempt_context;
 use ostrel_proto::identifiers::RegId;
 use ostrel_proto::ostrel::gateway::v1 as wire;
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
@@ -57,7 +58,7 @@ pub fn invocation(
             idempotency_key: claimed.idempotency_key.clone().unwrap_or_default(),
             payload: payload(claimed, stream),
             metadata: metadata.entries,
-            trace: Some(claimed.trace.clone()),
+            trace: Some(attempt_context(&claimed.trace, claimed.attempt_span_id)),
             client: forward.client,
             user: forward.user,
             lease_expires_at: Some(timestamp(claimed.lease_expires_at)),

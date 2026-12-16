@@ -54,7 +54,7 @@ fn an_invocation_delivers_the_attempt_the_op_and_the_request_of_the_call_it_clai
                 .into_iter()
                 .collect(),
             trace: Some(TraceContext {
-                traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_owned(),
+                traceparent: "00-0af7651916cd43dd8448eb211c80319c-0000000000000001-01".to_owned(),
                 ..TraceContext::default()
             }),
             client: Some(Identity {
@@ -79,6 +79,38 @@ fn an_invocation_delivers_the_attempt_the_op_and_the_request_of_the_call_it_clai
             time_left: None,
             initial_credit_bytes: 0,
         }
+    );
+}
+
+#[test]
+fn an_invocation_delivers_the_context_of_the_attempt_span_with_the_flags_state_and_baggage_of_the_caller()
+ {
+    let trace_of = |traceparent: &str| {
+        let claimed = Invocation {
+            trace: TraceContext {
+                traceparent: traceparent.to_owned(),
+                tracestate: "vendor=1".to_owned(),
+                baggage: "k=v".to_owned(),
+            },
+            ..claimed(attempt_of(CallId::generate()))
+        };
+        delivered(&claimed)
+            .trace
+            .expect("an invocation names its trace")
+    };
+
+    assert_eq!(
+        trace_of("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00"),
+        TraceContext {
+            traceparent: "00-0af7651916cd43dd8448eb211c80319c-0000000000000001-00".to_owned(),
+            tracestate: "vendor=1".to_owned(),
+            baggage: "k=v".to_owned(),
+        }
+    );
+    assert_eq!(
+        trace_of("garbage").traceparent,
+        "garbage",
+        "a context nobody can read is delivered as it is"
     );
 }
 

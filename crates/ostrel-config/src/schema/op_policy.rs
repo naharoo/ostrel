@@ -4,12 +4,12 @@
 
 use ostrel_proto::identifiers::GroupName;
 use ostrel_proto::ostrel::{self as proto, collect, group_selection};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{ByteSize, CelExpression, ConfigDuration};
 
 /// `defaults`.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DefaultsConfig {
     pub op_policy: OpPolicyDefaults,
@@ -18,12 +18,18 @@ pub struct DefaultsConfig {
 /// `defaults.op_policy`: the Op Policy fields a cluster may set. Per-op-only fields (`errors`,
 /// `idempotency.key_field`/`key_header`), `authz` (set through `auth.authz`) and `quotas` (set through
 /// the top-level `quotas`) are unknown keys here.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OpPolicyDefaults {
-    #[serde(deserialize_with = "crate::parsed::optional")]
+    #[serde(
+        deserialize_with = "crate::parsed::optional",
+        serialize_with = "crate::parsed::serialize_optional"
+    )]
     pub dispatch: Option<proto::Dispatch>,
-    #[serde(deserialize_with = "crate::parsed::optional")]
+    #[serde(
+        deserialize_with = "crate::parsed::optional",
+        serialize_with = "crate::parsed::serialize_optional"
+    )]
     pub delivery: Option<proto::Delivery>,
     pub timeout: Option<ConfigDuration>,
     pub attempt_timeout: Option<ConfigDuration>,
@@ -44,12 +50,15 @@ pub struct OpPolicyDefaults {
     pub encrypt_payloads: Option<bool>,
     pub inspectable: Option<bool>,
     pub log_payloads: Option<bool>,
-    #[serde(deserialize_with = "crate::parsed::optional")]
+    #[serde(
+        deserialize_with = "crate::parsed::optional",
+        serialize_with = "crate::parsed::serialize_optional"
+    )]
     pub json_unknown_fields: Option<proto::JsonUnknownFields>,
     pub forward_token: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct IdempotencyDefaults {
     pub window: Option<ConfigDuration>,
@@ -57,47 +66,62 @@ pub struct IdempotencyDefaults {
     pub max_cached_result_bytes: Option<ByteSize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RetryDefaults {
     pub max_attempts: Option<u32>,
     pub backoff: BackoffDefaults,
     /// Empty means unset.
-    #[serde(deserialize_with = "crate::parsed::list")]
+    #[serde(
+        deserialize_with = "crate::parsed::list",
+        serialize_with = "crate::parsed::serialize_list"
+    )]
     pub retry_on: Vec<proto::RetryOn>,
     pub prefer_different_responder: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BackoffDefaults {
     pub initial: Option<ConfigDuration>,
     pub multiplier: Option<f64>,
     pub max: Option<ConfigDuration>,
-    #[serde(deserialize_with = "crate::parsed::optional")]
+    #[serde(
+        deserialize_with = "crate::parsed::optional",
+        serialize_with = "crate::parsed::serialize_optional"
+    )]
     pub jitter: Option<proto::Jitter>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GroupSelectionDefaults {
-    #[serde(deserialize_with = "crate::parsed::optional")]
+    #[serde(
+        deserialize_with = "crate::parsed::optional",
+        serialize_with = "crate::parsed::serialize_optional"
+    )]
     pub mode: Option<group_selection::Mode>,
     /// Empty means unset.
-    #[serde(deserialize_with = "crate::parsed::list")]
+    #[serde(
+        deserialize_with = "crate::parsed::list",
+        serialize_with = "crate::parsed::serialize_list"
+    )]
     pub preferred: Vec<GroupName>,
     pub target: Option<CelExpression>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CollectDefaults {
-    #[serde(deserialize_with = "crate::parsed::optional")]
+    #[serde(
+        deserialize_with = "crate::parsed::optional",
+        serialize_with = "crate::parsed::serialize_optional"
+    )]
     pub policy: Option<collect::Policy>,
     pub quorum: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StreamDefaults {
     pub window_items: Option<u32>,

@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, Unexpected};
+use serde::ser::SerializeMap;
 
 /// Where a secret is read from. The config file names the place, never the secret itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,6 +211,27 @@ impl fmt::Debug for SecretValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("SecretValue(<redacted>)")
     }
+}
+
+/// Writes a secret as the key that references it (`foo_env` or `foo_file`) and never its value.
+pub(crate) fn serialize_secret<M: SerializeMap>(
+    map: &mut M,
+    name: &str,
+    secret: &SecretRef,
+) -> Result<(), M::Error> {
+    match secret {
+        SecretRef::Env(variable) => map.serialize_entry(&format!("{name}_env"), variable),
+        SecretRef::File(path) => map.serialize_entry(&format!("{name}_file"), path),
+    }
+}
+
+/// [`serialize_secret`] for a secret that may be unset, which writes no key.
+pub(crate) fn serialize_optional_secret<M: SerializeMap>(
+    map: &mut M,
+    name: &str,
+    secret: Option<&SecretRef>,
+) -> Result<(), M::Error> {
+    secret.map_or(Ok(()), |secret| serialize_secret(map, name, secret))
 }
 
 #[cfg(test)]

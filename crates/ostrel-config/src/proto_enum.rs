@@ -51,6 +51,12 @@ impl<T: Copy + Default + PartialEq + TryFrom<i32>> Visitor<'_> for ProtoNames<T>
 macro_rules! read_by_proto_name {
     ($($enumeration:ty),+ $(,)?) => {
         $(
+            impl crate::parsed::ConfigName for $enumeration {
+                fn config_name(&self) -> &str {
+                    self.as_str_name()
+                }
+            }
+
             impl<'de> Deserialize<'de> for Parsed<$enumeration> {
                 fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                     ProtoNames {

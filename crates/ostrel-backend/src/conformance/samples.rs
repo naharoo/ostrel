@@ -101,6 +101,8 @@ pub(crate) fn node(version: &str) -> NodeInfo {
         node_id: NodeId::generate(),
         version: version.to_owned(),
         started_at: conformance_start(),
+        counts: None,
+        lease_ends_at: None,
     }
 }
 
@@ -121,6 +123,7 @@ pub(crate) fn registration(
         capacity: CAPACITY,
         labels: BTreeMap::from([("zone".to_owned(), "a".to_owned())]),
         lease_ttl: LEASE_TTL,
+        sdk: None,
     }
 }
 

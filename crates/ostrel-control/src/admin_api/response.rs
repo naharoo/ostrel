@@ -9,7 +9,10 @@ use ostrel_registry::pipeline::{
 };
 use serde::Serialize;
 
+use super::query::QueryError;
+use super::reads::ReadError;
 use super::request::UploadError;
+use super::writes::WriteError;
 
 pub(super) const PROBLEM_JSON: &str = "application/problem+json";
 
@@ -33,6 +36,8 @@ pub(super) const CONTRACT_REJECTED: &str = "urn:ostrel:control:contract-rejected
 pub(super) const CONFLICT: &str = "urn:ostrel:control:conflict";
 /// The problem type of a request the Backend could not answer.
 pub(super) const UNAVAILABLE: &str = "urn:ostrel:control:unavailable";
+/// The problem type of a write the Backend may have applied.
+pub(super) const UNCONFIRMED: &str = "urn:ostrel:control:unconfirmed";
 /// The problem type of a request that failed for a reason the Admin API does not expose.
 pub(super) const INTERNAL: &str = "urn:ostrel:control:internal";
 
@@ -205,6 +210,101 @@ pub(super) fn upload_problem(error: &UploadError) -> ProblemResponse {
         | UploadError::UnreadableBody => (BAD_REQUEST, "Bad request", StatusCode::BAD_REQUEST),
     };
     ProblemResponse::new(kind, title, status, error.to_string())
+}
+
+/// The problem the Admin API answers a malformed query with.
+pub(super) fn query_problem(error: &QueryError) -> ProblemResponse {
+    ProblemResponse::new(
+        BAD_REQUEST,
+        "Bad request",
+        StatusCode::BAD_REQUEST,
+        error.to_string(),
+    )
+}
+
+/// The problem the Admin API answers a request for something it does not hold.
+pub(super) fn missing(detail: &str) -> ProblemResponse {
+    ProblemResponse::new(
+        NOT_FOUND,
+        "Not found",
+        StatusCode::NOT_FOUND,
+        detail.to_owned(),
+    )
+}
+
+/// The problem the Admin API answers a request whose body it cannot act on.
+pub(super) fn bad_request(detail: String) -> ProblemResponse {
+    ProblemResponse::new(BAD_REQUEST, "Bad request", StatusCode::BAD_REQUEST, detail)
+}
+
+/// The problem the Admin API answers a request whose body is not sent as JSON.
+pub(super) fn unsupported_media_type(detail: String) -> ProblemResponse {
+    ProblemResponse::new(
+        UNSUPPORTED_MEDIA_TYPE,
+        "Unsupported media type",
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        detail,
+    )
+}
+
+/// The problem the Admin API answers a request whose body is larger than it reads.
+pub(super) fn payload_too_large(detail: String) -> ProblemResponse {
+    ProblemResponse::new(
+        PAYLOAD_TOO_LARGE,
+        "Payload too large",
+        StatusCode::PAYLOAD_TOO_LARGE,
+        detail,
+    )
+}
+
+/// The problem the Admin API answers a write that failed with.
+pub(super) fn write_problem(error: &WriteError) -> ProblemResponse {
+    let detail = error.to_string();
+    match error {
+        WriteError::Unavailable(_) => ProblemResponse::new(
+            UNAVAILABLE,
+            "Unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+            detail,
+        ),
+        WriteError::Unconfirmed(_) => ProblemResponse::new(
+            UNCONFIRMED,
+            "Unconfirmed",
+            StatusCode::SERVICE_UNAVAILABLE,
+            detail,
+        ),
+        WriteError::Internal(_) => ProblemResponse::new(
+            INTERNAL,
+            "Internal error",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            detail,
+        ),
+    }
+}
+
+/// The problem the Admin API answers a read that failed with.
+pub(super) fn read_problem(error: &ReadError) -> ProblemResponse {
+    let detail = error.to_string();
+    match error {
+        ReadError::Invalid(_) => {
+            ProblemResponse::new(BAD_REQUEST, "Bad request", StatusCode::BAD_REQUEST, detail)
+        }
+        ReadError::Conflict(_) => {
+            ProblemResponse::new(CONFLICT, "Conflict", StatusCode::CONFLICT, detail)
+        }
+        ReadError::Unavailable(_) => ProblemResponse::new(
+            UNAVAILABLE,
+            "Unavailable",
+            StatusCode::SERVICE_UNAVAILABLE,
+            detail,
+        ),
+        ReadError::Internal(_) => ProblemResponse::new(
+            INTERNAL,
+            "Internal error",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            detail,
+        ),
+    }
 }
 
 /// What a failed check or push answers with.

@@ -72,5 +72,6 @@ Unit tests live next to the code they test, integration tests in each crate's `t
 ## 4.3 Build outputs
 
 - One statically linkable binary `ostrel` (Linux x86_64 and aarch64 musl targets [SD]); container image `ostrel:<version>` based on `gcr.io/distroless/static` [SD].
+- The image is published as `ghcr.io/naharoo/ostrel:<version>`, for linux/amd64 and linux/arm64, when the maintainer pushes the tag `v<version>`, and no `latest` is published; it runs as the numeric user 65532 with `serve` as its default command, has no shell, and carries the `org.opencontainers.image.*` labels. `ostrel version` reports which of `test-clock` and `profiling` the binary was built with, and a release is built only if both are off [SD].
 - The UI's static assets (htmx, CSS, icons) MUST be embedded in the binary.
 - Each SDK is published from `sdks/*` with the same version number as the binary ([§30.9](30-sdks-codegen.md)).

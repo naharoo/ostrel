@@ -86,6 +86,12 @@ impl<'de> Deserialize<'de> for OpGlob {
     }
 }
 
+impl serde::Serialize for OpGlob {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
 #[cfg(test)]
 #[path = "op_glob_test.rs"]
 mod op_glob_test;

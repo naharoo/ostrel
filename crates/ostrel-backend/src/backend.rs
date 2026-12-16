@@ -11,11 +11,12 @@ use crate::Result;
 use crate::types::{
     Admission, AppendResult, AttemptProgress, AttemptResult, AttemptState, AuditEvent, AuditFilter,
     CallFilter, CallRecord, CallSelector, CallSummary, CancelRequest, CancelResult, Capabilities,
-    Channel, ClaimId, ClaimRequest, Claimed, Completion, ContractChanges, DedupRecord,
-    DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo, LeaseState,
-    NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite, Seq,
-    SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind, Transition, WrappedDek,
+    Channel, ClaimId, ClaimRequest, Claimed, ClusterCounts, Completion, ContractChanges,
+    DedupRecord, DispatchSpec, Event, EventStream, Expired, ExpiryId, ExpiryKind, GroupInfo,
+    LeaseState, NewCall, Next, NodeInfo, Page, Paged, PutRevision, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, Resolve, Revision, RevisionMeta, RevisionNumber, RevisionWrite,
+    SamplerLease, Seq, SessionId, StoredResult, StreamItem, StreamRef, StreamState, SweepKind,
+    Transition, WrappedDek,
 };
 #[cfg(doc)]
 use crate::types::{Made, Moved};
@@ -72,6 +73,20 @@ pub trait Backend: Send + Sync + 'static {
     async fn node_heartbeat(&self, node: &NodeInfo, ttl: Duration) -> Result<()>;
     async fn node_leave(&self, node_id: &NodeId) -> Result<()>;
     async fn nodes(&self) -> Result<Vec<NodeInfo>>;
+    /// Takes the sampler lease for `node` for `ttl`, or renews it if `node` holds it. Atomic: the lease is
+    /// granted when it is free or its end has come (Backend time), renewed by its holder, and never taken from a
+    /// holder whose lease is live, which answers [`SamplerLease::HeldBy`] with the holder. A `ttl` the Backend
+    /// cannot represent is `Invalid`, as for `node_heartbeat`.
+    async fn acquire_sampler(&self, node: &NodeId, ttl: Duration) -> Result<SamplerLease>;
+    /// Gives up the sampler lease if `node` holds it, so that the next request takes it at once. Changes nothing
+    /// for a node that does not hold it.
+    async fn release_sampler(&self, node: &NodeId) -> Result<()>;
+    /// The counts of the cluster that the sampled gauges report, read in one step so that they describe one
+    /// instant. An expired record is absent, as for every read. An adapter that keeps calls outside the process
+    /// answers from bookkeeping it keeps for the purpose, and never walks every call that exists per read; one
+    /// that keeps them in the process may walk what it stores. A read may repair that bookkeeping, so it is not
+    /// a read of a replica.
+    async fn cluster_counts(&self) -> Result<ClusterCounts>;
 
     /// Idempotent by `r.reg_id`; registering again re-binds the registration to its new Session and node. A live
     /// registration belongs to `r.client_id`: another client naming its `reg_id` is a [`crate::BackendError::Conflict`],
