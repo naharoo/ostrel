@@ -1048,3 +1048,7 @@ macro_rules! run_conformance {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod mod_test;
+
+#[cfg(test)]
+#[path = "catalogue_test.rs"]
+mod catalogue_test;
