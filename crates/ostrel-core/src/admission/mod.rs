@@ -42,7 +42,8 @@ use prost::Message as _;
 use prost_reflect::DynamicMessage;
 
 use crate::admission::admit_retry::{
-    ADMIT_TRIES, AdmissionRetry, AdmitAnswer, AdmitFailure, AdmitRetryBudget, admit_through,
+    ADMIT_TRIES, ADMIT_TRY_FLOOR, AdmissionRetry, AdmitAnswer, AdmitFailure, AdmitRetryBudget,
+    BACKOFF_FLOOR, admit_through,
 };
 use crate::admission::caller::{Caller, CallerAuth, identify_caller};
 use crate::admission::caller_options::{
@@ -586,7 +587,8 @@ impl<'a> AdmissionPipeline<'a> {
             &selection,
             claim.as_ref(),
         )?;
-        self.seal_call(&mut new_call, op.exchange_pattern).await?;
+        self.seal_call(&mut new_call, op.exchange_pattern, deadline)
+            .await?;
         new_call.quotas = exact_checks(&quotas);
         let budget =
             AdmitRetryBudget::new(ADMIT_TRIES).following(AdmissionRetry::of_snapshot(&snapshot));
@@ -800,17 +802,32 @@ impl<'a> AdmissionPipeline<'a> {
     }
 
     /// Envelopes the protected fields of `call`, or refuses the call where the key to do it with cannot be had.
+    ///
+    /// A key the provider could not give, as against refused to give, is asked for again after the backoff
+    /// floor while the wait leaves the admission try floor of the call's time.
     async fn seal_call(
         &self,
         call: &mut NewCall,
         exchange_pattern: ExchangePattern,
+        deadline: Ts,
     ) -> Result<(), AdmissionError> {
-        sealing::seal_call(&self.seal, call, exchange_pattern)
-            .await
-            .map_err(|failure| {
+        loop {
+            let failure = match sealing::seal_call(&self.seal, call, exchange_pattern).await {
+                Ok(()) => return Ok(()),
+                Err(failure) => failure,
+            };
+            let left = self.time_left_until(deadline)?;
+            let retry =
+                failure.is_transient() && left.saturating_sub(BACKOFF_FLOOR) >= ADMIT_TRY_FLOOR;
+            if !retry {
                 tracing::warn!(%failure, call_id = %call.call_id, "a call is refused: its payloads cannot be sealed");
-                AdmissionError::KeyUnavailable
-            })
+                return Err(AdmissionError::KeyUnavailable);
+            }
+            let local = self.clock.local();
+            if let Some(wake_at) = instant_after(local.now(), BACKOFF_FLOOR) {
+                local.sleep_until(wake_at).await;
+            }
+        }
     }
 
     /// The call the Backend stores.

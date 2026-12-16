@@ -6,20 +6,20 @@ use bytes::Bytes;
 use ostrel_backend::Clock as _;
 use ostrel_backend::types::NewCall;
 use ostrel_crypto::{ProviderError, Purpose};
-use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
 use ostrel_proto::ostrel::gateway::v1::TraceContext;
-use ostrel_proto::ostrel::internal::v1::{
-    ForwardBlob, TraceUserAttribute, TraceUserAttributes,
-};
+use ostrel_proto::ostrel::gateway::v1::{Executed, Outcome, OutcomeCode};
+use ostrel_proto::ostrel::internal::v1::{ForwardBlob, TraceUserAttribute, TraceUserAttributes};
 use prost::Message as _;
 
-use crate::admission::mod_test::{Fixture, keyed_fixture, pipeline, sealed_fixture, stamped, start};
+use crate::admission::mod_test::{
+    Fixture, keyed_fixture, pipeline, sealed_fixture, stamped, start,
+};
 use crate::admission::*;
 use crate::payload_seal::{Place, SealFailure};
 use crate::span_id_draw::SpanIdDraw;
 use crate::spans::{RecordingSpans, SampleRatio, SpanDetail};
-use crate::test_seal::{SealRig, seal_rig};
 use crate::test_backend::FakeCall;
+use crate::test_seal::{SealRig, seal_rig};
 use crate::test_support::{access_token, system_time};
 
 const SAMPLED_TRACE: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
@@ -290,7 +290,11 @@ async fn a_dek_the_provider_refuses_refuses_the_call_key_unavailable_and_writes_
 
     assert_eq!(outcome, key_unavailable());
     assert_eq!(rig.provider.asked(), 1, "a refusal is not asked again");
-    assert_eq!(admit_calls_sent(&fixture), Vec::new(), "no admission was sent");
+    assert_eq!(
+        admit_calls_sent(&fixture),
+        Vec::new(),
+        "no admission was sent"
+    );
     assert_eq!(fixture.backend.admitted(), Vec::new());
 }
 

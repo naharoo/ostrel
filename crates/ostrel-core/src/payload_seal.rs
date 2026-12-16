@@ -37,6 +37,19 @@ pub enum SealFailure {
     Cipher(#[from] SealError),
 }
 
+impl SealFailure {
+    /// Whether asking for the key again may succeed.
+    pub const fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            Self::KeyUnavailable {
+                transient: true,
+                ..
+            }
+        )
+    }
+}
+
 impl PartialEq for SealFailure {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
