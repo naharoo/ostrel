@@ -22,6 +22,11 @@ use crate::keygen::keys_document;
 const TOKEN_ENDPOINT: &str = "https://ostrel.test/oauth2/token";
 const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
+/// The one moment every test of this module reads from a clock: the assertions, the node and the sdk agree on it.
+fn now() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+}
+
 fn signing_key() -> Ed25519KeyPair {
     Ed25519KeyPair::from_seed_unchecked(&[7; 32]).expect("a seed of 32 bytes is a key")
 }
@@ -102,7 +107,7 @@ fn authentication_for(method: &str) -> ClientAuthentication {
 #[tokio::test]
 async fn a_node_issues_a_token_to_a_private_key_jwt_client_that_presents_its_assertion() {
     let node = authentication_for(&inline_keys());
-    let now = SystemTime::now();
+    let now = now();
 
     let issued = node
         .auth
@@ -124,7 +129,7 @@ async fn a_node_issues_a_token_to_a_private_key_jwt_client_that_presents_its_ass
 #[tokio::test]
 async fn a_node_refuses_an_assertion_it_has_seen_before() {
     let node = authentication_for(&inline_keys());
-    let now = SystemTime::now();
+    let now = now();
     let request = request_with(assertion_of("partner", "jti-1", now));
     node.auth
         .issue_token(&request, &node.limits, now)
@@ -164,7 +169,7 @@ async fn a_node_fetches_the_keys_of_a_jwks_uri_client_from_that_uri() {
     let (address, serving) = endpoint_that_hangs_up().await;
     let uri = format!("https://{address}/jwks.json");
     let node = authentication_for(&format!("{{ jwks_uri: \"{uri}\" }}"));
-    let now = SystemTime::now();
+    let now = now();
 
     let refused = node
         .auth
@@ -274,11 +279,7 @@ fn asking(node: &Arc<ClientAuthentication>) -> AskForToken {
                 ..TokenRequest::default()
             };
             Ok(
-                match node
-                    .auth
-                    .issue_token(&request, &node.limits, SystemTime::now())
-                    .await
-                {
+                match node.auth.issue_token(&request, &node.limits, now()).await {
                     Ok(issued) => EndpointAnswer {
                         status: 200,
                         body: json!({
@@ -311,7 +312,7 @@ fn sdk_tokens(key: &Value, node: &Arc<ClientAuthentication>) -> ClientTokens {
         }),
         ask: asking(node),
     };
-    ClientTokens::new(credentials, source, &Time::runtime())
+    ClientTokens::new(credentials, source, &Time::runtime().with_wall(now))
         .with_token_endpoint(TOKEN_ENDPOINT.parse().expect("an endpoint"))
 }
 
@@ -327,7 +328,7 @@ async fn the_sdk_obtains_a_token_from_a_node_with_a_key_of_each_algorithm() {
 
         let client = node
             .auth
-            .validate_access_token(token.expose(), SystemTime::now())
+            .validate_access_token(token.expose(), now())
             .unwrap_or_else(|error| panic!("{algorithm}: {error}"));
         assert_eq!(client.identity.id, "partner", "{algorithm}");
     }
