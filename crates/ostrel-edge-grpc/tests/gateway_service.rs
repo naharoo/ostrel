@@ -40,8 +40,8 @@ use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::drain::{Drain, DrainSignal};
 use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
-    AskedHeartbeat, Claimed, InvocationTypes, RegisterError, RegisterRefused, ReportId,
-    ResponderInstance, ResponderSessions, Resumed, SessionId, SessionTerms, SessionToken,
+    Claimed, InvocationTypes, RegisterError, RegisterRefused, ReportId, ResponderInstance,
+    ResponderSessions, Resumed, SessionId, SessionTerms, SessionToken,
 };
 use ostrel_core::sdk_support::SupportWindow;
 use ostrel_core::stream_reader::{Batch, Forward};
@@ -470,15 +470,8 @@ fn responder_use_cases() -> Fixture<ResponderUseCases> {
                 &attempts,
             )
         }),
-        ask_heartbeat: Arc::new(|begun| {
-            Box::pin(async move {
-                let asked = AskedHeartbeat {
-                    leases: Ok(Vec::new()),
-                    states: Ok(Vec::new()),
-                };
-                (begun, asked)
-            })
-        }),
+        ask_to_renew: Arc::new(|_begun| Box::pin(async { Ok(Vec::new()) })),
+        ask_progress: Arc::new(|_begun| Box::pin(async { Ok(Vec::new()) })),
         finish_heartbeat: Arc::new(|session, begun, asked| {
             ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
         }),

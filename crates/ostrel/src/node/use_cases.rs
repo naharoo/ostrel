@@ -21,9 +21,9 @@ use ostrel_core::responders::session_token::SessionToken;
 use ostrel_core::responders::{ResponderInstance, ResponderSessions, SessionId};
 use ostrel_core::stream_writer::WriteRefused;
 use ostrel_edge_grpc::gateway::session::use_cases::{
-    AskForClaim, AskForHeartbeat, BeginClaim, BeginHeartbeat, BookResult, DeclareInvocationStream,
-    DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance, RecordResult,
-    ReopenQueueWatch, ResponderUseCases, Session,
+    AskForClaim, AskForProgress, AskToRenew, BeginClaim, BeginHeartbeat, BookResult,
+    DeclareInvocationStream, DeclareInvocationTypes, FinishClaim, FinishHeartbeat, NameInstance,
+    RecordResult, ReopenQueueWatch, ResponderUseCases, Session,
 };
 
 /// The parts of a node the call use cases read, which live as long as the process.
@@ -235,23 +235,27 @@ fn claiming(
     (begin, ask, finish)
 }
 
-/// The three steps of a heartbeat: what it asks, the Backend's answers, and what it booked.
+/// The steps of a heartbeat: what it asks, the Backend's two answers, and what it booked.
 fn heartbeating(
     sessions: &'static ResponderSessions<'static>,
-) -> (BeginHeartbeat, AskForHeartbeat, FinishHeartbeat) {
+) -> (BeginHeartbeat, AskToRenew, AskForProgress, FinishHeartbeat) {
     let begin: BeginHeartbeat = Arc::new(|session: &mut Session, attempts| {
         ResponderSessions::begin_heartbeat(&session.instance, &mut session.registrations, &attempts)
     });
-    let ask: AskForHeartbeat = Arc::new(move |begun| {
+    let ask_to_renew: AskToRenew = Arc::new(move |begun| {
         Box::pin(async move {
-            let asked = sessions.ask_heartbeat(&begun).await;
-            (begun, asked)
+            sessions
+                .ask_to_renew(&begun.session_id, &begun.renewals)
+                .await
         })
+    });
+    let ask_progress: AskForProgress = Arc::new(move |begun| {
+        Box::pin(async move { sessions.ask_progress(&begun.session_id, &begun.sent).await })
     });
     let finish: FinishHeartbeat = Arc::new(|session: &mut Session, begun, asked| {
         ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
     });
-    (begin, ask, finish)
+    (begin, ask_to_renew, ask_progress, finish)
 }
 
 /// The instance of a Session, named when its `Hello` is read.
@@ -272,7 +276,7 @@ pub fn responder_use_cases(
     let authenticating_failures = failures.clone();
     let renewing = Arc::clone(client_auth);
     let (begin_claim, ask_claim, finish_claim) = claiming(sessions);
-    let (begin_heartbeat, ask_heartbeat, finish_heartbeat) = heartbeating(sessions);
+    let (begin_heartbeat, ask_to_renew, ask_progress, finish_heartbeat) = heartbeating(sessions);
     ResponderUseCases {
         terms: sessions.terms(),
         authenticate: Arc::new(move |token| {
@@ -340,7 +344,8 @@ pub fn responder_use_cases(
         ask_claim,
         finish_claim,
         begin_heartbeat,
-        ask_heartbeat,
+        ask_to_renew,
+        ask_progress,
         finish_heartbeat,
     }
 }

@@ -31,12 +31,12 @@ use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::dispatch::{DispatchPlan, GroupSelection};
 use ostrel_core::open_count::OpenCount;
 use ostrel_core::responders::{
-    AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity,
-    ClaimContinuation, ClaimOutcome, Claimed, GivenUpClaim, HandFedWakes, Invocation,
-    InvocationStream, InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered,
-    RegistrationError, RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance,
-    ResponderSessions, ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId,
-    SessionTerms, SessionToken, SpanId, StreamUnreadable, Unauthenticated, UnknownRegistration,
+    AttemptHeartbeat, AttemptState, BackendError, BegunClaim, Capacity, ClaimContinuation,
+    ClaimOutcome, Claimed, GivenUpClaim, HandFedWakes, Invocation, InvocationStream,
+    InvocationTypes, LeaseState, PendingClaim, RegisterError, Registered, RegistrationError,
+    RegistrationRequest, Reopened, ReportId, ReportedResult, ResponderInstance, ResponderSessions,
+    ResultRefused, ResumeRequest, Resumed, RevisionNumber, SessionId, SessionTerms, SessionToken,
+    SpanId, StreamUnreadable, Unauthenticated, UnknownRegistration,
 };
 use ostrel_core::sdk_support::{SdkSupport, SupportWindow};
 use ostrel_core::stop_notices::StopNotices;
@@ -62,11 +62,11 @@ use crate::gateway::frame_stream::{FrameSink, FrameStream, frame_channel, next_f
 use crate::gateway::session::frames::wire_attempt;
 use crate::gateway::session::hello::MetadataSdk;
 use crate::gateway::session::use_cases::{
-    AskForClaim, AskForHeartbeat, AuthenticateSession, BeginClaim, BeginHeartbeat, BookResult,
-    DeclareInvocationStream, DeclareInvocationTypes, Deregister as DeregisterUseCase, DrawReportId,
-    FinishClaim, NameInstance, RecordResult, Register as RegisterUseCase, RenewSessionToken,
-    ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session, StoppedAttempt,
-    TimeLeftOfInvocation,
+    AskForClaim, AskForProgress, AskToRenew, AuthenticateSession, BeginClaim, BeginHeartbeat,
+    BookResult, DeclareInvocationStream, DeclareInvocationTypes, Deregister as DeregisterUseCase,
+    DrawReportId, FinishClaim, NameInstance, RecordResult, Register as RegisterUseCase,
+    RenewSessionToken, ReopenQueueWatch, ResponderUseCases, Resume as ResumeUseCase, Session,
+    StoppedAttempt, TimeLeftOfInvocation,
 };
 use crate::oauth::test_support::{NOW, at, client_auth};
 use ostrel_core::call_use_cases::{
@@ -549,6 +549,7 @@ struct Programmed {
     /// What the next reads of a grant find, in order; a read past them finds nothing to tell.
     tells: VecDeque<Result<Forward, ReadFailed>>,
     heartbeat_gate: Option<Arc<tokio::sync::Semaphore>>,
+    renewal_gate: Option<Arc<tokio::sync::Semaphore>>,
     completion_panics: usize,
     /// The registrations that get a queue watch when the node accepts them, with the group and op it watches.
     watched: BTreeMap<RegId, (GroupName, OpId)>,
@@ -1189,7 +1190,16 @@ impl FakeNode {
         }
     }
 
-    /// Every heartbeat's questions to the Backend are held, once asked, until the returned gate lets one through.
+    /// The renewal of the leases every heartbeat asks the Backend is held, once asked, until the returned gate
+    /// lets one through.
+    pub(crate) fn will_hold_the_renewals(&self) -> HeartbeatGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed().renewal_gate = Some(Arc::clone(&gate));
+        HeartbeatGate(gate)
+    }
+
+    /// The pass of the attempts every heartbeat asks the Backend is held, once asked, until the returned gate
+    /// lets one through.
     pub(crate) fn will_hold_the_heartbeats(&self) -> HeartbeatGate {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         self.programmed().heartbeat_gate = Some(Arc::clone(&gate));
@@ -1359,7 +1369,8 @@ impl FakeNode {
             resume: self.resuming(),
             deregister: self.deregistering(),
             begin_heartbeat: self.beginning_heartbeats(),
-            ask_heartbeat: self.asking_for_heartbeats(),
+            ask_to_renew: self.asking_to_renew(),
+            ask_progress: self.asking_for_progress(),
             finish_heartbeat: Arc::new(|session, begun, asked| {
                 ResponderSessions::finish_heartbeat(&mut session.registrations, begun, asked)
             }),
@@ -1529,28 +1540,36 @@ impl FakeNode {
         })
     }
 
-    fn asking_for_heartbeats(&self) -> AskForHeartbeat {
+    fn asking_to_renew(&self) -> AskToRenew {
         let node = self.clone();
-        Arc::new(move |begun| {
+        Arc::new(move |_begun| {
+            let node = node.clone();
+            Box::pin(async move {
+                let gate = node.programmed().renewal_gate.clone();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
+                node.programmed()
+                    .renewals
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(Vec::new()))
+            })
+        })
+    }
+
+    fn asking_for_progress(&self) -> AskForProgress {
+        let node = self.clone();
+        Arc::new(move |_begun| {
             let node = node.clone();
             Box::pin(async move {
                 let gate = node.programmed().heartbeat_gate.clone();
                 if let Some(gate) = gate {
                     gate.acquire().await.expect("the gate stays open").forget();
                 }
-                let mut programmed = node.programmed();
-                let asked = AskedHeartbeat {
-                    leases: programmed
-                        .renewals
-                        .pop_front()
-                        .unwrap_or_else(|| Ok(Vec::new())),
-                    states: programmed
-                        .rebindings
-                        .pop_front()
-                        .unwrap_or_else(|| Ok(Vec::new())),
-                };
-                drop(programmed);
-                (begun, asked)
+                node.programmed()
+                    .rebindings
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(Vec::new()))
             })
         })
     }

@@ -860,7 +860,8 @@ impl Flight {
         named: Vec<AttemptRef>,
     ) {
         let begun = (service.responders.begin_heartbeat)(session, attempts);
-        let ask = Arc::clone(&service.responders.ask_heartbeat);
+        let ask_to_renew = Arc::clone(&service.responders.ask_to_renew);
+        let ask_progress = Arc::clone(&service.responders.ask_progress);
         let given_up = begun.clone();
         let deadline = service
             .waits
@@ -869,9 +870,14 @@ impl Flight {
             .sleep(service.responders.terms.heartbeat_interval);
         self.heartbeating = Some(named);
         self.steps.spawn(async move {
+            let asking = async {
+                let leases = ask_to_renew(begun.clone()).await;
+                let states = ask_progress(begun.clone()).await;
+                AskedHeartbeat { leases, states }
+            };
             tokio::select! {
                 biased;
-                (begun, asked) = ask(begun) => Done::Heartbeat(begun, asked),
+                asked = asking => Done::Heartbeat(begun, asked),
                 () = deadline => Done::Heartbeat(given_up, AskedHeartbeat::unanswered()),
             }
         });

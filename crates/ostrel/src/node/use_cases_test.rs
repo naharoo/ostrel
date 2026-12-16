@@ -29,7 +29,7 @@ use ostrel_core::cancellation::CancelReason;
 use ostrel_core::cancellation::CancelResult;
 use ostrel_core::capabilities::StreamsCapability;
 use ostrel_core::node_clock::NodeClock;
-use ostrel_core::responders::{SessionRegistrations, SessionToken};
+use ostrel_core::responders::{AskedHeartbeat, SessionRegistrations, SessionToken};
 use ostrel_proto::identifiers::{AttemptNumber, AttemptRef, Branch, CallId, NodeId, Ts};
 use ostrel_proto::ostrel::gateway::v1::{ExchangePattern, TraceContext};
 use ostrel_registry::ContractRules;
@@ -363,7 +363,10 @@ async fn a_session_that_holds_no_registration_renews_nothing() {
 
     let mut session = session;
     let begun = (node.responders.begin_heartbeat)(&mut session, Vec::new());
-    let (begun, asked) = (node.responders.ask_heartbeat)(begun).await;
+    let asked = AskedHeartbeat {
+        leases: (node.responders.ask_to_renew)(begun.clone()).await,
+        states: (node.responders.ask_progress)(begun.clone()).await,
+    };
     let heartbeated = (node.responders.finish_heartbeat)(&mut session, &begun, asked);
 
     assert_eq!(

@@ -549,7 +549,7 @@ impl<'a> ResponderSessions<'a> {
             .map_err(RegistrationError::Backend)
     }
 
-    async fn ask_to_renew(
+    pub async fn ask_to_renew(
         &self,
         session_id: &SessionId,
         renewals: &[RegRenewal],
@@ -591,15 +591,6 @@ impl<'a> ResponderSessions<'a> {
             session_id: instance.session_id.clone(),
             renewals: held.renewals(),
             sent: Self::begin_progress(held, reported),
-        }
-    }
-
-    /// Asks the Backend to renew the leases and to take the pass: the two answers are kept apart, because a
-    /// failure of one is not a failure of the other.
-    pub async fn ask_heartbeat(&self, begun: &BegunHeartbeat) -> AskedHeartbeat {
-        AskedHeartbeat {
-            leases: self.ask_to_renew(&begun.session_id, &begun.renewals).await,
-            states: self.ask_progress(&begun.session_id, &begun.sent).await,
         }
     }
 
@@ -656,7 +647,7 @@ impl<'a> ResponderSessions<'a> {
         held.entries_of_pass(reported)
     }
 
-    async fn ask_progress(
+    pub async fn ask_progress(
         &self,
         session_id: &SessionId,
         sent: &[AttemptHeartbeat],
