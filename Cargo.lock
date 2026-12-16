@@ -2901,6 +2901,7 @@ name = "ostrel-sdk"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "futures-core",
  "h2",
  "http",
@@ -2914,6 +2915,7 @@ dependencies = [
  "rand 0.10.4",
  "rcgen",
  "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

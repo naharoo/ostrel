@@ -37,6 +37,7 @@
 //! span's context; **work it spawns on another task does not inherit that context**, so such a task carries it
 //! itself (`FutureExt::with_current_context`).
 
+mod assertion;
 pub mod backoff;
 pub mod call;
 pub mod client;

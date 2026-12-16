@@ -25,6 +25,8 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+base64 = { workspace = true }
+ring = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
 proptest = { workspace = true }
