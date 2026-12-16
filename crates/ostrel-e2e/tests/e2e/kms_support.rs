@@ -44,12 +44,32 @@ pub(crate) async fn cluster_sealing_with_kms(
     idp: &Issuer,
     kms: &FakeKms,
 ) -> Result<Cluster, Box<dyn Error>> {
+    cluster_with_crypto(nodes, idp, kms, crypto_section()).await
+}
+
+/// The crypto section of a cluster whose data keys are wrapped by one master key for every tenant and kept in a
+/// node's cache for `cache_ttl`, with no tenant key to check again.
+pub(crate) fn shared_key_crypto_section(cache_ttl: Duration) -> String {
+    format!(
+        "crypto:\n  payload_encryption:\n    provider: aws-kms\n    aws_kms:\n      key_id: key-default\n      region: eu-west-1\n      dek_scope: tenant_op\n    dek_rotation:\n      max_age: {}s\n    dek_cache:\n      ttl: {}s\n",
+        DEK_MAX_AGE.as_secs(),
+        cache_ttl.as_secs(),
+    )
+}
+
+/// As [`cluster_sealing_with_kms`], with the `crypto` section `section`.
+pub(crate) async fn cluster_with_crypto(
+    nodes: usize,
+    idp: &Issuer,
+    kms: &FakeKms,
+    section: String,
+) -> Result<Cluster, Box<dyn Error>> {
     for key in KEYS {
         kms.create_key(key);
     }
     let mut options = with_tokens_out_of_reach_of_the_clock(on_a_manual_clock(nodes));
     options.extra.options.encrypt_payloads = true;
-    options.extra.sections = vec![crypto_section()];
+    options.extra.sections = vec![section];
     options.extra.auth_lines = user_auth_lines(idp, &["subject"]);
     options.extra.listener_require_client_auth = Some(true);
     options.extra.kms_endpoint = Some(kms.endpoint());
@@ -72,17 +92,32 @@ pub(crate) struct Sent {
     pub(crate) id: String,
 }
 
-/// The header of a `Vouch` call of a user of `tenant` that carries `marker`, given the longest call a node takes.
+/// The header of a call of `op` for the user whose token is `token`, carrying `marker`, given the longest call a
+/// node takes.
+pub(crate) fn call_header(
+    op: &str,
+    token: &str,
+    marker: &str,
+) -> Result<InvokeClientFrame, Box<dyn Error>> {
+    Ok(header_frame(CallHeader {
+        timeout: Some(prost_types::Duration::try_from(LONGEST_CALL)?),
+        ..header_for(op, marker, token)
+    }))
+}
+
+/// The header of a `Vouch` call of a user of `tenant` that carries `marker`.
 fn vouch_header(
     idp: &Issuer,
     tenant: &str,
     marker: &str,
 ) -> Result<InvokeClientFrame, Box<dyn Error>> {
     let token = user_token_in(idp, &format!("user-of-{tenant}"), tenant)?;
-    Ok(header_frame(CallHeader {
-        timeout: Some(prost_types::Duration::try_from(LONGEST_CALL)?),
-        ..header_for(Passports::VOUCH, marker, &token)
-    }))
+    call_header(Passports::VOUCH, &token, marker)
+}
+
+/// A token of a user of `tenant`.
+pub(crate) fn user_of(idp: &Issuer, tenant: &str) -> Result<String, Box<dyn Error>> {
+    user_token_in(idp, &format!("user-of-{tenant}"), tenant)
 }
 
 /// The end of a `Vouch` call of a user of `tenant` that the node refused to admit.

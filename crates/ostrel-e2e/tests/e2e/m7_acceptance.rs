@@ -44,8 +44,9 @@ use crate::stream_capability::{CHAT, WATCH, streaming_billing};
 use crate::stream_invocation::{invocation_of, item, serving, windowed};
 use crate::stream_items::Stream;
 use crate::support::{
-    BILLING_PACKAGE, LONG_CALL, Test, accepted, accepted_frame, cluster_with, final_of, invoice_of,
-    issue_call, move_call, on_a_manual_clock, options, with_tokens_out_of_reach_of_the_clock,
+    BILLING_PACKAGE, LONG_CALL, Test, accepted, accepted_call_id, accepted_frame, cluster_with,
+    final_of, invoice_of, issue_call, move_call, on_a_manual_clock, options,
+    with_tokens_out_of_reach_of_the_clock,
 };
 use crate::user_support::{
     Users, cluster_of_users, header_for, pass_result, passports_registration, user_token, visit,
@@ -153,9 +154,7 @@ async fn passport_call(
     let mut call = caller.invoke();
     call.send(header_frame(traced_header("request-marker-visit", &token)))
         .await?;
-    let id = crate::support::accepted_call_id(&mut call)
-        .await?
-        .to_string();
+    let id = accepted_call_id(&mut call).await?.to_string();
 
     let held = cluster.redis.keyspace_dump().await?;
     grant_credits(&mut session, &registered.reg_id, 1).await?;
@@ -466,7 +465,7 @@ async fn a_channel_over_grpc_delivers_every_item_both_ways_while_redis_holds_non
     header.initial_credit_bytes = 1024;
     call.send(crate::stream_invocation::header_frame(header))
         .await?;
-    let call_id = crate::support::accepted_call_id(&mut call).await?;
+    let call_id = accepted_call_id(&mut call).await?;
     let invocation = invocation_of(&mut session).await?;
     let attempt = invocation.r#ref.clone().ok_or("no attempt")?;
     let mut stream = Stream {
@@ -1004,5 +1003,156 @@ async fn a_disabled_tenant_key_makes_only_that_tenants_calls_end_key_unavailable
         !globex_after.id.is_empty(),
         "the other tenant's new call is accepted"
     );
+    Ok(())
+}
+
+const OPS_OF_THE_CLUSTER: [&str; 2] = [Passports::GREET, Passports::VOUCH];
+const TENANTS_OF_THE_CLUSTER: [&str; 2] = [kms_support::ACME, kms_support::GLOBEX];
+const CALLS_PER_PERIOD: usize = 500;
+const CALLS_AT_ONCE: usize = 50;
+
+/// Sends the calls numbered `numbers` in groups that are all admitted before any is answered, then answers each
+/// group through the Session and reads every Final. Call `n` goes to node `n % 2`, uses the op `(n / 2) % 2` and
+/// the user of the tenant `(n / 4) % 2`, so each node sees each of the four scopes in each group of eight.
+async fn answered_calls(
+    cluster: &Cluster,
+    callers: &[RawClient; 2],
+    tokens: &[String; 2],
+    session: &mut Session,
+    reg_id: &str,
+    numbers: std::ops::Range<usize>,
+) -> Test {
+    for group in numbers.clone().step_by(CALLS_AT_ONCE) {
+        let size = (numbers.end - group).min(CALLS_AT_ONCE);
+        grant_credits(session, reg_id, u32::try_from(size)?).await?;
+        heartbeat_acked(session).await?;
+        cluster
+            .until_credits_advertised(Passports::GREET, 1)
+            .await?;
+        let mut streams = Vec::new();
+        for number in group..group + size {
+            let caller = callers.get(number % 2).ok_or("no caller")?;
+            let op = OPS_OF_THE_CLUSTER.get((number / 2) % 2).ok_or("no op")?;
+            let token = tokens.get((number / 4) % 2).ok_or("no tenant")?;
+            let mut stream = caller.invoke();
+            stream
+                .send(kms_support::call_header(
+                    op,
+                    token,
+                    &format!("visit-{number}"),
+                )?)
+                .await?;
+            accepted_call_id(&mut stream).await?;
+            streams.push(stream);
+        }
+        for _answered in &streams {
+            let invocation = loop {
+                let frame = next_frame(session).await?;
+                if let session_server_frame::Frame::Invocation(invocation) = frame {
+                    break invocation;
+                }
+                if !matches!(frame, session_server_frame::Frame::ResultAck(_)) {
+                    return Err(format!("the session was given {frame:?}, no invocation").into());
+                }
+            };
+            session
+                .send(pass_result(
+                    invocation.r#ref.as_ref().ok_or("no attempt")?,
+                    "answer",
+                ))
+                .await?;
+        }
+        for stream in &mut streams {
+            let done = final_of(stream).await?;
+            assert_eq!(done.outcome.ok_or("no outcome")?.code(), OutcomeCode::Ok);
+        }
+    }
+    Ok(())
+}
+
+/// The requests of `operation` a node counts in `ostrel_kms_requests_total`, of every outcome.
+async fn counted_by_the_node(
+    cluster: &Cluster,
+    node: usize,
+    operation: &str,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let rendered = cluster.node(node).metrics().await?;
+    let label = format!("operation=\"{operation}\"");
+    let mut total = 0;
+    for line in rendered
+        .lines()
+        .filter(|line| line.starts_with("ostrel_kms_requests_total{") && line.contains(&label))
+    {
+        let (_series, value) = line.rsplit_once(' ').ok_or("a series with no value")?;
+        total += value.parse::<u64>()?;
+    }
+    Ok(total)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kms_calls_per_node_are_one_generate_per_scope_per_rotation_and_one_decrypt_per_dek_seen()
+-> Test {
+    let idp = Issuer::start().await?;
+    let kms = FakeKms::start().await;
+    let section = kms_support::shared_key_crypto_section(std::time::Duration::from_hours(1));
+    let cluster = kms_support::cluster_with_crypto(2, &idp, &kms, section).await?;
+    let callers = [cluster.raw_client(0).await?, cluster.raw_client(1).await?];
+    let tokens = [
+        kms_support::user_of(&idp, TENANTS_OF_THE_CLUSTER[0])?,
+        kms_support::user_of(&idp, TENANTS_OF_THE_CLUSTER[1])?,
+    ];
+    let mut session = open(&cluster.raw_client(0).await?).await?;
+    let Answer::Registered(registered) = register(
+        &mut session,
+        passports_registration("pass", "pass", u32::try_from(CALLS_AT_ONCE)?),
+    )
+    .await?
+    else {
+        return Err("the registration was refused".into());
+    };
+    let rotations = 2;
+
+    for period in 0..rotations {
+        let first = period * CALLS_PER_PERIOD;
+        answered_calls(
+            &cluster,
+            &callers,
+            &tokens,
+            &mut session,
+            &registered.reg_id,
+            first..first + CALLS_PER_PERIOD,
+        )
+        .await?;
+        for _half in 0..2 {
+            cluster.advance_clock(kms_support::DEK_MAX_AGE / 2).await?;
+            heartbeat_acked(&mut session).await?;
+        }
+    }
+
+    let scopes = OPS_OF_THE_CLUSTER.len() * TENANTS_OF_THE_CLUSTER.len();
+    let generated = u64::try_from(scopes * rotations)?;
+    for node in 0..2 {
+        let launch = cluster.node(node).launch_token().to_owned();
+        let made = kms.requests(&launch, KmsOperation::GenerateDataKey);
+        let opened = kms.requests(&launch, KmsOperation::Decrypt);
+        assert_eq!(
+            made, generated,
+            "node {node}: one GenerateDataKey per scope sealed per rotation"
+        );
+        assert_eq!(
+            opened, generated,
+            "node {node}: one Decrypt per data key of the other node it opened"
+        );
+        assert_eq!(
+            counted_by_the_node(&cluster, node, "generate_data_key").await?,
+            made,
+            "node {node}: ostrel_kms_requests_total counts the GenerateDataKey requests the fake received"
+        );
+        assert_eq!(
+            counted_by_the_node(&cluster, node, "decrypt").await?,
+            opened,
+            "node {node}: ostrel_kms_requests_total counts the Decrypt requests the fake received"
+        );
+    }
     Ok(())
 }
