@@ -1,6 +1,8 @@
 //! The items of a channel as the real writer and the real reader keep them: sealed in the Backend, charged what
 //! the client sent, and opened only where they were sealed for.
 
+use std::sync::Arc;
+
 use bytes::Bytes;
 use ostrel_backend::types::{AppendResult, StreamDirection, StreamItem, StreamRef};
 use ostrel_backend::{Backend, Clock};
@@ -53,7 +55,7 @@ async fn write_sealed(
     call_id: CallId,
     seq: u64,
 ) -> Result<(), WriteRefused> {
-    let node = PlainSealing::sealing_by(rig.seal.clone()).await;
+    let node = PlainSealing::sealing_by(Arc::clone(&rig.seal)).await;
     ChannelWriter::up(sealed_place(call_id))
         .item(backend, &node.sealer(), seq, Bytes::from_static(PLAINTEXT))
         .await
@@ -76,7 +78,7 @@ async fn read_as(
     direction: StreamDirection,
     from_seq: u64,
 ) -> Result<Vec<StreamItem>, ReadFailed> {
-    let node = PlainSealing::sealing_by(rig.seal.clone()).await;
+    let node = PlainSealing::sealing_by(Arc::clone(&rig.seal)).await;
     let mut reader = ChannelReader::new(place, direction, from_seq);
     reader
         .read(backend, &node.sealer())
@@ -84,7 +86,7 @@ async fn read_as(
         .map(|batch| batch.entries)
 }
 
-fn corrupt(read: Result<Vec<StreamItem>, ReadFailed>) -> bool {
+fn corrupt(read: &Result<Vec<StreamItem>, ReadFailed>) -> bool {
     matches!(read, Err(ReadFailed::Unopenable(SealFailure::Corrupt(_))))
 }
 
@@ -192,7 +194,7 @@ async fn an_item_moved_to_another_call_fails_to_open_through_the_reader() {
     )
     .await;
 
-    assert!(corrupt(read));
+    assert!(corrupt(&read));
 }
 
 #[tokio::test]
@@ -238,8 +240,8 @@ async fn an_item_moved_to_the_other_direction_or_another_seq_fails_to_open_throu
     )
     .await;
 
-    assert!(corrupt(down), "moved to the other direction");
-    assert!(corrupt(later), "moved to another seq");
+    assert!(corrupt(&down), "moved to the other direction");
+    assert!(corrupt(&later), "moved to another seq");
 }
 
 #[tokio::test]
@@ -256,7 +258,7 @@ async fn an_item_read_as_another_op_fails_to_open_through_the_reader() {
 
     let read = read_as(&rig, &backend, other_op, StreamDirection::Up, 1).await;
 
-    assert!(corrupt(read));
+    assert!(corrupt(&read));
 }
 
 #[tokio::test]
@@ -273,7 +275,7 @@ async fn a_key_the_provider_cannot_give_fails_the_read_as_unavailable_and_moves_
         .fail_next_unwraps([ProviderError::Unavailable {
             reason: "no route".to_owned(),
         }]);
-    let node = PlainSealing::sealing_by(reading.seal.clone()).await;
+    let node = PlainSealing::sealing_by(Arc::clone(&reading.seal)).await;
     let mut reader = ChannelReader::up(sealed_place(call_id), 1);
 
     let failed = reader.read(&backend, &node.sealer()).await;
@@ -300,7 +302,6 @@ mod enumeration {
     use super::*;
     use crate::protected_fields::{Observed, Via, deferred, findings};
     use crate::test_backend::FakeCall;
-    use std::sync::Arc;
 
     /// Every byte an adapter is handed to store the items of both channels of a call whose op encrypts or not.
     async fn handed_to_an_adapter(seal: Option<&SealRig>) -> Vec<u8> {
@@ -326,12 +327,15 @@ mod enumeration {
         backend
             .take_calls()
             .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::Append {
+            .filter_map(|call| {
+                let FakeCall::Append {
                     item: StreamItem::Item { payload, .. },
                     ..
-                } => Some(payload.to_vec()),
-                _ => None,
+                } = call
+                else {
+                    return None;
+                };
+                Some(payload.to_vec())
             })
             .flatten()
             .collect()
@@ -364,9 +368,11 @@ mod the_call_is_ended {
         backend
             .take_calls()
             .into_iter()
-            .filter_map(|call| match call {
-                FakeCall::Resolve(resolve) => Some(resolve),
-                _ => None,
+            .filter_map(|call| {
+                let FakeCall::Resolve(resolve) = call else {
+                    return None;
+                };
+                Some(resolve)
             })
             .collect()
     }
@@ -402,7 +408,7 @@ mod the_call_is_ended {
             .await
             .expect("the item is appended");
         backend.take_calls();
-        let node = PlainSealing::sealing_by(rig.seal.clone()).await;
+        let node = PlainSealing::sealing_by(Arc::clone(&rig.seal)).await;
         let mut reader = ChannelReader::up(sealed_place(call_id), 1);
 
         let read = reader
@@ -437,7 +443,7 @@ mod the_call_is_ended {
             .fail_next_unwraps([ProviderError::Unavailable {
                 reason: "no route".to_owned(),
             }]);
-        let node = PlainSealing::sealing_by(reading.seal.clone()).await;
+        let node = PlainSealing::sealing_by(Arc::clone(&reading.seal)).await;
         let mut reader = ChannelReader::up(sealed_place(call_id), 1);
 
         let read = reader
@@ -469,7 +475,7 @@ mod the_call_is_ended {
             .await
             .expect("the item is taken");
         backend.take_calls();
-        let node = PlainSealing::sealing_by(rig.seal.clone()).await;
+        let node = PlainSealing::sealing_by(Arc::clone(&rig.seal)).await;
         let mut reader = ChannelReader::up(sealed_place(call_id), 1);
 
         let read = reader

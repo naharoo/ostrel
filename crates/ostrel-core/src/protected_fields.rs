@@ -18,6 +18,10 @@ pub(crate) enum Keeping {
     /// Sealed by the use case, as a scenario proves.
     Sealed(Via),
     /// Still handed to an adapter in the clear; the work that seals it is named here and must remove the row.
+    #[expect(
+        dead_code,
+        reason = "a field a later stage seals starts here, and the enumeration test lists it until it does"
+    )]
     Deferred { until: &'static str },
 }
 

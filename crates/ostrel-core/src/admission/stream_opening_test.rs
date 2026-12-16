@@ -223,7 +223,7 @@ mod sealed_first_item {
         )
         .expect("a channel call has an opening");
         let rig = seal_rig();
-        let node = PlainSealing::sealing_by(rig.seal.clone()).await;
+        let node = PlainSealing::sealing_by(std::sync::Arc::clone(&rig.seal)).await;
         let place = ChannelPlace {
             encrypt_payloads,
             ..plain_place(call_id)
