@@ -733,6 +733,9 @@ mod bulk_cancel_test;
 #[path = "no_effect_test.rs"]
 mod no_effect_test;
 #[cfg(test)]
+#[path = "payload_test.rs"]
+mod payload_test;
+#[cfg(test)]
 #[path = "refusal_records_test.rs"]
 mod refusal_records_test;
 #[cfg(test)]
