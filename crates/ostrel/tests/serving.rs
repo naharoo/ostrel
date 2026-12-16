@@ -1093,6 +1093,9 @@ async fn a_node_configured_to_export_spans_serves_and_does_not_say_that_it_expor
     Ok(())
 }
 
+/// The record a TLS listener sends before it ends the connection of a client that opened with something
+/// other than a TLS handshake: a fatal alert, `decode_error`.
+const TLS_FATAL_ALERT: [u8; 7] = [0x15, 3, 3, 0, 2, 2, 50];
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 const FRAME_SETTINGS: u8 = 0x4;
 const FLAG_ACK: u8 = 0x1;
@@ -1535,30 +1538,22 @@ async fn a_node_whose_listener_names_tls_files_it_cannot_load_refuses_to_start_n
 }
 
 /// Everything the node at `address` sends to a client that opens a plaintext HTTP/2 connection, until it
-/// ends the connection. A node that closes while the client's last bytes are unread resets the connection, and
-/// the reset ends the read the same way an orderly close does: what was received before it is what the node sent.
+/// ends the connection. The client's bytes leave in one write, so the node has read every one of them when it
+/// closes and the close is orderly: bytes still unread at the close would make the kernel reset the connection
+/// and discard what the node had sent.
 async fn sent_to_a_plaintext_http2_client(address: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let mut client = tokio::net::TcpStream::connect(address).await?;
-    client.write_all(H2_PREFACE).await?;
-    client
-        .write_all(&[0, 0, 0, FRAME_SETTINGS, 0, 0, 0, 0, 0])
-        .await?;
+    let mut opening = H2_PREFACE.to_vec();
+    opening.extend_from_slice(&[0, 0, 0, FRAME_SETTINGS, 0, 0, 0, 0, 0]);
+    client.write_all(&opening).await?;
     let mut received = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    tokio::time::timeout(FAILURE_BOUND, async {
-        loop {
-            match client.read(&mut chunk).await {
-                Ok(0) => return Ok(()),
-                Ok(read) => received.extend_from_slice(chunk.get(..read).unwrap_or_default()),
-                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return Ok(()),
-                Err(error) => return Err(error),
-            }
-        }
-    })
-    .await
-    .map_err(|_elapsed| "the node never ended the connection of a client that spoke no TLS")??;
+    tokio::time::timeout(FAILURE_BOUND, client.read_to_end(&mut received))
+        .await
+        .map_err(|_elapsed| {
+            format!("the node never ended the connection of a client that spoke no TLS; it had sent {received:?}")
+        })??;
     Ok(received)
 }
 
@@ -1592,9 +1587,10 @@ async fn a_node_serves_tls_on_the_listener_that_names_it_and_plaintext_on_the_on
     served?;
 
     let (secured, plain) = probed?;
-    assert!(
-        secured.get(3) != Some(&FRAME_SETTINGS),
-        "the listener with TLS answered a plaintext client with HTTP/2: {secured:?}"
+    assert_eq!(
+        secured,
+        TLS_FATAL_ALERT,
+        "the listener with TLS answers a plaintext client with a TLS alert and ends the connection"
     );
     assert_eq!(
         plain,
