@@ -33,6 +33,7 @@ ostrel-codegen = { path = "../ostrel-codegen" }
 ostrel-config = { path = "../ostrel-config" }
 ostrel-control = { path = "../ostrel-control" }
 ostrel-core = { path = "../ostrel-core" }
+ostrel-crypto = { path = "../ostrel-crypto" }
 ostrel-edge-grpc = { path = "../ostrel-edge-grpc" }
 ostrel-edge-http = { path = "../ostrel-edge-http" }
 ostrel-proto = { path = "../ostrel-proto" }

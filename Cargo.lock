@@ -2123,6 +2123,7 @@ dependencies = [
  "ostrel-config",
  "ostrel-control",
  "ostrel-core",
+ "ostrel-crypto",
  "ostrel-edge-grpc",
  "ostrel-edge-http",
  "ostrel-proto",
