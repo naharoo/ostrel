@@ -2404,6 +2404,82 @@ async fn a_handshake_not_begun_when_the_material_rotates_finishes_on_the_materia
     rotating.node.finish().await;
 }
 
+impl Rotating {
+    /// Replaces the certificate file with a named pipe, so that a look at the files blocks until the test writes
+    /// the pipe, and returns once the look began: the test's own open of the pipe for writing completes only when
+    /// the node's read has opened it.
+    async fn hold_the_next_look(&self) -> std::fs::File {
+        std::fs::remove_file(&self.tls.cert_file).expect("the file goes");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&self.tls.cert_file)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "the pipe is made");
+        let pipe = self.tls.cert_file.clone();
+        let writer = tokio::task::spawn_blocking(move || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(pipe)
+                .expect("the pipe opens for writing")
+        });
+        self.clock.advance(RELOAD).expect("the clock moves");
+        tokio::time::timeout(PATIENCE, writer)
+            .await
+            .expect("the node began to read the files")
+            .expect("the open ended")
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_at_the_files_that_is_held_open_stalls_no_accept_and_the_new_material_is_served_once_it_ends()
+ {
+    let rotating = Rotating::start().await;
+    let issued = crate::test_support::issued("ostrel.test");
+    std::fs::write(&rotating.tls.key_file, &issued.key_pem).expect("written");
+    let mut held = rotating.hold_the_next_look().await;
+
+    let mut secured = rotating
+        .handshake(&rotating.served)
+        .await
+        .expect("a connection accepted while the files are read is served the material it had");
+    assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
+
+    std::io::Write::write_all(&mut held, issued.cert_pem.as_bytes()).expect("the pipe is written");
+    drop(held);
+    until_waits(rotating.clock, 1).await;
+    let next = rotating.handshake(&issued.cert_pem).await;
+    assert!(next.is_ok(), "{:?}", next.err());
+    drop((secured, next));
+    rotating.node.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_at_the_files_that_is_held_open_and_ends_in_material_that_does_not_load_keeps_the_old_material()
+ {
+    let rotating = Rotating::start().await;
+    let (logs, _guard) = logging();
+    let mut held = rotating.hold_the_next_look().await;
+
+    let mut secured = rotating
+        .handshake(&rotating.served)
+        .await
+        .expect("a connection accepted while the files are read is served the material it had");
+    assert!(requested(&mut secured).await.starts_with("HTTP/1.1 200"));
+
+    std::io::Write::write_all(&mut held, b"this is no certificate").expect("the pipe is written");
+    drop(held);
+    until_waits(rotating.clock, 1).await;
+    let mut again = rotating
+        .handshake(&rotating.served)
+        .await
+        .expect("the material the node started with is still served");
+    assert!(requested(&mut again).await.starts_with("HTTP/1.1 200"));
+    let text = logs.text();
+    assert_eq!(text.matches("could not be reloaded").count(), 1, "{text}");
+    drop((secured, again));
+    rotating.node.finish().await;
+}
+
 #[tokio::test]
 async fn material_that_cannot_be_loaded_keeps_the_old_material_serving_and_says_so_once() {
     let rotating = Rotating::start().await;
