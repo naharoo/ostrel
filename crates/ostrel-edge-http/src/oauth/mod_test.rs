@@ -19,6 +19,8 @@ use tower::ServiceExt;
 use super::*;
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 
+use crate::http_calls_support::Gate;
+use crate::test_support::stalled_after;
 use crate::oauth::test_support::{
     NOW, PARTNER, PARTNER_SEED, at, client_auth, client_auth_config, client_auth_replaying,
     expected_jwks, partner_assertion, partner_assertion_for,
@@ -449,6 +451,65 @@ async fn a_body_over_the_limit_is_an_invalid_request() {
             "error_description": "the request body could not be read within 65536 bytes",
         })
     );
+}
+
+const BODY_BOUND: Duration = Duration::from_secs(7);
+
+fn reading_bodies_on(gate: &Gate) -> Node {
+    let wait = gate.wait();
+    Node::limited_by(TrustedProxies::default(), move |routes| {
+        routes.reading_bodies_within(BODY_BOUND, wait)
+    })
+}
+
+#[tokio::test]
+async fn a_token_request_body_that_stalls_is_cut_as_an_invalid_request_and_frees_its_place() {
+    let gate = Gate::default();
+    let node = Arc::new(reading_bodies_on(&gate));
+    let request = stalled_after(
+        "/oauth2/token",
+        &[("content-type", FORM)],
+        vec![b"grant_type=client_cred"],
+    );
+    let sent = {
+        let node = Arc::clone(&node);
+        tokio::spawn(async move { node.send(request, source(1)).await })
+    };
+
+    gate.asked(1).await;
+    assert_eq!(gate.durations(), vec![BODY_BOUND]);
+    gate.end(0);
+    let answer = tokio::time::timeout(Duration::from_secs(30), sent)
+        .await
+        .expect("the stalled request is answered once its time ran out")
+        .unwrap();
+
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer.body,
+        json!({
+            "error": "invalid_request",
+            "error_description": "the request body did not arrive within the body read timeout of the listener",
+        })
+    );
+    let served = node
+        .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(1))
+        .await;
+    assert_eq!(served.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_token_request_body_that_arrives_whole_is_read_under_a_bound_that_is_not_spent() {
+    let gate = Gate::default();
+    let node = reading_bodies_on(&gate);
+
+    let answer = node
+        .post_basic("legacy-batch:s3cr3t", CLIENT_CREDENTIALS, source(1))
+        .await;
+
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(gate.durations(), vec![BODY_BOUND]);
+    gate.dropped(1).await;
 }
 
 #[tokio::test]

@@ -9,6 +9,7 @@ mod token_form;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::Router;
@@ -31,6 +32,7 @@ use self::token_form::{TOKEN_REQUEST_BODY_LIMIT, TokenFormError, parse_token_req
 
 use ostrel_core::auth_failures::{AuthFailureReason, AuthFailures, AuthSurface};
 use ostrel_core::wall_clock::WallClock;
+use ostrel_core::waits::Wait;
 
 /// The OAuth routes of one listener: the node's client auth, its token endpoint limits (one set for every listener
 /// and the control port), the metadata document, and the listener's trusted proxies.
@@ -44,7 +46,15 @@ pub struct OAuthRoutes {
     limited_at: WallClock,
     failures: AuthFailures,
     arrived_at: Option<Arc<str>>,
+    #[expect(dead_code, reason = "read by the token handler in the next commit")]
+    body_read_timeout: Duration,
+    #[expect(dead_code, reason = "read by the token handler in the next commit")]
+    body_read: Wait,
 }
+
+/// The longest a token request body may take to arrive unless the routes are told otherwise: the default of
+/// `http.body_read_timeout`.
+const DEFAULT_BODY_READ_TIMEOUT: Duration = Duration::from_mins(1);
 
 impl OAuthRoutes {
     pub fn new(
@@ -63,6 +73,8 @@ impl OAuthRoutes {
             now,
             failures: AuthFailures::default(),
             arrived_at: None,
+            body_read_timeout: DEFAULT_BODY_READ_TIMEOUT,
+            body_read: Wait::on_runtime(),
         }
     }
 
@@ -70,6 +82,16 @@ impl OAuthRoutes {
     #[must_use]
     pub fn counting(self, failures: AuthFailures) -> Self {
         Self { failures, ..self }
+    }
+
+    /// These routes, whose token request bodies have `timeout` to arrive as a whole, counted on `wait`.
+    #[must_use]
+    pub fn reading_bodies_within(self, timeout: Duration, wait: Wait) -> Self {
+        Self {
+            body_read_timeout: timeout,
+            body_read: wait,
+            ..self
+        }
     }
 
     /// These routes, told the URL their token endpoint is served at, which a client assertion may name as its
