@@ -214,7 +214,7 @@ struct StreamOfAttempt {
     up: Option<ChannelGrants>,
     /// The last grant of credits the Backend did not take: the Responder may wait for credit it was never given,
     /// so the next poll of the stream grants the total again.
-    grant_refused: bool,
+    grant: GrantState,
     op: OpId,
     /// What the items of both channels are sealed and opened under.
     place: ChannelPlace,
@@ -227,6 +227,14 @@ struct StreamOfAttempt {
     forwarding: Forwarding,
     /// Set once the attempt was told to stop: the stream takes and forwards nothing more.
     ended: Option<StreamEnding>,
+}
+
+/// Whether the Backend took the last credits of a stream's `up` channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GrantState {
+    Settled,
+    /// Refused: the total is granted again at the next poll.
+    Refused,
 }
 
 /// How far the end of a stream has come.
@@ -505,7 +513,7 @@ impl Flight {
                 writes_down,
                 reads_up,
                 up,
-                grant_refused: false,
+                grant: GrantState::Settled,
                 op,
                 items_down: ChannelWriter::down(place.clone()),
                 place,
@@ -811,7 +819,11 @@ impl Flight {
                 self.release_stream_step(attempt);
                 if let Some(stream) = self.streams.get_mut(attempt) {
                     stream.up = Some(grants.clone());
-                    stream.grant_refused = granted.is_err();
+                    stream.grant = if granted.is_err() {
+                        GrantState::Refused
+                    } else {
+                        GrantState::Settled
+                    };
                 }
             }
             Done::StreamPass(attempt, forward, _passed) => {
@@ -857,7 +869,7 @@ impl Flight {
             .iter()
             .filter(|(attempt, stream)| {
                 stream.ended.is_none()
-                    && stream.grant_refused
+                    && stream.grant == GrantState::Refused
                     && stream.forwarding.is_due()
                     && !self.parked.iter().any(|parked| {
                         matches!(parked, Parked::StreamGrant { attempt: parked_for, .. } if parked_for == *attempt)

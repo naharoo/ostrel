@@ -4524,11 +4524,9 @@ async fn a_grant_the_backend_refused_is_granted_again_at_the_next_poll_of_the_st
  {
     let node = FakeNode::new();
     let call_id = CallId::generate();
-    node.will_refuse_a_write(WriteRefused::Backend(
-        ostrel_core::responders::BackendError::NotExecuted {
-            source: "the Backend is unavailable".into(),
-        },
-    ));
+    node.will_refuse_a_write(WriteRefused::Backend(BackendError::NotExecuted {
+        source: "the Backend is unavailable".into(),
+    }));
     let session = streaming_session(&node, &[(call_id, ExchangePattern::Channel)]).await;
 
     session.send(stream_credits(call_id, 2, 20)).await;

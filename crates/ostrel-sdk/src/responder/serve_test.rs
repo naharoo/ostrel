@@ -9,6 +9,7 @@ use tokio::time::Instant;
 use tonic::Status;
 
 use super::*;
+use crate::bounds::Bounds;
 use crate::gateway::RpcFailed;
 use crate::responder::credits::CapacityError;
 use crate::responder::ctx::Cancelled;
@@ -345,8 +346,7 @@ async fn the_bounds_of_a_session_no_node_answers_are_the_client_settings_not_the
     let node = FakeNode::new();
     node.ignores_the_next_opens(3);
     let started = Instant::now();
-    let bounds = crate::bounds::Bounds::default()
-        .session_open(Duration::from_secs(1), Duration::from_secs(3));
+    let bounds = Bounds::default().session_open(Duration::from_secs(1), Duration::from_secs(3));
     let _running = running(
         crate::responder::test_support::client_bounded(&node, bounds)
             .serve(handlers(vec![echoing(CREATE)]))

@@ -720,26 +720,7 @@ async fn book_done(
             Booked::Go
         }
         Done::StreamPass(attempt, _forward, passed) => {
-            if passed.gap {
-                end_for_a_gap(service, flight, &attempt).await;
-            }
-            for entry in passed.entries {
-                let frame = match entry {
-                    StreamItem::Item { seq, payload, .. } => {
-                        stream_item(&attempt, seq, payload.to_vec())
-                    }
-                    StreamItem::End { seq } => stream_half_close(&attempt, seq),
-                };
-                if let Booked::Over = written(sink, frame).await {
-                    return Booked::Over;
-                }
-            }
-            match passed.credits {
-                Some(credits) => {
-                    written(sink, stream_credits(&attempt, credits.items, credits.bytes)).await
-                }
-                None => Booked::Go,
-            }
+            book_stream_pass(service, flight, attempt, passed, sink).await
         }
         Done::Heartbeat(begun, asked) => {
             match (service.responders.finish_heartbeat)(session, &begun, asked) {
@@ -773,6 +754,34 @@ async fn end_for_a_gap(service: &GatewayService, flight: &mut Flight, attempt: &
         flight.log_context(attempt).span().in_scope(
             || tracing::warn!(%error, "the stream that holds a gap could not be interrupted; its idle timeout ends it"),
         );
+    }
+}
+
+/// Writes what a pass over the channels of an attempt's stream found, after ending the call for a gap.
+async fn book_stream_pass(
+    service: &GatewayService,
+    flight: &mut Flight,
+    attempt: AttemptRef,
+    passed: ostrel_core::stream_forward::Passed,
+    sink: &FrameSink<wire::SessionServerFrame>,
+) -> Booked {
+    if passed.gap {
+        end_for_a_gap(service, flight, &attempt).await;
+    }
+    for entry in passed.entries {
+        let frame = match entry {
+            StreamItem::Item { seq, payload, .. } => stream_item(&attempt, seq, payload.to_vec()),
+            StreamItem::End { seq } => stream_half_close(&attempt, seq),
+        };
+        if let Booked::Over = written(sink, frame).await {
+            return Booked::Over;
+        }
+    }
+    match passed.credits {
+        Some(credits) => {
+            written(sink, stream_credits(&attempt, credits.items, credits.bytes)).await
+        }
+        None => Booked::Go,
     }
 }
 

@@ -4716,22 +4716,38 @@ async fn an_op_that_sets_no_window_grants_the_default_window() {
     );
 }
 
+/// `Narrow` has a window of bytes below its largest item, which the contract refuses (`STREAM_WINDOW_BYTES`), so the
+/// op is invalid and a call to it, whatever its first item, is refused before the item is looked at.
 #[tokio::test]
-async fn the_first_item_is_limited_by_the_item_limit_and_by_the_window_of_bytes() {
-    let cases: [(&str, &str, usize, Option<&str>); 6] = [
+async fn a_call_of_an_op_whose_window_of_bytes_is_below_its_largest_item_is_refused_whatever_its_first_item()
+ {
+    for size in [8, 9] {
+        let fixture = limits_fixture("Narrow", Some(item_of(size))).await;
+
+        let answered = pipeline(&fixture).admit(fixture.request.clone()).await;
+
+        assert_eq!(
+            answered.expect_err("the op is invalid").outcome(),
+            rejected(
+                OutcomeCode::Rejected,
+                RejectReason::PolicyInvalid,
+                "the op is invalid under the current configuration"
+            ),
+            "{size} bytes"
+        );
+        assert_eq!(fixture.backend.admitted(), Vec::new(), "{size} bytes");
+    }
+}
+
+#[tokio::test]
+async fn the_first_item_is_limited_by_the_item_limit() {
+    let cases: [(&str, &str, usize, Option<&str>); 4] = [
         ("Upload", "at the item limit", 20, None),
         (
             "Upload",
             "over the item limit",
             21,
             Some("payload is 21 bytes, over the limit of 20 bytes"),
-        ),
-        ("Narrow", "at the window of bytes", 8, None),
-        (
-            "Narrow",
-            "over the window of bytes",
-            9,
-            Some("payload is 9 bytes, over the limit of 8 bytes"),
         ),
         ("Watch", "a request over the item limit", 21, None),
         ("Chat", "an empty item", 0, None),

@@ -259,13 +259,12 @@ impl Connection {
                 let current = Arc::clone(&invoking);
                 Box::pin(async move {
                     let parts = current.parts();
-                    let limit = current.decoding_limit;
                     let mut client = gateway_client(
                         match link {
                             Link::Shared => parts.shared,
                             Link::Fresh => parts.endpoint.connect_lazy(),
                         },
-                        limit,
+                        current.decoding_limit,
                     );
                     let (detach, signals) = channel(DETACHES);
                     let frames = ClientFrames::new(

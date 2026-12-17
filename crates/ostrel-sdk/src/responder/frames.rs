@@ -527,6 +527,24 @@ fn time_of(timestamp: prost_types::Timestamp) -> Option<SystemTime> {
     SystemTime::try_from(timestamp).ok()
 }
 
+/// What the invocation of a streaming op says of its channels and the limits of its items; a node that told no
+/// limits imposes none.
+fn stream_start(
+    kind: StreamKind,
+    carries_a_payload: bool,
+    (credits, credit_bytes): (u32, u64),
+    limits: Option<&wire::StreamLimits>,
+) -> StreamStart {
+    StreamStart {
+        kind,
+        first_item_carried: kind != StreamKind::RequestStream && carries_a_payload,
+        credits,
+        credit_bytes,
+        max_item_bytes: limits.map_or(u64::MAX, |limits| limits.max_item_bytes),
+        max_items: limits.and_then(|limits| Some(limits.max_items).filter(|limit| *limit > 0)),
+    }
+}
+
 fn invoked(invocation: wire::Invocation) -> Served {
     let pattern = invocation.exchange_pattern();
     let named_registration = invocation.reg_id.parse::<RegId>().ok();
@@ -590,21 +608,12 @@ fn invoked(invocation: wire::Invocation) -> Served {
             if kind == StreamKind::RequestStream && invocation.payload.is_none() {
                 return unreadable(Some(attempt), InvocationFault::NoRequest);
             }
-            Some(StreamStart {
+            Some(stream_start(
                 kind,
-                first_item_carried: kind != StreamKind::RequestStream
-                    && invocation.payload.is_some(),
-                credits: invocation.initial_credits,
-                credit_bytes: invocation.initial_credit_bytes,
-                max_item_bytes: invocation
-                    .stream
-                    .as_ref()
-                    .map_or(u64::MAX, |limits| limits.max_item_bytes),
-                max_items: invocation
-                    .stream
-                    .as_ref()
-                    .and_then(|limits| Some(limits.max_items).filter(|limit| *limit > 0)),
-            })
+                invocation.payload.is_some(),
+                (invocation.initial_credits, invocation.initial_credit_bytes),
+                invocation.stream.as_ref(),
+            ))
         }
     };
     let non_empty = |text: String| Some(text).filter(|text| !text.is_empty());

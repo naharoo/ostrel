@@ -115,7 +115,7 @@ impl CallerStream {
                                 admitted
                                     .up_judge
                                     .as_ref()
-                                    .map_or(0, crate::stream_items::ItemJudge::max_item_bytes),
+                                    .map_or(0, ItemJudge::max_item_bytes),
                             )
                     }),
             )),

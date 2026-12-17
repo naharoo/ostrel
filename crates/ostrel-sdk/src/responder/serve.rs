@@ -23,7 +23,6 @@ use crate::token::TokenError;
 /// How long a Session that opened with a renewed token must stay open for the node to be taken to accept that
 /// token: a Session that ends `UNAUTHENTICATED` sooner, after a renewal, ends the responder.
 const RENEWED_TOKEN_HELD: Duration = Duration::from_secs(60);
-/// How long the first attempt to open a session, after one that was answered, may take.
 
 /// Why a responder stopped serving.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

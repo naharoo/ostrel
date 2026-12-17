@@ -727,7 +727,7 @@ fn bounded_gateway(fake: &Arc<FakeGateway>, bounds: Bounds) -> Gateway {
     gateway(fake.rpcs(), issuing_tokens(&Arc::new(Mutex::new(0)))).with_bounds(bounds)
 }
 
-fn unavailable_without_an_answer(answered: Result<impl std::fmt::Debug, RpcFailed>) -> bool {
+fn unavailable_without_an_answer(answered: &Result<impl std::fmt::Debug, RpcFailed>) -> bool {
     matches!(
         answered,
         Err(RpcFailed::Refused {
@@ -745,7 +745,7 @@ async fn an_invoke_a_node_accepts_and_never_answers_ends_unavailable_at_the_atte
 
     let (answered, took) = timed(gateway.invoke(CallHeader::default(), Following::Result)).await;
 
-    assert!(unavailable_without_an_answer(answered));
+    assert!(unavailable_without_an_answer(&answered));
     assert_eq!(
         took,
         Duration::from_secs(10),
@@ -777,7 +777,7 @@ async fn the_bound_of_an_invoke_is_the_attempt_setting_or_what_the_calls_timeout
         let (answered, took) = timed(gateway.invoke(header, Following::Result)).await;
 
         assert!(
-            unavailable_without_an_answer(answered),
+            unavailable_without_an_answer(&answered),
             "{attempt} {timeout:?}"
         );
         assert_eq!(
@@ -861,7 +861,7 @@ async fn a_read_a_node_never_answers_is_asked_three_times_and_then_ends_unavaila
 
     let (answered, took) = timed(gateway.cancel(cancelling())).await;
 
-    assert!(unavailable_without_an_answer(answered));
+    assert!(unavailable_without_an_answer(&answered));
     assert_eq!(took, Duration::from_secs(30));
     assert_eq!(fake.cancels().len(), 3);
     assert_eq!(fake.abandonments(), 3);
