@@ -73,6 +73,8 @@ struct State {
     keys: Ed25519KeyPair,
     user: Option<Map<String, Value>>,
     audience: Option<String>,
+    /// Whether the access token is the signed token of the ID token rather than an opaque one.
+    access_is_signed: bool,
     nonce: NonceOverride,
     refuse_next: Option<&'static str>,
     refuse_next_revocation: Option<u16>,
@@ -118,6 +120,7 @@ impl FakeOidcIssuer {
             keys,
             user: None,
             audience: None,
+            access_is_signed: false,
             nonce: NonceOverride::AsRequested,
             refuse_next: None,
             refuse_next_revocation: None,
@@ -158,6 +161,12 @@ impl FakeOidcIssuer {
     /// ID tokens are issued for `audience` instead of the client.
     pub fn issue_for_audience(&self, audience: &str) {
         locked(&self.state).audience = Some(audience.to_owned());
+    }
+
+    /// The access token the token endpoint gives is a signed token with the claims of the ID token, as an issuer
+    /// that issues JWT access tokens gives, so that a resource server can verify it.
+    pub fn issue_signed_access_tokens(&self) {
+        locked(&self.state).access_is_signed = true;
     }
 
     /// ID tokens carry `nonce` instead of the one of the request, or none.
@@ -592,10 +601,15 @@ fn token(state: &mut State, request: &Request) -> Reply {
     }
     let (claims, nonce) = (code.claims.clone(), code.nonce.clone());
     let id_token = sign_id_token(state, claims, nonce);
+    let access_token = if state.access_is_signed {
+        id_token.clone()
+    } else {
+        "fake-access-token".to_owned()
+    };
     Reply::json(
         200,
         &json!({
-            "access_token": "fake-access-token",
+            "access_token": access_token,
             "refresh_token": "fake-refresh-token",
             "token_type": "Bearer",
             "expires_in": ID_TOKEN_LIFETIME.as_secs(),

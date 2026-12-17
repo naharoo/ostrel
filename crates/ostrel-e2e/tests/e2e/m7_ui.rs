@@ -282,7 +282,7 @@ mod actions {
             .until_true(
                 "the call ended CANCELLED",
                 GRACE,
-                "return document.body.textContent.includes('CANCELLED');",
+                "const b = document.querySelector('.status-strip .badge.oc'); return !!b && b.textContent.trim() === 'CANCELLED';",
             )
             .await?;
         fixture
@@ -453,21 +453,8 @@ async fn an_operator_who_logged_in_through_an_external_issuer_sees_the_policy_so
         return Err(format!("the caller was not told CANCELLED: {told:?}").into());
     };
     assert_eq!(failure.code(), OutcomeCode::Cancelled);
-    let admin = rig.bearer("admin").await?;
-    let audited: Value = reqwest::Client::new()
-        .get(format!(
-            "{}/api/v1/audit?action=call.cancelled",
-            rig.node.control_url()
-        ))
-        .bearer_auth(admin)
-        .send()
-        .await?
-        .json()
-        .await?;
-    let records = audited["items"]
-        .as_array()
-        .ok_or("the audit lists no items")?;
-    assert_eq!(records.len(), 1, "{audited}");
+    let records = rig.audit_records("call.cancelled", 1).await?;
+    assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(text_of(&records[0], "/actor/surface"), "ui");
     assert_eq!(text_of(&records[0], "/actor/subject"), "olga");
     assert_eq!(
@@ -561,6 +548,8 @@ async fn a_broadcast_call_shows_one_branch_per_group_and_a_streaming_call_shows_
 
     rig.sign_in_as("viewer").await?;
     let mut shown = Vec::new();
+    let mut branches = Vec::new();
+    let mut branch_texts = Value::Null;
     for (name, id) in [
         ("broadcast", broadcast_id.as_str()),
         ("streaming", stream_id.as_str()),
@@ -587,9 +576,18 @@ async fn a_broadcast_call_shows_one_branch_per_group_and_a_streaming_call_shows_
                 .await?;
         }
         shown.push(rig.browser.text("main#main").await?.unwrap_or_default());
+        branches.push(rig.browser.count(".branch").await?);
+        if name == "broadcast" {
+            branch_texts = rig
+                .browser
+                .run(
+                    "return [...document.querySelectorAll('.branch')].map(b => [b.querySelector('.branch-title').textContent.trim(), (b.querySelector('.oc') || {textContent: ''}).textContent.trim()]);",
+                    Vec::new(),
+                )
+                .await?;
+        }
     }
 
-    let branches = rig.browser.count(".branch").await?;
     let broadcast = &shown[0];
     for group in ["east", "north", "south"] {
         assert!(
@@ -603,8 +601,18 @@ async fn a_broadcast_call_shows_one_branch_per_group_and_a_streaming_call_shows_
     );
     assert!(broadcast.contains("OK"), "{broadcast}");
     assert_eq!(
-        branches, 1,
-        "a request-stream call has its `down` channel alone: {branches}"
+        branches,
+        [3, 1],
+        "three branches on the Broadcast page, the `down` channel alone on the streaming page"
+    );
+    assert_eq!(
+        branch_texts,
+        json!([
+            ["east", "OK"],
+            ["north", "OK"],
+            ["south", "RESPONDER_FAILED"]
+        ]),
+        "each branch names its group and its outcome"
     );
     let streaming = &shown[1];
     assert!(streaming.contains("Channels"), "{streaming}");

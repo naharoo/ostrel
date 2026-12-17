@@ -2210,17 +2210,7 @@ async fn the_ui_reveal_of_a_payload_is_refused_for_an_op_not_inspectable_and_for
         )
         .await?;
     let shown = rig.browser.text("#reveal-out").await?.unwrap_or_default();
-    let admin = rig.bearer("admin").await?;
-    let audited: serde_json::Value = reqwest::Client::new()
-        .get(format!(
-            "{}/api/v1/audit?action=payload.viewed",
-            rig.node.control_url()
-        ))
-        .bearer_auth(admin)
-        .send()
-        .await?
-        .json()
-        .await?;
+    let audited = rig.audit_records("payload.viewed", 2).await?;
 
     assert_eq!(
         offered_to_an_operator,
@@ -2230,9 +2220,7 @@ async fn the_ui_reveal_of_a_payload_is_refused_for_an_op_not_inspectable_and_for
     assert!(shown.contains(&invoice_number(order)), "{shown}");
     assert!(!refused.contains("number"), "{refused}");
     assert!(refused.to_lowercase().contains("inspect"), "{refused}");
-    let mut records: Vec<(String, String, String, String, String)> = audited["items"]
-        .as_array()
-        .ok_or("the audit lists no items")?
+    let mut records: Vec<(String, String, String, String, String)> = audited
         .iter()
         .map(|record| {
             (

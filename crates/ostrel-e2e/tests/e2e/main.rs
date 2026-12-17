@@ -69,6 +69,7 @@ mod live_responder_renews;
 mod lost_stop_notice;
 mod m6_acceptance;
 mod m7_acceptance;
+mod m7_ctl_login;
 mod m7_mcp;
 mod m7_roles;
 mod m7_ui;

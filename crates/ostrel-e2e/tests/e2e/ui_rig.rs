@@ -367,6 +367,62 @@ impl Rig {
         Ok(())
     }
 
+    /// The audit records of `action`, once the node has written at least `count` of them: the audit log is written
+    /// asynchronously, so a read made at once may not hold what has just been done.
+    pub(crate) async fn audit_records(
+        &self,
+        action: &str,
+        count: usize,
+    ) -> Result<Vec<Value>, Failure> {
+        let bearer = self.bearer("admin").await?;
+        let url = format!("{}/api/v1/audit?action={action}", self.node.control_url());
+        let records =
+            ostrel_e2e::wait::until("the audit records", ostrel_e2e::wait::GRACE, || async {
+                let answer: Value = reqwest::Client::new()
+                    .get(&url)
+                    .bearer_auth(&bearer)
+                    .send()
+                    .await
+                    .ok()?
+                    .json()
+                    .await
+                    .ok()?;
+                let items = answer.get("items")?.as_array()?.clone();
+                (items.len() >= count).then_some(items)
+            })
+            .await?;
+        Ok(records)
+    }
+
+    /// Waits until the node lists an op named `op`.
+    pub(crate) async fn until_op_listed(&self, op: &str) -> Result<(), Failure> {
+        let bearer = self.bearer("viewer").await?;
+        let url = format!("{}/api/v1/ops?limit=500", self.node.control_url());
+        ostrel_e2e::wait::until(
+            "the node serving the op",
+            ostrel_e2e::wait::GRACE * 3,
+            || async {
+                let answer: Value = reqwest::Client::new()
+                    .get(&url)
+                    .bearer_auth(&bearer)
+                    .send()
+                    .await
+                    .ok()?
+                    .json()
+                    .await
+                    .ok()?;
+                answer
+                    .get("items")?
+                    .as_array()?
+                    .iter()
+                    .any(|listed| listed["op"].as_str().is_some_and(|name| name.ends_with(op)))
+                    .then_some(())
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
     /// The SDK client of the node's one registered caller.
     pub(crate) async fn caller(&self) -> Result<ostrel_sdk::Client, Failure> {
         let endpoint: ostrel_sdk::Endpoint = self.data_endpoint().parse()?;
@@ -412,7 +468,9 @@ impl Populated {
         )
         .await?;
         let done = finished.call_id().to_string();
-        finished.result().await;
+        tokio::time::timeout(ostrel_e2e::wait::GRACE * 3, finished.result())
+            .await
+            .map_err(|_elapsed| "the first call of the populated node did not finish in time")?;
         let order = Behaviour::Hang.order_id("held");
         let holding = crate::support::accepted(
             &caller,
@@ -434,6 +492,7 @@ impl Populated {
         if pushed != 200 {
             return Err(format!("the second revision answered {pushed}").into());
         }
+        rig.until_op_listed("Invoices/Void").await?;
         Ok(Self {
             running: holding.call_id().to_string(),
             done,
