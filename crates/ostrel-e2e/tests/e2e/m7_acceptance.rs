@@ -1819,6 +1819,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
         observed.book_invocation.payload,
         Some(booking(&marked(BOOK_REQUEST)).encode_to_vec())
     );
+    assert_eq!(observed.book_invocation.forwarded_token, book_token);
     assert_eq!(
         observed.book_invocation.metadata,
         [(sealed_patterns::METADATA_KEY.to_owned(), marked(BOOK_NOTE))].into()
@@ -1865,7 +1866,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
         observed.chat_invocation.payload,
         Some(item(&marked(CHAT_REQUEST)))
     );
-    assert_eq!(observed.chat_invocation.forwarded_token, "");
+    assert_eq!(observed.chat_invocation.forwarded_token, chat_token);
     assert_eq!(
         observed.chat_invocation.metadata,
         [(sealed_patterns::METADATA_KEY.to_owned(), marked(CHAT_NOTE))].into()
@@ -1892,6 +1893,7 @@ async fn with_encryption_on_nothing_of_an_ops_payloads_is_readable_in_redis_requ
             .encode_to_vec()
         )
     );
+    assert_eq!(observed.notice_invocation.forwarded_token, notice_token);
     assert_eq!(
         observed.notice_invocation.metadata,
         [(
