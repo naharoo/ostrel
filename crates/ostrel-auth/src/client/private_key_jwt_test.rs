@@ -80,7 +80,7 @@ async fn authenticate_at(
     seconds: u64,
 ) -> Result<String, PrivateKeyJwtError> {
     let verified = verifier
-        .verify(assertion, requested, registry, at(seconds))
+        .verify(assertion, requested, registry, None, at(seconds))
         .await?;
     verifier
         .admit(verified, at(seconds))

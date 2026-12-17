@@ -150,6 +150,7 @@ impl PrivateKeyJwt {
         assertion: &ClientAssertion,
         requested_client_id: Option<&str>,
         registry: &'r ClientRegistry,
+        _arrived_at: Option<&str>,
         now: SystemTime,
     ) -> Result<VerifiedAssertion<'r>, PrivateKeyJwtError> {
         let jws = UnverifiedJws::parse(assertion.expose())?;

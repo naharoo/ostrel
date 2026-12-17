@@ -136,18 +136,20 @@ impl ClientAuth {
         limits: &TokenEndpointLimits,
         now: SystemTime,
     ) -> Result<IssuedAccessToken, TokenEndpointError> {
-        self.issue_token_on(request, limits, now, now).await
+        self.issue_token_on(request, limits, now, now, None).await
     }
 
     /// As [`Self::issue_token`], with the limits decided at `limited_at` instead of `now`: a reading of a clock that
     /// never steps back, where `now` is the wall time the token's lifetime is made of. A host's wall clock that
     /// steps back would otherwise hold a spent bucket from refilling for as long as the step was long.
+    /// `arrived_at` is the URL of the token endpoint as the listener that took the request serves it, if it knows.
     pub async fn issue_token_on(
         &self,
         request: &TokenRequest,
         limits: &TokenEndpointLimits,
         now: SystemTime,
         limited_at: SystemTime,
+        arrived_at: Option<&str>,
     ) -> Result<IssuedAccessToken, TokenEndpointError> {
         let (registry, federation) = match &self.clients {
             Clients::Registered {
@@ -164,7 +166,7 @@ impl ClientAuth {
         };
         let authentication = request.client_authentication()?;
         let authenticated = self
-            .authenticate(registry, federation, authentication, now)
+            .authenticate(registry, federation, authentication, arrived_at, now)
             .await?;
         limits.admit_client(authenticated.client().id(), limited_at)?;
         let client = match authenticated {
@@ -183,6 +185,7 @@ impl ClientAuth {
         registry: &'r ClientRegistry,
         federation: &Federation,
         authentication: ClientAuthentication<'_>,
+        arrived_at: Option<&str>,
         now: SystemTime,
     ) -> Result<Authenticated<'r, 's>, TokenEndpointError> {
         Ok(match authentication {
@@ -196,7 +199,7 @@ impl ClientAuth {
                 Some(verifier) if !federation.trusts_issuer_of(assertion) => {
                     Authenticated::AwaitingReplayCheck {
                         verified: verifier
-                            .verify(assertion, client_id, registry, now)
+                            .verify(assertion, client_id, registry, arrived_at, now)
                             .await?,
                         verifier,
                     }

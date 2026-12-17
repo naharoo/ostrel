@@ -625,7 +625,7 @@ async fn a_token_requests_limits_are_decided_at_the_time_it_is_given_for_them_wh
     let auth = client_auth_with(clients());
     let limits = one_per_second();
     let request = secret_request("legacy-batch", "s3cr3t");
-    auth.issue_token_on(&request, &limits, at(NOW), at(10))
+    auth.issue_token_on(&request, &limits, at(NOW), at(10), None)
         .await
         .unwrap();
 
@@ -635,11 +635,12 @@ async fn a_token_requests_limits_are_decided_at_the_time_it_is_given_for_them_wh
             &limits,
             at(STEPPED_BACK),
             at(10) + Duration::from_millis(500),
+            None,
         )
         .await
         .unwrap_err();
     let admitted = auth
-        .issue_token_on(&request, &limits, at(STEPPED_BACK), at(11))
+        .issue_token_on(&request, &limits, at(STEPPED_BACK), at(11), None)
         .await;
 
     assert_eq!(
@@ -662,6 +663,7 @@ async fn the_time_a_token_is_issued_at_is_the_wall_time_not_the_time_of_the_limi
             &limits,
             at(NOW),
             at(10),
+            None,
         )
         .await
         .unwrap();

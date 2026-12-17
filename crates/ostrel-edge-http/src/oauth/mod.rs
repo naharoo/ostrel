@@ -43,6 +43,7 @@ pub struct OAuthRoutes {
     now: WallClock,
     limited_at: WallClock,
     failures: AuthFailures,
+    arrived_at: Option<Arc<str>>,
 }
 
 impl OAuthRoutes {
@@ -61,6 +62,7 @@ impl OAuthRoutes {
             limited_at: Arc::clone(&now),
             now,
             failures: AuthFailures::default(),
+            arrived_at: None,
         }
     }
 
@@ -68,6 +70,16 @@ impl OAuthRoutes {
     #[must_use]
     pub fn counting(self, failures: AuthFailures) -> Self {
         Self { failures, ..self }
+    }
+
+    /// These routes, told the URL their token endpoint is served at, which a client assertion may name as its
+    /// audience beside the configured token endpoint and issuer.
+    #[must_use]
+    pub fn arriving_at(self, token_endpoint_url: &str) -> Self {
+        Self {
+            arrived_at: Some(Arc::from(token_endpoint_url)),
+            ..self
+        }
     }
 
     /// These routes, whose limits are decided at the reading of `limited_at`, a clock that never steps back, instead
@@ -114,7 +126,13 @@ async fn token(
     };
     match routes
         .client_auth
-        .issue_token_on(&request, &routes.limits, now, limited_at)
+        .issue_token_on(
+            &request,
+            &routes.limits,
+            now,
+            limited_at,
+            routes.arrived_at.as_deref(),
+        )
         .await
     {
         Ok(issued) => token_response(&issued),
