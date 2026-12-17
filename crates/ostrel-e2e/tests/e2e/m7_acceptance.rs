@@ -985,6 +985,8 @@ async fn a_disabled_tenant_key_makes_only_that_tenants_calls_end_key_unavailable
         kms_support::vouch(&cluster, &idp, 0, kms_support::ACME, "acme-held").await?;
     let mut globex =
         kms_support::vouch(&cluster, &idp, 0, kms_support::GLOBEX, "globex-held").await?;
+    kms_support::until_watched(&cluster, 0, &held_acme).await?;
+    kms_support::until_watched(&cluster, 0, &globex).await?;
 
     cluster
         .advance_clock(kms_support::DEK_CACHE_TTL.saturating_sub(std::time::Duration::from_secs(1)))

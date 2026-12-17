@@ -169,6 +169,27 @@ pub(crate) async fn greet(
     sent(Passports::GREET, cluster, idp, node, tenant, marker).await
 }
 
+/// Answers once the watch of `call`'s party is open on `node`. A watch the Backend has not subscribed by the time the
+/// node's manual clock passes its bound polls instead, and a poll on a clock nobody moves again never comes: a
+/// scenario that moves the clock, and then reads the end of a call, waits for the watch of that call first.
+pub(crate) async fn until_watched(
+    cluster: &Cluster,
+    node: usize,
+    call: &Sent,
+) -> Result<(), Box<dyn Error>> {
+    cluster
+        .until_exactly_instances_live(
+            node,
+            &ostrel_core::armed_waits::instance_label(
+                ostrel_core::armed_waits::CALL_WATCH_LABEL,
+                &call.id,
+            ),
+            1,
+        )
+        .await?;
+    Ok(())
+}
+
 async fn sent(
     op: &str,
     cluster: &Cluster,
