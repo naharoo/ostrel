@@ -155,16 +155,28 @@ fn an_instance_preference_on_a_unicast_op_passes_whatever_the_group_selection_mo
 fn an_instance_preference_on_a_broadcast_op_breaks_instance_preference_unicast_only() {
     let mut policy = preferring(&[("zone", "b")]);
     policy.dispatch = Sourced::new(Dispatch::Broadcast, SourceLayer::Service);
-    policy.group_selection.prefer_instance_labels.source = SourceLayer::Cluster;
 
     assert_eq!(
         described(&create_violations(&policy)),
         [(
             SemanticRule::InstancePreferenceUnicastOnly,
             "acme.orders.v1.Orders/Create#ostrel.op.group_selection.prefer_instance_labels",
-            "an instance preference requires `UNICAST` dispatch, not `BROADCAST`"
+            "an instance preference the op sets requires `UNICAST` dispatch, not `BROADCAST`"
         )]
     );
+}
+
+#[test]
+fn an_instance_preference_a_broadcast_op_inherits_is_ignored_and_breaks_nothing_whatever_its_wait()
+{
+    for source in [SourceLayer::Service, SourceLayer::Cluster] {
+        let mut policy = preferring(&[("zone", "b")]);
+        policy.dispatch = from_op(Dispatch::Broadcast);
+        policy.group_selection.prefer_instance_labels.source = source;
+        policy.group_selection.prefer_instance_wait = Sourced::new(ConfigDuration::ZERO, source);
+
+        assert_eq!(create_violations(&policy), [], "{source:?}");
+    }
 }
 
 #[test]

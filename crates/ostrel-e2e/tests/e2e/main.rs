@@ -52,6 +52,7 @@ mod http_statuses;
 mod http_support;
 mod http_sync_decode;
 mod http_unexposed;
+mod instance_preference;
 mod invalid_ops;
 mod invocation_tenant;
 mod issued_tokens;

@@ -321,7 +321,7 @@ fn rule_cases() -> Vec<RuleCase> {
             vec![at_create(
                 R::InstancePreferenceUnicastOnly,
                 "group_selection.prefer_instance_labels",
-                "an instance preference requires `UNICAST` dispatch, not `BROADCAST`",
+                "an instance preference the op sets requires `UNICAST` dispatch, not `BROADCAST`",
             )],
         ),
         error_case(
