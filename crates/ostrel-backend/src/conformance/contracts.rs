@@ -853,13 +853,9 @@ pub async fn f421_a_registration_or_a_call_admitted_while_a_deletion_runs_is_see
                     "round {round} ({rival:?}): a deletion that did not see the use deleted the contract whole, so the use came after it"
                 );
             }
-            other => {
+            ContractDeletion::Decided(_) => {
                 return Err(ConformanceError::Setup {
-                    what: if matches!(other, ContractDeletion::Decided(_)) {
-                        "the deletion of a contract at its sequence is written"
-                    } else {
-                        "the deletion of a contract at its sequence is decided"
-                    },
+                    what: "the deletion of a contract at its sequence is decided by a use that is neither written nor refused",
                 });
             }
         }

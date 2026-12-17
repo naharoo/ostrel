@@ -197,6 +197,10 @@ impl ostrel_testkit::example_contract::FeedHandler for Oversizing {
         Ok(())
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
     async fn sync(
         &self,
         _ctx: ostrel_sdk::Ctx,
@@ -206,6 +210,10 @@ impl ostrel_testkit::example_contract::FeedHandler for Oversizing {
         Ok(pb::Digest { events: 0 })
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
     async fn chat(
         &self,
         _ctx: ostrel_sdk::Ctx,

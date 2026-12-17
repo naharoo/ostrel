@@ -49,6 +49,10 @@ fn label_of_encoded_len(total: usize) -> shipping::Label {
 }
 
 impl ShipmentsHandler for Sizing {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
     async fn dispatch(
         &self,
         _ctx: Ctx,
@@ -62,6 +66,10 @@ impl ShipmentsHandler for Sizing {
         })
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
     async fn route(
         &self,
         _ctx: Ctx,
@@ -70,6 +78,10 @@ impl ShipmentsHandler for Sizing {
         Ok(shipping::Label::default())
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
     async fn weigh(
         &self,
         _ctx: Ctx,
@@ -78,6 +90,10 @@ impl ShipmentsHandler for Sizing {
         Ok(shipping::Label::default())
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
     async fn sort(
         &self,
         _ctx: Ctx,

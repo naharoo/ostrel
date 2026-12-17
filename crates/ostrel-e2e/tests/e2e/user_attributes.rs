@@ -41,6 +41,10 @@ fn told(ctx: &Ctx) -> pb::Pass {
 }
 
 impl PassportsHandler for Reporting {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
     async fn greet(
         &self,
         ctx: Ctx,
@@ -49,6 +53,10 @@ impl PassportsHandler for Reporting {
         Ok(told(&ctx))
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
     async fn reserve(
         &self,
         ctx: Ctx,
@@ -57,6 +65,10 @@ impl PassportsHandler for Reporting {
         Ok(told(&ctx))
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
     async fn stamp(
         &self,
         ctx: Ctx,
@@ -65,6 +77,10 @@ impl PassportsHandler for Reporting {
         Ok(told(&ctx))
     }
 
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "the handler of the trait is async and this one awaits nothing"
+    )]
     async fn vouch(
         &self,
         ctx: Ctx,
@@ -91,17 +107,19 @@ async fn greeted_as(caller: &RawClient, token: &str) -> Result<(WireCode, String
 async fn a_users_integer_attribute_of_two_to_the_63_minus_1_reaches_a_rust_responder_exactly()
 -> Test {
     let idp = Issuer::start().await?;
-    let mut extra = Extra::default();
-    extra.auth_lines = user_auth_lines(&idp, &["subject"])
-        .into_iter()
-        .map(|line| {
-            line.replace(
-                "tenant: claims.tenant",
-                "tenant: claims.tenant\n          uid: claims.uid",
-            )
-        })
-        .collect();
-    extra.listener_require_client_auth = Some(false);
+    let extra = Extra {
+        auth_lines: user_auth_lines(&idp, &["subject"])
+            .into_iter()
+            .map(|line| {
+                line.replace(
+                    "tenant: claims.tenant",
+                    "tenant: claims.tenant\n          uid: claims.uid",
+                )
+            })
+            .collect(),
+        listener_require_client_auth: Some(false),
+        ..Extra::default()
+    };
     let cluster = cluster_with(ClusterOptions {
         extra,
         ..options(1)
