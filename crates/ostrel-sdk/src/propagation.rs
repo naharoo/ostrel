@@ -125,6 +125,10 @@ impl CallSpan {
     }
 }
 
+pub(crate) fn current_trace() -> Option<TraceContext> {
+    None
+}
+
 /// The baggage a handler received, kept with the text it came in, so that a call the handler makes without
 /// changing the baggage sends that text as it is.
 struct Received {

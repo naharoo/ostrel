@@ -485,3 +485,19 @@ fn a_call_span_is_an_error_when_the_op_answered_with_a_declared_error() {
         Status::error("the op answered with a declared error")
     );
 }
+
+#[test]
+fn the_current_trace_is_the_current_span_and_baggage_and_none_without_either() {
+    let _exporter = recording();
+    assert_eq!(current_trace(), None);
+
+    let parent = Context::new()
+        .with_remote_span_context(remote_parent(1))
+        .with_baggage([KeyValue::new("user", "ana")]);
+    let _current = current_in(&parent);
+    let sent = current_trace().expect("a context is injected");
+
+    assert_eq!(sent.traceparent, format!("00-{TRACE}-{PARENT}-01"));
+    assert_eq!(sent.tracestate, "vendor=1");
+    assert_eq!(sent.baggage, "user=ana");
+}

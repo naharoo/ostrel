@@ -2546,6 +2546,39 @@ async fn a_re_attach_carries_the_context_the_call_was_submitted_with() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_plain_attach_carries_the_context_current_where_it_is_made() {
+    let _exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![]).attaching(vec![Answer::Closing(vec![
+        accepted_attaching(call_id(), at(DEADLINE)),
+        responded(b"once"),
+    ])]);
+    use opentelemetry::trace::TraceContextExt as _;
+    let parent = opentelemetry::Context::new().with_remote_span_context(
+        opentelemetry::trace::SpanContext::new(
+            opentelemetry::trace::TraceId::from_hex("0af7651916cd43dd8448eb211c80319c")
+                .expect("a trace id"),
+            opentelemetry::trace::SpanId::from_hex("b7ad6b7169203331").expect("a span id"),
+            opentelemetry::trace::TraceFlags::SAMPLED,
+            true,
+            opentelemetry::trace::TraceState::default(),
+        ),
+    );
+    let _current = parent.attach();
+
+    let attachment = client(&fake, issuing())
+        .attach(call_id(), None)
+        .await
+        .expect("attached");
+
+    drop(attachment);
+    let sent = fake.attachments()[0].trace.clone().expect("a context");
+    assert_eq!(
+        sent.traceparent,
+        "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    );
+}
+
 fn names_the_span_of_the_running_call(fake: &Arc<FakeGateway>) {
     let trace = fake.headers()[0]
         .trace

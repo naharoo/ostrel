@@ -848,14 +848,22 @@ fn the_end_of_a_stream_is_the_completion_the_node_decided() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_streaming_call_sends_its_span_in_the_header_and_ends_it_when_the_node_accepted_the_call()
-{
+async fn a_streaming_call_sends_its_span_in_the_header_and_keeps_it_open_until_the_stream_ends() {
     let exporter = crate::test_support::recording();
     let (server, fake, client) = gateway();
     server.writes(accepted(call_id(), at(NOW + 30))).await;
+    server.writes(item(1, b"one")).await;
+    server.writes(responded(b"")).await;
 
-    let stream = client.request_stream(watch()).await.expect("accepted");
+    let mut stream = client.request_stream(watch()).await.expect("accepted");
 
+    assert_eq!(stream.next().await, Some(Ok(b"one".to_vec())));
+    assert_eq!(
+        exporter.get_finished_spans().expect("readable"),
+        Vec::new(),
+        "the stream still runs"
+    );
+    assert_eq!(stream.next().await, None);
     let spans = exporter.get_finished_spans().expect("readable");
     assert_eq!(spans.len(), 1);
     assert_eq!(spans[0].name, format!("ostrel.call {OP}"));
@@ -863,6 +871,7 @@ async fn a_streaming_call_sends_its_span_in_the_header_and_ends_it_when_the_node
         crate::test_support::attribute(&spans[0], "ostrel.call_id").as_deref(),
         Some(CALL)
     );
+    assert_eq!(spans[0].status, opentelemetry::trace::Status::Unset);
     let trace = fake.stream_headers()[0].trace.clone().expect("a context");
     assert_eq!(
         trace.traceparent,
@@ -872,7 +881,26 @@ async fn a_streaming_call_sends_its_span_in_the_header_and_ends_it_when_the_node
             spans[0].span_context.span_id()
         )
     );
-    drop(stream);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_span_of_a_streaming_call_whose_stream_breaks_ends_as_an_error_with_the_stream() {
+    let exporter = crate::test_support::recording();
+    let (server, _fake, client) = gateway();
+    server.writes(accepted(call_id(), at(NOW + 30))).await;
+    let mut stream = client.request_stream(watch()).await.expect("accepted");
+    assert_eq!(exporter.get_finished_spans().expect("readable"), Vec::new());
+
+    drop(server);
+    let _failure = ended_with(&mut stream).await;
+
+    let spans = exporter.get_finished_spans().expect("readable");
+    assert_eq!(spans.len(), 1);
+    assert!(
+        matches!(spans[0].status, opentelemetry::trace::Status::Error { .. }),
+        "{:?}",
+        spans[0].status
+    );
 }
 
 #[tokio::test(start_paused = true)]
