@@ -125,7 +125,13 @@ impl EffectiveOpPolicy {
     /// The same policy for a streaming op: `retry.max_attempts` that the cluster or the service set is ignored, so
     /// that a cluster default above 1 does not invalidate every streaming op; only the op's own option may set it.
     #[must_use]
-    pub fn for_a_stream(self) -> Self {
+    pub fn for_a_stream(mut self) -> Self {
+        if matches!(
+            self.retry.max_attempts.source,
+            SourceLayer::Cluster | SourceLayer::Service
+        ) {
+            self.retry.max_attempts = Sourced::new(1, SourceLayer::Builtin);
+        }
         self
     }
 
