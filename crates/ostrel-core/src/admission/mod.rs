@@ -17,7 +17,7 @@ mod sealing;
 pub mod stream_opening;
 mod user_identity;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -925,7 +925,7 @@ impl<'a> AdmissionPipeline<'a> {
         let forward = ForwardBlob {
             client: Some(Identity {
                 id: caller.client.id.clone(),
-                attributes: None,
+                attributes: HashMap::new(),
                 labels: caller
                     .client
                     .labels
@@ -933,7 +933,7 @@ impl<'a> AdmissionPipeline<'a> {
                     .map(|(name, value)| (name.clone(), value.clone()))
                     .collect(),
             }),
-            user: user_identity(&caller.user)?,
+            user: user_identity(&caller.user),
         };
         let user = UserKey::of(&caller.user);
         let record = CallRecordInit {

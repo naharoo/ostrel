@@ -141,8 +141,7 @@ impl AuthFailureReason {
             | Rejection::QuotaDefinition(_)
             | Rejection::QuotaKeyUnresolved(_)
             | Rejection::AdmissionInvalid(_)
-            | Rejection::DeadlineUnrepresentable
-            | Rejection::UserAttributeNotRepresentable { .. } => None,
+            | Rejection::DeadlineUnrepresentable => None,
         }
     }
 

@@ -8,9 +8,7 @@ use ostrel_auth::cel::{CompileError, EvaluationError};
 use ostrel_auth::client::AccessTokenError;
 use ostrel_auth::tenancy::TenantUnresolved;
 use ostrel_auth::token_issuers::IssuedTokenError;
-use ostrel_proto::detail_code::{
-    PATTERN_UNSUPPORTED, USER_ATTRIBUTE_NOT_REPRESENTABLE, USER_AUTH_NOT_ACCEPTED,
-};
+use ostrel_proto::detail_code::{PATTERN_UNSUPPORTED, USER_AUTH_NOT_ACCEPTED};
 use ostrel_proto::identifiers::{CallId, GroupName, GroupNameError};
 use ostrel_proto::ostrel::Dispatch;
 use ostrel_proto::ostrel::gateway::v1::{
@@ -95,10 +93,6 @@ pub enum Rejection {
     /// A node's own share of a quota cannot be enforced as the quota is defined.
     AdmissionInvalid(String),
     DeadlineUnrepresentable,
-    /// An attribute of the user is an integer that a protobuf `Value` cannot hold exactly.
-    UserAttributeNotRepresentable {
-        attribute: String,
-    },
 }
 
 impl Rejection {
@@ -143,8 +137,7 @@ impl Rejection {
             | Self::TargetGroupMismatch { .. }
             | Self::ScopeUnresolved(_)
             | Self::QuotaKeyUnresolved(_)
-            | Self::DeadlineUnrepresentable
-            | Self::UserAttributeNotRepresentable { .. } => RejectReason::InvalidArgument,
+            | Self::DeadlineUnrepresentable => RejectReason::InvalidArgument,
             Self::PermissionDenied(_) => RejectReason::PermissionDenied,
         }
     }
@@ -153,8 +146,6 @@ impl Rejection {
     pub fn detail_code(&self) -> &'static str {
         if matches!(self, Self::UserAuthNotAccepted) {
             USER_AUTH_NOT_ACCEPTED
-        } else if matches!(self, Self::UserAttributeNotRepresentable { .. }) {
-            USER_ATTRIBUTE_NOT_REPRESENTABLE
         } else if matches!(self, Self::ListenerUnsupported { .. }) {
             PATTERN_UNSUPPORTED
         } else {
@@ -227,8 +218,7 @@ impl Rejection {
             | Self::ScopeUnresolved(_)
             | Self::QuotaDefinition(_)
             | Self::QuotaKeyUnresolved(_)
-            | Self::DeadlineUnrepresentable
-            | Self::UserAttributeNotRepresentable { .. } => self.to_string(),
+            | Self::DeadlineUnrepresentable => self.to_string(),
         }
     }
 }
@@ -307,10 +297,6 @@ impl fmt::Display for Rejection {
             }
             Self::AdmissionInvalid(detail) => f.write_str(detail),
             Self::DeadlineUnrepresentable => f.write_str("the call's deadline is out of range"),
-            Self::UserAttributeNotRepresentable { attribute } => write!(
-                f,
-                "the user attribute `{attribute}` is an integer that cannot be delivered to a Responder exactly"
-            ),
         }
     }
 }

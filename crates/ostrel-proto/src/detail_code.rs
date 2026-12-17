@@ -9,9 +9,6 @@ pub const UNDECLARED_ERROR: &str = "UNDECLARED_ERROR";
 /// A call carried a user token to a listener with `accept_user_auth: false`.
 pub const USER_AUTH_NOT_ACCEPTED: &str = "USER_AUTH_NOT_ACCEPTED";
 
-/// A call's user holds an integer attribute that the `Value` of an `Invocation` cannot carry exactly.
-pub const USER_ATTRIBUTE_NOT_REPRESENTABLE: &str = "USER_ATTRIBUTE_NOT_REPRESENTABLE";
-
 /// A stream's channel holds a gap: an entry a Backend lost or trimmed, so that the stream can no longer be told whole.
 pub const SEQ_GAP: &str = "SEQ_GAP";
 
