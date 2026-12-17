@@ -893,3 +893,47 @@ async fn a_full_replay_cache_is_temporarily_unavailable_not_an_invalid_client() 
     );
     assert_eq!(error.oauth_error(), OAuthError::TemporarilyUnavailable);
 }
+
+#[tokio::test]
+async fn a_rate_limited_assertion_is_sent_again_after_the_wait_and_is_not_a_replay() {
+    let auth = client_auth_with_private_keys(partners());
+    let limits = one_per_second();
+    auth.issue_token(&private_key_request(PARTNER, "j1"), &limits, at(NOW))
+        .await
+        .unwrap();
+    let throttled = private_key_request(PARTNER, "j2");
+    assert_eq!(
+        auth.issue_token(&throttled, &limits, at(NOW))
+            .await
+            .unwrap_err(),
+        TokenEndpointError::RateLimited(ONE_SECOND)
+    );
+    assert!(
+        auth.issue_token(&throttled, &limits, at(NOW + 1))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn rate_limited_assertions_fill_no_slot_of_the_replay_cache() {
+    let auth = client_auth_with_private_keys(partners());
+    let limits = one_per_second();
+    auth.issue_token(&private_key_request(PARTNER, "j0"), &limits, at(NOW))
+        .await
+        .unwrap();
+    for index in 1..=50 {
+        assert_eq!(
+            auth.issue_token(
+                &private_key_request(PARTNER, &format!("flood-{index}")),
+                &limits,
+                at(NOW)
+            )
+            .await
+            .unwrap_err(),
+            TokenEndpointError::RateLimited(ONE_SECOND)
+        );
+    }
+    let verifier = auth.private_key_jwt.as_ref().unwrap();
+    assert_eq!(verifier.jtis.live(at(NOW)), 1);
+}

@@ -227,6 +227,38 @@ async fn an_assertion_not_valid_yet_is_refused() {
 }
 
 #[tokio::test]
+async fn an_assertion_issued_ten_seconds_ahead_is_accepted() {
+    assert_eq!(
+        authenticate(&with("iat", json!(NOW + 10))).await,
+        Ok(PARTNER.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn an_assertion_issued_eleven_seconds_ahead_is_refused() {
+    assert_eq!(
+        authenticate(&with("iat", json!(NOW + 11))).await,
+        Err(PrivateKeyJwtError::Claims(ClaimError::IssuedInFuture))
+    );
+}
+
+#[tokio::test]
+async fn an_assertion_issued_a_fraction_of_a_second_ahead_is_accepted() {
+    assert_eq!(
+        authenticate(&with("iat", json!(NOW as f64 + 0.4))).await,
+        Ok(PARTNER.to_owned())
+    );
+}
+
+#[tokio::test]
+async fn the_leeway_of_the_issue_time_does_not_reach_the_not_before_time() {
+    assert_eq!(
+        authenticate(&with("nbf", json!(NOW + 1))).await,
+        Err(PrivateKeyJwtError::Claims(ClaimError::NotYetValid))
+    );
+}
+
+#[tokio::test]
 async fn an_assertion_without_a_jti_is_refused() {
     assert_eq!(
         authenticate(&without("jti")).await,
