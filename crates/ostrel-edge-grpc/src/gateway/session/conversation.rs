@@ -82,7 +82,7 @@ pub(crate) async fn converse(
 /// each ends `STREAM_INTERRUPTED` for its caller at once, rather than when the lease of its attempt lapses.
 async fn interrupt_streams_left(service: &GatewayService, calls: Vec<CallId>) {
     for call_id in calls {
-        if let Err(error) = (service.calls.interrupt_stream)(call_id).await {
+        if let Err(error) = (service.calls.interrupt_stream)(call_id, None).await {
             tracing::warn!(%error, %call_id, "the stream of a session that is over could not be interrupted; its attempt's lease ends it");
         }
     }
@@ -785,7 +785,7 @@ async fn booked_write(
             || tracing::warn!(reason = %refused, "a stream frame of a responder could not be stored; its stream is interrupted"),
         );
         flight.end_stream(attempt, STREAM_INTERRUPTED);
-        if let Err(error) = (service.calls.interrupt_stream)(attempt.call_id).await {
+        if let Err(error) = (service.calls.interrupt_stream)(attempt.call_id, None).await {
             span.in_scope(
                 || tracing::warn!(%error, "the stream could not be interrupted; its deadline or idle timeout ends it"),
             );

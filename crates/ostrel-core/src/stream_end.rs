@@ -96,7 +96,9 @@ pub async fn interrupt_streams_after(
 pub async fn interrupt_stream(
     backend: &dyn Backend,
     call_id: CallId,
+    detail_code: Option<&'static str>,
 ) -> Result<StreamEnded, BackendError> {
+    let _ = detail_code;
     end_stream(
         backend,
         ResolveReason::StreamInterrupted { detail_code: None },

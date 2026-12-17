@@ -12,6 +12,9 @@ pub const USER_AUTH_NOT_ACCEPTED: &str = "USER_AUTH_NOT_ACCEPTED";
 /// A call's user holds an integer attribute that the `Value` of an `Invocation` cannot carry exactly.
 pub const USER_ATTRIBUTE_NOT_REPRESENTABLE: &str = "USER_ATTRIBUTE_NOT_REPRESENTABLE";
 
+/// A stream's channel holds a gap: an entry a Backend lost or trimmed, so that the stream can no longer be told whole.
+pub const SEQ_GAP: &str = "SEQ_GAP";
+
 /// The payloads of a call, or of the items of its stream, are larger than a node carries.
 pub const PAYLOAD_TOO_LARGE: &str = "PAYLOAD_TOO_LARGE";
 

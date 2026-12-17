@@ -164,6 +164,10 @@ struct Inner {
     /// What the grants asked for that no grant carried yet.
     pending: (u32, u64),
     interrupted: Vec<CallId>,
+    /// The detail code each interruption carried.
+    interrupt_details: Vec<Option<&'static str>>,
+    /// The reads from this one on find the channel with a gap.
+    gap_from_read: Option<usize>,
 }
 
 /// The channel of the Responder and the call it writes it for, as the use cases of the node see them.
@@ -206,6 +210,10 @@ impl Channel {
 
     fn finish_call(&self) {
         self.inner.lock().unwrap().finish = Some(OutcomeCode::Ok);
+    }
+
+    fn gap_from_read(&self, read: usize) {
+        self.inner.lock().unwrap().gap_from_read = Some(read);
     }
 
     fn finish_call_interrupted(&self) {
@@ -274,6 +282,7 @@ impl Channel {
                 detail: "the read of the test failed".to_owned(),
             }));
         }
+        let gap = inner.gap_from_read.is_some_and(|from| read >= from);
         if let Some(total) = inner.responder {
             while inner.appended.len() < total
                 && (inner.appended.len() as u64) < Self::granted_total(&inner)
@@ -312,7 +321,7 @@ impl Channel {
         Ok(Batch {
             entries,
             more: false,
-            gap: false,
+            gap,
         })
     }
 
@@ -435,10 +444,13 @@ impl Channel {
             })
         });
         let channel = self.clone();
-        calls.interrupt_stream = Arc::new(move |call_id| {
+        calls.interrupt_stream = Arc::new(move |call_id, detail| {
             let channel = channel.clone();
             Box::pin(async move {
-                channel.inner.lock().unwrap().interrupted.push(call_id);
+                let mut inner = channel.inner.lock().unwrap();
+                inner.interrupted.push(call_id);
+                inner.interrupt_details.push(detail);
+                drop(inner);
                 channel.changed.notify_one();
                 Ok(())
             })
@@ -619,6 +631,31 @@ async fn an_item_the_revision_cannot_tell_ends_the_stream_with_an_internal_final
         Vec::<String>::new(),
         "the client did not leave, so the record does not say it did"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_found_with_a_gap_ends_the_call_interrupted_with_seq_gap_once_however_often_it_is_read_again()
+ {
+    let admitted = request_stream();
+    let channel = Channel::default();
+    channel.append(b"ab");
+    channel.gap_from_read(0);
+    let rig = the_rig(&admitted, &channel, true);
+    let mut body = Connection::of(invoke(&rig).await, &channel);
+
+    assert_eq!(body.next().await.name, "accepted");
+    channel
+        .until("the call was ended for the gap", |inner| {
+            !inner.interrupted.is_empty()
+        })
+        .await;
+    channel.append(b"cd");
+    channel.append(b"ef");
+    tokio::time::sleep(Duration::from_secs(30)).await;
+
+    let inner = channel.inner.lock().unwrap();
+    assert_eq!(inner.interrupted, vec![admitted.call_id]);
+    assert_eq!(inner.interrupt_details, vec![Some("SEQ_GAP")]);
 }
 
 #[tokio::test(start_paused = true)]

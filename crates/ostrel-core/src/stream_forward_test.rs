@@ -192,6 +192,31 @@ async fn the_entries_before_a_gap_are_passed_and_nothing_is_read_after_it() {
     assert_eq!(passed.entries, [entry(1)]);
     assert_eq!(again.entries, []);
     assert_eq!(script.reads(), 1);
+    assert!(passed.gap, "the pass that found the gap says so");
+    assert!(
+        again.gap,
+        "and so does every pass after it: the stream is broken for good"
+    );
+}
+
+#[tokio::test]
+async fn a_pass_that_found_no_gap_and_a_failed_read_say_no_gap() {
+    let script = Script::default();
+    script.read(Ok(batch(vec![entry(1)], false)));
+    script.read(Err(failed()));
+
+    let (forward, clean) = forwarding()
+        .pass(script.reading(), script.telling(), Cause::Woken)
+        .await;
+    let (_forward, failing) = forward
+        .pass(script.reading(), script.telling(), Cause::Woken)
+        .await;
+
+    assert!(!clean.gap);
+    assert!(
+        failing.incomplete && !failing.gap,
+        "an unreadable channel is not a gap"
+    );
 }
 
 #[tokio::test]

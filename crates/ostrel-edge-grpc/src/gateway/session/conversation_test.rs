@@ -4950,6 +4950,29 @@ async fn an_item_the_caller_wrote_is_sent_to_the_responder_when_the_stream_is_wo
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_channel_found_with_a_gap_ends_the_call_interrupted_with_seq_gap_after_the_entries_before_it()
+ {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    call.node.will_read(Batch {
+        entries: vec![entry(1, "a")],
+        more: false,
+        gap: true,
+    });
+
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(call.item_frame(1, "a")),
+        "what was read before the gap is forwarded"
+    );
+    call.node.until_interrupts(1).await;
+    assert_eq!(call.node.asked().interrupted, vec![call.call_id]);
+    assert_eq!(call.node.asked().interrupt_details, vec![Some("SEQ_GAP")]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_item_the_caller_wrote_is_sent_to_the_responder_when_the_poll_comes_due() {
     let mut call = forwarding(ExchangePattern::Channel, None).await;
     call.node.until_reads(1).await;

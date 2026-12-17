@@ -128,10 +128,14 @@ pub type TellCredits = Arc<
     dyn Fn(CreditForwarder) -> Answer<(CreditForwarder, Result<Forward, ReadFailed>)> + Send + Sync,
 >;
 
-/// Ends the stream of a call `STREAM_INTERRUPTED`, as a node does for a stream whose Session it lost. Whether the
-/// Backend took it or the call had ended is no difference to the Session, which is over.
-pub type InterruptStream =
-    Arc<dyn Fn(CallId) -> Answer<Result<(), crate::responders::BackendError>> + Send + Sync>;
+/// Ends the stream of a call `STREAM_INTERRUPTED`, as a node does for a stream whose Session it lost, with the
+/// detail code that says why where the node knows (`SEQ_GAP`). Whether the Backend took it or the call had ended is
+/// no difference to the Session, which is over.
+pub type InterruptStream = Arc<
+    dyn Fn(CallId, Option<&'static str>) -> Answer<Result<(), crate::responders::BackendError>>
+        + Send
+        + Sync,
+>;
 
 /// Ends the stream of a call with the outcome the node decided for an item that broke its policy.
 pub type EndStreamViolating = Arc<

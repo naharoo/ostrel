@@ -68,9 +68,9 @@ fn ending_streams_that_broke_their_policy(backend: &'static dyn Backend) -> EndS
 
 /// Ends a stream `STREAM_INTERRUPTED`, as the node does for a stream whose Session it lost.
 fn interrupting_streams(backend: &'static dyn Backend) -> InterruptStream {
-    Arc::new(move |call_id| {
+    Arc::new(move |call_id, detail_code| {
         Box::pin(async move {
-            ostrel_core::stream_end::interrupt_stream(backend, call_id)
+            ostrel_core::stream_end::interrupt_stream(backend, call_id, detail_code)
                 .await
                 .map(|_ended| ())
         })

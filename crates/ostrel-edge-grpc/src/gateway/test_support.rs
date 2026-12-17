@@ -639,6 +639,8 @@ pub(crate) struct Asked {
     pub(crate) watched: Vec<CallId>,
     /// What the node was asked to write into the channels of a call, in the order it was asked.
     pub(crate) written: Vec<ChannelWrite>,
+    /// The detail code each interruption of a stream carried, in the order they were asked.
+    pub(crate) interrupt_details: Vec<Option<&'static str>>,
     /// How many writes were begun while another was still unanswered.
     pub(crate) overlapped_writes: usize,
     /// The reader of each read of a channel the node was asked for, in order.
@@ -1980,10 +1982,11 @@ impl FakeNode {
 
     fn interrupting(&self) -> InterruptStream {
         let node = self.clone();
-        Arc::new(move |call_id| {
+        Arc::new(move |call_id, detail_code| {
             let node = node.clone();
             Box::pin(async move {
                 node.asked().interrupted.push(call_id);
+                node.asked().interrupt_details.push(detail_code);
                 node.asked_something.notify_waiters();
                 Ok(())
             })

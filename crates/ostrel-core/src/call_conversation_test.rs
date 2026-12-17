@@ -180,7 +180,7 @@ fn unused_calls() -> CallUseCases {
         grant_credits: Arc::new(|_, _, _| unreachable!("the conversation grants nothing")),
         read_stream: Arc::new(|_| unreachable!("the conversation reads no stream")),
         tell_credits: Arc::new(|_| unreachable!("the conversation tells no credits")),
-        interrupt_stream: Arc::new(|_| unreachable!("the conversation interrupts no stream")),
+        interrupt_stream: Arc::new(|_, _| unreachable!("the conversation interrupts no stream")),
         end_stream_violating: Arc::new(|_, _| unreachable!("the conversation ends no stream")),
         count_stream_item: Arc::new(|_, _| unreachable!("the conversation counts no item")),
     }

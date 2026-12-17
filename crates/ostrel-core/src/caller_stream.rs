@@ -214,7 +214,7 @@ impl CallerStream {
     /// Ends the call `STREAM_INTERRUPTED`: the node failed to send its caller what the Responder wrote, which the
     /// caller did not cause. Whether the Backend took it.
     pub async fn end_interrupted(&self, calls: &CallUseCases) -> bool {
-        match (calls.interrupt_stream)(self.call_id).await {
+        match (calls.interrupt_stream)(self.call_id, None).await {
             Ok(()) => true,
             Err(failed) => {
                 tracing::warn!(reason = %failed, call_id = %self.call_id, "the call whose stream the node could not tell could not be ended");

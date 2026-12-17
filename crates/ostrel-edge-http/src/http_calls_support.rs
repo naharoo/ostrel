@@ -182,7 +182,7 @@ pub(crate) fn unused_calls() -> CallUseCases {
         grant_credits: Arc::new(|_, _, _| unreachable!("no credits")),
         read_stream: Arc::new(|_| unreachable!("no stream")),
         tell_credits: Arc::new(|_| unreachable!("no stream")),
-        interrupt_stream: Arc::new(|_| unreachable!("no stream")),
+        interrupt_stream: Arc::new(|_, _| unreachable!("no stream")),
         end_stream_violating: Arc::new(|_, _| unreachable!("no stream")),
         count_stream_item: Arc::new(|_, _| unreachable!("no stream")),
     }

@@ -523,3 +523,26 @@ async fn an_outcome_that_is_not_a_violation_is_refused_by_the_backend() {
     );
     assert_eq!(fixture.backend.pending_outcome_of(&fixture.call_id), None);
 }
+
+#[tokio::test]
+async fn a_stream_interrupted_for_a_gap_is_resolved_with_the_detail_code_and_one_that_is_not_has_none()
+ {
+    for (detail, wanted) in [(Some("SEQ_GAP"), Some("SEQ_GAP".to_owned())), (None, None)] {
+        let fixture = CallFixture::running_stream(CallSettings::default()).await;
+
+        interrupt_stream(&fixture.backend, fixture.call_id, detail)
+            .await
+            .expect("the stream is interrupted");
+
+        assert_eq!(
+            fixture.backend.take_calls(),
+            vec![FakeCall::Resolve(end_of(
+                ResolveReason::StreamInterrupted {
+                    detail_code: wanted
+                },
+                fixture.call_id
+            ))],
+            "{detail:?}"
+        );
+    }
+}

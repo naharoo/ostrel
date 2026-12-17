@@ -269,6 +269,7 @@ fn the_detail_codes_a_node_and_an_sdk_name_are_spelled_once_here() {
 fn the_detail_codes_of_the_http_edge_are_spelled_once_here() {
     assert_eq!(detail_code::PATTERN_UNSUPPORTED, "PATTERN_UNSUPPORTED");
     assert_eq!(detail_code::PAYLOAD_TOO_LARGE, "PAYLOAD_TOO_LARGE");
+    assert_eq!(detail_code::SEQ_GAP, "SEQ_GAP");
     assert_eq!(
         detail_code::CONTENT_TYPE_UNSUPPORTED,
         "CONTENT_TYPE_UNSUPPORTED"
