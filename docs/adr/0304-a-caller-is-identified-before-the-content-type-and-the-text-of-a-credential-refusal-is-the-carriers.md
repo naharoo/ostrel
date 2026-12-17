@@ -1,6 +1,6 @@
 # 0304. A caller is identified before the content type is read, and the text of a credential refusal is the carrier's
 
-- Status: Accepted; amended by [0311](0311-a-credential-header-the-caller-got-wrong-refuses-the-request-on-every-route.md)
+- Status: Accepted; amended by [0311](0311-a-credential-header-the-caller-got-wrong-refuses-the-request-on-every-route.md) and [0647](0647-the-http-edge-hands-the-caller-it-identified-to-the-admission.md)
 - Date: 2026-12-13
 
 ## Context

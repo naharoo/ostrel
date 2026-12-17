@@ -210,7 +210,10 @@ async fn measure(
     run: usize,
 ) -> Result<Measured, BenchError> {
     let first_run = run == 1;
-    if matches!(name, "claim" | "revision-sweep" | "branches" | "waiters" | "herd") {
+    if matches!(
+        name,
+        "claim" | "revision-sweep" | "branches" | "waiters" | "herd"
+    ) {
         let redis = ostrel_e2e::redis::Redis::start_limited(
             ostrel_e2e::redis::Server::Redis,
             Some(rig::REDIS_LIMITS),

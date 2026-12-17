@@ -1,0 +1,44 @@
+# 0648. The measurements of M7d that said not to change the code
+
+- Status: Accepted
+- Date: 2026-12-18
+
+## Context
+
+The performance stage of M7d asked for each of its items to be measured before anything was changed, and for a
+change to be made only where the measurement supported it. Five were measured and not changed. This records why, so
+that a review does not reopen them without the numbers. Every number is in `docs/benchmarks/m7.md`.
+
+## Decision
+
+- **The poll of a held party served by the notification.** 8 000 held calls on Redis release in 10.3 s at the
+  250 ms poll and 4.7 s at a 2 000 ms poll, so a slower poll had 2.2 times to give. A party that a subscribed watch
+  serves was made to poll at 8 times the interval, test first, and removed: the release took 10.8 s and 8.6 s,
+  because with 8 000 calls held Redis has 652 pub/sub channels, the rest of the watches having hit their open
+  bound. The notification serves too few parties to carry the poll. What would help is a subscription that does not
+  serialise, or a smaller read than the call's whole record, which is a Backend method with conformance on both
+  adapters.
+- **The Redis revision sweep's index.** An idle run takes 7.3, 30.7 and 137.9 ms at 1 000, 5 000 and 20 000
+  contracts, once a sweep interval. An index of the contracts with more revisions than the count needs the
+  retention at push time, and a lowered `registry.retained_revisions` would leave the contracts between the two
+  counts unswept until their next push, which changes what a config change does today. No registry has thousands of
+  contract packages.
+- **The claim behind passed-over entries and the wake hand-off.** 1 script behind 100 entries, 4 behind 1 000, 40
+  behind 10 000 (111 ms); 2 scripts per enqueue with nothing passed over. Behind a backlog of 1 000 entries no
+  registration of the group may take, one enqueue costs 2 to 23 claim scripts and 57 to 70 ms of script time. The
+  claim has no cursor by design (ADR 0196), so the cost follows from it; a lower one is a different queue
+  structure, which is a redesign of the Backend's queues and not a change of a constant. The growth of the count
+  over successive enqueues was not explained.
+- **The Session's slots and caps.** `STREAM_STEPS_IN_FLIGHT` at 2, 8 and 16 and `STREAM_FRAMES_PARKED` at 8 and 128
+  give the rates of the shipped 4 and 32 within the spread on Redis. No rig here has a slow Backend, which is the
+  case the values matter for.
+- **`mimalloc` on Redis.** musl with `mimalloc` against musl's allocator on Redis, aarch64: 1 355 and 1 281 calls a
+  second with overlapping ranges. The node waits on Redis, not on its allocator; it stays, as M6's 4.8 times on the
+  memory Backend says it should. x86_64 was not measured (no machine, no emulator in the build container).
+
+## Consequences
+
+- Each has a row of `DEFERRED.md` with the numbers and who takes it.
+- The harness gained what the measurements needed: the `http`, `revision-sweep` and (behind a backlog) `herd`
+  benchmarks, and two lines of the `connections` benchmark's output (the time of the last result and the channel
+  count).

@@ -1,0 +1,28 @@
+# 0646. A party whose call is not over is not held for its watch to open
+
+- Status: Accepted
+- Date: 2026-12-18
+
+## Context
+
+A party that waits on a call opens a watch of it (a pub/sub subscription on Redis) before its first read, so that a
+change between the read and the subscription cannot be missed. The first read already ran beside the opening,
+bounded by `CallWatch::OPEN_BOUND`, so an answer that was there was never delayed. But the wait loop began only
+once the opening had ended, so a call that was not yet over at its first read and ended before the subscription
+did was told after it. On Redis at 64 calls in flight the subscription takes 37 ms of a call's 43 ms.
+
+## Decision
+
+- The conversation's wait loop begins when the first read has answered. A watch that is ready at once is taken
+  first (the select is biased towards the opening), so a watch that opens immediately behaves as before. A watch
+  still opening is polled by the loop itself, and when it ends the party reads the call again, which is the read
+  that closes the window between the first read and the open watch.
+- Until the watch is open the party is read at its poll, as a party whose watch never opened is.
+- The mark the node keeps for a party with a live subscription is taken when the watch opens, as before.
+
+## Consequences
+
+- Measured on Redis (`docs/benchmarks/m7.md`): one call in flight p50 1.624 to 1.510 ms and 570 to 633 calls/s; 64
+  in flight unchanged within the spread, where Redis is the limit.
+- A call that ends before its subscription does costs one subscription the party no longer waits for, which is
+  dropped with the party.
