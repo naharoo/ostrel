@@ -2,7 +2,6 @@ syntax = "proto3";
 package ostrel.gateway.v1;
 
 import "google/protobuf/duration.proto";
-import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
 service Gateway {
@@ -266,7 +265,17 @@ message Invocation {
   uint64 initial_credit_bytes = 25;                  // initial grant for responder → caller items, in bytes
 }
 message StreamLimits { uint32 window_items = 1; uint64 window_bytes = 2; uint64 max_item_bytes = 3; uint64 max_items = 4; }
-message Identity { string id = 1; google.protobuf.Struct attributes = 2; map<string, string> labels = 3; }
+message Identity {
+  string id = 1;
+  reserved 2;
+  reserved "attributes";
+  map<string, string> labels = 3;
+  map<string, AttributeValue> attributes = 4;   // a user's attributes, each keeping its type: a 64-bit integer stays exact
+}
+message AttributeValue {
+  oneof kind { string string_value = 1; bool bool_value = 2; sint64 int_value = 3; StringList string_list_value = 4; }
+}
+message StringList { repeated string values = 1; }
 message HeartbeatAck { repeated RegState registrations = 1; repeated AttemptState attempts = 2; }
 message RegState { string reg_id = 1; bool live = 2; google.protobuf.Timestamp lease_expires_at = 3; }
 message AttemptState {
