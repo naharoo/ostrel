@@ -41,15 +41,24 @@ fn a_time_is_told_relative_to_now_in_the_largest_unit_that_fits() {
 
 #[test]
 fn an_id_is_shortened_to_its_prefix_and_its_last_six_characters() {
-    assert_eq!(short_id("c_0193a7e2-5f1c-7d42-b8e0-6c2f9a14d3b7"), "c_…14d3b7");
-    assert_eq!(short_id("n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e21"), "n_…4d5e21");
+    assert_eq!(
+        short_id("c_0193a7e2-5f1c-7d42-b8e0-6c2f9a14d3b7"),
+        "c_…14d3b7"
+    );
+    assert_eq!(
+        short_id("n_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e21"),
+        "n_…4d5e21"
+    );
     assert_eq!(short_id("short"), "short");
     assert_eq!(short_id(""), "");
 }
 
 #[test]
 fn an_op_is_split_into_its_package_and_its_service_and_method() {
-    assert_eq!(op_parts("acme.orders.v1.Orders/Create"), ("acme.orders.v1.".to_owned(), "Orders/Create".to_owned()));
+    assert_eq!(
+        op_parts("acme.orders.v1.Orders/Create"),
+        ("acme.orders.v1.".to_owned(), "Orders/Create".to_owned())
+    );
     assert_eq!(op_parts("Create"), (String::new(), "Create".to_owned()));
 }
 
@@ -82,7 +91,13 @@ fn a_json_value_is_read_by_the_accessors_and_a_missing_member_is_empty() {
     assert!(view.b("yes"));
     assert!(!view.b("missing"));
     assert!(view.has("op") && !view.has("missing"));
-    assert_eq!(view.list("items").iter().map(|item| item.n("x")).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        view.list("items")
+            .iter()
+            .map(|item| item.n("x"))
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
     assert_eq!(view.list("missing").len(), 0);
     assert_eq!(view.at("inner").s("k"), "v");
     assert_eq!(view.at("missing").s("k"), "");

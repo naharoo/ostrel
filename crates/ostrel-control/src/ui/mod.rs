@@ -2,12 +2,16 @@
 //! makes Ostrel the relying party of the control issuer.
 
 mod access;
+mod act;
+mod ask;
 mod assets;
 mod audit;
 mod form;
 mod headers;
 mod login;
+mod pager;
 mod pages;
+mod read;
 mod view;
 
 use std::future::Future;
@@ -25,7 +29,7 @@ use axum::routing::{get, post};
 use ostrel_auth::control::{ControlAuth, Endpoints, SessionKey, UiLoginClient, UiLoginSettings};
 use tokio::sync::OnceCell;
 
-use self::pages::{HomePage, NotFoundPage, Shell, html};
+use self::pages::{Badges, NotFoundPage, html};
 use crate::ClientSource;
 use crate::admin_api::WallClock;
 use ostrel_core::audit::AuditLog;
@@ -50,6 +54,8 @@ pub struct UiParts {
     pub audit: Arc<AuditLog>,
     /// Where requests come from, and how many refused sign-ins a source may send.
     pub source: ClientSource,
+    /// The Admin API's routes, which the pages and actions ask in process.
+    pub admin: Router,
 }
 
 /// How a person comes to have a session.
@@ -170,6 +176,7 @@ pub(super) struct Inner {
     now: WallClock,
     audit: Arc<AuditLog>,
     source: ClientSource,
+    admin: Router,
 }
 
 impl Deref for UiState {
@@ -246,15 +253,12 @@ pub fn router(parts: UiParts) -> Router {
         now: parts.now,
         audit: parts.audit,
         source: parts.source,
+        admin: parts.admin,
     }));
     let mut router = Router::new()
         .route(
             "/ui",
             get(|State(state): State<UiState>, request: Request| serve(state, request, to_home)),
-        )
-        .route(
-            HOME,
-            get(|State(state): State<UiState>, request: Request| serve(state, request, home)),
         )
         .route(
             SIGN_IN,
@@ -286,6 +290,7 @@ pub fn router(parts: UiParts) -> Router {
             }),
         );
     }
+    router = pages_and_actions(router);
     router
         .fallback(|State(state): State<UiState>, request: Request| serve(state, request, fallback))
         .method_not_allowed_fallback(|State(state): State<UiState>, request: Request| {
@@ -344,21 +349,61 @@ pub(super) fn with_cookies(
     response
 }
 
-async fn to_home(_state: UiState, _request: Request) -> Response {
-    redirect(HOME)
+/// A GET route of a page.
+fn page<H, A>(handler: H) -> axum::routing::MethodRouter<UiState>
+where
+    H: Fn(UiState, Request) -> A + Clone + Send + Sync + 'static,
+    A: Future<Output = Response> + Send + 'static,
+{
+    get(move |State(state): State<UiState>, request: Request| {
+        serve(state, request, handler.clone())
+    })
 }
 
-async fn home(state: UiState, request: Request) -> Response {
-    let signed = match state.identify(&request) {
-        Ok(signed) => signed,
-        Err(turn) => return state.turn_away(turn, &request),
-    };
-    let shell = state.shell(&signed, HOME);
-    let page = HomePage {
-        cluster: &state.cluster,
-        shell,
-    };
-    signed.answer(html(StatusCode::OK, &page))
+/// A POST route of an action.
+fn action<H, A>(handler: H) -> axum::routing::MethodRouter<UiState>
+where
+    H: Fn(UiState, Request) -> A + Clone + Send + Sync + 'static,
+    A: Future<Output = Response> + Send + 'static,
+{
+    post(move |State(state): State<UiState>, request: Request| {
+        serve(state, request, handler.clone())
+    })
+}
+
+fn pages_and_actions(router: Router<UiState>) -> Router<UiState> {
+    router
+        .route(HOME, page(read::overview))
+        .route("/ui/calls", page(read::calls))
+        .route("/ui/calls/cancel", action(act::cancel_matching))
+        .route("/ui/calls/{id}", page(read::call))
+        .route("/ui/calls/{id}/cancel", action(act::cancel))
+        .route("/ui/calls/{id}/payload", action(act::reveal))
+        .route("/ui/ops", page(read::ops))
+        .route("/ui/ops/{op}", page(read::op))
+        .route("/ui/registrations", page(read::registrations))
+        .route(
+            "/ui/registrations/{reg}/remove",
+            action(act::remove_registration),
+        )
+        .route("/ui/contracts", page(read::contracts))
+        .route(
+            "/ui/contracts/check",
+            page(read::check).merge(action(act::check_contract)),
+        )
+        .route("/ui/contracts/{pkg}", page(read::contract))
+        .route("/ui/contracts/{pkg}/revisions/{n}", page(read::revision))
+        .route("/ui/contracts/{pkg}/diff", page(read::diff))
+        .route("/ui/contracts/{pkg}/delete", action(act::delete_contract))
+        .route("/ui/dedup", page(read::dedup))
+        .route("/ui/clients", page(read::clients))
+        .route("/ui/nodes", page(read::nodes))
+        .route("/ui/config", page(read::config))
+        .route("/ui/audit", page(read::audit))
+}
+
+async fn to_home(_state: UiState, _request: Request) -> Response {
+    redirect(HOME)
 }
 
 async fn asset(_state: UiState, request: Request) -> Response {
@@ -376,7 +421,7 @@ async fn fallback(state: UiState, request: Request) -> Response {
     };
     let page = NotFoundPage {
         cluster: &state.cluster,
-        shell: state.shell(&signed, ""),
+        shell: state.shell_of(&signed, "", Badges::default()),
     };
     signed.answer(html(StatusCode::NOT_FOUND, &page))
 }
@@ -387,18 +432,6 @@ async fn not_allowed(_state: UiState, _request: Request) -> Response {
         "this address does not take this method",
     )
         .into_response()
-}
-
-impl Inner {
-    fn shell(&self, signed: &access::Signed, current: &str) -> Shell {
-        Shell::new(
-            &signed.principal.subject,
-            signed.principal.role,
-            signed.csrf_token.clone(),
-            matches!(self.mode, Mode::SignIn(_)),
-            current,
-        )
-    }
 }
 
 #[cfg(test)]

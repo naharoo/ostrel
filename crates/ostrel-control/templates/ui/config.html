@@ -1,0 +1,7 @@
+{% extends "ui/shell.html" %}
+{% block title %}Config{% endblock %}
+{% block content %}
+<header class="page-head"><div class="page-head-row"><div class="page-titles"><h1>Config</h1><p class="page-sub">The effective config of this node, with secrets as references. Read-only.</p></div></div></header>
+<div class="callout callout-info" role="note"><svg class="ico" aria-hidden="true"><use href="#i-info"/></svg><div class="callout-text"><p>Changes go through the ConfigMap and a restart of the nodes; nothing here is edited.</p></div></div>
+<section class="panel" aria-labelledby="p-config"><header class="panel-head"><div class="panel-titles"><h2 id="p-config">Canonical document</h2><p class="panel-sub">Hash <span class="mono hash">{{ hash }}</span></p></div></header><div class="panel-body"><pre class="code code-json" tabindex="0">{{ text }}</pre></div></section>
+{% endblock %}

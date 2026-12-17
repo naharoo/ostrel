@@ -8,18 +8,15 @@ use ostrel_core::audit::{AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallState, CallSummary, CollectRule, Cursor};
 use ostrel_core::live_counts::{ClusterCounts, LiveCounts, QueueGroup};
 use ostrel_core::stream_view::{ChannelView, StreamView};
-use ostrel_proto::identifiers::{Branch, CallId, OpId, Ts};
+use ostrel_proto::identifiers::{Branch, OpId, Ts};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
-use serde_json::json;
 
 use super::test_support::*;
-use crate::admin_api::test_support::{
-    Queries, scripted_read, unreachable_reads, unreachable_writes,
-};
+use crate::admin_api::test_support::{scripted_read, unreachable_writes};
 use crate::admin_api::{AdminReads, ReadError};
 use crate::admin_api::{
-    call_detail_test, calls_test, clients_test, config::config_test, contracts_test, dedup_test, diff_test,
-    listeners_test, nodes_test, ops_test, registrations_test, revisions_test,
+    call_detail_test, calls_test, clients_test, config::config_test, contracts_test, dedup_test,
+    diff_test, listeners_test, nodes_test, ops_test, registrations_test, revisions_test,
 };
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
@@ -48,6 +45,13 @@ fn live() -> LiveCounts {
     }
 }
 
+/// A finished unary call: the fixture of the Admin API's tests is a Broadcast's, and this is not.
+fn unary() -> ostrel_core::call_listing::CallRecord {
+    let mut record = call_detail_test::record();
+    record.collect = None;
+    record
+}
+
 fn audit_record() -> AuditRecord {
     AuditRecord {
         id: "0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01".to_owned(),
@@ -68,12 +72,12 @@ fn audit_record() -> AuditRecord {
 }
 
 /// Every read of the Admin API answering with a fixture.
-fn everything() -> AdminReads {
+pub(super) fn everything() -> AdminReads {
     let summary = calls_test::summary(CALL, CallState::Running, None);
     AdminReads {
         counts: scripted_read(|| Ok(live())).0,
         calls: scripted_read(move || Ok(paged(vec![summary.clone()]))).0,
-        call: scripted_read(|| Ok(Some(call_detail_test::record()))).0,
+        call: scripted_read(|| Ok(Some(unary()))).0,
         ops: scripted_read(|| {
             let mut invalid = ops_test::view("acme.orders.v1.Orders/Ship");
             invalid.invalid_reasons = vec!["the timeout is longer than the contract allows".to_owned()];
@@ -115,7 +119,7 @@ fn everything() -> AdminReads {
         })
         .0,
         audit: scripted_read(|| Ok(paged(vec![audit_record()]))).0,
-        ..unreachable_reads()
+        ..quiet_reads()
     }
 }
 
@@ -131,10 +135,6 @@ async fn viewer_page(path: &str) -> Reply {
     page_as(everything(), viewer(), path).await.1
 }
 
-async fn admin_page(path: &str) -> Reply {
-    page_as(everything(), admin(), path).await.1
-}
-
 #[tokio::test]
 async fn the_overview_shows_the_four_current_counts_each_with_its_label() {
     let page = viewer_page("/ui/").await;
@@ -146,14 +146,13 @@ async fn the_overview_shows_the_four_current_counts_each_with_its_label() {
         ("Registrations", "3"),
         ("Free credits", "0"),
     ] {
-        let at = page
+        let (_before, rest) = page
             .body
-            .find(&format!("<span class=\"stat-label\">{label}</span>"))
+            .split_once(&format!("<span class=\"stat-label\">{label}</span>"))
             .unwrap_or_else(|| panic!("{label}: {}", page.body));
-        let rest = &page.body[at..];
+        let (stat, _after) = rest.split_once("</a>").unwrap();
         assert!(
-            rest[..rest.find("</a>").unwrap()]
-                .contains(&format!("<span class=\"stat-value\">{value}")),
+            stat.contains(&format!("<span class=\"stat-value\">{value}")),
             "{label}"
         );
     }
@@ -175,12 +174,7 @@ async fn the_overview_names_what_needs_attention_from_current_values() {
         "{}",
         page.body
     );
-    assert!(
-        page.body
-            .contains("the timeout is longer than the contract allows"),
-        "{}",
-        page.body
-    );
+    assert!(page.body.contains("is INVALID"), "{}", page.body);
 }
 
 #[tokio::test]
@@ -369,7 +363,7 @@ async fn a_finished_unary_call_shows_its_outcome_its_attempts_and_facts_and_neve
 
 #[tokio::test]
 async fn a_running_call_is_polled_and_a_call_nobody_holds_is_a_page_that_says_so() {
-    let mut running = call_detail_test::record();
+    let mut running = unary();
     running.state = CallState::Running;
     running.outcome = None;
     let reads = AdminReads {
@@ -436,7 +430,7 @@ async fn a_broadcast_call_shows_its_collect_policy_and_one_branch_per_group_with
 
 #[tokio::test]
 async fn a_streaming_call_shows_the_sequence_bytes_grant_and_close_of_each_channel_and_no_item() {
-    let mut record = call_detail_test::record();
+    let mut record = unary();
     record.init.exchange_pattern = ExchangePattern::Channel.into();
     record.state = CallState::Running;
     record.outcome = None;
@@ -493,19 +487,25 @@ async fn the_ops_page_lists_each_op_with_its_validity_and_its_invalid_reason() {
         page.body
     );
     assert!(page.body.contains("INVALID"), "{}", page.body);
+}
+
+#[tokio::test]
+async fn an_op_page_shows_each_policy_field_with_the_layer_that_supplied_it_and_its_groups() {
+    let mut invalid = ops_test::view(CREATE);
+    invalid.invalid_reasons = vec!["the timeout is longer than the contract allows".to_owned()];
+    let reads = AdminReads {
+        op: scripted_read(move || Ok(Some(invalid.clone()))).0,
+        ..everything()
+    };
+    let (_h, page) = page_as(reads, viewer(), "/ui/ops/acme.orders.v1.Orders%2FCreate").await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(
         page.body
             .contains("the timeout is longer than the contract allows"),
         "{}",
         page.body
     );
-}
-
-#[tokio::test]
-async fn an_op_page_shows_each_policy_field_with_the_layer_that_supplied_it_and_its_groups() {
-    let page = viewer_page("/ui/ops/acme.orders.v1.Orders%2FCreate").await;
-
-    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(
         page.body.contains("class=\"ly ly-builtin\""),
         "{}",
@@ -797,5 +797,4 @@ async fn no_page_holds_an_inline_script_or_style_an_event_handler_or_a_series_ov
         assert_no_inline_code_and_no_series(&page.body, path);
         assert_eq!(page.header("cache-control"), Some("no-store"), "{path}");
     }
-    let _ = json!(null);
 }

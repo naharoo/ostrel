@@ -21,13 +21,13 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync"] }
+tower = { workspace = true, features = ["util"] }
 
 [dev-dependencies]
 futures-core = { workspace = true }
 ostrel-testkit = { path = "../ostrel-testkit", features = ["oidc"] }
 ring = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
-tower = { workspace = true, features = ["util"] }
 tracing-subscriber = { workspace = true }
 
 [lints]

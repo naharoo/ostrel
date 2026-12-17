@@ -1,0 +1,23 @@
+{% extends "ui/shell.html" %}
+{% import "ui/macros.html" as m %}
+{% block title %}Registrations{% endblock %}
+{% block content %}
+<header class="page-head"><div class="page-head-row"><div class="page-titles"><h1>Registrations</h1><p class="page-sub">Responders that are live now: groups, leases, credits and where each runs.</p></div></div></header>
+{% if data.list("items").is_empty() %}<div class="empty"><svg class="ico" aria-hidden="true"><use href="#i-regs"/></svg><h2>No Responder is registered</h2><p>A call to an op nobody serves waits for a Responder or ends NO_RESPONDERS.</p></div>{% else %}
+<section class="panel" aria-labelledby="p-groups"><header class="panel-head"><div class="panel-titles"><h2 id="p-groups">Groups</h2></div></header><div class="panel-body"><div class="tbl-wrap" role="region" aria-labelledby="t-grp" tabindex="0"><table class="tbl"><caption id="t-grp" class="visually-hidden">Groups</caption><thead><tr><th scope="col">Group</th><th scope="col">Registrations</th><th scope="col">Free credits</th><th scope="col">Queued</th></tr></thead><tbody>{% for group in groups %}<tr><th scope="row"><span class="mono">{{ group.group }}</span></th><td class="num">{{ group.registrations }}</td><td class="num{% if group.free == 0 %} num-bad{% endif %}">{{ group.free }}</td><td class="num">{{ group.queued }}</td></tr>{% endfor %}</tbody></table></div></div></section>
+<div class="tbl-wrap" role="region" aria-labelledby="t-regs" tabindex="0"><table class="tbl tbl-regs"><caption id="t-regs" class="visually-hidden">Registrations</caption><thead><tr><th scope="col">Registration</th><th scope="col">Client</th><th scope="col">Group</th><th scope="col">Ops</th><th scope="col">Credits</th><th scope="col">Lease ends</th><th scope="col">Instance</th><th scope="col">SDK</th><th scope="col">Node</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead><tbody>
+{% for reg in data.list("items") %}<tr><th scope="row">{{ m::id(reg.s("regId"), reg.short("regId"), "".to_owned()) }}</th><td data-label="Client"><span class="mono">{{ reg.s("clientId") }}</span></td><td data-label="Group"><span class="mono">{{ reg.s("group") }}</span></td><td data-label="Ops">{% for op in reg.strings("ops") %}<div><span class="mono">{{ op }}</span></div>{% endfor %}</td><td data-label="Credits" class="num">{{ reg.n("advertisedCredits") }} of {{ reg.n("capacity") }}</td><td data-label="Lease ends">{{ m::when(reg.time("leaseExpiresAtUnixUs"), reg.ago("leaseExpiresAtUnixUs")) }}</td><td data-label="Instance">{% for label in reg.keys("labels") %}<span class="pill"><span class="pill-k">{{ label }}</span><span class="pill-v">{{ reg.at("labels").s(label) }}</span></span> {% endfor %}</td><td data-label="SDK"><span class="mono">{{ reg.s("sdk") }}</span></td><td data-label="Node"><span class="mono" title="{{ reg.s("nodeId") }}">{{ reg.short("nodeId") }}</span></td><td><span class="gate"><button type="button" class="btn btn-danger-ghost btn-sm" command="show-modal" commandfor="dlg-remove" data-remove="{{ reg.s("regId") }}" data-remove-label="{{ reg.s("clientId") }} / {{ reg.s("group") }}"{% if !shell.can_operate %} disabled aria-describedby="role-note-remove"{% endif %}><svg class="ico" aria-hidden="true"><use href="#i-trash"/></svg><span>Remove</span></button></span></td></tr>{% endfor %}
+</tbody></table></div>
+{{ m::pager(pager.previous, pager.next) }}
+{% if !shell.can_operate %}{{ m::gate(shell.can_operate, "operator", "remove") }}{% endif %}
+{% if shell.can_operate %}
+<dialog id="dlg-remove" class="dlg" aria-labelledby="dlg-remove-title" closedby="any">
+<form class="dlg-form" hx-post="/ui/registrations/none/remove" data-remove-form hx-target="#remove-result" hx-swap="innerHTML">
+<h2 id="dlg-remove-title" class="dlg-title">Remove <span data-remove-name>this registration</span>?</h2>
+<p class="dlg-text">The registration is removed whichever Session holds it. Removing bars nothing: the Responder may register again at once. To keep an instance away, disable its client.</p>
+<div id="remove-result" aria-live="polite"></div>
+<div class="dlg-actions"><button type="submit" class="btn btn-danger">Remove the registration</button><button type="submit" class="btn btn-ghost" formmethod="dialog">Close</button></div>
+</form></dialog>
+{% endif %}
+{% endif %}
+{% endblock %}

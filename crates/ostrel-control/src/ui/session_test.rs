@@ -221,9 +221,14 @@ async fn the_home_page_has_the_shell_of_the_reference_and_no_script_or_style_of_
 
 #[tokio::test]
 async fn the_shell_lists_only_pages_that_are_built() {
-    let h = harness().await;
+    let h = harness_over(
+        super::pages_test::everything(),
+        crate::admin_api::test_support::unreachable_writes(),
+    )
+    .await;
     let _log = h.log.guard();
-    let mut browser = signed_in(&h).await;
+    let mut browser = Browser::default();
+    h.sign_in(&mut browser, admin(), None).await;
 
     let home = browser.get(&h.app, "/ui/").await;
 

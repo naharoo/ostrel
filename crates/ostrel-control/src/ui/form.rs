@@ -39,6 +39,15 @@ fn hex_digit(nibble: u8) -> char {
 }
 
 fn decode(text: &str) -> String {
+    decoded(text, true)
+}
+
+/// A segment of a path, decoded: `+` is a plus there.
+pub(super) fn decode_segment(text: &str) -> String {
+    decoded(text, false)
+}
+
+fn decoded(text: &str, plus_is_space: bool) -> String {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -53,7 +62,11 @@ fn decode(text: &str) -> String {
             decoded.push(value);
             at += 3;
         } else {
-            decoded.push(if byte == b'+' { b' ' } else { byte });
+            decoded.push(if plus_is_space && byte == b'+' {
+                b' '
+            } else {
+                byte
+            });
             at += 1;
         }
     }

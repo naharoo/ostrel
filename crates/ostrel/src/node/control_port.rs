@@ -29,12 +29,12 @@ use ostrel_core::contract_listing::{
 use ostrel_core::inspection::{Clearance, Inspected, Inspection, InspectionRefused, PayloadPart};
 use ostrel_core::key_paging::page_by_key;
 use ostrel_core::live_counts::{LiveCounts, live_counts};
-use ostrel_core::stream_view::{StreamView, stream_view};
 use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
 use ostrel_core::op_listing::{OpView, find_op, list_ops};
 use ostrel_core::operator_cancel::OperatorCancels;
 use ostrel_core::payload_seal::PayloadSeal;
 use ostrel_core::registration_removal::RegistrationRemovals;
+use ostrel_core::stream_view::{StreamView, stream_view};
 use ostrel_core::trace_context::read_trace;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId, RegId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;

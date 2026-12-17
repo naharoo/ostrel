@@ -1,0 +1,35 @@
+{% extends "ui/shell.html" %}
+{% import "ui/macros.html" as m %}
+{% block title %}Calls{% endblock %}
+{% block content %}
+<div id="live"{% if live %} hx-get="{{ live_href }}" hx-trigger="every 2s" hx-select="#live" hx-target="this" hx-swap="outerHTML"{% endif %}>
+<header class="page-head"><div class="page-head-row"><div class="page-titles"><h1>Calls</h1><p class="page-sub">Filter by op, state, tenant or client.{% if live %} Updates every 2 s.{% endif %}</p></div><div class="page-actions"><span class="gate"><button type="button" class="btn btn-danger-ghost" command="show-modal" commandfor="dlg-bulk"{% if !shell.can_operate || !bulk_named %} disabled{% endif %}><svg class="ico" aria-hidden="true"><use href="#i-stop"/></svg><span>Cancel matching…</span></button>{{ m::gate(shell.can_operate, "operator", "bulk") }}{% if shell.can_operate && !bulk_named %}<span class="role-note">Filter by op, state, tenant or client first</span>{% endif %}</span>
+{% if live %}<div class="live" data-live><span class="live-dot" aria-hidden="true"></span><span class="live-text"><span class="live-label">Live</span> · updated <span data-live-age>0 s</span> ago</span><button type="button" class="btn btn-ghost btn-sm" data-live-toggle aria-pressed="false"><svg class="ico" aria-hidden="true"><use href="#i-pause"/></svg><span>Pause</span></button></div>{% endif %}</div></div></header>
+<section class="panel panel-filters" aria-labelledby="p-filter"><header class="panel-head"><div class="panel-titles"><h2 id="p-filter">Filter</h2></div></header><div class="panel-body"><form class="filters" action="/ui/calls" method="get" role="search" aria-label="Filter calls">
+<label class="field field-inline"><span class="field-label">Op</span><select name="op"><option value="">Any op</option>{% for name in ops %}<option{% if *name == filter.op %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<label class="field field-inline"><span class="field-label">State</span><select name="state">{% for name in ["", "ADMITTED", "WAITING", "QUEUED", "RUNNING", "BACKOFF", "COMPLETED", "NON_TERMINAL"] %}<option value="{{ name }}"{% if *name == filter.state %} selected{% endif %}>{% if name.is_empty() %}Any state{% else %}{{ name }}{% endif %}</option>{% endfor %}</select></label>
+<label class="field field-inline"><span class="field-label">Tenant</span><input name="tenant" value="{{ filter.tenant }}" placeholder="any"></label>
+<label class="field field-inline"><span class="field-label">Client</span><input name="client_id" value="{{ filter.client_id }}" placeholder="any"></label>
+<label class="field field-inline"><span class="field-label">Since</span><select name="since">{% for name in ["", "15m", "1h", "24h"] %}<option value="{{ name }}"{% if *name == filter.since %} selected{% endif %}>{% if name.is_empty() %}Any time{% else %}{{ name }}{% endif %}</option>{% endfor %}</select></label>
+<button class="btn btn-primary" type="submit"><svg class="ico" aria-hidden="true"><use href="#i-filter"/></svg><span>Apply</span></button>
+</form></div></section>
+{% if data.list("items").is_empty() %}<div class="empty"><svg class="ico" aria-hidden="true"><use href="#i-calls"/></svg><h2>No call matches</h2><p>Nothing in this cluster matches the filter. A call stays listed while its record is kept.</p></div>{% else %}
+<div class="tbl-wrap" role="region" aria-labelledby="t-calls" tabindex="0"><table class="tbl tbl-calls"><caption id="t-calls" class="visually-hidden">Calls</caption><thead><tr><th scope="col">Call</th><th scope="col">Op</th><th scope="col">State</th><th scope="col">Outcome</th><th scope="col">Tenant</th><th scope="col">Client</th><th scope="col">Admitted</th><th scope="col">Deadline</th></tr></thead><tbody>
+{% for call in data.list("items") %}<tr><th scope="row">{{ m::id(call.s("callId"), call.short("callId"), call.link("/ui/calls/", "callId")) }}</th><td data-label="Op">{{ m::op(call.op_pkg("op"), call.op_svc("op"), call.link("/ui/ops/", "op")) }}</td><td data-label="State">{{ m::state(call.s("state"), call.state_class("state")) }}</td><td data-label="Outcome">{% if call.has("outcome") %}{{ m::outcome(call.at("outcome").s("code"), call.at("outcome").tone("code")) }}{% else %}<span class="muted">in progress</span>{% endif %}</td><td data-label="Tenant"><span class="mono">{{ call.s("tenant") }}</span></td><td data-label="Client"><span class="mono">{{ call.s("clientId") }}</span></td><td data-label="Admitted">{{ m::when(call.time("admittedAtUnixUs"), call.ago("admittedAtUnixUs")) }}</td><td data-label="Deadline">{{ m::when(call.time("deadlineUnixUs"), call.ago("deadlineUnixUs")) }}</td></tr>{% endfor %}
+</tbody></table></div>
+{{ m::pager(pager.previous, pager.next) }}
+{% endif %}
+</div>
+{% if shell.can_operate && bulk_named %}
+<dialog id="dlg-bulk" class="dlg" aria-labelledby="dlg-bulk-title" closedby="any">
+<form class="dlg-form" hx-post="/ui/calls/cancel" hx-target="#bulk-result" hx-swap="innerHTML">
+<h2 id="dlg-bulk-title" class="dlg-title">Cancel every call that matches?</h2>
+<p class="dlg-text">Every call the filter below matches will be cancelled with the reason you give, up to the cap of one request. The count and whether more remain are shown, and the request can be repeated.</p>
+<dl class="kv kv-compact"><div class="kv-row"><dt>Op</dt><dd><span class="mono">{{ filter.op }}</span></dd></div><div class="kv-row"><dt>State</dt><dd><span class="mono">{{ filter.state }}</span></dd></div><div class="kv-row"><dt>Tenant</dt><dd><span class="mono">{{ filter.tenant }}</span></dd></div><div class="kv-row"><dt>Client</dt><dd><span class="mono">{{ filter.client_id }}</span></dd></div></dl>
+<input type="hidden" name="op" value="{{ filter.op }}"><input type="hidden" name="state" value="{{ filter.state }}"><input type="hidden" name="tenant" value="{{ filter.tenant }}"><input type="hidden" name="client_id" value="{{ filter.client_id }}">
+<label class="field"><span class="field-label">Reason (recorded in the audit log)</span><textarea name="reason" rows="3" maxlength="256" required></textarea></label>
+<div id="bulk-result" aria-live="polite"></div>
+<div class="dlg-actions"><button type="submit" class="btn btn-danger">Cancel matching calls</button><button type="submit" class="btn btn-ghost" formmethod="dialog">Close</button></div>
+</form></dialog>
+{% endif %}
+{% endblock %}

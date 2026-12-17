@@ -22,9 +22,7 @@ fn dev_app(clock: &Clock) -> Router {
         now: clock.wall(),
         audit: audit_log(clock),
         source: crate::admin_api::test_support::source(1_000, &[]),
-        admin: crate::admin_api::test_support::app_over(
-            crate::admin_api::test_support::unreachable_reads(),
-        ),
+        admin: crate::admin_api::test_support::app_over(quiet_reads()),
     })
 }
 

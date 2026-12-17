@@ -11,11 +11,11 @@ use ostrel_core::audit::{AuditFilter, AuditRecord, Page, Paged};
 use ostrel_core::call_listing::{CallFilter, CallRecord, CallSummary, DedupRecord};
 use ostrel_core::contract_diff::RevisionDiff;
 use ostrel_core::contract_listing::{ContractView, RevisionMeta, RevisionNumber};
-use ostrel_core::live_counts::LiveCounts;
-use ostrel_core::stream_view::StreamView;
 use ostrel_core::inspection::{Clearance, Inspected, InspectionRefused, PayloadPart};
+use ostrel_core::live_counts::LiveCounts;
 use ostrel_core::membership_listing::{NodesAt, RegFilter, RegistrationInfo};
 pub use ostrel_core::op_listing::OpView;
+use ostrel_core::stream_view::StreamView;
 use ostrel_proto::identifiers::{CallId, ContractPackage, OpId};
 use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 

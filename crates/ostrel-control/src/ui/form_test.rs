@@ -71,3 +71,12 @@ fn what_is_encoded_decodes_to_itself() {
         Some(text)
     );
 }
+
+#[test]
+fn a_path_segment_decodes_escapes_and_keeps_a_plus() {
+    assert_eq!(
+        decode_segment("acme.orders.v1.Orders%2FCreate"),
+        "acme.orders.v1.Orders/Create"
+    );
+    assert_eq!(decode_segment("a+b%20c"), "a+b c");
+}

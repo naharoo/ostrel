@@ -162,8 +162,53 @@ async fn build(change: impl FnOnce(&mut SignInParams), source: crate::ClientSour
     build_over(change, source, unreachable_admin()).await
 }
 
+/// The Admin API's reads as a cluster with nothing in it answers them: what every page's chrome asks and no page
+/// of a test is about.
+pub(crate) fn quiet_reads() -> crate::admin_api::AdminReads {
+    use crate::admin_api::test_support::{scripted_read, unreachable_reads};
+    use ostrel_core::audit::Paged;
+    use ostrel_core::live_counts::{ClusterCounts, LiveCounts};
+    use ostrel_core::membership_listing::NodesAt;
+    use ostrel_proto::identifiers::Ts;
+    let at = || Ts::try_from(1_800_000_000_000_000).unwrap();
+    crate::admin_api::AdminReads {
+        counts: scripted_read(move || {
+            Ok(LiveCounts {
+                sampled_at: at(),
+                counts: ClusterCounts::default(),
+            })
+        })
+        .0,
+        ops: scripted_read(|| {
+            Ok(Paged {
+                items: Vec::new(),
+                next: None,
+            })
+        })
+        .0,
+        calls: scripted_read(|| {
+            Ok(Paged {
+                items: Vec::new(),
+                next: None,
+            })
+        })
+        .0,
+        nodes: scripted_read(move || {
+            Ok(NodesAt {
+                at: at(),
+                nodes: Paged {
+                    items: Vec::new(),
+                    next: None,
+                },
+            })
+        })
+        .0,
+        ..unreachable_reads()
+    }
+}
+
 fn unreachable_admin() -> Router {
-    crate::admin_api::test_support::app_over(crate::admin_api::test_support::unreachable_reads())
+    crate::admin_api::test_support::app_over(quiet_reads())
 }
 
 /// A harness whose UI asks `reads` and `writes` of the Admin API, which a test scripts.
@@ -402,13 +447,19 @@ impl Browser {
         method: Method,
         path: &str,
         origin: Option<&str>,
-        content_type: &str,
-        body: Vec<u8>,
+        (content_type, body): (&str, Vec<u8>),
         headers: &[(&str, &str)],
     ) -> Reply {
-        let mut request = Request::builder().method(method).uri(path).header(CONTENT_TYPE, content_type);
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(CONTENT_TYPE, content_type);
         if !self.jar.is_empty() {
-            let cookies: Vec<String> = self.jar.iter().map(|(name, value)| format!("{name}={value}")).collect();
+            let cookies: Vec<String> = self
+                .jar
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
             request = request.header(COOKIE, cookies.join("; "));
         }
         if let Some(origin) = origin {
@@ -418,14 +469,22 @@ impl Browser {
             request = request.header(*name, *value);
         }
         let mut request = request.body(Body::from(body)).unwrap();
-        request.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::from(([10, 0, 0, 1], 40_000))));
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [10, 0, 0, 1],
+                40_000,
+            ))));
         self.answer(app, request).await
     }
 
     async fn answer(&mut self, app: &Router, request: Request<Body>) -> Reply {
         let response = app.clone().oneshot(request).await.unwrap();
         let (parts, body) = response.into_parts();
-        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec();
+        let bytes = axum::body::to_bytes(body, usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
         let reply = Reply {
             status: parts.status,
             headers: parts.headers,

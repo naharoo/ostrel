@@ -27,7 +27,7 @@ fn the_templates_are_the_ones_the_pages_are_made_of() {
 
     for expected in [
         "base.html",
-        "home.html",
+        "overview.html",
         "no_role.html",
         "signin.html",
         "sprite.html",

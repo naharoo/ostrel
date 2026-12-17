@@ -33,10 +33,16 @@ fn live() -> LiveCounts {
             ]),
             queue_depth: BTreeMap::from([
                 (
-                    (op("acme.orders.v1.Orders/Create"), QueueGroup::Group(group("blue"))),
+                    (
+                        op("acme.orders.v1.Orders/Create"),
+                        QueueGroup::Group(group("blue")),
+                    ),
                     2,
                 ),
-                ((op("acme.orders.v1.Orders/Create"), QueueGroup::Unassigned), 5),
+                (
+                    (op("acme.orders.v1.Orders/Create"), QueueGroup::Unassigned),
+                    5,
+                ),
             ]),
             registrations: BTreeMap::from([(
                 (op("acme.orders.v1.Orders/Create"), group("blue")),
@@ -101,7 +107,10 @@ async fn a_cluster_with_nothing_in_it_has_empty_lists_and_zero_totals() {
 
     let (_status, body) = get_json(app, PATH, &viewer_token()).await;
 
-    assert_eq!(body["totals"], json!({"callsInFlight": 0, "queueDepth": 0, "registrations": 0, "freeCredits": 0}));
+    assert_eq!(
+        body["totals"],
+        json!({"callsInFlight": 0, "queueDepth": 0, "registrations": 0, "freeCredits": 0})
+    );
     assert_eq!(body["callsInFlight"], json!([]));
 }
 
@@ -114,7 +123,14 @@ async fn the_answer_holds_no_series_over_time() {
     let members: Vec<&String> = body.as_object().unwrap().keys().collect();
     assert_eq!(
         members,
-        ["callsInFlight", "freeCredits", "queueDepth", "registrations", "sampledAtUnixUs", "totals"]
+        [
+            "callsInFlight",
+            "freeCredits",
+            "queueDepth",
+            "registrations",
+            "sampledAtUnixUs",
+            "totals"
+        ]
     );
 }
 
@@ -130,7 +146,11 @@ async fn a_token_that_grants_no_role_reads_nothing() {
 
 #[tokio::test]
 async fn a_backend_that_cannot_count_is_a_problem_by_what_failed() {
-    let (app, _queries) = counting(|| Err(ReadError::Unavailable("the Backend did not answer".to_owned())));
+    let (app, _queries) = counting(|| {
+        Err(ReadError::Unavailable(
+            "the Backend did not answer".to_owned(),
+        ))
+    });
 
     let (status, body) = get_json(app, PATH, &viewer_token()).await;
 

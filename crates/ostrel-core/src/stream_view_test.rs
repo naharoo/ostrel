@@ -8,15 +8,13 @@ use crate::test_backend::FailingMethod;
 use crate::test_support::{CallFixture, CallSettings};
 
 fn channel(call_id: CallId, direction: StreamDirection) -> StreamRef {
-    StreamRef {
-        call_id,
-        direction,
-    }
+    StreamRef { call_id, direction }
 }
 
 #[tokio::test]
 async fn a_channel_call_shows_both_channels_untouched() {
-    let fixture = CallFixture::admitted_stream_of(ExchangePattern::Channel, CallSettings::default()).await;
+    let fixture =
+        CallFixture::admitted_stream_of(ExchangePattern::Channel, CallSettings::default()).await;
 
     let view = stream_view(&fixture.backend, fixture.call_id, ExchangePattern::Channel)
         .await
@@ -41,12 +39,17 @@ async fn a_channel_call_shows_both_channels_untouched() {
 #[tokio::test]
 async fn a_request_stream_call_has_only_its_down_channel() {
     let fixture =
-        CallFixture::admitted_stream_of(ExchangePattern::RequestStream, CallSettings::default()).await;
+        CallFixture::admitted_stream_of(ExchangePattern::RequestStream, CallSettings::default())
+            .await;
 
-    let view = stream_view(&fixture.backend, fixture.call_id, ExchangePattern::RequestStream)
-        .await
-        .unwrap()
-        .unwrap();
+    let view = stream_view(
+        &fixture.backend,
+        fixture.call_id,
+        ExchangePattern::RequestStream,
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     assert_eq!(view.up, None);
     assert!(view.down.is_some());
@@ -55,12 +58,17 @@ async fn a_request_stream_call_has_only_its_down_channel() {
 #[tokio::test]
 async fn a_stream_request_call_has_only_its_up_channel() {
     let fixture =
-        CallFixture::admitted_stream_of(ExchangePattern::StreamRequest, CallSettings::default()).await;
+        CallFixture::admitted_stream_of(ExchangePattern::StreamRequest, CallSettings::default())
+            .await;
 
-    let view = stream_view(&fixture.backend, fixture.call_id, ExchangePattern::StreamRequest)
-        .await
-        .unwrap()
-        .unwrap();
+    let view = stream_view(
+        &fixture.backend,
+        fixture.call_id,
+        ExchangePattern::StreamRequest,
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     assert!(view.up.is_some());
     assert_eq!(view.down, None);
@@ -70,13 +78,16 @@ async fn a_stream_request_call_has_only_its_up_channel() {
 async fn a_call_that_is_not_a_stream_has_no_stream_view_and_the_backend_is_not_asked() {
     let fixture = CallFixture::admitted(CallSettings::default()).await;
 
-    for pattern in [ExchangePattern::RequestResponse, ExchangePattern::Unspecified] {
+    for pattern in [
+        ExchangePattern::RequestResponse,
+        ExchangePattern::Unspecified,
+    ] {
         let view = stream_view(&fixture.backend, fixture.call_id, pattern)
             .await
             .unwrap();
         assert_eq!(view, None, "{pattern:?}");
     }
-    assert!(fixture.backend.take_calls().is_empty());
+    assert_eq!(fixture.backend.take_calls().len(), 0);
 }
 
 #[tokio::test]
@@ -137,7 +148,8 @@ async fn what_a_channel_has_taken_is_its_last_sequence_bytes_grant_and_close_and
 
 #[tokio::test]
 async fn a_backend_that_cannot_read_a_channel_fails_the_read() {
-    let fixture = CallFixture::admitted_stream_of(ExchangePattern::Channel, CallSettings::default()).await;
+    let fixture =
+        CallFixture::admitted_stream_of(ExchangePattern::Channel, CallSettings::default()).await;
     fixture.backend.fail(FailingMethod::StreamState, 1);
 
     assert!(

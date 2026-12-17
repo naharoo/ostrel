@@ -9,12 +9,15 @@ use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
 use serde_json::json;
 
 use super::*;
-use crate::admin_api::test_support::{Queries, app_over, get_json, scripted_read, unreachable_reads, viewer_token};
+use crate::admin_api::call_detail_test;
+use crate::admin_api::test_support::{
+    Queries, app_over, get_json, scripted_read, unreachable_reads, viewer_token,
+};
 
 const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
 
 fn record(pattern: ExchangePattern) -> CallRecord {
-    let mut record = crate::admin_api::call_detail_test::record();
+    let mut record = call_detail_test::record();
     record.init.exchange_pattern = pattern.into();
     record
 }
@@ -100,10 +103,20 @@ async fn the_stream_member_holds_no_item_and_nothing_but_the_numbers_of_its_chan
     let (_status, body) = get_json(app, &format!("/api/v1/calls/{CALL}"), &viewer_token()).await;
 
     for channel in ["up", "down"] {
-        let members: Vec<&String> = body["stream"][channel].as_object().unwrap().keys().collect();
+        let members: Vec<&String> = body["stream"][channel]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
         assert_eq!(
             members,
-            ["bytesSent", "grantedBytes", "grantedSeq", "halfClosed", "lastSeq"],
+            [
+                "bytesSent",
+                "grantedBytes",
+                "grantedSeq",
+                "halfClosed",
+                "lastSeq"
+            ],
             "{channel}"
         );
     }
@@ -136,9 +149,12 @@ async fn a_unary_call_has_no_stream_member_and_its_channels_are_not_read() {
 #[tokio::test]
 async fn a_failed_channel_read_is_a_problem_by_what_failed() {
     let (call, _calls) = scripted_read(|| Ok(Some(record(ExchangePattern::Channel))));
-    let (streams, _queries) = scripted_read::<(CallId, ExchangePattern), Option<StreamView>>(|| {
-        Err(ReadError::Unavailable("the channels cannot be read".to_owned()))
-    });
+    let (streams, _queries) =
+        scripted_read::<(CallId, ExchangePattern), Option<StreamView>>(|| {
+            Err(ReadError::Unavailable(
+                "the channels cannot be read".to_owned(),
+            ))
+        });
     let app = app_over(AdminReads {
         call,
         streams,
