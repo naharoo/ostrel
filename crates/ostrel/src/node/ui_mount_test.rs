@@ -65,7 +65,13 @@ fn routes(
                 .flatten()
                 .map(std::ffi::OsString::from)
         },
-        read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
+        read_file: &|path| {
+            if path.ends_with("unreadable-secret") {
+                Ok(vec![0xff, 0xfe, 0xfd])
+            } else {
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            }
+        },
     };
     let limits = Arc::new(TokenEndpointLimits::default());
     ui_routes(Mount {
@@ -157,4 +163,16 @@ fn a_cookie_key_that_is_not_there_or_is_too_short_is_refused() {
 #[test]
 fn a_dev_node_serves_the_ui_with_no_login_key_or_public_url() {
     assert!(routes(&config("", true), None, false).unwrap().is_some());
+}
+
+#[test]
+fn a_client_secret_that_is_not_text_stops_the_node_instead_of_signing_in_as_a_public_client() {
+    let login = LOGIN.replace(
+        "      client_id: ostrel-ui\n",
+        "      client_id: ostrel-ui\n      client_secret_file: /run/unreadable-secret\n",
+    );
+
+    let shown = refusal(&with_ui(&login), Some(GOOD_KEY));
+
+    assert!(shown.starts_with("`auth.control.ui.client_secret` is not text"), "{shown}");
 }

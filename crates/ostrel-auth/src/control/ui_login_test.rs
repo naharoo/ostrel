@@ -430,3 +430,24 @@ fn an_issuer_that_is_not_secure_is_refused_before_it_is_asked() {
     );
     assert_eq!(require_secure("issuer", "https://login.acme.com"), Ok(()));
 }
+
+#[test]
+fn the_secrets_of_a_login_are_not_in_what_its_types_print() {
+    let begun = begun("/ui/");
+    let shown = [
+        format!("{:?}", settings()),
+        format!("{begun:?}"),
+        format!("{:?}", begun.pending),
+    ]
+    .join("\n");
+
+    for secret in [
+        "shh",
+        begun.pending.state.as_str(),
+        begun.pending.nonce.as_str(),
+        begun.pending.verifier.as_str(),
+    ] {
+        assert!(!shown.contains(secret), "{secret} in {shown}");
+    }
+    assert!(shown.contains("ostrel-ui"), "{shown}");
+}

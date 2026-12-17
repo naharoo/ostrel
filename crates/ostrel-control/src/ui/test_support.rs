@@ -296,6 +296,21 @@ impl Harness {
         )
     }
 
+    /// The UI of a control port whose `auth.control.ui` names the issuer at `issuer_url` instead, as a config
+    /// edited after people signed in names it.
+    pub(crate) fn app_signing_in_at(&self, issuer_url: &str) -> Router {
+        let mut params = sign_in_params(&self.issuer.issuer());
+        issuer_url.clone_into(&mut params.issuer_url);
+        app_over(
+            &self.issuer,
+            &self.clock,
+            &roles(),
+            params,
+            crate::admin_api::test_support::source(1_000, &[]),
+            unreachable_admin(),
+        )
+    }
+
     /// Signs `claims` in through the issuer, which has `browser` carry out the whole flow, and gives the answer
     /// of the callback.
     pub(crate) async fn sign_in(

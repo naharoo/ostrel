@@ -446,6 +446,8 @@ mod csrf_test;
 #[cfg(test)]
 mod dev_test;
 #[cfg(test)]
+mod hardening_test;
+#[cfg(test)]
 mod headers_test;
 #[cfg(test)]
 mod login_limit_test;

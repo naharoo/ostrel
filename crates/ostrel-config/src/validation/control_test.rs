@@ -184,7 +184,11 @@ fn with_ui(public_url: &str, redirect_path: &str) -> crate::ClusterConfig {
 
 #[test]
 fn a_plain_http_public_url_off_this_machine_is_refused_where_people_sign_in() {
-    for url in ["http://ostrel.corp:9090", "http://10.0.0.5", "http://[2001:db8::1]:7790"] {
+    for url in [
+        "http://ostrel.corp:9090",
+        "http://10.0.0.5",
+        "http://[2001:db8::1]:7790",
+    ] {
         assert_eq!(
             violations(&with_ui(url, "/ui/auth/callback")),
             violation("control.public_url", ViolationKind::PlainHttpOffThisMachine),
@@ -207,7 +211,10 @@ fn a_public_url_on_this_machine_or_over_https_is_accepted_for_sign_in() {
 
 #[test]
 fn a_plain_http_public_url_is_accepted_where_no_one_signs_in() {
-    let config = with_control_auth("", "public_url: http://ostrel.corp:9090\nui: { enabled: false }\n");
+    let config = with_control_auth(
+        "",
+        "public_url: http://ostrel.corp:9090\nui: { enabled: false }\n",
+    );
 
     assert_eq!(violations(&config), []);
 }
@@ -227,7 +234,10 @@ fn a_callback_path_the_ui_cannot_take_is_refused() {
     ] {
         assert_eq!(
             violations(&with_ui("https://ostrel.corp", path)),
-            violation("auth.control.ui.redirect_path", ViolationKind::UnservableRedirectPath),
+            violation(
+                "auth.control.ui.redirect_path",
+                ViolationKind::UnservableRedirectPath
+            ),
             "{path}"
         );
     }
@@ -236,6 +246,10 @@ fn a_callback_path_the_ui_cannot_take_is_refused() {
 #[test]
 fn a_callback_path_of_its_own_under_the_ui_is_accepted() {
     for path in ["/ui/auth/callback", "/ui/oidc/return"] {
-        assert_eq!(violations(&with_ui("https://ostrel.corp", path)), [], "{path}");
+        assert_eq!(
+            violations(&with_ui("https://ostrel.corp", path)),
+            [],
+            "{path}"
+        );
     }
 }

@@ -306,3 +306,15 @@ fn a_random_key_seals_and_opens_and_two_random_keys_differ() {
     assert_eq!(first.open(&cookie, at(NOW)), Ok(session));
     assert_eq!(second.open(&cookie, at(NOW)), Err(SessionError::Tampered));
 }
+
+#[test]
+fn a_session_does_not_print_its_csrf_secret() {
+    let key = key(1);
+    let session = session(&key);
+
+    let shown = format!("{session:?}");
+
+    assert!(!shown.contains(&format!("{:?}", session.csrf_secret)), "{shown}");
+    assert!(!shown.contains("csrf_secret"), "{shown}");
+    assert!(shown.contains("ann"), "{shown}");
+}
