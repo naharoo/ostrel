@@ -722,3 +722,41 @@ fn a_summary_holds_neither_the_secret_hash_nor_the_secret() {
     assert!(!shown.contains("planted-secret-7d41"), "{shown}");
     assert!(!shown.contains("argon2"), "{shown}");
 }
+
+fn digests_of_a_file_holding(text: &str) -> BTreeMap<String, String> {
+    let files = with_files(
+        &[("/etc/clients/*.yaml", &["/etc/clients/a.yaml"])],
+        &[("/etc/clients/a.yaml", text)],
+    );
+    load_with_files(vec![client("inline")], &["/etc/clients/*.yaml"], &files)
+        .unwrap()
+        .digests()
+}
+
+#[test]
+fn every_loaded_client_has_a_digest_by_its_id_inline_or_from_a_file() {
+    let digests = digests_of_a_file_holding("- id: from-a\n");
+
+    assert_eq!(
+        digests.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["from-a", "inline"]
+    );
+    assert!(digests.values().all(|digest| digest.starts_with("sha256:")), "{digests:?}");
+}
+
+#[test]
+fn a_change_of_one_client_of_a_file_changes_its_digest_and_no_other() {
+    let before = digests_of_a_file_holding("- id: from-a\n");
+    let after = digests_of_a_file_holding("- id: from-a\n  enabled: false\n");
+
+    assert_ne!(before.get("from-a"), after.get("from-a"));
+    assert_eq!(before.get("inline"), after.get("inline"));
+}
+
+#[test]
+fn the_same_client_gives_the_same_digest_wherever_it_was_written() {
+    let in_a_file = digests_of_a_file_holding("- id: inline\n");
+    let inline = load(vec![client("inline")]).unwrap().digests();
+
+    assert_eq!(in_a_file.get("inline"), inline.get("inline"));
+}

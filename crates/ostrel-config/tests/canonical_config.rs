@@ -28,6 +28,40 @@ listeners:
         std::str::from_utf8(canonical.bytes()).unwrap()
     }
 
+    fn with_clients(digests: &[(&str, &str)]) -> CanonicalConfig {
+        let clients: std::collections::BTreeMap<String, String> = digests
+            .iter()
+            .map(|(id, digest)| ((*id).to_owned(), (*digest).to_owned()))
+            .collect();
+        CanonicalConfig::of_with_clients(&ClusterConfig::from_yaml(MINIMAL).unwrap(), &clients)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_config_with_no_loaded_clients_has_the_rendering_and_hash_it_always_had() {
+        assert_eq!(with_clients(&[]), canonical(MINIMAL));
+    }
+
+    #[test]
+    fn the_loaded_clients_are_in_the_rendering_by_id_with_their_digests_and_never_more() {
+        let rendering = with_clients(&[("b", "sha256:2"), ("a", "sha256:1")]);
+
+        assert!(
+            text(&rendering).contains(r#""loaded_clients":{"a":"sha256:1","b":"sha256:2"}"#),
+            "{}",
+            text(&rendering)
+        );
+    }
+
+    #[test]
+    fn two_nodes_whose_loaded_clients_differ_report_two_hashes_and_equal_ones_one() {
+        let one = with_clients(&[("a", "sha256:1")]);
+
+        assert_ne!(one.hash(), with_clients(&[("a", "sha256:2")]).hash());
+        assert_ne!(one.hash(), with_clients(&[("a", "sha256:1"), ("b", "sha256:1")]).hash());
+        assert_eq!(one.hash(), with_clients(&[("a", "sha256:1")]).hash());
+    }
+
     #[test]
     fn the_hash_of_a_fixed_config_is_this_digest() {
         assert_eq!(
