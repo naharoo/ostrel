@@ -14,3 +14,7 @@ A `Final` that would pass the listener's `max_message_bytes` is not sent whole: 
 ## Consequences
 
 **Not built here**: the floor of the config check is not raised to count the envelope, and the SDK's decoding limit is the SDK package's. The envelope of a frame holds op ids and type names, which no cap bounds, so a floor would not make a payload at a cap a guarantee; a cap on them is a contract rule the maintainer decides. `DEFERRED.md` keeps the row.
+
+## Amendment (2026-12-17)
+
+The guard covers every message that carries the branches of a Broadcast with the call's outcome: the status that `GetCall` and `Cancel` answer is rewritten as the final frame is, and a rewrite that still passes the largest message tells the call's own outcome alone, with no branches. A status of a call that goes on is told without its branches when it does not fit.

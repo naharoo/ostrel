@@ -377,6 +377,44 @@ fn a_final_whose_outcomes_of_branches_alone_pass_the_largest_message_tells_the_o
     assert_eq!(told.branches, Vec::new(), "no branch is told");
 }
 
+fn status_of(
+    state: ostrel_proto::ostrel::gateway::v1::CallState,
+    size: usize,
+) -> ostrel_proto::ostrel::gateway::v1::CallStatus {
+    let finished = broadcast_of(&["east", "west"], size);
+    ostrel_proto::ostrel::gateway::v1::CallStatus {
+        call_id: "c_01".to_owned(),
+        state: state.into(),
+        outcome: Some(finished.outcome),
+        branches: finished.branches,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_status_that_fits_the_largest_message_is_told_as_it_is_and_one_that_does_not_is_not() {
+    use ostrel_proto::ostrel::gateway::v1::CallState;
+    let status = status_of(CallState::Completed, 40);
+    let size = prost::Message::encoded_len(&status);
+
+    assert_eq!(fit_call_status(status.clone(), size), status);
+    assert_ne!(fit_call_status(status.clone(), size - 1), status);
+}
+
+#[test]
+fn a_status_of_a_call_that_goes_on_is_told_without_its_branches_when_it_does_not_fit() {
+    use ostrel_proto::ostrel::gateway::v1::CallState;
+    let status = status_of(CallState::Running, 400);
+
+    let told = fit_call_status(status.clone(), 100);
+
+    assert_eq!(told.branches, Vec::new());
+    assert_eq!(
+        told.outcome, status.outcome,
+        "its outcome so far is not a way it ended"
+    );
+}
+
 #[test]
 fn a_final_without_branches_is_sent_as_it_is_whatever_the_limit() {
     let finished = Finished {
