@@ -41,6 +41,7 @@ mod assertion;
 pub mod backoff;
 pub mod bounds;
 pub mod call;
+mod channel;
 pub mod client;
 mod codes;
 pub mod config;

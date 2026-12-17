@@ -2042,3 +2042,137 @@ async fn a_plaintext_connection_and_one_with_the_system_roots_poll_nothing() {
 
     assert_eq!(manual.asleep(waits::AUTHORITY_RELOAD), 0);
 }
+
+// ---- the connector
+
+use crate::channel::{Dialer, Runner, Unwritten, client_config};
+
+/// A request no gateway method would accept, sent in the absolute form a connection carries it in: what comes back
+/// says only that the connection works.
+async fn probed(
+    sender: &mut crate::channel::Sender,
+    address: SocketAddr,
+    scheme: &str,
+) -> hyper::Response<hyper::body::Incoming> {
+    let request = http::Request::post(format!(
+        "{scheme}://{address}/ostrel.gateway.v1.Gateway/GetCall"
+    ))
+    .header("content-type", "application/grpc")
+    .header("te", "trailers")
+    .body(tonic::body::Body::empty())
+    .expect("a request");
+    crate::test_support::within_real_time("the answer", sender.send_request(request))
+        .await
+        .expect("the node answers")
+}
+
+fn dialer(endpoint: &str, authority: Option<&[u8]>) -> Dialer {
+    Dialer::new(
+        &endpoint.parse().expect("the test's own endpoint"),
+        endpoint
+            .starts_with("https")
+            .then(|| client_config(authority).expect("a configuration")),
+        Duration::from_secs(5),
+        Runner::tokio(),
+    )
+}
+
+#[tokio::test]
+async fn a_dialer_reaches_a_plaintext_node_over_http2() {
+    let (node, _detaches) = FakeNode::new();
+    let (_received, address) = served(node).await;
+
+    let mut sender = dialer(&format!("http://{address}"), None)
+        .dial()
+        .await
+        .expect("the node accepts");
+
+    let answered = probed(&mut sender, address, "http").await;
+    assert_eq!(answered.version(), http::Version::HTTP_2);
+    assert_eq!(answered.status(), http::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_dialer_reaches_a_tls_node_its_authority_signed_over_http2() {
+    let gateway = identity_of_loopback();
+    let (node, _detaches) = FakeNode::new();
+    let address = served_over_tls(node, &gateway).await;
+
+    let mut sender = dialer(
+        &format!("https://{address}"),
+        Some(gateway.cert_pem.as_bytes()),
+    )
+    .dial()
+    .await
+    .expect("the node's certificate is trusted");
+
+    let answered = probed(&mut sender, address, "https").await;
+    assert_eq!(answered.version(), http::Version::HTTP_2);
+    assert_eq!(answered.status(), http::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_dialer_does_not_connect_to_a_tls_node_its_authority_did_not_sign() {
+    let (node, _detaches) = FakeNode::new();
+    let received = Arc::clone(&node.received);
+    let address = served_over_tls(node, &identity_of_loopback()).await;
+
+    let refused = dialer(
+        &format!("https://{address}"),
+        Some(self_signed().as_bytes()),
+    )
+    .dial()
+    .await
+    .expect_err("the certificate is not the authority's");
+
+    assert!(
+        refused.to_string().contains("certificate"),
+        "{refused}: {:?}",
+        std::error::Error::source(&refused)
+    );
+    assert!(received.lock().expect("the test's own requests").is_empty());
+}
+
+#[tokio::test]
+async fn a_dialer_that_cannot_connect_says_the_request_was_never_written_and_why() {
+    let (_taken, address) = refusing();
+
+    let refused = dialer(&format!("http://{address}"), None)
+        .dial()
+        .await
+        .expect_err("nothing listens");
+
+    let mut link: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&refused);
+    let mut kind = None;
+    while let Some(error) = link {
+        kind = kind.or_else(|| error.downcast_ref::<io::Error>().map(io::Error::kind));
+        link = error.source();
+    }
+    assert_eq!(kind, Some(io::ErrorKind::ConnectionRefused), "{refused:?}");
+    let _typed: &Unwritten = &refused;
+}
+
+#[tokio::test]
+async fn a_dialer_gives_up_on_a_node_that_accepts_and_never_speaks_after_the_connect_bound() {
+    let silent = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the test's own port");
+    let address = silent.local_addr().expect("the test's own address");
+    let held = tokio::spawn(async move {
+        let _peer = silent.accept().await;
+        std::future::pending::<()>().await;
+    });
+    let dialer = Dialer::new(
+        &format!("http://{address}").parse().expect("an endpoint"),
+        None,
+        Duration::from_millis(50),
+        Runner::tokio(),
+    );
+
+    let refused = crate::test_support::within_real_time("the dial", dialer.dial())
+        .await
+        .expect_err("the node never answers the first packet");
+
+    assert!(refused.to_string().contains("time"), "{refused}");
+    held.abort();
+}
