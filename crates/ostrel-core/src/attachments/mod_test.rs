@@ -1103,6 +1103,35 @@ async fn a_read_of_the_call_that_failed_once_is_made_again_and_answers_the_attac
 }
 
 #[tokio::test]
+async fn a_read_of_the_result_of_a_finished_call_that_failed_once_is_made_again_and_the_status_answers()
+ {
+    let node = Node::of(CallFixture::admitted(CallSettings::default()).await).await;
+    cancelled(&node).await;
+    node.fixture.backend.fail(FailingMethod::Result, 1);
+    node.fixture.backend.take_calls();
+
+    let looked_up = node
+        .attachments()
+        .look_up(&calling_client(), node.call_id(), &listener("internal"))
+        .await;
+
+    assert!(
+        matches!(looked_up, Ok(CallLookup::Finished { .. })),
+        "{looked_up:?}"
+    );
+    assert_eq!(
+        node.fixture
+            .backend
+            .take_calls()
+            .into_iter()
+            .filter(|call| matches!(call, FakeCall::Result { .. }))
+            .count(),
+        2,
+        "the result was read twice: the read that failed, and once more"
+    );
+}
+
+#[tokio::test]
 async fn a_status_read_whose_read_of_the_call_failed_once_answers() {
     let node = Node::running().await;
     node.fixture.backend.fail(FailingMethod::Call, 1);

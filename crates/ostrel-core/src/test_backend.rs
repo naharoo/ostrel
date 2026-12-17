@@ -230,6 +230,8 @@ pub(crate) enum FailingMethod {
     ProgressAnswerLost,
     Cancel,
     Call,
+    /// The read of the stored result of a finished call fails as never sent.
+    Result,
     Revision,
     Revisions,
     BranchResults,
@@ -4765,6 +4767,9 @@ impl Backend for FakeBackend {
 
     async fn result(&self, id: &CallId) -> Result<Option<StoredResult>> {
         self.record(FakeCall::Result { call_id: *id });
+        if failing(&mut self.state(), FailingMethod::Result) {
+            return scripted(|source| BackendError::NotExecuted { source });
+        }
         Ok(self
             .state()
             .admitted
