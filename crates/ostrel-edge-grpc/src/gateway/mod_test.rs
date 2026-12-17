@@ -13,7 +13,8 @@ use tonic::{Code, Request};
 
 use super::*;
 use crate::gateway::test_support::{
-    CLIENT, FakeNode, bearer_metadata, cancel_finished, cancel_stopping, deadline, ok_outcome,
+    CLIENT, FakeNode, authentication_limited_to, bearer_metadata, cancel_finished, cancel_stopping,
+    deadline, ok_outcome,
 };
 
 fn op() -> OpId {
@@ -803,7 +804,7 @@ fn finished_broadcast_over_a_small_listener() -> CallLookup {
 }
 
 fn small_service(node: &FakeNode) -> GatewayService {
-    node.service_authenticating(crate::gateway::test_support::authentication_limited_to(
+    node.service_authenticating(authentication_limited_to(
         ostrel_config::ByteSize::from_bytes(SMALL_LISTENER),
     ))
 }

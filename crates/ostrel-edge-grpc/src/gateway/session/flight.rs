@@ -229,7 +229,7 @@ struct StreamOfAttempt {
     ended: Option<StreamEnding>,
     /// The Backend did not take the interruption of the call for a gap in a channel: it is asked again at each
     /// claim tick until it does, whatever else the stream has ended for.
-    gap_interrupt_owed: bool,
+    gap_interrupt: GapInterrupt,
 }
 
 /// Whether the Backend took the last credits of a stream's `up` channel.
@@ -238,6 +238,15 @@ enum GrantState {
     Settled,
     /// Refused: the total is granted again at the next poll.
     Refused,
+}
+
+/// Whether the Backend took the request to end the call for a gap in a channel of its stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GapInterrupt {
+    /// Asked and taken, or no gap was found.
+    Settled,
+    /// Asked and not taken: it is asked again.
+    Owed,
 }
 
 /// How far the end of a stream has come.
@@ -530,7 +539,7 @@ impl Flight {
                     due: Some(Cause::Woken),
                 },
                 ended: None,
-                gap_interrupt_owed: false,
+                gap_interrupt: GapInterrupt::Settled,
             },
         );
     }
@@ -777,7 +786,11 @@ impl Flight {
     /// The Backend did not take the interruption of the attempt's call for a gap, or did, as `owed` says.
     pub(crate) fn set_gap_interrupt_owed(&mut self, attempt: &AttemptRef, owed: bool) {
         if let Some(stream) = self.streams.get_mut(attempt) {
-            stream.gap_interrupt_owed = owed;
+            stream.gap_interrupt = if owed {
+                GapInterrupt::Owed
+            } else {
+                GapInterrupt::Settled
+            };
         }
     }
 
@@ -785,7 +798,7 @@ impl Flight {
     pub(crate) fn gap_interrupts_owed(&self) -> Vec<AttemptRef> {
         self.streams
             .iter()
-            .filter(|(_attempt, stream)| stream.gap_interrupt_owed)
+            .filter(|(_attempt, stream)| stream.gap_interrupt == GapInterrupt::Owed)
             .map(|(attempt, _stream)| attempt.clone())
             .collect()
     }

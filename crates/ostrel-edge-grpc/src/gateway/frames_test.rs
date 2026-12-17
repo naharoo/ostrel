@@ -1,4 +1,4 @@
-use ostrel_proto::ostrel::gateway::v1::ExchangePattern;
+use ostrel_proto::ostrel::gateway::v1::{CallState, CallStatus, ExchangePattern};
 use prost_types::Timestamp;
 use std::time::Duration;
 
@@ -377,12 +377,9 @@ fn a_final_whose_outcomes_of_branches_alone_pass_the_largest_message_tells_the_o
     assert_eq!(told.branches, Vec::new(), "no branch is told");
 }
 
-fn status_of(
-    state: ostrel_proto::ostrel::gateway::v1::CallState,
-    size: usize,
-) -> ostrel_proto::ostrel::gateway::v1::CallStatus {
+fn status_of(state: CallState, size: usize) -> CallStatus {
     let finished = broadcast_of(&["east", "west"], size);
-    ostrel_proto::ostrel::gateway::v1::CallStatus {
+    CallStatus {
         call_id: "c_01".to_owned(),
         state: state.into(),
         outcome: Some(finished.outcome),
@@ -393,7 +390,6 @@ fn status_of(
 
 #[test]
 fn a_status_that_fits_the_largest_message_is_told_as_it_is_and_one_that_does_not_is_not() {
-    use ostrel_proto::ostrel::gateway::v1::CallState;
     let status = status_of(CallState::Completed, 40);
     let size = prost::Message::encoded_len(&status);
 
@@ -403,7 +399,6 @@ fn a_status_that_fits_the_largest_message_is_told_as_it_is_and_one_that_does_not
 
 #[test]
 fn a_status_of_a_call_that_goes_on_is_told_without_its_branches_when_it_does_not_fit() {
-    use ostrel_proto::ostrel::gateway::v1::CallState;
     let status = status_of(CallState::Running, 400);
 
     let told = fit_call_status(status.clone(), 100);
