@@ -1274,6 +1274,27 @@ async fn a_keyed_call_submitted_again_after_any_break_takes_a_fresh_connection()
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_keyed_call_a_node_refuses_with_the_words_of_silence_is_not_taken_for_silence_and_its_connection_is_given_up()
+ {
+    let fake = FakeGateway::answering(vec![
+        Answer::Refused(Code::Unavailable, crate::gateway::NO_ANSWER),
+        Answer::Closing(vec![
+            accepted_attaching(call_id(), at(DEADLINE)),
+            responded(b"once"),
+        ]),
+    ]);
+
+    let completion = client(&fake, issuing()).call(keyed()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    assert_eq!(
+        fake.abandonments(),
+        1,
+        "only an attempt the sdk gave up on the bound has given its connection up already; a node's words are no proof of it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_unkeyed_call_whose_first_submission_no_node_answers_ends_unavailable_unknown_and_is_never_submitted_again()
  {
     let fake = FakeGateway::answering(vec![
