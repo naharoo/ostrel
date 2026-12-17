@@ -79,6 +79,8 @@ pub struct CallerStream {
     /// the Responder may sit at zero credit with nothing in flight to bring another. The poll that reads the
     /// channels while the Responder may still send makes it again.
     grant_failed: bool,
+    /// The call was ended `STREAM_INTERRUPTED` for a gap in a channel, which is asked once.
+    gap_ended: bool,
     forward: Option<StreamForward>,
 }
 
@@ -99,6 +101,7 @@ impl CallerStream {
             items: ChannelWriter::up(admitted.stream_place()),
             credits: ChannelGrants::down(admitted.call_id),
             grant_failed: false,
+            gap_ended: false,
             forward: Some(StreamForward::new(
                 takes
                     .credits()
@@ -150,6 +153,16 @@ impl CallerStream {
             )
             .await;
         self.forward = Some(forward);
+        if passed.gap && !self.gap_ended {
+            self.gap_ended = true;
+            if let Err(failed) =
+                (calls.interrupt_stream)(self.call_id, Some(ostrel_proto::detail_code::SEQ_GAP))
+                    .await
+            {
+                self.gap_ended = false;
+                tracing::warn!(reason = %failed, call_id = %self.call_id, "the call whose stream holds a gap could not be ended; the next pass asks again");
+            }
+        }
         for entry in passed.entries {
             if let StreamItem::Item { seq, payload, .. } = entry
                 && let Open::No = sink.item(seq, &payload).await

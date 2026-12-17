@@ -720,6 +720,9 @@ async fn book_done(
             Booked::Go
         }
         Done::StreamPass(attempt, _forward, passed) => {
+            if passed.gap {
+                end_for_a_gap(service, flight, &attempt).await;
+            }
             for entry in passed.entries {
                 let frame = match entry {
                     StreamItem::Item { seq, payload, .. } => {
@@ -754,6 +757,22 @@ async fn book_done(
                 }
             }
         }
+    }
+}
+
+/// A channel of the attempt's stream holds a gap: the stream is told no more, and the call ends
+/// `STREAM_INTERRUPTED` with the detail code `SEQ_GAP`, once.
+async fn end_for_a_gap(service: &GatewayService, flight: &mut Flight, attempt: &AttemptRef) {
+    if !flight.end_stream_once(attempt, STREAM_INTERRUPTED) {
+        return;
+    }
+    if let Err(error) =
+        (service.calls.interrupt_stream)(attempt.call_id, Some(ostrel_proto::detail_code::SEQ_GAP))
+            .await
+    {
+        flight.log_context(attempt).span().in_scope(
+            || tracing::warn!(%error, "the stream that holds a gap could not be interrupted; its idle timeout ends it"),
+        );
     }
 }
 

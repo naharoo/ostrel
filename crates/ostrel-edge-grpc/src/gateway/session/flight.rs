@@ -728,6 +728,20 @@ impl Flight {
             .retain(|parked| parked.stream_attempt() != Some(attempt));
     }
 
+    /// [`Flight::end_stream`], and whether this ended the stream: false for one the Session does not hold and one that
+    /// ended already.
+    pub(crate) fn end_stream_once(&mut self, attempt: &AttemptRef, reason: &str) -> bool {
+        if self
+            .streams
+            .get(attempt)
+            .is_none_or(|stream| stream.ended.is_some())
+        {
+            return false;
+        }
+        self.end_stream(attempt, reason);
+        true
+    }
+
     /// Whether the Session holds a stream whose attempt has not ended: it is not over while it does.
     pub(crate) fn holds_a_stream(&self) -> bool {
         !self.streams.is_empty()

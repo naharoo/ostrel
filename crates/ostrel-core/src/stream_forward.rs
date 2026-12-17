@@ -61,6 +61,7 @@ impl StreamForward {
     ) -> (Self, Passed) {
         let mut passed = Passed::default();
         passed.incomplete = !self.read_entries(&read, &mut passed).await;
+        passed.gap = self.broken;
         self.read_credits(&tell, cause, &mut passed).await;
         (self, passed)
     }
