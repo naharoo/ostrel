@@ -1,6 +1,6 @@
 # 0229. The Session reads the status of a closed stream without waiting, and a request hyper reports canceled is not trusted as unwritten
 
-- Status: Accepted
+- Status: Accepted. Amended by [0675](0675-a-request-the-connection-handed-back-or-never-made-is-unwritten-and-is-sent-once-more-on-a-fresh-connection.md)
 - Date: 2026-12-11
 
 ## Context

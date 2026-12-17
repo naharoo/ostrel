@@ -239,8 +239,8 @@ impl Client {
     /// submission to the call it may have admitted: at most `SUBMISSIONS` submissions in all, and only while
     /// the caller's timeout leaves room. Any other call is **never submitted again** (a request proved never
     /// written, below, is not a submission): a second submission could run the caller's op twice. The failure says `UNAVAILABLE` with an execution of `UNKNOWN`, and the
-    /// caller decides. A request proved never written (the connection could not be made, or the node reset its
-    /// stream `REFUSED_STREAM`) is sent once more on a connection of its own whatever the call is, and that sending
+    /// caller decides. A request proved never written (the connection could not be made or handed the request back
+    /// unwritten, or the node reset its stream `REFUSED_STREAM`) is sent once more on a connection of its own whatever the call is, and that sending
     /// counts toward none of the `SUBMISSIONS`, and a token the gateway refused is renewed once in a submission: a submission is sent at most three times, a keyed call at most three times `SUBMISSIONS`.
     pub async fn start(&self, call: Call) -> Result<Attachment, Failure> {
         let span = CallSpan::begin(call.op());
