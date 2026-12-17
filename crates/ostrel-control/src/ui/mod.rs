@@ -470,6 +470,8 @@ mod login_test;
 #[cfg(test)]
 mod pages_test;
 #[cfg(test)]
+mod review_test;
+#[cfg(test)]
 mod session_test;
 #[cfg(test)]
 mod templates_test;

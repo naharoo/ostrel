@@ -19,14 +19,14 @@ use crate::admin_api::{
     diff_test, listeners_test, nodes_test, ops_test, registrations_test, revisions_test,
 };
 
-const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
-const CREATE: &str = "acme.orders.v1.Orders/Create";
+pub(super) const CALL: &str = "c_0192f8a4-7b3c-7d2e-9f10-1a2b3c4d5e01";
+pub(super) const CREATE: &str = "acme.orders.v1.Orders/Create";
 
 fn op(text: &str) -> OpId {
     text.parse().unwrap()
 }
 
-fn paged<T>(items: Vec<T>) -> Paged<T> {
+pub(super) fn paged<T>(items: Vec<T>) -> Paged<T> {
     Paged { items, next: None }
 }
 
@@ -46,7 +46,7 @@ fn live() -> LiveCounts {
 }
 
 /// A finished unary call: the fixture of the Admin API's tests is a Broadcast's, and this is not.
-fn unary() -> ostrel_core::call_listing::CallRecord {
+pub(super) fn unary() -> ostrel_core::call_listing::CallRecord {
     let mut record = call_detail_test::record();
     record.collect = None;
     record
@@ -123,7 +123,11 @@ pub(super) fn everything() -> AdminReads {
     }
 }
 
-async fn page_as(reads: AdminReads, claims: serde_json::Value, path: &str) -> (Harness, Reply) {
+pub(super) async fn page_as(
+    reads: AdminReads,
+    claims: serde_json::Value,
+    path: &str,
+) -> (Harness, Reply) {
     let h = harness_over(reads, unreachable_writes()).await;
     let mut browser = Browser::default();
     h.sign_in(&mut browser, claims, None).await;
@@ -1077,4 +1081,50 @@ async fn the_contracts_list_gives_each_contracts_content_hash_shortened_with_the
         page.body
     );
     assert!(page.body.contains("title=\"sha256:"), "{}", page.body);
+}
+
+/// Where the element opened at `from` ends, counting the `div`s inside it.
+fn end_of_div(body: &str, from: usize) -> usize {
+    let mut depth = 0_usize;
+    let mut at = from;
+    while let Some(next) = body.get(at..).and_then(|rest| rest.find("div")) {
+        let position = at + next;
+        let opens = body.get(position.saturating_sub(1)..position) == Some("<");
+        let closes = body.get(position.saturating_sub(2)..position) == Some("</");
+        if closes {
+            depth -= 1;
+            if depth == 0 {
+                return position;
+            }
+        } else if opens {
+            depth += 1;
+        }
+        at = position + 3;
+    }
+    body.len()
+}
+
+#[tokio::test]
+async fn the_place_a_revealed_payload_appears_in_is_outside_the_region_the_poll_replaces() {
+    let mut running = unary();
+    running.state = CallState::Running;
+    running.outcome = None;
+    let reads = AdminReads {
+        call: scripted_read(move || Ok(Some(running.clone()))).0,
+        ..everything()
+    };
+
+    let (_h, page) = page_as(reads, admin(), &format!("/ui/calls/{CALL}")).await;
+
+    let live = page.body.find("<div id=\"live\"").expect("the live region");
+    let out = page
+        .body
+        .find("id=\"reveal-out\"")
+        .expect("the reveal output");
+    assert!(
+        page.body.contains("hx-target=\"#reveal-out\""),
+        "{}",
+        page.body
+    );
+    assert!(out > end_of_div(&page.body, live), "{}", page.body);
 }

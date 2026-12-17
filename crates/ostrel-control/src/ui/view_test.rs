@@ -104,3 +104,32 @@ fn a_json_value_is_read_by_the_accessors_and_a_missing_member_is_empty() {
     assert_eq!(view.time("t"), "2027-01-15 08:00:00 UTC");
     assert_eq!(view.time("missing"), "");
 }
+
+#[test]
+fn a_state_or_an_outcome_the_ui_does_not_know_is_neutral_not_a_colour_of_a_known_one() {
+    assert_eq!(state_class("WARPED"), "st-unknown");
+    assert_eq!(outcome_tone("WARPED"), "oc-unknown");
+    for state in [
+        "ADMITTED",
+        "WAITING",
+        "QUEUED",
+        "RUNNING",
+        "BACKOFF",
+        "COMPLETED",
+    ] {
+        assert_ne!(state_class(state), "st-unknown", "{state}");
+    }
+}
+
+#[test]
+fn every_outcome_code_of_the_wire_has_a_tone_of_its_own_kind() {
+    use ostrel_proto::ostrel::gateway::v1::OutcomeCode;
+    for number in 1..=16 {
+        let code = OutcomeCode::try_from(number).unwrap();
+        assert_ne!(outcome_tone(code.as_str_name()), "oc-unknown", "{code:?}");
+    }
+    assert_eq!(outcome_tone("OK"), "oc-ok");
+    assert_eq!(outcome_tone("NO_RESPONDERS"), "oc-bad");
+    assert_eq!(outcome_tone("CANCELLED"), "oc-neutral");
+    assert_eq!(outcome_tone("APP_ERROR"), "oc-warn");
+}
