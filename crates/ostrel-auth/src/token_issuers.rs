@@ -174,16 +174,56 @@ impl TokenIssuers {
             .ok_or_else(|| IssuedTokenError::UnknownIssuer {
                 issuer: iss.to_owned(),
             })?;
-        jws.algorithm(&issuer.algorithms)?;
-        let keys = issuer
-            .keys
-            .key_set(jws.key_id(), now)
-            .await
-            .map_err(IssuedTokenError::Keys)?;
-        let verified = jws.verify(&issuer.algorithms, &keys)?;
+        let verified = issuer.signed(jws, now).await?;
         issuer.check_claims(&verified, now)?;
         issuer.attributes(verified.claims)
     }
+
+    /// Verifies the ID token a login got from the issuer configured as `issuer_name`: signed by its keys, issued
+    /// by it, and issued to `audience` (the client id of the login) instead of the audiences the issuer lists
+    /// for bearer tokens. Returns its attributes and the nonce it carries, which the caller checks against its
+    /// login.
+    pub async fn verify_id_token(
+        &self,
+        issuer_name: &str,
+        token: &BearerToken,
+        audience: &str,
+        now: SystemTime,
+    ) -> Result<IdToken, IssuedTokenError> {
+        let issuer = self
+            .issuers
+            .iter()
+            .find(|issuer| issuer.name == issuer_name)
+            .ok_or_else(|| IssuedTokenError::UnknownIssuer {
+                issuer: issuer_name.to_owned(),
+            })?;
+        let jws = UnverifiedJws::parse(token.expose())?;
+        let verified = issuer.signed(jws, now).await?;
+        ClaimRules {
+            issuer: &issuer.issuer,
+            audience,
+            clock_skew: issuer.clock_skew,
+            issued_at_leeway: Duration::ZERO,
+        }
+        .check(&verified.claims, now)
+        .map_err(IssuedTokenError::Claims)?;
+        let nonce = verified
+            .claims
+            .get("nonce")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Ok(IdToken {
+            attributes: issuer.attributes(verified.claims)?,
+            nonce,
+        })
+    }
+}
+
+/// A verified ID token: what the issuer's mapping makes of its claims, and its nonce.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdToken {
+    pub attributes: Attributes,
+    pub nonce: Option<String>,
 }
 
 impl TrustedTokenIssuer {
@@ -235,6 +275,21 @@ impl TrustedTokenIssuer {
             required_attributes: issuer.required_attributes,
             keys: Arc::new(JwksCache::new(fetch, refresh_policy)),
         })
+    }
+
+    /// `jws` once its algorithm is one the issuer accepts and its signature verifies under the issuer's keys.
+    async fn signed(
+        &self,
+        jws: UnverifiedJws,
+        now: SystemTime,
+    ) -> Result<VerifiedJws, IssuedTokenError> {
+        jws.algorithm(&self.algorithms)?;
+        let keys = self
+            .keys
+            .key_set(jws.key_id(), now)
+            .await
+            .map_err(IssuedTokenError::Keys)?;
+        Ok(jws.verify(&self.algorithms, &keys)?)
     }
 
     /// The registered claims must hold for at least one of the issuer's audiences.

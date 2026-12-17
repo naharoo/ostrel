@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use reqwest::Url;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 use crate::test_support::at;
@@ -308,7 +308,7 @@ fn an_id_token_with_another_or_no_nonce_does_not() {
     );
 }
 
-fn document() -> serde_json::Value {
+fn document() -> Value {
     json!({
         "issuer": ISSUER,
         "authorization_endpoint": "https://login.acme.com/authorize",

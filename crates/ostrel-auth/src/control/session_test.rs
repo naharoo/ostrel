@@ -32,6 +32,7 @@ fn attributes() -> Attributes {
 
 fn session(key: &SessionKey) -> Session {
     key.begin("ann", "https://login.acme.com", attributes(), at(NOW), TTL)
+        .unwrap()
 }
 
 /// The cookie value with its last character changed to another that is also valid base64url.
@@ -148,7 +149,9 @@ fn a_session_whose_cookie_would_pass_four_kibibytes_is_not_sealed() {
         "groups".to_owned(),
         AttributeValue::StringList(vec!["g".repeat(4000)]),
     );
-    let session = key.begin("ann", "https://login.acme.com", big, at(NOW), TTL);
+    let session = key
+        .begin("ann", "https://login.acme.com", big, at(NOW), TTL)
+        .unwrap();
 
     let Err(SessionError::TooLarge { length, maximum }) = key.seal(&session) else {
         panic!("the session was sealed");
@@ -167,7 +170,10 @@ fn a_session_whose_cookie_is_exactly_four_kibibytes_is_sealed() {
             "pad".to_owned(),
             AttributeValue::String("x".repeat(padding)),
         );
-        key.seal(&key.begin("ann", "https://login.acme.com", attributes, at(NOW), TTL))
+        let session = key
+            .begin("ann", "https://login.acme.com", attributes, at(NOW), TTL)
+            .unwrap();
+        key.seal(&session)
     };
     let mut padding = 2000;
     while sealed_with(padding).is_ok() {
@@ -272,7 +278,7 @@ fn a_changed_empty_or_foreign_csrf_token_is_refused() {
     assert!(!key.csrf_matches(&session, &token[1..]));
     assert!(!key.csrf_matches(&session, &format!("{token}A")));
     assert!(
-        !super::SessionKey::from_secret(&secret(2))
+        !SessionKey::from_secret(&secret(2))
             .unwrap()
             .csrf_matches(&session, &token)
     );
@@ -291,8 +297,10 @@ fn the_csrf_token_survives_the_cookie_it_belongs_to() {
 
 #[test]
 fn a_random_key_seals_and_opens_and_two_random_keys_differ() {
-    let (first, second) = (SessionKey::random(), SessionKey::random());
-    let session = first.begin("dev", "dev", Attributes::default(), at(NOW), TTL);
+    let (first, second) = (SessionKey::random().unwrap(), SessionKey::random().unwrap());
+    let session = first
+        .begin("dev", "dev", Attributes::default(), at(NOW), TTL)
+        .unwrap();
     let cookie = first.seal(&session).unwrap();
 
     assert_eq!(first.open(&cookie, at(NOW)), Ok(session));
