@@ -3,7 +3,6 @@
 mod audit_log;
 pub mod auth;
 pub mod control_port;
-mod ui_mount;
 pub mod drain;
 pub mod draws;
 pub mod edge_waits;
@@ -24,6 +23,7 @@ pub mod serving;
 mod start;
 mod startup;
 pub mod tls;
+mod ui_mount;
 pub mod use_cases;
 mod wall_clock;
 mod writes_end;

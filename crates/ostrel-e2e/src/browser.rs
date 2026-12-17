@@ -1,0 +1,343 @@
+//! A real Firefox for the tests of the UI: a Selenium standalone container that shares the network namespace of
+//! the test, so that the browser reaches a node and an issuer on loopback as a person on that machine would, and
+//! a small W3C `WebDriver` client over `HTTP` (the crate already speaks it; no `WebDriver` crate is needed).
+
+use std::path::Path;
+use std::time::Duration;
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+use testcontainers::core::WaitFor;
+use testcontainers::runners::AsyncRunner;
+use testcontainers::{ContainerAsync, GenericImage, ImageExt as _};
+
+use crate::wait::{GRACE, Stalled, until};
+
+const IMAGE: &str = "selenium/standalone-firefox";
+const TAG: &str = "latest";
+const ELEMENT_KEY: &str = "element-6066-11e4-a52e-4f735466cecf";
+const SHARED_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Why the browser could not be had or did not do what a scenario asked.
+#[derive(Debug, thiserror::Error)]
+pub enum BrowserError {
+    #[error("the browser container did not start: {0}")]
+    Container(#[from] testcontainers::TestcontainersError),
+    #[error("the browser cannot be reached: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("the browser refused: {0}")]
+    Refused(String),
+    #[error("the browser's answer has no value")]
+    NoValue,
+    #[error("the answer names no element")]
+    NoElement,
+    #[error("no free port on loopback: {0}")]
+    Port(std::io::Error),
+    #[error("{0}")]
+    Stalled(#[from] Stalled),
+    #[error("a screenshot cannot be kept: {0}")]
+    Keep(std::io::Error),
+    #[error("the browser's screenshot is not base64: {0}")]
+    Screenshot(base64::DecodeError),
+    #[error("a hostname is needed to share this container's network and none is set")]
+    NoHostname,
+}
+
+/// A Firefox the scenario drives. The container stops when this value is dropped.
+pub struct Browser {
+    _container: ContainerAsync<GenericImage>,
+    client: reqwest::Client,
+    base: String,
+    session: String,
+}
+
+fn capabilities() -> Value {
+    json!({"capabilities": {"alwaysMatch": {"browserName": "firefox"}}})
+}
+
+fn value_of(answer: &Value) -> Result<Value, BrowserError> {
+    let value = answer.get("value").ok_or(BrowserError::NoValue)?;
+    if let Some(error) = value.get("error").and_then(Value::as_str) {
+        let message = value.get("message").and_then(Value::as_str).unwrap_or("");
+        return Err(BrowserError::Refused(format!("{error}: {message}")));
+    }
+    Ok(value.clone())
+}
+
+fn element_id(value: &Value) -> Result<String, BrowserError> {
+    value
+        .get(ELEMENT_KEY)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or(BrowserError::NoElement)
+}
+
+fn matches_script(selector: &str) -> String {
+    format!(
+        "return document.querySelectorAll({}).length;",
+        Value::String(selector.to_owned())
+    )
+}
+
+fn free_port() -> Result<u16, BrowserError> {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map(|address| address.port())
+        .map_err(BrowserError::Port)
+}
+
+impl Browser {
+    /// Starts Firefox on its own ports in this test's network namespace and opens a session.
+    pub async fn start() -> Result<Self, BrowserError> {
+        let hostname = std::env::var("HOSTNAME").map_err(|_missing| BrowserError::NoHostname)?;
+        let (port, publish, subscribe) = (free_port()?, free_port()?, free_port()?);
+        let options = format!(
+            "--port {port} --host 127.0.0.1 --publish-events tcp://127.0.0.1:{publish} --subscribe-events tcp://127.0.0.1:{subscribe}"
+        );
+        let container = GenericImage::new(IMAGE, TAG)
+            .with_wait_for(WaitFor::message_on_stdout("Started Selenium Standalone"))
+            .with_host_config_modifier(move |host| {
+                host.network_mode = Some(format!("container:{hostname}"));
+                host.publish_all_ports = Some(false);
+                host.port_bindings = None;
+            })
+            .with_env_var("SE_OPTS", options)
+            .with_env_var("SE_START_VNC", "false")
+            .with_env_var("SE_NODE_OVERRIDE_MAX_SESSIONS", "true")
+            .with_shm_size(SHARED_MEMORY)
+            .with_container_name(crate::container_name::unique("firefox"))
+            .with_startup_timeout(Duration::from_secs(180))
+            .start()
+            .await?;
+        let client = reqwest::Client::builder()
+            .timeout(COMMAND_TIMEOUT)
+            .build()?;
+        let base = format!("http://127.0.0.1:{port}");
+        let ready = until("the browser's WebDriver ready", GRACE * 6, || async {
+            let answer = client.get(format!("{base}/status")).send().await.ok()?;
+            let body: Value = answer.json().await.ok()?;
+            body.pointer("/value/ready")?
+                .as_bool()
+                .filter(|ready| *ready)
+        })
+        .await;
+        ready?;
+        let answer: Value = client
+            .post(format!("{base}/session"))
+            .json(&capabilities())
+            .send()
+            .await?
+            .json()
+            .await?;
+        let session = value_of(&answer)?
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or(BrowserError::NoValue)?;
+        let browser = Self {
+            _container: container,
+            client,
+            base,
+            session,
+        };
+        browser
+            .command(
+                "POST",
+                "/window/rect",
+                Some(json!({"width": 1440, "height": 1000})),
+            )
+            .await?;
+        Ok(browser)
+    }
+
+    async fn command(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, BrowserError> {
+        let url = format!("{}/session/{}{path}", self.base, self.session);
+        let request = match method {
+            "GET" => self.client.get(url),
+            "DELETE" => self.client.delete(url),
+            _post => self
+                .client
+                .post(url)
+                .json(&body.unwrap_or_else(|| json!({}))),
+        };
+        let answer: Value = request.send().await?.json().await?;
+        value_of(&answer)
+    }
+
+    pub async fn goto(&self, url: &str) -> Result<(), BrowserError> {
+        self.command("POST", "/url", Some(json!({"url": url})))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn current_url(&self) -> Result<String, BrowserError> {
+        Ok(self
+            .command("GET", "/url", None)
+            .await?
+            .as_str()
+            .unwrap_or("")
+            .to_owned())
+    }
+
+    pub async fn source(&self) -> Result<String, BrowserError> {
+        Ok(self
+            .command("GET", "/source", None)
+            .await?
+            .as_str()
+            .unwrap_or("")
+            .to_owned())
+    }
+
+    /// Runs `script` in the page, as `WebDriver`'s Execute Script does, and gives what it returns.
+    pub async fn run(&self, script: &str, args: Vec<Value>) -> Result<Value, BrowserError> {
+        self.command(
+            "POST",
+            "/execute/sync",
+            Some(json!({"script": script, "args": args})),
+        )
+        .await
+    }
+
+    /// How many elements match the selector now.
+    pub async fn count(&self, selector: &str) -> Result<u64, BrowserError> {
+        Ok(self
+            .run(&matches_script(selector), Vec::new())
+            .await?
+            .as_u64()
+            .unwrap_or(0))
+    }
+
+    /// The text the first element that matches the selector shows, or none.
+    pub async fn text(&self, selector: &str) -> Result<Option<String>, BrowserError> {
+        let script = format!(
+            "const e = document.querySelector({}); return e ? e.textContent : null;",
+            Value::String(selector.to_owned())
+        );
+        Ok(self
+            .run(&script, Vec::new())
+            .await?
+            .as_str()
+            .map(str::to_owned))
+    }
+
+    async fn element(&self, selector: &str) -> Result<String, BrowserError> {
+        let found = self
+            .command(
+                "POST",
+                "/element",
+                Some(json!({"using": "css selector", "value": selector})),
+            )
+            .await?;
+        element_id(&found)
+    }
+
+    /// Clicks the first element that matches the selector, as a person's pointer does.
+    pub async fn click(&self, selector: &str) -> Result<(), BrowserError> {
+        let element = self.element(selector).await?;
+        self.command("POST", &format!("/element/{element}/click"), None)
+            .await?;
+        Ok(())
+    }
+
+    /// Types `text` into the first element that matches the selector, as a person's keyboard does.
+    pub async fn type_into(&self, selector: &str, text: &str) -> Result<(), BrowserError> {
+        let element = self.element(selector).await?;
+        self.command(
+            "POST",
+            &format!("/element/{element}/value"),
+            Some(json!({"text": text})),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Presses Tab and gives the selector-less description of what has focus: its tag, its id and its text.
+    pub async fn press_tab(&self) -> Result<(), BrowserError> {
+        let actions = json!({"actions": [{"type": "key", "id": "keyboard", "actions": [
+            {"type": "keyDown", "value": "\u{e004}"}, {"type": "keyUp", "value": "\u{e004}"}]}]});
+        self.command("POST", "/actions", Some(actions)).await?;
+        Ok(())
+    }
+
+    /// Presses Escape, which closes a popover or a dialog that is open.
+    pub async fn press_escape(&self) -> Result<(), BrowserError> {
+        let actions = json!({"actions": [{"type": "key", "id": "keyboard", "actions": [
+            {"type": "keyDown", "value": "\u{e00c}"}, {"type": "keyUp", "value": "\u{e00c}"}]}]});
+        self.command("POST", "/actions", Some(actions)).await?;
+        Ok(())
+    }
+
+    /// The cookies of the page as the browser keeps them, which includes those a script cannot read.
+    pub async fn cookies(&self) -> Result<Vec<Value>, BrowserError> {
+        Ok(self
+            .command("GET", "/cookie", None)
+            .await?
+            .as_array()
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Waits until `script` returns something true, looking again every poll, within `within`.
+    pub async fn until_true(
+        &self,
+        what: &'static str,
+        within: Duration,
+        script: &str,
+    ) -> Result<(), BrowserError> {
+        until(what, within, || async {
+            self.run(script, Vec::new())
+                .await
+                .ok()?
+                .as_bool()
+                .filter(|held| *held)
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// What went wrong in the page since it loaded: a script error, a rejected promise, a violation of the
+    /// content security policy.
+    pub async fn problems(&self) -> Result<Vec<String>, BrowserError> {
+        let found = self
+            .run("return window.__ostrelProblems || null;", Vec::new())
+            .await?;
+        let items = found.as_array().map_or(&[][..], Vec::as_slice);
+        Ok(items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect())
+    }
+
+    /// Shows the page in the theme asked: the document's `color-scheme`, which the page's own toggle sets too.
+    pub async fn theme(&self, dark: bool) -> Result<(), BrowserError> {
+        let scheme = if dark { "dark" } else { "light" };
+        self.run(
+            "document.querySelector('meta[name=\"color-scheme\"]').content = arguments[0];",
+            vec![json!(scheme)],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Writes a PNG of the page to `path`.
+    pub async fn screenshot(&self, path: &Path) -> Result<(), BrowserError> {
+        let shot = self.command("GET", "/screenshot", None).await?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(shot.as_str().unwrap_or(""))
+            .map_err(BrowserError::Screenshot)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(BrowserError::Keep)?;
+        }
+        std::fs::write(path, bytes).map_err(BrowserError::Keep)
+    }
+}
+
+#[cfg(test)]
+#[path = "browser_test.rs"]
+mod browser_test;

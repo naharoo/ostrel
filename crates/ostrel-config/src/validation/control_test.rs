@@ -73,7 +73,9 @@ fn a_dev_node_serves_the_ui_with_no_public_url_because_it_asks_no_sign_in() {
     config.control.ui.enabled = true;
 
     assert_eq!(
-        config.validate_for(crate::UserTokens::ReadUnverified).map_err(|found| found.violations().to_vec()),
+        config
+            .validate_for(crate::UserTokens::ReadUnverified)
+            .map_err(|found| found.violations().to_vec()),
         Ok(())
     );
 }

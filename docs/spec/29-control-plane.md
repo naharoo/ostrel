@@ -22,13 +22,14 @@ Base path `/api/v1`. Cursor pagination (`?cursor=…&limit=…`, limit ≤ 500, 
 | `GET /registrations?op=&group=&node=` | viewer | registrations: group, ops, capacity, credits, labels, SDK, node, lease |
 | `DELETE /registrations/{reg_id}` | operator | force-deregister (the owning session learns via `HeartbeatAck` `live=false`) |
 | `GET /calls?op=&state=&tenant=&client_id=&since=` | viewer | call summaries |
-| `GET /calls/{id}` | viewer | full record: attempts timeline, branches, progress, outcome (no payloads) |
+| `GET /calls/{id}` | viewer | full record: attempts timeline, branches, progress, outcome (no payloads); a streaming call also shows its channels' state in `stream`, never an item `[SD]` ([ADR 0603](../adr/0603-the-detail-of-a-streaming-call-has-a-stream-member-that-holds-the-state-of-its-channels-and-never-an-item.md)) |
 | `GET /calls/{id}/payload?part=request\|result` | admin + op `inspectable` | decrypted payload as JSON; audited (`payload.viewed`) |
 | `POST /calls/{id}:cancel` | operator | cancel with reason |
 | `POST /calls:cancel` | operator | bulk cancel by filter `{op?, client_id?, tenant?, state?}`; returns count; audited |
 | `GET /dedup?op=&scope=&key=` | operator | dedup record (no payload) |
 | `GET /clients` | viewer | client registry (ids, labels, methods; never secrets/hashes) |
 | `GET /nodes` | viewer | nodes, versions, health, connections, sessions |
+| `GET /counts` | viewer | the cluster's counts now by op and group (calls in flight, queue depth, registrations, free credits) with totals and the instant read, current values only `[SD]` ([ADR 0602](../adr/0602-get-counts-answers-the-cluster-s-current-counts-by-op-and-group-with-totals-and-the-instant-they-were-read.md)) |
 | `GET /listeners` | viewer | listeners, labels, auth requirements |
 | `GET /config` | admin | effective config, secrets redacted, config hash |
 | `GET /audit?action=&since=` | admin | audit events |
@@ -65,7 +66,7 @@ The spec gives no JSON shapes; these are chosen once and kept ([ADR 0366](../adr
 
 ## 29.2 UI
 
-- Server-rendered with `askama` templates and `htmx` (embedded asset), served at `/ui/` on the control port. No SPA, no external assets, no Node build step. Live views refresh via htmx polling (2 s) [SD].
+- Server-rendered with `askama` templates and `htmx` (embedded asset), served at `/ui/` on the control port where `control.ui.enabled` is true; a page and an action ask the Admin API's routes in process, as the person signed in, and every record they make names the surface `ui` [SD] ([ADR 0601](../adr/0601-the-ui-asks-the-admin-api-s-routes-in-process-as-the-person-signed-in-and-every-record-it-makes-names-the-surf.md), [ADR 0606](../adr/0606-the-ui-is-mounted-by-a-node-where-control-ui-enabled-is-true-whose-default-stays-false-until-the-last-stage.md)). No SPA, no external assets, no Node build step. Live views refresh via htmx polling (2 s) [SD].
 - Pages: **Overview** (nodes, live counts), **Contracts** (list, revision history, `.proto` view, diff, check form with descriptor upload), **Ops** (effective policy with per-field source badges `builtin/cluster/service/op/group_override`, validity, expose, members), **Registrations** (groups, leases, credits, instance labels, SDK versions), **Calls** (filters, detail with attempt timeline, progress, cancel button for operators), **Dedup lookup**, **Clients**, **Nodes**, **Config** (read-only; changes happen via ConfigMap + restart), **Audit**.
 - Payload viewing only for admins on `inspectable` ops, with explicit "reveal" action (audited).
 - Accessibility: semantic HTML, keyboard navigable [SD].

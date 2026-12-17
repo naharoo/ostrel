@@ -121,7 +121,7 @@ impl Node {
             Secrets::Skip,
             &nothing(),
         )
-            .expect("the dev config holds");
+        .expect("the dev config holds");
         let rules = Arc::new(ContractRules::new(
             checked.policy,
             checked.cel,

@@ -18,9 +18,13 @@ pub enum UiMountError {
     NoPublicUrl,
     #[error("`control.ui.enabled` is true and `auth.control.ui` is not set")]
     NoLogin,
-    #[error("`auth.control.ui.issuer` names `{0}`, which no `auth.control.issuers` entry is called")]
+    #[error(
+        "`auth.control.ui.issuer` names `{0}`, which no `auth.control.issuers` entry is called"
+    )]
     UnknownIssuer(String),
-    #[error("`control.ui.enabled` is true and `control.session.cookie_key_env` or `cookie_key_file` is not set")]
+    #[error(
+        "`control.ui.enabled` is true and `control.session.cookie_key_env` or `cookie_key_file` is not set"
+    )]
     NoCookieKey,
     #[error("the session cookie key cannot be read: {0}")]
     CookieKeyUnreadable(#[source] SecretResolutionError),
@@ -108,9 +112,16 @@ pub(super) fn ui_routes(mount: Mount<'_>) -> Result<Option<Router>, UiMountError
         (access, SessionKey::from_secret(cookie_key.expose())?)
     } else {
         let port = bound.port();
-        let hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}"), format!("[::1]:{port}")];
+        let hosts = [
+            format!("127.0.0.1:{port}"),
+            format!("localhost:{port}"),
+            format!("[::1]:{port}"),
+        ];
         let origins = hosts.iter().map(|host| format!("http://{host}")).collect();
-        (UiAccess::dev(origins, hosts.to_vec()), SessionKey::random()?)
+        (
+            UiAccess::dev(origins, hosts.to_vec()),
+            SessionKey::random()?,
+        )
     };
     Ok(Some(router(UiParts {
         auth: control_auth,

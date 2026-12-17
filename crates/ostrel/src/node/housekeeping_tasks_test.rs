@@ -131,14 +131,13 @@ impl World {
             },
         )));
         lease.renew().await.expect("the lease is taken");
-        let mut checked =
-            CheckedConfig::of_reading(
+        let mut checked = CheckedConfig::of_reading(
             DevSettings::built_in().config,
             UserTokens::ReadUnverified,
             Secrets::Skip,
             &nothing(),
         )
-                .expect("the dev config holds");
+        .expect("the dev config holds");
         checked.config.housekeeping.sweep_interval = ConfigDuration::from_secs(1);
         let rules = Arc::new(ContractRules::new(
             checked.policy,

@@ -36,19 +36,35 @@ control:
 ";
 
 fn config(extra: &str, enabled: bool) -> ClusterConfig {
-    let ui = if enabled { "control:\n  ui:\n    enabled: true\n" } else { "" };
+    let ui = if enabled {
+        "control:\n  ui:\n    enabled: true\n"
+    } else {
+        ""
+    };
     ClusterConfig::from_yaml(&format!("{BASE}{ui}{extra}")).expect("the fixture parses")
 }
 
 fn with_ui(login: &str) -> ClusterConfig {
-    let merged = login.replace("control:\n  public_url", "control:\n  ui:\n    enabled: true\n  public_url");
+    let merged = login.replace(
+        "control:\n  public_url",
+        "control:\n  ui:\n    enabled: true\n  public_url",
+    );
     ClusterConfig::from_yaml(&format!("{BASE}{merged}")).expect("the fixture parses")
 }
 
-fn routes(config: &ClusterConfig, key: Option<&str>, signs_in: bool) -> Result<Option<Router>, UiMountError> {
+fn routes(
+    config: &ClusterConfig,
+    key: Option<&str>,
+    signs_in: bool,
+) -> Result<Option<Router>, UiMountError> {
     let value = key.map(str::to_owned);
     let secrets = SecretSource {
-        env_var: &move |name| (name == "COOKIE_KEY").then(|| value.clone()).flatten().map(std::ffi::OsString::from),
+        env_var: &move |name| {
+            (name == "COOKIE_KEY")
+                .then(|| value.clone())
+                .flatten()
+                .map(std::ffi::OsString::from)
+        },
         read_file: &|_| Err(io::Error::from(io::ErrorKind::NotFound)),
     };
     let limits = Arc::new(TokenEndpointLimits::default());
@@ -66,7 +82,9 @@ fn routes(config: &ClusterConfig, key: Option<&str>, signs_in: bool) -> Result<O
 }
 
 fn refusal(config: &ClusterConfig, key: Option<&str>) -> String {
-    routes(config, key, true).err().map(|error| error.to_string()).unwrap_or_default()
+    routes(config, key, true)
+        .err()
+        .map_or_else(String::new, |error| error.to_string())
 }
 
 const GOOD_KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -78,7 +96,11 @@ fn a_node_that_does_not_enable_the_ui_serves_none() {
 
 #[test]
 fn a_node_with_everything_the_login_needs_serves_the_ui() {
-    assert!(routes(&with_ui(LOGIN), Some(GOOD_KEY), true).unwrap().is_some());
+    assert!(
+        routes(&with_ui(LOGIN), Some(GOOD_KEY), true)
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]
@@ -86,7 +108,13 @@ fn a_node_that_enables_the_ui_without_a_public_url_refuses_naming_the_key() {
     let login = LOGIN.replace("  public_url: https://ostrel.acme.example\n", "");
 
     assert_eq!(
-        refusal(&with_ui(&login.replace("control:\n  session", "control:\n  ui:\n    enabled: true\n  session")), Some(GOOD_KEY)),
+        refusal(
+            &with_ui(&login.replace(
+                "control:\n  session",
+                "control:\n  ui:\n    enabled: true\n  session"
+            )),
+            Some(GOOD_KEY)
+        ),
         "`control.ui.enabled` is true and `control.public_url` is not set"
     );
 }
@@ -106,7 +134,10 @@ fn a_node_that_enables_the_ui_without_a_login_refuses_naming_the_key() {
 
 #[test]
 fn a_login_that_names_an_issuer_nobody_configured_is_refused_naming_it() {
-    let login = LOGIN.replace("issuer: corp\n      client_id", "issuer: nobody\n      client_id");
+    let login = LOGIN.replace(
+        "issuer: corp\n      client_id",
+        "issuer: nobody\n      client_id",
+    );
 
     assert_eq!(
         refusal(&with_ui(&login), Some(GOOD_KEY)),

@@ -1,6 +1,6 @@
 # 0600. The UI is built and tested at the router but not mounted by a node until the milestone's last stage, and `ostrel dev` keeps refusing a non-loopback bind
 
-- Status: Accepted
+- Status: Accepted. Amended by [0606](0606-the-ui-is-mounted-by-a-node-where-control-ui-enabled-is-true-whose-default-stays-false-until-the-last-stage.md)
 - Date: 2026-12-17
 
 ## Context
