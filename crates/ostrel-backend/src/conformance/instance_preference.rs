@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use ostrel_proto::identifiers::{AttemptRef, NodeId};
 
-use super::broadcast::{broadcast_call, broadcast_to};
+use super::broadcast::{broadcast_call, broadcast_to, retry_of_a_branch_answers};
 use super::retrying::{ONE_MICROSECOND, create};
 use super::samples::{
     claim_request, dispatch_to, earlier, group, later, new_call, registration, session,
@@ -217,7 +217,7 @@ pub async fn f419_an_invocation_in_the_unassigned_queue_is_preferred_the_same_an
     Ok(())
 }
 
-pub async fn f420_a_broadcast_dispatch_with_a_preference_is_invalid_and_writes_nothing<
+pub async fn f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_invalid_and_writes_nothing<
     F: BackendFactory,
 >(
     factory: &F,
@@ -251,6 +251,17 @@ pub async fn f420_a_broadcast_dispatch_with_a_preference_is_invalid_and_writes_n
     assert!(
         matches!(allowed, Transition::Applied(_)),
         "the same dispatch without the preference is applied: {allowed:?}"
+    );
+
+    let (retry_with, retry_without) =
+        retry_of_a_branch_answers(factory, preferring(&[("zone", "b")])).await?;
+    assert!(
+        matches!(retry_with, Err(BackendError::Invalid { .. })),
+        "a branch of a Broadcast is retried in its own group and takes no preference: {retry_with:?}"
+    );
+    assert!(
+        matches!(retry_without, Transition::Applied(_)),
+        "and the retry without one is applied: {retry_without:?}"
     );
     Ok(())
 }

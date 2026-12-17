@@ -507,7 +507,7 @@ pub use instance_preference::{
     f417_a_registration_without_the_preferred_labels_passes_an_invocation_over_for_the_wait_and_takes_it_after,
     f418_a_registration_carrying_every_preferred_label_takes_the_invocation_at_once_and_one_missing_any_does_not,
     f419_an_invocation_in_the_unassigned_queue_is_preferred_the_same_and_a_claim_takes_what_it_may_while_passing_over_the_rest,
-    f420_a_broadcast_dispatch_with_a_preference_is_invalid_and_writes_nothing,
+    f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_invalid_and_writes_nothing,
 };
 pub use invocation_fields::{
     f206_an_invocation_carries_the_declared_errors_progress_interval_and_tenant_of_its_call,
@@ -1045,7 +1045,7 @@ macro_rules! run_conformance {
             f417_a_registration_without_the_preferred_labels_passes_an_invocation_over_for_the_wait_and_takes_it_after,
             f418_a_registration_carrying_every_preferred_label_takes_the_invocation_at_once_and_one_missing_any_does_not,
             f419_an_invocation_in_the_unassigned_queue_is_preferred_the_same_and_a_claim_takes_what_it_may_while_passing_over_the_rest,
-            f420_a_broadcast_dispatch_with_a_preference_is_invalid_and_writes_nothing,
+            f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_invalid_and_writes_nothing,
             f347_a_call_stored_with_a_forwarded_token_hands_it_to_its_claim_and_its_record_and_a_call_without_one_hands_none,
             f348_a_call_holds_its_token_while_it_waits_backs_off_or_is_redelivered,
             f349_a_forwarded_token_is_deleted_when_a_result_completes_the_call,

@@ -854,6 +854,39 @@ async fn f172_claims<B: Backend>(
     Ok(())
 }
 
+/// A branch of a Broadcast that failed and is due a retry in its own group, with the dispatch of the retry: what a
+/// retry with `prefer` answers, and then the retry without it.
+pub(super) async fn retry_of_a_branch_answers<F: BackendFactory>(
+    factory: &F,
+    prefer: Option<crate::types::InstancePreference>,
+) -> Result<(Result<Transition, BackendError>, Transition), ConformanceError> {
+    let retry_at = later(conformance_start(), BACKOFF);
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let fleet = start(&fixture, &["eu", "us"], CollectRule::All).await?;
+    fleet.claim_all(backend, &["eu", "us"]).await?;
+    backend
+        .complete(
+            &fleet.attempt("eu", 1),
+            app_error(true),
+            Next::RetryAt(retry_at),
+        )
+        .await?;
+    fixture.clock().set(retry_at)?;
+    let retry = retry_branch("eu", 2, fleet.call.deadline);
+    let with = backend
+        .dispatch(
+            &fleet.call_id(),
+            DispatchSpec {
+                prefer,
+                ..retry.clone()
+            },
+        )
+        .await;
+    let without = backend.dispatch(&fleet.call_id(), retry).await?;
+    Ok((with, without))
+}
+
 pub async fn f173_a_branch_retries_redelivers_and_stops_alone<F: BackendFactory>(
     factory: &F,
 ) -> Result<(), ConformanceError> {
