@@ -21,7 +21,7 @@ use crate::config::Endpoint;
 /// One HTTP/2 connection to a node, as the requests of the stubs are sent on it.
 pub(crate) type Sender = SendRequest<tonic::body::Body>;
 
-type Driven = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub(crate) type Driven = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// Where the tasks that drive a connection run: the runtime's own, or, in a test, wherever the test decides.
 #[derive(Clone)]
@@ -96,27 +96,24 @@ const ALPN_H2: &[u8] = b"h2";
 /// the system roots where none is named.
 pub(crate) fn client_config(authority: Option<&[u8]>) -> Result<Arc<ClientConfig>, TlsUnusable> {
     let mut roots = RootCertStore::empty();
-    match authority {
-        Some(pem) => {
-            let certificates = CertificateDer::pem_slice_iter(pem).filter_map(Result::ok);
-            let (added, _ignored) = roots.add_parsable_certificates(certificates);
-            if added == 0 {
-                return Err(TlsUnusable(
-                    "it holds no certificate that can verify a gateway".to_owned(),
-                ));
-            }
+    if let Some(pem) = authority {
+        let certificates = CertificateDer::pem_slice_iter(pem).filter_map(Result::ok);
+        let (added, _ignored) = roots.add_parsable_certificates(certificates);
+        if added == 0 {
+            return Err(TlsUnusable(
+                "it holds no certificate that can verify a gateway".to_owned(),
+            ));
         }
-        None => {
-            let system = rustls_native_certs::load_native_certs();
-            if !system.errors.is_empty() {
-                tracing::debug!(errors = ?system.errors, "some system root certificates could not be loaded");
-            }
-            roots.add_parsable_certificates(system.certs);
-            if roots.is_empty() {
-                return Err(TlsUnusable(
-                    "the system has no root certificate to verify a gateway with".to_owned(),
-                ));
-            }
+    } else {
+        let system = rustls_native_certs::load_native_certs();
+        if !system.errors.is_empty() {
+            tracing::debug!(errors = ?system.errors, "some system root certificates could not be loaded");
+        }
+        roots.add_parsable_certificates(system.certs);
+        if roots.is_empty() {
+            return Err(TlsUnusable(
+                "the system has no root certificate to verify a gateway with".to_owned(),
+            ));
         }
     }
     let provider = CryptoProvider::get_default()

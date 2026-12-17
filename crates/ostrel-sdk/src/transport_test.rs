@@ -2045,7 +2045,7 @@ async fn a_plaintext_connection_and_one_with_the_system_roots_poll_nothing() {
 
 // ---- the connector
 
-use crate::channel::{Dialer, Runner, Unwritten, client_config};
+use crate::channel::{Dialer, Driven, Runner, Unwritten, client_config};
 
 /// A request no gateway method would accept, sent in the absolute form a connection carries it in: what comes back
 /// says only that the connection works.
@@ -2171,9 +2171,12 @@ async fn a_dialer_gives_up_on_a_node_that_accepts_and_never_speaks_after_the_con
     )
     .expect("a dialer");
 
-    let refused = crate::test_support::within_real_time("the dial", dialer.dial())
-        .await
-        .expect_err("the node never answers the first packet");
+    let refused = Box::pin(crate::test_support::within_real_time(
+        "the dial",
+        dialer.dial(),
+    ))
+    .await
+    .expect_err("the node never answers the first packet");
 
     assert!(refused.to_string().contains("time"), "{refused}");
     held.abort();
@@ -2375,7 +2378,7 @@ async fn severable_proxy(
 /// The tasks that drive the connections a test makes, held where the test says: while it holds, a connection is
 /// made and nothing reads it, so that the test decides when the connection learns of what happened to it.
 struct Held {
-    tasks: Mutex<Vec<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>>>,
+    tasks: Mutex<Vec<Option<Driven>>>,
     arrived: tokio::sync::Notify,
     holding: std::sync::atomic::AtomicBool,
 }
@@ -2419,7 +2422,7 @@ impl Held {
         let (ended, done) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             task.await;
-            drop(ended.send(()));
+            let _ended = ended.send(());
         });
         done
     }
