@@ -444,6 +444,8 @@ mod assets_test;
 #[cfg(test)]
 mod csrf_test;
 #[cfg(test)]
+mod tokens_test;
+#[cfg(test)]
 mod dev_test;
 #[cfg(test)]
 mod headers_test;
