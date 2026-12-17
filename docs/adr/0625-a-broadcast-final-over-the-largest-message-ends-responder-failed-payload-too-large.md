@@ -18,3 +18,5 @@ A `Final` that would pass the listener's `max_message_bytes` is not sent whole: 
 ## Amendment (2026-12-17)
 
 The guard covers every message that carries the branches of a Broadcast with the call's outcome: the status that `GetCall` and `Cancel` answer is rewritten as the final frame is, and a rewrite that still passes the largest message tells the call's own outcome alone, with no branches. A status of a call that goes on is told without its branches when it does not fit.
+
+The HTTP edge needs no such guard (checked on 2026-12-17): `max_message_bytes` is ignored on an `http` listener and `http.max_body_bytes` bounds the body a caller sends, never the one the node writes, so the status a `GET /v1/calls/{id}` answers for a wide Broadcast is written whole as JSON and no transport fails it.
