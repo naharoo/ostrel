@@ -2519,6 +2519,33 @@ async fn call_sends_its_span_in_the_header_and_the_span_lasts_until_the_result()
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_re_attach_carries_the_context_the_call_was_submitted_with() {
+    let _exporter = crate::test_support::recording();
+    let fake = FakeGateway::answering(vec![Answer::Closing(vec![accepted(
+        call_id(),
+        at(DEADLINE),
+    )])])
+    .attaching(vec![Answer::Closing(vec![
+        accepted_attaching(call_id(), at(DEADLINE)),
+        responded(b"once"),
+    ])]);
+
+    let completion = client(&fake, issuing()).call(create()).await;
+
+    assert_eq!(completion, Completion::Response(b"once".to_vec()));
+    let submitted = fake.headers()[0].trace.clone();
+    assert!(submitted.is_some(), "the call was submitted with a context");
+    assert_eq!(
+        fake.attachments()
+            .iter()
+            .map(|header| header.trace.clone())
+            .collect::<Vec<_>>(),
+        vec![submitted],
+        "the re-attach names the span of the call it follows"
+    );
+}
+
 fn names_the_span_of_the_running_call(fake: &Arc<FakeGateway>) {
     let trace = fake.headers()[0]
         .trace
