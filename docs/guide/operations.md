@@ -78,13 +78,13 @@ The two restarts of the first two steps are run by a scenario with calls made th
 
 ## Rotating a payload master key
 
-With the `static` key provider the master keys are the entries of `crypto.payload_encryption.static.keys_env` (or `keys_file`): one `active` key wraps every new data key, and `decrypt_only` keys unwrap the data keys they wrapped before. `ostrel keygen --kind payload` makes an entry. A node reads the document when it starts, so a rotation is rolling restarts, in three steps:
+With the `static` key provider the master keys are the entries of the document that the `keys_env` (or `keys_file`) of the `static` section of `crypto.payload_encryption` names: one `active` key wraps every new data key, and `decrypt_only` keys unwrap the data keys they wrapped before. `ostrel keygen --kind payload` makes an entry. A node reads the document when it starts, so a rotation is rolling restarts, in three steps:
 
 1. Add the new key as `decrypt_only`, beside the `active` one; restart the nodes. Every node now holds the new key before any wraps with it.
 2. Make the new key `active` and the old one `decrypt_only`; restart the nodes. Meanwhile a node that has restarted wraps with the new key and a node that has not still wraps with the old one, and each opens the data keys of both, so no call and no stored answer is lost. Do not skip the first step: a node that does not hold a key cannot open a data key wrapped by it, and a call that needs that data key ends `INTERNAL`/`KEY_UNAVAILABLE`.
-3. When every data key the old key wrapped has expired, remove it and restart the nodes. A data key lives `dek_rotation.max_age`, plus the longest call, plus the longer of the dedup window and the result retention, plus a day.
+3. When every data key the old key wrapped has expired, remove it and restart the nodes. A data key lives `crypto.payload_encryption.dek_rotation.max_age`, plus the longest call, plus the longer of the dedup window and the result retention, plus a day.
 
-The first two steps are run by a scenario with calls open throughout (`a_master_key_is_rotated_by_two_rolling_restarts_with_calls_open_throughout`): after the second restart of one node, a call it accepts is sealed under a data key wrapped by the new key and the old key wraps nothing new, and a node still on the first document opens that call. The third step is not run by a scenario. A tenant key of the `aws-kms` provider is rotated at the key service, which the data keys' cache follows within `dek_cache.ttl`.
+The first two steps are run by a scenario with calls open throughout (`a_master_key_is_rotated_by_two_rolling_restarts_with_calls_open_throughout`): after the second restart of one node, a call it accepts is sealed under a data key wrapped by the new key and the old key wraps nothing new, and a node still on the first document opens that call. The third step is not run by a scenario. A tenant key of the `aws-kms` provider is rotated at the key service, which the data keys' cache follows within `crypto.payload_encryption.dek_cache.ttl`.
 
 ## What a release contains
 
