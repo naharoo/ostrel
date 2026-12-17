@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{BranchResult, Progress};
 
+use crate::backend_read::read_once_more;
 use crate::sealed_result::{Opening, ResultHome, open_branch};
 
 use super::{Attachment, Attachments, CallRefused, Waiting, lookup};
@@ -64,9 +65,8 @@ impl Attachments<'_> {
                 progress,
             });
         }
-        let ended = self
-            .backend
-            .branch_results(&attachment.call_id(), given)
+        let call_id = attachment.call_id();
+        let ended = read_once_more(|| self.backend.branch_results(&call_id, given))
             .await
             .map_err(CallRefused::Backend)?;
         let (waiting, progress, home) = self.poll_homed(attachment).await?;
@@ -115,9 +115,7 @@ impl Attachments<'_> {
             return Ok(known);
         }
         let call_id = attachment.call_id();
-        let record = self
-            .backend
-            .call(&call_id)
+        let record = read_once_more(|| self.backend.call(&call_id))
             .await
             .map_err(CallRefused::Backend)?
             .ok_or(CallRefused::NotFound { call_id })?;

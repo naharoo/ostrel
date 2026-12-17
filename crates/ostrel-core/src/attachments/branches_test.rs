@@ -794,10 +794,13 @@ async fn a_joined_caller_whose_first_read_fails_twice_is_refused_with_the_failur
     );
     assert_eq!(
         the_calls(&fleet),
-        vec![FakeCall::Call {
-            call_id: fleet.call_id
-        }],
-        "a branch is read only once the call is known to be a Broadcast"
+        vec![
+            FakeCall::Call {
+                call_id: fleet.call_id
+            };
+            2
+        ],
+        "the call was read twice and no branch is read until the call is known to be a Broadcast"
     );
 }
 

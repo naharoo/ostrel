@@ -14,7 +14,10 @@ pub(crate) async fn read_once_more<T, Reading>(
 where
     Reading: Future<Output = Result<T, BackendError>>,
 {
-    read().await
+    match read().await {
+        Ok(answer) => Ok(answer),
+        Err(_first) => read().await,
+    }
 }
 
 #[cfg(test)]

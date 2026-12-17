@@ -34,6 +34,7 @@ use self::lookup::{Found, Reads};
 pub use self::progress_feed::{Offer, PROGRESS_WINDOW, ProgressFeed};
 use self::waiting::{Step, step};
 use crate::admission::caller::Caller;
+use crate::backend_read::read_once_more;
 use crate::call_authz::{CallAuthz, NotAuthorized, log_refusal};
 use crate::call_deadline::{DeadlineReached, reach_deadline};
 use crate::call_log::LogTrace;
@@ -249,9 +250,7 @@ impl<'a> Attachments<'a> {
         call_id: CallId,
         listener: &ListenerConfig,
     ) -> Result<CallRecord, CallRefused> {
-        let record = self
-            .backend
-            .call(&call_id)
+        let record = read_once_more(|| self.backend.call(&call_id))
             .await
             .map_err(CallRefused::Backend)?
             .ok_or(CallRefused::NotFound { call_id })?;
@@ -293,9 +292,7 @@ impl<'a> Attachments<'a> {
         home: &ResultHome,
         completed: &Outcome,
     ) -> Result<Finished, CallRefused> {
-        let result = self
-            .backend
-            .result(&call_id)
+        let result = read_once_more(|| self.backend.result(&call_id))
             .await
             .map_err(CallRefused::Backend)?;
         let stored = Finished::of_stored(call_id, completed, result)?;
@@ -402,9 +399,7 @@ impl<'a> Attachments<'a> {
     /// that the rules let this party wait on the call, so a read does not apply them again.
     async fn read(&self, attachment: &Attachment) -> Result<Read, CallRefused> {
         let call_id = attachment.call_id();
-        let record = self
-            .backend
-            .call(&call_id)
+        let record = read_once_more(|| self.backend.call(&call_id))
             .await
             .map_err(CallRefused::Backend)?
             .ok_or(CallRefused::NotFound { call_id })?;
