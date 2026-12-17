@@ -236,6 +236,8 @@ listeners:
     bind: 127.0.0.1:17001
 control:
   bind: 127.0.0.1:17002
+  ui:
+    enabled: false
 ops:
   bind: 127.0.0.1:17003
 responders:
