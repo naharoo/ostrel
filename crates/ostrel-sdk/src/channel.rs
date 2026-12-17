@@ -3,7 +3,8 @@
 use std::error::Error;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use hyper::client::conn::http2::{self, SendRequest};
@@ -132,6 +133,8 @@ struct Target {
     host: String,
     port: u16,
     name: ServerName<'static>,
+    scheme: http::uri::Scheme,
+    authority: http::uri::Authority,
 }
 
 /// Makes connections to one node address.
@@ -164,8 +167,18 @@ impl Dialer {
             .port_u16()
             .unwrap_or(if endpoint.is_tls() { 443 } else { 80 });
         let name = ServerName::try_from(host.clone()).map_err(|_no_name| EndpointUnusable)?;
+        let (scheme, authority) = (
+            uri.scheme().cloned().ok_or(EndpointUnusable)?,
+            uri.authority().cloned().ok_or(EndpointUnusable)?,
+        );
         Ok(Self {
-            target: Target { host, port, name },
+            target: Target {
+                host,
+                port,
+                name,
+                scheme,
+                authority,
+            },
             tls: tls.map(TlsConnector::from),
             connect,
             runner,
@@ -179,6 +192,20 @@ impl Dialer {
             tls: Some(TlsConnector::from(tls)),
             ..self.clone()
         }
+    }
+
+    /// `request` addressed to the node as HTTP/2 needs it: the generated client names a path alone.
+    fn addressed(
+        &self,
+        request: http::Request<tonic::body::Body>,
+    ) -> Result<http::Request<tonic::body::Body>, Unwritten> {
+        let (mut head, body) = request.into_parts();
+        let mut uri = std::mem::take(&mut head.uri).into_parts();
+        uri.scheme = Some(self.target.scheme.clone());
+        uri.authority = Some(self.target.authority.clone());
+        head.uri = http::Uri::from_parts(uri)
+            .map_err(|error| Unwritten::of("the request names no path", error))?;
+        Ok(http::Request::from_parts(head, body))
     }
 
     #[cfg(test)]
@@ -242,12 +269,59 @@ pub(crate) struct OwnedChannel {
 
 struct Pool {
     dialer: Dialer,
+    held: Mutex<Held>,
+    /// Held while a connection is made, so that requests that start together wait for one dial.
+    dialing: tokio::sync::Mutex<()>,
+}
+
+struct Held {
+    sender: Option<Sender>,
+    /// Counts the times the connection was given up, so that one made while it was is not kept.
+    generation: u64,
+}
+
+impl Pool {
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn live(&self) -> Option<Sender> {
+        self.held()
+            .sender
+            .as_ref()
+            .filter(|sender| !sender.is_closed())
+            .cloned()
+    }
+
+    async fn sender(&self) -> Result<Sender, Unwritten> {
+        if let Some(sender) = self.live() {
+            return Ok(sender);
+        }
+        let _dialing = self.dialing.lock().await;
+        if let Some(sender) = self.live() {
+            return Ok(sender);
+        }
+        let generation = self.held().generation;
+        let sender = self.dialer.dial().await?;
+        let mut held = self.held();
+        if held.generation == generation {
+            held.sender = Some(sender.clone());
+        }
+        Ok(sender)
+    }
 }
 
 impl OwnedChannel {
     pub(crate) fn new(dialer: Dialer) -> Self {
         Self {
-            pool: Arc::new(Pool { dialer }),
+            pool: Arc::new(Pool {
+                dialer,
+                held: Mutex::new(Held {
+                    sender: None,
+                    generation: 0,
+                }),
+                dialing: tokio::sync::Mutex::new(()),
+            }),
         }
     }
 
@@ -259,12 +333,16 @@ impl OwnedChannel {
 
     /// Gives the connection the requests share up: the requests that start after it make a new one, and those
     /// open on the old one go on over it.
-    pub(crate) fn give_up(&self) {}
+    pub(crate) fn give_up(&self) {
+        let mut held = self.pool.held();
+        held.sender = None;
+        held.generation += 1;
+    }
 
     /// Whether the channel holds a connection that is not known to be closed.
     #[cfg(test)]
     pub(crate) fn is_connected(&self) -> bool {
-        false
+        self.pool.live().is_some()
     }
 }
 
@@ -273,14 +351,27 @@ impl tonic::codegen::Service<http::Request<tonic::body::Body>> for OwnedChannel 
     type Error = Box<dyn Error + Send + Sync>;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
 
-    fn poll_ready(
-        &mut self,
-        _context: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), Self::Error>> {
-        std::task::Poll::Ready(Ok(()))
+    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, _request: http::Request<tonic::body::Body>) -> Self::Future {
-        Box::pin(async { Err(Unwritten::because("requests are not sent yet").into()) })
+    fn call(&mut self, request: http::Request<tonic::body::Body>) -> Self::Future {
+        let pool = Arc::clone(&self.pool);
+        Box::pin(async move {
+            let request = pool.dialer.addressed(request)?;
+            let mut sender = pool.sender().await?;
+            sender.ready().await.map_err(|error| {
+                Unwritten::of("the connection closed before the request was sent", error)
+            })?;
+            match sender.try_send_request(request).await {
+                Ok(response) => Ok(response),
+                Err(failed) if failed.message().is_some() => Err(Unwritten::of(
+                    "the connection closed before the request reached it",
+                    failed.into_error(),
+                )
+                .into()),
+                Err(failed) => Err(failed.into_error().into()),
+            }
+        })
     }
 }
