@@ -11,7 +11,8 @@ use clap::Parser as _;
 use ostrel::cli::Cli;
 use ostrel::node::{DecorateBackend, StartupAbort, serve, serve_decorated};
 use ostrel_backend::Backend as _;
-use ostrel_backend::conformance::{FaultyBackend, Hold};
+use ostrel_backend::conformance::{FaultyBackend, Hold, PassOf};
+use ostrel_backend::types::SweepKind;
 use ostrel_backend_memory::MemoryBackend;
 use ostrel_config::SecretSource;
 
@@ -537,6 +538,46 @@ async fn a_node_whose_decorator_returns_a_backend_that_cannot_answer_aborts_its_
     assert!(
         matches!(served, Err(StartupAbort::BackendUnreadable(_))),
         "{served:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_that_gave_a_housekeeping_kind_up_drains_and_exits_with_the_abort_that_names_it() -> Ok {
+    let yaml = format!("{}housekeeping:\n  sweep_interval: 100ms\n", config());
+    let path = config_file("serving-given-up-kind", &yaml)?;
+    let cli = cli(&path)?;
+    let secrets = secrets();
+    let logs = Captured::default();
+
+    let serving = serve_decorated(
+        &cli,
+        &secrets,
+        Box::new(|opened| {
+            let faulty = FaultyBackend::new(opened);
+            faulty
+                .faults()
+                .panic_pass_of(PassOf::Sweeper(SweepKind::Audit), 1_000);
+            Box::new(faulty)
+        }),
+        std::future::pending::<()>(),
+    )
+    .with_subscriber(logger_of(&logs));
+    let served = tokio::time::timeout(FAILURE_BOUND, Box::pin(serving))
+        .await
+        .map_err(|_elapsed| "the node kept serving after it gave a kind up")?;
+
+    let Err(StartupAbort::HousekeepingGivenUp { kind }) = &served else {
+        return Err(format!("expected the abort of a given up kind, got {served:?}").into());
+    };
+    assert_eq!(kind, "sweeper:audit");
+    assert_eq!(
+        served.unwrap_err().to_string(),
+        "the node drained and ends: its housekeeping loop sweeper:audit was given up, and nothing else repairs it"
+    );
+    assert!(
+        logs.lines().iter().any(|line| says(line, "this node drained")),
+        "the node ended without draining"
     );
     Ok(())
 }

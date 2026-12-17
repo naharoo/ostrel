@@ -158,6 +158,12 @@ struct KindLabels {
     kind: &'static str,
 }
 
+/// The name of a housekeeping loop of the node, from the fixed set of its reaper and sweeper kinds.
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct HousekeepingKindLabels {
+    kind: String,
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct KmsLabels {
     operation: &'static str,
@@ -333,6 +339,8 @@ pub struct Metrics {
     reaper_claims: Family<KindLabels, Counter>,
     reaper_passes: Family<KindLabels, Counter>,
     sweeper_passes: Family<KindLabels, Counter>,
+    housekeeping_restarts: Family<HousekeepingKindLabels, Counter>,
+    housekeeping_given_up: Family<HousekeepingKindLabels, Counter>,
     kms_requests: Family<KmsLabels, Counter>,
     backend_requests: HistogramFamily<MethodLabels>,
     backend_errors: Family<MethodFailureLabels, Counter>,
@@ -375,6 +383,8 @@ impl Metrics {
         let reaper_claims = Family::default();
         let reaper_passes = Family::default();
         let sweeper_passes = Family::default();
+        let housekeeping_restarts = Family::default();
+        let housekeeping_given_up = Family::default();
         let kms_requests = kms_counter(&mut registry);
         let registry_invalid_ops = registry_gauges(&mut registry, build);
         let (connections, sessions) = open_gauges(&mut registry);
@@ -421,6 +431,16 @@ impl Metrics {
             "Passes of the sweepers of this node that the Backend answered",
             sweeper_passes.clone(),
         );
+        registry.register(
+            "ostrel_housekeeping_restarts",
+            "Times a reaper kind or sweeper family of this node was started again after it panicked",
+            housekeeping_restarts.clone(),
+        );
+        registry.register(
+            "ostrel_housekeeping_given_up",
+            "Reaper kinds and sweeper families this node gave up: they panicked too often or ended while the node served",
+            housekeeping_given_up.clone(),
+        );
         Self {
             registry,
             group_label,
@@ -437,6 +457,8 @@ impl Metrics {
             reaper_claims,
             reaper_passes,
             sweeper_passes,
+            housekeeping_restarts,
+            housekeeping_given_up,
             kms_requests,
             backend_requests,
             backend_errors,
@@ -590,6 +612,25 @@ impl Metrics {
         self.sweeper_passes
             .get_or_create(&KindLabels {
                 kind: sweep_kind_label(kind),
+            })
+            .inc();
+    }
+
+    /// The loop of housekeeping kind `kind` panicked and was started again.
+    pub fn housekeeping_restarted(&self, kind: &str) {
+        self.housekeeping_restarts
+            .get_or_create(&HousekeepingKindLabels {
+                kind: kind.to_owned(),
+            })
+            .inc();
+    }
+
+    /// The loop of housekeeping kind `kind` is not started again: it panicked too often, or it ended while the
+    /// node served.
+    pub fn housekeeping_given_up(&self, kind: &str) {
+        self.housekeeping_given_up
+            .get_or_create(&HousekeepingKindLabels {
+                kind: kind.to_owned(),
             })
             .inc();
     }

@@ -3,10 +3,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostrel_backend::Clock;
+use ostrel_core::metrics::Metrics;
+use tokio::sync::Notify;
 use tokio::task::{Id, JoinSet};
 
 use super::drain::Stopper;
@@ -19,6 +21,63 @@ pub(super) const RESTARTS_WITHIN_WINDOW: usize = 5;
 
 /// How long a restart counts against its kind.
 pub(super) const RESTART_WINDOW: Duration = Duration::from_mins(1);
+
+/// What the kinds report of themselves: the node's metrics, and which kind was given up first, so the node can
+/// end itself over it.
+pub(super) struct KindsReport {
+    metrics: Arc<Metrics>,
+    first_given_up: Mutex<Option<String>>,
+    given_up: Notify,
+}
+
+impl KindsReport {
+    pub(super) fn new(metrics: Arc<Metrics>) -> Self {
+        Self {
+            metrics,
+            first_given_up: Mutex::default(),
+            given_up: Notify::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
+
+    fn restarted(&self, kind: &str) {
+        self.metrics.housekeeping_restarted(kind);
+    }
+
+    fn gave_up(&self, kind: &str) {
+        self.metrics.housekeeping_given_up(kind);
+        let mut first = self
+            .first_given_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if first.is_none() {
+            *first = Some(kind.to_owned());
+        }
+        drop(first);
+        self.given_up.notify_one();
+    }
+
+    /// Waits until a kind was given up, and names the first that was.
+    pub(super) async fn first_given_up(&self) -> String {
+        loop {
+            let mut notified = std::pin::pin!(self.given_up.notified());
+            notified.as_mut().enable();
+            if let Some(kind) = self
+                .first_given_up
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+            {
+                return kind;
+            }
+            notified.await;
+        }
+    }
+}
 
 type Started = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -53,6 +112,7 @@ pub(super) async fn run_kinds(
     stop: Stopper,
     readiness: Arc<Readiness>,
     clock: &dyn Clock,
+    report: &KindsReport,
 ) {
     let mut tasks = JoinSet::new();
     let mut running: HashMap<Id, usize> = HashMap::new();
@@ -92,6 +152,7 @@ pub(super) async fn run_kinds(
                     kind = kind.name,
                     "a loop of this node ended while the node serves"
                 );
+                report.gave_up(&kind.name);
                 readiness.withdraw(ReadinessCheck::TasksRunning);
             }
             Err(error) if error.is_cancelled() => {}
@@ -109,12 +170,14 @@ pub(super) async fn run_kinds(
                         kind = kind.name,
                         "a loop of this node panicked; it is started again"
                     );
+                    report.restarted(&kind.name);
                     let _ = running.insert(tasks.spawn((kind.start)()).id(), index);
                 } else {
                     tracing::error!(
                         kind = kind.name,
                         "a loop of this node panicked too often; it is not started again"
                     );
+                    report.gave_up(&kind.name);
                     readiness.withdraw(ReadinessCheck::TasksRunning);
                 }
             }
