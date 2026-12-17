@@ -555,6 +555,8 @@ struct Programmed {
     grants_after: VecDeque<ChannelGrants>,
     /// What the next reads of a channel find, in order; a read past them finds nothing.
     reads: VecDeque<Result<Batch, ReadFailed>>,
+    /// How many of the next requests to interrupt a stream the node fails.
+    interrupts_to_fail: usize,
     /// What the next reads of a grant find, in order; a read past them finds nothing to tell.
     tells: VecDeque<Result<Forward, ReadFailed>>,
     heartbeat_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -1127,6 +1129,12 @@ impl FakeNode {
     /// The next read of a channel finds `batch`, after the reads programmed before it.
     pub(crate) fn will_read(&self, batch: Batch) -> &Self {
         self.programmed().reads.push_back(Ok(batch));
+        self
+    }
+
+    /// The next `count` requests to interrupt a stream fail.
+    pub(crate) fn will_fail_interrupts(&self, count: usize) -> &Self {
+        self.programmed().interrupts_to_fail = count;
         self
     }
 
@@ -1989,6 +1997,13 @@ impl FakeNode {
                 node.asked().interrupted.push(call_id);
                 node.asked().interrupt_details.push(detail_code);
                 node.asked_something.notify_waiters();
+                let failing = std::mem::take(&mut node.programmed().interrupts_to_fail);
+                if failing > 0 {
+                    node.programmed().interrupts_to_fail = failing - 1;
+                    return Err(BackendError::Invalid {
+                        detail: "the test's interruption failed".to_owned(),
+                    });
+                }
                 Ok(())
             })
         })

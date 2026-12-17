@@ -5006,6 +5006,49 @@ async fn a_channel_found_with_a_gap_ends_the_call_interrupted_with_seq_gap_after
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_interruption_for_a_gap_the_node_failed_to_take_is_asked_again_at_the_next_claim_tick_until_it_is_taken()
+ {
+    let mut call = forwarding(ExchangePattern::Channel, None).await;
+    call.node.until_reads(1).await;
+    call.node.will_fail_interrupts(2);
+    call.node.will_read(Batch {
+        entries: vec![entry(1, "a")],
+        more: false,
+        gap: true,
+    });
+
+    call.changes.stream_active(call.call_id);
+
+    assert_eq!(
+        call.session.next_frame().await.frame,
+        Some(call.item_frame(1, "a"))
+    );
+    call.node.until_interrupts(1).await;
+    for asked in 2..=3 {
+        tokio::time::advance(
+            ostrel_config::HousekeepingConfig::default()
+                .poll_interval
+                .as_duration(),
+        )
+        .await;
+        call.node.until_interrupts(asked).await;
+    }
+    tokio::time::advance(
+        ostrel_config::HousekeepingConfig::default()
+            .poll_interval
+            .as_duration()
+            * 3,
+    )
+    .await;
+    tokio::task::yield_now().await;
+    assert_eq!(
+        call.node.asked().interrupt_details,
+        vec![Some("SEQ_GAP"); 3],
+        "the interruption is asked again while the node fails it, with its detail code, and no more once it took it"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_item_the_caller_wrote_is_sent_to_the_responder_when_the_poll_comes_due() {
     let mut call = forwarding(ExchangePattern::Channel, None).await;
     call.node.until_reads(1).await;
