@@ -535,6 +535,8 @@ struct Programmed {
     /// What the node makes of the claimed invocation of a call; a call it was told nothing of is opened as it
     /// was claimed.
     openings: BTreeMap<CallId, Result<Invocation, NotDelivered>>,
+    /// The calls whose opening waits, once asked, for a permit of its gate: a key the node waits for.
+    opening_gates: BTreeMap<CallId, Arc<tokio::sync::Semaphore>>,
     stops: VecDeque<Result<Option<(AttemptRef, AttemptState)>, BackendError>>,
     watches: VecDeque<CallWatch>,
     watch_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -1321,6 +1323,16 @@ impl FakeNode {
         self
     }
 
+    /// The opening of the claimed invocation of the call `call_id` waits, once asked, until the returned gate lets
+    /// it through: the node waits for a key its provider cannot give yet.
+    pub(crate) fn will_hold_the_opening_of(&self, call_id: CallId) -> OpeningGate {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        self.programmed()
+            .opening_gates
+            .insert(call_id, Arc::clone(&gate));
+        OpeningGate(gate)
+    }
+
     /// The node cannot read the streams of the call `call_id`.
     pub(crate) fn will_not_read_the_streams_of(&self, call_id: CallId) -> &Self {
         self.programmed()
@@ -1837,6 +1849,11 @@ impl FakeNode {
             Box::pin(async move {
                 let call_id = claimed.attempt_ref.call_id;
                 node.asked().opened.push(call_id);
+                node.asked_something.notify_waiters();
+                let gate = node.programmed().opening_gates.get(&call_id).cloned();
+                if let Some(gate) = gate {
+                    gate.acquire().await.expect("the gate stays open").forget();
+                }
                 node.programmed()
                     .openings
                     .get(&call_id)
@@ -2593,6 +2610,15 @@ pub(crate) struct WatchGate(Arc<tokio::sync::Semaphore>);
 
 impl WatchGate {
     pub(crate) fn open_one(&self) {
+        self.0.add_permits(1);
+    }
+}
+
+/// Lets the opening a test held, once.
+pub(crate) struct OpeningGate(Arc<tokio::sync::Semaphore>);
+
+impl OpeningGate {
+    pub(crate) fn open(&self) {
         self.0.add_permits(1);
     }
 }

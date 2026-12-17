@@ -4127,6 +4127,79 @@ async fn an_invocation_the_node_cannot_open_is_not_sent_and_the_next_invocation_
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn delivery_continues_while_another_invocations_opening_waits_for_a_key() {
+    let node = FakeNode::new();
+    let waiting = CallId::generate();
+    let ready = CallId::generate();
+    node.will_claim(Ok(vec![
+        claimed(attempt_of(waiting)),
+        claimed(attempt_of(ready)),
+    ]));
+    let key = node.will_hold_the_opening_of(waiting);
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(2)).await;
+
+    let delivered = next_invocation(&mut session).await;
+    assert_eq!(
+        delivered.r#ref,
+        Some(wire_attempt(&attempt_of(ready))),
+        "the invocation behind the one whose key is awaited is delivered"
+    );
+    assert_eq!(
+        node.asked().opened,
+        vec![waiting, ready],
+        "the opening that waits was asked first and has not ended"
+    );
+    session
+        .send(session_frame(Client::Heartbeat(Heartbeat {
+            in_flight: Vec::new(),
+        })))
+        .await;
+    assert!(
+        matches!(
+            session.next_frame().await.frame,
+            Some(Server::HeartbeatAck(_))
+        ),
+        "the Session reads frames and heartbeats while the opening waits"
+    );
+
+    key.open();
+
+    let late = next_invocation(&mut session).await;
+    assert_eq!(
+        late.r#ref,
+        Some(wire_attempt(&attempt_of(waiting))),
+        "the invocation whose key came is delivered once it did"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_claims_and_delivers_again_while_an_opening_waits_for_a_key() {
+    let node = FakeNode::new();
+    let waiting = CallId::generate();
+    let later = CallId::generate();
+    node.will_claim(Ok(vec![claimed(attempt_of(waiting))]))
+        .will_claim(Ok(vec![claimed(attempt_of(later))]));
+    let key = node.will_hold_the_opening_of(waiting);
+    let mut session = session_listing(&node, &["resume"]).await;
+
+    session.send(grant(1)).await;
+    node.until_claims(1).await;
+    session.send(grant(1)).await;
+
+    let delivered = next_invocation(&mut session).await;
+    assert_eq!(
+        delivered.r#ref,
+        Some(wire_attempt(&attempt_of(later))),
+        "a claim made while an opening waits is delivered"
+    );
+    assert_eq!(node.asked().claimed.len(), 2);
+    key.open();
+    next_invocation(&mut session).await;
+}
+
 /// A Session that holds one registration with room for eight invocations and was sent one invocation for each
 /// of the calls, streaming as the pattern says.
 async fn streaming_session(
