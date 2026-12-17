@@ -4177,6 +4177,68 @@ async fn delivery_continues_while_another_invocations_opening_waits_for_a_key() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_registration_is_given_up_only_after_the_invocation_whose_opening_waits_is_written() {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let attempt = attempt_of(call_id);
+    node.will_claim(Ok(vec![claimed(attempt.clone())]));
+    let key = node.will_hold_the_opening_of(call_id);
+    let mut session = session_listing(&node, &["resume"]).await;
+    session.send(grant(1)).await;
+    node.until_openings(1).await;
+
+    session
+        .send(session_frame(Client::Deregister(Deregister {
+            reg_id: reg_id().to_string(),
+        })))
+        .await;
+    until_the_session_waits().await;
+
+    assert_eq!(
+        node.asked().deregistered,
+        Vec::<RegId>::new(),
+        "the registration is not given up while an invocation it took waits to be written"
+    );
+    key.open();
+    let delivered = next_invocation(&mut session).await;
+    assert_eq!(delivered.r#ref, Some(wire_attempt(&attempt)));
+    session.hang_up();
+    assert!(session.ended().await);
+    assert_eq!(
+        node.asked().deregistered,
+        vec![reg_id()],
+        "and it is given up once the invocation is written"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_streaming_invocation_opened_while_the_node_drains_is_given_the_drain_grace_and_not_interrupted()
+ {
+    let node = FakeNode::new();
+    let call_id = CallId::generate();
+    let attempt = attempt_of(call_id);
+    node.will_declare_stream(call_id, read_stream(None));
+    node.will_claim(Ok(vec![streaming_claim(call_id, ExchangePattern::Channel)]));
+    let key = node.will_hold_the_opening_of(call_id);
+    let mut session = session_listing(&node, &["streams", "resume"]).await;
+    session.send(grant(1)).await;
+    node.until_openings(1).await;
+
+    node.drain();
+    until_the_session_waits().await;
+    key.open();
+
+    let delivered = next_invocation(&mut session).await;
+    assert_eq!(delivered.r#ref, Some(wire_attempt(&attempt)));
+    until_the_session_waits().await;
+    assert_eq!(
+        node.asked().interrupted,
+        Vec::<CallId>::new(),
+        "the stream the Session was opening when the node began to drain is given the drain grace, not ended"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_session_claims_and_delivers_again_while_an_opening_waits_for_a_key() {
     let node = FakeNode::new();
     let waiting = CallId::generate();
