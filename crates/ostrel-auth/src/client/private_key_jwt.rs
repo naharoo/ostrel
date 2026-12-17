@@ -13,6 +13,10 @@ use crate::jwt::{
     ClaimError, ClaimRules, DEFAULT_ACCEPTED_ALGORITHMS, JwsError, KeySet, UnverifiedJws,
 };
 
+/// How far ahead of the node's clock an assertion's `iat` may be: a third-party signer's clock is never exactly
+/// the node's, and the assertion is not otherwise trusted for it (`exp` and `nbf` have no leeway).
+const ISSUED_AT_LEEWAY: Duration = Duration::from_secs(10);
+
 /// The furthest ahead an assertion's `exp` may be.
 const MAX_ASSERTION_LIFETIME: Duration = Duration::from_mins(5);
 
@@ -204,8 +208,8 @@ impl PrivateKeyJwt {
         Ok(verified.client)
     }
 
-    /// `iss`, `aud` (the token endpoint or the issuer), `exp`, `nbf` and `iat`, with no clock skew: an assertion
-    /// is signed by the Client for this request, so there is no issuer clock to forgive.
+    /// `iss`, `aud` (the token endpoint or the issuer), `exp`, `nbf` and `iat`, with no clock skew but a leeway of
+    /// `iat` alone: an assertion is signed by the Client for this request, so no expiry is stretched.
     fn check_claims(
         &self,
         client_id: &str,
@@ -216,6 +220,7 @@ impl PrivateKeyJwt {
             issuer: client_id,
             audience,
             clock_skew: Duration::ZERO,
+            issued_at_leeway: ISSUED_AT_LEEWAY,
         };
         match rules(&self.token_endpoint).check(claims, now) {
             Err(ClaimError::AudienceMismatch) => rules(&self.issuer).check(claims, now),

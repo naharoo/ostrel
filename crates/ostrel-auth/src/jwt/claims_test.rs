@@ -12,6 +12,7 @@ fn rules() -> ClaimRules<'static> {
         issuer: "https://issuer.example",
         audience: "ostrel",
         clock_skew: Duration::from_secs(30),
+        issued_at_leeway: Duration::ZERO,
     }
 }
 
@@ -192,6 +193,7 @@ fn check_rejects_iat_beyond_the_clock_skew() {
 fn check_with_zero_skew_expires_exactly_at_exp() {
     let strict = ClaimRules {
         clock_skew: Duration::ZERO,
+        issued_at_leeway: Duration::ZERO,
         ..rules()
     };
     assert_eq!(
@@ -210,5 +212,50 @@ fn check_treats_a_clock_before_the_epoch_as_the_epoch() {
     assert_eq!(
         rules().check(&object(with("exp", json!(1))), before_epoch),
         Ok(at(1))
+    );
+}
+
+fn with_leeway_only() -> ClaimRules<'static> {
+    ClaimRules {
+        clock_skew: Duration::ZERO,
+        issued_at_leeway: Duration::from_secs(10),
+        ..rules()
+    }
+}
+
+#[test]
+fn the_issue_time_leeway_stretches_the_issue_time_and_nothing_else() {
+    let rules = with_leeway_only();
+    assert_eq!(
+        rules.check(&object(with("iat", json!(NOW + 10))), at(NOW)),
+        Ok(at(NOW + 600))
+    );
+    assert_eq!(
+        rules.check(&object(with("iat", json!(NOW + 11))), at(NOW)),
+        Err(ClaimError::IssuedInFuture)
+    );
+    assert_eq!(
+        rules.check(&object(with("nbf", json!(NOW + 1))), at(NOW)),
+        Err(ClaimError::NotYetValid)
+    );
+    assert_eq!(
+        rules.check(&object(with("exp", json!(NOW))), at(NOW)),
+        Err(ClaimError::Expired)
+    );
+}
+
+#[test]
+fn a_clock_skew_larger_than_the_issue_time_leeway_still_applies_to_the_issue_time() {
+    let rules = ClaimRules {
+        issued_at_leeway: Duration::from_secs(10),
+        ..rules()
+    };
+    assert_eq!(
+        rules.check(&object(with("iat", json!(NOW + 30))), at(NOW)),
+        Ok(at(NOW + 600))
+    );
+    assert_eq!(
+        rules.check(&object(with("iat", json!(NOW + 31))), at(NOW)),
+        Err(ClaimError::IssuedInFuture)
     );
 }

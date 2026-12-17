@@ -249,6 +249,7 @@ impl TrustedTokenIssuer {
                 issuer: &self.issuer,
                 audience,
                 clock_skew: self.clock_skew,
+                issued_at_leeway: Duration::ZERO,
             }
             .check(&verified.claims, now)
             .map(|_expires_at| ());

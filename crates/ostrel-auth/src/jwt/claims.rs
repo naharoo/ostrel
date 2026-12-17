@@ -12,6 +12,8 @@ pub struct ClaimRules<'a> {
     /// `aud`, a string or an array of strings, must contain it.
     pub audience: &'a str,
     pub clock_skew: Duration,
+    /// How far ahead of the clock an `iat` may be beyond `clock_skew`; `exp` and `nbf` get none of it.
+    pub issued_at_leeway: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -34,7 +36,7 @@ pub enum ClaimError {
 
 impl ClaimRules<'_> {
     /// Checks `iss`, `aud`, `exp` (required), `nbf` and `iat` (when present) at `now`, tolerating `clock_skew` either
-    /// way; returns the expiry.
+    /// way (and an `iat` ahead by `issued_at_leeway`); returns the expiry.
     pub fn check(
         &self,
         claims: &Map<String, Value>,
@@ -56,7 +58,8 @@ impl ClaimRules<'_> {
         if not_before.is_some_and(|not_before| not_before > latest_acceptable) {
             return Err(ClaimError::NotYetValid);
         }
-        if issued_at.is_some_and(|issued_at| issued_at > latest_acceptable) {
+        let latest_issue = now + self.clock_skew.max(self.issued_at_leeway);
+        if issued_at.is_some_and(|issued_at| issued_at > latest_issue) {
             return Err(ClaimError::IssuedInFuture);
         }
         Ok(expires_at)

@@ -178,6 +178,7 @@ impl Federation {
             issuer: &entry.issuer,
             audience: &entry.audience,
             clock_skew: entry.clock_skew,
+            issued_at_leeway: Duration::ZERO,
         }
         .check(&verified.claims, now)
         .map_err(FederationError::Claims)?;
