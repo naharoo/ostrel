@@ -83,7 +83,7 @@ pub trait Backend: Send + Sync + 'static {
     async fn dispatch(&self, call: &CallId, d: DispatchSpec) -> Result<Transition>;
         // per-branch precondition: call not terminal/cancelled and target branch(es) ∈ {ADMITTED, WAITING, BACKOFF}
         // (the call itself may be RUNNING when retrying one broadcast branch). → QUEUED.
-        // DispatchSpec{target, attempt, queue_expires_at, avoid_session, collect: Option<CollectRule>}
+        // DispatchSpec{target, attempt, queue_expires_at, avoid_session, collect: Option<CollectRule>, prefer: Option<InstancePreference{labels, wait}>}
         // Invalid (nothing written): a Broadcast with no group, a group named twice, no `collect`, a quorum above
         // the number of groups, `collect` with any other target, a branch retried in another group, a branch
         // the call does not have, a unicast or unassigned target for a Broadcast call, a Broadcast or branch
@@ -96,6 +96,10 @@ pub trait Backend: Send + Sync + 'static {
         // RetryAt/StopAndRetryAt), else the dispatch is Stale; otherwise sets current_attempt = attempt.
         // A dispatch is also Stale at or after the call's deadline by Backend time, which only the deadline handling
         // decides, and from BACKOFF before the time the retry was scheduled for (ADR 0116) [SD].
+        // `prefer`: a claim by a registration whose labels lack any of `prefer.labels` (a label it lacks, or has with another value)
+        // skips the invocation while it is younger than `prefer.wait` of Backend time, from its enqueue, and takes it after that like
+        // any claim; a registration carrying every label claims it at once, and a claim that skips it says `passed_over`. A dispatch
+        // of a Broadcast, or of a branch of one, with a `prefer` is Invalid and writes nothing; no labels is no preference [SD] (F417 to F420)
         // `avoid_session`: a claim by that Session skips the invocation while it is younger than 1 s of Backend time
         // enqueues invocation(s), Queue expiry entries; removes Dispatch/Wait/RetryDue
         // entries; notifies queue channels

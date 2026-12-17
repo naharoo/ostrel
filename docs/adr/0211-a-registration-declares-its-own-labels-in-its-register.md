@@ -1,6 +1,6 @@
 # 0211. A registration declares its own labels in its `Register`
 
-- Status: Accepted. Amends [0087](0087-one-session-for-every-contract-a-responder-serves.md)
+- Status: Accepted. Amends [0087](0087-one-session-for-every-contract-a-responder-serves.md). Amended by [0676](0676-an-invocation-that-prefers-instance-labels-is-kept-from-the-registrations-without-them-for-a-wait-and-then-taken-by-any.md)
 - Date: 2026-12-09
 
 ## Context

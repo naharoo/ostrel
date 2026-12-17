@@ -27,7 +27,7 @@ built-in defaults
 Merge rules (`⊕`):
 - Scalar fields: the higher layer wins if the field is **present** (proto3 `optional` presence or non-`UNSPECIFIED` enum).
 - Message fields: merged field-by-field recursively.
-- Repeated fields (e.g. `retry.retry_on`, `expose`, `errors`, `group_selection.preferred`): the higher layer **replaces** the whole list if non-empty.
+- Repeated fields (e.g. `retry.retry_on`, `expose`, `errors`, `group_selection.preferred`): the higher layer **replaces** the whole list if non-empty; the same holds for the map `group_selection.prefer_instance_labels`, whose wait `prefer_instance_wait` is a field of its own.
 - Every resolved field records its **source layer** (`builtin`, `cluster`, `service`, `op`, `group_override`, `caller`) for display in the UI and Admin API ([§29](29-control-plane.md)).
 
 ## 7.3 Caps

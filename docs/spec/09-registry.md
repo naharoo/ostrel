@@ -62,6 +62,8 @@ Each rule has a stable code (used in error responses). Rule codes in this sectio
 | `GROUP_SELECTION_UNICAST_ONLY` | `group_selection` set (non-default) ⇒ `UNICAST`. |
 | `PREFERRED_NEEDS_GROUPS` | `PREFERRED` ⇒ `preferred` non-empty. |
 | `TARGET_ONLY_TARGETED` | `group_selection.target` ⇒ `mode: TARGETED`. |
+| `INSTANCE_PREFERENCE_UNICAST_ONLY` | an op that sets `group_selection.prefer_instance_labels` itself is `UNICAST`; a Broadcast op that inherits them ignores them [SD] ([ADR 0677](../adr/0677-the-instance-preference-is-a-field-of-the-group-selection-with-a-wait-of-two-seconds-and-two-rules.md)). |
+| `INSTANCE_PREFERENCE_WAIT` | an op with a unicast preference has `prefer_instance_wait` above zero and at most 1 m [SD] ([ADR 0677](../adr/0677-the-instance-preference-is-a-field-of-the-group-selection-with-a-wait-of-two-seconds-and-two-rules.md)). |
 | `COLLECT_BROADCAST_ONLY` | non-`ALL` collect policy ⇒ `BROADCAST`. |
 | `QUORUM_VALUE` | `QUORUM` ⇒ `quorum ≥ 1`. (At runtime, quorum > snapshot size ⇒ `INCOMPLETE` once all branches finish.) |
 | `RETRY_SAFETY` | `AT_MOST_ONCE` ⇒ `retry_on ⊆ {NO_RESPONDERS, THROTTLED, OVERLOADED, APP_ERROR_RETRYABLE, UNAVAILABLE}`. |

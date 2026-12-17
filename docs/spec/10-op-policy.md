@@ -24,6 +24,7 @@
 | `authz.call` / `serve` / `cancel` | `auth.authz.default_*` | via `auth.authz` | yes | no | — |
 | `expose` | `["internal"]` | yes | yes | no | servability |
 | `group_selection` | `ANY` | yes | yes | target group (TARGETED) | — |
+| `group_selection.prefer_instance_labels`, `.prefer_instance_wait` | none, 2 s | yes | yes | no | — ([§11.4](11-call-lifecycle.md)) |
 | `collect` | `ALL` | yes | yes | no | — |
 | `stream.window_items` | 64 | yes | yes | no | `max_stream_window_items` |
 | `stream.window_bytes` | 1MiB [SD] | yes | yes | no | `max_stream_window_bytes` |
