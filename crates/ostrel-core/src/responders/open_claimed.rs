@@ -1,17 +1,13 @@
 //! The invocation a node claimed, opened for the responder it is delivered to.
 
-use std::time::Duration;
-
 use bytes::Bytes;
 use ostrel_backend::types::{ForwardedToken, Next, Resolve, ResolveReason, ResolveTarget};
 use ostrel_crypto::Purpose;
-use ostrel_proto::identifiers::Ts;
 use ostrel_proto::ostrel::gateway::v1::{Outcome, OutcomeCode};
 
 use super::attempt_live::attempt_is_live;
 use super::{Invocation, ResponderSessions};
-use crate::admission::admit_retry::{ADMIT_TRY_FLOOR, BACKOFF_FLOOR};
-use crate::node_clock::instant_after;
+use crate::key_retry::retried_for_a_key;
 use crate::payload_seal::{Place, SealFailure, carries_request};
 
 const KEY_UNAVAILABLE: &str = "KEY_UNAVAILABLE";
@@ -78,37 +74,17 @@ impl ResponderSessions<'_> {
         }
     }
 
-    /// [`Self::opened`], asking again after the backoff floor for a key the provider could not give, as against
-    /// refused to give, while the wait leaves the admission try floor of the call's time. Whether it waited is
-    /// told with the opened invocation: the attempt may have been given up in the meantime.
+    /// [`Self::opened`], asking again for a key the provider could not give while the call's time allows it.
+    /// Whether it waited is told with the opened invocation: the attempt may have been given up in the meantime.
     async fn opened_within_deadline(
         &self,
         claimed: &Invocation,
     ) -> Result<(Invocation, bool), SealFailure> {
-        let mut waited = false;
-        loop {
-            let failure = match self.opened(claimed.clone()).await {
-                Ok(opened) => return Ok((opened, waited)),
-                Err(failure) => failure,
-            };
-            let left = self.time_left_until(claimed.deadline);
-            if !failure.is_transient() || left.saturating_sub(BACKOFF_FLOOR) < ADMIT_TRY_FLOOR {
-                return Err(failure);
-            }
-            waited = true;
-            let local = self.clock.local();
-            if let Some(wake_at) = instant_after(local.now(), BACKOFF_FLOOR) {
-                local.sleep_until(wake_at).await;
-            }
-        }
-    }
-
-    fn time_left_until(&self, deadline: Ts) -> Duration {
-        let Ok(now) = self.clock.backend_now() else {
-            return Duration::ZERO;
-        };
-        let left = deadline.unix_micros().saturating_sub(now.unix_micros());
-        Duration::from_micros(u64::try_from(left).unwrap_or(0))
+        retried_for_a_key(self.clock, claimed.deadline, || {
+            self.opened(claimed.clone())
+        })
+        .await
+        .map(|retried| (retried.value, retried.waited))
     }
 
     async fn opened(&self, mut claimed: Invocation) -> Result<Invocation, SealFailure> {

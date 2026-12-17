@@ -28,6 +28,7 @@ pub mod drain;
 pub mod inspection;
 pub mod jitter;
 pub mod json_transcoding;
+pub(crate) mod key_retry;
 pub mod key_paging;
 pub mod membership_listing;
 pub mod metrics;

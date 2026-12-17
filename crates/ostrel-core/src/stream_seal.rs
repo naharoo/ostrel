@@ -1,14 +1,12 @@
 //! The items of a stream channel, enveloped before the Backend holds them and opened after it hands them back.
 
-use std::time::Duration;
-
 use bytes::Bytes;
 use ostrel_backend::types::StreamDirection;
 use ostrel_crypto::Purpose;
 use ostrel_proto::identifiers::{CallId, OpId, Ts};
 
-use crate::admission::admit_retry::{ADMIT_TRY_FLOOR, BACKOFF_FLOOR};
-use crate::node_clock::{NodeClock, instant_after};
+use crate::key_retry::retried_for_a_key;
+use crate::node_clock::NodeClock;
 use crate::payload_seal::{PayloadSeal, Place, SealFailure};
 
 /// What an item's envelope is bound to besides its direction and seq: the call, op and tenant it belongs to,
@@ -78,35 +76,15 @@ impl<'a> StreamSealer<'a> {
         .await
     }
 
-    /// Runs `step` again after the backoff floor for as long as it fails for a key that may still come and the
-    /// wait leaves the admission try floor of the call's time.
+    /// Runs `step` again for as long as the key may still come and the call's time allows it.
     async fn retried<F, Fut>(&self, deadline: Ts, step: F) -> Result<Bytes, SealFailure>
     where
         F: Fn() -> Fut,
         Fut: Future<Output = Result<Bytes, SealFailure>>,
     {
-        loop {
-            let failure = match step().await {
-                Ok(done) => return Ok(done),
-                Err(failure) => failure,
-            };
-            let left = self.time_left_until(deadline);
-            if !failure.is_transient() || left.saturating_sub(BACKOFF_FLOOR) < ADMIT_TRY_FLOOR {
-                return Err(failure);
-            }
-            let local = self.clock.local();
-            if let Some(wake_at) = instant_after(local.now(), BACKOFF_FLOOR) {
-                local.sleep_until(wake_at).await;
-            }
-        }
-    }
-
-    fn time_left_until(&self, deadline: Ts) -> Duration {
-        let Ok(now) = self.clock.backend_now() else {
-            return Duration::ZERO;
-        };
-        let left = deadline.unix_micros().saturating_sub(now.unix_micros());
-        Duration::from_micros(u64::try_from(left).unwrap_or(0))
+        retried_for_a_key(self.clock, deadline, step)
+            .await
+            .map(|retried| retried.value)
     }
 }
 
