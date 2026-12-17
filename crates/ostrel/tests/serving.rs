@@ -543,25 +543,25 @@ async fn a_node_whose_decorator_returns_a_backend_that_cannot_answer_aborts_its_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_node_that_gave_a_housekeeping_kind_up_drains_and_exits_with_the_abort_that_names_it() -> Ok {
+async fn a_node_that_gave_a_housekeeping_kind_up_drains_and_exits_with_the_abort_that_names_it()
+-> Ok {
     let yaml = format!("{}housekeeping:\n  sweep_interval: 100ms\n", config());
     let path = config_file("serving-given-up-kind", &yaml)?;
     let cli = cli(&path)?;
     let secrets = secrets();
     let logs = Captured::default();
 
+    let memory = MemoryBackend::new(std::sync::Arc::new(ostrel_backend::SystemClock));
+    memory.migrate(ostrel_backend::LAYOUT_VERSION).await?;
+    let faulty = FaultyBackend::new(memory);
+    faulty
+        .faults()
+        .panic_pass_of(PassOf::Sweeper(SweepKind::Audit), 1_000);
+
     let serving = serve_decorated(
         &cli,
         &secrets,
-        Box::new(|_opened| {
-            let faulty = FaultyBackend::new(MemoryBackend::new(std::sync::Arc::new(
-                ostrel_backend::SystemClock,
-            )));
-            faulty
-                .faults()
-                .panic_pass_of(PassOf::Sweeper(SweepKind::Audit), 1_000);
-            Box::new(faulty)
-        }),
+        Box::new(move |_opened| Box::new(faulty)),
         std::future::pending::<()>(),
     )
     .with_subscriber(logger_of(&logs));
@@ -578,7 +578,9 @@ async fn a_node_that_gave_a_housekeeping_kind_up_drains_and_exits_with_the_abort
         "the node drained and ends: its housekeeping loop sweeper:audit was given up, and nothing else repairs it"
     );
     assert!(
-        logs.lines().iter().any(|line| says(line, "this node drained")),
+        logs.lines()
+            .iter()
+            .any(|line| says(line, "this node drained")),
         "the node ended without draining"
     );
     Ok(())

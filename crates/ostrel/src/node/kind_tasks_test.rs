@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ostrel_backend::{Clock, ManualClock};
-use ostrel_proto::identifiers::Ts;
+use ostrel_proto::identifiers::{NodeId, Ts};
 use tokio::sync::Notify;
 
 use ostrel_core::metrics::{BuildInfo, Metrics};
@@ -27,7 +27,7 @@ fn a_ready_node() -> Arc<Readiness> {
 /// What a node reports of its kinds: its metrics and the record of a kind given up.
 fn a_report() -> KindsReport {
     KindsReport::new(Arc::new(Metrics::new(
-        ostrel_proto::identifiers::NodeId::generate(),
+        NodeId::generate(),
         false,
         &BuildInfo {
             version: "test",
