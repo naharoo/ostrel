@@ -20,7 +20,7 @@ use crate::gateway::GatewayService;
 use crate::gateway::frame_stream::{ClientFrames, FrameSink, next_frame};
 use crate::gateway::session::Opened;
 use crate::gateway::session::asked::{Asked, asked_of};
-use crate::gateway::session::flight::{Claims, Done, Ended, Event, Flight, StreamStart};
+use crate::gateway::session::flight::{Claims, Delivery, Done, Ended, Event, Flight, Ready};
 use crate::gateway::session::frames::{
     cancel_invocation, drained, go_away, heartbeat_ack, reauth_ok, register_failed, registered,
     result_ack, stream_credits, stream_end, stream_half_close, stream_item, welcome,
@@ -621,7 +621,17 @@ async fn book_step(
     };
     let claimed_for = match &done {
         Done::Claim(begun, _answered) => Some(begun.reg_id),
-        Done::Report(..)
+        Done::Delivery(..)
+        | Done::Report(..)
+        | Done::Heartbeat(..)
+        | Done::StreamAppend(..)
+        | Done::StreamGrant(..)
+        | Done::StreamPass(..) => None,
+    };
+    let delivered = match &done {
+        Done::Delivery(_reg_id, attempt, _delivery) => Some(attempt.clone()),
+        Done::Claim(..)
+        | Done::Report(..)
         | Done::Heartbeat(..)
         | Done::StreamAppend(..)
         | Done::StreamGrant(..)
@@ -629,6 +639,11 @@ async fn book_step(
     };
     if let Booked::Over = book_done(service, &mut session, flight, done, sink).await {
         return Step::Over;
+    }
+    if let Some(attempt) = delivered
+        && flight.take_stop_after_opening(&attempt)
+    {
+        return stopped(service, session, attempt, flight, false, sink).await;
     }
     match claimed_for {
         Some(reg_id) => replay_stops(service, session, &reg_id, flight, sink).await,
@@ -648,7 +663,10 @@ async fn book_done(
             let reg_id = begun.reg_id;
             match (service.responders.finish_claim)(session, &begun, answered) {
                 Ok(invocations) => {
-                    deliver(service, session, flight, reg_id, &invocations, sink).await
+                    for claimed in invocations {
+                        flight.begin_opening(service, reg_id, claimed);
+                    }
+                    Booked::Go
                 }
                 Err(
                     error @ (RegistrationError::UnknownRegistration(_)
@@ -662,6 +680,9 @@ async fn book_done(
                     Booked::Go
                 }
             }
+        }
+        Done::Delivery(reg_id, attempt, delivery) => {
+            deliver(service, session, flight, reg_id, &attempt, delivery, sink).await
         }
         Done::Report(attempt, recorded) => {
             (service.responders.book_result)(session, &attempt, &recorded);
@@ -848,6 +869,10 @@ async fn stopped(
     keeping: bool,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Step {
+    if flight.is_opening(&attempt) {
+        flight.keep_stop_while_opening(attempt);
+        return Step::Go(session);
+    }
     let (session, told) = (service.responders.stopped)(session, attempt.clone()).await;
     match told {
         Ok(Some((attempt, AttemptState::CancelRequested { reason }))) => {
@@ -956,113 +981,81 @@ fn given_back(session: &mut Session, flight: &mut Flight, reg_id: RegId, attempt
     }
 }
 
-/// Writes the invocations one registration's credits claimed. An invocation of a call whose own data or whose
-/// streams this node cannot read is not delivered; its attempt ends with its lease in the Backend, and the
-/// Session gives its credit back.
+/// Writes the invocation the node opened for one attempt its registration's credits claimed. An invocation of a
+/// call whose own data or whose streams this node cannot read is not delivered; its attempt ends with its lease
+/// in the Backend, and the Session gives its credit back.
 async fn deliver(
     service: &GatewayService,
     session: &mut Session,
     flight: &mut Flight,
     reg_id: RegId,
-    claimed: &[ostrel_core::responders::Invocation],
+    attempt: &AttemptRef,
+    delivery: Delivery,
     sink: &FrameSink<wire::SessionServerFrame>,
 ) -> Booked {
-    for claimed in claimed {
-        let opened = match (service.responders.open)(claimed.clone()).await {
-            Ok(opened) => opened,
-            Err(undeliverable) => {
-                tracing::warn!(
-                    reason = %undeliverable,
-                    call_id = %claimed.attempt_ref.call_id,
-                    "an invocation whose payloads this node cannot open was not delivered"
-                );
-                given_back(session, flight, reg_id, &claimed.attempt_ref);
-                continue;
-            }
-        };
-        let claimed = &opened;
-        let types = (service.responders.types)(claimed.op.clone(), claimed.revision).await;
-        let stream = match (service.responders.streams)(claimed.clone()).await {
-            Ok(stream) => stream,
-            Err(unreadable) => {
-                tracing::warn!(
-                    reason = %unreadable,
-                    call_id = %claimed.attempt_ref.call_id,
-                    "an invocation whose streams this node cannot read was not delivered"
-                );
-                given_back(session, flight, reg_id, &claimed.attempt_ref);
-                continue;
-            }
-        };
-        let start = match &stream {
-            Some(stream) => Some(stream_start(service, claimed, stream).await),
-            None => None,
-        };
-        let mut sent = false;
-        let written = sink
-            .send_with(|| {
-                let time_left = (service.responders.time_left)(claimed);
-                match invocation(claimed, reg_id, &types, stream.as_ref(), time_left) {
-                    Ok(frame) => {
-                        sent = true;
-                        Some(frame)
-                    }
-                    Err(unreadable) => {
-                        tracing::warn!(
-                            reason = %unreadable,
-                            call_id = %claimed.attempt_ref.call_id,
-                            "an invocation this node cannot read was not delivered"
-                        );
-                        None
-                    }
-                }
-            })
-            .await;
-        if written.is_err() {
-            return Booked::Over;
-        }
-        if sent {
-            flight.keep_sent(
-                claimed.attempt_ref.clone(),
-                attempt_context(&claimed.trace, claimed.attempt_span_id),
+    let ready = match delivery {
+        Delivery::Ready(ready) => ready,
+        Delivery::Unopened(undeliverable) => {
+            tracing::warn!(
+                reason = %undeliverable,
+                call_id = %attempt.call_id,
+                "an invocation whose payloads this node cannot open was not delivered"
             );
+            given_back(session, flight, reg_id, attempt);
+            return Booked::Go;
         }
-        if !sent {
-            given_back(session, flight, reg_id, &claimed.attempt_ref);
+        Delivery::Unread(unreadable) => {
+            tracing::warn!(
+                reason = %unreadable,
+                call_id = %attempt.call_id,
+                "an invocation whose streams this node cannot read was not delivered"
+            );
+            given_back(session, flight, reg_id, attempt);
+            return Booked::Go;
         }
-        if sent && let Some(start) = start {
-            flight.open_stream(claimed.attempt_ref.clone(), claimed.exchange_pattern, start);
-        }
+    };
+    let Ready {
+        claimed,
+        types,
+        stream,
+        start,
+    } = *ready;
+    let mut sent = false;
+    let written = sink
+        .send_with(|| {
+            let time_left = (service.responders.time_left)(&claimed);
+            match invocation(&claimed, reg_id, &types, stream.as_ref(), time_left) {
+                Ok(frame) => {
+                    sent = true;
+                    Some(frame)
+                }
+                Err(unreadable) => {
+                    tracing::warn!(
+                        reason = %unreadable,
+                        call_id = %claimed.attempt_ref.call_id,
+                        "an invocation this node cannot read was not delivered"
+                    );
+                    None
+                }
+            }
+        })
+        .await;
+    if written.is_err() {
+        return Booked::Over;
+    }
+    if sent {
+        flight.keep_sent(
+            claimed.attempt_ref.clone(),
+            attempt_context(&claimed.trace, claimed.attempt_span_id),
+        );
+    }
+    if !sent {
+        given_back(session, flight, reg_id, &claimed.attempt_ref);
+    }
+    if sent && let Some(start) = start {
+        flight.open_stream(claimed.attempt_ref.clone(), claimed.exchange_pattern, start);
     }
     Booked::Go
-}
-
-/// What forwarding the channels of a stream needs, with the watch of its call open before the invocation is sent so
-/// that no activity after it is missed.
-async fn stream_start(
-    service: &GatewayService,
-    claimed: &ostrel_core::responders::Invocation,
-    stream: &ostrel_core::responders::InvocationStream,
-) -> StreamStart {
-    let call_id = claimed.attempt_ref.call_id;
-    let instance = format!("{call_id}/responder");
-    let watch = (service.calls.watch)(call_id).await;
-    let watch = match &service.waits.call_watch {
-        Some(call_watch) => watch.marked_while_subscribed(|| call_watch.for_instance(&instance)),
-        None => watch,
-    };
-    StreamStart {
-        op: claimed.op.clone(),
-        place: ostrel_core::responders::place_of(claimed),
-        judge: stream.down_judge.clone(),
-        up_from: if stream.first_item.is_some() { 2 } else { 1 },
-        down_told: (
-            u64::from(stream.initial_credits),
-            stream.initial_credit_bytes,
-        ),
-        watch,
-        wait: service.waits.stream_poll.for_instance(&instance),
-    }
 }
 
 /// Renews the Session's access token. The attempts it claimed keep their leases whichever way this ends, so

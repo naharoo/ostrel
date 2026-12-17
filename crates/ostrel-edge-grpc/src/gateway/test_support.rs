@@ -953,6 +953,28 @@ impl FakeNode {
         }
     }
 
+    /// Resolves once the node was asked to open `count` claimed invocations in all.
+    pub(crate) async fn until_openings(&self, count: usize) {
+        let waiting = async {
+            loop {
+                let asked = self.asked_something.notified();
+                tokio::pin!(asked);
+                asked.as_mut().enable();
+                if self.asked().opened.len() >= count {
+                    return;
+                }
+                asked.await;
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(60), waiting)
+            .await
+            .is_err()
+        {
+            let opened = self.asked().opened.clone();
+            panic!("the node was asked to open {count} invocations, but only {opened:?}");
+        }
+    }
+
     /// Resolves once the Session has claimed `count` times in all, for any registration: what it claimed
     /// through each is recorded in [`Asked::claimed`].
     pub(crate) async fn until_claims(&self, count: usize) {

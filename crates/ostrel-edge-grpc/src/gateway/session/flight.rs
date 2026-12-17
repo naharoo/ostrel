@@ -1,13 +1,15 @@
 //! The Backend steps a Session has in flight, and the work that waits for a step to end.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use ostrel_core::attachments::{CallWatch, Woken};
 use ostrel_core::call_log::CallLogContext;
+use ostrel_core::call_use_cases::WatchCall;
 use ostrel_core::responders::{
     AskedHeartbeat, AttemptHeartbeat, AttemptState, BackendError, BegunClaim, BegunHeartbeat,
-    Claimed, LeaseState, RegistrationError, ReportedResult, ResultRefused,
+    Claimed, Invocation, InvocationStream, InvocationTypes, LeaseState, NotDelivered,
+    RegistrationError, ReportedResult, ResultRefused, StreamUnreadable, place_of,
 };
 use ostrel_core::stream_items::ItemJudge;
 use ostrel_core::stream_reader::{ChannelReader, CreditForwarder, STREAM_POLL_INTERVAL};
@@ -20,10 +22,12 @@ use tokio::task::{JoinError, JoinSet};
 use tracing::Instrument as _;
 
 use crate::gateway::GatewayService;
-use crate::gateway::session::use_cases::{Answer, Session};
+use crate::gateway::session::use_cases::{
+    Answer, DeclareInvocationStream, DeclareInvocationTypes, OpenInvocation, Session,
+};
 use crate::gateway::status::ProtocolViolation;
 use ostrel_core::stream_forward::{Cause, Passed, StreamForward};
-use ostrel_core::waits::{Sleeping, Wait};
+use ostrel_core::waits::{Sleeping, Wait, Waits};
 
 /// The most steps one Session has in flight at once, with the reports and heartbeats that wait for one to end. At
 /// the bound the conversation reads no frame, so a Responder that sends faster than the Backend answers waits on
@@ -63,6 +67,9 @@ pub(crate) enum Done {
     Claim(BegunClaim, Result<Claimed, BackendError>),
     Report(AttemptRef, Result<(), ResultRefused>),
     Heartbeat(BegunHeartbeat, AskedHeartbeat),
+    /// A claimed invocation the node opened beside the Session's loop, or could not: the registration it was
+    /// claimed through and the attempt, which are the Session's to book whatever came of it.
+    Delivery(RegId, AttemptRef, Delivery),
     /// An item or an end marker a stream frame appended, or the entry the channel refused.
     StreamAppend(AttemptRef, Counted, Result<(), WriteRefused>),
     /// A credit grant of a stream, with the grants it kept the total of.
@@ -70,6 +77,84 @@ pub(crate) enum Done {
     /// A pass over the channels of a stream: what the caller wrote and granted, and the forward the pass was
     /// begun with, which goes back to the stream the Session still holds.
     StreamPass(AttemptRef, Option<StreamForward>, Passed),
+}
+
+/// What the node made of a claimed invocation it was to deliver.
+pub(crate) enum Delivery {
+    /// Opened, with the types and the streams it declares, and ready to be written.
+    Ready(Box<Ready>),
+    /// Its payloads cannot be opened, or its attempt is not the Backend's any more.
+    Unopened(NotDelivered),
+    /// Its streams cannot be read.
+    Unread(StreamUnreadable),
+}
+
+/// A claimed invocation ready to be written to its Responder.
+pub(crate) struct Ready {
+    pub(crate) claimed: Invocation,
+    pub(crate) types: InvocationTypes,
+    pub(crate) stream: Option<InvocationStream>,
+    pub(crate) start: Option<StreamStart>,
+}
+
+/// Opens a claimed invocation and reads what the Responder is told with it, as the first of a step that waits for
+/// what the node must wait for (a key its provider cannot give yet) and holds nothing of the Session while it does.
+async fn prepare(
+    open: OpenInvocation,
+    types: DeclareInvocationTypes,
+    streams: DeclareInvocationStream,
+    watch: WatchCall,
+    waits: Waits,
+    claimed: Invocation,
+) -> Delivery {
+    let opened = match open(claimed).await {
+        Ok(opened) => opened,
+        Err(undeliverable) => return Delivery::Unopened(undeliverable),
+    };
+    let declared = types(opened.op.clone(), opened.revision).await;
+    let stream = match streams(opened.clone()).await {
+        Ok(stream) => stream,
+        Err(unreadable) => return Delivery::Unread(unreadable),
+    };
+    let start = match &stream {
+        Some(stream) => Some(stream_start(&watch, &waits, &opened, stream).await),
+        None => None,
+    };
+    Delivery::Ready(Box::new(Ready {
+        claimed: opened,
+        types: declared,
+        stream,
+        start,
+    }))
+}
+
+/// What forwarding the channels of a stream needs, with the watch of its call open before the invocation is sent so
+/// that no activity after it is missed.
+async fn stream_start(
+    watch: &WatchCall,
+    waits: &Waits,
+    claimed: &Invocation,
+    stream: &InvocationStream,
+) -> StreamStart {
+    let call_id = claimed.attempt_ref.call_id;
+    let instance = format!("{call_id}/responder");
+    let watch = watch(call_id).await;
+    let watch = match &waits.call_watch {
+        Some(call_watch) => watch.marked_while_subscribed(|| call_watch.for_instance(&instance)),
+        None => watch,
+    };
+    StreamStart {
+        op: claimed.op.clone(),
+        place: place_of(claimed),
+        judge: stream.down_judge.clone(),
+        up_from: if stream.first_item.is_some() { 2 } else { 1 },
+        down_told: (
+            u64::from(stream.initial_credits),
+            stream.initial_credit_bytes,
+        ),
+        watch,
+        wait: waits.stream_poll.for_instance(&instance),
+    }
 }
 
 /// The op of the stream an appended item belongs to, which is counted once the item is taken; an end marker is
@@ -225,6 +310,13 @@ pub(crate) struct Flight {
     wanted: BTreeSet<RegId>,
     recording: Vec<AttemptRef>,
     heartbeating: Option<Vec<AttemptRef>>,
+    /// The attempts whose invocations the node is opening for delivery, one entry for each: they wait for what
+    /// the node waits for and never for a slot of the Session, which they would otherwise take for as long as a
+    /// key is awaited. A responder's credits bound them.
+    opening: Vec<AttemptRef>,
+    /// Stops that arrived for an attempt while its invocation was being opened, each told once the invocation
+    /// is written, so that the Responder never hears of the stop of an invocation it has not been sent.
+    stops_while_opening: HashSet<AttemptRef>,
     parked: VecDeque<Parked>,
     /// The streams of the attempts the Session claimed and has read no result of.
     streams: HashMap<AttemptRef, StreamOfAttempt>,
@@ -295,7 +387,7 @@ impl Flight {
 
     /// The steps in flight that are not steps of a stream, which are what `STEPS_IN_FLIGHT` bounds.
     fn plain_steps(&self) -> usize {
-        self.steps.len() - self.streaming.len() - self.passing.len()
+        self.steps.len() - self.streaming.len() - self.passing.len() - self.opening.len()
     }
 
     /// The bytes of the items that wait at the Session for a step ahead of them to end.
@@ -529,6 +621,43 @@ impl Flight {
         self.parked.push_back(Parked::Heartbeat(attempts));
     }
 
+    /// Begins opening a claimed invocation beside the loop of the Session, for delivery to the Responder of
+    /// `reg_id`.
+    pub(crate) fn begin_opening(
+        &mut self,
+        service: &GatewayService,
+        reg_id: RegId,
+        claimed: Invocation,
+    ) {
+        let attempt = claimed.attempt_ref.clone();
+        let open = Arc::clone(&service.responders.open);
+        let types = Arc::clone(&service.responders.types);
+        let streams = Arc::clone(&service.responders.streams);
+        let watch = Arc::clone(&service.calls.watch);
+        let waits = service.waits.clone();
+        self.opening.push(attempt.clone());
+        self.steps.spawn(async move {
+            let delivery = prepare(open, types, streams, watch, waits, claimed).await;
+            Done::Delivery(reg_id, attempt, delivery)
+        });
+    }
+
+    /// Whether the node is opening the invocation of `attempt`, which the Responder has not been sent.
+    pub(crate) fn is_opening(&self, attempt: &AttemptRef) -> bool {
+        self.opening.contains(attempt)
+    }
+
+    /// Keeps a stop of `attempt`, whose invocation is being opened, to be told once the invocation is written.
+    pub(crate) fn keep_stop_while_opening(&mut self, attempt: AttemptRef) {
+        self.stops_while_opening.insert(attempt);
+    }
+
+    /// Whether a stop of `attempt` was kept while its invocation was being opened and the invocation was written:
+    /// it is told now, and only once.
+    pub(crate) fn take_stop_after_opening(&mut self, attempt: &AttemptRef) -> bool {
+        self.stops_while_opening.remove(attempt) && self.sent.contains_key(attempt)
+    }
+
     /// A stop of an attempt the Session did not hold while claims were in flight, one of which may take it: it is
     /// told once those claims are booked.
     pub(crate) fn keep_stop(&mut self, attempt: AttemptRef) {
@@ -648,6 +777,11 @@ impl Flight {
                 }
             }
             Done::Heartbeat(..) => self.heartbeating = None,
+            Done::Delivery(_reg_id, attempt, _delivery) => {
+                if let Some(index) = self.opening.iter().position(|running| running == attempt) {
+                    self.opening.remove(index);
+                }
+            }
             Done::StreamAppend(attempt, _counted, _written) => self.release_stream_step(attempt),
             Done::StreamGrant(attempt, grants, _granted) => {
                 self.release_stream_step(attempt);
