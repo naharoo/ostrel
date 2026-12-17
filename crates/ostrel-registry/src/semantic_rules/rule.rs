@@ -24,6 +24,7 @@ pub enum SemanticRule {
     StreamOptionsStreamingOnly,
     StreamAlo,
     StreamWindowItems,
+    StreamWindowBytes,
     ErrorsResolve,
     QuotaDefinition,
     RedeliveriesAloOnly,
@@ -46,7 +47,7 @@ pub enum Severity {
 
 impl SemanticRule {
     /// Every rule, in the order of the rule table.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::AloRequiresUnary,
         Self::AloRequiresIdempotency,
         Self::IdempotencyRequiresUnary,
@@ -68,6 +69,7 @@ impl SemanticRule {
         Self::StreamOptionsStreamingOnly,
         Self::StreamAlo,
         Self::StreamWindowItems,
+        Self::StreamWindowBytes,
         Self::ErrorsResolve,
         Self::QuotaDefinition,
         Self::RedeliveriesAloOnly,
@@ -103,6 +105,7 @@ impl SemanticRule {
             Self::StreamOptionsStreamingOnly => "STREAM_OPTIONS_STREAMING_ONLY",
             Self::StreamAlo => "STREAM_ALO",
             Self::StreamWindowItems => "STREAM_WINDOW_ITEMS",
+            Self::StreamWindowBytes => "STREAM_WINDOW_BYTES",
             Self::ErrorsResolve => "ERRORS_RESOLVE",
             Self::QuotaDefinition => "QUOTA_DEFINITION",
             Self::RedeliveriesAloOnly => "REDELIVERIES_ALO_ONLY",
@@ -143,6 +146,7 @@ impl SemanticRule {
             | Self::ScopeIdentityOnly
             | Self::StreamAlo
             | Self::StreamWindowItems
+            | Self::StreamWindowBytes
             | Self::ErrorsResolve
             | Self::QuotaDefinition
             | Self::EncryptionWithoutProvider

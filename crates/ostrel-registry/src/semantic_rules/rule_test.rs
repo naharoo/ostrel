@@ -28,6 +28,7 @@ fn every_rule_has_its_immutable_code_in_table_order() {
             "STREAM_OPTIONS_STREAMING_ONLY",
             "STREAM_ALO",
             "STREAM_WINDOW_ITEMS",
+            "STREAM_WINDOW_BYTES",
             "ERRORS_RESOLVE",
             "QUOTA_DEFINITION",
             "REDELIVERIES_ALO_ONLY",
@@ -81,6 +82,6 @@ fn every_other_rule_is_an_error() {
             .into_iter()
             .filter(|rule| rule.severity() == Severity::Error)
             .count(),
-        24
+        25
     );
 }

@@ -173,3 +173,78 @@ fn a_window_of_no_items_points_at_the_layer_that_set_it() {
         )]
     );
 }
+
+fn window_of_bytes(window: u64, max_item: u64, source: SourceLayer) -> EffectiveOpPolicy {
+    let mut policy = builtin_policy();
+    policy.stream.window_bytes = Sourced::new(ByteSize::from_bytes(window), source);
+    policy.stream.max_item_bytes = Sourced::new(ByteSize::from_bytes(max_item), SourceLayer::Op);
+    policy
+}
+
+#[test]
+fn a_streaming_op_whose_window_of_bytes_is_below_its_largest_item_breaks_stream_window_bytes() {
+    let policy = window_of_bytes(1023, 1024, SourceLayer::Op);
+
+    for (name, pattern) in [
+        ("Watch", "REQUEST_STREAM"),
+        ("Upload", "STREAM_REQUEST"),
+        ("Chat", "CHANNEL"),
+    ] {
+        assert_eq!(
+            coded(&op_violations(name, &policy)),
+            [(
+                "STREAM_WINDOW_BYTES",
+                format!("acme.orders.v1.Orders/{name}#ostrel.op.stream.window_bytes").as_str(),
+                format!(
+                    "the `{pattern}` exchange pattern needs `stream.window_bytes` of at least `stream.max_item_bytes`, 1024 bytes, not 1023"
+                )
+                .as_str()
+            )],
+            "rpc {name}"
+        );
+    }
+}
+
+#[test]
+fn a_window_of_bytes_exactly_the_largest_item_passes_and_a_window_of_none_does_not() {
+    assert_eq!(
+        coded(&op_violations(
+            "Chat",
+            &window_of_bytes(1024, 1024, SourceLayer::Op)
+        )),
+        []
+    );
+    assert_eq!(
+        coded(&op_violations(
+            "Chat",
+            &window_of_bytes(0, 1, SourceLayer::Op)
+        ))
+        .iter()
+        .map(|(code, _, _)| *code)
+        .collect::<Vec<_>>(),
+        ["STREAM_WINDOW_BYTES"],
+        "a window of zero bytes sends no item, even of one byte"
+    );
+}
+
+#[test]
+fn a_request_response_op_has_no_window_to_break() {
+    let mut policy = builtin_policy();
+    policy.stream.window_bytes = Sourced::new(ByteSize::from_bytes(1), SourceLayer::Builtin);
+    policy.stream.max_item_bytes = Sourced::new(ByteSize::from_bytes(1024), SourceLayer::Builtin);
+
+    assert_eq!(coded(&op_violations("Create", &policy)), []);
+}
+
+#[test]
+fn the_window_of_bytes_is_reported_at_the_layer_that_supplied_it() {
+    let policy = window_of_bytes(8, 1024, SourceLayer::Service);
+
+    assert_eq!(
+        coded(&op_violations("Watch", &policy))
+            .iter()
+            .map(|(_, path, _)| path.to_string())
+            .collect::<Vec<_>>(),
+        ["acme.orders.v1.Orders#ostrel.service_defaults.stream.window_bytes"]
+    );
+}

@@ -435,6 +435,16 @@ fn rule_cases() -> Vec<RuleCase> {
             )],
         ),
         error_case(
+            R::StreamWindowBytes,
+            streaming("stream: { window_bytes: 1024 max_item_bytes: 1024 }"),
+            streaming("stream: { window_bytes: 1023 max_item_bytes: 1024 }"),
+            vec![at_watch(
+                R::StreamWindowBytes,
+                "stream.window_bytes",
+                "the `REQUEST_STREAM` exchange pattern needs `stream.window_bytes` of at least `stream.max_item_bytes`, 1024 bytes, not 1023",
+            )],
+        ),
+        error_case(
             R::ErrorsResolve,
             unary("errors: [\"Failure\"]"),
             unary("errors: [\"Missing\"]"),
