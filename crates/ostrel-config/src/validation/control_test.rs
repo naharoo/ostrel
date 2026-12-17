@@ -65,3 +65,15 @@ fn public_url_is_checked_even_with_ui_disabled() {
         violation("control.public_url", ViolationKind::InvalidUrl)
     );
 }
+
+#[test]
+fn a_dev_node_serves_the_ui_with_no_public_url_because_it_asks_no_sign_in() {
+    let mut config = valid_config();
+    config.control.public_url = None;
+    config.control.ui.enabled = true;
+
+    assert_eq!(
+        config.validate_for(crate::UserTokens::ReadUnverified).map_err(|found| found.violations().to_vec()),
+        Ok(())
+    );
+}
