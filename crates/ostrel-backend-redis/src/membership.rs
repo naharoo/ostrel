@@ -3,8 +3,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use ostrel_backend::types::{
-    Cursor, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal, Registration,
-    RegistrationInfo, SessionId,
+    Cursor, Deregistration, GroupInfo, LeaseState, Page, Paged, RegFilter, RegRenewal,
+    Registration, RegistrationInfo, SessionId,
 };
 use ostrel_backend::{BackendError, Result};
 use ostrel_proto::identifiers::{GroupName, OpId, RegId};
@@ -163,6 +163,19 @@ fn lease(mut row: Fields) -> Result<LeaseState> {
 
 pub(crate) fn deregister_args(reg_id: RegId, channel: &str) -> ScriptArgs {
     ScriptArgs::new().text(reg_id).text(channel)
+}
+
+/// What the `deregister` script says it did: removed a live registration, or found none.
+pub(crate) fn deregistration(reply: Value) -> Result<Deregistration> {
+    let mut reply = Fields::new(ScriptName::Deregister, reply)?;
+    let tag = reply.text()?;
+    let outcome = match tag.as_str() {
+        "removed" => Deregistration::Removed,
+        "absent" => Deregistration::Absent,
+        _ => return Err(reply.unknown_tag(&tag)),
+    };
+    reply.finish()?;
+    Ok(outcome)
 }
 
 /// One entry per group from the live registrations the `members` script lists, by group name.

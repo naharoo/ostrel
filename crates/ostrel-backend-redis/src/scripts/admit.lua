@@ -99,6 +99,7 @@ if dedup ~= '' then
   redis.call('ZREM', keys.dedup_expiry(), 'record:' .. dedup)
   redis.call('HSET', record, 'call_id', call_id, 'request_hash', request_hash, 'state', 'IN_FLIGHT', 'cached', '',
     'admitted_at', digits(now))
+  redis.call('ZADD', keys.dedup_inflight(), digits(now), dedup)
   redis.call('HSET', call, 'dedup', dedup, 'request_hash', request_hash, 'dedup_window', dedup_window,
     'max_cached', max_cached)
 end

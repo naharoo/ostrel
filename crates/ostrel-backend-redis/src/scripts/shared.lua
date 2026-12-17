@@ -63,6 +63,7 @@ local keys = {
   claim = function(claim_id) return key('claim:' .. claim_id) end,
   dedup = function(name) return key('dedup:' .. name) end,
   dedup_expiry = function() return key('dedup:expiry') end,
+  dedup_inflight = function() return key('dedup:inflight') end,
   answer = function(call_id) return key('admit:' .. call_id) end,
   quota_rate = function(name) return key('quota:rate:' .. name) end,
   quota_rate_expiry = function() return key('quota:rate:expiry') end,
@@ -582,6 +583,7 @@ local function settle_dedup(call, outcome, won, now, result_size)
   if owner[1] ~= call.id or owner[2] ~= 'IN_FLIGHT' then
     return nil
   end
+  redis.call('ZREM', keys.dedup_inflight(), call.dedup)
   if not (won and (outcome.code == 'OK' or outcome.code == 'APP_ERROR' or outcome.code == 'INCOMPLETE')) then
     redis.call('DEL', record)
     return nil

@@ -33,8 +33,8 @@ use crate::claim::Claiming;
 use crate::completion::Completing;
 use crate::connection::CommandPool;
 use crate::contracts::{
-    contract_changes, delete_contract_args, put_outcome, put_revision_args, revision_history,
-    stored_revision,
+    contract_changes, delete_contract_args, deletion_outcome, put_outcome, put_revision_args,
+    revision_history, stored_revision,
 };
 use crate::counts::cluster_counts;
 use crate::dedup::DedupLookup;
@@ -45,7 +45,9 @@ use crate::eviction::{EvictionPolicy, check_eviction_policy};
 use crate::expiry::{ExpiryAck, ExpiryClaim, ExpiryRelease, acknowledged, released};
 use crate::keys::Keys;
 use crate::layout::{check_migration_target, migration_outcome, migration_source, parse_layout};
-use crate::membership::{Listing, Registering, deregister_args, group_members, leases, renew_args};
+use crate::membership::{
+    Listing, Registering, deregister_args, deregistration, group_members, leases, renew_args,
+};
 use crate::nodes::{Heartbeat, live_nodes, node_leave_args};
 use crate::notifications::{Notifications, published};
 use crate::resolution::Resolving;
@@ -227,15 +229,10 @@ impl Backend for RedisBackend {
         let reply = self
             .run(
                 ScriptName::DeleteContract,
-                &delete_contract_args(package, expect_seq, &channel),
+                &delete_contract_args(package, expect_seq, &channel, ops),
             )
             .await?;
-        let _ = ops;
-        Ok(ContractDeletion::Decided(put_outcome(
-            ScriptName::DeleteContract,
-            package,
-            reply,
-        )?))
+        deletion_outcome(package, reply)
     }
 
     async fn contracts(&self, since: Seq) -> Result<ContractChanges> {
@@ -324,9 +321,10 @@ impl Backend for RedisBackend {
 
     async fn deregister(&self, reg_id: &RegId) -> Result<Deregistration> {
         let channel = self.keys.channel(&Channel::Membership);
-        self.run(ScriptName::Deregister, &deregister_args(*reg_id, &channel))
-            .await?;
-        Ok(Deregistration::Removed)
+        deregistration(
+            self.run(ScriptName::Deregister, &deregister_args(*reg_id, &channel))
+                .await?,
+        )
     }
 
     async fn members(&self, op: &OpId) -> Result<Vec<GroupInfo>> {

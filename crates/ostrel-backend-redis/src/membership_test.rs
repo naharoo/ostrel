@@ -594,3 +594,30 @@ fn a_listing_that_is_not_a_list_of_rows_is_unexpected() {
         }
     );
 }
+
+#[test]
+fn a_deregistration_is_read_as_removed_or_absent() {
+    assert_eq!(
+        deregistration(Value::Array(vec![text("removed")])).unwrap(),
+        Deregistration::Removed
+    );
+    assert_eq!(
+        deregistration(Value::Array(vec![text("absent")])).unwrap(),
+        Deregistration::Absent
+    );
+}
+
+#[test]
+fn a_deregistration_reply_with_another_tag_or_more_fields_is_an_error() {
+    for reply in [
+        Value::Array(vec![text("ok")]),
+        Value::Array(vec![text("removed"), Value::Int(1)]),
+    ] {
+        let refused = deregistration(reply).unwrap_err();
+
+        assert!(
+            matches!(refused, BackendError::Internal { .. }),
+            "{refused:?}"
+        );
+    }
+}

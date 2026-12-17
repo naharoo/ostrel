@@ -883,3 +883,35 @@ fn a_wait_expiry_applies_to_a_call_and_takes_next_final() {
         })
     );
 }
+
+#[test]
+fn a_stream_interruption_sends_its_detail_code_in_the_outcome_and_still_stops_for_its_code() {
+    assert_eq!(
+        args_of(&of_call(
+            ResolveReason::StreamInterrupted {
+                detail_code: Some("SEQ_GAP".to_owned())
+            },
+            Next::Final
+        )),
+        expected_args(
+            "stream_interrupted",
+            ("", ""),
+            ("STREAM_INTERRUPTED", &details("SEQ_GAP"), ""),
+            "STREAM_INTERRUPTED"
+        )
+    );
+}
+
+#[test]
+fn a_stream_interruption_with_an_empty_detail_code_is_refused() {
+    assert_eq!(
+        Resolving::new(&of_call(
+            ResolveReason::StreamInterrupted {
+                detail_code: Some(String::new())
+            },
+            Next::Final
+        ))
+        .unwrap_err(),
+        ResolveError::EmptyDetailCode
+    );
+}
