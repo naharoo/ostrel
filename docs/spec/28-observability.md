@@ -60,8 +60,8 @@ Call metrics use **only** the labels `op`, `group`, `exchange_pattern`, `outcome
 | `ostrel_reaper_claims_total` | counter | kind, node |
 | `ostrel_reaper_passes_total` | counter | kind, node (a pass that handled, or failed and left, every entry it claimed, [ADR 0118](../adr/0118-the-passes-a-nodes-reapers-and-sweepers-make-are-counted.md)) |
 | `ostrel_sweeper_passes_total` | counter | kind, node (a sweep the Backend answered, [ADR 0118](../adr/0118-the-passes-a-nodes-reapers-and-sweepers-make-are-counted.md)) |
-| `ostrel_housekeeping_restarts_total` | counter | kind, node [SD] (a reaper kind or sweeper family whose loop panicked and was started again; `kind` is the loop's name, `reaper:<kind>` or `sweeper:<family>`) |
-| `ostrel_housekeeping_given_up_total` | counter | kind, node [SD] (a loop that panicked too often to be started again, or ended while the node served; the node then drains and exits non-zero) |
+| `ostrel_housekeeping_restarts_total` | counter | kind, node ([SD]: a reaper kind or sweeper family whose loop panicked and was started again; `kind` is the loop's name, `reaper:<kind>` or `sweeper:<family>`) |
+| `ostrel_housekeeping_given_up_total` | counter | kind, node ([SD]: a loop that panicked too often to be started again, or ended while the node served; the node then drains and exits non-zero) |
 | `ostrel_registry_invalid_ops` | gauge | node |
 | `ostrel_kms_requests_total` | counter | operation, outcome, node |
 | `ostrel_build_info` | gauge | version, protocol, node |
