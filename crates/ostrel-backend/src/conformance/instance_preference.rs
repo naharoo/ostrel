@@ -7,10 +7,10 @@ use std::time::Duration;
 use ostrel_proto::identifiers::{AttemptRef, NodeId};
 
 use super::broadcast::{broadcast_call, broadcast_to, retry_of_a_branch_answers};
-use super::retrying::{ONE_MICROSECOND, create};
+use super::retrying::{ONE_MICROSECOND, SHORT_LEASE, claim_one, create, lost};
 use super::samples::{
-    claim_request, dispatch_to, earlier, group, later, new_call, registration, session,
-    unicast_attempt,
+    claim_request, dispatch_to, earlier, group, later, new_call, redelivery_until, registration,
+    session, unicast_attempt,
 };
 use super::scenarios::{GROUP, record_of};
 use super::{
@@ -262,6 +262,51 @@ pub async fn f420_a_broadcast_dispatch_or_a_branch_retry_with_a_preference_is_in
     assert!(
         matches!(retry_without, Transition::Applied(_)),
         "and the retry without one is applied: {retry_without:?}"
+    );
+    Ok(())
+}
+
+pub async fn f422_an_invocation_the_backend_queues_again_for_a_redelivery_keeps_the_instance_preference_it_was_dispatched_with<
+    F: BackendFactory,
+>(
+    factory: &F,
+) -> Result<(), ConformanceError> {
+    let fixture = ConformanceFixture::new(factory).await?;
+    let backend = fixture.backend();
+    let call = queue_preferring(backend, Some(preferring(&[("zone", "b")]))).await?;
+    let matching = labelled(backend, "zone-b", &[("zone", "b")]).await?;
+    let elsewhere = labelled(backend, "zone-a", &[("zone", "a")]).await?;
+    let first = claim_one(backend, &matching, "first", SHORT_LEASE).await?;
+    assert_eq!(
+        first.map(|invocation| invocation.attempt_ref),
+        Some(unicast_attempt(call.call_id, 1)),
+        "the registration of zone b takes the first attempt at once"
+    );
+
+    let lease_ends = later(conformance_start(), SHORT_LEASE);
+    fixture.clock().set(lease_ends)?;
+    assert!(matches!(
+        backend
+            .resolve(lost(
+                &unicast_attempt(call.call_id, 1),
+                redelivery_until(call.deadline)
+            ))
+            .await?,
+        Transition::Applied(_)
+    ));
+
+    let passed_over = claim_all(backend, &elsewhere, "elsewhere").await?;
+    assert_eq!(
+        (refs(&passed_over), passed_over.passed_over),
+        (Vec::new(), true),
+        "the redelivery prefers zone b as the dispatch did, so zone a passes it over"
+    );
+    fixture.clock().set(later(lease_ends, WAIT))?;
+    let after = claim_all(backend, &elsewhere, "elsewhere-after-the-wait").await?;
+    assert_eq!(
+        (refs(&after), after.passed_over),
+        (vec![unicast_attempt(call.call_id, 2)], false),
+        "once the wait has passed since the redelivery was queued zone a takes it"
     );
     Ok(())
 }
