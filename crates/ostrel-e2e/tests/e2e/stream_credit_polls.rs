@@ -223,3 +223,84 @@ async fn a_caller_that_has_credit_left_in_items_and_fewer_bytes_than_its_largest
     );
     Ok(())
 }
+
+/// A grant the Backend refused is granted again at the next poll of the Responder's node: the caller that waits for
+/// it is told it then, where it would have waited for the idle timeout of the stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_the_backend_refused_a_responder_is_granted_again_at_the_next_poll_and_the_caller_that_waited_is_served()
+-> Test {
+    let mut upload = upload_whose_caller_sent(&["one", "two", "six", "ten"], false).await?;
+    let interventions = Interventions::in_dir(upload.cluster.dir().to_path_buf());
+    let launch = upload
+        .cluster
+        .nodes
+        .get(1)
+        .ok_or("the node of the Responder is no node")?
+        .launch_token()
+        .to_owned();
+    upload
+        .cluster
+        .until_exactly_instances_asleep(
+            1,
+            &instance_label(STREAM_POLL_LABEL, &format!("{}/responder", upload.call_id)),
+            1,
+        )
+        .await?;
+    let failed = interventions.fail_next(&launch, "grant")?;
+    let id = upload.call_id.to_string();
+
+    upload
+        .session
+        .send(crate::session::frame(
+            session_client_frame::Frame::StreamCredits(SessionCredits {
+                r#ref: upload.invocation.r#ref.clone(),
+                items: GRANT_ITEMS,
+                bytes: GRANT_BYTES,
+            }),
+        ))
+        .await?;
+    interventions.until_acknowledged(&launch, &failed).await?;
+    assert_eq!(
+        upload.cluster.redis.call_field(&id, "s:up:gseq").await?,
+        "4",
+        "the Backend refused the grant and holds none of it"
+    );
+
+    upload.cluster.advance_clock(STREAM_POLL).await?;
+
+    ostrel_e2e::wait::until(
+        "the grant in the Backend",
+        ostrel_e2e::wait::GRACE,
+        || async {
+            (upload
+                .cluster
+                .redis
+                .call_field(&id, "s:up:gseq")
+                .await
+                .ok()?
+                == (4 + GRANT_ITEMS).to_string())
+            .then_some(())
+        },
+    )
+    .await?;
+    let told = loop {
+        match upload
+            .call
+            .next(ostrel_e2e::wait::GRACE)
+            .await?
+            .and_then(|frame| frame.frame)
+        {
+            Some(invoke_server_frame::Frame::Keepalive(_)) => {}
+            other => break other,
+        }
+    };
+    assert_eq!(
+        told,
+        Some(invoke_server_frame::Frame::Credits(Credits {
+            items: GRANT_ITEMS,
+            bytes: GRANT_BYTES
+        })),
+        "the caller that waited for the grant was told it once it was granted again"
+    );
+    Ok(())
+}
