@@ -1492,6 +1492,8 @@ pub(crate) fn new_call(settings: CallSettings, admitted_at: Ts) -> NewCall {
                 timeout_ms: milliseconds(settings.timeout),
                 result_retention_ms: milliseconds(settings.result_retention),
                 group_selection: Some(policy_snapshot::GroupSelection {
+                    prefer_instance_labels: std::collections::HashMap::new(),
+                    prefer_instance_wait_ms: 0,
                     mode: group_selection::Mode::Any.into(),
                     preferred: Vec::new(),
                     target: None,

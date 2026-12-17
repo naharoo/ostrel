@@ -223,6 +223,8 @@ fn op_options_round_trip_with_every_field_set() {
         }),
         expose: vec!["internal".to_owned(), "public".to_owned()],
         group_selection: Some(GroupSelection {
+            prefer_instance_labels: std::collections::HashMap::new(),
+            prefer_instance_wait: None,
             mode: group_selection::Mode::Preferred.into(),
             preferred: vec!["eu".to_owned()],
             target: None,

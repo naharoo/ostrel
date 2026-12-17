@@ -98,6 +98,8 @@ fn channel_call(now: Ts) -> Result<NewCall, Box<dyn std::error::Error>> {
                 timeout_ms: u64::try_from(TIMEOUT.as_millis())?,
                 result_retention_ms: 60_000,
                 group_selection: Some(policy_snapshot::GroupSelection {
+                    prefer_instance_labels: std::collections::HashMap::new(),
+                    prefer_instance_wait_ms: 0,
                     mode: group_selection::Mode::Any.into(),
                     preferred: Vec::new(),
                     target: None,

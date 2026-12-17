@@ -90,6 +90,10 @@ message GroupSelection {
   Mode mode = 1;
   repeated string preferred = 2;
   optional string target = 3;
+  // Labels a unicast call prefers its claiming registration to carry; a registration without them passes the call over for
+  // prefer_instance_wait and takes it after. Empty = no preference.
+  map<string, string> prefer_instance_labels = 4;
+  optional string prefer_instance_wait = 5;
 }
 
 message Collect {

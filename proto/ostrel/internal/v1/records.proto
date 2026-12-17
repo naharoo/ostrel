@@ -106,6 +106,8 @@ message PolicySnapshot {
     ostrel.GroupSelection.Mode mode = 1;
     repeated string preferred = 2;
     optional string target = 3;                       // absent = no target expression
+    map<string, string> prefer_instance_labels = 4;   // empty = no preference
+    uint64 prefer_instance_wait_ms = 5;               // 0 unless labels are set
   }
   message Collect {
     ostrel.Collect.Policy policy = 1;

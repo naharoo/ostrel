@@ -44,6 +44,8 @@ fn builtin_snapshot() -> PolicySnapshot {
         }),
         expose: vec!["internal".to_owned()],
         group_selection: Some(policy_snapshot::GroupSelection {
+            prefer_instance_labels: std::collections::HashMap::new(),
+            prefer_instance_wait_ms: 0,
             mode: group_selection::Mode::Any.into(),
             preferred: Vec::new(),
             target: None,
@@ -203,6 +205,8 @@ fn optional_fields_lists_and_group_limits_are_snapshotted_as_set() {
             errors: vec!["acme.orders.v1.OutOfStock".to_owned()],
             expose: vec!["internal".to_owned(), "public".to_owned()],
             group_selection: Some(policy_snapshot::GroupSelection {
+                prefer_instance_labels: std::collections::HashMap::new(),
+                prefer_instance_wait_ms: 0,
                 mode: group_selection::Mode::Targeted.into(),
                 preferred: vec!["eu".to_owned(), "us".to_owned()],
                 target: Some("'tenant-' + tenant".to_owned()),

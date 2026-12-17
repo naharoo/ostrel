@@ -440,6 +440,8 @@ fn snapshot(
     target: Option<&str>,
 ) -> policy_snapshot::GroupSelection {
     policy_snapshot::GroupSelection {
+        prefer_instance_labels: std::collections::HashMap::new(),
+        prefer_instance_wait_ms: 0,
         mode: mode.into(),
         preferred: preferred.iter().map(|name| (*name).to_owned()).collect(),
         target: target.map(ToOwned::to_owned),

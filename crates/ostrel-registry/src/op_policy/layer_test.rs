@@ -65,6 +65,8 @@ fn every_option_set() -> proto::OpOptions {
         }),
         expose: vec!["internal".to_owned(), "public".to_owned()],
         group_selection: Some(proto::GroupSelection {
+            prefer_instance_labels: std::collections::HashMap::new(),
+            prefer_instance_wait: None,
             mode: group_selection::Mode::Targeted.into(),
             preferred: vec!["eu-west".to_owned()],
             target: Some("request.region".to_owned()),

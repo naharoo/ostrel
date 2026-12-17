@@ -125,6 +125,8 @@ fn retry(policy: &EffectiveOpPolicy) -> Result<policy_snapshot::Retry, Unreprese
 
 fn group_selection(policy: &EffectiveOpPolicy) -> policy_snapshot::GroupSelection {
     policy_snapshot::GroupSelection {
+        prefer_instance_labels: std::collections::HashMap::new(),
+        prefer_instance_wait_ms: 0,
         mode: policy.group_selection.mode.value.into(),
         preferred: policy
             .group_selection

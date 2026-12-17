@@ -57,6 +57,8 @@ fn snapshot(mode: Mode, wait_for_responder_ms: u64) -> PolicySnapshot {
         timeout_ms: 30_000,
         wait_for_responder_ms,
         group_selection: Some(policy_snapshot::GroupSelection {
+            prefer_instance_labels: std::collections::HashMap::new(),
+            prefer_instance_wait_ms: 0,
             mode: mode.into(),
             preferred: Vec::new(),
             target: None,
