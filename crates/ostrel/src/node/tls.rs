@@ -200,9 +200,9 @@ impl Reloadable {
         if self.shared.looking.swap(true, Ordering::AcqRel) {
             return None;
         }
-        let _going_on = GoingOn(&self.shared.looking);
+        let going_on = GoingOn(&self.shared.looking);
         let looked = look();
-        drop(_going_on);
+        drop(going_on);
         let _before = self.shared.looks.fetch_add(1, Ordering::AcqRel);
         Some(looked)
     }

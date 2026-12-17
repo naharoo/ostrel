@@ -172,7 +172,7 @@ impl ClientAuth {
         let client = match authenticated {
             Authenticated::Settled(client) => client,
             Authenticated::AwaitingReplayCheck { verifier, verified } => {
-                verifier.admit(verified, now)?
+                verifier.admit(&verified, now)?
             }
         };
         Ok(self.tokens.issue(client, now)?)

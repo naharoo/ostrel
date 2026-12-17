@@ -461,7 +461,7 @@ async fn starting(
                 clock,
                 client_config,
                 Vec::new(),
-                token_endpoint_url_of_listener(
+                &token_endpoint_url_of_listener(
                     false,
                     config.control.bind.host(),
                     config.control.bind.port(),
@@ -634,7 +634,7 @@ async fn starting(
                     clock,
                     client_config,
                     listener.trusted_proxies.clone(),
-                    token_endpoint_url_of_listener(
+                    &token_endpoint_url_of_listener(
                         listener.tls.is_some(),
                         listener.bind.host(),
                         listener.bind.port(),
@@ -916,7 +916,7 @@ fn oauth_routes(
     clock: &'static NodeClock,
     client_config: &ClientAuthConfig,
     trusted_proxies: Vec<Cidr>,
-    token_endpoint_url: String,
+    token_endpoint_url: &str,
     body_read_timeout: Duration,
     failures: AuthFailures,
 ) -> Router {
@@ -928,7 +928,7 @@ fn oauth_routes(
         wall_clock(clock),
     )
     .limited_at(steady_clock(clock))
-    .arriving_at(&token_endpoint_url)
+    .arriving_at(token_endpoint_url)
     .reading_bodies_within(body_read_timeout, body_read_wait(clock))
     .counting(failures)
     .into_router()

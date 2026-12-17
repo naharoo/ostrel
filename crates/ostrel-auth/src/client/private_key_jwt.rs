@@ -197,7 +197,7 @@ impl PrivateKeyJwt {
     /// presentations at once admit one. Returns the Client that signed it.
     pub fn admit<'r>(
         &self,
-        verified: VerifiedAssertion<'r>,
+        verified: &VerifiedAssertion<'r>,
         now: SystemTime,
     ) -> Result<&'r RegisteredClient, PrivateKeyJwtError> {
         self.jtis

@@ -80,11 +80,11 @@ async fn authenticate_arrived(
 ) -> Result<String, PrivateKeyJwtError> {
     let registry = clients();
     let verifier = verifier_over(&registry);
-    let verified = verifier
+    let checked = verifier
         .verify(&assertion(claims), None, &registry, arrived_at, at(NOW))
         .await?;
     verifier
-        .admit(verified, at(NOW))
+        .admit(&checked, at(NOW))
         .map(|client| client.id().to_owned())
 }
 
@@ -95,11 +95,11 @@ async fn authenticate_at(
     requested: Option<&str>,
     seconds: u64,
 ) -> Result<String, PrivateKeyJwtError> {
-    let verified = verifier
+    let checked = verifier
         .verify(assertion, requested, registry, None, at(seconds))
         .await?;
     verifier
-        .admit(verified, at(seconds))
+        .admit(&checked, at(seconds))
         .map(|client| client.id().to_owned())
 }
 
@@ -263,7 +263,7 @@ async fn an_assertion_issued_eleven_seconds_ahead_is_refused() {
 #[tokio::test]
 async fn an_assertion_issued_a_fraction_of_a_second_ahead_is_accepted() {
     assert_eq!(
-        authenticate(&with("iat", json!(NOW as f64 + 0.4))).await,
+        authenticate(&with("iat", json!(1_800_000_000.4_f64))).await,
         Ok(PARTNER.to_owned())
     );
 }
