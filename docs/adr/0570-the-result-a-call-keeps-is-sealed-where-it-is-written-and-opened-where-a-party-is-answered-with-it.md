@@ -1,6 +1,6 @@
 # 0570. The result a call keeps is sealed where it is written and opened where a party is answered with it
 
-- Status: Accepted
+- Status: Accepted. Amended by [0579](0579-a-result-whose-key-is-refused-ends-its-reporting-attempt-a-stale-attempt-is-never-delivered-a-resent-sealed-item-keeps-its-envelope-and-a-stored-result-asks-for-its-key-again.md)
 - Date: 2026-12-16
 
 ## Context
