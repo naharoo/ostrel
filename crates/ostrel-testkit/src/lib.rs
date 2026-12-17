@@ -18,6 +18,8 @@ mod kms_lifecycle_test;
 mod kms_provider_test;
 #[cfg(feature = "node")]
 pub mod node;
+#[cfg(feature = "oidc")]
+pub mod oidc;
 pub mod passport_contract;
 pub mod shipping_contract;
 pub mod stall;

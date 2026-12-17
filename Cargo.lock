@@ -2957,6 +2957,7 @@ dependencies = [
  "prost-types",
  "protox",
  "reqwest",
+ "ring",
  "serde_json",
  "thiserror",
  "tokio",
