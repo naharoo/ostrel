@@ -58,7 +58,9 @@ message Outcome {
   OutcomeCode code = 1; Executed executed = 2; RejectReason reject_reason = 3; AppError app_error = 4;
   string detail = 5; string detail_code = 6; uint32 attempts = 7;
   google.protobuf.Duration retry_after = 8; string call_id = 9;
+  QuotaLimit quota_limit = 10;   // [SD] THROTTLED by a quota: which one and what it allows
 }
+message QuotaLimit { string quota = 1; uint32 limit = 2; google.protobuf.Duration window = 3; }
 message TraceContext { string traceparent = 1; string tracestate = 2; string baggage = 3; }
 message Item { uint64 seq = 1; bytes payload = 2; }
 message Credits { uint32 items = 1; uint64 bytes = 2; }           // additive grant

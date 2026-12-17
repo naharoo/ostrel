@@ -111,6 +111,7 @@ impl From<Outcome> for OutcomeBody {
             attempts,
             retry_after: _,
             call_id: _,
+            quota_limit: _,
         } = outcome;
         Self {
             code: enum_name::<OutcomeCode>(code, OutcomeCode::as_str_name),

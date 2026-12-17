@@ -13,7 +13,9 @@ message Outcome {
   uint32 attempts = 7;            // attempts made
   google.protobuf.Duration retry_after = 8;   // hint for THROTTLED / OVERLOADED / NO_RESPONDERS
   string call_id = 9;             // empty for REJECTED/THROTTLED (no call created)
+  QuotaLimit quota_limit = 10;    // [SD] THROTTLED by a quota: which one and what it allows (ADR 0643)
 }
+message QuotaLimit { string quota = 1; uint32 limit = 2; google.protobuf.Duration window = 3; }  // [SD] a rate quota's burst and the time it takes to refill; a concurrency quota's maximum, no window
 message AppError {
   string type = 1;                // fully-qualified declared error message name
   bytes payload = 2;              // encoded declared error message
